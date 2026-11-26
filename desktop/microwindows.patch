@@ -34,10 +34,35 @@ index deb010d..839b5b9 100644
  	{"", ""}
  };
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..e0426fa 100755
+index 70ef4c7..9431c4f 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
-@@ -1802,7 +1802,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+@@ -72,6 +72,12 @@
+ #define stdcol 80
+ #define stdrow 25
+ #define KBDBUF 1024
++#elif NUGGET
++/* Mac Plus: 80x24 fits the 342-line screen under the caption; the read
++ * buffer is on the stack, which is 8 KB (flthdr -s in Makefile.nugget) */
++#define stdcol 80
++#define stdrow 24
++#define KBDBUF 1024
+ #else
+ #define stdcol 80
+ #define stdrow 50
+@@ -200,7 +206,11 @@ void
+ show_cursor(void)
+ {
+     GrSetGCMode(gc1, GR_MODE_XOR);
++#if NUGGET
++    GrSetGCForeground(gc1, BLACK);  /* the 1 bpp pixel that inverts (white is 0) */
++#else
+     GrSetGCForeground(gc1, WHITE);
++#endif
+     GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
+     GrSetGCForeground(gc1, gi.foreground);
+     GrSetGCMode(gc1, GR_MODE_COPY);
+@@ -1802,7 +1812,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -47,7 +72,7 @@ index 70ef4c7..e0426fa 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +1814,23 @@ term_init(void)
+@@ -1813,14 +1824,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -72,7 +97,7 @@ index 70ef4c7..e0426fa 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +1842,14 @@ again:
+@@ -1832,14 +1852,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
