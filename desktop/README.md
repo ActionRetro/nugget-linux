@@ -17,23 +17,36 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
     resizable windows (only the terminal: the other apps have fixed layouts),
     and a 50% grey desktop drawn straight into the screen
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
-  - nxterm on legacy ptys (/dev/ptypN) with vfork; nxstart's app list
+  - nxterm on legacy ptys (/dev/ptypN) with vfork; it scrolls by several
+    lines at once when output comes faster than it can draw (it waits for
+    the server to finish drawing before reading more); nxstart's app list
+  - nxclock without a second hand, waking once a minute
+  - the server runs at a higher priority than the apps (nice -5), and
+    scrolls a buffered window within its buffer, not from the screen
   - error messages to stderr
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps
   nxterm, nxclock, nxcalc, nxmine, nxtetris and nxstart (the launcher),
   as bFLT programs linked against BusyBox's thread-free uClibc.
 - `mwconfig.nugget`: the Microwindows feature settings.
+- `m68kmem.S`: a 68000 `memcpy`, linked into every program ahead of
+  uClibc's (whose generic one merges unaligned longwords with shifts).
 - `build-desktop.sh`: run by `userland/build-userland.sh` for the set; builds
   in `~/work/nanox` in the build container and installs into the desktop root.
 - `desktop`: the script that starts it all.
 
-Memory is what limits it: with the server, the launcher and the clock
-running, about 130 KB is left. The kernel needs `CONFIG_UNIX` (the apps talk
+Memory is what limits it: with the server, the clock and a terminal
+running, about 250 KB is available (the kernel keeps only 48 KB in reserve,
+its tty buffers are 1 KB and TCP's metrics hash 16 slots; see the kernel
+patch). The kernel needs `CONFIG_UNIX` (the apps talk
 to the server over /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped
 without an MMU through macplusfb's own mmap) and `CONFIG_INPUT_MOUSEDEV`
 (/dev/input/mice, which adds up movement while the server is busy, where
 evdev would drop events): all in `macplus_net.config`, the set's kernel.
 
 Testing in MAME: `mame/guitest.sh` (boots image.bin, plays a mouse script,
-takes screenshots) and `mame/settest.sh` (boots the floppies).
+takes screenshots) and `mame/settest.sh` (boots the floppies). For timing,
+`mame/lastchange.py` says when the screenshots stopped changing; for
+profiles, build with `PROF=1`, dump /proc/pcprof to the serial port and
+summarise it with `mame/profsum.py` (it needs `System.map-set` and the
+programs' `.syms`, from nm).

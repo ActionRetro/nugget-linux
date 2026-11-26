@@ -10,7 +10,7 @@ FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
 S=$W/nanox
 # A fresh copy of the source with our files and changes
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
-cp /desktop/Makefile.nugget $S/
+cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/mwconfig.nugget $S/include/
 # (desktop/microwindows has our changes in place; microwindows.patch records them)
 make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR 2>&1 | grep -E "error|warning: implicit|undefined" || true

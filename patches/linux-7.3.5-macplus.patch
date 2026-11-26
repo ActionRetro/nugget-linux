@@ -3046,6 +3046,26 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
+index e6a0f5b40..f0723ea86 100644
+--- a/drivers/tty/n_tty.c
++++ b/drivers/tty/n_tty.c
+@@ -56,7 +56,15 @@
+  */
+ #define WAKEUP_CHARS 256
+ 
++#ifdef CONFIG_MACPLUS
++/*
++ * Mac Plus: 1 KB lines are plenty, and they keep each open tty's buffers
++ * (struct n_tty_data, about 3 KB instead of 8.6 KB) in 4 KB, not 16 KB.
++ */
++#define N_TTY_BUF_SIZE 1024
++#else
+ #define N_TTY_BUF_SIZE 4096
++#endif
+ 
+ /*
+  * This defines the low- and high-watermarks for throttling and
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
 index cf7dba473..fa5349736 100644
 --- a/drivers/tty/serial/Kconfig
@@ -3983,6 +4003,26 @@ index 913630c0b..9932b796a 100644
  
  __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
  
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 8714425ff..e99ae402b 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -6773,6 +6773,15 @@ void calculate_min_free_kbytes(void)
+ 	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
+ 	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
+ 
++#ifdef CONFIG_MACPLUS
++	/*
++	 * Mac Plus: about 1.3 MB to share. The usual floor of 128 KB kept a
++	 * tenth of it in reserve and had kswapd reclaiming (to no end, with
++	 * no swap) whenever less than ~200 KB was free.
++	 */
++	min_free_kbytes = 48;
++	return;
++#endif
+ 	if (new_min_free_kbytes > user_min_free_kbytes)
+ 		min_free_kbytes = clamp(new_min_free_kbytes, 128, 262144);
+ 	else
 diff --git a/mm/slub.c b/mm/slub.c
 index 544cff397..83a52101c 100644
 --- a/mm/slub.c
@@ -4003,3 +4043,16 @@ index 544cff397..83a52101c 100644
  #else
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
+diff --git a/net/ipv4/tcp_metrics.c b/net/ipv4/tcp_metrics.c
+index dc0c081fc..c1f2bb92d 100644
+--- a/net/ipv4/tcp_metrics.c
++++ b/net/ipv4/tcp_metrics.c
+@@ -1022,6 +1022,8 @@ static void __init tcp_metrics_hash_alloc(void)
+ 	if (!slots) {
+ 		if (totalram_pages() >= 128 * 1024)
+ 			slots = 16 * 1024;
++		else if (IS_ENABLED(CONFIG_MACPLUS))
++			slots = 16;	/* Mac Plus: 64 bytes, not 32 KB */
+ 		else
+ 			slots = 8 * 1024;
+ 	}

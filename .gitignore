@@ -48,3 +48,5 @@ System.map*
 /mame/sysc.txt
 /floppy/prof.txt
 .DS_Store
+/mame/prof-cat.txt
+/mame/prof-echo.txt

@@ -39,8 +39,15 @@ FAST = drivers/fblin1.o drivers/genfont.o drivers/rasterops.o engine/devdraw.o \
 	nanox/srvclip1.o
 $(FAST): CFLAGS += -O2
 
+
+.DEFAULT_GOAL := all
+
+# m68kmem.o: a 68000 memcpy, in every program ahead of uClibc's
+m68kmem.o: m68kmem.S
+	$(CC) -m68000 -c -o $@ $<
+
 CLIENT = nanox/client.o nanox/nxproto.o nanox/nxutil.o drivers/osdep.o
-SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o
+SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 
 # Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
 # screen in static data, not on the stack.
@@ -59,7 +66,7 @@ bin/nano-X: $(SERVER)
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 16384 $@ >/dev/null
 
-bin/%: demos/nanox/%.o lib/libnano-X.a
+bin/%: demos/nanox/%.o lib/libnano-X.a m68kmem.o
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 8192 $@ >/dev/null
