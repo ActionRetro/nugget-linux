@@ -261,7 +261,7 @@ index 8bd712b..afe6875 100644
   
  	/*
 diff --git a/src/demos/nanox/nxstart.c b/src/demos/nanox/nxstart.c
-index deb010d..9b12d72 100644
+index deb010d..267cc85 100644
 --- a/src/demos/nanox/nxstart.c
 +++ b/src/demos/nanox/nxstart.c
 @@ -27,6 +27,11 @@
@@ -307,15 +307,45 @@ index deb010d..9b12d72 100644
  	{"quit",      "quit"},
  	{"", ""}
  };
-@@ -175,7 +188,7 @@ main(int argc,char **argv)
+@@ -175,8 +188,15 @@ main(int argc,char **argv)
  	width = fwidth * width + 4;
  	height = fheight * num_apps + 4;
  
 -	w1 = GrNewWindowEx(GR_WM_PROPS_NOAUTOMOVE, "Start", GR_ROOT_WINDOW_ID,
++#if NUGGET
++	/* the bottom left corner (the file manager's disks are top right):
++	 * its frame adds the caption and a border above, a border below */
++	w1 = GrNewWindowEx(GR_WM_PROPS_NOAUTOMOVE|NX_FIXEDSIZE, "Start", GR_ROOT_WINDOW_ID,
++		4, si.rows - height - 26, width, height, WHITE);
++#else
 +	w1 = GrNewWindowEx(GR_WM_PROPS_NOAUTOMOVE|NX_FIXEDSIZE, "Start", GR_ROOT_WINDOW_ID,
  		si.cols-width-10, 5, width, height, WHITE);
++#endif
  
  	GrSelectEvents(w1, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+ 			GR_EVENT_MASK_CLOSE_REQ);
+@@ -386,8 +406,21 @@ do_buttondown(GR_EVENT_BUTTON *ep)
+ 			app_no = num_apps - 1;
+ 		nargv[0] = Apps[app_no].app_path;
+ 		nargv[1] = NULL;
++#if NUGGET
++		/* quit: the whole desktop, as Quit Desktop does (the file manager
++		 * finishes, then the desktop script stops the server) */
++		if (!strcmp(nargv[0], "quit")) {
++			nargv[0] = "/bin/quitdesktop";
++			if (!vfork()) {
++				execv(nargv[0], nargv);
++				_exit(1);
++			}
++			return;
++		}
++#else
+ 		if (!strcmp(nargv[0], "quit"))
+ 			sigterm(SIGTERM);           /* send SIGTERM and exit */
++#endif
+ 		if (!vfork()) {
+ 			execv(nargv[0], nargv);
+ 			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
 index 70ef4c7..211cba0 100755
 --- a/src/demos/nanox/nxterm.c

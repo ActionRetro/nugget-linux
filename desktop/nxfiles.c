@@ -108,14 +108,17 @@ static void make_icons(void)
 
 	memset(icons, 0, sizeof(icons));
 
-	ic = &icons[I_FOLDER];		/* a folder: tab, body, front flap */
-	box(ic->bits, 1, 6, 12, 10);
-	box(ic->bits, 1, 9, 30, 27);
-	hline(ic->bits, 2, 29, 12);
-	fill(ic->mask, 1, 6, 12, 10);
-	fill(ic->mask, 1, 9, 30, 27);
-	for (i = 2; i < 12; i++)	/* the tab opens into the body */
-		ic->bits[9 * 2 + (i >> 4)] &= ~(0x8000 >> (i & 15));
+	ic = &icons[I_FOLDER];		/* a folder, Lisa style: a plain body, a */
+	box(ic->bits, 0, 9, 31, 27);	/* rounded tab on its top edge */
+	hline(ic->bits, 4, 11, 6);	/* the tab's top */
+	hline(ic->bits, 2, 3, 7);	/* stepping down to the body */
+	hline(ic->bits, 12, 13, 7);
+	hline(ic->bits, 1, 2, 8);
+	hline(ic->bits, 13, 14, 8);
+	fill(ic->mask, 0, 9, 31, 27);
+	fill(ic->mask, 4, 6, 11, 6);
+	fill(ic->mask, 2, 7, 13, 7);
+	fill(ic->mask, 1, 8, 14, 8);
 
 	page(&icons[I_DOC]);		/* a plain document */
 
@@ -226,6 +229,7 @@ typedef struct {
 	int readonly;
 	GR_WINDOW_ID wid;	/* its desktop icon, if shown */
 	int sel;
+	char why[64];		/* why it couldn't be read as a Mac disk */
 } Vol;
 
 static Vol vols[NVOL];
@@ -361,11 +365,17 @@ static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
 	GrSetGCUseBackground(gc, GR_FALSE);
 }
 
+/* (on white already, unselected, the white of the icon's shape needn't
+ * be drawn: one request fewer an icon) */
+static int on_white;
+
 static void draw_icon(GR_WINDOW_ID wid, int x, int y, int icon, int sel)
 {
 	GrSetGCUseBackground(gc, GR_FALSE);
-	set_fg(sel ? BLACK : WHITE);
-	GrBitmap(wid, gc, x, y, 32, 32, icons[icon].mask);
+	if (sel || !on_white) {
+		set_fg(sel ? BLACK : WHITE);
+		GrBitmap(wid, gc, x, y, 32, 32, icons[icon].mask);
+	}
 	set_fg(sel ? WHITE : BLACK);
 	GrBitmap(wid, gc, x, y, 32, 32, icons[icon].bits);
 	set_fg(BLACK);
@@ -376,8 +386,10 @@ static void draw_label(GR_WINDOW_ID wid, int cx, int y, const char *s, int sel)
 {
 	int n = strlen(s), w = text_width(s, n);
 
-	set_fg(sel ? BLACK : WHITE);
-	GrFillRect(wid, gc, cx - w / 2 - 2, y, w + 4, font_h + 1);
+	if (sel || !on_white) {
+		set_fg(sel ? BLACK : WHITE);
+		GrFillRect(wid, gc, cx - w / 2 - 2, y, w + 4, font_h + 1);
+	}
 	set_fg(sel ? WHITE : BLACK);
 	GrText(wid, gc, cx - w / 2, y, (void *)s, n, GR_TFASCII | GR_TFTOP);
 	set_fg(BLACK);
@@ -394,14 +406,18 @@ static void redraw_desk_icon(GR_WINDOW_ID wid);
 
 static int alert(const char *msg, const char *b0, const char *b1)
 {
-	int W = 320, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
+	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
 	int bx[2], by = H - 30, bw = 76, bh = 20;
 
+	/* NOAUTOMOVE: where asked, centred (else the window manager would
+	 * cascade it like a new document window) */
 	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
-			    GR_WM_PROPS_NOMOVE, "", GR_ROOT_WINDOW_ID,
-			    (512 - W) / 2, (342 - H) / 2 - 20, W, H, WHITE);
+			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, "", GR_ROOT_WINDOW_ID,
+			    /* the frame goes there: a border round it, the
+			     * caption (19) and its line above */
+			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
 	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
 	GrMapWindow(wid);
@@ -483,7 +499,7 @@ static void busy(const char *msg)
 	if (!msg)
 		return;
 	busy_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
-				 116, 150, 280, 32, WHITE);
+				 (512 - 280) / 2, (342 - 32) / 2, 280, 32, WHITE);
 	GrMapWindow(busy_wid);
 	GrRect(busy_wid, gc, 0, 0, 280, 32);
 	GrRect(busy_wid, gc, 1, 1, 278, 30);
@@ -587,11 +603,29 @@ static void load_win(Win *w)
 
 		if (!d)
 			return;
+		/* in a bin folder, the links are BusyBox's programs */
+		int bindir = !strcmp(w->path, "/bin") || !strcmp(w->path, "/sbin") ||
+			     !strcmp(w->path, "/usr/bin") || !strcmp(w->path, "/usr/sbin");
+
 		while ((de = readdir(d))) {
 			int kind;
 
 			if (de->d_name[0] == '.')
 				continue;
+			/*
+			 * What the listing says, where that's enough: each stat
+			 * makes the kernel search the folder for the name again
+			 * (romfs looks names up one entry at a time), which made
+			 * /bin, 300 entries, take seconds.
+			 */
+			if (de->d_type == DT_DIR) {
+				add_item(w, &cap, de->d_name, K_FOLDER, 0, NULL, NULL);
+				continue;
+			}
+			if (de->d_type == DT_LNK && bindir) {
+				add_item(w, &cap, de->d_name, K_APP, 0, NULL, NULL);
+				continue;
+			}
 			child_path(p, sizeof(p), v, w->path, de->d_name);
 			if (stat(p, &st) < 0)
 				continue;
@@ -655,19 +689,29 @@ static void item_pos(Win *w, int i, int *x, int *y)
 	*y = (i / c) * CELLH + 4 - w->scroll;
 }
 
-static void draw_item(Win *w, int i)
+/* an item; cleared first unless its cell is known to be white already */
+static void draw_item_on(Win *w, int i, int clear)
 {
 	int x, y;
 
 	item_pos(w, i, &x, &y);
 	if (y + CELLH <= 0 || y >= w->h)
 		return;
-	set_fg(WHITE);
-	GrFillRect(w->wid, gc, x, y, CELLW, CELLH);
+	if (clear) {
+		set_fg(WHITE);
+		GrFillRect(w->wid, gc, x, y, CELLW, CELLH);
+	}
+	on_white = !w->items[i].sel;
 	draw_icon(w->wid, x + (CELLW - 32) / 2, y, item_kind_icon(&w->items[i]),
 		  w->items[i].sel);
 	draw_label(w->wid, x + CELLW / 2, y + 34, w->items[i].label,
 		   w->items[i].sel);
+	on_white = 0;
+}
+
+static void draw_item(Win *w, int i)
+{
+	draw_item_on(w, i, 1);
 }
 
 static void draw_scrollbar(Win *w)
@@ -708,7 +752,7 @@ static void redraw_win(Win *w, int x, int y, int width, int height)
 		item_pos(w, i, &ix, &iy);
 		if (ix < x + width && ix + CELLW > x && iy < y + height &&
 		    iy + CELLH > y)
-			draw_item(w, i);
+			draw_item_on(w, i, 0);	/* the area was just cleared */
 	}
 	if (x + width > w->w - SBW)
 		draw_scrollbar(w);
@@ -746,9 +790,13 @@ static void open_win(int vol, const char *path)
 	memset(w, 0, sizeof(*w));
 	w->vol = vol;
 	strncpy(w->path, path, sizeof(w->path) - 1);
-	busy("Reading...");
+	/* (a note only for a floppy: putting it up and taking it down has the
+	 * windows under it redrawn, which costs more than reading a RAM folder) */
+	if (vols[vol].type == V_HFS)
+		busy("Reading...");
 	load_win(w);
-	busy(NULL);
+	if (vols[vol].type == V_HFS)
+		busy(NULL);
 	w->w = 5 * CELLW + SBW;
 	w->h = 3 * CELLH + 4;
 	w->order = ++order_counter;
@@ -959,12 +1007,26 @@ static void sync_vol(int i)
 }
 
 /* a disk just found in vols[i]'s drive: an HFS volume, or something else */
+/* what went wrong, as libhfs and the system say it */
+static void why(char *buf, size_t n)
+{
+	int e = errno;
+
+	snprintf(buf, n, "%s%s%s", hfs_error ? hfs_error : "",
+		 hfs_error && e ? ": " : "", e ? strerror(e) : "");
+	hfs_error = NULL;
+}
+
 static void mount_floppy(int i)
 {
 	Vol *v = &vols[i];
 	hfsvolent ve;
 
+	hfs_error = NULL;
+	errno = 0;
 	v->hv = hfs_mount(dev_of(v->drive), 0, HFS_MODE_ANY);
+	if (!v->hv)
+		why(v->why, sizeof(v->why));
 	if (v->hv && hfs_vstat(v->hv, &ve) == 0) {
 		v->state = VS_HFS;
 		v->type = V_HFS;
@@ -1043,17 +1105,23 @@ static void initialize(int i)
 	char *zero;
 	int fd, n, ok = 1;
 
-	if (!alert(v->state == VS_NUGGET ?
-		   "This is a Nugget Linux disk, not a Mac disk.\n"
-		   "Initialize it as a Mac disk? Nugget Linux\n"
-		   "on it will be erased." :
-		   "This disk isn't a Mac disk.\n"
-		   "Initialize it? Everything on it will be erased.",
-		   "Cancel", "Initialize"))
+	char msg[200];
+
+	if (v->state == VS_NUGGET)
+		snprintf(msg, sizeof(msg), "This is a Nugget Linux disk, not a Mac disk.\n"
+			 "Initialize it as a Mac disk? Nugget Linux\n"
+			 "on it will be erased.");
+	else
+		snprintf(msg, sizeof(msg), "This disk couldn't be read as a Mac disk\n"
+			 "(%.60s).\n"
+			 "Initialize it? Everything on it will be erased.", v->why);
+	if (!alert(msg, "Cancel", "Initialize"))
 		return;
 	/* a disk formatted before (an old Mac disk, a Nugget disk): just
 	 * the empty volume, in seconds */
 	busy("Initializing...");
+	hfs_error = NULL;
+	errno = 0;
 	if (hfs_format(dev_of(v->drive), 0, 0, "Untitled", 0, NULL) == 0) {
 		busy(NULL);
 		mount_floppy(i);
@@ -1061,6 +1129,7 @@ static void initialize(int i)
 	}
 	busy("Formatting the disk: a few minutes...");
 	zero = calloc(1, 8192);
+	errno = 0;
 	fd = open(dev_of(v->drive), O_WRONLY);
 	if (fd < 0 || !zero)
 		ok = 0;
@@ -1075,8 +1144,13 @@ static void initialize(int i)
 		ok = 0;
 	busy(NULL);
 	if (!ok) {
-		alert("Initializing failed. If the disk is locked,\n"
-		      "unlock it and try again.", "OK", NULL);
+		char w[64];
+
+		why(w, sizeof(w));
+		snprintf(msg, sizeof(msg), "Initializing failed (%.60s%s).\n"
+			 "If the disk is locked, unlock it and try again.",
+			 w, n < 819200 / 8192 ? ", writing" : "");
+		alert(msg, "OK", NULL);
 		return;
 	}
 	mount_floppy(i);

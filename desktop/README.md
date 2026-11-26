@@ -43,6 +43,8 @@ comes back to the shell.
   folder windows, double-click to open or run, drag to copy, move, delete or
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
   drawn from shapes in the code.
+- nxstart, the Start window: back, at the bottom left; its quit is Quit
+  Desktop. The clock no longer opens with the desktop.
 - `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
   floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
