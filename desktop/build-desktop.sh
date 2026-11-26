@@ -11,7 +11,7 @@ S=$W/nanox
 # A fresh copy of the source with our files and changes
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
-cp /desktop/nxfiles.c $S/demos/nanox/
+cp /desktop/nxfiles.c /desktop/nxdoubles.c $S/demos/nanox/
 cp /desktop/mwconfig.nugget $S/include/
 # (desktop/microwindows has our changes in place; microwindows.patch records them)
 make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR 2>&1 | grep -E "error|warning: implicit|undefined" || true
@@ -25,7 +25,7 @@ install -m 755 /desktop/quitdesktop $R/bin/quitdesktop
 # Applications)
 mkdir -p $R/apps
 for a in "Terminal:nxterm" "Clock:nxclock" "Calculator:nxcalc" "Landmine:nxmine" \
-         "Editor:nxedit" "Quit Desktop:quitdesktop"; do
+         "Editor:nxedit" "Doubles:nxdoubles" "Quit Desktop:quitdesktop"; do
   ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
 done
 ls -l $S/bin | grep -v gdb | awk 'NR>1 {printf "%s %s, ", $9, $5} END {print ""}'

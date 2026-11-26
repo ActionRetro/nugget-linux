@@ -50,6 +50,8 @@ back to the shell.
   (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
   your Macintosh." Restart jumps back into the ROM (as before; MAME doesn't
   come back from it, the real Plus is untested).
+- `nxdoubles.c`: Doubles (our own sliding-tile game): equal tiles merge
+  into their sum; arrow keys or mouse drags; in Apps.
 - `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
   floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
