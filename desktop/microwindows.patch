@@ -507,10 +507,10 @@ index ae7cbe0..02335bc 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..a1345ab 100644
+index 9e40afe..7aaa0d1 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
-@@ -18,6 +18,91 @@
+@@ -18,6 +18,105 @@
  #include "nanowm.h"
  #include "nxdraw.h"
  
@@ -524,9 +524,12 @@ index 9e40afe..a1345ab 100644
 + */
 +/*
 + * The bars beside an active title, as on the Lisa: one-pixel white gaps,
-+ * the black bars thickening towards the title. edge is the box's side, dir
-+ * -1 for the bars left of it, 1 for those right of it.
++ * the black bars thickening towards the title. edge is the first pixel
++ * outside the box (left a gap), dir -1 for the bars left of it, 1 for
++ * those right of it.
 + */
++#define LISA_BARS_W	24	/* room the bars take: 1+4+1+3+1+2+1+1+1+1+1+1, and a margin */
++
 +static void
 +lisa_bars(GR_DRAW_ID id, GR_GC_ID gc, int edge, int dir, int y)
 +{
@@ -563,32 +566,43 @@ index 9e40afe..a1345ab 100644
 +		GrFillRect(id, gc, x, y, w, CYCAPTION);
 +		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
 +		if (props & GR_WM_PROPS_CLOSEBOX) {
-+			/* document icon: a page with its top right corner folded */
++			/* close box: an X in a square */
 +			int cx = CLOSEBOX_X(w + 2 * x, x) + 1, cy = y + 3;
-+			int cw = CXCLOSEBOX - 3, ch = CYCLOSEBOX - 2;
++			int n = CXCLOSEBOX - 3;		/* square side */
 +
-+			GrLine(id, gc, cx, cy, cx + cw - 4, cy);
-+			GrLine(id, gc, cx + cw - 4, cy, cx + cw - 1, cy + 3);
-+			GrLine(id, gc, cx + cw - 4, cy, cx + cw - 4, cy + 3);
-+			GrLine(id, gc, cx + cw - 4, cy + 3, cx + cw - 1, cy + 3);
-+			GrLine(id, gc, cx + cw - 1, cy + 3, cx + cw - 1, cy + ch - 1);
-+			GrLine(id, gc, cx, cy + ch - 1, cx + cw - 1, cy + ch - 1);
-+			GrLine(id, gc, cx, cy, cx, cy + ch - 1);
++			GrRect(id, gc, cx, cy, n, n);
++			GrLine(id, gc, cx + 2, cy + 2, cx + n - 3, cy + n - 3);
++			GrLine(id, gc, cx + n - 3, cy + 2, cx + 2, cy + n - 3);
 +		}
 +		if (title && *title) {
-+			int tw, th, tb, tx, left = x + CXCLOSEBOX + 12;
++			/*
++			 * The title (with its box and bars when active) goes in the
++			 * middle of the space right of the close box: bars only if
++			 * they fit, and the title cut off at the border if it doesn't.
++			 */
++			int tw, th, tb, tx, bars = active ? LISA_BARS_W : 0;
++			int left = x + ((props & GR_WM_PROPS_CLOSEBOX) ? CXCLOSEBOX + 8 : 4);
++			int right = x + w - 4, box;
 +
 +			GrGetGCTextSize(gc, title, -1, GR_TFASCII, &tw, &th, &tb);
-+			tx = x + (w - tw) / 2;
-+			if (tx < left + (active ? 26 : 0))
-+				tx = left + (active ? 26 : 0);
++			box = active ? tw + 12 : tw;
++			if (right - left < box + 2 * bars)
++				bars = 0;
++			tx = x + (w - box) / 2;			/* centred in the window */
++			if (tx - bars < left)
++				tx = left + bars;		/* clear of the close box */
++			if (tx + box + bars > right)
++				tx = MWMAX(left + bars, right - bars - box);
 +			if (active) {
 +				/* title box (white on black) touching the lines
 +				 * above and below, bars either side */
-+				GrFillRect(id, gc, tx - 6, y, tw + 12, CYCAPTION);
-+				lisa_bars(id, gc, tx - 7, -1, y);
-+				lisa_bars(id, gc, tx + tw + 6, 1, y);	/* the box's last column */
++				GrFillRect(id, gc, tx, y, MWMIN(box, x + w - tx), CYCAPTION);
++				if (bars) {
++					lisa_bars(id, gc, tx - 1, -1, y);
++					lisa_bars(id, gc, tx + box, 1, y);
++				}
 +				GrSetGCForeground(gc, GR_RGB(255, 255, 255));
++				tx += 6;
 +			}
 +			GrText(id, gc, tx, y + CYTEXTBASE, title, -1, GR_TFASCII|GR_TFBASELINE);
 +			GrSetGCForeground(gc, GR_RGB(0, 0, 0));
@@ -602,7 +616,7 @@ index 9e40afe..a1345ab 100644
  void
  nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
  {
-@@ -125,3 +210,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+@@ -125,3 +224,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
  out:
  	GrDestroyGC(gc);
  }

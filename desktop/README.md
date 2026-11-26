@@ -11,8 +11,9 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
   under `#if NUGGET` (or `MAC_MONO01`):
   - 1 bpp framebuffer only, with the palette swapped (on the Mac, 1 = black)
   - Lisa-style window frames (white caption; the active window's title white
-    in a black box between vertical bars; a document icon at the left that
-    closes the window) and a 50% grey desktop drawn straight into the screen
+    in a black box between vertical bars, which narrow windows leave out; a
+    close box, an X in a square, at the left) and a 50% grey desktop drawn
+    straight into the screen
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
   - nxterm on legacy ptys (/dev/ptypN) with vfork; nxstart's app list
   - error messages to stderr
