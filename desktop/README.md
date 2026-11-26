@@ -21,12 +21,15 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
     lines at once when output comes faster than it can draw (it waits for
     the server to finish drawing before reading more); nxstart's app list
   - nxclock without a second hand, waking once a minute
+  - nxedit (the launcher's "editor"): 72x20, white; without a file it
+    edits /tmp/notes.txt (in RAM: the root is read-only); Command-S saves,
+    and so does its close box
   - the server runs at a higher priority than the apps (nice -5), and
     scrolls a buffered window within its buffer, not from the screen
   - error messages to stderr
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps
-  nxterm, nxclock, nxcalc, nxmine, nxtetris and nxstart (the launcher),
+  nxterm, nxclock, nxcalc, nxmine, nxedit and nxstart (the launcher),
   as bFLT programs linked against BusyBox's thread-free uClibc.
 - `mwconfig.nugget`: the Microwindows feature settings.
 - `m68kmem.S`: a 68000 `memcpy`, linked into every program ahead of

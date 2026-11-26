@@ -104,6 +104,93 @@ index d605a6c..e91ed42 100644
  	GrLine(w1, gc1,
  		midx + (((midx - 8 - midx / 10) * bsin(ls)) >> 8), 
  		midy - (((midy - 8 - midy / 10) * bcos(ls)) >> 8), 
+diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
+index 1c9acee..ebad855 100644
+--- a/src/demos/nanox/nxedit.c
++++ b/src/demos/nanox/nxedit.c
+@@ -71,12 +71,30 @@
+ #define CACHE_LINES     8
+ #define TAB_WIDTH       5
+ 
++#if NUGGET
++/*
++ * Mac Plus: 72x20 fits the screen; white, as there's no grey in 1 bpp.
++ * Started without a file (from the launcher) it edits /tmp/notes.txt:
++ * the root is read-only, /tmp is the writable place (in RAM). Command-S
++ * (Command is Ctrl) saves, and so does closing the window.
++ */
++#define TITLE           "Editor"
++#define COLS            72
++#define LINES           20
++#define DEFAULT_FILE    "/tmp/notes.txt"
++#define NX_FIXEDSIZE    GR_WM_PROPS_NORESIZE
++
++#define FGCOLOR         BLACK
++#define BGCOLOR         WHITE
++#else
+ #define TITLE           "nxedit"
+ #define COLS            80
+ #define LINES           25
++#define NX_FIXEDSIZE    0
+ 
+ #define FGCOLOR         BLACK
+ #define BGCOLOR         LTGRAY
++#endif
+ 
+ #define LEFT_MARGIN     6
+ #define TOP_MARGIN      14
+@@ -1044,7 +1062,11 @@ static void draw_status(void)
+     y = WIN_H - 4;
+ 
+     status[0] = '\0';
++#if NUGGET
++    strcat(status, "Command-S saves  ");
++#else
+     strcat(status, "nxedit ELKS swap  ");
++#endif
+     if (current_file[0] != '\0') {
+         strncat(status, current_file, sizeof(status) - strlen(status) - 1);
+     } else {
+@@ -1199,7 +1221,8 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+         k.ctrl = 1;
+     }
+ 
+-    if (k.ctrl && (ch == 's' || ch == 'S' || key == 's' || key == 'S')) {
++    /* (through a tty, Ctrl-S comes as a plain 0x13, no modifier) */
++    if ((k.ctrl && (ch == 's' || ch == 'S' || key == 's' || key == 'S')) || ch == 0x13) {
+         k.code = K_SAVE;
+         return k;
+     }
+@@ -1415,7 +1438,7 @@ static int nx_init(void)
+     WIN_W = COLS * CHAR_WIDTH;
+     WIN_H = LINES * LINE_HEIGHT;
+ 
+-    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID,
++    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | NX_FIXEDSIZE, TITLE, GR_ROOT_WINDOW_ID,
+         -1, -1, WIN_W, WIN_H, BGCOLOR);
+ 
+     if (win == 0) {
+@@ -1469,6 +1492,10 @@ int main(int argc, char **argv)
+         return 1;
+     }
+ 
++#if NUGGET
++    if (current_file[0] == '\0')
++        strcpy(current_file, DEFAULT_FILE);
++#endif
+     if (current_file[0] != '\0') {
+         load_file(current_file);
+     } else {
+@@ -1501,6 +1528,9 @@ int main(int argc, char **argv)
+             break;
+ 
+         case GR_EVENT_TYPE_CLOSE_REQ:
++#if NUGGET
++            save_file();        /* nothing asks first: keep the work */
++#endif
+             quit = 1;
+             break;
+ 
 diff --git a/src/demos/nanox/nxmine.c b/src/demos/nanox/nxmine.c
 index 8bd712b..afe6875 100644
 --- a/src/demos/nanox/nxmine.c
@@ -130,7 +217,7 @@ index 8bd712b..afe6875 100644
   
  	/*
 diff --git a/src/demos/nanox/nxstart.c b/src/demos/nanox/nxstart.c
-index deb010d..6f62155 100644
+index deb010d..9b12d72 100644
 --- a/src/demos/nanox/nxstart.c
 +++ b/src/demos/nanox/nxstart.c
 @@ -27,6 +27,11 @@
@@ -163,7 +250,7 @@ index deb010d..6f62155 100644
 +	{"clock",     PATH "nxclock"},
 +	{"calculator",PATH "nxcalc"},
 +	{"landmine",  PATH "nxmine"},
-+	{"tetris",    PATH "nxtetris"},
++	{"editor",    PATH "nxedit"},
 +#else
  	{"clock",   PATH "nxclock"},
  	{"term",    PATH "nxterm"},
