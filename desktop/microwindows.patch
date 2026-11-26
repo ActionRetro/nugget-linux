@@ -203,7 +203,7 @@ index 5eef5c0..bf8f874 100644
  	pdriver = fblinear32rgba;
  #else
 diff --git a/src/drivers/fblin1.c b/src/drivers/fblin1.c
-index 818c99e..8ef2e4a 100644
+index 818c99e..49c7082 100644
 --- a/src/drivers/fblin1.c
 +++ b/src/drivers/fblin1.c
 @@ -7,6 +7,7 @@
@@ -333,6 +333,81 @@ index 818c99e..8ef2e4a 100644
  
  	GdRasterOp((PMWIMAGEHDR)psd, gc->dstx, gc->dsty, gc->width, gc->height, gc->op,
  		(PMWIMAGEHDR)gc->srcpsd, gc->srcx, gc->srcy);
+@@ -342,6 +441,58 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
+ 	DRAWOFF;
+ }
+ 
++#if NUGGET && MW_CPU_BIG_ENDIAN
++/*
++ * Monochrome masks (text, bitmaps) a destination byte at a time: the 8
++ * source bits for each come from one 16-bit fetch and a shift. Big endian,
++ * so MSB-first words lie in memory like MSB-first bytes and one routine
++ * does both formats; srcx is a bit offset from the row's start.
++ */
++static void
++linear1_mask_mono_msb(PSD psd, PMWBLITPARMS gc)
++{
++	int dpitch = gc->dst_pitch, spitch = gc->src_pitch;
++	int w = gc->width, h = gc->height, dx = gc->dstx, sx = gc->srcx;
++	unsigned char *drow = (unsigned char *)gc->data_out + gc->dsty * dpitch;
++	const unsigned char *srow = (const unsigned char *)gc->data + gc->srcy * spitch;
++	int b0 = dx >> 3, b1 = (dx + w - 1) >> 3;
++	unsigned char lmask = 0xff >> (dx & 7);
++	unsigned char rmask = 0xff << (7 - ((dx + w - 1) & 7));
++	int fg = gc->fg_pixelval & 1, bg = gc->bg_pixelval & 1, usebg = gc->usebg;
++
++	if (b0 == b1)
++		lmask &= rmask;
++	DRAWON;
++	while (--h >= 0) {
++		unsigned char *d = drow + b0;
++		int b, s0 = sx - (dx & 7);	/* source bit for the first byte's bit 7 */
++
++		for (b = b0; b <= b1; b++, d++, s0 += 8) {
++			unsigned char m = b == b0 ? lmask : b == b1 ? rmask : 0xff;
++			unsigned char bits;
++
++			if (s0 >= 0) {
++				const unsigned char *p = srow + (s0 >> 3);
++
++				bits = (unsigned char)((((unsigned)p[0] << 8) | p[1]) >> (8 - (s0 & 7)));
++			} else
++				bits = srow[0] >> -s0;		/* only the masked-off bits are short */
++			if (usebg) {
++				unsigned char v = (fg ? bits : 0) | (bg ? (unsigned char)~bits : 0);
++
++				*d = (*d & ~m) | (v & m);
++			} else if (fg)
++				*d |= bits & m;
++			else
++				*d &= ~(bits & m);
++		}
++		drow += dpitch;
++		srow += spitch;
++	}
++	DRAWOFF;
++}
++#endif
++
+ static SUBDRIVER fblinear1_none = {
+ 	linear1_drawpixel,
+ 	linear1_readpixel,
+@@ -351,9 +502,15 @@ static SUBDRIVER fblinear1_none = {
+ 	NULL,		/* fallback blit*/
+ 	linear1_frameblit,
+ 	NULL,		/* FrameStretchBlit*/
++#if NUGGET && MW_CPU_BIG_ENDIAN
++	linear1_mask_mono_msb,		/* byte MSB */
++	linear1_convblit_copy_mask_mono_byte_lsb,
++	linear1_mask_mono_msb,		/* word MSB: the same bytes, big endian */
++#else
+ 	linear1_convblit_copy_mask_mono_byte_msb,
+ 	linear1_convblit_copy_mask_mono_byte_lsb,
+ 	linear1_convblit_copy_mask_mono_word_msb,
++#endif
+ 	NULL,		/* BlitBlendMaskAlphaByte*/
+ 	NULL,		/* BlitCopyRGBA8888*/
+ 	NULL,		/* BlitSrcOverRGBA8888*/
 diff --git a/src/drivers/osdep.c b/src/drivers/osdep.c
 index bb42531..7d61a18 100644
 --- a/src/drivers/osdep.c
@@ -419,6 +494,106 @@ index c389e46..6688380 100644
  #if MW_FEATURE_IMAGES
  #if MW_FEATURE_PALETTE
  /**
+diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
+index ee97b9f..2dec97f 100644
+--- a/src/engine/devmouse.c
++++ b/src/engine/devmouse.c
+@@ -560,6 +560,69 @@ GdSetCursor(PMWCURSOR pcursor)
+ }
+ 
+ 
++#if NUGGET
++/*
++ * The cursor on a 1 bpp screen a byte at a time (Nugget Linux, Mac Plus):
++ * GdShowCursor/GdHideCursor otherwise read and draw it a pixel at a time
++ * through the driver. Each cursor row covers up to 5 screen bytes; hiding
++ * puts back only the cursor's own pixels (drawing just beside the cursor,
++ * in the same bytes, doesn't hide it).
++ */
++static unsigned char nx_cursave[MWMAX_CURSOR_SIZE][5];
++
++/* 8 bits of an MSB-first row of n bytes from bit (-7 or more), 0 outside it */
++static unsigned char
++nx_get8(const unsigned char *row, int n, int bit)
++{
++	int i = bit >> 3;
++	unsigned v = ((i >= 0 && i < n) ? row[i] << 8 : 0) | ((i + 1 >= 0 && i + 1 < n) ? row[i + 1] : 0);
++
++	return (unsigned char)(v >> (8 - (bit & 7)));
++}
++
++static int
++nx_fast_cursor(PSD psd)
++{
++	return psd->bpp == 1 && (psd->flags & PSF_SCREEN) && psd->pitch * 8 == psd->xvirtres;
++}
++
++/* show (save, then draw) or hide (restore) the cursor at x,y..x2,y2 */
++static void
++nx_cursor(PSD psd, MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2, int show)
++{
++	int w = x2 - x + 1, rb = ((w + 15) >> 4) * 2;	/* bytes per cursor row */
++	int xb0 = x >> 3, sh = x & 7, nb = (x2 >> 3) - xb0 + 1;
++	unsigned char fgall = curfg ? 0xff : 0, bgall = curbg ? 0xff : 0;
++	int r, k;
++
++	for (r = 0; r <= y2 - y && r < MWMAX_CURSOR_SIZE; r++) {
++		const unsigned char *mrow = (const unsigned char *)cursormask + r * rb;
++		const unsigned char *crow = (const unsigned char *)cursorcolor + r * rb;
++		unsigned char *line;
++
++		if (y + r < 0 || y + r >= psd->yvirtres)
++			continue;
++		line = psd->addr + (y + r) * psd->pitch;
++		for (k = 0; k < nb && k < 5; k++) {
++			int b = xb0 + k;
++			unsigned char m;
++
++			if (b < 0 || b >= psd->pitch)
++				continue;
++			m = nx_get8(mrow, rb, k * 8 - sh);
++			if (show) {
++				unsigned char c = nx_get8(crow, rb, k * 8 - sh);
++
++				nx_cursave[r][k] = line[b];
++				/* a set color bit is drawn in curbg, as below */
++				line[b] = (line[b] & ~m) | (((c & bgall) | (~c & fgall)) & m);
++			} else
++				line[b] = (line[b] & ~m) | (nx_cursave[r][k] & m);
++		}
++	}
++}
++#endif
++
+ /**
+  * Draw the mouse pointer.  Save the screen contents underneath
+  * before drawing. Returns previous cursor state.
+@@ -590,6 +653,12 @@ GdShowCursor(PSD psd)
+ 	cursavy = curminy;
+ 	cursavx2 = curmaxx;
+ 	cursavy2 = curmaxy;
++#if NUGGET
++	if (nx_fast_cursor(psd)) {
++		nx_cursor(psd, curminx, curminy, curmaxx, curmaxy, 1);
++		return prevcursor;
++	}
++#endif
+ #if USE_VGA_XOR_CURSOR
+ 	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
+ #else
+@@ -653,6 +722,12 @@ GdHideCursor(PSD psd)
+ 
+ 	if(curvisible-- <= 0)
+ 		return prevcursor;
++#if NUGGET
++	if (nx_fast_cursor(psd)) {
++		nx_cursor(psd, cursavx, cursavy, cursavx2, cursavy2, 0);
++		return prevcursor;
++	}
++#endif
+ #if USE_VGA_XOR_CURSOR
+ 	vga_drawcursor(cursavx, cursavy, cursavy2 - cursavy + 1, cursormask);
+ #else
 diff --git a/src/engine/devpal1.c b/src/engine/devpal1.c
 index 1861554..2d35e8e 100644
 --- a/src/engine/devpal1.c
@@ -453,7 +628,7 @@ index abd632c..b471dac 100644
  void 	GdFixCursor(PSD psd);
  void    GdSetTransform(MWTRANSFORM *);
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
-index 5f31f08..8468516 100644
+index 5f31f08..c6093d4 100644
 --- a/src/include/nanowm.h
 +++ b/src/include/nanowm.h
 @@ -24,7 +24,18 @@
@@ -476,10 +651,20 @@ index 5f31f08..8468516 100644
  #if ELKS
  #define SCHEME_NUK16 1              /* 16 color nuklear! */
  #define CYCAPTION	25				/* height of caption*/
-@@ -51,6 +62,10 @@
+@@ -51,6 +62,20 @@
  #define CYFRAME		(CYBORDER*2)	/* height of frame*/
  #endif
  
++/*
++ * NUGGET: a frame's x such that its contents (CXBORDER in) start on a byte
++ * of the 1 bpp screen: copies and text are then whole bytes (memcpy).
++ */
++#if NUGGET
++#define WM_SNAPX(x)		(((((x) + CXBORDER) + 4) & ~7) - CXBORDER)
++#else
++#define WM_SNAPX(x)		(x)
++#endif
++
 +#ifndef CLOSEBOX_X
 +#define CLOSEBOX_X(w, b)	((w) - CXCLOSEBOX - (b) - 2)
 +#endif
@@ -1142,7 +1327,7 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..79a6b09 100644
+index 27dcbe8..fc81f0d 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
 @@ -127,7 +127,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
@@ -1163,3 +1348,25 @@ index 27dcbe8..79a6b09 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
+@@ -309,7 +309,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+ 
+ 	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
+ 	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
+-	  GrMoveWindow(window->wid, pos->xorig, pos->yorig);
++	  GrMoveWindow(window->wid, WM_SNAPX(pos->xorig), pos->yorig);
+ 	  GrDestroyGC(gc);
+ #endif
+ 	  free(window->data);
+diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
+index 9214904..65915da 100644
+--- a/src/nanox/wmclients.c
++++ b/src/nanox/wmclients.c
+@@ -120,6 +120,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 	}
+ #endif
+ 	/* create container window*/
++	if (style & GR_WM_PROPS_APPFRAME)
++		x = WM_SNAPX(x);
+ 	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
+ 		0, LTGRAY, BLACK);
+ 	window.wid = pid;
