@@ -2727,6 +2727,39 @@ index df1f6b450..1112f32ee 100644
  #include <asm-generic/div64.h>
  #else
  
+diff --git a/arch/m68k/include/asm/flat.h b/arch/m68k/include/asm/flat.h
+index 46379e08c..60259b4fe 100644
+--- a/arch/m68k/include/asm/flat.h
++++ b/arch/m68k/include/asm/flat.h
+@@ -6,7 +6,27 @@
+ #ifndef __M68KNOMMU_FLAT_H__
+ #define __M68KNOMMU_FLAT_H__
+ 
+-#include <asm-generic/flat.h>
++#include <linux/uaccess.h>
++#include <linux/unaligned.h>
++
++/*
++ * Relocated pointers, read and written in place: bFLT is only used without
++ * an MMU, where user memory is plain memory. (The generic versions call
++ * copy_from_user/copy_to_user, two memcpy calls per relocation, on CPUs
++ * without efficient unaligned access such as the 68000.)
++ */
++static inline int flat_get_addr_from_rp(u32 __user *rp, u32 relval, u32 flags,
++		u32 *addr)
++{
++	*addr = get_unaligned((__force u32 *)rp);
++	return 0;
++}
++
++static inline int flat_put_addr_at_rp(u32 __user *rp, u32 addr, u32 rel)
++{
++	put_unaligned(addr, (__force u32 *)rp);
++	return 0;
++}
+ 
+ #define FLAT_PLAT_INIT(regs) \
+ 	do { \
 diff --git a/arch/m68k/include/asm/irqflags.h b/arch/m68k/include/asm/irqflags.h
 index 3799a2481..72caa8c1f 100644
 --- a/arch/m68k/include/asm/irqflags.h
@@ -3854,6 +3887,77 @@ index 000000000..c9270d30b
 +	},
 +};
 +builtin_platform_driver(macplusfb_driver);
+diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
+index b5b5ca1a4..2fe8df5d5 100644
+--- a/fs/binfmt_flat.c
++++ b/fs/binfmt_flat.c
+@@ -410,6 +410,7 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 	unsigned long textpos, datapos, realdatastart;
+ 	u32 text_len, data_len, bss_len, stack_len, full_data, flags;
+ 	unsigned long len, memp, memp_size, extra, rlim;
++	bool zeroed = false;	/* data block fresh from an anonymous mmap */
+ 	__be32 __user *reloc;
+ 	u32 __user *rp;
+ 	int i, rev, relocs;
+@@ -587,6 +588,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 			(datapos + (ntohl(hdr->reloc_start) - text_len));
+ 		memp = realdatastart;
+ 		memp_size = len;
++		/* anonymous memory comes zeroed (unless MAP_UNINITIALIZED) */
++		zeroed = true;
+ 	} else {
+ 
+ 		len = text_len + data_len + extra +
+@@ -739,7 +742,34 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 	 * really an offset into the image which contains an offset into the
+ 	 * image.
+ 	 */
+-	if (flags & FLAT_FLAG_GOTPIC) {
++	if ((flags & FLAT_FLAG_GOTPIC) && !IS_ENABLED(CONFIG_MMU) &&
++	    !IS_ENABLED(CONFIG_RISCV)) {
++		/*
++		 * The same as below, in one tight loop: without an MMU the
++		 * data is plain memory, and BusyBox's GOT has thousands of
++		 * entries (a call and two user accesses each cost more than
++		 * the rest of exec on a 68000).
++		 */
++		u32 *gp = (u32 *)datapos;
++		u32 tlen = libinfo->lib_list[0].text_len;
++		u32 limit = libinfo->lib_list[0].start_brk -
++			    libinfo->lib_list[0].start_data + tlen;
++		u32 scode = libinfo->lib_list[0].start_code;
++		u32 sdata = libinfo->lib_list[0].start_data - tlen;
++
++		for (; *gp != 0xffffffff; gp++) {
++			u32 r = *gp;
++
++			if (!r)
++				continue;
++			if (r > limit) {
++				calc_reloc(r, libinfo);		/* reports, kills */
++				ret = -ENOEXEC;
++				goto err;
++			}
++			*gp = r < tlen ? r + scode : r + sdata;
++		}
++	} else if (flags & FLAT_FLAG_GOTPIC) {
+ 		rp = skip_got_header((u32 __user *) datapos);
+ 		for (; ; rp++) {
+ 			u32 addr, rp_val;
+@@ -833,7 +863,12 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 	flush_icache_user_range(start_code, end_code);
+ 
+ 	/* zero the BSS,  BRK and stack areas */
+-	if (clear_user((void __user *)(datapos + data_len), bss_len +
++	if (zeroed) {
++		/* only where the relocations were read, past the data */
++		if (clear_user((void __user *)(datapos + data_len),
++			       full_data - data_len))
++			return -EFAULT;
++	} else if (clear_user((void __user *)(datapos + data_len), bss_len +
+ 		       (memp + memp_size - stack_len -		/* end brk */
+ 		       libinfo->lib_list[0].start_brk) +	/* start brk */
+ 		       stack_len))
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 index 913630c0b..9932b796a 100644
 --- a/kernel/sched/fair.c

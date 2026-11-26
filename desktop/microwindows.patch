@@ -130,7 +130,7 @@ index deb010d..6f62155 100644
  
  	GrSelectEvents(w1, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..31cc360 100755
+index 70ef4c7..4ddbefd 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
 @@ -72,6 +72,13 @@
@@ -138,11 +138,11 @@ index 70ef4c7..31cc360 100755
  #define stdrow 25
  #define KBDBUF 1024
 +#elif NUGGET
-+/* Mac Plus: 80x23 fits the 342-line screen with the caption and the grow
-+ * strip; the read buffer is on the stack, which is 8 KB (flthdr -s in
-+ * Makefile.nugget) */
-+#define stdcol 80
-+#define stdrow 23
++/* Mac Plus: 64x20 to start (up to 80x23 fits the 342-line screen with
++ * the caption and the grow strip); the read buffer is on the stack, which
++ * is 8 KB (flthdr -s in Makefile.nugget) */
++#define stdcol 64
++#define stdrow 20
 +#define KBDBUF 1024
  #else
  #define stdcol 80
