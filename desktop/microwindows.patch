@@ -628,7 +628,7 @@ index abd632c..b471dac 100644
  void 	GdFixCursor(PSD psd);
  void    GdSetTransform(MWTRANSFORM *);
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
-index 5f31f08..c6093d4 100644
+index 5f31f08..cf808c0 100644
 --- a/src/include/nanowm.h
 +++ b/src/include/nanowm.h
 @@ -24,7 +24,18 @@
@@ -672,6 +672,24 @@ index 5f31f08..c6093d4 100644
  #if DEBUG_NANOWM
  #define Dprintf printf
  #else
+@@ -101,6 +126,7 @@ struct windowlist {
+ 	int sizing;			/* True if in the middle of a sizing request */
+ 	int close;			/* Close button pressed*/
+ 	int active;			/* Whether this window is active or not */
++	int painted;		/* NUGGET: caption last painted active (2), inactive (1), or not (0) */
+ 	void *data;			/* Data associated with this window */
+ 	struct windowlist *next; /* The next window in the list */
+ };
+@@ -139,6 +165,9 @@ void wm_client_window_destroy(win *window);
+ void wm_client_window_remap(win *window);
+ void wm_client_window_unmap(win *window);
+ void wm_redraw_ncarea(win *window);
++#if NUGGET
++void wm_activate_ncarea(win *window);
++#endif
+ 
+ int wm_exposure(GR_EVENT_EXPOSURE *event);
+ int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
 index 6d63bd0..f15f5e8 100644
 --- a/src/nanox/client.c
@@ -874,10 +892,10 @@ index ae7cbe0..02335bc 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..f2f8966 100644
+index 9e40afe..a1292f8 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
-@@ -18,6 +18,118 @@
+@@ -18,6 +18,164 @@
  #include "nanowm.h"
  #include "nxdraw.h"
  
@@ -889,6 +907,37 @@ index 9e40afe..f2f8966 100644
 + * small document icon at the left closes the window (where wmaction.c looks
 + * for the close box: CLOSEBOX_X).
 + */
++/* fill a rectangle with color, clipped to the caption's x range */
++static void
++nx_fill(GR_DRAW_ID id, GR_GC_ID gc, GR_COLOR c, int fx, int fy, int fw, int fh, int x, int w)
++{
++	if (fx < x)
++		fw -= x - fx, fx = x;
++	if (fx + fw > x + w)
++		fw = x + w - fx;
++	if (fw <= 0 || fh <= 0)
++		return;
++	GrSetGCForeground(gc, c);
++	GrFillRect(id, gc, fx, fy, fw, fh);
++}
++
++/* fill fx..fx+fw over the caption's height, except the text cell */
++static void
++nx_fill_around(GR_DRAW_ID id, GR_GC_ID gc, GR_COLOR c, int fx, int fw, int y,
++	int tcx, int tcy, int tw, int th, int x, int w)
++{
++	int top = MWMAX(tcy, y), bot = MWMIN(tcy + th, y + CYCAPTION);
++
++	if (tw <= 0 || bot <= top) {
++		nx_fill(id, gc, c, fx, y, fw, CYCAPTION, x, w);
++		return;
++	}
++	nx_fill(id, gc, c, fx, y, tcx - fx, CYCAPTION, x, w);			/* left */
++	nx_fill(id, gc, c, tcx + tw, y, fx + fw - tcx - tw, CYCAPTION, x, w);	/* right */
++	nx_fill(id, gc, c, tcx, y, tw, top - y, x, w);				/* above */
++	nx_fill(id, gc, c, tcx, bot, tw, y + CYCAPTION - bot, x, w);		/* below */
++}
++
 +/*
 + * The bars beside an active title, as on the Lisa: one-pixel white gaps,
 + * the black bars thickening towards the title. edge is the first pixel
@@ -954,38 +1003,53 @@ index 9e40afe..f2f8966 100644
 +				tx = MWMAX(left + bars, right - bars - box);
 +		}
 +
-+		GrSetGCForeground(gc, GR_RGB(255, 255, 255));
-+		GrFillRect(id, gc, x, y, w, CYCAPTION);
-+		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
-+		if (solid)
-+			GrFillRect(id, gc, x, y, w, CYCAPTION);
-+		else if (title && *title && active) {
-+			/* title box touching the lines above and below, bars beside */
-+			GrFillRect(id, gc, tx, y, MWMIN(box, x + w - tx), CYCAPTION);
-+			if (bars) {
-+				lisa_bars(id, gc, tx - 1, -1, y);
-+				lisa_bars(id, gc, tx + box, 1, y);
-+			}
-+		}
-+		if (closebox) {
-+			/* close box: a plain square, as on the Mac, with as much
-+			 * white above it as below */
-+			int n = CYCLOSEBOX - 2;
-+			int bx = CLOSEBOX_X(w + 2 * x, x) + 1, by = y + (CYCAPTION - n) / 2;
++		/*
++		 * Paint each pixel once, in its final color: the title is drawn
++		 * with its background, and the areas round it filled around it
++		 * (painting the caption white first made it flash on a Plus).
++		 */
++		{
++			GR_COLOR black = GR_RGB(0, 0, 0), white = GR_RGB(255, 255, 255);
++			GR_COLOR ground = (active && title && *title) || solid ? black : white;
++			int tcx = tx + 6, tcy = y + CYTEXTBASE - tb;	/* text cell */
++			int has = title && *title;
 +
-+			if (solid) {
-+				/* an opening in the black, the size of the box's inside */
-+				GrSetGCForeground(gc, GR_RGB(255, 255, 255));
-+				GrFillRect(id, gc, bx + 1, by + 1, n - 2, n - 2);
-+				GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++			if (!has)
++				tw = th = 0, tcx = tcy = y;
++			if (active && has && !solid) {
++				/* white either side of the title box, bars on it */
++				nx_fill(id, gc, white, x, y, tx - x, CYCAPTION, x, w);
++				nx_fill_around(id, gc, black, tx, box, y, tcx, tcy, tw, th, x, w);
++				nx_fill(id, gc, white, tx + box, y, x + w - tx - box, CYCAPTION, x, w);
++				GrSetGCForeground(gc, black);
++				if (bars) {
++					lisa_bars(id, gc, tx - 1, -1, y);
++					lisa_bars(id, gc, tx + box, 1, y);
++				}
 +			} else
-+				GrRect(id, gc, bx, by, n, n);
-+		}
-+		if (title && *title) {
-+			if (active)
-+				GrSetGCForeground(gc, GR_RGB(255, 255, 255));
-+			GrText(id, gc, tx + 6, y + CYTEXTBASE, title, -1, GR_TFASCII|GR_TFBASELINE);
-+			GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++				nx_fill_around(id, gc, ground, x, w, y, tcx, tcy, tw, th, x, w);
++			if (closebox) {
++				/* close box: a plain square, as on the Mac, with as
++				 * much white above it as below; on black, an opening */
++				int n = CYCLOSEBOX - 2;
++				int bx = CLOSEBOX_X(w + 2 * x, x) + 1, by = y + (CYCAPTION - n) / 2;
++
++				if (ground == black && !(active && has && !solid)) {
++					GrSetGCForeground(gc, white);
++					GrFillRect(id, gc, bx + 1, by + 1, n - 2, n - 2);
++				} else {
++					GrSetGCForeground(gc, black);
++					GrRect(id, gc, bx, by, n, n);
++				}
++			}
++			if (has) {
++				GrSetGCUseBackground(gc, GR_TRUE);
++				GrSetGCForeground(gc, active ? white : black);
++				GrSetGCBackground(gc, active ? black : white);
++				GrText(id, gc, tcx, y + CYTEXTBASE, title, -1, GR_TFASCII|GR_TFBASELINE);
++				GrSetGCUseBackground(gc, GR_FALSE);
++			}
++			GrSetGCForeground(gc, black);
 +		}
 +		y += CYCAPTION;
 +		GrLine(id, gc, x, y, x + w - 1, y);
@@ -996,7 +1060,7 @@ index 9e40afe..f2f8966 100644
  void
  nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
  {
-@@ -125,3 +237,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+@@ -125,3 +283,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
  out:
  	GrDestroyGC(gc);
  }
@@ -1327,10 +1391,51 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..fc81f0d 100644
+index 27dcbe8..da09c42 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
-@@ -127,7 +127,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -42,7 +42,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
+ 	return GR_FALSE;
+ }
+ 
++#if NUGGET
++static void wm_paint_ncarea(win *window, int onlyifchanged);
++
++/* the caption's active/inactive look changed (focus): repaint only if so */
++void wm_activate_ncarea(win *window)
++{
++	wm_paint_ncarea(window, 1);
++}
++
+ void wm_redraw_ncarea(win *window)
++{
++	wm_paint_ncarea(window, 0);
++}
++
++static void wm_paint_ncarea(win *window, int onlyifchanged)
++#else
++void wm_redraw_ncarea(win *window)
++#endif
+ {
+ 	GR_WINDOW_INFO info;
+ 	GR_WM_PROPERTIES props;
+@@ -74,7 +91,15 @@ void wm_redraw_ncarea(win *window)
+  	 	 */
+  		//if(active)
+  			//GrRaiseWindow(window->wid);			// FIXME
++#if NUGGET
++		/* a click sets the focus twice (frame, then client): one repaint */
++		if (!onlyifchanged || window->painted != (active ? 2 : 1)) {
++			nxPaintNCArea(window->wid, info.width, info.height, props.title, active, props.props);
++			window->painted = active ? 2 : 1;
++		}
++#else
+ 		nxPaintNCArea(window->wid, info.width, info.height, props.title, active, props.props);
++#endif
+ 	}
+ 
+ 	/* free title returned from GrGetWMProperties*/
+@@ -127,7 +152,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	    (GR_WM_PROPS_CAPTION|GR_WM_PROPS_CLOSEBOX)) {
  
  		/* Get close box rect*/
@@ -1339,7 +1444,7 @@ index 27dcbe8..fc81f0d 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -280,7 +280,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -280,7 +305,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
  		/* Get close box rect*/
@@ -1348,7 +1453,7 @@ index 27dcbe8..fc81f0d 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -309,7 +309,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -309,7 +334,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  
  	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
@@ -1370,3 +1475,31 @@ index 9214904..65915da 100644
  	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
  		0, LTGRAY, BLACK);
  	window.wid = pid;
+diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
+index 7cb683f..73ebbe9 100644
+--- a/src/nanox/wmevents.c
++++ b/src/nanox/wmevents.c
+@@ -278,7 +278,11 @@ int wm_chld_update(GR_EVENT_UPDATE *event)
+ 
+ 	if(window->type == WINDOW_TYPE_CONTAINER) {
+ 		if (event->utype == GR_UPDATE_ACTIVATE)
++#if NUGGET
++			wm_activate_ncarea(window);
++#else
+ 			wm_redraw_ncarea(window);
++#endif
+ 		return 1;				/* eat event*/
+ 	}
+ 
+diff --git a/src/nanox/wmutil.c b/src/nanox/wmutil.c
+index 5af65d6..ae1b741 100644
+--- a/src/nanox/wmutil.c
++++ b/src/nanox/wmutil.c
+@@ -51,6 +51,7 @@ int wm_add_window (win * window)
+ 	w->type = window->type;
+ 	w->sizing = GR_FALSE;	/* window->sizing*/
+ 	w->active = window->active;
++	w->painted = 0;
+ 	w->clientid = window->clientid;
+ 	w->data = window->data;
+ 	w->next = windows;

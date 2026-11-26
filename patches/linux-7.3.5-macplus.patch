@@ -27,10 +27,10 @@ index 000000000..6d01e3a82
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..04bea0c7d
+index 000000000..6627f2ea0
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,246 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -57,9 +57,6 @@ index 000000000..04bea0c7d
 +#define MACPLUS_CONSOLE_BAUD	0
 +
 +/* VIA timer 1 in free-running mode gives the system tick. */
-+unsigned int macplus_tick_late_max, macplus_tick_late_sum, macplus_tick_late_n;
-+unsigned int macplus_tick_late_5ms, macplus_tick_late_skip;
-+unsigned long macplus_tick_late_pc;
 +#define VIA_T1_LATCH	(VIA_CLOCK_HZ / HZ - 2)
 +#define VIA_T1_PERIOD	(VIA_T1_LATCH + 2)
 +static unsigned int macplus_ticks_lost;
@@ -93,7 +90,6 @@ index 000000000..04bea0c7d
 +
 +	if (wraps > 1)
 +		macplus_ticks_lost += wraps - 1;
-+	macplus_tick_late_skip = 1;
 +}
 +
 +static irqreturn_t macplus_via_isr(int irq, void *dev_id)
@@ -104,44 +100,9 @@ index 000000000..04bea0c7d
 +		return IRQ_NONE;
 +
 +	if (ifr & VIA_INT_T1) {
-+		static unsigned int beat;
-+		u8 hi = VIA_T1CH, lo = VIA_T1CL;	/* reading T1C-L clears the flag */
-+		u8 hi2 = VIA_T1CH;
-+		unsigned int left, late;
-+
-+		/*
-+		 * How long since T1 underflowed (it counts down from the latch):
-+		 * how long interrupts were held off. The watch report prints it.
-+		 */
-+		if (hi2 != hi)
-+			lo = 0xff;
-+		left = (hi2 << 8) | lo;
-+		late = left <= VIA_T1_LATCH ? VIA_T1_LATCH - left : 0;
-+		/* the watch report itself, drawn in the previous tick, doesn't count */
-+		if (macplus_tick_late_skip) {
-+			macplus_tick_late_skip = 0;
-+			late = 0;
-+		}
-+		if (late > macplus_tick_late_max) {
-+			struct pt_regs *r = get_irq_regs();
-+
-+			macplus_tick_late_max = late;
-+			macplus_tick_late_pc = r ? r->pc : 0;
-+		}
-+		if (late > VIA_CLOCK_HZ / 200)		/* > 5 ms */
-+			macplus_tick_late_5ms++;
-+		macplus_tick_late_sum += late;
-+		macplus_tick_late_n++;
++		(void)VIA_T1CL;			/* reading T1C-L clears the flag */
 +		legacy_timer_tick(1 + macplus_ticks_lost);
 +		macplus_ticks_lost = 0;
-+		/* Heartbeat in the top-right corner until fbcon has the screen. */
-+		if (++beat >= HZ) {
-+			beat = 0;
-+			if (macplus_screen_console_active()) {
-+				macplus_screen_mark(MACPLUS_SCREEN_STRIDE - 1);
-+				macplus_boot_watchdog();
-+			}
-+		}
 +	}
 +	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
 +		macplus_kbd_interrupt();	/* SR access clears the flag */
@@ -242,7 +203,6 @@ index 000000000..04bea0c7d
 +
 +	mach_sched_init = macplus_sched_init;
 +	mach_reset = macplus_reset;
-+	macplus_screen_mark(0);
 +}
 +
 +static struct resource macplus_scc_res[] = {
@@ -319,10 +279,10 @@ index 000000000..04bea0c7d
 +late_initcall(macplus_seed_random);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
-index 000000000..a41f448b2
+index 000000000..3c36437ac
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/early.c
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,195 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
@@ -422,22 +382,6 @@ index 000000000..a41f448b2
 +}
 +
 +/*
-+ * Invert an 8x8 block along the top row of the screen. Lets us see how far
-+ * boot got on a real Plus with nothing on the serial port.
-+ */
-+void macplus_screen_mark(unsigned int n)
-+{
-+	/* The screen sits just below the top of physical RAM (4 MB). */
-+	volatile u8 *fb = (volatile u8 *)(0x400000 - MACPLUS_SCREEN_OFFSET);
-+	unsigned int row;
-+
-+	if (n >= MACPLUS_SCREEN_STRIDE)
-+		return;
-+	for (row = 0; row < 8; row++)
-+		fb[row * MACPLUS_SCREEN_STRIDE + n] ^= 0xFF;
-+}
-+
-+/*
 + * Early screen console: kernel messages on the Plus screen from the first
 + * printk until the framebuffer console takes over (~20 s later on a Plus).
 + * Without it, a real Plus shows nothing but the loader's screen in that
@@ -515,10 +459,6 @@ index 000000000..a41f448b2
 +
 +static bool scr_active;
 +
-+bool macplus_screen_console_active(void)
-+{
-+	return scr_active;
-+}
 +
 +void __init macplus_screen_console_start(void)
 +{
@@ -538,110 +478,6 @@ index 000000000..a41f448b2
 +		unregister_console(&macplus_screen_console);
 +}
 +
-+/*
-+ * Boot watchdog: while the early screen console is up (normally ~35 s on a
-+ * real Plus), every 10 s print where the CPU is and what every task is
-+ * waiting on, straight to the screen (not via printk, in case printk is
-+ * what's stuck). Called once a second from the timer interrupt.
-+ * Addresses map to functions with the build's System.map.
-+ */
-+#include <linux/sched/signal.h>
-+#include <linux/sched/debug.h>
-+#include <linux/sched/task_stack.h>
-+#include <linux/kernel_stat.h>
-+#include <linux/interrupt.h>
-+#include <linux/math64.h>
-+#include <asm/irq_regs.h>
-+#include <asm/sections.h>
-+
-+static void scr_printf(const char *fmt, ...)
-+{
-+	char buf[112];
-+	va_list ap;
-+	int n;
-+
-+	va_start(ap, fmt);
-+	n = vscnprintf(buf, sizeof(buf), fmt, ap);
-+	va_end(ap);
-+	scr_write(NULL, buf, n);
-+}
-+
-+static bool scr_is_text(unsigned long a)
-+{
-+	return (a >= (unsigned long)_stext && a < (unsigned long)_etext) ||
-+	       (a >= (unsigned long)_sinittext && a < (unsigned long)_einittext);
-+}
-+
-+/*
-+ * The first few kernel-text addresses on a task's stack, innermost first:
-+ * a crude backtrace (stale words can show up too). Works for runnable
-+ * tasks, where wchan is no help. Reads only, takes no locks.
-+ */
-+static void scr_stack(char *buf, size_t len, struct task_struct *t,
-+		      unsigned long sp, int max)
-+{
-+	unsigned long top = (unsigned long)task_stack_page(t) + THREAD_SIZE;
-+	unsigned long *p;
-+	int o = strlen(buf);
-+
-+	if (sp & 1 || sp < (unsigned long)task_stack_page(t) || sp >= top)
-+		return;
-+	for (p = (unsigned long *)sp; (unsigned long)p < top && max; p++)
-+		if (scr_is_text(*p)) {
-+			o += scnprintf(buf + o, len - o, " %lx", *p);
-+			max--;
-+		}
-+}
-+
-+void macplus_boot_watchdog(void)
-+{
-+	static unsigned int secs;
-+	struct pt_regs *regs = get_irq_regs();
-+	struct task_struct *g, *t;
-+	char st[64];
-+	int i;
-+
-+	if (!scr_active || ++secs % 10)
-+		return;
-+	scr_printf("[watch %us] j=%lu pc=%08lx sr=%04x in %s\n", secs, jiffies,
-+		   regs ? regs->pc : 0, regs ? regs->sr : 0, current->comm);
-+	/* Softirqs run so far, by type: HI TIMER NTX NRX BLK IRQP TASKLET SCHED HRT RCU */
-+	scnprintf(st, sizeof(st), " ");
-+	for (i = 0; i < NR_SOFTIRQS; i++)
-+		scnprintf(st + strlen(st), sizeof(st) - strlen(st), " %u",
-+			  kstat_softirqs_cpu(i, 0));
-+	scr_printf(" softirq%s\n", st);
-+	/* Timer interrupt lateness (= longest interrupts-off stretch), in us */
-+	scr_printf(" tick late: max %u us at %lx, avg %u us, %u of %u >5ms\n",
-+		   macplus_tick_late_max * 1277 / 1000, macplus_tick_late_pc,
-+		   macplus_tick_late_n ? macplus_tick_late_sum / macplus_tick_late_n * 1277 / 1000 : 0,
-+		   macplus_tick_late_5ms, macplus_tick_late_n);
-+	macplus_tick_late_max = macplus_tick_late_sum = macplus_tick_late_n = 0;
-+	macplus_tick_late_5ms = 0;
-+	macplus_tick_late_skip = 1;
-+	/*
-+	 * Per task: state, CPU time used (ms, tick-resolution sched_clock),
-+	 * context switches, then a stack scan. wchan isn't used: for a
-+	 * runnable task it's 0, and get_wchan takes pi_lock with
-+	 * spin_lock_irq, which re-enables interrupts inside this (timer)
-+	 * interrupt and makes the VIA interrupt storm.
-+	 */
-+	for_each_process_thread(g, t) {
-+		st[0] = 0;
-+		if (t == current) {
-+			if (regs) {
-+				scnprintf(st, sizeof(st), " *%lx", regs->pc);
-+				scr_stack(st, sizeof(st), t, (unsigned long)regs, 4);
-+			}
-+		} else {
-+			scr_stack(st, sizeof(st), t, t->thread.ksp, 5);
-+		}
-+		scr_printf(" %-12s %c %6ums %5lu%s\n", t->comm,
-+			   task_state_to_char(t),
-+			   (unsigned int)div_u64(t->se.sum_exec_runtime, 1000000),
-+			   t->nvcsw + t->nivcsw, st);
-+	}
-+}
 diff --git a/arch/m68k/68000/macplus/fault.S b/arch/m68k/68000/macplus/fault.S
 new file mode 100644
 index 000000000..bec8bebd1
@@ -2716,10 +2552,10 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
-index 000000000..f41850869
+index 000000000..645e7cdc7
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_defconfig
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,84 @@
 +CONFIG_DEFAULT_HOSTNAME="macplus"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -2800,6 +2636,10 @@ index 000000000..f41850869
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
 +CONFIG_BOOTPARAM_STRING="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1"
++# Speed on a 68000: don't zero every stack variable in every kernel call,
++# and no syscall filtering (nothing here uses it)
++CONFIG_INIT_STACK_NONE=y
++# CONFIG_SECCOMP is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
 index 000000000..391edca1a
@@ -2910,10 +2750,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..484299a7a
+index 000000000..d66301ee7
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,128 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -3010,11 +2850,8 @@ index 000000000..484299a7a
 +void macplus_scc_early_init(unsigned int baud);
 +void macplus_scc_putc(char c);
 +int macplus_scc_getc_poll(void);
-+void macplus_screen_mark(unsigned int n);
 +void macplus_screen_console_start(void);
 +void macplus_screen_console_stop(void);
-+bool macplus_screen_console_active(void);
-+void macplus_boot_watchdog(void);
 +void macplus_boot_cmdline(char *cmd, int size);
 +/* Mouse (mouse.c): steps counted by the SCC's handler, reported at VBL. */
 +void macplus_mouse_step(int chan, u8 rr0_latched, u8 rr0_now);
@@ -3022,10 +2859,6 @@ index 000000000..484299a7a
 +void macplus_prof_sample(void);
 +void macplus_scc_mouse(bool on, bool *dcd_a, bool *dcd_b);
 +void macplus_scc_mouse_poll(void);	/* DCD interrupts on/off */
-+/* Timer-interrupt lateness in VIA ticks (1.2766 us), for the watch report. */
-+extern unsigned int macplus_tick_late_max, macplus_tick_late_sum, macplus_tick_late_n;
-+extern unsigned int macplus_tick_late_5ms, macplus_tick_late_skip;
-+extern unsigned long macplus_tick_late_pc;
 +/* For code that must mask interrupts for longer than one tick. */
 +unsigned int macplus_tick_mark(void);
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
@@ -3104,6 +2937,50 @@ index 15278a952..c1575e683 100644
  
  ifndef CONFIG_GENERIC_CSUM
  lib-y	+= checksum.o
+diff --git a/arch/m68k/lib/memcpy.c b/arch/m68k/lib/memcpy.c
+index c1e2dfb20..4f80b0ab9 100644
+--- a/arch/m68k/lib/memcpy.c
++++ b/arch/m68k/lib/memcpy.c
+@@ -43,7 +43,17 @@ void *memcpy(void *to, const void *from, size_t n)
+ 	if (temp) {
+ 		long *lto = to;
+ 		const long *lfrom = from;
+-#if defined(CONFIG_M68000) || defined(CONFIG_COLDFIRE)
++#if defined(CONFIG_M68000)
++		/* unrolled: the loop costs about as much as each move */
++		for (; temp >= 8; temp -= 8) {
++			*lto++ = *lfrom++; *lto++ = *lfrom++;
++			*lto++ = *lfrom++; *lto++ = *lfrom++;
++			*lto++ = *lfrom++; *lto++ = *lfrom++;
++			*lto++ = *lfrom++; *lto++ = *lfrom++;
++		}
++		for (; temp; temp--)
++			*lto++ = *lfrom++;
++#elif defined(CONFIG_COLDFIRE)
+ 		for (; temp; temp--)
+ 			*lto++ = *lfrom++;
+ #else
+diff --git a/arch/m68k/lib/memset.c b/arch/m68k/lib/memset.c
+index 8a7639f0a..bf02437b7 100644
+--- a/arch/m68k/lib/memset.c
++++ b/arch/m68k/lib/memset.c
+@@ -32,7 +32,15 @@ void *memset(void *s, int c, size_t count)
+ 	temp = count >> 2;
+ 	if (temp) {
+ 		long *ls = s;
+-#if defined(CONFIG_M68000) || defined(CONFIG_COLDFIRE)
++#if defined(CONFIG_M68000)
++		/* unrolled: the loop costs about as much as each store */
++		for (; temp >= 8; temp -= 8) {
++			*ls++ = c; *ls++ = c; *ls++ = c; *ls++ = c;
++			*ls++ = c; *ls++ = c; *ls++ = c; *ls++ = c;
++		}
++		for (; temp; temp--)
++			*ls++ = c;
++#elif defined(CONFIG_COLDFIRE)
+ 		for (; temp; temp--)
+ 			*ls++ = c;
+ #else
 diff --git a/arch/m68k/lib/muldi3.c b/arch/m68k/lib/muldi3.c
 new file mode 100644
 index 000000000..1a86053ca
