@@ -1098,10 +1098,112 @@ index c389e46..42af13c 100644
  #if MW_FEATURE_PALETTE
  /**
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
-index ee97b9f..2dec97f 100644
+index ee97b9f..2260b15 100644
 --- a/src/engine/devmouse.c
 +++ b/src/engine/devmouse.c
-@@ -560,6 +560,69 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -157,7 +157,68 @@ MWCURSOR cursor_sm = {
+ #else   /* !USE_SMALL_CURSOR */
+ 
+ /* Full size 16x16 cursors */
+-#if USE_VGA_XOR_CURSOR
++#if NUGGET
++/*
++ * Nugget Linux: a black arrow with a 1-pixel white halo (# black, . white):
++ * crisp on the desktop's 50-percent grey, where a black outline would merge
++ * with the dither. Hot spot at the tip.
++ * ...
++ * .#..
++ * .##..
++ * .###..
++ * .####..
++ * .#####..
++ * .######..
++ * .#######..
++ * .########..
++ * .#########.
++ * .#####.....
++ * .##.##..
++ * .#...##.
++ * ... .##..
++ *     ..##.
++ *      ....
++ */
++MWCURSOR cursor_lg = {
++    16, 16, 1, 1, WHITE, BLACK,
++    {   /* black: the arrow */
++        MASK(_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,_,_,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,_,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,X,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,X,X,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,X,X,X,_,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,X,X,X,X,_,_,_,_,_,_),
++        MASK(_,X,X,X,X,X,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,X,_,X,X,_,_,_,_,_,_,_,_,_,_),
++        MASK(_,X,_,_,_,X,X,_,_,_,_,_,_,_,_,_),
++        MASK(_,_,_,_,_,X,X,_,_,_,_,_,_,_,_,_),
++        MASK(_,_,_,_,_,_,X,X,_,_,_,_,_,_,_,_),
++        MASK(_,_,_,_,_,_,_,_,_,_,_,_,_,_,_,_),
++    },
++    {   /* the arrow and its white halo */
++        MASK(X,X,X,_,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,_,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,_,_,_,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,_,_,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,_,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,X,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,X,X,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,X,X,X,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,X,X,X,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,X,X,X,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,X,X,X,X,X,_,_,_,_,_,_,_,_),
++        MASK(X,X,X,_,X,X,X,X,X,_,_,_,_,_,_,_),
++        MASK(_,_,_,_,X,X,X,X,X,_,_,_,_,_,_,_),
++        MASK(_,_,_,_,_,X,X,X,X,_,_,_,_,_,_,_),
++    }
++};
++#elif USE_VGA_XOR_CURSOR
+ MWCURSOR cursor_lg = {
+     11, 16, 0, 0, WHITE, BLACK,
+     {
+@@ -491,6 +552,12 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
+ 	return 1;
+ }
+ 
++#if NUGGET
++static int nx_fast_cursor(PSD psd);
++static void nx_cursor_move(PSD psd, MWCOORD ox, MWCOORD oy, MWCOORD ox2,
++			   MWCOORD oy2, MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2);
++#endif
++
+ /**
+  * Set the cursor position.
+  *
+@@ -512,6 +579,18 @@ GdMoveCursor(MWCOORD newx, MWCOORD newy)
+ 	curminy += shifty;
+ 	curmaxy += shifty;
+ 
++#if NUGGET
++	/* shown: moved in one pass, no moment without a cursor */
++	if (curvisible == 1 && nx_fast_cursor(&scrdev)) {
++		nx_cursor_move(&scrdev, cursavx, cursavy, cursavx2, cursavy2,
++			       curminx, curminy, curmaxx, curmaxy);
++		cursavx = curminx;
++		cursavy = curminy;
++		cursavx2 = curmaxx;
++		cursavy2 = curmaxy;
++		return;
++	}
++#endif
+ 	/* Restore the screen under the mouse pointer*/
+ 	GdHideCursor(&scrdev);
+ 
+@@ -560,6 +639,115 @@ GdSetCursor(PMWCURSOR pcursor)
  }
  
  
@@ -1113,7 +1215,10 @@ index ee97b9f..2dec97f 100644
 + * puts back only the cursor's own pixels (drawing just beside the cursor,
 + * in the same bytes, doesn't hide it).
 + */
-+static unsigned char nx_cursave[MWMAX_CURSOR_SIZE][5];
++/* what's under the cursor: two, used in turn (see nx_cursor_move) */
++static unsigned char nx_cursaves[2][MWMAX_CURSOR_SIZE][5];
++static int nx_cursave_cur;
++#define nx_cursave nx_cursaves[nx_cursave_cur]
 +
 +/* 8 bits of an MSB-first row of n bytes from bit (-7 or more), 0 outside it */
 +static unsigned char
@@ -1131,47 +1236,90 @@ index ee97b9f..2dec97f 100644
 +	return psd->bpp == 1 && (psd->flags & PSF_SCREEN) && psd->pitch * 8 == psd->xvirtres;
 +}
 +
-+/* show (save, then draw) or hide (restore) the cursor at x,y..x2,y2 */
++/*
++ * One row (r) of the cursor at x,y..x2: show it (save the screen under
++ * it in save[r], then draw it) or hide it (put back what save[r] holds).
++ */
 +static void
-+nx_cursor(PSD psd, MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2, int show)
++nx_cursor_row(PSD psd, unsigned char (*save)[5], MWCOORD x, MWCOORD y,
++	      MWCOORD x2, int r, int show)
 +{
 +	int w = x2 - x + 1, rb = ((w + 15) >> 4) * 2;	/* bytes per cursor row */
 +	int xb0 = x >> 3, sh = x & 7, nb = (x2 >> 3) - xb0 + 1;
 +	unsigned char fgall = curfg ? 0xff : 0, bgall = curbg ? 0xff : 0;
-+	int r, k;
++	const unsigned char *mrow = (const unsigned char *)cursormask + r * rb;
++	const unsigned char *crow = (const unsigned char *)cursorcolor + r * rb;
++	unsigned char *line;
++	int k;
 +
-+	for (r = 0; r <= y2 - y && r < MWMAX_CURSOR_SIZE; r++) {
-+		const unsigned char *mrow = (const unsigned char *)cursormask + r * rb;
-+		const unsigned char *crow = (const unsigned char *)cursorcolor + r * rb;
-+		unsigned char *line;
++	if (r < 0 || r >= MWMAX_CURSOR_SIZE || y + r < 0 || y + r >= psd->yvirtres)
++		return;
++	line = psd->addr + (y + r) * psd->pitch;
++	for (k = 0; k < nb && k < 5; k++) {
++		int b = xb0 + k;
++		unsigned char m;
 +
-+		if (y + r < 0 || y + r >= psd->yvirtres)
++		if (b < 0 || b >= psd->pitch)
 +			continue;
-+		line = psd->addr + (y + r) * psd->pitch;
-+		for (k = 0; k < nb && k < 5; k++) {
-+			int b = xb0 + k;
-+			unsigned char m;
++		m = nx_get8(mrow, rb, k * 8 - sh);
++		if (show) {
++			unsigned char c = nx_get8(crow, rb, k * 8 - sh);
 +
-+			if (b < 0 || b >= psd->pitch)
-+				continue;
-+			m = nx_get8(mrow, rb, k * 8 - sh);
-+			if (show) {
-+				unsigned char c = nx_get8(crow, rb, k * 8 - sh);
-+
-+				nx_cursave[r][k] = line[b];
-+				/* a set color bit is drawn in curbg, as below */
-+				line[b] = (line[b] & ~m) | (((c & bgall) | (~c & fgall)) & m);
-+			} else
-+				line[b] = (line[b] & ~m) | (nx_cursave[r][k] & m);
-+		}
++			save[r][k] = line[b];
++			/* a set color bit is drawn in curbg, as below */
++			line[b] = (line[b] & ~m) | (((c & bgall) | (~c & fgall)) & m);
++		} else
++			line[b] = (line[b] & ~m) | (save[r][k] & m);
 +	}
++}
++
++/* show (save, then draw) or hide (restore) the cursor at x,y..x2,y2 */
++static void
++nx_cursor(PSD psd, MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2, int show)
++{
++	int r;
++
++	for (r = 0; r <= y2 - y && r < MWMAX_CURSOR_SIZE; r++)
++		nx_cursor_row(psd, nx_cursave, x, y, x2, r, show);
++}
++
++/*
++ * Move the (shown) cursor from ox,oy to x,y in one pass down the screen:
++ * on each row, the old cursor's pixels put back, then the new one's saved
++ * and drawn. The cursor is never off the screen as a whole, as it is when
++ * hidden and then shown again: that flickered. The new saves go in the
++ * other buffer, as the old cursor's are still wanted further down when it
++ * moves up.
++ */
++static void
++nx_cursor_move(PSD psd, MWCOORD ox, MWCOORD oy, MWCOORD ox2, MWCOORD oy2,
++	       MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2)
++{
++	unsigned char (*old)[5] = nx_cursaves[nx_cursave_cur];
++	unsigned char (*new)[5] = nx_cursaves[nx_cursave_cur ^ 1];
++	MWCOORD top = MWMIN(oy, y), bottom = MWMAX(oy2, y2), row;
++
++	/* on the screen only (before it's first placed, the cursor is at the
++	 * smallest coordinate there is) */
++	if (top < 0)
++		top = 0;
++	if (bottom >= psd->yvirtres)
++		bottom = psd->yvirtres - 1;
++
++	for (row = top; row <= bottom; row++) {
++		if (row >= oy && row <= oy2)
++			nx_cursor_row(psd, old, ox, oy, ox2, row - oy, 0);
++		if (row >= y && row <= y2)
++			nx_cursor_row(psd, new, x, y, x2, row - y, 1);
++	}
++	nx_cursave_cur ^= 1;
 +}
 +#endif
 +
  /**
   * Draw the mouse pointer.  Save the screen contents underneath
   * before drawing. Returns previous cursor state.
-@@ -590,6 +653,12 @@ GdShowCursor(PSD psd)
+@@ -590,6 +778,12 @@ GdShowCursor(PSD psd)
  	cursavy = curminy;
  	cursavx2 = curmaxx;
  	cursavy2 = curmaxy;
@@ -1184,7 +1332,7 @@ index ee97b9f..2dec97f 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
  #else
-@@ -653,6 +722,12 @@ GdHideCursor(PSD psd)
+@@ -653,6 +847,12 @@ GdHideCursor(PSD psd)
  
  	if(curvisible-- <= 0)
  		return prevcursor;

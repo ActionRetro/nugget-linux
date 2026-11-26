@@ -30,6 +30,9 @@ comes back to the shell.
     every request, which cost more than it gained.)
   - a new window is framed by the window manager before it's drawn, so
     it's drawn once (it was drawn bare on the desktop first, then again)
+  - the pointer: a black arrow with a white halo (crisp on the grey), moved
+    in one pass down the screen (the old one put back and the new one drawn
+    row by row: never a moment without a pointer, which flickered)
   - dragging or resizing a window shows only an outline until the button
     is let go (OUTLINE_MOVE), drawn as on the Mac through the desktop's
     grey pattern: solid over the desktop, dotted over windows (a plain
