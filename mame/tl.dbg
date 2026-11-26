@@ -1,0 +1,13 @@
+bpset 5620,1,{temp0=totalcycles; temp1=1; g}
+bpset 0003c694,temp1,{logerror "update_wall_time %d\n",totalcycles-temp0; g}
+bpset 0003b37a,temp1,{logerror "__timekeeping_advance.constprop.0 %d\n",totalcycles-temp0; g}
+bpset 0003b206,temp1,{logerror "accumulate_nsecs_to_secs.constprop.0 %d\n",totalcycles-temp0; g}
+bpset 0003cf6a,temp1,{logerror "ntp_tick_length %d\n",totalcycles-temp0; g}
+bpset 0003b042,temp1,{logerror "timekeeping_update_from_shadow.constprop.0 %d\n",totalcycles-temp0; g}
+bpset 0003ad5e,temp1,{logerror "tk_update_leap_state.constprop.0 %d\n",totalcycles-temp0; g}
+bpset 0003aada,temp1,{logerror "update_fast_timekeeper %d\n",totalcycles-temp0; g}
+bpset 000e03fe,temp1,{logerror "memcpy %d\n",totalcycles-temp0; g}
+bpset 00038d7a,temp1,{logerror "update_process_times %d\n",totalcycles-temp0; g}
+bpset 55da,temp1,{temp1=0; logerror "END %d\n",totalcycles-temp0; g}
+bpset 55fa,temp1,{temp1=0; logerror "END %d\n",totalcycles-temp0; g}
+g

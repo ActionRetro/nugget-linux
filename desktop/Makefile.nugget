@@ -1,0 +1,65 @@
+# Nano-X for Nugget Linux (Mac Plus, m68k uClinux, bFLT), after Makefile.elks.
+# build-desktop.sh copies this into the Microwindows src/ tree and runs it:
+#   make -f Makefile.nugget CROSS=m68k-macplus-uclinux-uclibc-
+# The server (bin/nano-X) has the nanowm window manager built in; clients
+# link with lib/libnano-X.a and talk to it over a Unix socket.
+CROSS   ?= m68k-macplus-uclinux-uclibc-
+CC      = $(CROSS)gcc
+AR      = $(CROSS)ar
+FLTHDR  ?= flthdr
+# BusyBox's thread-free uClibc with small stdio buffers (docker/build-uclibc.sh)
+SYSROOT ?= /home/build/work/sysroot-bb
+
+# as BusyBox (userland/build-userland.sh): data through a5, 68000 only
+CFLAGS  = --sysroot=$(SYSROOT) -Os -m68000 -msep-data -fno-common -ffunction-sections -fdata-sections
+CFLAGS += -DLINUX=1 -DUNIX=1 -DNDEBUG=1 -DNONETWORK=0 -DMW_CPU_BIG_ENDIAN=1 -DNUGGET=1
+CFLAGS += -DMWCONFIG_FILE='"mwconfig.nugget"'
+CFLAGS += -DMWPIXEL_FORMAT=MWPF_PALETTE -DSCREEN_PIXTYPE=MWPF_PALETTE
+CFLAGS += -DSCREEN_WIDTH=512 -DSCREEN_HEIGHT=342
+CFLAGS += -Iinclude -Wno-unused-variable -Wno-unused-but-set-variable
+CFLAGS += -Wno-missing-field-initializers -Wno-implicit-function-declaration
+LDFLAGS = --sysroot=$(SYSROOT) -m68000 -msep-data -Wl,-elf2flt -Wl,-move-rodata -Wl,--gc-sections
+# libgcc's divide and multiply call each other with 16-bit branches: pull
+# them all in at once, so that the C library can't end up between them.
+LDFLAGS += -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3
+
+DRIVERS = drivers/scr_fb.o drivers/fb.o drivers/fblin1.o drivers/genmem.o drivers/genfont.o
+DRIVERS += drivers/mou_devmice.o drivers/kbd_tty.o drivers/rasterops.o
+DRIVERS += fonts/compiled/winFreeSansSerif11x13.o fonts/compiled/X6x13.o
+NANOX = nanox/srvmain.o nanox/srvfunc.o nanox/srvutil.o nanox/srvevent.o \
+	nanox/nxutil.o nanox/nxdraw.o nanox/nxpaintnc.o nanox/srvclip1.o
+NANOX += nanox/wmaction.o nanox/wmclients.o nanox/wmevents.o nanox/wmutil.o
+ENGINE = engine/devdraw.o engine/devmouse.o engine/devkbd.o engine/devclip1.o \
+	engine/devopen.o engine/devfont.o engine/devlist.o engine/devblit.o \
+	engine/devpal1.o engine/devpal2.o engine/devpal4.o engine/devpal8.o
+
+CLIENT = nanox/client.o nanox/nxproto.o nanox/nxutil.o drivers/osdep.o
+SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o
+
+# Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
+# screen in static data, not on the stack.
+APPS = nxclock nxcalc nxmine nxtetris nxterm nxstart
+BINS = bin/nano-X $(addprefix bin/,$(APPS))
+
+all: $(BINS)
+
+lib/libnano-X.a: $(CLIENT)
+	@mkdir -p lib
+	$(AR) rc $@ $^
+
+# (bin/*.gdb: elf2flt's ELF copies, with symbols: for profiling)
+bin/nano-X: $(SERVER)
+	@mkdir -p bin
+	$(CC) $(LDFLAGS) -o $@ $^
+	$(FLTHDR) -s 16384 $@ >/dev/null
+
+bin/%: demos/nanox/%.o lib/libnano-X.a
+	@mkdir -p bin
+	$(CC) $(LDFLAGS) -o $@ $^
+	$(FLTHDR) -s 8192 $@ >/dev/null
+
+clean:
+	rm -f lib/*.a $(BINS) nanox/*.o engine/*.o drivers/*.o demos/nanox/*.o fonts/compiled/*.o
+
+# keep the demo objects (make deletes intermediate files otherwise)
+.SECONDARY:

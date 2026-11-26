@@ -1,0 +1,36 @@
+# The Nugget Linux desktop
+
+Nano-X (Microwindows) on the Mac Plus screen, on the desktop disk 2 of the
+two-disk set (`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
+`floppy/linux-plus-set-2-desktop.dsk`). At the shell on the Mac's own
+console, type `desktop`; the Start window's "quit" comes back to the shell.
+
+- `microwindows/`: Microwindows, cloned from https://github.com/ghaerr/microwindows
+  at 3b20527696f29ddd6726f291400895a034fbec0a, with our changes in place.
+  `microwindows.patch` records them (`git -C microwindows diff`). They're all
+  under `#if NUGGET` (or `MAC_MONO01`):
+  - 1 bpp framebuffer only, with the palette swapped (on the Mac, 1 = black)
+  - Lisa-style window frames (white caption; the active window's title white
+    in a black box between vertical bars; a document icon at the left that
+    closes the window) and a 50% grey desktop drawn straight into the screen
+  - requests of at most 2 KB: the server keeps one on its 16 KB stack
+  - nxterm on legacy ptys (/dev/ptypN) with vfork; nxstart's app list
+  - error messages to stderr
+- `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
+  server `nano-X` with the nanowm window manager built in, and the apps
+  nxterm, nxclock, nxcalc, nxmine, nxtetris and nxstart (the launcher),
+  as bFLT programs linked against BusyBox's thread-free uClibc.
+- `mwconfig.nugget`: the Microwindows feature settings.
+- `build-desktop.sh`: run by `userland/build-userland.sh` for the set; builds
+  in `~/work/nanox` in the build container and installs into the desktop root.
+- `desktop`: the script that starts it all.
+
+Memory is what limits it: with the server, the launcher and the clock
+running, about 130 KB is left. The kernel needs `CONFIG_UNIX` (the apps talk
+to the server over /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped
+without an MMU through macplusfb's own mmap) and `CONFIG_INPUT_MOUSEDEV`
+(/dev/input/mice, which adds up movement while the server is busy, where
+evdev would drop events): all in `macplus_net.config`, the set's kernel.
+
+Testing in MAME: `mame/guitest.sh` (boots image.bin, plays a mouse script,
+takes screenshots) and `mame/settest.sh` (boots the floppies).

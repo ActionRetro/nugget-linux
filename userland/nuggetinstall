@@ -1,0 +1,274 @@
+#!/bin/sh
+# nuggetinstall: install Nugget Linux on floppies by copying the disk(s) it
+# booted from, as exact copies (the driver formats each track as it writes
+# and reads it back to check).
+#
+#   nuggetinstall            from the boot drive to the other drive; on a
+#                            Mac with one drive, the same drive with swaps
+#   nuggetinstall FROM TO    drive numbers: 0 internal, 1 external
+#
+# The boot drive comes from the kernel command line (nugget.boot=fdN, which
+# the floppy loader leaves for the kernel). A two-disk set is copied disk by
+# disk; disk 1 says whether there is a disk 2. A set has one disk 1 and a
+# choice of disk 2s (networking, desktop): any or all of them can be copied.
+#
+# Between two drives the copy goes across a zone (up to 192 KB) at a time
+# through RAM (/tmp). With one drive the whole disk goes through RAM if
+# there's room, else it's copied in halves (two swaps more per disk).
+
+img=/tmp/nugget.img
+tmp=/tmp/nugget.$$
+DISK1_HDR=2560		# 0xA00: the loader's header on disk 1 (floppy/layout.h)
+DISK2_HDR=2560		# ...and the disk 2 header on disk 2
+
+finish() {
+	rm -f $img $tmp.*
+	exit $1
+}
+trap 'echo; finish 1' INT
+
+name() {
+	case $1 in
+	0) echo "the internal drive" ;;
+	1) echo "the external drive" ;;
+	*) echo "drive $1" ;;
+	esac
+}
+
+drives=
+for n in 0 1; do
+	[ -e /dev/fd$n ] && drives="$drives $n"
+done
+[ -n "$drives" ] || { echo "nuggetinstall: no floppy drives found"; exit 1; }
+
+# Ask which of the drives in $2... to use; the answer ends up in $pick.
+choose() {
+	q=$1; shift
+	if [ $# -eq 1 ]; then pick=$1; return; fi
+	while :; do
+		echo "$q"
+		for d in "$@"; do echo "  $d) $(name $d)"; done
+		echo -n "Drive number: "
+		read -r pick || finish 1
+		for d in "$@"; do [ "$pick" = "$d" ] && return; done
+	done
+}
+
+has_drive() {
+	for d in $drives; do [ "$d" = "$1" ] && return 0; done
+	return 1
+}
+
+if [ $# -gt 0 ]; then
+	src=$1; dst=${2:-$1}
+	for d in $src $dst; do
+		has_drive $d || { echo "nuggetinstall: no drive /dev/fd$d"; exit 1; }
+	done
+else
+	src=
+	for w in $(cat /proc/cmdline); do
+		case $w in nugget.boot=fd*) src=${w#nugget.boot=fd} ;; esac
+	done
+	if ! has_drive "$src"; then
+		choose "Which drive has the Nugget Linux disk to copy?" $drives
+		src=$pick
+	fi
+	others=
+	for d in $drives; do [ $d = $src ] || others="$others $d"; done
+	if [ -z "$others" ]; then
+		dst=$src
+	else
+		choose "Which drive should Nugget Linux be installed to?" $others
+		dst=$pick
+	fi
+fi
+
+# One drive: hold the disk in RAM, whole or in halves (in 16 KB blocks; a
+# disk is 50). Each dd needs room to run too, besides what it copies.
+passes="0:50"
+if [ $src = $dst ]; then
+	while read -r k v _; do
+		[ "$k" = MemFree: ] && free=$v
+	done < /proc/meminfo
+	if [ "${free:-0}" -ge 1000 ]; then
+		passes="0:50"
+	elif [ "${free:-0}" -ge 650 ]; then
+		passes="0:23 23:50"
+	else
+		echo "nuggetinstall: needs 650 KB of free memory with one drive, only $free KB free"
+		exit 1
+	fi
+fi
+
+# Wait for a disk: opening the drive fails while it is empty.
+wait_disk() {
+	: 2>/dev/null </dev/fd$1 && return
+	echo "$2"
+	until : 2>/dev/null </dev/fd$1; do sleep 1; done
+}
+
+# blocks IN OUT SKIP SEEK COUNT: copy COUNT 16 KB blocks
+blocks() {
+	dd if=$1 of=$2 bs=16384 skip=$3 seek=$4 count=$5 conv=notrunc 2>$tmp.err && return
+	echo
+	cat $tmp.err
+	return 1
+}
+
+# xfer IN OUT FIRST LAST INBASE OUTBASE LABEL: 16 KB blocks FIRST..LAST-1
+# of the disk, from block b-INBASE of IN to block b-OUTBASE of OUT, a speed
+# zone at a time so as to say how far it got.
+xfer() {
+	s=$3; z=1
+	for e in 12 23 33 42 50; do
+		if [ $e -gt $s ] && [ $s -lt $4 ]; then
+			[ $e -gt $4 ] && e=$4
+			echo -n "$7 $z/5 "
+			blocks $1 $2 $((s - $5)) $((s - $6)) $((e - s)) || return 1
+			s=$e
+		fi
+		z=$((z + 1))
+	done
+	echo
+}
+
+# bytes FILE OFFSET COUNT: those bytes of FILE (or a drive), to stdout
+bytes() {
+	dd if=$1 bs=512 skip=$(($2 / 512)) count=1 2>/dev/null >$tmp.blk
+	dd if=$tmp.blk bs=1 skip=$(($2 % 512)) count=$3 2>/dev/null
+}
+
+# From disk 1 in drive $1: does it have a disk 2? If so, note what disk 2's
+# header must hold: its magic, then disk 1's build id.
+count_disks() {
+	printf '\000\000\000\000' >$tmp.want
+	if bytes /dev/fd$1 $((DISK1_HDR + 32)) 4 | cmp -s - $tmp.want; then
+		disks=1
+	else
+		disks=2
+		printf 'MacPlusLinuxDsk2' >$tmp.d2
+		bytes /dev/fd$1 $((DISK1_HDR + 36)) 4 >>$tmp.d2
+	fi
+}
+
+what() {
+	if [ $disks = 1 ]; then echo "the Nugget Linux disk"
+	elif [ $1 = 1 ]; then echo "Nugget Linux disk 1"
+	else echo "a Nugget Linux disk 2 (networking or desktop)"; fi
+}
+
+# The kind of disk 2 in drive $1 ("networking", "desktop"), from its header.
+kind_of() {
+	bytes /dev/fd$1 $((DISK2_HDR + 24)) 16 | tr -d '\000' | tr A-Z a-z
+}
+
+# get_source N [again]: wait for disk N of the set in $src. A wrong disk
+# (such as disk 2, still in the drive after booting) is ejected.
+get_source() {
+	printf 'MacPlusLinuxBoot' >$tmp.boot
+	printf 'MacPlusLinuxDsk2' >$tmp.dsk2
+	msg="Insert $(what $1) in $(name $src)${2:+ again}."
+	while :; do
+		wait_disk $src "$msg"
+		bytes /dev/fd$src $DISK1_HDR 16 >$tmp.got
+		if [ $1 = 1 ]; then
+			if cmp -s $tmp.got $tmp.boot; then
+				[ -n "$2" ] || count_disks $src
+				return
+			elif cmp -s $tmp.got $tmp.dsk2; then
+				msg="That's Nugget Linux disk 2. Insert disk 1 in $(name $src)."
+			else
+				msg="That isn't a Nugget Linux boot disk. Insert one in $(name $src)."
+			fi
+		else
+			if bytes /dev/fd$src $DISK2_HDR 20 | cmp -s - $tmp.d2; then
+				kind=$(kind_of $src)
+				return
+			fi
+			msg="That isn't a disk 2 of this Nugget Linux. Insert $(what 2) in $(name $src)."
+		fi
+		eject /dev/fd$src
+	done
+}
+
+get_target() {
+	if [ -n "$2" ]; then
+		wait_disk $dst "Insert the disk you are installing on again, in $(name $dst)."
+	else
+		wait_disk $dst "Insert a disk to install $(what $1) on, in $(name $dst). Everything on it will be erased."
+	fi
+}
+
+failed() {
+	echo "$1"
+	eject /dev/fd$src 2>/dev/null
+	[ $dst = $src ] || eject /dev/fd$dst 2>/dev/null
+	finish 1
+}
+
+# install_disk N: copy disk N of the set from $src onto a disk in $dst.
+install_disk() {
+	if [ $src != $dst ]; then
+		get_source $1
+		get_target $1
+		echo "Copying $(what $1) from $(name $src) to $(name $dst)..."
+		# A zone at a time through RAM: only the selected drive's motor
+		# runs, so every switch between drives waits for a spin-up.
+		s=0; z=1
+		for e in 12 23 33 42 50; do
+			echo -n "copying $z/5 "
+			blocks /dev/fd$src $img $s 0 $((e - s)) || failed "Can't read the disk."
+			blocks $img /dev/fd$dst 0 $s $((e - s)) ||
+				failed "Writing failed. If the disk is locked, unlock it and try again."
+			s=$e; z=$((z + 1))
+		done
+		echo
+		rm -f $img
+		eject /dev/fd$src
+	else
+		again=
+		for p in $passes; do
+			a=${p%:*}; b=${p#*:}
+			get_source $1 $again
+			echo "Reading $(what $1)${again:+ (second half)}..."
+			xfer /dev/fd$src $img $a $b 0 $a reading || failed "Can't read the disk."
+			eject /dev/fd$src
+			get_target $1 $again
+			echo "Writing${again:+ the second half}..."
+			xfer $img /dev/fd$dst $a $b $a 0 writing ||
+				failed "Writing failed. If the disk is locked, unlock it and try again."
+			rm -f $img
+			eject /dev/fd$dst	# or the next pass would read it
+			again=1
+		done
+	fi
+	[ $src = $dst ] || eject /dev/fd$dst
+	if [ $disks = 1 ]; then
+		echo "Done."
+	elif [ $1 = 1 ]; then
+		echo "Done: label it Nugget Linux disk 1."
+	else
+		echo "Done: label it Nugget Linux disk 2 ($kind)."
+	fi
+}
+
+yes() {
+	echo -n "$1 (y/n) "
+	read -r a
+	case "$a" in y*|Y*) return 0 ;; esac
+	return 1
+}
+
+echo "Installing Nugget Linux from $(name $src) to $(name $dst)."
+disks=1
+while :; do
+	install_disk 1
+	if [ $disks = 2 ]; then
+		echo "This Nugget Linux is on two disks: now a disk 2."
+		while :; do
+			install_disk 2
+			yes "Copy another disk 2 too (networking or desktop)?" || break
+		done
+	fi
+	yes "Install Nugget Linux on another disk$([ $disks = 2 ] && echo " set")?" || finish 0
+done

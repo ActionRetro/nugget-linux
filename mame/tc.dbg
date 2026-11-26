@@ -1,0 +1,4 @@
+bpset 5620,1,{temp0=totalcycles; temp1=1; g}
+bpset 55da,temp1,{temp1=0; temp2=temp2+1; logerror "C%d n%d\n",totalcycles-temp0,temp2; g}
+bpset 55fa,temp1,{temp1=0; temp2=temp2+1; logerror "C%d n%d\n",totalcycles-temp0,temp2; g}
+g

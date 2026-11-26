@@ -1,0 +1,4024 @@
+diff --git a/arch/m68k/68000/Makefile b/arch/m68k/68000/Makefile
+index 279560add..83cf2199f 100644
+--- a/arch/m68k/68000/Makefile
++++ b/arch/m68k/68000/Makefile
+@@ -10,7 +10,11 @@
+ 
+ # 68328, 68EZ328, 68VZ328
+ 
++ifdef CONFIG_MACPLUS
++obj-y			+= entry.o macplus/
++else
+ obj-y			+= entry.o ints.o timers.o m68328.o
++endif
+ obj-$(CONFIG_ROM)	+= romvec.o
+ 
+ obj-$(CONFIG_DRAGEN2)	+= dragen2.o
+diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
+new file mode 100644
+index 000000000..6d01e3a82
+--- /dev/null
++++ b/arch/m68k/68000/macplus/Makefile
+@@ -0,0 +1,5 @@
++obj-y += config.o ints.o early.o fault.o
++obj-$(CONFIG_INPUT) += keyboard.o
++obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
++obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
++obj-$(CONFIG_MACPLUS_PROF) += prof.o
+diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
+new file mode 100644
+index 000000000..04bea0c7d
+--- /dev/null
++++ b/arch/m68k/68000/macplus/config.c
+@@ -0,0 +1,286 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Apple Macintosh Plus board setup: timer, early console, reset.
++ */
++#include <linux/types.h>
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/string.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/console.h>
++#include <linux/platform_device.h>
++#include <linux/random.h>
++#include <linux/timekeeping.h>
++#include <linux/jiffies.h>
++#include <asm/machdep.h>
++#include <asm/irq_regs.h>
++#include <asm/macplus.h>
++
++extern void legacy_timer_tick(unsigned long ticks);
++extern void macplus_early_traps(void);
++
++/* 0 = use CONFIG_MACPLUS_SCC_TC */
++#define MACPLUS_CONSOLE_BAUD	0
++
++/* VIA timer 1 in free-running mode gives the system tick. */
++unsigned int macplus_tick_late_max, macplus_tick_late_sum, macplus_tick_late_n;
++unsigned int macplus_tick_late_5ms, macplus_tick_late_skip;
++unsigned long macplus_tick_late_pc;
++#define VIA_T1_LATCH	(VIA_CLOCK_HZ / HZ - 2)
++#define VIA_T1_PERIOD	(VIA_T1_LATCH + 2)
++static unsigned int macplus_ticks_lost;
++
++/*
++ * Ticks that went by while interrupts were masked for longer than a tick
++ * (the floppy driver writes a whole track that way). Only the high byte of
++ * the counter is read: reading the low byte would clear the T1 flag.
++ */
++static unsigned int macplus_t1_elapsed(void)
++{
++	unsigned int left = VIA_T1CH << 8;
++
++	return left <= VIA_T1_LATCH ? VIA_T1_LATCH - left : 0;
++}
++
++/* Call with interrupts masked, before the long stretch. */
++unsigned int macplus_tick_mark(void)
++{
++	return macplus_t1_elapsed();
++}
++
++/*
++ * Call before unmasking: via_ticks is roughly how long it took (VIA ticks).
++ * The pending T1 interrupt accounts for one tick; the rest are added to it.
++ */
++void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks)
++{
++	long span = (long)mark + via_ticks - macplus_t1_elapsed();
++	long wraps = (span + VIA_T1_PERIOD / 2) / VIA_T1_PERIOD;
++
++	if (wraps > 1)
++		macplus_ticks_lost += wraps - 1;
++	macplus_tick_late_skip = 1;
++}
++
++static irqreturn_t macplus_via_isr(int irq, void *dev_id)
++{
++	u8 ifr = VIA_IFR & VIA_IER & 0x7f;
++
++	if (!ifr)
++		return IRQ_NONE;
++
++	if (ifr & VIA_INT_T1) {
++		static unsigned int beat;
++		u8 hi = VIA_T1CH, lo = VIA_T1CL;	/* reading T1C-L clears the flag */
++		u8 hi2 = VIA_T1CH;
++		unsigned int left, late;
++
++		/*
++		 * How long since T1 underflowed (it counts down from the latch):
++		 * how long interrupts were held off. The watch report prints it.
++		 */
++		if (hi2 != hi)
++			lo = 0xff;
++		left = (hi2 << 8) | lo;
++		late = left <= VIA_T1_LATCH ? VIA_T1_LATCH - left : 0;
++		/* the watch report itself, drawn in the previous tick, doesn't count */
++		if (macplus_tick_late_skip) {
++			macplus_tick_late_skip = 0;
++			late = 0;
++		}
++		if (late > macplus_tick_late_max) {
++			struct pt_regs *r = get_irq_regs();
++
++			macplus_tick_late_max = late;
++			macplus_tick_late_pc = r ? r->pc : 0;
++		}
++		if (late > VIA_CLOCK_HZ / 200)		/* > 5 ms */
++			macplus_tick_late_5ms++;
++		macplus_tick_late_sum += late;
++		macplus_tick_late_n++;
++		legacy_timer_tick(1 + macplus_ticks_lost);
++		macplus_ticks_lost = 0;
++		/* Heartbeat in the top-right corner until fbcon has the screen. */
++		if (++beat >= HZ) {
++			beat = 0;
++			if (macplus_screen_console_active()) {
++				macplus_screen_mark(MACPLUS_SCREEN_STRIDE - 1);
++				macplus_boot_watchdog();
++			}
++		}
++	}
++	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
++		macplus_kbd_interrupt();	/* SR access clears the flag */
++	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
++		macplus_prof_sample();
++	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1))
++		macplus_mouse_vbl();		/* clears the flag */
++	if (macplus_scc_kick)
++		macplus_scc_kick();		/* serial work the SCC deferred */
++	/* Anything else that got enabled by accident: clear and ignore. */
++	if (ifr & ~(VIA_INT_T1 | VIA_INT_SR | VIA_INT_CA1))
++		VIA_IFR = ifr & ~(VIA_INT_T1 | VIA_INT_SR | VIA_INT_CA1);
++	return IRQ_HANDLED;
++}
++
++static void __init macplus_sched_init(void)
++{
++	int ret;
++
++	VIA_ACR = (VIA_ACR & 0x3f) | 0x40;	/* T1 continuous, no PB7 output */
++	VIA_T1LL = VIA_T1_LATCH & 0xff;
++	VIA_T1LH = (VIA_T1_LATCH >> 8) & 0xff;
++	VIA_T1CL = VIA_T1_LATCH & 0xff;
++	VIA_T1CH = (VIA_T1_LATCH >> 8) & 0xff;	/* loads and starts the counter */
++
++	ret = request_irq(IRQ_MACPLUS_VIA, macplus_via_isr, 0, "via-timer", NULL);
++	if (ret)
++		pr_err("Mac Plus: cannot get VIA interrupt: %d\n", ret);
++
++	VIA_IER = VIA_IER_SET | VIA_INT_T1;
++}
++
++static void macplus_early_write(struct console *co, const char *s,
++				unsigned int count)
++{
++	while (count--)
++		macplus_scc_putc(*s++);
++}
++
++static struct console macplus_early_console = {
++	.name	= "macplusearly",
++	.flags	= CON_PRINTBUFFER | CON_BOOT,
++	.index	= -1,
++	.write	= macplus_early_write,
++};
++
++static void macplus_reset(void)
++{
++	local_irq_disable();
++	/*
++	 * RESET turns the ROM overlay back on, so RAM at our PC disappears.
++	 * The 68000 has already prefetched the jmp, so it still runs.
++	 */
++	__asm__ __volatile__(
++		"	move.l	0x400004,%%a0\n"
++		"	reset\n"
++		"	jmp	(%%a0)\n" : : : "a0", "memory");
++}
++
++/*
++ * The floppy loader's header (floppy/layout.h) is still at 0x3C0000 when
++ * we start: nothing has allocated the top of RAM yet. Its boot drive
++ * (the Sony driver's number: 1 internal, 2 external) goes on the command
++ * line as nugget.boot=fd0/fd1 for nuggetinstall. Not there when MAME loads
++ * the kernel directly.
++ */
++#define STAGE2_HEADER	((const u8 *)0x3C0000)
++static int macplus_boot_drive __initdata;
++
++static void __init macplus_read_loader_header(void)
++{
++	if (!memcmp(STAGE2_HEADER, "MacPlusLinuxBoot", 16))
++		macplus_boot_drive = *(const u16 *)(STAGE2_HEADER + 24);
++}
++
++/* Called by setup_arch once the built-in command line is in place. */
++void __init macplus_boot_cmdline(char *cmd, int size)
++{
++	int n = strlen(cmd);
++
++	if (macplus_boot_drive == 1 || macplus_boot_drive == 2)
++		snprintf(cmd + n, size - n, " nugget.boot=fd%d",
++			 macplus_boot_drive - 1);
++}
++
++void __init config_BSP(char *command, int len)
++{
++	/* Silence everything the Mac OS ROM left enabled. */
++	VIA_IER = 0x7f;
++	VIA_IFR = 0x7f;
++	macplus_read_loader_header();
++	macplus_scc_early_init(MACPLUS_CONSOLE_BAUD);
++	macplus_early_traps();
++
++	register_console(&macplus_early_console);
++	macplus_screen_console_start();
++	pr_info("Apple Macintosh Plus, 68000 without MMU\n");
++
++	mach_sched_init = macplus_sched_init;
++	mach_reset = macplus_reset;
++	macplus_screen_mark(0);
++}
++
++static struct resource macplus_scc_res[] = {
++	{
++		.start	= SCC_RD_BASE,
++		.end	= SCC_RD_BASE + 7,
++		.flags	= IORESOURCE_MEM,
++	},
++	{
++		.start	= IRQ_MACPLUS_SCC,
++		.end	= IRQ_MACPLUS_SCC,
++		.flags	= IORESOURCE_IRQ,
++	},
++};
++
++static struct platform_device macplus_scc_device = {
++	.name		= "macplus-scc",
++	.id		= 0,
++	.num_resources	= ARRAY_SIZE(macplus_scc_res),
++	.resource	= macplus_scc_res,
++};
++
++static struct resource macplus_fb_res[] = {
++	{
++		.start	= 0x400000 - MACPLUS_SCREEN_OFFSET,
++		.end	= 0x400000 - MACPLUS_SCREEN_OFFSET + MACPLUS_SCREEN_BYTES - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++};
++
++static struct platform_device macplus_fb_device = {
++	.name		= "macplusfb",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(macplus_fb_res),
++	.resource	= macplus_fb_res,
++};
++
++static int __init macplus_platform_init(void)
++{
++	platform_device_register(&macplus_fb_device);
++	return platform_device_register(&macplus_scc_device);
++}
++arch_initcall(macplus_platform_init);
++
++/*
++ * The Plus has no source of randomness the kernel would trust, so its
++ * random number generator never becomes ready, and every program's start
++ * (uClibc reads 4 bytes of /dev/urandom) runs the kernel's jitter loop
++ * trying to make some: slow on a 68000. Seed it from what varies from one
++ * boot to the next (the clock, how long booting took, the VIA timer and the
++ * memory the loader passed through) and call that enough. Not
++ * cryptographically sound; this is a hobby machine, not a key server.
++ */
++static int __init macplus_seed_random(void)
++{
++	struct {
++		u64 now, mono;
++		unsigned long jiffies;
++		u8 t1h;		/* (reading T1C-L would clear the tick's flag) */
++		u32 ram[4];
++	} seed;
++	const u32 *p = (const u32 *)0x200000;	/* where the loader's data was */
++	int i;
++
++	seed.now = ktime_get_real_ns();
++	seed.mono = ktime_get_ns();
++	seed.jiffies = jiffies;
++	seed.t1h = VIA_T1CH;
++	for (i = 0; i < 4; i++)
++		seed.ram[i] = p[i * 1024];
++	add_bootloader_randomness(&seed, sizeof(seed));
++	return 0;
++}
++late_initcall(macplus_seed_random);
+diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
+new file mode 100644
+index 000000000..a41f448b2
+--- /dev/null
++++ b/arch/m68k/68000/macplus/early.c
+@@ -0,0 +1,319 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
++ * marker for bring-up without a serial cable.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <asm/macplus.h>
++
++/* The 8530 needs a few PCLK cycles between accesses; the 68000 is slow
++ * enough that one nop is plenty, but keep it explicit. */
++static inline void scc_delay(void)
++{
++	__asm__ __volatile__("nop");
++}
++
++static void scc_a_write(u8 reg, u8 val)
++{
++	if (reg) {
++		SCC_WR(SCC_A_CTL) = reg;
++		scc_delay();
++	}
++	SCC_WR(SCC_A_CTL) = val;
++	scc_delay();
++}
++
++static void scc_b_write(u8 reg, u8 val)
++{
++	if (reg) {
++		SCC_WR(SCC_B_CTL) = reg;
++		scc_delay();
++	}
++	SCC_WR(SCC_B_CTL) = val;
++	scc_delay();
++}
++
++static u8 scc_a_rr0(void)
++{
++	u8 v = SCC_RD(SCC_A_CTL);
++
++	scc_delay();
++	return v;
++}
++
++/* Baud rate generator time constant for x16 clock mode. */
++static unsigned int scc_tc(unsigned int baud)
++{
++	int tc = (int)((SCC_PCLK_HZ + 16 * baud) / (32 * baud)) - 2;
++
++	return tc < 0 ? 0 : tc;
++}
++
++void macplus_scc_early_init(unsigned int baud)
++{
++	unsigned int tc = baud ? scc_tc(baud) : CONFIG_MACPLUS_SCC_TC;
++
++	(void)scc_a_rr0();		/* sync the register pointer */
++	scc_a_write(9, 0xC0);		/* force hardware reset, both channels */
++	scc_delay(); scc_delay(); scc_delay(); scc_delay();
++
++	/* Channel B: keep quiet (its DCD line is the mouse Y axis). */
++	scc_b_write(1, 0x00);
++	scc_b_write(15, 0x00);
++
++	scc_a_write(4, 0x44);		/* x16 clock, 1 stop bit, no parity */
++	scc_a_write(3, 0xC0);		/* Rx 8 bits, disabled */
++	scc_a_write(5, 0xE2);		/* DTR, Tx 8 bits, RTS, Tx disabled */
++	scc_a_write(10, 0x00);		/* NRZ */
++	scc_a_write(11, 0x50);		/* Rx and Tx clock from the BRG */
++	scc_a_write(14, 0x00);		/* BRG off, source RTxC (3.672 MHz) */
++	scc_a_write(12, tc & 0xff);
++	scc_a_write(13, (tc >> 8) & 0xff);
++	scc_a_write(14, 0x01);		/* BRG on */
++	scc_a_write(3, 0xC1);		/* Rx enable */
++	scc_a_write(5, 0xEA);		/* Tx enable */
++	scc_a_write(1, 0x00);		/* no interrupts yet */
++	scc_a_write(15, 0x00);		/* no external/status interrupts */
++	scc_a_write(0, 0x10);		/* reset ext/status, twice */
++	scc_a_write(0, 0x10);
++}
++
++void macplus_scc_putc(char c)
++{
++	if (c == '\n')
++		macplus_scc_putc('\r');
++	while (!(scc_a_rr0() & 0x04))	/* Tx buffer empty */
++		;
++	SCC_WR(SCC_A_DATA) = c;
++	scc_delay();
++}
++
++int macplus_scc_getc_poll(void)
++{
++	if (!(scc_a_rr0() & 0x01))	/* Rx character available */
++		return -1;
++	return SCC_RD(SCC_A_DATA);
++}
++
++/*
++ * Invert an 8x8 block along the top row of the screen. Lets us see how far
++ * boot got on a real Plus with nothing on the serial port.
++ */
++void macplus_screen_mark(unsigned int n)
++{
++	/* The screen sits just below the top of physical RAM (4 MB). */
++	volatile u8 *fb = (volatile u8 *)(0x400000 - MACPLUS_SCREEN_OFFSET);
++	unsigned int row;
++
++	if (n >= MACPLUS_SCREEN_STRIDE)
++		return;
++	for (row = 0; row < 8; row++)
++		fb[row * MACPLUS_SCREEN_STRIDE + n] ^= 0xFF;
++}
++
++/*
++ * Early screen console: kernel messages on the Plus screen from the first
++ * printk until the framebuffer console takes over (~20 s later on a Plus).
++ * Without it, a real Plus shows nothing but the loader's screen in that
++ * time, and an early crash is only visible on the serial port.
++ *
++ * Not a boot console: those are dropped as soon as the dummy tty console
++ * registers, long before fbcon is up. macplusfb unregisters it instead.
++ */
++#include <linux/console.h>
++#include <linux/font.h>
++#include <linux/string.h>
++
++#include "nugget_logo.h"	/* made from asciilogo.txt by mklogo.py */
++
++#define SCR_COLS	(MACPLUS_SCREEN_W / 6)
++#define SCR_ROWS	(MACPLUS_SCREEN_H / 11)
++#define SCR_LINE	(11 * MACPLUS_SCREEN_STRIDE)	/* bytes per text row */
++
++static int scr_row, scr_col;
++
++static u8 *scr_fb(void)
++{
++	return (u8 *)(0x400000 - MACPLUS_SCREEN_OFFSET);
++}
++
++static void scr_newline(void)
++{
++	u8 *fb = scr_fb();
++
++	scr_col = 0;
++	if (++scr_row < SCR_ROWS)
++		return;
++	memmove(fb, fb + SCR_LINE, (SCR_ROWS - 1) * SCR_LINE);
++	memset(fb + (SCR_ROWS - 1) * SCR_LINE, 0, SCR_LINE);
++	scr_row = SCR_ROWS - 1;
++}
++
++static void scr_putc(char c)
++{
++	const u8 *glyph = (const u8 *)font_vga_6x11.data + 11 * (u8)c;
++	int x = scr_col * 6, y;
++	u8 *p = scr_fb() + scr_row * SCR_LINE + x / 8;
++	unsigned int shift = 10 - x % 8;	/* 6 pixels, MSB first, in a 16-bit window */
++	u16 mask = (u16)(0x3f << shift);
++	for (y = 0; y < 11; y++, p += MACPLUS_SCREEN_STRIDE) {
++		u16 bits = (u16)((glyph[y] >> 2) << shift);
++		u16 w = (p[0] << 8 | p[1]) & ~mask;
++
++		w |= bits & mask;
++		p[0] = w >> 8;
++		p[1] = w;
++	}
++	if (++scr_col == SCR_COLS)
++		scr_newline();
++}
++
++static void scr_write(struct console *co, const char *s, unsigned int n)
++{
++	while (n--) {
++		char c = *s++;
++
++		if (c == '\n')
++			scr_newline();
++		else if (c != '\r')
++			scr_putc(c);
++	}
++}
++
++static struct console macplus_screen_console = {
++	.name	= "macplusscr",
++	.write	= scr_write,
++	.flags	= CON_PRINTBUFFER | CON_ENABLED,
++	.index	= -1,
++};
++
++static bool scr_active;
++
++bool macplus_screen_console_active(void)
++{
++	return scr_active;
++}
++
++void __init macplus_screen_console_start(void)
++{
++	scr_active = true;
++	memset(scr_fb(), 0, MACPLUS_SCREEN_BYTES);	/* white */
++	/* The Nugget Linux banner first, then the log replayed below it. */
++	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
++	scr_newline();
++	register_console(&macplus_screen_console);
++}
++
++/* Called by macplusfb just before fbcon takes the screen. */
++void macplus_screen_console_stop(void)
++{
++	scr_active = false;
++	if (console_is_registered(&macplus_screen_console))
++		unregister_console(&macplus_screen_console);
++}
++
++/*
++ * Boot watchdog: while the early screen console is up (normally ~35 s on a
++ * real Plus), every 10 s print where the CPU is and what every task is
++ * waiting on, straight to the screen (not via printk, in case printk is
++ * what's stuck). Called once a second from the timer interrupt.
++ * Addresses map to functions with the build's System.map.
++ */
++#include <linux/sched/signal.h>
++#include <linux/sched/debug.h>
++#include <linux/sched/task_stack.h>
++#include <linux/kernel_stat.h>
++#include <linux/interrupt.h>
++#include <linux/math64.h>
++#include <asm/irq_regs.h>
++#include <asm/sections.h>
++
++static void scr_printf(const char *fmt, ...)
++{
++	char buf[112];
++	va_list ap;
++	int n;
++
++	va_start(ap, fmt);
++	n = vscnprintf(buf, sizeof(buf), fmt, ap);
++	va_end(ap);
++	scr_write(NULL, buf, n);
++}
++
++static bool scr_is_text(unsigned long a)
++{
++	return (a >= (unsigned long)_stext && a < (unsigned long)_etext) ||
++	       (a >= (unsigned long)_sinittext && a < (unsigned long)_einittext);
++}
++
++/*
++ * The first few kernel-text addresses on a task's stack, innermost first:
++ * a crude backtrace (stale words can show up too). Works for runnable
++ * tasks, where wchan is no help. Reads only, takes no locks.
++ */
++static void scr_stack(char *buf, size_t len, struct task_struct *t,
++		      unsigned long sp, int max)
++{
++	unsigned long top = (unsigned long)task_stack_page(t) + THREAD_SIZE;
++	unsigned long *p;
++	int o = strlen(buf);
++
++	if (sp & 1 || sp < (unsigned long)task_stack_page(t) || sp >= top)
++		return;
++	for (p = (unsigned long *)sp; (unsigned long)p < top && max; p++)
++		if (scr_is_text(*p)) {
++			o += scnprintf(buf + o, len - o, " %lx", *p);
++			max--;
++		}
++}
++
++void macplus_boot_watchdog(void)
++{
++	static unsigned int secs;
++	struct pt_regs *regs = get_irq_regs();
++	struct task_struct *g, *t;
++	char st[64];
++	int i;
++
++	if (!scr_active || ++secs % 10)
++		return;
++	scr_printf("[watch %us] j=%lu pc=%08lx sr=%04x in %s\n", secs, jiffies,
++		   regs ? regs->pc : 0, regs ? regs->sr : 0, current->comm);
++	/* Softirqs run so far, by type: HI TIMER NTX NRX BLK IRQP TASKLET SCHED HRT RCU */
++	scnprintf(st, sizeof(st), " ");
++	for (i = 0; i < NR_SOFTIRQS; i++)
++		scnprintf(st + strlen(st), sizeof(st) - strlen(st), " %u",
++			  kstat_softirqs_cpu(i, 0));
++	scr_printf(" softirq%s\n", st);
++	/* Timer interrupt lateness (= longest interrupts-off stretch), in us */
++	scr_printf(" tick late: max %u us at %lx, avg %u us, %u of %u >5ms\n",
++		   macplus_tick_late_max * 1277 / 1000, macplus_tick_late_pc,
++		   macplus_tick_late_n ? macplus_tick_late_sum / macplus_tick_late_n * 1277 / 1000 : 0,
++		   macplus_tick_late_5ms, macplus_tick_late_n);
++	macplus_tick_late_max = macplus_tick_late_sum = macplus_tick_late_n = 0;
++	macplus_tick_late_5ms = 0;
++	macplus_tick_late_skip = 1;
++	/*
++	 * Per task: state, CPU time used (ms, tick-resolution sched_clock),
++	 * context switches, then a stack scan. wchan isn't used: for a
++	 * runnable task it's 0, and get_wchan takes pi_lock with
++	 * spin_lock_irq, which re-enables interrupts inside this (timer)
++	 * interrupt and makes the VIA interrupt storm.
++	 */
++	for_each_process_thread(g, t) {
++		st[0] = 0;
++		if (t == current) {
++			if (regs) {
++				scnprintf(st, sizeof(st), " *%lx", regs->pc);
++				scr_stack(st, sizeof(st), t, (unsigned long)regs, 4);
++			}
++		} else {
++			scr_stack(st, sizeof(st), t, t->thread.ksp, 5);
++		}
++		scr_printf(" %-12s %c %6ums %5lu%s\n", t->comm,
++			   task_state_to_char(t),
++			   (unsigned int)div_u64(t->se.sum_exec_runtime, 1000000),
++			   t->nvcsw + t->nivcsw, st);
++	}
++}
+diff --git a/arch/m68k/68000/macplus/fault.S b/arch/m68k/68000/macplus/fault.S
+new file mode 100644
+index 000000000..bec8bebd1
+--- /dev/null
++++ b/arch/m68k/68000/macplus/fault.S
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * A user program took an exception (bus/address error, illegal instruction,
++ * divide by zero, ...): macplus_exc_common (ints.c) has left the plain
++ * SR + PC frame. Save the registers like an interrupt, let the C side post
++ * the signal, and leave through ret_from_exception, which delivers it.
++ */
++#include <linux/linkage.h>
++#include <asm/asm-offsets.h>
++#include <asm/entry.h>
++
++.text
++ENTRY(macplus_user_fault)
++	SAVE_ALL_INT
++	movel	%sp,%sp@-
++	jbsr	macplus_user_fault_c
++	addql	#4,%sp
++	jra	ret_from_exception
+diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
+new file mode 100644
+index 000000000..845bc5f51
+--- /dev/null
++++ b/arch/m68k/68000/macplus/floppy.c
+@@ -0,0 +1,885 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Mac Plus floppy driver: 800K GCR disks in the internal (fd0) and
++ * external (fd1) Sony drives, through the IWM.
++ *
++ * Character devices, not block devices: the block layer doesn't fit on the
++ * boot floppy. /dev/fdN is the disk as 1600 512-byte blocks in the usual
++ * order (track, then side, then sector), the same as an 800K .dsk image,
++ * so dd and a shell script are enough to copy a disk.
++ *
++ * Reading: with interrupts masked, wait for the next sector to pass under
++ * the head and capture its raw bytes (~13 ms), then decode with interrupts
++ * on. Whole track sides are read into a cache, in whatever order the
++ * sectors come by.
++ *
++ * Writing always formats: a whole track side is encoded in memory, written
++ * in one revolution (~150 ms, interrupts masked), then read back and
++ * compared. That works on blank and differently formatted disks too.
++ * Partly written track sides are completed from the disk first.
++ *
++ * Format, checksums and gaps as Apple's (see MAME's floppy formats); drive
++ * control as in Inside Macintosh III and NetBSD's mac68k iwm driver.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/module.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/mutex.h>
++#include <linux/slab.h>
++#include <linux/delay.h>
++#include <linux/uaccess.h>
++#include <linux/workqueue.h>
++#include <linux/sched.h>
++#include <uapi/linux/fd.h>
++#include <uapi/linux/cdrom.h>
++#include <asm/macplus.h>
++
++/* IWM lines (IM III-44) */
++enum { PH0L, PH0H, PH1L, PH1H, PH2L, PH2H, PH3L, PH3H,
++       MTROFF, MTRON, INTDRV, EXTDRV, Q6L, Q6H, Q7L, Q7H };
++
++/* Drive registers: bit 0 CA2, bit 1 SEL, bit 2 CA0, bit 3 CA1 */
++enum {
++	/* sense (bit 7 of the IWM status; most are active low) */
++	S_RDDATA0 = 0x01,	/* selects head 0 */
++	S_NODISK = 0x02,	/* 0 = disk in */
++	S_RDDATA1 = 0x03,	/* selects head 1 */
++	S_STEPPING = 0x04,	/* 0 = still stepping */
++	S_WRPROT = 0x06,	/* 0 = write protected */
++	S_MOTOROFF = 0x08,	/* 0 = motor on */
++	S_SINGLE = 0x09,	/* 0 = single-sided drive */
++	S_NOTTK0 = 0x0A,	/* 0 = head at track 0 */
++	S_NOTREADY = 0x0B,	/* 0 = ready */
++	S_NODRIVE = 0x0D,	/* 0 = drive connected */
++	/* commands (strobed with LSTRB) */
++	C_DIRIN = 0x00, C_DIROUT = 0x01, C_STEP = 0x04,
++	C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
++};
++
++#define NDRIVES		2
++#define TRACKS		80
++#define SIDES		2
++#define MAXSECT		12
++#define DISK_BLOCKS	1600
++#define DISK_BYTES	(DISK_BLOCKS * 512)
++#define FORMAT_800K	0x22	/* double-sided, 2:1 interleave */
++#define RAW_LEN		760	/* bytes captured after an address mark */
++#define SECT_LEN	752	/* bytes per sector as written */
++#define WBUF_LEN	(MAXSECT * SECT_LEN + 32)
++/* > 1 revolution: 8 bytes per 16 us at 394 rpm in zone 0 is 9500 bytes */
++#define ERASE_LEN(t)	((MAXSECT - (t) / 16) * SECT_LEN * 112 / 100)
++#define BYTE_VIA_TICKS	13	/* one disk byte (~16.3 us) in VIA ticks */
++#define MOTOR_IDLE	(2 * HZ)
++
++int macplus_iwm_read_raw(u8 *buf, int n, const u8 *want);
++int macplus_iwm_write_raw(const u8 *buf, int n, int period);
++
++static const u8 gcr_enc[64] = {
++	0x96, 0x97, 0x9a, 0x9b, 0x9d, 0x9e, 0x9f, 0xa6,
++	0xa7, 0xab, 0xac, 0xad, 0xae, 0xaf, 0xb2, 0xb3,
++	0xb4, 0xb5, 0xb6, 0xb7, 0xb9, 0xba, 0xbb, 0xbc,
++	0xbd, 0xbe, 0xbf, 0xcb, 0xcd, 0xce, 0xcf, 0xd3,
++	0xd6, 0xd7, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde,
++	0xdf, 0xe5, 0xe6, 0xe7, 0xe9, 0xea, 0xeb, 0xec,
++	0xed, 0xee, 0xef, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6,
++	0xf7, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff,
++};
++static u8 gcr_dec[256];		/* 0xff = not a data byte */
++
++/* Sync group: four 10-bit self-sync bytes as the IWM writes them */
++static const u8 sync_group[6] = { 0xff, 0x3f, 0xcf, 0xf3, 0xfc, 0xff };
++
++struct fd_drive {
++	bool present;
++	int track;		/* where the head is; -1 = unknown */
++	int users;
++	struct miscdevice misc;
++	char name[4];
++};
++
++static struct fd_drive drives[NDRIVES];
++static DEFINE_MUTEX(fd_mutex);	/* one IWM: one operation at a time */
++static int sel_unit = -1;	/* drive the IWM has selected */
++static bool motor_on;
++static struct delayed_work motor_work;
++
++/* Track-side cache: one, for whichever drive used it last. */
++static u8 *cache, *vbuf, *raw, *wbuf;
++static int c_unit = -1, c_track, c_side;
++static u16 c_valid, c_dirty;
++
++static inline void iwm(int line)
++{
++	(void)IWM_REG(line);
++}
++
++static int nsect(int track)
++{
++	return MAXSECT - track / 16;
++}
++
++/* Block number -> track, side, sector */
++static void geometry(unsigned int block, int *track, int *side, int *sector)
++{
++	int zone = 0, spt = MAXSECT;
++
++	while (block >= 16 * SIDES * spt) {
++		block -= 16 * SIDES * spt;
++		zone++;
++		spt--;
++	}
++	*track = zone * 16 + block / (SIDES * spt);
++	*side = (block / spt) % SIDES;
++	*sector = block % spt;
++}
++
++/* ---- drive control ---- */
++
++static void sel_reg(int r)
++{
++	unsigned long flags;
++
++	iwm(PH0H);
++	iwm(PH1H);
++	iwm(r & 1 ? PH2H : PH2L);
++	local_irq_save(flags);
++	if (r & 2)
++		VIA_ORA |= VIA_PA_HEADSEL;
++	else
++		VIA_ORA &= ~VIA_PA_HEADSEL;
++	local_irq_restore(flags);
++	if (!(r & 4))
++		iwm(PH0L);
++	if (!(r & 8))
++		iwm(PH1L);
++}
++
++/* Bit 7 of the selected drive register */
++static int sense(int r)
++{
++	u8 v;
++
++	sel_reg(r);
++	iwm(Q6H);
++	v = IWM_REG(Q7L);
++	iwm(Q6L);
++	return v & 0x80;
++}
++
++static void command(int r)
++{
++	sel_reg(r);
++	iwm(PH3H);
++	udelay(2);
++	iwm(PH3L);
++}
++
++static void select_drive(int unit)
++{
++	iwm(Q7L);
++	iwm(Q6L);
++	iwm(unit ? EXTDRV : INTDRV);
++	iwm(MTRON);		/* enable the drive's control lines */
++	sel_unit = unit;
++}
++
++/* Wait for a sense line to read 'want' (0 or non-0), polling every ~0.1 ms */
++static bool wait_sense(int r, bool want, unsigned int ms)
++{
++	unsigned int i;
++
++	for (i = 0; i < ms * 10; i++) {
++		if (!!sense(r) == want)
++			return true;
++		udelay(100);
++	}
++	return false;
++}
++
++static void motor_off_now(void)
++{
++	if (motor_on && sel_unit >= 0) {
++		select_drive(sel_unit);
++		command(C_MOTOROFF);
++	}
++	motor_on = false;
++	iwm(MTROFF);
++}
++
++static void motor_work_fn(struct work_struct *w)
++{
++	mutex_lock(&fd_mutex);
++	motor_off_now();
++	mutex_unlock(&fd_mutex);
++}
++
++/* Select the drive, check for a disk, start the motor. */
++static int drive_start(int unit)
++{
++	unsigned int i;
++
++	cancel_delayed_work(&motor_work);
++	if (sel_unit != unit && motor_on)
++		motor_off_now();
++	select_drive(unit);
++	if (sense(S_NODISK))
++		return -ENOMEDIUM;
++	if (!motor_on || sense(S_MOTOROFF)) {
++		command(C_MOTORON);
++		motor_on = true;
++		/* spin-up: the drive says ready when it is at speed */
++		for (i = 0; i < 50 && sense(S_NOTREADY); i++)
++			msleep(40);
++		msleep(100);
++	}
++	return 0;
++}
++
++static void drive_idle(void)
++{
++	schedule_delayed_work(&motor_work, MOTOR_IDLE);
++}
++
++static int seek(int unit, int track)
++{
++	struct fd_drive *d = &drives[unit];
++	int steps;
++
++	if (d->track < 0) {
++		int i;
++
++		command(C_DIROUT);
++		for (i = 0; i < TRACKS + 10 && sense(S_NOTTK0); i++) {
++			command(C_STEP);
++			if (!wait_sense(S_STEPPING, 1, 50))
++				return -EIO;
++		}
++		if (sense(S_NOTTK0)) {
++			pr_err("%s: can't find track 0\n", d->name);
++			return -EIO;
++		}
++		d->track = 0;
++	}
++	steps = track - d->track;
++	if (!steps)
++		return 0;
++	command(steps > 0 ? C_DIRIN : C_DIROUT);
++	for (steps = abs(steps); steps; steps--) {
++		command(C_STEP);
++		if (!wait_sense(S_STEPPING, 1, 50)) {
++			d->track = -1;
++			return -EIO;
++		}
++	}
++	d->track = track;
++	/* settle and, crossing a zone, change speed */
++	wait_sense(S_NOTREADY, 0, 1000);
++	return 0;
++}
++
++static void select_head(int side)
++{
++	sel_reg(side ? S_RDDATA1 : S_RDDATA0);
++}
++
++/* ---- GCR ---- */
++
++/* Decode a data field: p is the first byte after D5 AA AD and the sector byte. */
++static int decode_data(const u8 *p, u8 *out)
++{
++	u8 ca = 0, cb = 0, cc = 0;
++	int i, j = 0;
++
++	for (i = 0; i < 175; i++) {
++		u8 e0 = gcr_dec[*p++], e1 = gcr_dec[*p++], e2 = gcr_dec[*p++];
++		u8 e3 = i < 174 ? gcr_dec[*p++] : 0;
++		u8 va, vb, vc;
++		unsigned int suma, sumb;
++
++		if ((e0 | e1 | e2 | e3) & 0x80)
++			return -1;
++		va = ((e0 << 2) & 0xc0) | e1;
++		vb = ((e0 << 4) & 0xc0) | e2;
++		vc = ((e0 << 6) & 0xc0) | e3;
++
++		cc = (cc << 1) | (cc >> 7);
++		va ^= cc;
++		suma = ca + va + (cc & 1);
++		ca = suma;
++		vb ^= ca;
++		sumb = cb + vb + (suma >> 8);
++		cb = sumb;
++		vc ^= cb;
++		/* the first 12 bytes are tags, which nothing uses */
++		if (j >= 12)
++			out[j - 12] = va;
++		j++;
++		if (j >= 12)
++			out[j - 12] = vb;
++		j++;
++		if (i != 174) {
++			cc = cc + vc + (sumb >> 8);
++			if (j >= 12)
++				out[j - 12] = vc;
++			j++;
++		}
++	}
++	{
++		u8 e0 = gcr_dec[p[0]], e1 = gcr_dec[p[1]];
++		u8 e2 = gcr_dec[p[2]], e3 = gcr_dec[p[3]];
++
++		if ((e0 | e1 | e2 | e3) & 0x80)
++			return -1;
++		if ((u8)(((e0 << 2) & 0xc0) | e1) != ca ||
++		    (u8)(((e0 << 4) & 0xc0) | e2) != cb ||
++		    (u8)(((e0 << 6) & 0xc0) | e3) != cc ||
++		    p[4] != 0xde || p[5] != 0xaa)
++			return -1;
++	}
++	return 0;
++}
++
++static u8 *put_sync(u8 *p, int groups)
++{
++	while (groups--) {
++		memcpy(p, sync_group, sizeof(sync_group));
++		p += sizeof(sync_group);
++	}
++	return p;
++}
++
++/* One sector as written: SECT_LEN bytes. */
++static u8 *encode_sector(u8 *p, int track, int side, int sector, const u8 *data)
++{
++	u8 sidebyte = (track >> 6 & 1) | (side ? 0x20 : 0);
++	u8 ca = 0, cb = 0, cc = 0;
++	int i, j = 0;
++
++	p = put_sync(p, 4);
++	*p++ = 0xd5; *p++ = 0xaa; *p++ = 0x96;
++	*p++ = gcr_enc[track & 0x3f];
++	*p++ = gcr_enc[sector];
++	*p++ = gcr_enc[sidebyte];
++	*p++ = gcr_enc[FORMAT_800K & 0x3f];
++	*p++ = gcr_enc[(track ^ sector ^ sidebyte ^ FORMAT_800K) & 0x3f];
++	*p++ = 0xde; *p++ = 0xaa; *p++ = 0xff;
++	p = put_sync(p, 1);
++	*p++ = 0xd5; *p++ = 0xaa; *p++ = 0xad;
++	*p++ = gcr_enc[sector];
++
++#define DATA_BYTE(k) ((k) < 12 ? 0 : data[(k) - 12])
++	for (i = 0; i < 175; i++, j += 3) {
++		u8 va = DATA_BYTE(j), vb = DATA_BYTE(j + 1);
++		u8 vc = i != 174 ? DATA_BYTE(j + 2) : 0;
++		unsigned int suma, sumb;
++
++		cc = (cc << 1) | (cc >> 7);
++		suma = ca + va + (cc & 1);
++		ca = suma;
++		va ^= cc;
++		sumb = cb + vb + (suma >> 8);
++		cb = sumb;
++		vb ^= ca;
++		if (i != 174)
++			cc = cc + vc + (sumb >> 8);
++		vc ^= cb;
++
++		*p++ = gcr_enc[((va >> 2) & 0x30) | ((vb >> 4) & 0x0c) | ((vc >> 6) & 0x03)];
++		*p++ = gcr_enc[va & 0x3f];
++		*p++ = gcr_enc[vb & 0x3f];
++		if (i != 174)
++			*p++ = gcr_enc[vc & 0x3f];
++	}
++#undef DATA_BYTE
++	*p++ = gcr_enc[((ca >> 2) & 0x30) | ((cb >> 4) & 0x0c) | ((cc >> 6) & 0x03)];
++	*p++ = gcr_enc[ca & 0x3f];
++	*p++ = gcr_enc[cb & 0x3f];
++	*p++ = gcr_enc[cc & 0x3f];
++	*p++ = 0xde; *p++ = 0xaa; *p++ = 0xff; *p++ = 0xff;
++	return p;
++}
++
++/* ---- track sides ---- */
++
++/*
++ * Read the sectors in 'want' of the current track side into buf (sector n
++ * at buf + n * 512). The head must be on the track already.
++ */
++static int read_sectors(int unit, int track, int side, u16 want, u8 *buf)
++{
++	int ns = nsect(track), tries = 0, nodata = 0, wrong = 0;
++	int seen_trk = -1, seen_side = -1, badhdr = 0, baddata = 0, nomark = 0;
++	u16 got = 0;
++	int skips = 0;
++	u16 table_for = 0xffff;
++	static u8 wanted[256];
++
++	select_head(side);
++	while (want & ~got) {
++		unsigned short sr;
++		int r, k, trk, sec, sd;
++		u8 h0, h1, h2, h3, h4;
++
++		if (++tries > 4 * ns + 8) {
++			pr_warn("fd%d: t%d s%d: got %03x of %03x: nodata %d nomark %d badhdr %d baddata %d wrong %d (saw t%d s%d)\n",
++				unit, track, side, got, want, nodata, nomark, badhdr,
++				baddata, wrong, seen_trk, seen_side);
++			return -EIO;
++		}
++		/* the capture loop skips sectors we have, so it can't fall into
++		 * step with the disk and miss the same one every revolution */
++		if (table_for != (want & ~got)) {
++			table_for = want & ~got;
++			memset(wanted, 0, sizeof(wanted));
++			for (k = 0; k < ns; k++)
++				if (table_for & (1 << k))
++					wanted[gcr_enc[k]] = 1;
++		}
++		iwm(Q6L);
++		sr = macplus_hard_irq_save();
++		r = macplus_iwm_read_raw(raw, RAW_LEN, wanted);
++		macplus_hard_irq_restore(sr);
++		if (r == 3) {
++			/* not counted as a try: at most ~2 revolutions of these */
++			if (++skips < 24 * ns)
++				tries--;
++			nodata = 0;
++			continue;
++		}
++		if (r) {
++			if (r == 2)
++				nomark++;
++			/* nothing at all twice in a row: no disk, or not formatted */
++			if (r == 1 && ++nodata >= 3) {
++				pr_warn("fd%d: t%d s%d: no data\n", unit, track, side);
++				return -EIO;
++			}
++			continue;
++		}
++		nodata = 0;
++		h0 = gcr_dec[raw[0]]; h1 = gcr_dec[raw[1]];
++		h2 = gcr_dec[raw[2]]; h3 = gcr_dec[raw[3]];
++		h4 = gcr_dec[raw[4]];
++		if ((h0 | h1 | h2 | h3 | h4) & 0x80 || raw[5] != 0xde ||
++		    ((h0 ^ h1 ^ h2 ^ h3) & 0x3f) != h4) {
++			badhdr++;
++			continue;
++		}
++		trk = h0 | (h2 & 1) << 6;
++		sec = h1;
++		sd = !!(h2 & 0x20);
++		seen_trk = trk;
++		seen_side = sd;
++		if (trk != track || sd != side) {
++			/* lost track of the head: recalibrate and try again */
++			if (++wrong > 2)
++				return -EIO;
++			drives[unit].track = -1;
++			if (seek(unit, track))
++				return -EIO;
++			select_head(side);
++			continue;
++		}
++		if (sec >= ns || !(want & ~got & (1 << sec)))
++			continue;
++		for (k = 7; k < RAW_LEN - 709; k++)
++			if (raw[k] == 0xd5 && raw[k + 1] == 0xaa && raw[k + 2] == 0xad)
++				break;
++		if (k >= RAW_LEN - 709 || gcr_dec[raw[k + 3]] != sec)
++			continue;
++		if (decode_data(raw + k + 4, buf + sec * 512) == 0)
++			got |= 1 << sec;
++		else
++			baddata++;
++		cond_resched();
++	}
++	return 0;
++}
++
++/* Format and write the whole cached track side, then verify it. */
++static int write_trackside(int unit)
++{
++	int ns = nsect(c_track), slot, sector, tries, r = -EIO;
++	u8 order[MAXSECT];
++	u8 *p;
++
++	/* 2:1 interleave: 0, 6, 1, 7, ... for 12 sectors */
++	memset(order, 0xff, sizeof(order));
++	for (sector = 0, slot = 0; sector < ns; sector++) {
++		order[slot] = sector;
++		slot += 2;
++		if (slot >= ns)
++			slot = 1;
++	}
++	p = put_sync(wbuf, 1);
++	for (slot = 0; slot < ns; slot++)
++		p = encode_sector(p, c_track, c_side, order[slot],
++				  cache + order[slot] * 512);
++	p = put_sync(p, 2);
++	*p++ = 0xff;
++	*p++ = 0xff;
++
++	for (tries = 0; tries < 3; tries++) {
++		unsigned short sr;
++		unsigned int mark;
++		int w;
++
++		if (seek(unit, c_track))
++			return -EIO;
++		select_head(c_side);
++		if (!sense(S_WRPROT))
++			return -EROFS;
++		select_head(c_side);
++		/*
++		 * Erase first: sync for more than a revolution, whatever the drive
++		 * speed. The sectors then cover ~97% of the track and leave only
++		 * sync behind, not stale sectors from an earlier format.
++		 */
++		/* in two halves: MAME mangles a single write longer than a turn */
++		sr = macplus_hard_irq_save();
++		mark = macplus_tick_mark();
++		w = macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
++					  sizeof(sync_group)) ||
++		    macplus_iwm_write_raw(sync_group, ERASE_LEN(c_track) / 2,
++					  sizeof(sync_group));
++		macplus_tick_catchup(mark, ERASE_LEN(c_track) * BYTE_VIA_TICKS);
++		macplus_hard_irq_restore(sr);
++		if (!w) {
++			sr = macplus_hard_irq_save();
++			mark = macplus_tick_mark();
++			w = macplus_iwm_write_raw(wbuf, p - wbuf, p - wbuf);
++			macplus_tick_catchup(mark, (p - wbuf) * BYTE_VIA_TICKS);
++			macplus_hard_irq_restore(sr);
++		}
++		if (w) {
++			pr_warn("%s: write error %d on track %d side %d\n",
++				drives[unit].name, w, c_track, c_side);
++			continue;
++		}
++		r = read_sectors(unit, c_track, c_side, (1 << ns) - 1, vbuf);
++		if (!r && !memcmp(vbuf, cache, ns * 512))
++			return 0;
++		pr_warn("%s: verify failed on track %d side %d\n",
++			drives[unit].name, c_track, c_side);
++		r = -EIO;
++	}
++	return r;
++}
++
++static int flush_cache(void)
++{
++	int ns, r;
++
++	if (!c_dirty)
++		return 0;
++	ns = nsect(c_track);
++	r = drive_start(c_unit);
++	if (!r)
++		r = seek(c_unit, c_track);
++	/* sectors nobody wrote come from the disk */
++	if (!r && c_valid != (1 << ns) - 1)
++		r = read_sectors(c_unit, c_track, c_side,
++				 ((1 << ns) - 1) & ~c_valid, cache);
++	if (!r)
++		r = write_trackside(c_unit);
++	c_dirty = 0;
++	if (r)
++		c_unit = -1;	/* what's on the disk is unknown now */
++	else
++		c_valid = (1 << ns) - 1;
++	return r;
++}
++
++/* Make the cache hold (unit, track, side); read sectors in 'need'. */
++static int load(int unit, int track, int side, u16 need)
++{
++	int r;
++
++	if (c_unit != unit || c_track != track || c_side != side) {
++		r = flush_cache();
++		if (r)
++			return r;
++		c_unit = unit;
++		c_track = track;
++		c_side = side;
++		c_valid = c_dirty = 0;
++	}
++	need &= ~c_valid;
++	if (!need)
++		return 0;
++	r = drive_start(unit);
++	if (!r)
++		r = seek(unit, track);
++	if (!r)
++		r = read_sectors(unit, track, side, ((1 << nsect(track)) - 1) & ~c_valid,
++				 cache);
++	if (r)
++		return r;
++	c_valid = (1 << nsect(track)) - 1;
++	return 0;
++}
++
++/* ---- file operations ---- */
++
++static int unit_of(struct file *f)
++{
++	struct miscdevice *m = f->private_data;
++
++	return m == &drives[0].misc ? 0 : 1;
++}
++
++static int fd_open(struct inode *inode, struct file *f)
++{
++	int unit = unit_of(f);
++	int r = 0;
++
++	mutex_lock(&fd_mutex);
++	if (!cache) {
++		cache = kmalloc(MAXSECT * 512, GFP_KERNEL);
++		vbuf = kmalloc(MAXSECT * 512, GFP_KERNEL);
++		raw = kmalloc(RAW_LEN, GFP_KERNEL);
++		wbuf = kmalloc(WBUF_LEN, GFP_KERNEL);
++		if (!cache || !vbuf || !raw || !wbuf) {
++			kfree(cache); kfree(vbuf); kfree(raw); kfree(wbuf);
++			cache = NULL;
++			r = -ENOMEM;
++		}
++	}
++	/*
++	 * A plain open needs a disk in the drive (so a script can wait for
++	 * one with "until : </dev/fd0; do sleep 1; done"); O_NONBLOCK opens,
++	 * as eject's, always succeed.
++	 */
++	if (!r && !(f->f_flags & O_NONBLOCK)) {
++		cancel_delayed_work(&motor_work);
++		if (motor_on && sel_unit != unit)
++			motor_off_now();
++		select_drive(unit);
++		if (sense(S_NODISK))
++			r = -ENOMEDIUM;
++		if (!motor_on)
++			iwm(MTROFF);
++		else
++			drive_idle();
++	}
++	if (!r) {
++		drives[unit].users++;
++		/* the disk may have been changed since the last open */
++		if (c_unit == unit && !c_dirty)
++			c_unit = -1;
++	}
++	mutex_unlock(&fd_mutex);
++	return r;
++}
++
++static int fd_release(struct inode *inode, struct file *f)
++{
++	int unit = unit_of(f), r;
++
++	mutex_lock(&fd_mutex);
++	r = c_unit == unit ? flush_cache() : 0;
++	if (r)
++		pr_err("%s: data lost writing track %d side %d (%d)\n",
++		       drives[unit].name, c_track, c_side, r);
++	drives[unit].users--;
++	drive_idle();
++	mutex_unlock(&fd_mutex);
++	return 0;
++}
++
++static ssize_t fd_rw(struct file *f, char __user *ubuf, size_t count,
++		     loff_t *ppos, bool write)
++{
++	int unit = unit_of(f);
++	ssize_t done = 0;
++	int r = 0;
++
++	if (*ppos >= DISK_BYTES)
++		return write && count ? -ENOSPC : 0;
++	count = min_t(size_t, count, DISK_BYTES - *ppos);
++
++	mutex_lock(&fd_mutex);
++	while (count) {
++		unsigned int block = *ppos >> 9, off = *ppos & 511;
++		size_t n = min_t(size_t, count, 512 - off);
++		int track, side, sector, ns;
++		u8 *s;
++
++		geometry(block, &track, &side, &sector);
++		ns = nsect(track);
++		/* a write of a whole sector needn't read it first */
++		r = load(unit, track, side, write && n == 512 ? 0 : 1 << sector);
++		if (r)
++			break;
++		s = cache + sector * 512 + off;
++		if (write) {
++			if (copy_from_user(s, ubuf, n)) {
++				r = -EFAULT;
++				break;
++			}
++			c_valid |= 1 << sector;
++			c_dirty |= 1 << sector;
++			/* a complete track side goes out now, so errors reach write() */
++			if (c_dirty == (1 << ns) - 1 && c_valid == c_dirty) {
++				r = flush_cache();
++				if (r)
++					break;
++			}
++		} else if (copy_to_user(ubuf, s, n)) {
++			r = -EFAULT;
++			break;
++		}
++		ubuf += n;
++		*ppos += n;
++		count -= n;
++		done += n;
++	}
++	drive_idle();
++	mutex_unlock(&fd_mutex);
++	return done ? done : r;
++}
++
++static ssize_t fd_read(struct file *f, char __user *buf, size_t count, loff_t *ppos)
++{
++	return fd_rw(f, buf, count, ppos, false);
++}
++
++static ssize_t fd_write(struct file *f, const char __user *buf, size_t count,
++			loff_t *ppos)
++{
++	return fd_rw(f, (char __user *)buf, count, ppos, true);
++}
++
++static loff_t fd_llseek(struct file *f, loff_t off, int whence)
++{
++	return fixed_size_llseek(f, off, whence, DISK_BYTES);
++}
++
++static int fd_eject(int unit)
++{
++	int r = c_unit == unit ? flush_cache() : 0;
++
++	if (c_unit == unit)
++		c_unit = -1;
++	cancel_delayed_work(&motor_work);
++	select_drive(unit);
++	if (!sense(S_NODISK)) {
++		command(C_MOTOROFF);
++		motor_on = false;
++		sel_reg(C_EJECT);
++		iwm(PH3H);
++		msleep(750);
++		iwm(PH3L);
++		msleep(250);
++	}
++	iwm(MTROFF);
++	drives[unit].track = -1;
++	return r;
++}
++
++/*
++ * FDEJECT / CDROMEJECT: flush and eject (BusyBox eject uses CDROMEJECT).
++ * FDGETDRVSTAT-like status as an int: bit 0 disk in, bit 1 write protected.
++ */
++#define MACFD_STATUS	_IOR(2, 0x60, int)
++
++static long fd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
++{
++	int unit = unit_of(f), r = 0, st = 0;
++
++	mutex_lock(&fd_mutex);
++	switch (cmd) {
++	case FDEJECT:
++	case CDROMEJECT:
++		r = fd_eject(unit);
++		break;
++	case FDFLUSH:
++	case BLKFLSBUF:
++		r = c_unit == unit ? flush_cache() : 0;
++		break;
++	case MACFD_STATUS:
++		cancel_delayed_work(&motor_work);
++		if (motor_on && sel_unit != unit)
++			motor_off_now();
++		select_drive(unit);
++		if (!sense(S_NODISK))
++			st |= 1;
++		if (!sense(S_WRPROT))
++			st |= 2;
++		if (!motor_on)
++			iwm(MTROFF);
++		else
++			drive_idle();
++		r = put_user(st, (int __user *)arg);
++		break;
++	default:
++		r = -ENOTTY;
++	}
++	mutex_unlock(&fd_mutex);
++	return r;
++}
++
++static int fd_fsync(struct file *f, loff_t a, loff_t b, int datasync)
++{
++	int unit = unit_of(f), r;
++
++	mutex_lock(&fd_mutex);
++	r = c_unit == unit ? flush_cache() : 0;
++	mutex_unlock(&fd_mutex);
++	return r;
++}
++
++static const struct file_operations fd_fops = {
++	.owner		= THIS_MODULE,
++	.open		= fd_open,
++	.release	= fd_release,
++	.read		= fd_read,
++	.write		= fd_write,
++	.llseek		= fd_llseek,
++	.unlocked_ioctl	= fd_ioctl,
++	.fsync		= fd_fsync,
++};
++
++static int __init macplus_floppy_init(void)
++{
++	int unit, i;
++	u8 mode;
++
++	memset(gcr_dec, 0xff, sizeof(gcr_dec));
++	for (i = 0; i < 64; i++)
++		gcr_dec[gcr_enc[i]] = i;
++	INIT_DELAYED_WORK(&motor_work, motor_work_fn);
++
++	/* The IWM mode the ROM set up (it booted from this drive): keep it. */
++	iwm(MTROFF);
++	iwm(Q6H);
++	mode = IWM_REG(Q7L) & 0x1f;
++	iwm(Q6L);
++
++	for (unit = 0; unit < NDRIVES; unit++) {
++		struct fd_drive *d = &drives[unit];
++
++		select_drive(unit);
++		d->present = !sense(S_NODRIVE);
++		/* the ROM leaves the motor running after booting */
++		command(C_MOTOROFF);
++		iwm(MTROFF);
++		d->track = -1;
++		if (!d->present)
++			continue;
++		snprintf(d->name, sizeof(d->name), "fd%d", unit);
++		d->misc.minor = MISC_DYNAMIC_MINOR;
++		d->misc.name = d->name;
++		d->misc.fops = &fd_fops;
++		if (misc_register(&d->misc))
++			d->present = false;
++	}
++	sel_unit = -1;
++	pr_info("macplus-floppy: %s%s, IWM mode %02x\n",
++		drives[0].present ? "fd0 (internal)" : "no internal drive",
++		drives[1].present ? ", fd1 (external)" : "", mode);
++	return 0;
++}
++device_initcall(macplus_floppy_init);
+diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
+new file mode 100644
+index 000000000..764d24a5e
+--- /dev/null
++++ b/arch/m68k/68000/macplus/ints.c
+@@ -0,0 +1,282 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Mac Plus interrupt and exception setup.
++ *
++ * The Plus uses 68000 autovectors only: level 1 = VIA, level 2 = SCC,
++ * level 3 = both at once, levels 4-7 = the programmer's interrupt switch.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/sched/debug.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/mm_types.h>
++#include <linux/ratelimit.h>
++#include <linux/uaccess.h>
++#include <asm/traps.h>
++#include <asm/irq_regs.h>
++#include <asm/machdep.h>
++#include <asm/macplus.h>
++
++asmlinkage void system_call(void);
++asmlinkage irqreturn_t bad_interrupt(int, void *);
++asmlinkage irqreturn_t inthandler1(void);
++asmlinkage irqreturn_t inthandler2(void);
++asmlinkage irqreturn_t inthandler3(void);
++asmlinkage irqreturn_t inthandler4(void);
++asmlinkage irqreturn_t inthandler5(void);
++asmlinkage irqreturn_t inthandler6(void);
++asmlinkage irqreturn_t inthandler7(void);
++
++/*
++ * The serial driver's handler runs straight from the level 2 vector, like
++ * an FIQ: local_irq_disable() only goes to IPL 1 on the Plus (irqflags.h),
++ * so it can interrupt code that Linux considers to have interrupts off. It
++ * must not call into the kernel; anything it needs done (tty pushes,
++ * wakeups) is done by macplus_scc_kick(), straight away if the interrupted
++ * code had interrupts on, otherwise from the next VIA interrupt.
++ * Skipping do_IRQ() also saves ~600 instructions per byte.
++ */
++void (*macplus_scc_fast_irq)(void);
++void (*macplus_scc_kick)(void);
++
++/* Interrupted code had interrupts on (IPL 0)? */
++static inline bool macplus_irqs_were_on(struct pt_regs *fp)
++{
++	return !(fp->sr & 0x0700);
++}
++
++static void macplus_scc_irq(struct pt_regs *fp)
++{
++	struct pt_regs *old_regs;
++	unsigned short sr;
++
++	if (!macplus_scc_fast_irq) {
++		if (macplus_irqs_were_on(fp))
++			do_IRQ(IRQ_MACPLUS_SCC, fp);
++		return;
++	}
++	sr = macplus_hard_irq_save();		/* no nesting via level 3 */
++	macplus_scc_fast_irq();
++	macplus_hard_irq_restore(sr);
++
++	if (macplus_irqs_were_on(fp) && macplus_scc_kick) {
++		old_regs = set_irq_regs(fp);
++		irq_enter();
++		macplus_scc_kick();
++		irq_exit();
++		set_irq_regs(old_regs);
++	}
++}
++
++/* entry.S passes 64 + level as the vector number. */
++asmlinkage void process_int(int vec, struct pt_regs *fp)
++{
++	int level = vec - 64;
++
++	switch (level) {
++	case 1:
++		do_IRQ(IRQ_MACPLUS_VIA, fp);
++		break;
++	case 2:
++		macplus_scc_irq(fp);
++		break;
++	case 3:
++		macplus_scc_irq(fp);
++		/*
++		 * The VIA is a normal interrupt: leave it pending (it comes
++		 * back as level 1) unless interrupts were on, and let the SCC
++		 * in while its handler runs.
++		 */
++		if (macplus_irqs_were_on(fp)) {
++			asm volatile ("andiw #0xf8ff,%%sr\n\toriw #0x0100,%%sr"
++				      : : : "memory");
++			do_IRQ(IRQ_MACPLUS_VIA, fp);
++		}
++		break;
++	default:
++		/*
++		 * The programmer's switch: show where we are (and carry on),
++		 * so a hang can be located on a Plus with no serial cable.
++		 */
++		pr_emerg("Mac Plus: interrupt switch (level %d), pc=%08lx sr=%04x\n",
++			 level, fp->pc, fp->sr);
++		show_regs(fp);
++		show_stack(current, (unsigned long *)(fp + 1), KERN_EMERG);
++		break;
++	}
++}
++
++/*
++ * Exceptions. The 68000 stacks no vector number, so each vector gets a stub
++ * that pushes its number. Group 0 (bus/address error) frame:
++ *   +0 function code (w), +2 access address (l), +6 instruction (w),
++ *   +8 SR (w), +10 PC (l)
++ * Other exceptions: +0 SR (w), +2 PC (l).
++ */
++#define EXC_STUB(n)						\
++	asm(".globl macplus_exc_" #n "\n"			\
++	    "macplus_exc_" #n ":\n"				\
++	    "	move.l	#" #n ",-(%sp)\n"			\
++	    "	bra	macplus_exc_common\n");			\
++	extern void macplus_exc_##n(void)
++
++EXC_STUB(2); EXC_STUB(3); EXC_STUB(4); EXC_STUB(5); EXC_STUB(6);
++EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
++
++/*
++ * From user mode: the process gets a signal (fault.S, macplus_user_fault_c).
++ * Bus and address errors first lose their 8 extra bytes, leaving the plain
++ * SR + PC frame. From the kernel: report and panic.
++ */
++asm(".globl macplus_exc_common\n"
++    "macplus_exc_common:\n"
++    "	move.w	#0x2700,%sr\n"
++    "	move.l	%d0,-(%sp)\n"		/* d0, vector, frame */
++    "	move.l	4(%sp),%d0\n"
++    "	cmp.l	#3,%d0\n"
++    "	bhi.s	1f\n"
++    "	btst	#5,16(%sp)\n"		/* group 0: SR at frame + 8 */
++    "	bne.s	9f\n"
++    "	move.l	10(%sp),macplus_fault_addr\n"
++    "	move.l	(%sp),8(%sp)\n"
++    "	move.l	4(%sp),12(%sp)\n"
++    "	addq.l	#8,%sp\n"
++    "	bra.s	2f\n"
++    "1:	btst	#5,8(%sp)\n"
++    "	bne.s	9f\n"
++    "	clr.l	macplus_fault_addr\n"
++    "2:	move.l	4(%sp),macplus_fault_vec\n"
++    "	move.l	(%sp)+,%d0\n"
++    "	addq.l	#4,%sp\n"			/* just SR + PC left */
++    "	jra	macplus_user_fault\n"
++    "9:	move.l	(%sp)+,%d0\n"
++    "	lea	4(%sp),%a0\n"		/* the exception frame */
++    "	move.l	%a0,-(%sp)\n"
++    "	move.l	4(%sp),-(%sp)\n"	/* vector number */
++    "	jsr	macplus_exception_c\n"
++    "0:	bra.s	0b\n");
++
++static const char * const exc_names[] = {
++	[2] = "Bus error", [3] = "Address error", [4] = "Illegal instruction",
++	[5] = "Divide by zero", [6] = "CHK", [7] = "TRAPV",
++	[8] = "Privilege violation", [9] = "Trace", [10] = "Line A",
++	[11] = "Line F",
++};
++
++asmlinkage void macplus_exception_c(unsigned long vec, u16 *frame)
++{
++	unsigned long pc, addr = 0;
++	u16 sr;
++
++	if (vec <= 3) {
++		addr = ((unsigned long)frame[1] << 16) | frame[2];
++		sr = frame[4];
++		pc = ((unsigned long)frame[5] << 16) | frame[6];
++		pr_emerg("%s: access 0x%08lx fc=%x ir=%04x sr=%04x pc~0x%08lx\n",
++			 exc_names[vec], addr, frame[0] & 0x1f, frame[3], sr, pc);
++	} else {
++		sr = frame[0];
++		pc = ((unsigned long)frame[1] << 16) | frame[2];
++		pr_emerg("%s: sr=%04x pc=0x%08lx\n", exc_names[vec], sr, pc);
++	}
++	if (!(sr & 0x2000) && current->mm)
++		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
++			 current->comm, task_pid_nr(current),
++			 current->mm->start_code, current->mm->end_code,
++			 current->mm->start_data, current->mm->end_data,
++			 current->mm->brk);
++	if (!(sr & 0x2000)) {
++		u16 *ip = (u16 *)(pc & ~1UL);
++		u32 *usp = (u32 *)rdusp();
++		int k;
++
++		pr_emerg("at pc: %04x %04x %04x %04x %04x %04x %04x %04x\n",
++			 ip[-2], ip[-1], ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
++		pr_emerg("usp 0x%08lx:", (unsigned long)usp);
++		for (k = 0; k < 12; k++)
++			pr_cont(" %08x", usp[k]);
++		pr_cont("\n");
++	}
++	panic("%s in %s mode", exc_names[vec], (sr & 0x2000) ? "kernel" : "user");
++}
++
++/* Set by macplus_exc_common for a fault in user mode. */
++unsigned long macplus_fault_vec, macplus_fault_addr;
++
++/* A user program faulted: give it the signal (fault.S returns to it). */
++static DEFINE_RATELIMIT_STATE(fault_rs, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
++
++asmlinkage void macplus_user_fault_c(struct pt_regs *regs)
++{
++	unsigned long vec = macplus_fault_vec, addr = macplus_fault_addr;
++	int sig = SIGILL, code = ILL_ILLOPC;
++
++	switch (vec) {
++	case 2: sig = SIGBUS; code = BUS_ADRERR; break;
++	case 3: sig = SIGBUS; code = BUS_ADRALN; break;
++	case 5: sig = SIGFPE; code = FPE_INTDIV; break;
++	case 6:
++	case 7: sig = SIGFPE; code = FPE_INTOVF; break;
++	case 8: code = ILL_PRVOPC; break;
++	case 9: sig = SIGTRAP; code = TRAP_TRACE; break;
++	}
++	if (vec != 9 && vec < ARRAY_SIZE(exc_names) && __ratelimit(&fault_rs)) {
++		unsigned long usp = rdusp(), w[6] = { 0 };
++
++		/* the top of the user stack: return addresses, mostly */
++		if (copy_from_user(w, (void __user *)usp, sizeof(w)))
++			w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = 0;
++		pr_info("%s[%d]: %s at pc 0x%08lx (code 0x%08lx-0x%08lx), sp 0x%08lx: %08lx %08lx %08lx %08lx %08lx %08lx\n",
++			current->comm, task_pid_nr(current), exc_names[vec],
++			regs->pc, current->mm ? current->mm->start_code : 0,
++			current->mm ? current->mm->end_code : 0,
++			usp, w[0], w[1], w[2], w[3], w[4], w[5]);
++	}
++	force_sig_fault(sig, code, (void __user *)(addr ? addr : regs->pc));
++}
++
++/* Called from config_BSP so faults before trap_init() still get reported. */
++void __init macplus_early_traps(void)
++{
++	_ramvec[2]  = macplus_exc_2;
++	_ramvec[3]  = macplus_exc_3;
++	_ramvec[4]  = macplus_exc_4;
++	_ramvec[5]  = macplus_exc_5;
++	_ramvec[6]  = macplus_exc_6;
++	_ramvec[7]  = macplus_exc_7;
++	_ramvec[8]  = macplus_exc_8;
++	_ramvec[9]  = macplus_exc_9;
++	_ramvec[10] = macplus_exc_10;
++	_ramvec[11] = macplus_exc_11;
++}
++
++void __init trap_init(void)
++{
++	int i;
++
++	for (i = 0; i < 256; i++)
++		_ramvec[i] = (e_vector)bad_interrupt;
++	macplus_early_traps();
++
++	/* Autovectors 25-31 = levels 1-7 */
++	_ramvec[25] = (e_vector)inthandler1;
++	_ramvec[26] = (e_vector)inthandler2;
++	_ramvec[27] = (e_vector)inthandler3;
++	_ramvec[28] = (e_vector)inthandler4;
++	_ramvec[29] = (e_vector)inthandler5;
++	_ramvec[30] = (e_vector)inthandler6;
++	_ramvec[31] = (e_vector)inthandler7;
++
++	_ramvec[32] = system_call;		/* trap #0 */
++}
++
++void __init init_IRQ(void)
++{
++	int i;
++
++	for (i = 1; i < 8; i++)
++		irq_set_chip_and_handler(i, &dummy_irq_chip, handle_simple_irq);
++}
+diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
+new file mode 100644
+index 000000000..888a408c9
+--- /dev/null
++++ b/arch/m68k/68000/macplus/iwm.S
+@@ -0,0 +1,146 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Mac Plus floppy: the two loops that must keep pace with the disk.
++ * The IWM delivers or takes one byte every ~16 us (~125 CPU clocks).
++ * Both run with every interrupt masked; the C side decodes and encodes
++ * the GCR outside them. Modelled on NetBSD's mac68k iwm.s (Hauke Fath).
++ *
++ * IWM lines: base + n * 0x200; even n = line off, odd n = line on.
++ */
++#include <linux/linkage.h>
++
++#define IWM		0xDFE1FF
++#define Q6L		(IWM + 12 * 0x200)
++#define Q6H		(IWM + 13 * 0x200)
++#define Q7L		(IWM + 14 * 0x200)
++#define Q7H		(IWM + 15 * 0x200)
++
++/* Polls of the data register (~28 clocks each) before giving up on a byte */
++#define IDLE_POLLS	600
++/* Bytes looked at while hunting for an address mark: ~1.5 sectors */
++#define HUNT_BYTES	1200
++
++/* Next byte from the disk into %d0; bail out to 9f if none comes. */
++.macro	GETB
++	movew	%d4,%d2
++1:	moveb	%a0@,%d0
++	bmis	2f
++	dbra	%d2,1b
++	bras	9f
++2:
++.endm
++
++/*
++ * int macplus_iwm_read_raw(u8 *buf, int n, const u8 *want)
++ * Find the next address mark (D5 AA 96) and store the n bytes after it,
++ * if want[sector byte] is set (the sector byte is the second one).
++ * The drive and head must be selected and the IWM in read mode.
++ * Returns 0, 1 (no data from the drive), 2 (no address mark) or
++ * 3 (a sector that isn't wanted: buf holds its first two bytes).
++ */
++ENTRY(macplus_iwm_read_raw)
++	moveml	%d2-%d4/%a2,%sp@-
++	movel	%sp@(20),%a1
++	movel	%sp@(24),%d1
++	movel	%sp@(28),%a2
++	lea	Q6L,%a0
++	tstb	Q7L
++	movew	#IDLE_POLLS,%d4
++	movew	#HUNT_BYTES,%d3
++.Lhunt:
++	GETB
++	subqw	#1,%d3
++	bcss	.Lnomark
++.Lhunt1:
++	cmpib	#0xd5,%d0
++	bnes	.Lhunt
++	GETB
++	cmpib	#0xaa,%d0
++	bnes	.Lhunt1
++	GETB
++	cmpib	#0x96,%d0
++	bnes	.Lhunt1
++	GETB				/* track */
++	moveb	%d0,%a1@+
++	GETB				/* sector */
++	moveb	%d0,%a1@+
++	andiw	#0xff,%d0
++	tstb	%a2@(0,%d0:w)
++	beqs	.Lskip
++	subql	#2,%d1
++.Lcopy:
++	GETB
++	moveb	%d0,%a1@+
++	subql	#1,%d1
++	bnes	.Lcopy
++	moveq	#0,%d0
++	bras	.Lout
++.Lskip:
++	moveq	#3,%d0
++	bras	.Lout
++.Lnomark:
++	moveq	#2,%d0
++	bras	.Lout
++9:	moveq	#1,%d0
++.Lout:
++	moveml	%sp@+,%d2-%d4/%a2
++	rts
++
++/*
++ * int macplus_iwm_write_raw(const u8 *buf, int n, int period)
++ * Write n bytes, starting now; the source restarts at buf every 'period'
++ * bytes (period >= n for a plain buffer, 6 to repeat a sync group).
++ * The drive and head must be selected.
++ * Returns 0, 1 (the IWM stopped taking bytes) or 2 (underrun).
++ */
++ENTRY(macplus_iwm_write_raw)
++	moveml	%d2-%d3/%a2-%a3,%sp@-
++	movel	%sp@(20),%a1
++	movel	%sp@(24),%d1
++	movel	%sp@(28),%d3
++	movel	%a1,%a3
++	movel	%d3,%sp@-		/* period, for reloading */
++	lea	Q6H,%a0			/* data register, written with Q6 and Q7 on */
++	lea	Q6L,%a2			/* handshake register, read with Q7 on */
++	tstb	%a0@
++	moveb	%a1@+,Q7H		/* Q7 on: write mode, first byte */
++	subql	#1,%d1
++	subql	#1,%d3
++	bnes	.Lwbyte
++	movel	%a3,%a1
++	movel	%sp@,%d3
++.Lwbyte:
++	moveb	%a1@+,%d0
++	subql	#1,%d3
++	bnes	1f
++	movel	%a3,%a1
++	movel	%sp@,%d3
++1:	movew	#IDLE_POLLS,%d2
++1:	tstb	%a2@			/* buffer free? */
++	bmis	2f
++	dbra	%d2,1b
++	bras	.Lwstuck
++2:	moveb	%d0,%a0@
++	subql	#1,%d1
++	bnes	.Lwbyte
++	/* wait for the last byte to move to the shift register */
++	movew	#IDLE_POLLS,%d2
++1:	moveb	%a2@,%d0
++	bmis	2f
++	dbra	%d2,1b
++	bras	.Lwstuck
++2:	tstb	Q7L			/* back to read mode */
++	btst	#6,%d0			/* 0: the IWM ran dry at some point */
++	beqs	.Lunder
++	moveq	#0,%d0
++	bras	.Lwout
++.Lunder:
++	moveq	#2,%d0
++	bras	.Lwout
++.Lwstuck:
++	tstb	Q7L
++	moveq	#1,%d0
++.Lwout:
++	addql	#4,%sp
++	moveml	%sp@+,%d2-%d3/%a2-%a3
++	rts
+diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
+new file mode 100644
+index 000000000..e1dc130be
+--- /dev/null
++++ b/arch/m68k/68000/macplus/keyboard.c
+@@ -0,0 +1,348 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Apple Macintosh Plus keyboard (M0110 / M0110A), on the VIA shift register.
++ *
++ * Protocol (Inside Macintosh III, Guide to the Macintosh Family Hardware):
++ * the host shifts a command byte out under the keyboard's clock (VIA ACR
++ * shift mode 111), then shifts the reply in (mode 011). Inquiry (0x10)
++ * returns the next key transition, or 0x7B after 1/4 s with nothing to
++ * report. A transition is (Mac keycode << 1) | 1, bit 7 set on key up.
++ * Keypad keys (and the M0110A arrows) arrive as 0x79, then (after an
++ * Instant command) the keypad byte, whose keycode is offset by 0x40.
++ *
++ * The Plus keyboard has no Control or Escape: Command acts as Ctrl and
++ * Option as Alt, so Command-C is ^C. Escape is Command-` (or Command-[).
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/input.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/delay.h>
++#include <asm/macplus.h>
++
++#define KBD_INQUIRY	0x10
++#define KBD_INSTANT	0x14
++#define KBD_MODEL	0x16
++#define KBD_NULL	0x7B
++#define KBD_KEYPAD	0x79
++
++#define ACR_SR_MASK	0x1C
++#define ACR_SR_OUT_EXT	0x1C	/* shift out under external clock (CB1) */
++#define ACR_SR_IN_EXT	0x0C	/* shift in under external clock */
++#define ACR_SR_OUT_PHI2	0x18	/* shift out under the system clock */
++
++/* Mac keycodes, shared with ADB: from drivers/macintosh/adbhid.c */
++static const u16 mac_to_linux_keycodes[128] = {
++	/* 0x00 */ KEY_A, 		/*  30 */
++	/* 0x01 */ KEY_S, 		/*  31 */
++	/* 0x02 */ KEY_D,		/*  32 */
++	/* 0x03 */ KEY_F,		/*  33 */
++	/* 0x04 */ KEY_H,		/*  35 */
++	/* 0x05 */ KEY_G,		/*  34 */
++	/* 0x06 */ KEY_Z,		/*  44 */
++	/* 0x07 */ KEY_X,		/*  45 */
++	/* 0x08 */ KEY_C,		/*  46 */
++	/* 0x09 */ KEY_V,		/*  47 */
++	/* 0x0a */ KEY_102ND,		/*  86 */
++	/* 0x0b */ KEY_B,		/*  48 */
++	/* 0x0c */ KEY_Q,		/*  16 */
++	/* 0x0d */ KEY_W,		/*  17 */
++	/* 0x0e */ KEY_E,		/*  18 */
++	/* 0x0f */ KEY_R,		/*  19 */
++	/* 0x10 */ KEY_Y,		/*  21 */
++	/* 0x11 */ KEY_T,		/*  20 */
++	/* 0x12 */ KEY_1,		/*   2 */
++	/* 0x13 */ KEY_2,		/*   3 */
++	/* 0x14 */ KEY_3,		/*   4 */
++	/* 0x15 */ KEY_4,		/*   5 */
++	/* 0x16 */ KEY_6,		/*   7 */
++	/* 0x17 */ KEY_5,		/*   6 */
++	/* 0x18 */ KEY_EQUAL,		/*  13 */
++	/* 0x19 */ KEY_9,		/*  10 */
++	/* 0x1a */ KEY_7,		/*   8 */
++	/* 0x1b */ KEY_MINUS,		/*  12 */
++	/* 0x1c */ KEY_8,		/*   9 */
++	/* 0x1d */ KEY_0,		/*  11 */
++	/* 0x1e */ KEY_RIGHTBRACE,	/*  27 */
++	/* 0x1f */ KEY_O,		/*  24 */
++	/* 0x20 */ KEY_U,		/*  22 */
++	/* 0x21 */ KEY_LEFTBRACE,	/*  26 */
++	/* 0x22 */ KEY_I,		/*  23 */
++	/* 0x23 */ KEY_P,		/*  25 */
++	/* 0x24 */ KEY_ENTER,		/*  28 */
++	/* 0x25 */ KEY_L,		/*  38 */
++	/* 0x26 */ KEY_J,		/*  36 */
++	/* 0x27 */ KEY_APOSTROPHE,	/*  40 */
++	/* 0x28 */ KEY_K,		/*  37 */
++	/* 0x29 */ KEY_SEMICOLON,	/*  39 */
++	/* 0x2a */ KEY_BACKSLASH,	/*  43 */
++	/* 0x2b */ KEY_COMMA,		/*  51 */
++	/* 0x2c */ KEY_SLASH,		/*  53 */
++	/* 0x2d */ KEY_N,		/*  49 */
++	/* 0x2e */ KEY_M,		/*  50 */
++	/* 0x2f */ KEY_DOT,		/*  52 */
++	/* 0x30 */ KEY_TAB,		/*  15 */
++	/* 0x31 */ KEY_SPACE,		/*  57 */
++	/* 0x32 */ KEY_GRAVE,		/*  41 */
++	/* 0x33 */ KEY_BACKSPACE,	/*  14 */
++	/* 0x34 */ KEY_KPENTER,		/*  96 */
++	/* 0x35 */ KEY_ESC,		/*   1 */
++	/* 0x36 */ KEY_LEFTCTRL,	/*  29 */
++	/* 0x37 */ KEY_LEFTMETA,	/* 125 */
++	/* 0x38 */ KEY_LEFTSHIFT,	/*  42 */
++	/* 0x39 */ KEY_CAPSLOCK,	/*  58 */
++	/* 0x3a */ KEY_LEFTALT,		/*  56 */
++	/* 0x3b */ KEY_LEFT,		/* 105 */
++	/* 0x3c */ KEY_RIGHT,		/* 106 */
++	/* 0x3d */ KEY_DOWN,		/* 108 */
++	/* 0x3e */ KEY_UP,		/* 103 */
++	/* 0x3f */ KEY_FN,		/* 0x1d0 */
++	/* 0x40 */ 0,
++	/* 0x41 */ KEY_KPDOT,		/*  83 */
++	/* 0x42 */ 0,
++	/* 0x43 */ KEY_KPASTERISK,	/*  55 */
++	/* 0x44 */ 0,
++	/* 0x45 */ KEY_KPPLUS,		/*  78 */
++	/* 0x46 */ 0,
++	/* 0x47 */ KEY_NUMLOCK,		/*  69 */
++	/* 0x48 */ 0,
++	/* 0x49 */ 0,
++	/* 0x4a */ 0,
++	/* 0x4b */ KEY_KPSLASH,		/*  98 */
++	/* 0x4c */ KEY_KPENTER,		/*  96 */
++	/* 0x4d */ 0,
++	/* 0x4e */ KEY_KPMINUS,		/*  74 */
++	/* 0x4f */ 0,
++	/* 0x50 */ 0,
++	/* 0x51 */ KEY_KPEQUAL,		/* 117 */
++	/* 0x52 */ KEY_KP0,		/*  82 */
++	/* 0x53 */ KEY_KP1,		/*  79 */
++	/* 0x54 */ KEY_KP2,		/*  80 */
++	/* 0x55 */ KEY_KP3,		/*  81 */
++	/* 0x56 */ KEY_KP4,		/*  75 */
++	/* 0x57 */ KEY_KP5,		/*  76 */
++	/* 0x58 */ KEY_KP6,		/*  77 */
++	/* 0x59 */ KEY_KP7,		/*  71 */
++	/* 0x5a */ 0,
++	/* 0x5b */ KEY_KP8,		/*  72 */
++	/* 0x5c */ KEY_KP9,		/*  73 */
++	/* 0x5d */ KEY_YEN,		/* 124 */
++	/* 0x5e */ KEY_RO,		/*  89 */
++	/* 0x5f */ KEY_KPCOMMA,		/* 121 */
++	/* 0x60 */ KEY_F5,		/*  63 */
++	/* 0x61 */ KEY_F6,		/*  64 */
++	/* 0x62 */ KEY_F7,		/*  65 */
++	/* 0x63 */ KEY_F3,		/*  61 */
++	/* 0x64 */ KEY_F8,		/*  66 */
++	/* 0x65 */ KEY_F9,		/*  67 */
++	/* 0x66 */ KEY_HANJA,		/* 123 */
++	/* 0x67 */ KEY_F11,		/*  87 */
++	/* 0x68 */ KEY_HANGEUL,		/* 122 */
++	/* 0x69 */ KEY_SYSRQ,		/*  99 */
++	/* 0x6a */ 0,
++	/* 0x6b */ KEY_SCROLLLOCK,	/*  70 */
++	/* 0x6c */ 0,
++	/* 0x6d */ KEY_F10,		/*  68 */
++	/* 0x6e */ KEY_COMPOSE,		/* 127 */
++	/* 0x6f */ KEY_F12,		/*  88 */
++	/* 0x70 */ 0,
++	/* 0x71 */ KEY_PAUSE,		/* 119 */
++	/* 0x72 */ KEY_INSERT,		/* 110 */
++	/* 0x73 */ KEY_HOME,		/* 102 */
++	/* 0x74 */ KEY_PAGEUP,		/* 104 */
++	/* 0x75 */ KEY_DELETE,		/* 111 */
++	/* 0x76 */ KEY_F4,		/*  62 */
++	/* 0x77 */ KEY_END,		/* 107 */
++	/* 0x78 */ KEY_F2,		/*  60 */
++	/* 0x79 */ KEY_PAGEDOWN,	/* 109 */
++	/* 0x7a */ KEY_F1,		/*  59 */
++	/* 0x7b */ KEY_RIGHTSHIFT,	/*  54 */
++	/* 0x7c */ KEY_RIGHTALT,	/* 100 */
++	/* 0x7d */ KEY_RIGHTCTRL,	/*  97 */
++	/* 0x7e */ KEY_RIGHTMETA,	/* 126 */
++	/* 0x7f */ KEY_POWER,		/* 116 */
++};
++
++enum kbd_state { KBD_IDLE, KBD_SENDING, KBD_RECEIVING };
++
++static struct input_dev *kbd_dev;
++static enum kbd_state state = KBD_IDLE;
++static bool keypad_next;
++static bool cmd_down, esc_from_grave;	/* for Command-` = Escape */
++static u8 last_cmd;
++static unsigned long last_activity;
++static struct timer_list kbd_watchdog;
++
++static unsigned int mac_to_linux(unsigned int mac)
++{
++	switch (mac) {
++	case 0x37: return KEY_LEFTCTRL;	/* Command */
++	case 0x3A: return KEY_LEFTALT;	/* Option */
++	/* M0110A arrow keys report keypad codes */
++	case 0x4D: return KEY_UP;
++	case 0x48: return KEY_DOWN;
++	case 0x46: return KEY_LEFT;
++	case 0x42: return KEY_RIGHT;
++	}
++	return mac < 128 ? mac_to_linux_keycodes[mac] : 0;
++}
++
++/*
++ * Same sequence as the Plus ROM: a moment of shift-out under the system
++ * clock with SR = 0 pulls the data line low (request to send), then the
++ * command goes out under the keyboard's clock.
++ */
++static void kbd_send(u8 cmd)
++{
++	u8 acr = VIA_ACR & ~ACR_SR_MASK;
++
++	VIA_ACR = acr;
++	VIA_SR = 0;
++	VIA_ACR = acr | ACR_SR_OUT_PHI2;
++	VIA_SR = 0;
++	__asm__ __volatile__("nop");
++	VIA_ACR = acr;
++	VIA_ACR = acr | ACR_SR_OUT_EXT;
++	VIA_SR = cmd;
++	last_cmd = cmd;
++	state = KBD_SENDING;
++	last_activity = jiffies;
++}
++
++static void kbd_report(u8 b)
++{
++	unsigned int mac = (b >> 1) & 0x3F;
++	bool up = b & 0x80;
++	unsigned int key;
++
++	if (keypad_next) {
++		keypad_next = false;
++		mac |= 0x40;
++	}
++	key = mac_to_linux(mac);
++	if (!key || !kbd_dev)
++		return;
++
++	if (mac == 0x37)
++		cmd_down = !up;
++	/*
++	 * Command-` is Escape. Command is Ctrl, so let Ctrl go while the
++	 * Escape is down and take it back afterwards if Command is still held.
++	 */
++	if (key == KEY_GRAVE && (cmd_down || esc_from_grave)) {
++		if (!up && !esc_from_grave) {
++			esc_from_grave = true;
++			input_report_key(kbd_dev, KEY_LEFTCTRL, 0);
++			input_report_key(kbd_dev, KEY_ESC, 1);
++		} else if (up && esc_from_grave) {
++			esc_from_grave = false;
++			input_report_key(kbd_dev, KEY_ESC, 0);
++			if (cmd_down)
++				input_report_key(kbd_dev, KEY_LEFTCTRL, 1);
++		}
++		input_sync(kbd_dev);
++		return;
++	}
++
++	if (key == KEY_CAPSLOCK) {
++		/* A locking key: each change of position toggles Caps Lock. */
++		input_report_key(kbd_dev, key, 1);
++		input_sync(kbd_dev);
++		input_report_key(kbd_dev, key, 0);
++	} else {
++		input_report_key(kbd_dev, key, !up);
++	}
++	input_sync(kbd_dev);
++}
++
++/* Called from the VIA interrupt handler when the shift register flag is set. */
++void macplus_kbd_interrupt(void)
++{
++	u8 b;
++
++	switch (state) {
++	case KBD_SENDING:
++		/*
++		 * Command is out; give the keyboard a moment (the ROM waits
++		 * ~250 us), then switch to input and wait for the reply.
++		 */
++		VIA_IFR = VIA_INT_SR;
++		udelay(250);
++		VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
++		(void)VIA_SR;		/* reading starts the shift-in */
++		state = KBD_RECEIVING;
++		last_activity = jiffies;
++		break;
++	case KBD_RECEIVING:
++		b = VIA_SR;
++		state = KBD_IDLE;
++		if (last_cmd == KBD_MODEL) {
++			pr_info("Mac Plus keyboard: model byte 0x%02x\n", b);
++			kbd_send(KBD_INQUIRY);
++			break;
++		}
++		if (b == KBD_KEYPAD) {
++			keypad_next = true;
++			kbd_send(KBD_INSTANT);
++			break;
++		}
++		/* Bit 0 is 1 from a real keyboard, but the ROM ignores it. */
++		if (b != KBD_NULL)
++			kbd_report(b);
++		kbd_send(KBD_INQUIRY);
++		break;
++	default:
++		(void)VIA_SR;
++		break;
++	}
++}
++
++/* If the keyboard stops answering (unplugged, lost a byte), start over. */
++static void kbd_watchdog_fn(struct timer_list *t)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	if (time_after(jiffies, last_activity + HZ)) {
++		keypad_next = false;
++		kbd_send(state == KBD_IDLE ? KBD_MODEL : KBD_INQUIRY);
++	}
++	local_irq_restore(flags);
++	mod_timer(&kbd_watchdog, jiffies + HZ / 2);
++}
++
++static int __init macplus_kbd_init(void)
++{
++	unsigned long flags;
++	int i, err;
++
++	kbd_dev = input_allocate_device();
++	if (!kbd_dev)
++		return -ENOMEM;
++	kbd_dev->name = "Macintosh Plus keyboard";
++	kbd_dev->phys = "via/kbd";
++	kbd_dev->id.bustype = BUS_HOST;
++	__set_bit(EV_KEY, kbd_dev->evbit);
++	__set_bit(EV_REP, kbd_dev->evbit);
++	for (i = 0; i < 128; i++)
++		if (mac_to_linux(i))
++			__set_bit(mac_to_linux(i), kbd_dev->keybit);
++	err = input_register_device(kbd_dev);
++	if (err) {
++		input_free_device(kbd_dev);
++		kbd_dev = NULL;
++		return err;
++	}
++
++	timer_setup(&kbd_watchdog, kbd_watchdog_fn, 0);
++	local_irq_save(flags);
++	VIA_IFR = VIA_INT_SR;
++	VIA_IER = VIA_IER_SET | VIA_INT_SR;
++	kbd_send(KBD_MODEL);	/* resets the keyboard; the reply starts the loop */
++	local_irq_restore(flags);
++	mod_timer(&kbd_watchdog, jiffies + HZ / 2);
++	pr_info("Mac Plus keyboard on VIA shift register\n");
++	return 0;
++}
++device_initcall(macplus_kbd_init);
+diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
+new file mode 100644
+index 000000000..dd9ab82c0
+--- /dev/null
++++ b/arch/m68k/68000/macplus/mouse.c
+@@ -0,0 +1,129 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Macintosh Plus mouse.
++ *
++ * The mouse sends two quadrature signals per axis. X1 and Y1 reach the
++ * SCC's DCD inputs (channel A and channel B), X2 and Y2 are VIA port B
++ * bits 4 and 5, and the button is port B bit 3 (0 while pressed). Every
++ * change of X1 or Y1 is one step; comparing it with X2 or Y2 gives the
++ * direction.
++ *
++ * The SCC interrupts on each DCD change (an external/status interrupt).
++ * Its handler runs like an FIQ (see ints.c) and may not call into the
++ * kernel, so it only counts steps, here in macplus_mouse_step(): one per
++ * change of DCD (as latched, then as it is now), in the direction that DCD
++ * and X2/Y2 show together now (see scc_mouse_chan() for MAME quirks). The
++ * counts and the button go to the input layer 60 times a second, from the
++ * vertical blanking interrupt (VIA CA1), which is on only while the mouse
++ * is open.
++ */
++#include <linux/init.h>
++#include <linux/input.h>
++#include <linux/kernel.h>
++#include <asm/macplus.h>
++
++#define PB_BUTTON	0x08	/* 0 = pressed */
++#define PB_X2		0x10
++#define PB_Y2		0x20
++#define RR0_DCD		0x08
++
++static struct input_dev *mouse_dev;
++static s16 mouse_dx, mouse_dy;		/* steps not yet reported */
++static bool mouse_down;
++static bool dcd_a, dcd_b;		/* X1 and Y1 as last seen */
++
++/*
++ * From the SCC's handler: channel 0 (A: X1) or 1 (B: Y1), its RR0 as
++ * latched by the interrupt and as it is now. Read X2/Y2 straight away, so
++ * they go with the DCD read just before.
++ */
++void macplus_mouse_step(int chan, u8 rr0_latched, u8 rr0_now)
++{
++	u8 pb = VIA_ORB;
++	bool *last = chan ? &dcd_b : &dcd_a;
++	bool was = rr0_latched & RR0_DCD, now = rr0_now & RR0_DCD;
++	int n = (was != *last) + (now != was);
++	int dir;
++
++	if (!n)
++		return;
++	*last = now;
++	if (chan == 0) {
++		dir = (now == !!(pb & PB_X2)) ? -1 : 1;
++		mouse_dx += n * dir;
++	} else {
++		dir = (now == !!(pb & PB_Y2)) ? 1 : -1;
++		mouse_dy += n * dir;
++	}
++}
++
++/* From the VIA interrupt, 60 times a second while the mouse is open. */
++void macplus_mouse_vbl(void)
++{
++	unsigned short sr;
++	bool down = !(VIA_ORB & PB_BUTTON);
++	s16 dx, dy;
++
++	VIA_IFR = VIA_INT_CA1;
++	if (!mouse_dev)
++		return;
++	macplus_scc_mouse_poll();		/* catch a stuck DCD latch */
++	sr = macplus_hard_irq_save();		/* the SCC handler adds to these */
++	dx = mouse_dx;
++	dy = mouse_dy;
++	mouse_dx = mouse_dy = 0;
++	macplus_hard_irq_restore(sr);
++
++	if (!dx && !dy && down == mouse_down)
++		return;
++	mouse_down = down;
++	input_report_rel(mouse_dev, REL_X, dx);
++	input_report_rel(mouse_dev, REL_Y, dy);
++	input_report_key(mouse_dev, BTN_LEFT, down);
++	input_sync(mouse_dev);
++}
++
++static int mouse_open(struct input_dev *dev)
++{
++	unsigned short sr = macplus_hard_irq_save();
++
++	mouse_dx = mouse_dy = 0;
++	macplus_hard_irq_restore(sr);
++	mouse_down = !(VIA_ORB & PB_BUTTON);
++	macplus_scc_mouse(true, &dcd_a, &dcd_b);
++	VIA_IFR = VIA_INT_CA1;
++	VIA_IER = VIA_IER_SET | VIA_INT_CA1;
++	return 0;
++}
++
++static void mouse_close(struct input_dev *dev)
++{
++	VIA_IER = VIA_INT_CA1;
++	VIA_IFR = VIA_INT_CA1;
++	macplus_scc_mouse(false, NULL, NULL);
++}
++
++static int __init macplus_mouse_init(void)
++{
++	struct input_dev *dev = input_allocate_device();
++	int ret;
++
++	if (!dev)
++		return -ENOMEM;
++	dev->name = "Macintosh Plus mouse";
++	dev->phys = "macplus/mouse";
++	dev->id.bustype = BUS_HOST;
++	dev->open = mouse_open;
++	dev->close = mouse_close;
++	input_set_capability(dev, EV_REL, REL_X);
++	input_set_capability(dev, EV_REL, REL_Y);
++	input_set_capability(dev, EV_KEY, BTN_LEFT);
++	ret = input_register_device(dev);
++	if (ret) {
++		input_free_device(dev);
++		return ret;
++	}
++	mouse_dev = dev;
++	return 0;
++}
++device_initcall(macplus_mouse_init);
+diff --git a/arch/m68k/68000/macplus/nugget_logo.h b/arch/m68k/68000/macplus/nugget_logo.h
+new file mode 100644
+index 000000000..23c4b03c5
+--- /dev/null
++++ b/arch/m68k/68000/macplus/nugget_logo.h
+@@ -0,0 +1,11 @@
++/* Generated by mklogo.py from asciilogo.txt: do not edit. */
++static const char nugget_logo[] =
++	" __ _  _  _   ___   ___  ____  ____\n"
++	"(  ( \\/ )( \\ / __) / __)(  __)(_  _)\n"
++	"/    /) \\/ (( (_ \\( (_ \\ ) _)   )(\n"
++	"\\_)__)\\____/ \\___/ \\___/(____) (__)\n"
++	"     __    __  __ _  _  _  _  _\n"
++	"    (  )  (  )(  ( \\/ )( \\( \\/ )\n"
++	"    / (_/\\ )( /    /) \\/ ( )  (\n"
++	"    \\____/(__)\\_)__)\\____/(_/\\_)\n"
++	;
+diff --git a/arch/m68k/68000/macplus/prof.c b/arch/m68k/68000/macplus/prof.c
+new file mode 100644
+index 000000000..e4ccf7241
+--- /dev/null
++++ b/arch/m68k/68000/macplus/prof.c
+@@ -0,0 +1,115 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Sampling profiler for the Mac Plus (CONFIG_MACPLUS_PROF, a debugging aid):
++ * the VIA timer tick and the VBL record the interrupted PC, the process and
++ * its code start. "echo 1 > /proc/pcprof" clears and starts, "echo 0" stops,
++ * reading it lists the samples: "pid comm u|k pc offset sysno" (offset = pc
++ * minus the process's code start, for user samples; sysno = the system call
++ * under way, for kernel samples, -1 if none).
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/sched.h>
++#include <linux/mm_types.h>
++#include <linux/uaccess.h>
++#include <asm/irq_regs.h>
++#include <asm/processor.h>
++#include <asm/macplus.h>
++
++#define NPROF	8192
++
++static struct {
++	unsigned long pc, base;
++	long sysno;		/* the system call under way, or -1 */
++	pid_t pid;
++	char comm[8];
++	bool user;
++} prof[NPROF];
++static unsigned int prof_n;
++static bool prof_on;
++
++void macplus_prof_sample(void)
++{
++	struct pt_regs *r = get_irq_regs();
++	unsigned int n = prof_n;
++
++	if (!prof_on || !r || n >= NPROF)
++		return;
++	prof[n].pc = r->pc;
++	prof[n].user = !(r->sr & 0x2000);
++	prof[n].pid = task_pid_nr(current);
++	prof[n].base = current->mm ? current->mm->start_code : 0;
++	prof[n].sysno = current->mm ? task_pt_regs(current)->orig_d0 : -1;
++	memcpy(prof[n].comm, current->comm, sizeof(prof[n].comm));
++	prof_n = n + 1;
++}
++
++static void *prof_start(struct seq_file *m, loff_t *pos)
++{
++	return *pos < prof_n ? (void *)(unsigned long)(*pos + 1) : NULL;
++}
++
++static void *prof_next(struct seq_file *m, void *v, loff_t *pos)
++{
++	++*pos;
++	return prof_start(m, pos);
++}
++
++static void prof_stop(struct seq_file *m, void *v)
++{
++}
++
++static int prof_show(struct seq_file *m, void *v)
++{
++	unsigned int i = (unsigned long)v - 1;
++
++	seq_printf(m, "%d %.8s %c %08lx %lx %ld\n", prof[i].pid, prof[i].comm,
++		   prof[i].user ? 'u' : 'k', prof[i].pc,
++		   prof[i].user ? prof[i].pc - prof[i].base : 0,
++		   prof[i].user ? -1 : prof[i].sysno);
++	return 0;
++}
++
++static const struct seq_operations prof_seq_ops = {
++	.start	= prof_start,
++	.next	= prof_next,
++	.stop	= prof_stop,
++	.show	= prof_show,
++};
++
++static int prof_open(struct inode *inode, struct file *file)
++{
++	return seq_open(file, &prof_seq_ops);
++}
++
++static ssize_t prof_write(struct file *file, const char __user *buf,
++			  size_t len, loff_t *pos)
++{
++	char c;
++
++	if (len && !get_user(c, buf)) {
++		prof_on = false;
++		if (c == '1') {
++			prof_n = 0;
++			prof_on = true;
++		}
++	}
++	return len;
++}
++
++static const struct proc_ops prof_ops = {
++	.proc_open	= prof_open,
++	.proc_read	= seq_read,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= seq_release,
++	.proc_write	= prof_write,
++};
++
++static int __init macplus_prof_init(void)
++{
++	proc_create("pcprof", 0644, NULL, &prof_ops);
++	return 0;
++}
++device_initcall(macplus_prof_init);
+diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
+index 11835eb59..9e39c3f7d 100644
+--- a/arch/m68k/Kconfig
++++ b/arch/m68k/Kconfig
+@@ -23,7 +23,7 @@ config M68K
+ 	select GENERIC_LIB_ASHLDI3
+ 	select GENERIC_LIB_ASHRDI3
+ 	select GENERIC_LIB_LSHRDI3
+-	select GENERIC_LIB_MULDI3
++	select GENERIC_LIB_MULDI3 if !CPU_HAS_NO_MULDIV64
+ 	select GENERIC_PCI_IOMAP if PCI
+ 	select HAS_IOPORT if PCI || ISA || ATARI_ROM_ISA
+ 	select HAVE_ARCH_LIBGCC_H
+@@ -74,6 +74,9 @@ config NO_IOPORT_MAP
+ config HZ
+ 	int
+ 	default 1000 if CLEOPATRA
++	# Mac Plus: each tick costs ~40k 68000 cycles (timekeeping, PELT), so
++	# fewer ticks leave more of the 7.8 MHz CPU for real work.
++	default 25 if MACPLUS
+ 	default 100
+ 
+ config PGTABLE_LEVELS
+diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
+index cff990c31..8caf4838c 100644
+--- a/arch/m68k/Kconfig.machine
++++ b/arch/m68k/Kconfig.machine
+@@ -3,6 +3,49 @@ comment "Machine Types"
+ 
+ if M68KCLASSIC
+ 
++config MACPLUS
++	bool "Apple Macintosh Plus (68000, NOMMU)"
++	depends on M68000
++	help
++	  Support for the Apple Macintosh Plus (and 512Ke) running without an
++	  MMU. The kernel is loaded by a Mac OS application, takes over the
++	  machine, and uses the modem port (SCC channel A) as its console.
++
++config MACPLUS_SCC_TC
++	int "Modem port baud rate time constant"
++	depends on MACPLUS
++	default 10
++	help
++	  Z8530 baud rate generator time constant for the console:
++	  rate = RTxC / (32 * (TC + 2)). On a real Plus (RTxC 3.672 MHz)
++	  10 gives 9562 baud, used as 9600. MAME clocks RTxC at 3.9168 MHz,
++	  so use 11 there (9415 baud, also used as 9600).
++
++config MACPLUS_PROF
++	bool "Mac Plus sampling profiler (/proc/pcprof)"
++	depends on MACPLUS && PROC_FS
++	help
++	  A debugging aid: the timer tick and the VBL record where the CPU
++	  was, readable from /proc/pcprof. Say N.
++
++config MACPLUS_MOUSE
++	bool "Mac Plus mouse"
++	depends on MACPLUS && INPUT && SERIAL_MACPLUS_SCC
++	default y
++	help
++	  The mouse on the Mac Plus's mouse port, as an input device
++	  (relative X/Y and one button). Its movement interrupts through
++	  the SCC, so it needs the Mac Plus serial driver.
++
++config MACPLUS_FLOPPY
++	bool "Mac Plus floppy drives"
++	depends on MACPLUS
++	default y
++	help
++	  The internal and external 800K Sony drives, through the IWM, as
++	  character devices /dev/fd0 and /dev/fd1: the whole disk as 1600
++	  512-byte blocks, in .dsk image order. Writing formats as it goes.
++
+ config AMIGA
+ 	bool "Amiga support"
+ 	depends on MMU
+diff --git a/arch/m68k/Makefile b/arch/m68k/Makefile
+index 0abcf994c..4f10cdca4 100644
+--- a/arch/m68k/Makefile
++++ b/arch/m68k/Makefile
+@@ -37,7 +37,7 @@ cpuflags-$(CONFIG_M68040)	= -m68040
+ endif
+ cpuflags-$(CONFIG_M68030)	=
+ cpuflags-$(CONFIG_M68020)	=
+-cpuflags-$(CONFIG_M68000)	= -m68000
++cpuflags-$(CONFIG_M68000)	= -m68000 -mstrict-align -fno-store-merging
+ cpuflags-$(CONFIG_M5441x)	= $(call cc-option,-mcpu=54455,-mcfv4e)
+ cpuflags-$(CONFIG_M54xx)	= $(call cc-option,-mcpu=5475,-m5200)
+ cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
+diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
+new file mode 100644
+index 000000000..f41850869
+--- /dev/null
++++ b/arch/m68k/configs/macplus_defconfig
+@@ -0,0 +1,80 @@
++CONFIG_DEFAULT_HOSTNAME="macplus"
++CONFIG_LOG_BUF_SHIFT=12
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++CONFIG_LD_DEAD_CODE_DATA_ELIMINATION=y
++CONFIG_BASE_SMALL=y
++CONFIG_EXPERT=y
++# CONFIG_MULTIUSER is not set
++# CONFIG_FHANDLE is not set
++# CONFIG_EPOLL is not set
++# CONFIG_SIGNALFD is not set
++# CONFIG_TIMERFD is not set
++# CONFIG_EVENTFD is not set
++# CONFIG_AIO is not set
++# CONFIG_IO_URING is not set
++# CONFIG_ADVISE_SYSCALLS is not set
++# CONFIG_MEMBARRIER is not set
++# CONFIG_FUTEX is not set
++# CONFIG_POSIX_TIMERS is not set
++# CONFIG_RSEQ is not set
++# CONFIG_CROSS_MEMORY_ATTACH is not set
++# CONFIG_KALLSYMS is not set
++# CONFIG_MMU is not set
++CONFIG_M68KCLASSIC=y
++CONFIG_MACPLUS=y
++CONFIG_RAMBASE=0x0
++CONFIG_RAMSIZE=0x3FA000
++CONFIG_VECTORBASE=0x0
++CONFIG_KERNELBASE=0x1000
++CONFIG_NOMMU_INITIAL_TRIM_EXCESS=1
++# CONFIG_BLOCK is not set
++# CONFIG_BINFMT_ELF_FDPIC is not set
++CONFIG_BINFMT_FLAT=y
++# CONFIG_COREDUMP is not set
++CONFIG_SLUB_TINY=y
++# CONFIG_VM_EVENT_COUNTERS is not set
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++# CONFIG_FW_LOADER is not set
++CONFIG_MTD=y
++CONFIG_MTD_ROM=y
++CONFIG_MTD_UCLINUX=y
++CONFIG_INPUT=y
++CONFIG_INPUT_EVDEV=y
++# CONFIG_INPUT_MOUSE is not set
++# CONFIG_INPUT_KEYBOARD is not set
++# CONFIG_SERIO is not set
++CONFIG_VT=y
++CONFIG_VT_CONSOLE=y
++# CONFIG_CONSOLE_TRANSLATIONS is not set
++# CONFIG_VT_HW_CONSOLE_BINDING is not set
++CONFIG_FB=y
++CONFIG_FB_MACPLUS=y
++# CONFIG_FB_DEVICE is not set
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
++CONFIG_FONTS=y
++CONFIG_FONT_6x11=y
++# CONFIG_FONT_8x8 is not set
++# CONFIG_FONT_8x16 is not set
++# CONFIG_LOGO is not set
++# CONFIG_UNIX98_PTYS is not set
++# CONFIG_LEGACY_PTYS is not set
++CONFIG_SERIAL_MACPLUS_SCC=y
++CONFIG_SERIAL_MACPLUS_SCC_CONSOLE=y
++# CONFIG_HW_RANDOM is not set
++# CONFIG_DEVMEM is not set
++# CONFIG_DNOTIFY is not set
++# CONFIG_INOTIFY_USER is not set
++CONFIG_PROC_FS=y
++# CONFIG_SYSCTL is not set
++# CONFIG_SYSFS is not set
++CONFIG_ROMFS_FS=y
++CONFIG_ROMFS_BACKED_BY_MTD=y
++# CONFIG_SYMBOLIC_ERRNAME is not set
++# CONFIG_DEBUG_MISC is not set
++# CONFIG_MTD_PARTITIONED_MASTER is not set
++# CONFIG_DEBUG_BUGVERBOSE is not set
++CONFIG_PANIC_ON_OOPS=y
++CONFIG_BOOTPARAM=y
++CONFIG_BOOTPARAM_STRING="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1"
+diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
+new file mode 100644
+index 000000000..391edca1a
+--- /dev/null
++++ b/arch/m68k/configs/macplus_net.config
+@@ -0,0 +1,47 @@
++# The two-disk set's kernel (./make-floppy.sh plus set): merged over
++# macplus_defconfig. Unix sockets are for Nano-X (the desktop disk 2).
++# IPv4 over SLIP on the printer port, ~400 KB more compressed (two floppies).
++CONFIG_POSIX_TIMERS=y
++CONFIG_LEGACY_PTYS=y
++CONFIG_LEGACY_PTY_COUNT=4
++CONFIG_NET=y
++CONFIG_UNIX=y
++# CONFIG_UNIX_DIAG is not set
++CONFIG_INET=y
++# CONFIG_INET_DIAG is not set
++CONFIG_INET_TABLE_PERTURB_ORDER=8
++# CONFIG_NET_RX_BUSY_POLL is not set
++# CONFIG_IPV6 is not set
++# CONFIG_XFRM_USER is not set
++# CONFIG_SYN_COOKIES is not set
++CONFIG_TCP_CONG_ADVANCED=y
++# CONFIG_TCP_CONG_BIC is not set
++# CONFIG_TCP_CONG_CUBIC is not set
++# CONFIG_TCP_CONG_WESTWOOD is not set
++# CONFIG_TCP_CONG_HTCP is not set
++CONFIG_DEFAULT_RENO=y
++# CONFIG_TCP_MD5SIG is not set
++# CONFIG_TCP_AO is not set
++# CONFIG_NETFILTER is not set
++# CONFIG_ETHTOOL_NETLINK is not set
++# CONFIG_WIRELESS is not set
++# CONFIG_ETHERNET is not set
++# CONFIG_WLAN is not set
++# CONFIG_NET_9P is not set
++# CONFIG_NET_DEVLINK is not set
++# CONFIG_FAILOVER is not set
++# CONFIG_PAGE_POOL_STATS is not set
++CONFIG_NETDEVICES=y
++# CONFIG_NET_CORE is not set
++CONFIG_SLIP=y
++CONFIG_SLIP_COMPRESSED=y
++# CONFIG_SLIP_SMART is not set
++# CONFIG_SLIP_MODE_SLIP6 is not set
++# /dev/fb0, for Nano-X
++CONFIG_FB_DEVICE=y
++# /dev/input/mice for Nano-X: it adds movement up while the reader is busy,
++# where evdev would drop events once its buffer is full
++CONFIG_INPUT_MOUSEDEV=y
++# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
++CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
++CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
+diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
+index df1f6b450..1112f32ee 100644
+--- a/arch/m68k/include/asm/div64.h
++++ b/arch/m68k/include/asm/div64.h
+@@ -3,6 +3,29 @@
+ #define _M68K_DIV64_H
+ 
+ #ifdef CONFIG_CPU_HAS_NO_MULDIV64
++#include <linux/types.h>
++
++/*
++ * 32x32->64 from four 16x16->32 mulu.w. The generic version is
++ * (u64)a * b, which on a 68000 becomes a full 64x64 __muldi3 built from
++ * about six __mulsi3 calls. PELT and timekeeping do several of these
++ * every tick.
++ */
++static inline u64 mul_u32_u32(u32 a, u32 b)
++{
++	u16 al = a, ah = a >> 16, bl = b, bh = b >> 16;
++	u32 ll = (u32)al * bl, lh = (u32)al * bh;
++	u32 hl = (u32)ah * bl, hh = (u32)ah * bh;
++	u32 mid = lh + hl;
++	u32 lo = ll + (mid << 16);
++
++	hh += (mid >> 16) + (lo < ll);
++	if (mid < lh)			/* carry out of the middle sum */
++		hh += 0x10000;
++	return ((u64)hh << 32) | lo;
++}
++#define mul_u32_u32 mul_u32_u32
++
+ #include <asm-generic/div64.h>
+ #else
+ 
+diff --git a/arch/m68k/include/asm/irqflags.h b/arch/m68k/include/asm/irqflags.h
+index 3799a2481..72caa8c1f 100644
+--- a/arch/m68k/include/asm/irqflags.h
++++ b/arch/m68k/include/asm/irqflags.h
+@@ -24,6 +24,16 @@ static inline void arch_local_irq_disable(void)
+ 		: /* no outputs */
+ 		:
+ 		: "cc", "%d0", "memory");
++#elif defined(CONFIG_MACPLUS)
++	/*
++	 * Mac Plus: "disabled" is IPL 1, which masks the VIA but not the SCC
++	 * (level 2). The SCC handler behaves like an FIQ: it only touches the
++	 * chip and its own buffers, so it may run inside any critical section.
++	 * A 68000 spends milliseconds with interrupts off in the scheduler,
++	 * longer than the SCC's 3-byte receive FIFO lasts at 9600 baud.
++	 * ori never lowers the level, so this is safe at any IPL.
++	 */
++	asm volatile ("oriw  #0x0100,%%sr" : : : "memory");
+ #else
+ 	asm volatile ("oriw  #0x0700,%%sr" : : : "memory");
+ #endif
+diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
+new file mode 100644
+index 000000000..484299a7a
+--- /dev/null
++++ b/arch/m68k/include/asm/macplus.h
+@@ -0,0 +1,135 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Apple Macintosh Plus (68000, no MMU) hardware definitions.
++ *
++ * Addresses from Inside Macintosh Vol. III / Guide to the Macintosh Family
++ * Hardware. All of these devices are byte-wide.
++ */
++#ifndef _ASM_M68K_MACPLUS_H
++#define _ASM_M68K_MACPLUS_H
++
++#include <linux/types.h>
++
++#define MACPLUS_REG8(a)		(*(volatile u8 *)(a))
++
++/* ROM */
++#define MACPLUS_ROM_BASE	0x400000
++
++/* Screen: 512 x 342, 1 bit per pixel, 64 bytes per row, at RAM top - 0x5900 */
++#define MACPLUS_SCREEN_W	512
++#define MACPLUS_SCREEN_H	342
++#define MACPLUS_SCREEN_STRIDE	64
++#define MACPLUS_SCREEN_OFFSET	0x5900
++#define MACPLUS_SCREEN_BYTES	(MACPLUS_SCREEN_STRIDE * MACPLUS_SCREEN_H)
++
++/*
++ * VIA (Rockwell/Synertek 6522). Registers live on the upper data byte,
++ * 0x200 apart.
++ */
++#define VIA_BASE		0xEFE1FE
++#define VIA_REG(n)		MACPLUS_REG8(VIA_BASE + ((n) << 9))
++#define VIA_ORB			VIA_REG(0)
++#define VIA_DDRB		VIA_REG(2)
++#define VIA_DDRA		VIA_REG(3)
++#define VIA_T1CL		VIA_REG(4)
++#define VIA_T1CH		VIA_REG(5)
++#define VIA_T1LL		VIA_REG(6)
++#define VIA_T1LH		VIA_REG(7)
++#define VIA_T2CL		VIA_REG(8)
++#define VIA_T2CH		VIA_REG(9)
++#define VIA_SR			VIA_REG(10)
++#define VIA_ACR			VIA_REG(11)
++#define VIA_PCR			VIA_REG(12)
++#define VIA_IFR			VIA_REG(13)
++#define VIA_IER			VIA_REG(14)
++#define VIA_ORA			VIA_REG(15)	/* port A, no handshake */
++
++#define VIA_INT_CA2		0x01	/* one-second interrupt (RTC) */
++#define VIA_INT_CA1		0x02	/* vertical blanking */
++#define VIA_INT_SR		0x04	/* keyboard shift register */
++#define VIA_INT_CB2		0x08
++#define VIA_INT_CB1		0x10
++#define VIA_INT_T2		0x20
++#define VIA_INT_T1		0x40
++#define VIA_INT_ANY		0x80
++#define VIA_IER_SET		0x80
++
++#define VIA_CLOCK_HZ		783360UL	/* E clock: 7.8336 MHz / 10 */
++
++/*
++ * SCC (Zilog 8530). Separate read and write address ranges.
++ * Channel A is the modem port, channel B the printer port.
++ */
++#define SCC_RD_BASE		0x9FFFF8
++#define SCC_WR_BASE		0xBFFFF9
++#define SCC_B_CTL		0
++#define SCC_A_CTL		2
++#define SCC_B_DATA		4
++#define SCC_A_DATA		6
++#define SCC_RD(off)		MACPLUS_REG8(SCC_RD_BASE + (off))
++#define SCC_WR(off)		MACPLUS_REG8(SCC_WR_BASE + (off))
++
++/*
++ * IWM floppy controller: a state machine, not registers. Touching base +
++ * n * 0x200 (n = 0..15) switches line n/2 off (n even) or on (n odd). Data
++ * is on the low byte. The drive's SEL line is VIA port A bit 5.
++ */
++#define IWM_BASE		0xDFE1FF
++#define IWM_REG(n)		MACPLUS_REG8(IWM_BASE + ((n) << 9))
++#define VIA_PA_HEADSEL		0x20
++
++/* RTxC on both channels (C3.7M). MAME models it as 3.9168 MHz. */
++#define SCC_PCLK_HZ		3672000UL
++
++/*
++ * Interrupt levels (68000 autovectors). The VIA drives IPL0, the SCC IPL1
++ * and the programmer's switch IPL2, so level 3 means VIA + SCC together
++ * and levels 4-7 mean the switch is pressed.
++ */
++#define IRQ_MACPLUS_VIA		1
++#define IRQ_MACPLUS_SCC		2
++#define IRQ_MACPLUS_NMI		4
++
++#ifndef __ASSEMBLY__
++void macplus_scc_early_init(unsigned int baud);
++void macplus_scc_putc(char c);
++int macplus_scc_getc_poll(void);
++void macplus_screen_mark(unsigned int n);
++void macplus_screen_console_start(void);
++void macplus_screen_console_stop(void);
++bool macplus_screen_console_active(void);
++void macplus_boot_watchdog(void);
++void macplus_boot_cmdline(char *cmd, int size);
++/* Mouse (mouse.c): steps counted by the SCC's handler, reported at VBL. */
++void macplus_mouse_step(int chan, u8 rr0_latched, u8 rr0_now);
++void macplus_mouse_vbl(void);
++void macplus_prof_sample(void);
++void macplus_scc_mouse(bool on, bool *dcd_a, bool *dcd_b);
++void macplus_scc_mouse_poll(void);	/* DCD interrupts on/off */
++/* Timer-interrupt lateness in VIA ticks (1.2766 us), for the watch report. */
++extern unsigned int macplus_tick_late_max, macplus_tick_late_sum, macplus_tick_late_n;
++extern unsigned int macplus_tick_late_5ms, macplus_tick_late_skip;
++extern unsigned long macplus_tick_late_pc;
++/* For code that must mask interrupts for longer than one tick. */
++unsigned int macplus_tick_mark(void);
++void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
++void macplus_kbd_interrupt(void);
++extern void (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7 */
++extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
++
++/* Really mask everything, the SCC included (see irqflags.h). */
++static inline unsigned short macplus_hard_irq_save(void)
++{
++	unsigned short sr;
++
++	asm volatile ("movew %%sr,%0\n\toriw #0x0700,%%sr" : "=d" (sr) : : "memory");
++	return sr;
++}
++
++static inline void macplus_hard_irq_restore(unsigned short sr)
++{
++	asm volatile ("movew %0,%%sr" : : "d" (sr) : "memory");
++}
++#endif
++
++#endif /* _ASM_M68K_MACPLUS_H */
+diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
+index f5a07a70e..ad7e6e678 100644
+--- a/arch/m68k/kernel/process.c
++++ b/arch/m68k/kernel/process.c
+@@ -48,6 +48,13 @@ void arch_cpu_idle(void)
+ #if defined(MACH_ATARI_ONLY)
+ 	/* block out HSYNC on the atari (falcon) */
+ 	__asm__("stop #0x2200" : : : "cc");
++#elif defined(CONFIG_MACPLUS)
++	/*
++	 * STOP saves nothing on a 68000 Mac, and Mini vMac turns it into an
++	 * illegal instruction. The idle loop calls us with interrupts off:
++	 * just let them in and return.
++	 */
++	local_irq_enable();
+ #else
+ 	__asm__("stop #0x2000" : : : "cc");
+ #endif
+diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
+index f724875b1..e0c44fdcb 100644
+--- a/arch/m68k/kernel/setup_no.c
++++ b/arch/m68k/kernel/setup_no.c
+@@ -34,6 +34,9 @@
+ #include <linux/rtc.h>
+ 
+ #include <asm/setup.h>
++#ifdef CONFIG_MACPLUS
++#include <asm/macplus.h>
++#endif
+ #include <asm/bootinfo.h>
+ #include <asm/irq.h>
+ #include <asm/machdep.h>
+@@ -94,6 +97,10 @@ void __init setup_arch(char **cmdline_p)
+ 
+ 	process_uboot_commandline(&command_line[0], sizeof(command_line));
+ 
++#ifdef CONFIG_MACPLUS
++	macplus_boot_cmdline(&command_line[0], sizeof(command_line));
++#endif
++
+ 	pr_info("uClinux with CPU " CPU_NAME "\n");
+ 
+ #ifdef CONFIG_UCDIMM
+diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
+index 15278a952..c1575e683 100644
+--- a/arch/m68k/lib/Makefile
++++ b/arch/m68k/lib/Makefile
+@@ -9,6 +9,7 @@ lib-y	:= memcpy.o memset.o memmove.o
+ lib-$(CONFIG_MMU) += uaccess.o
+ lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += mulsi3.o divsi3.o udivsi3.o
+ lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += modsi3.o umodsi3.o
++obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += muldi3.o
+ 
+ ifndef CONFIG_GENERIC_CSUM
+ lib-y	+= checksum.o
+diff --git a/arch/m68k/lib/muldi3.c b/arch/m68k/lib/muldi3.c
+new file mode 100644
+index 000000000..1a86053ca
+--- /dev/null
++++ b/arch/m68k/lib/muldi3.c
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * 64x64->64 multiply for CPUs without 32-bit multiply (68000). Replaces
++ * lib/muldi3.c, whose portable umul_ppmm costs about six __mulsi3 calls.
++ * The cross terms are skipped when a high half is zero, the common case
++ * (most 64-bit multiplies in the kernel have one operand under 2^32).
++ */
++#include <linux/export.h>
++#include <linux/math64.h>
++
++long long notrace __muldi3(long long u, long long v);
++
++long long notrace __muldi3(long long u, long long v)
++{
++	u64 a = u, b = v;
++	u32 al = a, ah = a >> 32, bl = b, bh = b >> 32;
++	u64 r = mul_u32_u32(al, bl);
++	u32 hi = r >> 32;
++
++	if (bh)
++		hi += al * bh;
++	if (ah)
++		hi += ah * bl;
++	return (long long)(((u64)hi << 32) | (u32)r);
++}
++EXPORT_SYMBOL(__muldi3);
+diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
+index cf7dba473..fa5349736 100644
+--- a/drivers/tty/serial/Kconfig
++++ b/drivers/tty/serial/Kconfig
+@@ -733,6 +733,20 @@ config SERIAL_MCF_CONSOLE
+ 	help
+ 	  Enable a ColdFire internal serial port to be the system console.
+ 
++config SERIAL_MACPLUS_SCC
++	bool "Macintosh Plus serial ports (Z8530) support"
++	depends on MACPLUS
++	select SERIAL_CORE
++	help
++	  The modem port (ttyS0, SCC channel A) and printer port (ttyS1,
++	  SCC channel B) of the Apple Macintosh Plus.
++
++config SERIAL_MACPLUS_SCC_CONSOLE
++	bool "Console on the Macintosh Plus modem port"
++	depends on SERIAL_MACPLUS_SCC
++	select SERIAL_CORE_CONSOLE
++	default y
++
+ config SERIAL_PMACZILOG
+ 	tristate "Mac or PowerMac z85c30 ESCC support"
+ 	depends on (M68K && MAC) || PPC_PMAC
+diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
+index bba7b21a4..79b9fb47a 100644
+--- a/drivers/tty/serial/Makefile
++++ b/drivers/tty/serial/Makefile
+@@ -64,6 +64,7 @@ obj-$(CONFIG_SERIAL_OWL)		+= owl-uart.o
+ obj-$(CONFIG_SERIAL_PCH_UART)		+= pch_uart.o
+ obj-$(CONFIG_SERIAL_PIC32)		+= pic32_uart.o
+ obj-$(CONFIG_SERIAL_PXA_NON8250)	+= pxa.o
++obj-$(CONFIG_SERIAL_MACPLUS_SCC) += macplus_scc.o
+ obj-$(CONFIG_SERIAL_PMACZILOG)		+= pmac_zilog.o
+ obj-$(CONFIG_SERIAL_QCOM_GENI)		+= qcom_geni_serial.o
+ obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
+diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
+new file mode 100644
+index 000000000..916e43375
+--- /dev/null
++++ b/drivers/tty/serial/macplus_scc.c
+@@ -0,0 +1,645 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Serial driver for the Macintosh Plus Z8530 SCC: ttyS0 is the modem port
++ * (channel A), ttyS1 the printer port (channel B).
++ *
++ * The Plus maps the SCC at separate read (0x9FFFF8) and write (0xBFFFF9)
++ * addresses, which is why pmac_zilog cannot drive it. 8N1 only, no hardware
++ * flow control; the baud rate comes from termios (300 to 57600).
++ */
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/console.h>
++#include <linux/interrupt.h>
++#include <linux/platform_device.h>
++#include <linux/serial.h>
++#include <linux/serial_core.h>
++#include <linux/tty.h>
++#include <linux/tty_flip.h>
++#include <asm/macplus.h>
++
++#define DRV_NAME	"macplus-scc"
++#define SCC_NR		2
++
++/*
++ * CONFIG_MACPLUS_SCC_TC is the time constant that gives 9600 baud, which
++ * pins down the effective BRG clock (MAME's differs from a real Plus).
++ * x16 clock mode: baud = clk / (32 * (tc + 2)).
++ */
++#define SCC_BRG_CLK	(9600UL * 32 * (CONFIG_MACPLUS_SCC_TC + 2))
++#define SCC_BAUD_MAX	(SCC_BRG_CLK / 64)	/* tc = 0 */
++#define SCC_BAUD_MIN	300
++
++/*
++ * A 68000 has about a millisecond per byte at 9600 baud, and the SCC only
++ * buffers 3 received bytes, while the scheduler alone keeps interrupts off
++ * for several milliseconds at a time. So the interrupt handler works like an
++ * FIQ (see macplus_scc_fast_irq in arch/m68k/68000/macplus/ints.c): Linux's
++ * local_irq_disable() doesn't mask it, and in return it never calls into the
++ * kernel. Received bytes go into a ring that a timer hands to the tty layer;
++ * transmit wakeups set a flag. scc_kick() starts both from a context where
++ * the kernel may be called.
++ *
++ * Everything else that touches the SCC masks it (macplus_hard_irq_save) for
++ * the few instructions it takes, since the handler can now interrupt code
++ * holding the port lock.
++ */
++#define SCC_RX_RING	512		/* power of 2 */
++
++struct scc_chan {
++	struct uart_port port;
++	u8 ctl, data;			/* offsets from SCC_RD_BASE/SCC_WR_BASE */
++	u8 ip_rx, ip_tx, ip_ext;	/* this channel's RR3 bits */
++	bool running;
++	unsigned int rx_head, rx_tail;	/* head: irq handler, tail: rx_timer */
++	u8 rx_buf[SCC_RX_RING];
++	u8 rx_flag[SCC_RX_RING];
++	struct timer_list rx_timer;
++	struct tasklet_struct tx_tasklet;	/* write wakeups */
++	bool tx_wake;				/* set by the handler */
++};
++
++static struct scc_chan scc_chans[SCC_NR] = {
++	{ .ctl = SCC_A_CTL, .data = SCC_A_DATA,
++	  .ip_rx = 0x20, .ip_tx = 0x10, .ip_ext = 0x08 },
++	{ .ctl = SCC_B_CTL, .data = SCC_B_DATA,
++	  .ip_rx = 0x04, .ip_tx = 0x02, .ip_ext = 0x01 },
++};
++static unsigned int scc_users;		/* ports open + mouse; MIE is on while > 0 */
++static bool scc_mouse_on;		/* DCD (mouse) interrupts on both channels */
++
++/* WR1: Rx int on all chars and Tx int while the port runs; ext/status (DCD) for the mouse */
++static u8 scc_wr1(struct scc_chan *c)
++{
++	return (c->running ? 0x12 : 0) | (scc_mouse_on ? 0x01 : 0);
++}
++
++static inline struct scc_chan *to_chan(struct uart_port *port)
++{
++	return container_of(port, struct scc_chan, port);
++}
++
++static inline void scc_nop(void)
++{
++	__asm__ __volatile__("nop");
++}
++
++/* Register pointer write + access must not be split by the handler. */
++static void scc_wr(struct scc_chan *c, u8 reg, u8 val)
++{
++	unsigned short sr = macplus_hard_irq_save();
++
++	if (reg) {
++		SCC_WR(c->ctl) = reg;
++		scc_nop();
++	}
++	SCC_WR(c->ctl) = val;
++	scc_nop();
++	macplus_hard_irq_restore(sr);
++}
++
++static u8 scc_rr(struct scc_chan *c, u8 reg)
++{
++	unsigned short sr = macplus_hard_irq_save();
++	u8 v;
++
++	if (reg) {
++		SCC_WR(c->ctl) = reg;
++		scc_nop();
++	}
++	v = SCC_RD(c->ctl);
++	scc_nop();
++	macplus_hard_irq_restore(sr);
++	return v;
++}
++
++static inline void scc_put(struct scc_chan *c, u8 ch)
++{
++	SCC_WR(c->data) = ch;
++	scc_nop();
++}
++
++/* Interrupt handler: move everything the SCC has into the ring. */
++static void scc_rx_chars(struct scc_chan *c)
++{
++	struct uart_port *port = &c->port;
++	unsigned int head = c->rx_head;
++	bool got = false;
++
++	while (scc_rr(c, 0) & 0x01) {
++		u8 err = scc_rr(c, 1);
++		u8 ch = SCC_RD(c->data);
++		u8 flag = TTY_NORMAL;
++
++		port->icount.rx++;
++		if (err & 0x70) {		/* framing, overrun, parity */
++			scc_wr(c, 0, 0x30);	/* error reset */
++			if (err & 0x40) {
++				port->icount.frame++;
++				flag = TTY_FRAME;
++			} else if (err & 0x20) {
++				port->icount.overrun++;
++				flag = TTY_OVERRUN;
++			}
++		}
++		if (head - READ_ONCE(c->rx_tail) >= SCC_RX_RING) {
++			port->icount.buf_overrun++;
++			continue;
++		}
++		c->rx_buf[head % SCC_RX_RING] = ch;
++		c->rx_flag[head % SCC_RX_RING] = flag;
++		head++;
++		got = true;
++	}
++	if (got)
++		smp_store_release(&c->rx_head, head);
++}
++
++/* Timer, interrupts on: hand the ring's contents to the tty layer. */
++static void scc_rx_timer(struct timer_list *t)
++{
++	struct scc_chan *c = timer_container_of(c, t, rx_timer);
++	struct uart_port *port = &c->port;
++	unsigned int head = smp_load_acquire(&c->rx_head);
++	unsigned int tail = c->rx_tail;
++
++	if (!port->state || head == tail)
++		return;
++	while (tail != head) {
++		u8 ch = c->rx_buf[tail % SCC_RX_RING];
++		u8 flag = c->rx_flag[tail % SCC_RX_RING];
++
++		tail++;
++		if (uart_handle_sysrq_char(port, ch))
++			continue;
++		tty_insert_flip_char(&port->state->port, ch, flag);
++	}
++	smp_store_release(&c->rx_tail, tail);
++	tty_flip_buffer_push(&port->state->port);
++}
++
++/*
++ * Like uart_port_tx(), but the write wakeup is deferred. Called by the
++ * handler, or with the SCC masked; the two are the xmit FIFO's consumers.
++ */
++static void scc_tx_chars(struct scc_chan *c)
++{
++	struct uart_port *port = &c->port;
++	struct tty_port *tport = &port->state->port;
++	unsigned int before = kfifo_len(&tport->xmit_fifo), after;
++	u8 ch;
++
++	while (!uart_tx_stopped(port) && (scc_rr(c, 0) & 0x04)) {
++		if (!kfifo_get(&tport->xmit_fifo, &ch))
++			break;
++		scc_put(c, ch);
++		port->icount.tx++;
++	}
++	/* Wake writers when the buffer drains or drops below the mark. */
++	after = kfifo_len(&tport->xmit_fifo);
++	if (after != before &&
++	    (after == 0 || (after < WAKEUP_CHARS && before >= WAKEUP_CHARS)))
++		c->tx_wake = true;
++}
++
++static void scc_tx_tasklet(struct tasklet_struct *t)
++{
++	struct scc_chan *c = from_tasklet(c, t, tx_tasklet);
++
++	/*
++	 * What uart_write_wakeup() does, minus the port lock: holding it
++	 * (interrupts off) across the wakeup is exactly what we avoid.
++	 */
++	if (c->port.state)
++		tty_port_tty_wakeup(&c->port.state->port);
++}
++
++static void scc_tx_int(struct scc_chan *c)
++{
++	struct uart_port *port = &c->port;
++
++	if (c->running && port->state && !uart_tx_stopped(port) &&
++	    !kfifo_is_empty(&port->state->port.xmit_fifo))
++		scc_tx_chars(c);
++	else
++		scc_wr(c, 0, 0x28);		/* reset Tx int pending */
++}
++
++/*
++ * Mouse movement: DCD changed on channel i. Read the DCD that RR0
++ * latched, release the latch, and read DCD as it is now (it may have
++ * changed again since); macplus_mouse_step() counts the changes. The
++ * release turns the DCD interrupt off around "reset ext/status": harmless
++ * on a real SCC (the live read sees any change made meanwhile), and MAME
++ * needs it. There a change before the reset leaves the latch set, showing
++ * a stale RR0 and never interrupting again.
++ */
++static void scc_mouse_chan(int i)
++{
++	struct scc_chan *c = &scc_chans[i];
++	u8 latched = scc_rr(c, 0);
++
++	scc_wr(c, 15, 0x00);
++	scc_wr(c, 0, 0x10);			/* reset ext/status */
++	scc_wr(c, 15, 0x08);			/* DCD interrupt enable */
++	macplus_mouse_step(i, latched, scc_rr(c, 0));
++}
++
++/*
++ * From the mouse's VBL, in case a change slipped past (MAME clears the
++ * pending bit on "reset highest IUS" while leaving the latch set).
++ */
++void macplus_scc_mouse_poll(void)
++{
++	unsigned short sr = macplus_hard_irq_save();
++	int i;
++
++	if (scc_mouse_on)
++		for (i = 0; i < SCC_NR; i++)
++			scc_mouse_chan(i);
++	macplus_hard_irq_restore(sr);
++}
++
++static irqreturn_t scc_interrupt(int irq, void *dev_id)
++{
++	struct scc_chan *a = &scc_chans[0];
++	irqreturn_t ret = IRQ_NONE;
++	int i;
++	u8 ip;
++
++	while ((ip = scc_rr(a, 3)) & 0x3f) {	/* RR3 only reads on channel A */
++		ret = IRQ_HANDLED;
++		for (i = 0; i < SCC_NR; i++) {
++			struct scc_chan *c = &scc_chans[i];
++
++			if (!(ip & (c->ip_rx | c->ip_tx | c->ip_ext)))
++				continue;
++			if (ip & c->ip_rx) {
++				if (c->running)
++					scc_rx_chars(c);
++				else
++					while (scc_rr(c, 0) & 0x01)
++						(void)SCC_RD(c->data);
++			}
++			if (ip & c->ip_tx)
++				scc_tx_int(c);
++			if (ip & c->ip_ext) {
++				if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && scc_mouse_on) {
++					scc_mouse_chan(i);
++				} else {
++					scc_wr(c, 0, 0x10);	/* reset ext/status */
++				}
++			}
++		}
++		scc_wr(a, 0, 0x38);		/* reset highest IUS */
++	}
++	if (ret == IRQ_NONE) {
++		/*
++		 * RR3 said nothing is pending, yet the SCC is the only source
++		 * on this level. Emulators without RR3 (Mini vMac) end up
++		 * here: work from RR0 instead, and acknowledge the Tx
++		 * interrupt so it doesn't fire forever.
++		 */
++		ret = IRQ_HANDLED;
++		for (i = 0; i < SCC_NR; i++) {
++			struct scc_chan *c = &scc_chans[i];
++
++			if (!c->running)
++				continue;
++			if (scc_rr(c, 0) & 0x01)
++				scc_rx_chars(c);
++			if (scc_rr(c, 0) & 0x04)
++				scc_tx_int(c);
++		}
++		scc_wr(a, 0, 0x38);
++	}
++	return ret;
++}
++
++static void scc_fast_irq(void)
++{
++	scc_interrupt(IRQ_MACPLUS_SCC, NULL);
++}
++
++/* Interrupt context: start what the handler couldn't. */
++static void scc_kick(void)
++{
++	int i;
++
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++
++		if (READ_ONCE(c->rx_head) != c->rx_tail && !timer_pending(&c->rx_timer))
++			mod_timer(&c->rx_timer, jiffies + 1);
++		if (READ_ONCE(c->tx_wake)) {
++			WRITE_ONCE(c->tx_wake, false);
++			tasklet_schedule(&c->tx_tasklet);
++		}
++	}
++}
++
++static unsigned int scc_tx_empty(struct uart_port *port)
++{
++	return (scc_rr(to_chan(port), 1) & 0x01) ? TIOCSER_TEMT : 0;
++}
++
++static void scc_set_mctrl(struct uart_port *port, unsigned int mctrl) { }
++
++static unsigned int scc_get_mctrl(struct uart_port *port)
++{
++	return TIOCM_CAR | TIOCM_CTS | TIOCM_DSR;
++}
++
++static void scc_stop_tx(struct uart_port *port)
++{
++	scc_wr(to_chan(port), 0, 0x28);
++}
++
++static void scc_start_tx(struct uart_port *port)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned short sr = macplus_hard_irq_save();
++
++	if (scc_rr(c, 0) & 0x04)
++		scc_tx_chars(c);
++	macplus_hard_irq_restore(sr);
++	if (c->tx_wake) {
++		c->tx_wake = false;
++		tasklet_schedule(&c->tx_tasklet);
++	}
++}
++
++static void scc_stop_rx(struct uart_port *port)
++{
++	scc_wr(to_chan(port), 1, 0x02);		/* Tx interrupts only */
++}
++
++static void scc_set_brg(struct scc_chan *c, unsigned int baud)
++{
++	unsigned int tc = (SCC_BRG_CLK + 16 * baud) / (32 * baud) - 2;
++
++	scc_wr(c, 14, 0x00);			/* BRG off */
++	scc_wr(c, 12, tc & 0xff);
++	scc_wr(c, 13, (tc >> 8) & 0xff);
++	scc_wr(c, 14, 0x01);			/* BRG on, clocked from RTxC */
++}
++
++/* Channel A is set up at boot for the early console; B is set up here. */
++static void scc_chan_init(struct scc_chan *c)
++{
++	scc_wr(c, 4, 0x44);			/* x16 clock, 1 stop bit, no parity */
++	scc_wr(c, 3, 0xC0);			/* Rx 8 bits, disabled */
++	scc_wr(c, 5, 0xE2);			/* DTR, Tx 8 bits, RTS, Tx disabled */
++	scc_wr(c, 10, 0x00);			/* NRZ */
++	scc_wr(c, 11, 0x50);			/* Rx and Tx clock from the BRG */
++	scc_set_brg(c, 9600);
++	scc_wr(c, 3, 0xC1);			/* Rx enable */
++	scc_wr(c, 5, 0xEA);			/* Tx enable */
++	scc_wr(c, 15, scc_mouse_on ? 0x08 : 0x00);	/* DCD: the mouse */
++	scc_wr(c, 0, 0x10);
++	scc_wr(c, 0, 0x10);
++}
++
++/*
++ * The mouse (arch/m68k/68000/macplus/mouse.c): X1 and Y1 are the DCD
++ * inputs of channels A and B. Each change interrupts; the handler passes
++ * both channels' RR0 to macplus_mouse_step(). Turning it on also says
++ * where DCD is now.
++ */
++void macplus_scc_mouse(bool on, bool *dcd_a, bool *dcd_b)
++{
++	unsigned short sr = macplus_hard_irq_save();
++	int i;
++
++	if (on == scc_mouse_on)
++		goto out;
++	scc_mouse_on = on;
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++
++		scc_wr(c, 15, on ? 0x08 : 0x00);	/* DCD interrupt enable */
++		scc_wr(c, 0, 0x10);			/* reset ext/status, twice */
++		scc_wr(c, 0, 0x10);
++		scc_wr(c, 1, scc_wr1(c));
++	}
++	if (on) {
++		*dcd_a = scc_rr(&scc_chans[0], 0) & 0x08;
++		*dcd_b = scc_rr(&scc_chans[1], 0) & 0x08;
++	}
++	if (on ? scc_users++ == 0 : --scc_users == 0)
++		scc_wr(&scc_chans[0], 9, on ? 0x0A : 0x00);	/* MIE */
++out:
++	macplus_hard_irq_restore(sr);
++}
++
++static int scc_startup(struct uart_port *port)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned long flags;
++
++	uart_port_lock_irqsave(port, &flags);
++	if (c->ctl != SCC_A_CTL)
++		scc_chan_init(c);
++	while (scc_rr(c, 0) & 0x01)		/* drop stale input */
++		(void)SCC_RD(c->data);
++	c->rx_tail = c->rx_head;
++	c->running = true;
++	scc_wr(c, 1, scc_wr1(c));
++	if (scc_users++ == 0)
++		scc_wr(c, 9, 0x0A);		/* master interrupt enable, no vector */
++	uart_port_unlock_irqrestore(port, flags);
++	return 0;
++}
++
++static void scc_shutdown(struct uart_port *port)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned long flags;
++
++	uart_port_lock_irqsave(port, &flags);
++	c->running = false;
++	scc_wr(c, 1, scc_wr1(c));
++	if (--scc_users == 0)
++		scc_wr(c, 9, 0x00);
++	uart_port_unlock_irqrestore(port, flags);
++	timer_delete_sync(&c->rx_timer);
++	tasklet_kill(&c->tx_tasklet);
++}
++
++static void scc_set_termios(struct uart_port *port, struct ktermios *termios,
++			    const struct ktermios *old)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned long flags;
++	unsigned int baud;
++
++	termios->c_cflag &= ~(CSIZE | CSTOPB | PARENB | CRTSCTS);
++	termios->c_cflag |= CS8;
++	baud = uart_get_baud_rate(port, termios, old, SCC_BAUD_MIN, SCC_BAUD_MAX);
++
++	uart_port_lock_irqsave(port, &flags);
++	scc_set_brg(c, baud);
++	uart_update_timeout(port, termios->c_cflag, baud);
++	uart_port_unlock_irqrestore(port, flags);
++}
++
++static const char *scc_type(struct uart_port *port)
++{
++	return "Z8530";
++}
++
++static void scc_release_port(struct uart_port *port) { }
++static int scc_request_port(struct uart_port *port) { return 0; }
++
++static void scc_config_port(struct uart_port *port, int flags)
++{
++	port->type = PORT_ZS;
++}
++
++static int scc_verify_port(struct uart_port *port, struct serial_struct *ser)
++{
++	return -EINVAL;
++}
++
++static const struct uart_ops scc_ops = {
++	.tx_empty	= scc_tx_empty,
++	.set_mctrl	= scc_set_mctrl,
++	.get_mctrl	= scc_get_mctrl,
++	.stop_tx	= scc_stop_tx,
++	.start_tx	= scc_start_tx,
++	.stop_rx	= scc_stop_rx,
++	.startup	= scc_startup,
++	.shutdown	= scc_shutdown,
++	.set_termios	= scc_set_termios,
++	.type		= scc_type,
++	.release_port	= scc_release_port,
++	.request_port	= scc_request_port,
++	.config_port	= scc_config_port,
++	.verify_port	= scc_verify_port,
++};
++
++#ifdef CONFIG_SERIAL_MACPLUS_SCC_CONSOLE
++/* Console on the modem port only. */
++static void scc_console_putchar(struct uart_port *port, unsigned char ch)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned short sr;
++
++	for (;;) {
++		sr = macplus_hard_irq_save();	/* the handler may send too */
++		if (scc_rr(c, 0) & 0x04)
++			break;
++		macplus_hard_irq_restore(sr);
++	}
++	scc_put(c, ch);
++	macplus_hard_irq_restore(sr);
++}
++
++static void scc_console_write(struct console *co, const char *s,
++			      unsigned int count)
++{
++	struct uart_port *port = &scc_chans[0].port;
++	unsigned long flags;
++	int locked = 1;
++
++	if (oops_in_progress)
++		locked = uart_port_trylock_irqsave(port, &flags);
++	else
++		uart_port_lock_irqsave(port, &flags);
++
++	uart_console_write(port, s, count, scc_console_putchar);
++
++	if (locked)
++		uart_port_unlock_irqrestore(port, flags);
++}
++
++static int __init scc_console_setup(struct console *co, char *options)
++{
++	return co->index == 0 ? 0 : -ENODEV;
++}
++
++static struct uart_driver scc_uart_driver;
++
++static struct console scc_console = {
++	.name	= "ttyS",
++	.write	= scc_console_write,
++	.device	= uart_console_device,
++	.setup	= scc_console_setup,
++	.flags	= CON_PRINTBUFFER,
++	.index	= -1,
++	.data	= &scc_uart_driver,
++};
++#define SCC_CONSOLE	(&scc_console)
++#else
++#define SCC_CONSOLE	NULL
++#endif
++
++static struct uart_driver scc_uart_driver = {
++	.owner		= THIS_MODULE,
++	.driver_name	= DRV_NAME,
++	.dev_name	= "ttyS",
++	.major		= TTY_MAJOR,
++	.minor		= 64,
++	.nr		= SCC_NR,
++	.cons		= SCC_CONSOLE,
++};
++
++static int scc_probe(struct platform_device *pdev)
++{
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	int irq = platform_get_irq(pdev, 0);
++	int i, ret;
++
++	if (!res || irq < 0)
++		return -ENODEV;
++
++	macplus_scc_kick = scc_kick;
++	macplus_scc_fast_irq = scc_fast_irq;	/* bypasses genirq, see ints.c */
++
++	for (i = 0; i < SCC_NR; i++) {
++		struct uart_port *port = &scc_chans[i].port;
++
++		port->dev	= &pdev->dev;
++		port->mapbase	= res->start + scc_chans[i].ctl;
++		port->membase	= (void __iomem *)port->mapbase;
++		port->irq	= irq;
++		port->iotype	= UPIO_MEM;
++		port->uartclk	= SCC_BRG_CLK * 2;
++		port->fifosize	= 1;
++		port->ops	= &scc_ops;
++		port->flags	= UPF_BOOT_AUTOCONF;
++		port->type	= PORT_ZS;
++		port->line	= i;
++		port->has_sysrq	= i == 0 && IS_ENABLED(CONFIG_SERIAL_MACPLUS_SCC_CONSOLE);
++		timer_setup(&scc_chans[i].rx_timer, scc_rx_timer, 0);
++		tasklet_setup(&scc_chans[i].tx_tasklet, scc_tx_tasklet);
++		ret = uart_add_one_port(&scc_uart_driver, port);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++static struct platform_driver scc_platform_driver = {
++	.probe	= scc_probe,
++	.driver	= {
++		.name = DRV_NAME,
++	},
++};
++
++static int __init scc_init(void)
++{
++	int ret = uart_register_driver(&scc_uart_driver);
++
++	if (ret)
++		return ret;
++	ret = platform_driver_register(&scc_platform_driver);
++	if (ret)
++		uart_unregister_driver(&scc_uart_driver);
++	return ret;
++}
++module_init(scc_init);
++
++MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
+index e8cd8cb76..8d9e43c6e 100644
+--- a/drivers/video/fbdev/Kconfig
++++ b/drivers/video/fbdev/Kconfig
+@@ -1655,6 +1655,14 @@ config FB_SH7760
+ 	  and 8, 15 or 16 bpp color; 90 degrees clockwise display rotation for
+ 	  panels <= 320 pixel horizontal resolution.
+ 
++config FB_MACPLUS
++	bool "Macintosh Plus built-in screen"
++	depends on FB=y && MACPLUS
++	select FB_SYSMEM_HELPERS
++	select FB_PROVIDE_GET_FB_UNMAPPED_AREA
++	help
++	  The 512x342 monochrome screen of the Apple Macintosh Plus.
++
+ config FB_VIRTUAL
+ 	tristate "Virtual Frame Buffer support (ONLY FOR TESTING!)"
+ 	depends on FB
+diff --git a/drivers/video/fbdev/Makefile b/drivers/video/fbdev/Makefile
+index 0b17c8781..fd4a343b4 100644
+--- a/drivers/video/fbdev/Makefile
++++ b/drivers/video/fbdev/Makefile
+@@ -123,4 +123,5 @@ obj-$(CONFIG_FB_SSD1307)	  += ssd1307fb.o
+ obj-$(CONFIG_FB_SIMPLE)           += simplefb.o
+ 
+ # the test framebuffer is last
++obj-$(CONFIG_FB_MACPLUS)         += macplusfb.o
+ obj-$(CONFIG_FB_VIRTUAL)          += vfb.o
+diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
+new file mode 100644
+index 000000000..c9270d30b
+--- /dev/null
++++ b/drivers/video/fbdev/macplusfb.c
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Framebuffer for the Apple Macintosh Plus built-in screen:
++ * 512 x 342, 1 bit per pixel (1 = black), 64 bytes per row, in main RAM
++ * just below the top of memory. The video hardware scans it continuously,
++ * so all we do is describe it.
++ */
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <asm/macplus.h>
++#include <linux/fb.h>
++#include <linux/init.h>
++#include <linux/string.h>
++
++static const struct fb_fix_screeninfo macplusfb_fix = {
++	.id		= "macplus",
++	.type		= FB_TYPE_PACKED_PIXELS,
++	.visual		= FB_VISUAL_MONO01,
++	.line_length	= 64,
++	.accel		= FB_ACCEL_NONE,
++};
++
++static const struct fb_var_screeninfo macplusfb_var = {
++	.xres		= 512,
++	.yres		= 342,
++	.xres_virtual	= 512,
++	.yres_virtual	= 342,
++	.bits_per_pixel	= 1,
++	.red		= { 0, 1, 0 },
++	.green		= { 0, 1, 0 },
++	.blue		= { 0, 1, 0 },
++	.height		= -1,
++	.width		= -1,
++	.vmode		= FB_VMODE_NONINTERLACED,
++};
++
++static int macplusfb_check_var(struct fb_var_screeninfo *var,
++			       struct fb_info *info)
++{
++	if (var->xres != 512 || var->yres != 342 || var->bits_per_pixel != 1)
++		return -EINVAL;
++	*var = info->var;
++	return 0;
++}
++
++/*
++ * mmap of /dev/fb0 (Nano-X). Without an MMU there's nothing to map: the
++ * kernel hands out the screen's own address (get_fb_unmapped_area, from
++ * FB_PROVIDE_GET_FB_UNMAPPED_AREA), and this only has to agree. The
++ * generic sysmem mmap can't, because the screen isn't page aligned.
++ */
++static int macplusfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	if (vma->vm_start != (unsigned long)info->screen_base + vma->vm_pgoff)
++		return -EINVAL;
++	return 0;
++}
++
++static const struct fb_ops macplusfb_ops = {
++	.owner		= THIS_MODULE,
++	__FB_DEFAULT_SYSMEM_OPS_RDWR,
++	.fb_check_var	= macplusfb_check_var,
++	__FB_DEFAULT_SYSMEM_OPS_DRAW,
++	.fb_mmap	= macplusfb_mmap,
++};
++
++static int macplusfb_probe(struct platform_device *pdev)
++{
++	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++	struct fb_info *info;
++	int ret;
++
++	if (!res)
++		return -ENODEV;
++
++	info = framebuffer_alloc(0, &pdev->dev);
++	if (!info)
++		return -ENOMEM;
++
++	info->fix = macplusfb_fix;
++	info->fix.smem_start = res->start;
++	info->fix.smem_len = resource_size(res);
++	info->var = macplusfb_var;
++	info->fbops = &macplusfb_ops;
++	/*
++	 * READS_FAST: the screen is ordinary RAM, so fbcon scrolls by moving
++	 * pixels. Without it fbcon redraws all 85x31 characters per new line,
++	 * which on a 68000 takes several seconds per line.
++	 */
++	info->flags = FBINFO_VIRTFB | FBINFO_READS_FAST;
++	info->screen_buffer = (void *)res->start;	/* no MMU: physical = virtual */
++
++	macplus_screen_console_stop();	/* fbcon takes the screen from here */
++	/*
++	 * Start from all black: fbcon's text grid (85x31 of 6x11) leaves a
++	 * 2-pixel strip on the right and a row at the bottom that it never
++	 * draws over, which would otherwise keep the early console's white.
++	 */
++	memset(info->screen_buffer, 0xff, 342 * 64);
++	ret = register_framebuffer(info);
++	if (ret) {
++		framebuffer_release(info);
++		return ret;
++	}
++	platform_set_drvdata(pdev, info);
++	fb_info(info, "Mac Plus screen, 512x342 mono at 0x%lx\n",
++		info->fix.smem_start);
++	return 0;
++}
++
++static struct platform_driver macplusfb_driver = {
++	.probe	= macplusfb_probe,
++	.driver	= {
++		.name = "macplusfb",
++	},
++};
++builtin_platform_driver(macplusfb_driver);
+diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
+index 913630c0b..9932b796a 100644
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -82,8 +82,20 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
+  *
+  * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
+  */
++#ifdef CONFIG_MACPLUS
++/*
++ * Mac Plus (7.8 MHz 68000, HZ=50): a context switch plus the tick it
++ * delays takes longer than one 20 ms tick. With a sub-tick slice every
++ * tick asks for another switch, so preempt_schedule_common() never gets
++ * back to the task: all runnable tasks livelock inside the scheduler.
++ * A 100 ms base slice lets each task run before the tick preempts it.
++ */
++unsigned int sysctl_sched_base_slice			= 100000000ULL;
++static unsigned int normalized_sysctl_sched_base_slice	= 100000000ULL;
++#else
+ unsigned int sysctl_sched_base_slice			= 700000ULL;
+ static unsigned int normalized_sysctl_sched_base_slice	= 700000ULL;
++#endif
+ 
+ __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
+ 
+diff --git a/mm/slub.c b/mm/slub.c
+index 544cff397..83a52101c 100644
+--- a/mm/slub.c
++++ b/mm/slub.c
+@@ -283,6 +283,15 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
+  * sort the partial list by the number of objects in use.
+  */
+ #define MAX_PARTIAL 10
++#elif defined(CONFIG_MACPLUS)
++/*
++ * Mac Plus: keep a cache's last slab when it empties (the free path counts
++ * the slab itself among the partial ones, hence 2). With none kept, steady
++ * traffic (Nano-X over a Unix socket) allocates, builds and frees a slab
++ * for every message, which costs more than the drawing on a 68000.
++ */
++#define MIN_PARTIAL 2
++#define MAX_PARTIAL 2
+ #else
+ #define MIN_PARTIAL 0
+ #define MAX_PARTIAL 0

@@ -1,0 +1,7 @@
+bpset 5620,1,{temp0=totalcycles; temp1=1; g}
+bpset 000059ee,temp1,{logerror "PI %d\n",totalcycles-temp0; g}
+bpset 0000579c,temp1,{logerror "VI %d\n",totalcycles-temp0; g}
+bpset 0003f72c,temp1,{logerror "LT %d\n",totalcycles-temp0; g}
+bpset 55da,temp1,{temp1=0; logerror "END %d\n",totalcycles-temp0; g}
+bpset 55fa,temp1,{temp1=0; logerror "END %d\n",totalcycles-temp0; g}
+g

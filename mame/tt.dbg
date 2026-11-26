@@ -1,0 +1,5 @@
+bpset 5620,1,{temp1=1; g}
+bpset 5622,temp2>=#4000&&temp2<#4010,{trace tick.tr,maincpu,noloop; g}
+bpset 55da,temp1,{temp1=0; temp2=temp2+1; trace off; g}
+bpset 55fa,temp1,{temp1=0; temp2=temp2+1; trace off; g}
+g

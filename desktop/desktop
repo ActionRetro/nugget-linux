@@ -1,0 +1,24 @@
+#!/bin/sh
+# desktop: the Nano-X desktop on the Mac's screen. The nanowm window
+# manager is built into the server (nano-X); the launcher (nxstart) starts
+# the apps, and its "quit" ends the desktop and comes back here. Start it
+# from the Mac's own console: the server reads that keyboard.
+rm -f /tmp/.nano-X
+nano-X &
+server=$!
+n=0
+until [ -S /tmp/.nano-X ]; do
+	n=$((n + 1))
+	if [ $n -gt 30 ] || ! kill -0 $server 2>/dev/null; then
+		echo "desktop: the Nano-X server didn't start"
+		exit 1
+	fi
+	sleep 1
+done
+nxclock &
+clock=$!
+# The launcher runs in a session of its own with the apps it starts: its
+# "quit" ends them all. Then the server goes, and the console comes back.
+nxstart
+kill $clock $server 2>/dev/null
+wait

@@ -1,0 +1,50 @@
+# Nugget Linux: our own files only. The kernel tree (src/linux) and the
+# Microwindows clone are kept as patches (patches/, desktop/microwindows.patch).
+
+# third-party trees and reference copies
+/src/
+/src.sparsebundle/
+/mackerel-linux/
+/desktop/microwindows/
+/iwm/ref/
+/mouse/ref/
+/asante/download/
+/asante/extracted/
+/asante/hfs/
+/asante/dis/
+/.venv/
+__pycache__/
+
+# ROMs and emulator state
+/floppy/plus.rom
+/minivmac/vMac.ROM
+/minivmac/Mini vMac.app/
+/mame/roms/
+/mame/nvram/
+/mame/cfg/
+/mame/snap/
+
+# build output
+*.dsk
+*.image
+/image.bin
+/image-*.bin
+/floppy/build/
+/floppy/boot.bin
+/floppy/bb-test.bin
+/floppy/stage2.map
+System.map*
+*.gdb
+*.syms
+
+# test and measurement output
+*.log
+*.out
+*.pbm
+/mame/*.png
+/mame/fdtest/
+/mame/pcprof.txt
+/mame/prof-calc.txt
+/mame/sysc.txt
+/floppy/prof.txt
+.DS_Store

@@ -1,0 +1,68 @@
+#!/bin/sh
+# fetch: a tiny fastfetch for Nugget Linux on the Macintosh Plus.
+#
+# Everything comes from /proc via shell built-ins: on a no-MMU 68000 every
+# $(...) or external command costs a vfork and re-exec of BusyBox.
+
+read -r _ _ kver _ < /proc/version
+
+host=macplus
+if [ -r /proc/sys/kernel/hostname ]; then
+	read -r h < /proc/sys/kernel/hostname
+	[ "$h" = "(none)" ] || host=$h
+fi
+
+read -r up _ < /proc/uptime
+up=${up%.*}
+d=$((up / 86400)); h=$((up / 3600 % 24)); m=$((up / 60 % 60))
+uptime="$m mins"
+[ $h -gt 0 ] && uptime="$h hours, $uptime"
+[ $d -gt 0 ] && uptime="$d days, $uptime"
+[ $up -lt 60 ] && uptime="$up secs"
+
+while read -r k v _; do
+	case $k in
+	MemTotal:) mt=$v ;;
+	MemFree:) mf=$v ;;
+	MemAvailable:) ma=$v ;;
+	esac
+done < /proc/meminfo
+[ -n "$ma" ] || ma=$mf
+
+bogo=?
+while read -r k v; do
+	[ "$k" = "BogoMips:" ] && bogo=$v
+done < /proc/cpuinfo
+
+rom=0
+while read -r dev size _; do
+	[ "$dev" = "mtd0:" ] && rom=$((0x$size / 1024))
+done < /proc/mtd
+
+set -- /proc/[0-9]*
+procs=$#
+set -- /bin/* /sbin/* /usr/bin/*
+apps=$(($# - 1))	# minus busybox itself
+
+line() {
+	echo "$1$2"
+}
+
+echo
+line '   ______________       ' "root@$host"
+line '  |  __________  |      ' '------------'
+line '  | |          | |      ' 'OS: Nugget Linux (no MMU, BusyBox userland)'
+line '  | |  Nugget  | |      ' 'Host: Apple Macintosh Plus'
+line '  | |  >_      | |      ' "Kernel: $kver m68k"
+line '  | |__________| |      ' "Uptime: $uptime"
+line '  |              |      ' "Processes: $procs"
+line '  |      ____  - |      ' 'Shell: BusyBox hush'
+line '  |______________|      ' 'Display: 512x342, 1-bit, 60 Hz'
+line '   |____________|       ' 'Terminal: fbcon 85x31, 6x11 font'
+line '                        ' "CPU: Motorola 68000 @ 7.83 MHz ($bogo BogoMIPS)"
+line '                        ' "Memory: $(((mt - ma))) KiB / $mt KiB"
+line '                        ' "Disk (/): $rom KiB ROMfs, read-only"
+line '                        ' "Programs: $apps applets"
+echo
+echo -e "                        \033[7m      \033[0m      \033[7m      \033[0m      \033[7m      \033[0m      "
+echo

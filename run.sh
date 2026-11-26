@@ -1,0 +1,13 @@
+#!/bin/bash
+# Build kernel + ROMfs image, then boot it in MAME and show the console.
+#   ./run.sh [seconds]
+set -e
+cd "$(dirname "$0")"
+SECS=${1:-30}
+docker run --rm -e ROOTFS -e MACPLUS_SCC_TC -e CROSS=m68k-macplus-uclinux-uclibc- -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v "$PWD/src":/src -v "$PWD":/out -v "$PWD/docker":/scripts \
+  macplus-build bash -c 'mkdir -p /tmp/r/dev /tmp/r/proc /tmp/r/sbin; /scripts/kbuild.sh 2>&1 | grep -E "error|warning:" ; /scripts/mkimage.sh ${ROOTFS:-/tmp/r} /out/image.bin' 
+cd mame
+rm -f console.log
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy MACPLUS_CONSOLE=console.log MACPLUS_IMAGE=../image.bin mame macplus -window -nomaximize -rompath roms -kbd "" -ramsize 4M \
+  -video none -sound none -nothrottle -seconds_to_run "$SECS" -autoboot_script boot-linux.lua 2>&1 | grep -v "^Average" || true
+tr -d '\r' < console.log

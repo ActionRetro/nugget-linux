@@ -1,0 +1,908 @@
+diff --git a/src/demos/nanox/nxstart.c b/src/demos/nanox/nxstart.c
+index deb010d..839b5b9 100644
+--- a/src/demos/nanox/nxstart.c
++++ b/src/demos/nanox/nxstart.c
+@@ -56,7 +56,7 @@ static void do_buttonup(GR_EVENT_BUTTON *ep);
+ static void do_update(GR_EVENT_UPDATE *ep);
+ static void do_mouse(GR_EVENT_MOUSE *ep);
+ 
+-#if ELKS
++#if ELKS || NUGGET
+ #define PATH    "/bin/"
+ #else
+ #define PATH    "bin/"
+@@ -66,6 +66,13 @@ struct app_info {
+ 	char		app_id[12];
+ 	char		app_path[32];
+ } Apps[] = {
++#if NUGGET
++	{"terminal",  PATH "nxterm"},
++	{"clock",     PATH "nxclock"},
++	{"calculator",PATH "nxcalc"},
++	{"landmine",  PATH "nxmine"},
++	{"tetris",    PATH "nxtetris"},
++#else
+ 	{"clock",   PATH "nxclock"},
+ 	{"term",    PATH "nxterm"},
+ 	{"tetris",  PATH "nxtetris"},
+@@ -88,6 +95,7 @@ struct app_info {
+ 	{"scribble",  PATH "nxscribble"},
+ 	{"slider",    PATH "nxslider"},
+ #endif
++#endif /* !NUGGET */
+ 	{"quit",      "quit"},
+ 	{"", ""}
+ };
+diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
+index 70ef4c7..e0426fa 100755
+--- a/src/demos/nanox/nxterm.c
++++ b/src/demos/nanox/nxterm.c
+@@ -1802,7 +1802,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+ 
+ #endif
+ 
+-#if ELKS
++#if ELKS || NUGGET
++/* NUGGET: Linux legacy ptys (no devpts) and no MMU, so vfork */
+ int 
+ term_init(void)
+ {
+@@ -1813,14 +1814,23 @@ term_init(void)
+ 
+ again:
+     strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
++#if NUGGET
++    pty_name[9] = '0' + n;
++    pty_name[10] = 0;
++#else
+     strcat(pty_name, itoa(n));
++#endif
+     if ((tfd = open(pty_name, O_RDWR | O_NONBLOCK)) < 0) {
+-        if (errno == EBUSY && n++ < 3)
++        if ((errno == EBUSY || errno == EIO) && n++ < 3)
+             goto again;
+         GrError("Can't create %s\n", pty_name);
+         return -1;
+     }
++#if NUGGET
++    if ((pid = vfork()) == -1) {
++#else
+     if ((pid = fork()) == -1) {
++#endif
+         GrError("No processes\n");
+         return -1;
+     }
+@@ -1832,14 +1842,14 @@ again:
+         pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
+         if ((tfd = open(pty_name, O_RDWR)) < 0) {
+             GrError("Can't open %s\n", pty_name);
+-            return -1;
++            _exit(1);
+         }
+         close(STDERR_FILENO);
+         dup2(tfd, STDIN_FILENO);
+         dup2(tfd, STDOUT_FILENO);
+         dup2(tfd, STDERR_FILENO);
+         execv(nargv[0], nargv);
+-        exit(1);
++        _exit(1);
+     }
+     return tfd;
+ }
+diff --git a/src/drivers/fb.c b/src/drivers/fb.c
+index 5eef5c0..bf8f874 100644
+--- a/src/drivers/fb.c
++++ b/src/drivers/fb.c
+@@ -111,6 +111,9 @@ select_fb_subdriver(PSD psd)
+ 
+ #if ELKS
+ 	pdriver = memplan4;
++#elif NUGGET
++	if (psd->planes == 1 && psd->bpp == 1)
++		pdriver = fblinear1;	/* the Mac Plus screen, the only one */
+ #elif SWIEROS
+ 	pdriver = fblinear32rgba;
+ #else
+diff --git a/src/drivers/fblin1.c b/src/drivers/fblin1.c
+index 818c99e..45b05af 100644
+--- a/src/drivers/fblin1.c
++++ b/src/drivers/fblin1.c
+@@ -61,6 +61,35 @@ linear1_drawhorzline(PSD psd, MWCOORD x1, MWCOORD x2, MWCOORD y, MWPIXELVAL c)
+ 	assert (c < psd->ncolors);
+ #endif
+ 	DRAWON;
++#if NUGGET
++	/* a byte at a time: partial bytes at the ends, whole ones between */
++	{
++		unsigned char *last = psd->addr + y * psd->pitch + (x2 >> 3);
++		unsigned char fill = c ? 0xff : 0x00;
++		unsigned char lmask = 0xff >> (x1 & 7);
++		unsigned char rmask = 0xff << (7 - (x2 & 7));
++		int xor = gr_mode == MWROP_XOR;
++
++		if (addr == last)
++			lmask &= rmask;
++		if (xor)
++			*addr ^= fill & lmask;
++		else
++			*addr = (*addr & ~lmask) | (fill & lmask);
++		if (addr != last) {
++			for (++addr; addr < last; ++addr) {
++				if (xor)
++					*addr ^= fill;
++				else
++					*addr = fill;
++			}
++			if (xor)
++				*last ^= fill & rmask;
++			else
++				*last = (*last & ~rmask) | (fill & rmask);
++		}
++	}
++#else
+ 	if(gr_mode == MWROP_XOR) {
+ 		while(x1 <= x2) {
+ 			*addr ^= c << (7-(x1&7));
+@@ -74,6 +103,7 @@ linear1_drawhorzline(PSD psd, MWCOORD x1, MWCOORD x2, MWCOORD y, MWPIXELVAL c)
+ 				++addr;
+ 		}
+ 	}
++#endif
+ 	DRAWOFF;
+ }
+ 
+diff --git a/src/drivers/osdep.c b/src/drivers/osdep.c
+index bb42531..7d61a18 100644
+--- a/src/drivers/osdep.c
++++ b/src/drivers/osdep.c
+@@ -82,8 +82,8 @@ GdError(const char *format, ...)
+ #elif ELKS
+ 	vsprintf(buf, format, args);
+ 	__dprintf("%s", buf);       /* write to /dev/console */
+-#elif SWIEROS
+-	vsprintf(buf, format, args);
++#elif SWIEROS || NUGGET
++	vsnprintf(buf, sizeof(buf), format, args);
+ 	write(2, buf, strlen(buf));
+ #elif HAVE_FILEIO
+ 	vsprintf(buf, format, args);
+diff --git a/src/engine/devdraw.c b/src/engine/devdraw.c
+index c389e46..6688380 100644
+--- a/src/engine/devdraw.c
++++ b/src/engine/devdraw.c
+@@ -530,6 +530,66 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
+ 	GdFixCursor(psd);
+ }
+ 
++#if NUGGET
++/*
++ * Fill a rectangle with the Mac desktop's 50% grey (alternate pixels,
++ * offset on alternate rows), through the clip rectangles, straight into a
++ * 1 bpp screen. Nugget Linux: the Mac Plus root window.
++ */
++extern int clipcount;
++extern MWCLIPRECT cliprects[];
++extern MWCOORD clipminx;
++
++void
++GdFillRectGray(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
++{
++	MWCLIPRECT all, *r;
++	int n;
++
++	if (width <= 0 || height <= 0)
++		return;
++	if (clipcount) {
++		r = cliprects;
++		n = clipcount;
++	} else if (clipminx == MIN_MWCOORD) {
++		return;			/* nothing visible */
++	} else {
++		all.x = all.y = 0;
++		all.width = psd->xvirtres;
++		all.height = psd->yvirtres;
++		r = &all;
++		n = 1;
++	}
++	for (; n > 0; n--, r++) {
++		MWCOORD ax = MWMAX(x1, r->x), ay = MWMAX(y1, r->y);
++		MWCOORD bx = MWMIN(x1 + width, r->x + r->width) - 1;
++		MWCOORD by = MWMIN(y1 + height, r->y + r->height) - 1;
++		MWCOORD yy;
++
++		if (ax > bx || ay > by)
++			continue;
++		GdCheckCursor(psd, ax, ay, bx, by);
++		for (yy = ay; yy <= by; yy++) {
++			unsigned char *p = psd->addr + yy * psd->pitch + (ax >> 3);
++			unsigned char *last = psd->addr + yy * psd->pitch + (bx >> 3);
++			unsigned char pat = (yy & 1) ? 0x55 : 0xAA;
++			unsigned char lmask = 0xff >> (ax & 7);
++			unsigned char rmask = 0xff << (7 - (bx & 7));
++
++			if (p == last)
++				lmask &= rmask;
++			*p = (*p & ~lmask) | (pat & lmask);
++			if (p != last) {
++				while (++p < last)
++					*p = pat;
++				*last = (*last & ~rmask) | (pat & rmask);
++			}
++		}
++	}
++	GdFixCursor(psd);
++}
++#endif
++
+ #if MW_FEATURE_IMAGES
+ #if MW_FEATURE_PALETTE
+ /**
+diff --git a/src/engine/devpal1.c b/src/engine/devpal1.c
+index 1861554..2d35e8e 100644
+--- a/src/engine/devpal1.c
++++ b/src/engine/devpal1.c
+@@ -8,7 +8,14 @@
+ /*
+  * Standard palette for 2 color (monochrome) systems.
+  */
++#if MAC_MONO01
++const MWPALENTRY mwstdpal1[2] = {	/* framebuffer bit 1 = black */
++	RGBDEF( 255, 255, 255 ),	/* white*/
++	RGBDEF( 0  , 0  , 0   )		/* black*/
++};
++#else
+ const MWPALENTRY mwstdpal1[2] = {
+ 	RGBDEF( 0  , 0  , 0   ),	/* black*/
+ 	RGBDEF( 255, 255, 255 )		/* white*/
+ };
++#endif
+diff --git a/src/include/device.h b/src/include/device.h
+index abd632c..b471dac 100644
+--- a/src/include/device.h
++++ b/src/include/device.h
+@@ -342,6 +342,9 @@ void	GdSetCursor(PMWCURSOR pcursor);
+ int 	GdShowCursor(PSD psd);
+ int 	GdHideCursor(PSD psd);
+ void	GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2);
++#if NUGGET
++void	GdFillRectGray(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height);
++#endif
+ void	GdEraseCursor(PSD psd);
+ void 	GdFixCursor(PSD psd);
+ void    GdSetTransform(MWTRANSFORM *);
+diff --git a/src/include/nanowm.h b/src/include/nanowm.h
+index 5f31f08..8468516 100644
+--- a/src/include/nanowm.h
++++ b/src/include/nanowm.h
+@@ -24,7 +24,18 @@
+ #define DEFAULT_WINDOW_STYLE	(GR_WM_PROPS_APPFRAME | GR_WM_PROPS_CAPTION | GR_WM_PROPS_CLOSEBOX)
+ 
+ /* nxPaintNCArea window drawing and color scheme*/
+-#if NUKLEARUI						/* draw window frames/colors to match Nuklear style*/
++#if NUGGET							/* Mac Plus: black and white, Mac-style frames*/
++#define SCHEME_MAC	1				/* Lisa style: white caption, black title box when active*/
++#define CYCAPTION	19				/* height of caption*/
++#define CYTEXTBASE	13				/* baseline for font */
++#define CXBORDER	1				/* border width*/
++#define CYBORDER	1				/* border height*/
++#define CXCLOSEBOX	13				/* width of closebox (with its margin)*/
++#define CYCLOSEBOX	13				/* height of closebox*/
++#define CXFRAME		(CXBORDER*2)	/* width of frame*/
++#define CYFRAME		(CYBORDER*2)	/* height of frame*/
++#define CLOSEBOX_X(w, b)	((b) + 6)	/* close box (document icon) at the left*/
++#elif NUKLEARUI						/* draw window frames/colors to match Nuklear style*/
+ #if ELKS
+ #define SCHEME_NUK16 1              /* 16 color nuklear! */
+ #define CYCAPTION	25				/* height of caption*/
+@@ -51,6 +62,10 @@
+ #define CYFRAME		(CYBORDER*2)	/* height of frame*/
+ #endif
+ 
++#ifndef CLOSEBOX_X
++#define CLOSEBOX_X(w, b)	((w) - CXCLOSEBOX - (b) - 2)
++#endif
++
+ #if DEBUG_NANOWM
+ #define Dprintf printf
+ #else
+diff --git a/src/nanox/client.c b/src/nanox/client.c
+index 6d63bd0..f15f5e8 100644
+--- a/src/nanox/client.c
++++ b/src/nanox/client.c
+@@ -581,12 +581,26 @@ GrGetSysColor(int index)
+ {
+ 	nxGetSysColorReq *req;
+ 	GR_COLOR color;
++#if NUGGET
++	/* the system colors never change: ask the server once each */
++	static GR_COLOR cache[32];	/* GR_COLOR_*: 22 (nanowm.h MAXSYSCOLORS) */
++	static unsigned char cached[32];
++
++	if (index >= 0 && index < 32 && cached[index])
++		return cache[index];
++#endif
+ 
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(GetSysColor);
+ 	req->index = index;
+ 	if(TypedReadBlock(&color, sizeof(color),GrNumGetSysColor) == -1)
+ 		color = 0;
++#if NUGGET
++	else if (index >= 0 && index < 32) {
++		cache[index] = color;
++		cached[index] = 1;
++	}
++#endif
+ 	UNLOCK(&nxGlobalLock);
+ 	return color;
+ }
+@@ -632,6 +646,30 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+ 	UNLOCK(&nxGlobalLock);
+ }
+ 
++#if NUGGET
++#define NX_TS_N		32	/* text sizes remembered */
++#define NX_TS_STR	12	/* longest string remembered, in bytes */
++static struct nx_ts {
++	GR_GC_ID gc;
++	GR_TEXTFLAGS flags;
++	int size;
++	char str[NX_TS_STR];
++	GR_SIZE w, h, b;
++} nx_ts[NX_TS_N];
++static int nx_ts_next;
++
++/* forget the text sizes measured with gc (0: all of them) */
++static void
++nxTextSizeForget(GR_GC_ID gc)
++{
++	int i;
++
++	for (i = 0; i < NX_TS_N; i++)
++		if (!gc || nx_ts[i].gc == gc)
++			nx_ts[i].gc = 0;
++}
++#endif
++
+ /**
+  * Calculates the dimensions of a specified text string.  Uses the current font
+  * and flags in the specified graphics context. The count argument can be -1
+@@ -660,6 +698,29 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+ 
+ 	size = nxCalcStringBytes(str, count, flags);
+ 
++#if NUGGET
++	/*
++	 * Apps measure the same labels on every redraw, a round trip each:
++	 * remember the answers per GC and string (forgotten when the GC's
++	 * font changes or the GC goes, see nxTextSizeForget).
++	 */
++	if (size <= NX_TS_STR) {
++		int i;
++
++		for (i = 0; i < NX_TS_N; i++) {
++			struct nx_ts *t = &nx_ts[i];
++
++			if (t->gc == gc && t->flags == flags && t->size == size &&
++			    !memcmp(t->str, str, size)) {
++				*retwidth = t->w;
++				*retheight = t->h;
++				*retbase = t->b;
++				return;
++			}
++		}
++	}
++#endif
++
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReqExtra(GetGCTextSize, size);
+ 	req->gcid = gc;
+@@ -670,6 +731,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+ 	ReadBlock(retheight, sizeof(*retheight));
+ 	ReadBlock(retbase, sizeof(*retbase));
+ 	UNLOCK(&nxGlobalLock);
++#if NUGGET
++	if (size <= NX_TS_STR) {
++		struct nx_ts *t = &nx_ts[nx_ts_next];
++
++		nx_ts_next = (nx_ts_next + 1) % NX_TS_N;
++		t->gc = gc;
++		t->flags = flags;
++		t->size = size;
++		memcpy(t->str, str, size);
++		t->w = *retwidth;
++		t->h = *retheight;
++		t->b = *retbase;
++	}
++#endif
+ }
+ 
+ /**
+@@ -1499,6 +1574,9 @@ GrDestroyGC(GR_GC_ID gc)
+ {
+ 	nxDestroyGCReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(gc);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(DestroyGC);
+ 	req->gcid = gc;
+@@ -2682,6 +2760,9 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+ {
+ 	nxSetFontSizeExReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(0);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(SetFontSizeEx);
+ 	req->fontid = fontid;
+@@ -2703,6 +2784,9 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+ {
+ 	nxSetFontRotationReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(0);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(SetFontRotation);
+ 	req->fontid = fontid;
+@@ -2725,6 +2809,9 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+ {
+ 	nxSetFontAttrReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(0);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(SetFontAttr);
+ 	req->fontid = fontid;
+@@ -2767,6 +2854,9 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+ {
+ 	nxSetGCFontReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(gc);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(SetGCFont);
+ 	req->gcid = gc;
+diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
+index ae7cbe0..02335bc 100644
+--- a/src/nanox/nxdraw.c
++++ b/src/nanox/nxdraw.c
+@@ -12,6 +12,33 @@
+ /*
+  * GrGetSystemColor color scheme definitions
+  */ 
++#if SCHEME_MAC
++const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
++	GR_RGB(128, 128, 128),  /* GR_COLOR_DESKTOP (drawn as a 50% pattern)*/
++	GR_RGB(255, 255, 255),	/* GR_COLOR_ACTIVECAPTION       */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_ACTIVECAPTIONTEXT   */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_INACTIVECAPTION     */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_INACTIVECAPTIONTEXT */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_3DFRAME             */
++	GR_RGB(  0,   0,   0),	/* GR_COLOR_BTNSHADOW           */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_3DLIGHT             */
++	GR_RGB(255, 255, 255), 	/* GR_COLOR_BTNHIGHLIGHT        */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_APPWINDOW           */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_APPTEXT             */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_BTNFACE             */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_BTNTEXT             */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_WINDOW              */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_WINDOWTEXT          */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_HIGHLIGHT           */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_HIGHLIGHTTEXT       */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_GRAYTEXT            */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_MENU                */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_MENUTEXT            */
++	GR_RGB(  0,   0,   0),	/* GR_COLOR_WINDOWFRAME         */
++	GR_RGB(  0,   0,   0)   /* GR_COLOR_WINDOWFRAMELT       */
++};
++#endif
++
+ #if SCHEME_NUKLEAR
+ const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
+ 	/* desktop background*/
+diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
+index 9e40afe..a1345ab 100644
+--- a/src/nanox/nxpaintnc.c
++++ b/src/nanox/nxpaintnc.c
+@@ -18,6 +18,91 @@
+ #include "nanowm.h"
+ #include "nxdraw.h"
+ 
++#if SCHEME_MAC
++/*
++ * Lisa style (Nugget Linux): a black border and a white caption with a
++ * line under it. The active window's title is white in a black box between
++ * two groups of vertical bars; an inactive window's is plain black. The
++ * small document icon at the left closes the window (where wmaction.c looks
++ * for the close box: CLOSEBOX_X).
++ */
++/*
++ * The bars beside an active title, as on the Lisa: one-pixel white gaps,
++ * the black bars thickening towards the title. edge is the box's side, dir
++ * -1 for the bars left of it, 1 for those right of it.
++ */
++static void
++lisa_bars(GR_DRAW_ID id, GR_GC_ID gc, int edge, int dir, int y)
++{
++	static const unsigned char width[] = { 4, 3, 2, 1, 1, 1 };	/* from the title out */
++	int i, d = 1;	/* pixels from the box: after a one-pixel gap */
++
++	for (i = 0; i < (int)sizeof(width); i++) {
++		int x = dir > 0 ? edge + d : edge - d - width[i] + 1;
++
++		GrFillRect(id, gc, x, y, width[i], CYCAPTION);
++		d += width[i] + 1;
++	}
++}
++
++void
++nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
++{
++	static GR_FONT_ID fontid = 0;
++	GR_GC_ID gc = GrNewGC();
++	int x = 0, y = 0;
++
++	if (!fontid)
++		fontid = GrCreateFont(GR_FONT_SYSTEM_VAR, 0, NULL);
++	GrSetGCFont(gc, fontid);
++	GrSetGCUseBackground(gc, GR_FALSE);
++
++	if (props & (GR_WM_PROPS_APPFRAME | GR_WM_PROPS_BORDER)) {
++		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++		GrRect(id, gc, x, y, w, h);
++		x++; y++; w -= 2; h -= 2;
++	}
++	if (props & GR_WM_PROPS_CAPTION) {
++		GrSetGCForeground(gc, GR_RGB(255, 255, 255));
++		GrFillRect(id, gc, x, y, w, CYCAPTION);
++		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++		if (props & GR_WM_PROPS_CLOSEBOX) {
++			/* document icon: a page with its top right corner folded */
++			int cx = CLOSEBOX_X(w + 2 * x, x) + 1, cy = y + 3;
++			int cw = CXCLOSEBOX - 3, ch = CYCLOSEBOX - 2;
++
++			GrLine(id, gc, cx, cy, cx + cw - 4, cy);
++			GrLine(id, gc, cx + cw - 4, cy, cx + cw - 1, cy + 3);
++			GrLine(id, gc, cx + cw - 4, cy, cx + cw - 4, cy + 3);
++			GrLine(id, gc, cx + cw - 4, cy + 3, cx + cw - 1, cy + 3);
++			GrLine(id, gc, cx + cw - 1, cy + 3, cx + cw - 1, cy + ch - 1);
++			GrLine(id, gc, cx, cy + ch - 1, cx + cw - 1, cy + ch - 1);
++			GrLine(id, gc, cx, cy, cx, cy + ch - 1);
++		}
++		if (title && *title) {
++			int tw, th, tb, tx, left = x + CXCLOSEBOX + 12;
++
++			GrGetGCTextSize(gc, title, -1, GR_TFASCII, &tw, &th, &tb);
++			tx = x + (w - tw) / 2;
++			if (tx < left + (active ? 26 : 0))
++				tx = left + (active ? 26 : 0);
++			if (active) {
++				/* title box (white on black) touching the lines
++				 * above and below, bars either side */
++				GrFillRect(id, gc, tx - 6, y, tw + 12, CYCAPTION);
++				lisa_bars(id, gc, tx - 7, -1, y);
++				lisa_bars(id, gc, tx + tw + 6, 1, y);	/* the box's last column */
++				GrSetGCForeground(gc, GR_RGB(255, 255, 255));
++			}
++			GrText(id, gc, tx, y + CYTEXTBASE, title, -1, GR_TFASCII|GR_TFBASELINE);
++			GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++		}
++		y += CYCAPTION;
++		GrLine(id, gc, x, y, x + w - 1, y);
++	}
++	GrDestroyGC(gc);
++}
++#else
+ void
+ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
+ {
+@@ -125,3 +210,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+ out:
+ 	GrDestroyGC(gc);
+ }
++#endif /* !SCHEME_MAC */
+diff --git a/src/nanox/nxproto.h b/src/nanox/nxproto.h
+index 3cc7679..1e5ba40 100644
+--- a/src/nanox/nxproto.h
++++ b/src/nanox/nxproto.h
+@@ -36,6 +36,9 @@
+ #if ELKS
+ #define MAXREQUESTSZ	512             /* max request size FIXME */
+ #define SZREQBUF        512	        /* initial request buffer size*/
++#elif NUGGET
++#define MAXREQUESTSZ	2048            /* the server's 16 KB stack holds one*/
++#define SZREQBUF        512	        /* initial request buffer size*/
+ #else
+ #define MAXREQUESTSZ	30000           /* max request size (65532)*/
+ #define SZREQBUF        2048	        /* initial request buffer size*/
+diff --git a/src/nanox/serv.h b/src/nanox/serv.h
+index 4a9efee..030f56f 100644
+--- a/src/nanox/serv.h
++++ b/src/nanox/serv.h
+@@ -501,6 +501,11 @@ void		GsDestroyClientResources(GR_CLIENT * client);
+ void		GsDropClient(int fd);
+ int		GsRead(int fd, void *buf, int c);
+ int		GsWrite(int fd, void *buf, int c);
++#if NUGGET
++int		GsPending(int fd);
++void		GsFlush(void);
++void		GsForget(int fd);
++#endif
+ void		GsHandleClient(int fd);
+ void		GsResetScreenSaver(void);
+ void		GsActivateScreenSaver(void *arg);
+diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
+index bc31c08..f42dadf 100644
+--- a/src/nanox/srvevent.c
++++ b/src/nanox/srvevent.c
+@@ -630,6 +630,33 @@ GsDeliverExposureEvent(GR_WINDOW *wp, GR_COORD x, GR_COORD y,
+ 			continue;
+ 
+ 		GsFreeExposureEvent(ecp->client, wp->id, x, y, width, height);
++#if NUGGET
++		{
++			/*
++			 * One exposure per window in the queue: grow a waiting
++			 * one to cover this too. Each event costs the client a
++			 * round trip and (for most apps) a whole redraw.
++			 */
++			GR_EVENT_LIST *elp;
++
++			for (elp = ecp->client->eventhead; elp; elp = elp->next) {
++				GR_EVENT_EXPOSURE *e = &elp->event.exposure;
++				GR_COORD x2, y2;
++
++				if (e->type != GR_EVENT_TYPE_EXPOSURE || e->wid != wp->id)
++					continue;
++				x2 = MWMAX(e->x + e->width, x + width);
++				y2 = MWMAX(e->y + e->height, y + height);
++				e->x = MWMIN(e->x, x);
++				e->y = MWMIN(e->y, y);
++				e->width = x2 - e->x;
++				e->height = y2 - e->y;
++				break;
++			}
++			if (elp)
++				continue;
++		}
++#endif
+ 
+ 		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
+ 		if (ep == NULL)
+diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
+index 47260c5..db02cc9 100644
+--- a/src/nanox/srvmain.c
++++ b/src/nanox/srvmain.c
+@@ -499,6 +499,9 @@ GsSelect(GR_TIMEOUT timeout)
+ #if NONETWORK
+ again:
+ 	SERVER_UNLOCK();	        /* allow other threads to run*/
++#endif
++#if NUGGET
++	GsFlush();		/* replies and events out before waiting */
+ #endif
+ 	e = select(setsize+1, &rfds, NULL, NULL, to);
+ #if NONETWORK
+@@ -545,8 +548,18 @@ again:
+ 
+ 			/* curclient may be freed in GsDropClient*/
+ 			curclient_next = curclient->next;
+-			if(FD_ISSET(curclient->id, &rfds))
++			if(FD_ISSET(curclient->id, &rfds)) {
++#if NUGGET
++				/* everything it sent, before selecting again (see GsRead) */
++				int fd = curclient->id;
++
++				do
++					GsHandleClient(fd);
++				while (GsFindClient(fd) && GsPending(fd));
++#else
+ 				GsHandleClient(curclient->id);
++#endif
++			}
+ 			curclient = curclient_next;
+ 		}
+ #endif /* NONETWORK */
+diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
+index 1f106c0..d8a22d7 100644
+--- a/src/nanox/srvnet.c
++++ b/src/nanox/srvnet.c
+@@ -2145,6 +2145,9 @@ GsDropClient(int fd)
+ 	GR_CLIENT *client;
+ 
+ 	if((client = GsFindClient(fd))) { /* If it exists */
++#if NUGGET
++		GsForget(fd);
++#endif
+ 		close(fd);	/* Close the socket */
+ 
+ 		GsDestroyClientResources(client);
+@@ -2174,6 +2177,130 @@ GsDropClient(int fd)
+ 	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
+ }
+ 
++#if NUGGET
++/*
++ * Buffered client I/O (Nugget Linux, Mac Plus): on a 68000 every system
++ * call and context switch counts. Reads take in all a client has sent
++ * (GsPending says whether there's more, so the main loop handles it before
++ * selecting again), and replies and events collect in one output buffer,
++ * written out before the server waits or turns to another client (GsFlush).
++ */
++#define NX_INBUF	1024
++#define NX_OUTBUF	1024
++#define NX_MAXFD	32
++
++static struct {
++	unsigned char *buf;
++	int pos, len;
++} nx_in[NX_MAXFD];
++
++static unsigned char nx_out[NX_OUTBUF];
++static int nx_outfd = -1, nx_outlen;
++
++int
++GsPending(int fd)
++{
++	return fd >= 0 && fd < NX_MAXFD && nx_in[fd].pos < nx_in[fd].len;
++}
++
++/* forget a closed client's buffered input and output */
++void
++GsForget(int fd)
++{
++	if (fd >= 0 && fd < NX_MAXFD) {
++		free(nx_in[fd].buf);
++		nx_in[fd].buf = NULL;
++		nx_in[fd].pos = nx_in[fd].len = 0;
++	}
++	if (fd == nx_outfd)
++		nx_outfd = -1, nx_outlen = 0;
++}
++
++static int
++GsWriteNow(int fd, void *buf, int c)
++{
++	int e, n = 0;
++
++	while (n < c) {
++		e = write(fd, ((char *)buf) + n, c - n);
++		if (e <= 0)
++			return -1;
++		n += e;
++	}
++	return 0;
++}
++
++void
++GsFlush(void)
++{
++	int fd = nx_outfd, len = nx_outlen;
++
++	if (fd < 0 || !len)
++		return;
++	nx_outlen = 0;
++	if (GsWriteNow(fd, nx_out, len) < 0) {
++		nx_outfd = -1;
++		GsClose(fd);
++	}
++}
++
++int
++GsRead(int fd, void *buf, int c)
++{
++	int e, n = 0;
++
++	if (fd < 0 || fd >= NX_MAXFD)
++		return -1;
++	if (!nx_in[fd].buf && !(nx_in[fd].buf = malloc(NX_INBUF)))
++		return -1;
++	while (n < c) {
++		int have = nx_in[fd].len - nx_in[fd].pos;
++
++		if (have > 0) {
++			if (have > c - n)
++				have = c - n;
++			memcpy((char *)buf + n, nx_in[fd].buf + nx_in[fd].pos, have);
++			nx_in[fd].pos += have;
++			n += have;
++			continue;
++		}
++		GsFlush();		/* never wait with a reply unsent */
++		if (c - n >= NX_INBUF)
++			e = read(fd, (char *)buf + n, c - n);
++		else
++			e = read(fd, nx_in[fd].buf, NX_INBUF);
++		if (e <= 0) {
++			if (e == 0)
++				EPRINTF("nano-X: client closed socket: %d\n", fd);
++			else EPRINTF("nano-X: GsRead failed %d %d: %d\r\n", e, n, errno);
++			GsClose(fd);
++			return -1;
++		}
++		if (c - n >= NX_INBUF)
++			n += e;
++		else
++			nx_in[fd].pos = 0, nx_in[fd].len = e;
++	}
++	return 0;
++}
++
++int GsWrite(int fd, void *buf, int c)
++{
++	if (fd != nx_outfd || nx_outlen + c > NX_OUTBUF)
++		GsFlush();
++	if (c > NX_OUTBUF) {
++		if (GsWriteNow(fd, buf, c) < 0) {
++			GsClose(fd);
++			return -1;
++		}
++		return 0;
++	}
++	nx_outfd = fd;
++	memcpy(nx_out + nx_outlen, buf, c);
++	nx_outlen += c;
++	return 0;
++}
++#else
+ /*
+  * This is a wrapper to read() which handles error conditions, and
+  * returns 0 for both error conditions and no data.
+@@ -2222,6 +2349,8 @@ int GsWrite(int fd, void *buf, int c)
+ 	return 0;
+ }
+ 
++#endif /* !NUGGET */
++
+ int GsWriteType(int fd, short type)
+ {
+ 	return GsWrite(fd,&type,sizeof(type));
+diff --git a/src/nanox/srvutil.c b/src/nanox/srvutil.c
+index fae5bfa..bd65849 100644
+--- a/src/nanox/srvutil.c
++++ b/src/nanox/srvutil.c
+@@ -793,8 +793,15 @@ usleep(500000);
+ 				GdFillRect(wp->psd, wp->x, wp->y, wp->width, wp->height);
+ 		else /* if no pixmap background clear exposed area*/
+ 			if (!wp->bgpixmap || hasalpha)	/* FIXME will flash with pixmap, should check src_over*/
+-				if (!(wp->bgpixmapflags & GR_BACKGROUND_TRANS))
++				if (!(wp->bgpixmapflags & GR_BACKGROUND_TRANS)) {
++#if NUGGET
++					/* the Mac desktop's grey */
++					if (wp == rootwp && wp->psd->bpp == 1 && (wp->psd->flags & PSF_SCREEN))
++						GdFillRectGray(wp->psd, wp->x + x, wp->y + y, width, height);
++					else
++#endif
+ 					GdFillRect(wp->psd, wp->x + x, wp->y + y, width, height);
++				}
+ 
+ #if MW_FEATURE_AREAS
+ 		if (wp->bgpixmap)
+diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
+index 27dcbe8..79a6b09 100644
+--- a/src/nanox/wmaction.c
++++ b/src/nanox/wmaction.c
+@@ -127,7 +127,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 	    (GR_WM_PROPS_CAPTION|GR_WM_PROPS_CLOSEBOX)) {
+ 
+ 		/* Get close box rect*/
+-		r.x = info.width - CXCLOSEBOX - cxborder - 2;
++		r.x = CLOSEBOX_X(info.width, cxborder);
+ 		r.y = cyborder + 2;
+ 		r.width = CXCLOSEBOX;
+ 		r.height = CYCLOSEBOX;
+@@ -280,7 +280,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+ 		}
+ 
+ 		/* Get close box rect*/
+-		r.x = info.width - CXCLOSEBOX - cxborder - 2;
++		r.x = CLOSEBOX_X(info.width, cxborder);
+ 		r.y = cyborder + 2;
+ 		r.width = CXCLOSEBOX;
+ 		r.height = CYCLOSEBOX;

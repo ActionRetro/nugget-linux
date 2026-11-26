@@ -1,0 +1,89 @@
+#!/bin/bash
+# Runs in the macplus-build container. Builds a bFLT BusyBox and stages the
+# ROMfs root in ~/work/rootfs (NET=1: ~/work/rootfs-net, with the network
+# applets and files, and ~/work/rootfs-desktop: that plus the desktop).
+set -e
+BB_VER=1.36.1
+CROSS=m68k-macplus-uclinux-uclibc-
+U=/userland
+W=/home/build/work
+SFX=${NET:+-net}
+FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
+mkdir -p ~/src
+[ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
+rm -rf $W/busybox$SFX && mkdir -p $W/busybox$SFX && cd $W/busybox$SFX
+tar xf ~/src/busybox-$BB_VER.tar.bz2 && cd busybox-$BB_VER
+/src/linux/scripts/kconfig/merge_config.sh -m -Q -O . $FRAGS >/dev/null
+yes "" | make ARCH=m68k CROSS_COMPILE=$CROSS oldconfig >/dev/null
+make ARCH=m68k CROSS_COMPILE=$CROSS -j$(nproc) busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
+file busybox_unstripped | grep -q BFLT || { file busybox_unstripped; echo "not bFLT"; exit 1; }
+ls -l busybox_unstripped
+# Each process gets one contiguous power-of-two block for data + bss +
+# stack (+ its arguments). Under 32 KB, starting a program needs only a free
+# 32 KB block, which matters once 4 MB of RAM is fragmented.
+FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
+$FLTHDR -s 10240 busybox_unstripped >/dev/null
+per=$($FLTHDR busybox_unstripped | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
+echo "busybox per-process RAM: $per bytes (data + bss + stack)"
+[ "$per" -le 31744 ] || echo "WARNING: busybox needs a 64 KB block per process now ($per bytes)"
+
+R=$W/rootfs$SFX
+rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp}
+cp busybox_unstripped $R/bin/busybox
+while read -r p; do
+  case "$p" in ""|/bin/busybox) continue;; esac
+  mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
+done < busybox.links
+ln -sf /bin/busybox $R/sbin/init
+install -m 755 $U/fetch $R/bin/fetch
+install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
+# evtest: what the mouse/keyboard report (no C library, so about 1 KB)
+${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
+rm -f $R/bin/evtest.gdb
+$FLTHDR -s 2048 $R/bin/evtest >/dev/null
+# TOOLS=1: test programs from userland/tools too (not for the real disks)
+if [ -n "$TOOLS" ]; then
+  for t in $U/tools/*.c; do
+    ${CROSS}gcc -Os -m68000 -msep-data -fno-common -Wl,-elf2flt -Wl,-move-rodata -o $R/bin/$(basename $t .c) $t	# as BusyBox
+    rm -f $R/bin/$(basename $t .c).gdb	# elf2flt's debug copy
+    $FLTHDR -s 16384 $R/bin/$(basename $t .c) >/dev/null	# stdio needs more than 4 KB
+  done
+fi
+if [ -n "$NET" ]; then
+  install -m 755 $U/net-up $R/bin/net-up
+  echo "nameserver 10.0.2.3" > $R/etc/resolv.conf
+  printf '127.0.0.1\tlocalhost\n10.0.2.15\tmacplus\n' > $R/etc/hosts
+  mkdir -p $R/www/cgi-bin
+  install -m 644 $U/www/index.html $R/www/index.html
+  install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
+fi
+# /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
+# in the project root, which the build mounts at /out) and a blank line.
+{ printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
+cat > $R/etc/inittab <<'TAB'
+::sysinit:/bin/dmesg -n 4
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t ramfs tmp /tmp
+::sysinit:/bin/cat /etc/banner
+::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
+tty1::respawn:-/bin/sh
+ttyS0::respawn:-/bin/sh
+TAB
+cat > $R/etc/profile <<'PRO'
+export HOME=/root
+export PATH=/bin:/sbin:/usr/bin
+export PS1='macplus:\w# '
+PRO
+echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
+# The two-disk set: the networking disk 2 has the root above, the desktop
+# disk 2 the same plus Nano-X (desktop/build-desktop.sh). /etc/disk2 says
+# which one booted.
+if [ -n "$NET" ]; then
+  echo net > $R/etc/disk2
+  D=$W/rootfs-desktop
+  rm -rf $D && cp -a $R $D
+  echo desktop > $D/etc/disk2
+  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it from its Start window.'" $D/etc/inittab
+  /desktop/build-desktop.sh $D
+  echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
+fi

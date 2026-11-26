@@ -1,0 +1,5 @@
+bpset 5620,1,{temp1=1; temp3=temp3+1; g}
+bpset 55da,temp1,{temp1=0; temp2=temp2+1; g}
+bpset 55fa,temp1,{temp1=0; temp2=temp2+1; g}
+bpset 3f662,1,{temp4=temp4+1; logerror "tick %d ih %d rte %d f %d\n",temp4,temp3,temp2,frame; g}
+g

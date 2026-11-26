@@ -1,0 +1,22 @@
+#!/bin/bash
+# Runs in the macplus-build container (from build-userland.sh): builds
+# Nano-X (Microwindows, desktop/microwindows) and adds the desktop to the
+# root given, ~/work/rootfs-desktop.
+set -e
+R=$1
+CROSS=${CROSS:-m68k-macplus-uclinux-uclibc-}
+W=/home/build/work
+FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
+S=$W/nanox
+# A fresh copy of the source with our files and changes
+rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
+cp /desktop/Makefile.nugget $S/
+cp /desktop/mwconfig.nugget $S/include/
+# (desktop/microwindows has our changes in place; microwindows.patch records them)
+make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR 2>&1 | grep -E "error|warning: implicit|undefined" || true
+for b in $S/bin/*; do
+  [ -f "$b" ] && [ "${b%.gdb}" = "$b" ] || continue
+  install -m 755 $b $R/bin/
+done
+install -m 755 /desktop/desktop $R/bin/desktop
+ls -l $S/bin | grep -v gdb | awk 'NR>1 {printf "%s %s, ", $9, $5} END {print ""}'

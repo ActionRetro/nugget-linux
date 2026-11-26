@@ -1,0 +1,35 @@
+-- GUI test (guitest.sh): boot image.bin, take screenshots (screenshot.lua)
+-- and play a mouse script: MACPLUS_MOUSE_SCRIPT="T:DX:DY:B ..." means at
+-- emulated second T, move DX,DY mouse steps (spread over frames, at most
+-- 3 a frame) and then set the button to B (1 = down).
+dofile("boot-linux.lua")
+dofile("screenshot.lua")
+local function field(port)
+	for name, f in pairs(manager.machine.ioport.ports[port].fields) do return f end
+end
+local fx, fy, fb = field(":MOUSE1"), field(":MOUSE2"), field(":MOUSE0")
+local steps = {}
+for t, dx, dy, b in (os.getenv("MACPLUS_MOUSE_SCRIPT") or ""):gmatch("([%d.]+):(-?%d+):(-?%d+):(%d)") do
+	steps[#steps + 1] = { t = tonumber(t), dx = tonumber(dx), dy = tonumber(dy), b = tonumber(b) }
+end
+local x, y, i, cur = 0, 0, 1, nil
+local function clamp(v) return math.max(-3, math.min(3, v)) end
+macplus_gui_sub = emu.add_machine_frame_notifier(function()
+	local t = manager.machine.time.seconds
+	if not cur and steps[i] and t >= steps[i].t then
+		cur = { dx = steps[i].dx, dy = steps[i].dy, b = steps[i].b }
+		i = i + 1
+	end
+	if cur then
+		local sx, sy = clamp(cur.dx), clamp(cur.dy)
+		x, y = x + sx, y + sy
+		cur.dx, cur.dy = cur.dx - sx, cur.dy - sy
+		if cur.dx == 0 and cur.dy == 0 then
+			fb:set_value(cur.b)
+			print(string.format("[gui] t=%.1f moved, button %d", t, cur.b))
+			cur = nil
+		end
+	end
+	fx:set_value(x % 256)
+	fy:set_value(y % 256)
+end)

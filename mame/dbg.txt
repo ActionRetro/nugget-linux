@@ -1,0 +1,4 @@
+wpset 9ffffc,2,r,1,{temp1=temp1+1; g}
+wpset 9ffffc,2,r,temp1==1,{trace trace.log,0,noloop; g}
+wpset 9ffffc,2,r,temp1==70,{trace off; g}
+g
