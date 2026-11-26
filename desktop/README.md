@@ -21,11 +21,14 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
     lines at once when output comes faster than it can draw (it waits for
     the server to finish drawing before reading more); nxstart's app list
   - nxclock without a second hand, waking once a minute
-  - nxedit (the launcher's "editor"): 72x20, white; without a file it
-    edits /tmp/notes.txt (in RAM: the root is read-only); Command-S saves,
-    and so does its close box
-  - the server runs at a higher priority than the apps (nice -5), and
-    scrolls a buffered window within its buffer, not from the screen
+  - nxedit (the launcher's "editor"): 72x20 and resizable, white; without
+    a file it edits /tmp/notes.txt (in RAM: the root is read-only);
+    Command-S saves, and so does its close box; no round trip per key
+  - the server scrolls a buffered window within its buffer, not from the
+    screen. (It ran at nice -5 for a while: that made it preempt an app at
+    every request, which cost more than it gained.)
+  - a new window is framed by the window manager before it's drawn, so
+    it's drawn once (it was drawn bare on the desktop first, then again)
   - error messages to stderr
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps

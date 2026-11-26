@@ -105,10 +105,10 @@ index d605a6c..e91ed42 100644
  		midx + (((midx - 8 - midx / 10) * bsin(ls)) >> 8), 
  		midy - (((midy - 8 - midy / 10) * bcos(ls)) >> 8), 
 diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
-index 1c9acee..ebad855 100644
+index 1c9acee..c015f4e 100644
 --- a/src/demos/nanox/nxedit.c
 +++ b/src/demos/nanox/nxedit.c
-@@ -71,12 +71,30 @@
+@@ -71,12 +71,31 @@
  #define CACHE_LINES     8
  #define TAB_WIDTH       5
  
@@ -117,13 +117,14 @@ index 1c9acee..ebad855 100644
 + * Mac Plus: 72x20 fits the screen; white, as there's no grey in 1 bpp.
 + * Started without a file (from the launcher) it edits /tmp/notes.txt:
 + * the root is read-only, /tmp is the writable place (in RAM). Command-S
-+ * (Command is Ctrl) saves, and so does closing the window.
++ * (Command is Ctrl) saves, and so does closing the window. The grow box
++ * resizes it.
 + */
 +#define TITLE           "Editor"
 +#define COLS            72
 +#define LINES           20
 +#define DEFAULT_FILE    "/tmp/notes.txt"
-+#define NX_FIXEDSIZE    GR_WM_PROPS_NORESIZE
++#define NX_FIXEDSIZE    0               /* resizable: the grow box */
 +
 +#define FGCOLOR         BLACK
 +#define BGCOLOR         WHITE
@@ -139,7 +140,7 @@ index 1c9acee..ebad855 100644
  
  #define LEFT_MARGIN     6
  #define TOP_MARGIN      14
-@@ -1044,7 +1062,11 @@ static void draw_status(void)
+@@ -1044,7 +1063,11 @@ static void draw_status(void)
      y = WIN_H - 4;
  
      status[0] = '\0';
@@ -151,7 +152,27 @@ index 1c9acee..ebad855 100644
      if (current_file[0] != '\0') {
          strncat(status, current_file, sizeof(status) - strlen(status) - 1);
      } else {
-@@ -1199,7 +1221,8 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
+@@ -1105,7 +1128,9 @@ static void redraw(void)
+     }
+ 
+     draw_status();
++#if !NUGGET     /* (waiting for the next event sends it: no round trip) */
+     GrFlush();
++#endif
+ }
+ 
+ static void repaint_after_key(unsigned short old_cx, unsigned short old_cy,
+@@ -1146,7 +1171,9 @@ static void repaint_after_key(unsigned short old_cx, unsigned short old_cy,
+         break;
+     }
+ 
++#if !NUGGET     /* (waiting for the next event sends it: no round trip) */
+     GrFlush();
++#endif
+ }
+ 
+ static void keep_cursor_visible(void)
+@@ -1199,7 +1226,8 @@ static KeyInfo translate_key(GR_EVENT_KEYSTROKE *ks)
          k.ctrl = 1;
      }
  
@@ -161,7 +182,7 @@ index 1c9acee..ebad855 100644
          k.code = K_SAVE;
          return k;
      }
-@@ -1415,7 +1438,7 @@ static int nx_init(void)
+@@ -1415,7 +1443,7 @@ static int nx_init(void)
      WIN_W = COLS * CHAR_WIDTH;
      WIN_H = LINES * LINE_HEIGHT;
  
@@ -170,7 +191,17 @@ index 1c9acee..ebad855 100644
          -1, -1, WIN_W, WIN_H, BGCOLOR);
  
      if (win == 0) {
-@@ -1469,6 +1492,10 @@ int main(int argc, char **argv)
+@@ -1435,6 +1463,9 @@ static int nx_init(void)
+ 
+     GrSelectEvents(win,
+                    GR_EVENT_MASK_EXPOSURE |
++#if NUGGET
++                   GR_EVENT_MASK_UPDATE |
++#endif
+                    GR_EVENT_MASK_KEY_DOWN |
+                    GR_EVENT_MASK_CLOSE_REQ);
+ 
+@@ -1469,6 +1500,10 @@ int main(int argc, char **argv)
          return 1;
      }
  
@@ -181,9 +212,22 @@ index 1c9acee..ebad855 100644
      if (current_file[0] != '\0') {
          load_file(current_file);
      } else {
-@@ -1501,6 +1528,9 @@ int main(int argc, char **argv)
+@@ -1500,7 +1535,22 @@ int main(int argc, char **argv)
+             repaint_after_key(old_cx, old_cy, old_scroll_y);
              break;
  
++#if NUGGET
++        case GR_EVENT_TYPE_UPDATE:
++            /* resized (the grow box): the layout follows WIN_W, WIN_H */
++            if (ev.update.utype == GR_UPDATE_SIZE && ev.update.wid == win) {
++                WIN_W = ev.update.width;
++                WIN_H = ev.update.height;
++                keep_cursor_visible();
++                redraw();
++            }
++            break;
++
++#endif
          case GR_EVENT_TYPE_CLOSE_REQ:
 +#if NUGGET
 +            save_file();        /* nothing asks first: keep the work */
@@ -1700,7 +1744,7 @@ index bc31c08..d3add03 100644
  		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
  		if (ep == NULL)
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..c702168 100644
+index 3455994..18f8ff0 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -449,7 +449,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
@@ -1721,7 +1765,24 @@ index 3455994..c702168 100644
  	/* perform quick move and expose if topmost and mapped - no blit*/
  	if (wp->mapped && wp == wp->parent->children) {
  		int	oldx = wp->x;
-@@ -3001,9 +3001,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -1936,6 +1936,16 @@ GrMapWindow(GR_WINDOW_ID wid)
+ 
+ 	wp->mapped = GR_TRUE;
+ 
++#if NUGGET && NANOWM
++	/*
++	 * A new top-level window: let the window manager frame it now, before
++	 * it's drawn, so that it's drawn once, in its frame. (Otherwise it's
++	 * drawn on the desktop where it was created, then again in the frame
++	 * once the app reads the map event: two white flashes.)
++	 */
++	if (wp->parent == rootwp && !wm_find_window(wid))
++		wm_new_client_window(wid);
++#endif
+ 	GsRealizeWindow(wp, GR_FALSE);
+ 
+ 	SERVER_UNLOCK();
+@@ -3001,9 +3011,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
@@ -1741,31 +1802,10 @@ index 3455994..c702168 100644
  		spp = GsFindPixmap(srcid);
  		if (spp)
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..90f01c8 100644
+index 47260c5..db02cc9 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
-@@ -19,6 +19,9 @@
- 
- #define MWINCLUDECOLORS
- #include "serv.h"
-+#if NUGGET
-+#include <sys/resource.h>
-+#endif
- #include "osdep.h"
- 
- /*
-@@ -187,6 +190,10 @@ MAIN(int argc, char **argv)			/* ALLEGRO=real_main(), main() otherwise*/
- 	 */
- 	if(GsInitialize() < 0)
- 		exit(1);
-+#if NUGGET
-+	/* Ahead of the apps: the pointer and redraws come first. */
-+	setpriority(PRIO_PROCESS, 0, -5);
-+#endif
- 
- 	while(1)
- 		GsSelect(GR_TIMEOUT_BLOCK);
-@@ -499,6 +506,9 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -499,6 +499,9 @@ GsSelect(GR_TIMEOUT timeout)
  #if NONETWORK
  again:
  	SERVER_UNLOCK();	        /* allow other threads to run*/
@@ -1775,7 +1815,7 @@ index 47260c5..90f01c8 100644
  #endif
  	e = select(setsize+1, &rfds, NULL, NULL, to);
  #if NONETWORK
-@@ -545,8 +555,18 @@ again:
+@@ -545,8 +548,18 @@ again:
  
  			/* curclient may be freed in GsDropClient*/
  			curclient_next = curclient->next;
