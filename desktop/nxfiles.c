@@ -34,6 +34,7 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include <sys/reboot.h>
 #include <linux/fd.h>
 #include "nano-X.h"
 #include "hfs.h"
@@ -404,6 +405,8 @@ static void draw_label(GR_WINDOW_ID wid, int cx, int y, const char *s, int sel)
 static Win *find_win(GR_WINDOW_ID wid);
 static void redraw_desk_icon(GR_WINDOW_ID wid);
 
+static int bar_event(GR_EVENT *ev);
+
 static int alert(const char *msg, const char *b0, const char *b1)
 {
 	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
@@ -458,7 +461,7 @@ static int alert(const char *msg, const char *b0, const char *b1)
 				if (w)
 					redraw_win(w, ev.exposure.x, ev.exposure.y,
 						   ev.exposure.width, ev.exposure.height);
-				else
+				else if (!bar_event(&ev))
 					redraw_desk_icon(ev.exposure.wid);
 			}
 			break;
@@ -1107,7 +1110,10 @@ static void initialize(int i)
 
 	char msg[200];
 
-	if (v->state == VS_NUGGET)
+	if (v->state == VS_HFS)
+		snprintf(msg, sizeof(msg), "Erase the disk \"%.30s\"?\n"
+			 "Everything on it will be lost.", v->name);
+	else if (v->state == VS_NUGGET)
 		snprintf(msg, sizeof(msg), "This is a Nugget Linux disk, not a Mac disk.\n"
 			 "Initialize it as a Mac disk? Nugget Linux\n"
 			 "on it will be erased.");
@@ -1115,8 +1121,13 @@ static void initialize(int i)
 		snprintf(msg, sizeof(msg), "This disk couldn't be read as a Mac disk\n"
 			 "(%.60s).\n"
 			 "Initialize it? Everything on it will be erased.", v->why);
-	if (!alert(msg, "Cancel", "Initialize"))
+	if (!alert(msg, "Cancel", v->state == VS_HFS ? "Erase" : "Initialize"))
 		return;
+	if (v->hv) {			/* a Mac disk: let it go first */
+		close_vol_wins(i);
+		hfs_umount(v->hv);
+		v->hv = NULL;
+	}
 	/* a disk formatted before (an old Mac disk, a Nugget disk): just
 	 * the empty volume, in seconds */
 	busy("Initializing...");
@@ -1151,6 +1162,7 @@ static void initialize(int i)
 			 "If the disk is locked, unlock it and try again.",
 			 w, n < 819200 / 8192 ? ", writing" : "");
 		alert(msg, "OK", NULL);
+		mount_floppy(i);	/* whatever is on it now */
 		return;
 	}
 	mount_floppy(i);
@@ -1792,6 +1804,484 @@ static void key(GR_EVENT_KEYSTROKE *ev)
 	}
 }
 
+
+/* ---------- the menu bar ---------- */
+
+/*
+ * Across the top, Mac style: a circle (the system menu: About, Restart,
+ * Shut Down, Quit Desktop), Apps (the apps folder) and Disk (eject and
+ * initialize, a drive at a time), and the time on the right (from the
+ * clock chip, which the kernel reads at boot). Press on a title and drag
+ * to an item, or click a title and then an item.
+ */
+#define MBH		20		/* the bar's height (nanowm keeps windows below) */
+#define MITEM_H		16
+enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
+
+typedef struct {
+	char label[40];
+	int action, arg, enabled;	/* arg: a volume, or an index in app_paths */
+} MItem;
+
+static const char *mtitles[] = { NULL, "Apps", "Disk" };	/* 0: the circle */
+static int mtitle_x[3], mtitle_w[3];
+static GR_WINDOW_ID bar_wid, menu_wid;
+static int menu_open = -1, menu_hot = -1, menu_n, menu_w, menu_h, menu_x;
+static int menu_tracking, menu_sticky;
+static MItem mitems[16];
+static char app_paths[12][48];
+static int clock_min = -1;
+
+static int mitem_h(const MItem *m)
+{
+	return m->label[0] ? MITEM_H : 8;	/* "" is a separator */
+}
+
+static void add_mitem(const char *label, int action, int arg, int enabled)
+{
+	MItem *m;
+
+	if (menu_n >= (int)(sizeof(mitems) / sizeof(mitems[0])))
+		return;
+	m = &mitems[menu_n++];
+	snprintf(m->label, sizeof(m->label), "%s", label);
+	m->action = action;
+	m->arg = arg;
+	m->enabled = enabled;
+}
+
+static int has_drive(int drive)
+{
+	return access(dev_of(drive), F_OK) == 0;
+}
+
+static void build_menu(int which)
+{
+	int i;
+
+	menu_n = 0;
+	if (which == 0) {
+		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("Restart", A_RESTART, 0, 1);
+		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("Quit Desktop", A_QUIT, 0, 1);
+	} else if (which == 1) {
+		DIR *d = opendir("/apps");
+		struct dirent *de;
+		int n = 0;
+
+		while (d && (de = readdir(d)) && n < 12) {
+			if (de->d_name[0] == '.' || !strcmp(de->d_name, "Quit Desktop"))
+				continue;
+			snprintf(app_paths[n], sizeof(app_paths[n]), "/apps/%s", de->d_name);
+			n++;
+		}
+		if (d)
+			closedir(d);
+		/* in order (few: a simple sort) */
+		for (i = 1; i < n; i++) {
+			int j;
+
+			for (j = i; j > 0 && strcasecmp(app_paths[j - 1], app_paths[j]) > 0; j--) {
+				char t[48];
+
+				strcpy(t, app_paths[j]);
+				strcpy(app_paths[j], app_paths[j - 1]);
+				strcpy(app_paths[j - 1], t);
+			}
+		}
+		for (i = 0; i < n; i++)
+			add_mitem(app_paths[i] + 6, A_APP, i, 1);
+	} else {
+		static const char *where[2] = { "Internal", "External" };
+		char l[40];
+		int d;
+
+		for (d = 0; d < 2; d++) {
+			Vol *v = &vols[2 + d];
+
+			if (!has_drive(d))
+				continue;
+			if (v->state == VS_HFS)
+				snprintf(l, sizeof(l), "Eject \"%.24s\"", v->name);
+			else
+				snprintf(l, sizeof(l), "Eject %s Disk", where[d]);
+			add_mitem(l, A_EJECT, 2 + d, v->state != VS_EMPTY);
+		}
+		add_mitem("", A_NONE, 0, 0);
+		for (d = 0; d < 2; d++) {
+			Vol *v = &vols[2 + d];
+
+			if (!has_drive(d))
+				continue;
+			if (v->state == VS_HFS)
+				snprintf(l, sizeof(l), "Erase \"%.24s\"...", v->name);
+			else
+				snprintf(l, sizeof(l), "Initialize %s Disk...", where[d]);
+			add_mitem(l, A_INIT, 2 + d, v->state != VS_EMPTY);
+		}
+	}
+}
+
+/* the circle that stands where the Mac has its apple */
+static void draw_circle(GR_WINDOW_ID wid, int x, int y, int inv)
+{
+	static const GR_BITMAP disc[12] = {
+		0x0F00, 0x3FC0, 0x7FE0, 0x7FE0, 0xFFF0, 0xFFF0,
+		0xFFF0, 0xFFF0, 0x7FE0, 0x7FE0, 0x3FC0, 0x0F00
+	};
+
+	set_fg(inv ? WHITE : BLACK);
+	GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)disc);
+	set_fg(BLACK);
+}
+
+static void draw_title(int i, int inv)
+{
+	int x = mtitle_x[i], w = mtitle_w[i];
+
+	set_fg(inv ? BLACK : WHITE);
+	GrFillRect(bar_wid, gc, x, 1, w, MBH - 2);
+	if (i == 0)
+		draw_circle(bar_wid, x + (w - 12) / 2, (MBH - 12) / 2, inv);
+	else {
+		set_fg(inv ? WHITE : BLACK);
+		GrText(bar_wid, gc, x + 8, (MBH - font_h) / 2, (void *)mtitles[i],
+		       strlen(mtitles[i]), GR_TFASCII | GR_TFTOP);
+	}
+	set_fg(BLACK);
+}
+
+static void draw_clock(void)
+{
+	time_t t = time(NULL);
+	struct tm *tm = localtime(&t);
+	char s[16];
+	int h = tm->tm_hour % 12, w;
+
+	snprintf(s, sizeof(s), "%d:%02d %s", h ? h : 12, tm->tm_min,
+		 tm->tm_hour < 12 ? "AM" : "PM");
+	w = text_width(s, strlen(s));
+	set_fg(WHITE);
+	GrFillRect(bar_wid, gc, 512 - 90, 1, 90, MBH - 2);
+	set_fg(BLACK);
+	GrText(bar_wid, gc, 512 - 14 - w, (MBH - font_h) / 2, s, strlen(s),
+	       GR_TFASCII | GR_TFTOP);
+	clock_min = tm->tm_min;
+}
+
+static void redraw_bar(void)
+{
+	int i;
+
+	set_fg(WHITE);
+	GrFillRect(bar_wid, gc, 0, 0, 512, MBH - 1);
+	set_fg(BLACK);
+	GrLine(bar_wid, gc, 0, MBH - 1, 511, MBH - 1);
+	for (i = 0; i < 3; i++)
+		draw_title(i, i == menu_open);
+	draw_clock();
+}
+
+static void draw_mitem(int i, int hot)
+{
+	MItem *m = &mitems[i];
+	int y = 2, k;
+
+	for (k = 0; k < i; k++)
+		y += mitem_h(&mitems[k]);
+	if (!m->label[0]) {		/* a dotted separator */
+		static GR_BITMAP dots[16] = { 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA,
+			0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA,
+			0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA, 0xAAAA };
+		int x;
+
+		set_fg(BLACK);
+		for (x = 1; x < menu_w - 3; x += 256)
+			GrBitmap(menu_wid, gc, x, y + 3, menu_w - 4 - x < 256 ? menu_w - 4 - x : 256,
+				 1, dots);
+		return;
+	}
+	set_fg(hot ? BLACK : WHITE);
+	GrFillRect(menu_wid, gc, 1, y, menu_w - 4, MITEM_H);
+	set_fg(hot ? WHITE : BLACK);
+	GrText(menu_wid, gc, 14, y + (MITEM_H - font_h) / 2, m->label,
+	       strlen(m->label), GR_TFASCII | GR_TFTOP);
+	if (!m->enabled) {
+		/* greyed: half its pixels taken back out, through the pattern */
+		static GR_BITMAP thin[2][16];
+		int r, x;
+
+		if (!thin[0][0])
+			for (r = 0; r < 16; r++) {
+				thin[0][r] = 0xAAAA;
+				thin[1][r] = 0x5555;
+			}
+		set_fg(WHITE);
+		for (r = 0; r < MITEM_H; r++)
+			for (x = 1; x < menu_w - 3; x += 256)
+				GrBitmap(menu_wid, gc, x, y + r,
+					 menu_w - 4 - x < 256 ? menu_w - 4 - x : 256, 1,
+					 thin[(y + r) & 1]);
+	}
+	set_fg(BLACK);
+}
+
+static void redraw_menu(void)
+{
+	int i;
+
+	set_fg(WHITE);
+	GrFillRect(menu_wid, gc, 0, 0, menu_w, menu_h);
+	set_fg(BLACK);
+	GrRect(menu_wid, gc, 0, 0, menu_w - 2, menu_h - 2);
+	/* the shadow, right and below */
+	GrLine(menu_wid, gc, menu_w - 2, 2, menu_w - 2, menu_h - 1);
+	GrLine(menu_wid, gc, menu_w - 1, 2, menu_w - 1, menu_h - 1);
+	GrLine(menu_wid, gc, 2, menu_h - 2, menu_w - 1, menu_h - 2);
+	GrLine(menu_wid, gc, 2, menu_h - 1, menu_w - 1, menu_h - 1);
+	for (i = 0; i < menu_n; i++)
+		draw_mitem(i, i == menu_hot);
+}
+
+static void close_menu(void)
+{
+	if (menu_wid)
+		GrDestroyWindow(menu_wid);
+	menu_wid = 0;
+	if (menu_open >= 0)
+		draw_title(menu_open, 0);
+	menu_open = menu_hot = -1;
+	menu_tracking = menu_sticky = 0;
+}
+
+static void open_menu(int which)
+{
+	int i, w = 0;
+
+	close_menu();
+	build_menu(which);
+	for (i = 0; i < menu_n; i++) {
+		int tw = text_width(mitems[i].label, strlen(mitems[i].label));
+
+		if (tw > w)
+			w = tw;
+	}
+	menu_w = w + 28 + 2;
+	menu_h = 2 + 2 + 2;
+	for (i = 0; i < menu_n; i++)
+		menu_h += mitem_h(&mitems[i]);
+	menu_x = mtitle_x[which];
+	if (menu_x + menu_w > 512)
+		menu_x = 512 - menu_w;
+	menu_open = which;
+	menu_hot = -1;
+	draw_title(which, 1);
+	menu_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
+				 menu_x, MBH - 1, menu_w, menu_h, WHITE);
+	GrSelectEvents(menu_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION);
+	GrMapWindow(menu_wid);
+	GrRaiseWindow(menu_wid);
+}
+
+/* the menu item at a root position, or -1 */
+static int mitem_at(int rx, int ry)
+{
+	int y = MBH - 1 + 2, i;
+
+	if (!menu_wid || rx < menu_x + 1 || rx >= menu_x + menu_w - 3)
+		return -1;
+	for (i = 0; i < menu_n; i++) {
+		int h = mitem_h(&mitems[i]);
+
+		if (ry >= y && ry < y + h)
+			return mitems[i].label[0] && mitems[i].enabled ? i : -1;
+		y += h;
+	}
+	return -1;
+}
+
+static int mtitle_at(int rx, int ry)
+{
+	int i;
+
+	if (ry < 0 || ry >= MBH)
+		return -1;
+	for (i = 0; i < 3; i++)
+		if (rx >= mtitle_x[i] && rx < mtitle_x[i] + mtitle_w[i])
+			return i;
+	return -1;
+}
+
+/* Quit Desktop, Restart, Shut Down: the floppies' last changes out */
+static void quit_shell(void)
+{
+	int i;
+
+	for (i = 2; i < NVOL; i++)
+		if (vols[i].hv) {
+			hfs_umount(vols[i].hv);
+			vols[i].hv = NULL;
+		}
+}
+
+static void do_mitem(int i)
+{
+	MItem m = mitems[i];
+
+	close_menu();
+	switch (m.action) {
+	case A_ABOUT: {
+		char msg[200], line[80];
+		long avail = 0;
+		FILE *f = fopen("/proc/meminfo", "r");
+
+		while (f && fgets(line, sizeof(line), f))
+			if (!strncmp(line, "MemAvailable:", 13))
+				avail = atol(line + 13);
+		if (f)
+			fclose(f);
+		snprintf(msg, sizeof(msg), "Nugget Linux on the Macintosh Plus\n"
+			 "Linux 7.3.5 without an MMU, Nano-X, BusyBox\n\n"
+			 "Memory available: %ld KB", avail);
+		alert(msg, "OK", NULL);
+		break;
+	}
+	case A_RESTART:
+	case A_SHUTDOWN:
+		if (!alert(m.action == A_RESTART ? "Restart the Macintosh?" :
+			   "Shut down the Macintosh?", "Cancel",
+			   m.action == A_RESTART ? "Restart" : "Shut Down"))
+			break;
+		quit_shell();		/* the floppies' changes out */
+		sync();
+		reboot(m.action == A_RESTART ? RB_AUTOBOOT : RB_HALT_SYSTEM);
+		break;
+	case A_QUIT:
+		quitting = 1;
+		break;
+	case A_APP:
+		spawn(app_paths[m.arg], NULL);
+		break;
+	case A_EJECT:
+		eject(m.arg);
+		break;
+	case A_INIT:
+		initialize(m.arg);
+		break;
+	}
+}
+
+static void make_bar(void)
+{
+	int i, x = 8;
+
+	for (i = 0; i < 3; i++) {
+		mtitle_x[i] = x;
+		mtitle_w[i] = i ? text_width(mtitles[i], strlen(mtitles[i])) + 16 : 28;
+		x += mtitle_w[i];
+	}
+	bar_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
+				0, 0, 512, MBH, WHITE);
+	GrSelectEvents(bar_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION);
+	GrMapWindow(bar_wid);
+}
+
+/* bar and menu events; returns 1 if it was one of theirs */
+static int bar_event(GR_EVENT *ev)
+{
+	switch (ev->type) {
+	case GR_EVENT_TYPE_EXPOSURE:
+		if (ev->exposure.wid == bar_wid) {
+			redraw_bar();
+			return 1;
+		}
+		if (menu_wid && ev->exposure.wid == menu_wid) {
+			redraw_menu();
+			return 1;
+		}
+		return 0;
+	case GR_EVENT_TYPE_BUTTON_DOWN: {
+		GR_EVENT_BUTTON *b = &ev->button;
+		int t;
+
+		if (b->wid != bar_wid && (!menu_wid || b->wid != menu_wid)) {
+			if (menu_open >= 0)
+				close_menu();	/* a click elsewhere */
+			return 0;
+		}
+		t = mtitle_at(b->rootx, b->rooty);
+		if (t >= 0) {
+			if (menu_open == t && menu_sticky)
+				close_menu();	/* its title again: closed */
+			else
+				open_menu(t);
+			menu_tracking = 1;
+			return 1;
+		}
+		if (menu_open >= 0)
+			menu_tracking = 1;	/* in an open menu */
+		return 1;
+	}
+	case GR_EVENT_TYPE_MOUSE_POSITION: {
+		GR_EVENT_MOUSE *m = &ev->mouse;
+		int t, it;
+
+		if (m->wid != bar_wid && (!menu_wid || m->wid != menu_wid))
+			return 0;
+		if (menu_open < 0 || !(menu_tracking || menu_sticky))
+			return 1;
+		t = mtitle_at(m->rootx, m->rooty);
+		if (t >= 0 && t != menu_open && menu_tracking) {
+			open_menu(t);
+			menu_tracking = 1;
+			return 1;
+		}
+		it = mitem_at(m->rootx, m->rooty);
+		if (it != menu_hot) {
+			if (menu_hot >= 0)
+				draw_mitem(menu_hot, 0);
+			menu_hot = it;
+			if (it >= 0)
+				draw_mitem(it, 1);
+		}
+		return 1;
+	}
+	case GR_EVENT_TYPE_BUTTON_UP: {
+		GR_EVENT_BUTTON *b = &ev->button;
+		int it;
+
+		if (b->wid != bar_wid && (!menu_wid || b->wid != menu_wid))
+			return 0;
+		if (menu_open < 0)
+			return 1;
+		menu_tracking = 0;
+		it = mitem_at(b->rootx, b->rooty);
+		if (it >= 0)
+			do_mitem(it);
+		else if (mtitle_at(b->rootx, b->rooty) == menu_open && !menu_sticky)
+			menu_sticky = 1;	/* clicked: stays open for a click */
+		else
+			close_menu();
+		return 1;
+	}
+	}
+	return 0;
+}
+
+/* each wake: the time, when the minute has changed */
+static void tick_clock(void)
+{
+	time_t t = time(NULL);
+
+	if (localtime(&t)->tm_min != clock_min)
+		draw_clock();
+}
+
 /* ---------- main ---------- */
 
 static void on_term(int sig)
@@ -1841,6 +2331,7 @@ int main(int argc, char **argv)
 		vols[i].drive = i - 2;
 		vols[i].state = VS_EMPTY;
 	}
+	make_bar();
 	show_vol(0);
 	show_vol(1);
 	trash_wid = new_desk_icon(TRASH_SLOT);
@@ -1848,6 +2339,11 @@ int main(int argc, char **argv)
 
 	while (!quitting) {
 		GrGetNextEventTimeout(&ev, 2000);
+		tick_clock();
+		if (bar_event(&ev)) {
+			reap();
+			continue;
+		}
 		switch (ev.type) {
 		case GR_EVENT_TYPE_EXPOSURE: {
 			Win *w = find_win(ev.exposure.wid);
@@ -1897,10 +2393,7 @@ int main(int argc, char **argv)
 		}
 		reap();
 	}
-	/* Quit Desktop: the floppies' last changes out */
-	for (i = 2; i < NVOL; i++)
-		if (vols[i].hv)
-			hfs_umount(vols[i].hv);
+	quit_shell();
 	GrClose();
 	return 0;
 }

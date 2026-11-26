@@ -3,8 +3,8 @@
 Nano-X (Microwindows) on the Mac Plus screen, on the desktop disk 2 of the
 two-disk set (`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
 `floppy/linux-plus-set-2-desktop.dsk`). At the shell on the Mac's own
-console, type `desktop`; Quit Desktop (in the apps folder on the Nugget disk)
-comes back to the shell.
+console, type `desktop`; Quit Desktop (in the menu bar's circle menu) comes
+back to the shell.
 
 - `microwindows/`: Microwindows, cloned from https://github.com/ghaerr/microwindows
   at 3b20527696f29ddd6726f291400895a034fbec0a, with our changes in place.
@@ -43,8 +43,13 @@ comes back to the shell.
   folder windows, double-click to open or run, drag to copy, move, delete or
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
   drawn from shapes in the code.
-- nxstart, the Start window: back, at the bottom left; its quit is Quit
-  Desktop. The clock no longer opens with the desktop.
+- The menu bar (in nxfiles: the desktop shell): the circle menu (About,
+  Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk (eject,
+  initialize or erase, a drive at a time) and the time, from the Plus's
+  clock chip (read by the kernel at boot). nanowm keeps windows below it
+  (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
+  your Macintosh." Restart jumps back into the ROM (as before; MAME doesn't
+  come back from it, the real Plus is untested).
 - `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
   floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the

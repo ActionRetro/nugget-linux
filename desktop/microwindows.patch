@@ -1409,7 +1409,7 @@ index abd632c..b471dac 100644
  void 	GdFixCursor(PSD psd);
  void    GdSetTransform(MWTRANSFORM *);
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
-index 5f31f08..bf1678a 100644
+index 5f31f08..6c5d88d 100644
 --- a/src/include/nanowm.h
 +++ b/src/include/nanowm.h
 @@ -24,7 +24,18 @@
@@ -1432,7 +1432,7 @@ index 5f31f08..bf1678a 100644
  #if ELKS
  #define SCHEME_NUK16 1              /* 16 color nuklear! */
  #define CYCAPTION	25				/* height of caption*/
-@@ -51,6 +62,35 @@
+@@ -51,6 +62,43 @@
  #define CYFRAME		(CYBORDER*2)	/* height of frame*/
  #endif
  
@@ -1445,6 +1445,14 @@ index 5f31f08..bf1678a 100644
 +#else
 +#define WM_SNAPX(x)		(x)
 +#endif
++
++#if NUGGET
++/* windows stay below the desktop's menu bar (nxfiles), 20 pixels high */
++#define WM_TOPY			20
++#else
++#define WM_TOPY			0
++#endif
++#define WM_CLAMPY(y)		((y) < WM_TOPY ? WM_TOPY : (y))
 +
 +/*
 + * NUGGET: resizable framed windows get a strip under the client (above the
@@ -1468,7 +1476,7 @@ index 5f31f08..bf1678a 100644
  #if DEBUG_NANOWM
  #define Dprintf printf
  #else
-@@ -101,6 +141,7 @@ struct windowlist {
+@@ -101,6 +149,7 @@ struct windowlist {
  	int sizing;			/* True if in the middle of a sizing request */
  	int close;			/* Close button pressed*/
  	int active;			/* Whether this window is active or not */
@@ -1476,7 +1484,7 @@ index 5f31f08..bf1678a 100644
  	void *data;			/* Data associated with this window */
  	struct windowlist *next; /* The next window in the list */
  };
-@@ -139,6 +180,9 @@ void wm_client_window_destroy(win *window);
+@@ -139,6 +188,9 @@ void wm_client_window_destroy(win *window);
  void wm_client_window_remap(win *window);
  void wm_client_window_unmap(win *window);
  void wm_redraw_ncarea(win *window);
@@ -2265,7 +2273,7 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..b0001e8 100644
+index 27dcbe8..1778004 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
 @@ -42,7 +42,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
@@ -2374,7 +2382,21 @@ index 27dcbe8..b0001e8 100644
  	if (PtInRect(&r,event->x, event->y))
  		set_resize_cursor(window->wid);
  	else
-@@ -417,10 +458,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
+@@ -389,11 +430,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+ 	gc = GrNewGC();
+ 	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
+ 	GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+-	GrRect(GR_ROOT_WINDOW_ID,gc,event->rootx - pos->xoff, event->rooty - pos->yoff,
+-	       pos->width, pos->height);
+-
+ 	pos->xorig = event->rootx - pos->xoff;
+-	pos->yorig = event->rooty - pos->yoff;
++	pos->yorig = WM_CLAMPY(event->rooty - pos->yoff);
++	GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
+ 	
+ 	GrDestroyGC(gc);
+ #else	
+@@ -417,10 +456,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
  		return;
  
  	/* check for corner resize */
@@ -2394,7 +2416,7 @@ index 27dcbe8..b0001e8 100644
  		set_resize_cursor(window->wid);
  #endif
 diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
-index 9214904..e37c1b6 100644
+index 9214904..d253c16 100644
 --- a/src/nanox/wmclients.c
 +++ b/src/nanox/wmclients.c
 @@ -84,6 +84,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
@@ -2406,7 +2428,12 @@ index 9214904..e37c1b6 100644
  	if (style & GR_WM_PROPS_CAPTION) {
  		height += CYCAPTION;
  		yoffset += CYCAPTION;
-@@ -120,6 +122,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -116,10 +118,13 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 		y = lasty + WINDOW_STEP;
+ 		if((y + height) > si.rows)
+ 			y = 0;
++		y = WM_CLAMPY(y);
+ 		lasty = y;
  	}
  #endif
  	/* create container window*/
@@ -2415,7 +2442,7 @@ index 9214904..e37c1b6 100644
  	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
  		0, LTGRAY, BLACK);
  	window.wid = pid;
-@@ -413,6 +417,8 @@ wm_client_window_resize(win *window)
+@@ -413,6 +418,8 @@ wm_client_window_resize(win *window)
  		width = winfo.width;
  		height = winfo.height;
  	}

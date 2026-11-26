@@ -4,6 +4,8 @@
 -- 3 a frame) and then set the button to B (1 = down).
 dofile("boot-linux.lua")
 dofile("screenshot.lua")
+-- MACPLUS_PEEK_AT: the CPU state a few times from then (pcpeek.lua)
+if os.getenv("MACPLUS_PEEK_AT") then dofile("pcpeek.lua") end
 -- MACPLUS_FLOP1 / MACPLUS_FLOP2: floppies inserted after boot (fd.lua)
 if os.getenv("MACPLUS_FLOP1") or os.getenv("MACPLUS_FLOP2") then
 	macplus_gui = true

@@ -27,10 +27,10 @@ index 000000000..6d01e3a82
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..6627f2ea0
+index 000000000..541970bb0
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,246 @@
+@@ -0,0 +1,341 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -154,13 +154,107 @@ index 000000000..6627f2ea0
 +	local_irq_disable();
 +	/*
 +	 * RESET turns the ROM overlay back on, so RAM at our PC disappears.
-+	 * The 68000 has already prefetched the jmp, so it still runs.
++	 * The 68000 has already prefetched the jmp, so it still runs. (The
++	 * ROM's first longword is its checksum, not a stack pointer: the ROM
++	 * sets its own.)
 +	 */
 +	__asm__ __volatile__(
 +		"	move.l	0x400004,%%a0\n"
 +		"	reset\n"
 +		"	jmp	(%%a0)\n" : : : "a0", "memory");
 +}
++
++/* Halted (or "powered off": the Plus can't switch itself off). */
++static void macplus_halt(void)
++{
++	local_irq_disable();
++	macplus_screen_message("You can now switch off your Macintosh.");
++	for (;;)
++		;
++}
++
++/*
++ * The clock chip (343-0042, battery backed): serial, on VIA port B
++ * bits 0 (data), 1 (clock) and 2 (enable, low). A command byte goes out
++ * MSB first, data latched on the clock's rising edge; a read's byte then
++ * comes back the same way. Its 32-bit seconds count is local time since
++ * 1904 (as Mac OS keeps it). After arch/m68k/mac/misc.c (via_rtc_*).
++ */
++#define RTC_DATA	0x01
++#define RTC_CLK		0x02
++#define RTC_ENB		0x04
++#define RTC_OFFSET	2082844800U	/* seconds from 1904 to 1970 */
++
++static void __init rtc_send(u8 data)
++{
++	u8 reg = VIA_ORB & ~(RTC_CLK | RTC_DATA);
++	int i;
++
++	for (i = 0; i < 8; i++, data <<= 1) {
++		u8 bit = (data & 0x80) ? RTC_DATA : 0;
++
++		VIA_ORB = reg | bit;
++		VIA_ORB = reg | bit | RTC_CLK;
++	}
++}
++
++static u8 __init rtc_recv(void)
++{
++	u8 reg = VIA_ORB & ~RTC_CLK, data = 0;
++	int i;
++
++	VIA_DDRB &= ~RTC_DATA;
++	for (i = 0; i < 8; i++) {
++		VIA_ORB = reg;
++		VIA_ORB = reg | RTC_CLK;
++		data = (data << 1) | (VIA_ORB & RTC_DATA);
++	}
++	VIA_DDRB |= RTC_DATA;
++	return data;
++}
++
++/* byte n (0 = least significant) of the seconds count */
++static u8 __init rtc_read_sec(int n)
++{
++	unsigned short sr = macplus_hard_irq_save();
++	u8 v;
++
++	VIA_DDRB |= RTC_DATA | RTC_CLK | RTC_ENB;
++	VIA_ORB = (VIA_ORB | RTC_CLK) & ~RTC_ENB;
++	rtc_send(0x81 | (n << 2));		/* read, seconds byte n */
++	v = rtc_recv();
++	VIA_ORB |= RTC_ENB;
++	macplus_hard_irq_restore(sr);
++	return v;
++}
++
++/* The system time from the clock chip, once at boot. */
++static int __init macplus_rtc_init(void)
++{
++	u32 secs, last = 0;
++	struct timespec64 ts;
++	int i, n;
++
++	/* read until two readings agree (it may tick between bytes) */
++	for (n = 0; n < 10; n++) {
++		secs = 0;
++		for (i = 3; i >= 0; i--)
++			secs = (secs << 8) | rtc_read_sec(i);
++		if (n && secs == last)
++			break;
++		last = secs;
++	}
++	if (secs < RTC_OFFSET) {
++		pr_info("macplus: clock chip not set\n");
++		return 0;
++	}
++	ts.tv_sec = secs - RTC_OFFSET;
++	ts.tv_nsec = 0;
++	do_settimeofday64(&ts);
++	pr_info("macplus: clock %ptTs\n", &ts.tv_sec);
++	return 0;
++}
++late_initcall(macplus_rtc_init);
 +
 +/*
 + * The floppy loader's header (floppy/layout.h) is still at 0x3C0000 when
@@ -203,6 +297,7 @@ index 000000000..6627f2ea0
 +
 +	mach_sched_init = macplus_sched_init;
 +	mach_reset = macplus_reset;
++	mach_halt = macplus_halt;
 +}
 +
 +static struct resource macplus_scc_res[] = {
@@ -279,10 +374,10 @@ index 000000000..6627f2ea0
 +late_initcall(macplus_seed_random);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
-index 000000000..3c36437ac
+index 000000000..2831336fc
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/early.c
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,211 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
@@ -468,6 +563,22 @@ index 000000000..3c36437ac
 +	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
 +	scr_newline();
 +	register_console(&macplus_screen_console);
++}
++
++/*
++ * A message alone in the middle of a white screen, in the boot console's
++ * font: the last thing shown when the system halts (the Plus can't switch
++ * itself off: "You can now switch off your Macintosh.").
++ */
++void macplus_screen_message(const char *msg)
++{
++	int n = strlen(msg);
++
++	memset(scr_fb(), 0, MACPLUS_SCREEN_BYTES);
++	scr_row = SCR_ROWS / 2 - 1;
++	scr_col = n < SCR_COLS ? (SCR_COLS - n) / 2 : 0;
++	while (*msg)
++		scr_putc(*msg++);
 +}
 +
 +/* Called by macplusfb just before fbcon takes the screen. */
@@ -2783,10 +2894,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..d66301ee7
+index 000000000..3f0977c60
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,129 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -2885,6 +2996,7 @@ index 000000000..d66301ee7
 +int macplus_scc_getc_poll(void);
 +void macplus_screen_console_start(void);
 +void macplus_screen_console_stop(void);
++void macplus_screen_message(const char *msg);	/* halted: alone on the screen */
 +void macplus_boot_cmdline(char *cmd, int size);
 +/* Mouse (mouse.c): steps counted by the SCC's handler, reported at VBL. */
 +void macplus_mouse_step(int chan, u8 rr0_latched, u8 rr0_now);
