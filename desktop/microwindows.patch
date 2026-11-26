@@ -605,7 +605,7 @@ index 5eef5c0..bf8f874 100644
  	pdriver = fblinear32rgba;
  #else
 diff --git a/src/drivers/fblin1.c b/src/drivers/fblin1.c
-index 818c99e..633698f 100644
+index 818c99e..9a7e5c2 100644
 --- a/src/drivers/fblin1.c
 +++ b/src/drivers/fblin1.c
 @@ -7,6 +7,7 @@
@@ -660,7 +660,7 @@ index 818c99e..633698f 100644
  	DRAWOFF;
  }
  
-@@ -110,6 +141,102 @@ linear1_frameblit(PSD psd, PMWBLITPARMS gc)
+@@ -110,6 +141,96 @@ linear1_frameblit(PSD psd, PMWBLITPARMS gc)
  {
  	/* GdRasterOp doesn't work yet in portrait modes, requires normal src/dst*/
  	assert (psd->portrait == MWPORTRAIT_NONE);
@@ -672,13 +672,13 @@ index 818c99e..633698f 100644
 +	 */
 +	if (gc->op == MWROP_COPY && gc->srcpsd && gc->width > 0 && gc->height > 0) {
 +		PSD src = gc->srcpsd;
-+		static unsigned char row[256 + 2];	/* a source row's bytes, and spare */
++		static unsigned char row[256 + 4];	/* padding, a source row's bytes, padding */
 +		int w = gc->width, h = gc->height;
 +		int sx = gc->srcx, dx = gc->dstx;
 +		int sb = sx >> 3, nbytes = ((sx + w - 1) >> 3) - sb + 1;
 +		int y, step = 1, y0 = 0;
 +
-+		if (nbytes > (int)sizeof(row) - 2)
++		if (nbytes > (int)sizeof(row) - 4)
 +			goto general;
 +		if (src->addr == psd->addr && gc->dsty > gc->srcy)
 +			step = -1, y0 = h - 1;
@@ -710,60 +710,54 @@ index 818c99e..633698f 100644
 +			DRAWOFF;
 +			return;
 +		}
-+		DRAWON;
-+		for (y = y0; y >= 0 && y < h; y += step) {
-+			unsigned char *d = psd->addr + (gc->dsty + y) * psd->pitch;
-+			const unsigned char *sp = src->addr + (gc->srcy + y) * src->pitch + sb;
-+			int i, sbit = sx & 7;
++		{
++			/*
++			 * Different bit alignment (or the same row, a window moving
++			 * sideways): each row through the buffer (rowbuf[0] and the
++			 * tail are zero padding), then every destination byte from
++			 * two buffer bytes with one shift, the same for the whole
++			 * blit; the edge bytes masked.
++			 */
++			int dpitch = psd->pitch * step, spitch = src->pitch * step;
++			unsigned char *drow = psd->addr + (gc->dsty + y0) * psd->pitch + (dx >> 3);
++			const unsigned char *srow = src->addr + (gc->srcy + y0) * src->pitch + sb;
++			int bitpos = (sx & 7) - (dx & 7) + 8;	/* in rowbuf, of dest byte 0's bit 7 */
++			int k0 = bitpos >> 3, sh = bitpos & 7;
++			int last = ((dx + w - 1) >> 3) - (dx >> 3);
++			unsigned char lm = 0xff >> (dx & 7);
++			unsigned char rm = 0xff << (7 - ((dx + w - 1) & 7));
++			unsigned char *rowbuf = row;
 +
-+			memcpy(row, sp, nbytes);
-+			row[nbytes] = 0;
-+			if ((dx & 7) == sbit) {
-+				/* same bit alignment: edge bytes masked, memcpy between */
-+				unsigned char *dp = d + (dx >> 3);
-+				int last = ((dx + w - 1) >> 3) - (dx >> 3);
-+				unsigned char lm = 0xff >> (dx & 7);
-+				unsigned char rm = 0xff << (7 - ((dx + w - 1) & 7));
++			if (!last)
++				lm &= rm;
++			rowbuf[0] = 0;
++			DRAWON;
++			for (y = h; y > 0; y--, drow += dpitch, srow += spitch) {
++				const unsigned char *r = rowbuf + k0;
++				unsigned char *d = drow;
++				int i;
 +
-+				if (!last)
-+					lm &= rm;
-+				dp[0] = (dp[0] & ~lm) | (row[0] & lm);
++				memcpy(rowbuf + 1, srow, nbytes);
++				rowbuf[nbytes + 1] = rowbuf[nbytes + 2] = 0;
++#define NXBYTE(i) (sh ? (unsigned char)((r[i] << sh) | (r[(i) + 1] >> (8 - sh))) : r[i])
++				d[0] = (d[0] & ~lm) | (NXBYTE(0) & lm);
 +				if (last) {
-+					if (last > 1)
-+						memcpy(dp + 1, row + 1, last - 1);
-+					dp[last] = (dp[last] & ~rm) | (row[last] & rm);
++					for (i = 1; i < last; i++)
++						d[i] = NXBYTE(i);
++					d[last] = (d[last] & ~rm) | (NXBYTE(last) & rm);
 +				}
-+				continue;
++#undef NXBYTE
 +			}
-+			for (i = 0; i < w; ) {
-+				int x = dx + i, bit = sbit + i;
-+				unsigned char v;
-+
-+				if (!(x & 7) && w - i >= 8) {
-+					/* a whole destination byte */
-+					v = ((row[bit >> 3] << 8) | row[(bit >> 3) + 1]) >> (8 - (bit & 7));
-+					d[x >> 3] = v;
-+					i += 8;
-+				} else {
-+					unsigned char m = 0x80 >> (x & 7);
-+
-+					if (row[bit >> 3] & (0x80 >> (bit & 7)))
-+						d[x >> 3] |= m;
-+					else
-+						d[x >> 3] &= ~m;
-+					i++;
-+				}
-+			}
++			DRAWOFF;
++			return;
 +		}
-+		DRAWOFF;
-+		return;
 +	}
 +general:
 +#endif
  
  	GdRasterOp((PMWIMAGEHDR)psd, gc->dstx, gc->dsty, gc->width, gc->height, gc->op,
  		(PMWIMAGEHDR)gc->srcpsd, gc->srcx, gc->srcy);
-@@ -342,6 +469,58 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
+@@ -342,18 +463,126 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
  	DRAWOFF;
  }
  
@@ -819,10 +813,62 @@ index 818c99e..633698f 100644
 +}
 +#endif
 +
++#if NUGGET
++/*
++ * Fill a rectangle: the row address once, then the pitch added (the 68000
++ * multiplies 32 bits in software), whole bytes by memset. COPY and XOR;
++ * anything else row by row as before.
++ */
++static void
++linear1_fillrect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2, MWPIXELVAL c)
++{
++	unsigned char *p = psd->addr + y1 * psd->pitch + (x1 >> 3);
++	int last = (x2 >> 3) - (x1 >> 3), pitch = psd->pitch, h = y2 - y1 + 1;
++	unsigned char fill = c ? 0xff : 0x00;
++	unsigned char lmask = 0xff >> (x1 & 7);
++	unsigned char rmask = 0xff << (7 - (x2 & 7));
++
++	if (gr_mode != MWROP_COPY && gr_mode != MWROP_XOR) {
++		gen_fillrect(psd, x1, y1, x2, y2, c);
++		return;
++	}
++	if (!last)
++		lmask &= rmask;
++	DRAWON;
++	for (; h > 0; h--, p += pitch) {
++		if (gr_mode == MWROP_XOR) {
++			int i;
++
++			if (!fill)
++				continue;
++			p[0] ^= lmask;
++			for (i = 1; i < last; i++)
++				p[i] ^= 0xff;
++			if (last)
++				p[last] ^= rmask;
++		} else {
++			p[0] = (p[0] & ~lmask) | (fill & lmask);
++			if (last) {
++				if (last > 1)
++					memset(p + 1, fill, last - 1);
++				p[last] = (p[last] & ~rmask) | (fill & rmask);
++			}
++		}
++	}
++	DRAWOFF;
++}
++#endif
++
  static SUBDRIVER fblinear1_none = {
  	linear1_drawpixel,
  	linear1_readpixel,
-@@ -351,9 +530,15 @@ static SUBDRIVER fblinear1_none = {
+ 	linear1_drawhorzline,
+ 	linear1_drawvertline,
++#if NUGGET
++	linear1_fillrect,
++#else
+ 	gen_fillrect,
++#endif
  	NULL,		/* fallback blit*/
  	linear1_frameblit,
  	NULL,		/* FrameStretchBlit*/
@@ -854,10 +900,43 @@ index bb42531..7d61a18 100644
  #elif HAVE_FILEIO
  	vsprintf(buf, format, args);
 diff --git a/src/engine/devdraw.c b/src/engine/devdraw.c
-index c389e46..6688380 100644
+index c389e46..add9c3b 100644
 --- a/src/engine/devdraw.c
 +++ b/src/engine/devdraw.c
-@@ -530,6 +530,66 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
+@@ -517,6 +517,32 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
+ 	}
+ 
+ 
++#if NUGGET
++	/*
++	 * Partly hidden (a window behind another, being opened or raised):
++	 * fill its part of each clip rectangle, not row by row with every
++	 * row clipped point by point (the slow "waterfall").
++	 */
++	{
++		extern int clipcount;
++		extern MWCLIPRECT cliprects[];
++		MWCLIPRECT *r = cliprects;
++		int n = clipcount;
++
++		for (; n > 0; n--, r++) {
++			MWCOORD ax = MWMAX(x1, r->x), ay = MWMAX(y1, r->y);
++			MWCOORD bx = MWMIN(x2, r->x + r->width - 1);
++			MWCOORD by = MWMIN(y2, r->y + r->height - 1);
++
++			if (ax > bx || ay > by)
++				continue;
++			GdCheckCursor(psd, ax, ay, bx, by);
++			psd->FillRect(psd, ax, ay, bx, by, gr_foreground);
++		}
++		GdFixCursor(psd);
++		return;
++	}
++#endif
+ 	/* Quickly save off the dash settings to avoid problems with drawrow */
+ 	GdSetDash(&dm, &dc);
+ 
+@@ -530,6 +556,66 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
  	GdFixCursor(psd);
  }
  

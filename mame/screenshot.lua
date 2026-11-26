@@ -19,3 +19,27 @@ macplus_shot_sub = emu.add_machine_frame_notifier(function()
 		print("[shot] t=" .. s)
 	end
 end)
+-- MACPLUS_SHOTS_FAST="FROM:TO:N" : from emulated second FROM to TO, a
+-- screenshot every N frames, to shot-f<frame>.pbm (only when the screen
+-- changed since the last one), to watch drawing happen.
+local fast = os.getenv("MACPLUS_SHOTS_FAST")
+if fast then
+	local from, to, every = fast:match("([%d.]+):([%d.]+):(%d+)")
+	from, to, every = tonumber(from), tonumber(to), tonumber(every)
+	local frame, last = 0, nil
+	macplus_fast_sub = emu.add_machine_frame_notifier(function()
+		local t = manager.machine.time:as_double()
+		if t < from or t > to then return end
+		frame = frame + 1
+		if frame % every ~= 0 then return end
+		local mem = manager.machine.devices[":maincpu"].spaces["program"]
+		local row = {}
+		for i = 0, 342 * 64 - 1 do row[#row + 1] = string.char(mem:read_u8(0x3FA700 + i)) end
+		local data = table.concat(row)
+		if data == last then return end
+		last = data
+		local f = io.open(string.format("shot-f%05d.pbm", math.floor(t * 60 + 0.5)), "wb")
+		f:write("P4\n512 342\n", data)
+		f:close()
+	end)
+end
