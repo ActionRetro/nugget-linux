@@ -29,6 +29,10 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
     every request, which cost more than it gained.)
   - a new window is framed by the window manager before it's drawn, so
     it's drawn once (it was drawn bare on the desktop first, then again)
+  - dragging or resizing a window shows only an outline until the button
+    is let go (OUTLINE_MOVE), drawn as on the Mac through the desktop's
+    grey pattern: solid over the desktop, dotted over windows (a plain
+    inverted line is invisible on a 50% grey)
   - error messages to stderr
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps
