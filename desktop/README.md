@@ -13,8 +13,9 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
   - Lisa-style window frames (white caption; the active window's title white
     in a black box between vertical bars; on a window too narrow for the
     bars, the whole caption is black, the close box an opening in it;
-    a plain square close box at the left) and a 50% grey desktop drawn
-    straight into the screen
+    a plain square close box at the left), a grow strip with a grow box under
+    resizable windows (only the terminal: the other apps have fixed layouts),
+    and a 50% grey desktop drawn straight into the screen
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
   - nxterm on legacy ptys (/dev/ptypN) with vfork; nxstart's app list
   - error messages to stderr

@@ -1,8 +1,95 @@
+diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
+index 84538cc..089428b 100644
+--- a/src/demos/nanox/nxcalc.c
++++ b/src/demos/nanox/nxcalc.c
+@@ -11,6 +11,11 @@
+ #include <ctype.h>
+ #include <math.h>
+ #include "nano-X.h"
++#if NUGGET
++#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
++#else
++#define NX_FIXEDSIZE 0
++#endif
+ #if ELKS
+ #include <sys/linksym.h>
+ #endif
+@@ -83,7 +88,7 @@ int main(int argc, char **argv) {
+         return 1;
+     }
+ 
+-    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "nxcalc", GR_ROOT_WINDOW_ID,
++    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "nxcalc", GR_ROOT_WINDOW_ID,
+                         10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
+ 
+     GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+diff --git a/src/demos/nanox/nxclock.c b/src/demos/nanox/nxclock.c
+index d605a6c..e7dc2eb 100644
+--- a/src/demos/nanox/nxclock.c
++++ b/src/demos/nanox/nxclock.c
+@@ -11,6 +11,11 @@
+ #include "sys_time.h"
+ #include <time.h>
+ #include "nano-X.h"
++#if NUGGET
++#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
++#else
++#define NX_FIXEDSIZE 0
++#endif
+ 
+ /* If you need a clock bigger than 200x200 you will need to re-write the trig *
+  * to use longs. (Only applies under ELKS I think. */
+@@ -63,7 +68,7 @@ main(int ac, char **av)
+ 	}
+ 	
+ 	/* create window*/
+-	w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Clock", GR_ROOT_WINDOW_ID,
++	w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "Clock", GR_ROOT_WINDOW_ID,
+ 		-1, -1, CWIDTH, CHEIGHT, GrGetSysColor(GR_COLOR_WINDOW));
+ 		
+ 	GrSelectEvents(w1, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
+diff --git a/src/demos/nanox/nxmine.c b/src/demos/nanox/nxmine.c
+index 8bd712b..afe6875 100644
+--- a/src/demos/nanox/nxmine.c
++++ b/src/demos/nanox/nxmine.c
+@@ -15,6 +15,11 @@
+ #endif
+ #define MWINCLUDECOLORS
+ #include "nano-X.h"
++#if NUGGET
++#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
++#else
++#define NX_FIXEDSIZE 0
++#endif
+ 
+ 
+ #define	MINSIZE		3		/* minimum size of board */
+@@ -423,7 +428,7 @@ main(int argc,char **argv)
+ 	 */
+ 	COLS = si.cols - 50;
+ 	ROWS = si.rows - 120;
+-	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Landmine", GR_ROOT_WINDOW_ID,
++	mainwid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "Landmine", GR_ROOT_WINDOW_ID,
+ 		0, 0, COLS, ROWS, BLACK);
+  
+ 	/*
 diff --git a/src/demos/nanox/nxstart.c b/src/demos/nanox/nxstart.c
-index deb010d..839b5b9 100644
+index deb010d..6f62155 100644
 --- a/src/demos/nanox/nxstart.c
 +++ b/src/demos/nanox/nxstart.c
-@@ -56,7 +56,7 @@ static void do_buttonup(GR_EVENT_BUTTON *ep);
+@@ -27,6 +27,11 @@
+ #include "uni_std.h"
+ #define MWINCLUDECOLORS
+ #include "nano-X.h"
++#if NUGGET
++#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
++#else
++#define NX_FIXEDSIZE 0
++#endif
+ 
+ /*
+  * Definitions to make it easy to define cursors
+@@ -56,7 +61,7 @@ static void do_buttonup(GR_EVENT_BUTTON *ep);
  static void do_update(GR_EVENT_UPDATE *ep);
  static void do_mouse(GR_EVENT_MOUSE *ep);
  
@@ -11,7 +98,7 @@ index deb010d..839b5b9 100644
  #define PATH    "/bin/"
  #else
  #define PATH    "bin/"
-@@ -66,6 +66,13 @@ struct app_info {
+@@ -66,6 +71,13 @@ struct app_info {
  	char		app_id[12];
  	char		app_path[32];
  } Apps[] = {
@@ -25,7 +112,7 @@ index deb010d..839b5b9 100644
  	{"clock",   PATH "nxclock"},
  	{"term",    PATH "nxterm"},
  	{"tetris",  PATH "nxtetris"},
-@@ -88,6 +95,7 @@ struct app_info {
+@@ -88,6 +100,7 @@ struct app_info {
  	{"scribble",  PATH "nxscribble"},
  	{"slider",    PATH "nxslider"},
  #endif
@@ -33,24 +120,34 @@ index deb010d..839b5b9 100644
  	{"quit",      "quit"},
  	{"", ""}
  };
+@@ -175,7 +188,7 @@ main(int argc,char **argv)
+ 	width = fwidth * width + 4;
+ 	height = fheight * num_apps + 4;
+ 
+-	w1 = GrNewWindowEx(GR_WM_PROPS_NOAUTOMOVE, "Start", GR_ROOT_WINDOW_ID,
++	w1 = GrNewWindowEx(GR_WM_PROPS_NOAUTOMOVE|NX_FIXEDSIZE, "Start", GR_ROOT_WINDOW_ID,
+ 		si.cols-width-10, 5, width, height, WHITE);
+ 
+ 	GrSelectEvents(w1, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..dd66fd4 100755
+index 70ef4c7..31cc360 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
-@@ -72,6 +72,12 @@
+@@ -72,6 +72,13 @@
  #define stdcol 80
  #define stdrow 25
  #define KBDBUF 1024
 +#elif NUGGET
-+/* Mac Plus: 80x24 fits the 342-line screen under the caption; the read
-+ * buffer is on the stack, which is 8 KB (flthdr -s in Makefile.nugget) */
++/* Mac Plus: 80x23 fits the 342-line screen with the caption and the grow
++ * strip; the read buffer is on the stack, which is 8 KB (flthdr -s in
++ * Makefile.nugget) */
 +#define stdcol 80
-+#define stdrow 24
++#define stdrow 23
 +#define KBDBUF 1024
  #else
  #define stdcol 80
  #define stdrow 50
-@@ -96,6 +102,30 @@ GR_SCREEN_INFO si;              /* screen info */
+@@ -96,6 +103,30 @@ GR_SCREEN_INFO si;              /* screen info */
  GR_FONT_INFO fi;                /* Font Info */
  
  #define fonh fi.height
@@ -81,7 +178,7 @@ index 70ef4c7..dd66fd4 100755
  #define fonw fi.maxwidth
  
  GR_WINDOW_INFO wi;
-@@ -200,7 +230,11 @@ void
+@@ -200,7 +231,11 @@ void
  show_cursor(void)
  {
      GrSetGCMode(gc1, GR_MODE_XOR);
@@ -93,11 +190,63 @@ index 70ef4c7..dd66fd4 100755
      GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
      GrSetGCForeground(gc1, gi.foreground);
      GrSetGCMode(gc1, GR_MODE_COPY);
-@@ -1161,9 +1195,23 @@ term(void)
+@@ -1143,6 +1178,50 @@ init(void)
+     escstate = 0;
+ }
+ 
++#if NUGGET
++/* tell the shell (and top, vi...) the terminal's size */
++static void
++set_winsize(void)
++{
++    struct winsize ws;
++
++    ws.ws_row = row;
++    ws.ws_col = col;
++    ws.ws_xpixel = winw;
++    ws.ws_ypixel = winh;
++    ioctl(termfd, TIOCSWINSZ, &ws);     /* sends the shell SIGWINCH */
++}
++
++/*
++ * The window was resized: as many rows and columns as fit, a clear screen
++ * (nxterm keeps no text to redraw), cursor at the top left.
++ */
++static void
++term_resize(int w, int h)
++{
++    int c = w / fonw, r = h / fonh;
++
++    if (c < 10)
++        c = 10;
++    if (r < 3)
++        r = 3;
++    if (c == col && r == row)
++        return;
++    col = c;
++    row = r;
++    winw = col * fonw;
++    winh = row * fonh;
++    scrolltop = 0;
++    scrollbottom = row;
++    curx = cury = 0;
++    sbufcnt = 0;
++    GrSetGCForeground(gc1, gi.background);
++    GrFillRect(w1, gc1, 0, 0, w, h);
++    GrSetGCForeground(gc1, gi.foreground);
++    set_winsize();
++}
++#endif
++
+ /*
+  * general code...
+  */
+@@ -1161,9 +1240,24 @@ term(void)
          write(termfd, startprogram, strlen(startprogram));
          write(termfd, "\r", 1);
      }
 +#if NUGGET
++    set_winsize();
 +    /* a buffered window gets no exposure events: start reading now */
 +    GrRegisterInput(termfd);
 +    gotexpose = GR_TRUE;
@@ -117,7 +266,18 @@ index 70ef4c7..dd66fd4 100755
  
          GrGetNextEvent(&wevent);
  
-@@ -1704,8 +1752,18 @@ main(int argc, char **argv)
+@@ -1205,6 +1299,10 @@ term(void)
+              */
+             if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
+                 hide_cursor();
++#if NUGGET
++            if (wevent.update.utype == GR_UPDATE_SIZE && wevent.update.wid == w1)
++                term_resize(wevent.update.width, wevent.update.height);
++#endif
+             break;
+ 
+         case GR_EVENT_TYPE_EXPOSURE:
+@@ -1704,8 +1802,17 @@ main(int argc, char **argv)
      GrGetFontInfo(regFont, &fi);
      winw = col * fi.maxwidth;
      winh = row * fi.height;
@@ -126,8 +286,7 @@ index 70ef4c7..dd66fd4 100755
 +     * 32 bpp buffer wouldn't even fit): the server keeps the text to redraw
 +     * from (nxterm can't) when the window is moved or uncovered. Drawing
 +     * goes to the buffer, shown on each GrFlushWindow (see term()). */
-+    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_BUFFERED | GR_WM_PROPS_BUFFER_MWPF |
-+                       GR_WM_PROPS_NORESIZE /* it's 80x24, whatever the window */, TITLE,
++    w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_BUFFERED | GR_WM_PROPS_BUFFER_MWPF, TITLE,
 +                       GR_ROOT_WINDOW_ID, -1, -1, winw, winh, stdbackground);
 +#else
      w1 = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, TITLE, GR_ROOT_WINDOW_ID, -1, -1,
@@ -136,7 +295,21 @@ index 70ef4c7..dd66fd4 100755
  
      GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
                     GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
-@@ -1802,7 +1860,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+@@ -1763,10 +1870,13 @@ main(int argc, char **argv)
+      * everything seems to work correctly...). Unlike putenv(), setenv()
+      * allocates also the given string not just a pointer.
+      */
++#if !NUGGET     /* the pty's size is kept up to date instead (set_winsize):
++                 * these would override it, unchanged after a resize */
+     sprintf(sbuf, "%d", col);
+     setenv("COLUMNS", sbuf, 1);
+     sprintf(sbuf, "%d", row);
+     setenv("LINES", sbuf, 1);
++#endif
+ #endif
+ 
+     /* create pty, SIGCHLD handler set afterwards in case of grantpt() called */
+@@ -1802,7 +1912,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -146,7 +319,7 @@ index 70ef4c7..dd66fd4 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +1872,23 @@ term_init(void)
+@@ -1813,14 +1924,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -171,7 +344,7 @@ index 70ef4c7..dd66fd4 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +1900,14 @@ again:
+@@ -1832,14 +1952,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
@@ -188,6 +361,31 @@ index 70ef4c7..dd66fd4 100755
      }
      return tfd;
  }
+diff --git a/src/demos/nanox/nxtetris.c b/src/demos/nanox/nxtetris.c
+index 683eb24..5376dcd 100644
+--- a/src/demos/nanox/nxtetris.c
++++ b/src/demos/nanox/nxtetris.c
+@@ -82,6 +82,11 @@
+ #include <ctype.h>
+ #include <errno.h>
+ #include "nano-X.h"
++#if NUGGET
++#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
++#else
++#define NX_FIXEDSIZE 0
++#endif
+ #include "osdep.h"
+ #include "nxcolors.h"
+ #include "nxtetris.h"
+@@ -770,7 +775,7 @@ void init_game(nstate *state)
+ 		WELL_VISIBLE_HEIGHT = 16;
+ 	}
+ 
+-	state->main_window = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "Tetris",
++	state->main_window = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "Tetris",
+ 					GR_ROOT_WINDOW_ID, -1, -1,
+ 					MAIN_WINDOW_WIDTH, MAIN_WINDOW_HEIGHT, MAIN_WINDOW_BACKGROUND_COLOUR);
+ 	GrSelectEvents(state->main_window, GR_EVENT_MASK_EXPOSURE |
 diff --git a/src/drivers/fb.c b/src/drivers/fb.c
 index 5eef5c0..bf8f874 100644
 --- a/src/drivers/fb.c
@@ -628,7 +826,7 @@ index abd632c..b471dac 100644
  void 	GdFixCursor(PSD psd);
  void    GdSetTransform(MWTRANSFORM *);
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
-index 5f31f08..cf808c0 100644
+index 5f31f08..bf1678a 100644
 --- a/src/include/nanowm.h
 +++ b/src/include/nanowm.h
 @@ -24,7 +24,18 @@
@@ -651,7 +849,7 @@ index 5f31f08..cf808c0 100644
  #if ELKS
  #define SCHEME_NUK16 1              /* 16 color nuklear! */
  #define CYCAPTION	25				/* height of caption*/
-@@ -51,6 +62,20 @@
+@@ -51,6 +62,35 @@
  #define CYFRAME		(CYBORDER*2)	/* height of frame*/
  #endif
  
@@ -665,6 +863,21 @@ index 5f31f08..cf808c0 100644
 +#define WM_SNAPX(x)		(x)
 +#endif
 +
++/*
++ * NUGGET: resizable framed windows get a strip under the client (above the
++ * bottom border, a line above it) with a grow box at its right end to drag:
++ * the client covers all of the frame but its 1-pixel border, which was all
++ * there was to grab.
++ */
++#if NUGGET
++#define CYGROW		11			/* height of the strip*/
++#define CXGROW		15			/* width of the grow box (the part to grab)*/
++#define WM_HASGROW(props)	(((props) & GR_WM_PROPS_APPFRAME) && !((props) & GR_WM_PROPS_NORESIZE))
++#else
++#define WM_HASGROW(props)	0
++#define CYGROW		0
++#endif
++
 +#ifndef CLOSEBOX_X
 +#define CLOSEBOX_X(w, b)	((w) - CXCLOSEBOX - (b) - 2)
 +#endif
@@ -672,7 +885,7 @@ index 5f31f08..cf808c0 100644
  #if DEBUG_NANOWM
  #define Dprintf printf
  #else
-@@ -101,6 +126,7 @@ struct windowlist {
+@@ -101,6 +141,7 @@ struct windowlist {
  	int sizing;			/* True if in the middle of a sizing request */
  	int close;			/* Close button pressed*/
  	int active;			/* Whether this window is active or not */
@@ -680,7 +893,7 @@ index 5f31f08..cf808c0 100644
  	void *data;			/* Data associated with this window */
  	struct windowlist *next; /* The next window in the list */
  };
-@@ -139,6 +165,9 @@ void wm_client_window_destroy(win *window);
+@@ -139,6 +180,9 @@ void wm_client_window_destroy(win *window);
  void wm_client_window_remap(win *window);
  void wm_client_window_unmap(win *window);
  void wm_redraw_ncarea(win *window);
@@ -892,10 +1105,10 @@ index ae7cbe0..02335bc 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..a1292f8 100644
+index 9e40afe..af09226 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
-@@ -18,6 +18,164 @@
+@@ -18,6 +18,180 @@
  #include "nanowm.h"
  #include "nxdraw.h"
  
@@ -965,7 +1178,7 @@ index 9e40afe..a1292f8 100644
 +{
 +	static GR_FONT_ID fontid = 0;
 +	GR_GC_ID gc = GrNewGC();
-+	int x = 0, y = 0;
++	int x = 0, y = 0, bottom;
 +
 +	if (!fontid)
 +		fontid = GrCreateFont(GR_FONT_SYSTEM_VAR, 0, NULL);
@@ -977,6 +1190,7 @@ index 9e40afe..a1292f8 100644
 +		GrRect(id, gc, x, y, w, h);
 +		x++; y++; w -= 2; h -= 2;
 +	}
++	bottom = y + h;				/* below the inside */
 +	if (props & GR_WM_PROPS_CAPTION) {
 +		int closebox = props & GR_WM_PROPS_CLOSEBOX;
 +		int left = x + (closebox ? CXCLOSEBOX + 8 : 4);	/* title space */
@@ -1054,13 +1268,28 @@ index 9e40afe..a1292f8 100644
 +		y += CYCAPTION;
 +		GrLine(id, gc, x, y, x + w - 1, y);
 +	}
++	if (WM_HASGROW(props)) {
++		/* the grow strip: a line, white, and the grow box at the right
++		 * (two overlapping squares, as on the Mac) */
++		int sy = bottom - CYGROW;		/* first row of the strip */
++		int gx = x + w - CXGROW;		/* left edge of the grow box */
++
++		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++		GrLine(id, gc, x, sy - 1, x + w - 1, sy - 1);
++		GrSetGCForeground(gc, GR_RGB(255, 255, 255));
++		GrFillRect(id, gc, x, sy, w, CYGROW);
++		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
++		GrLine(id, gc, gx, sy, gx, sy + CYGROW - 1);
++		GrRect(id, gc, gx + 5, sy + 3, 7, 6);
++		GrRect(id, gc, gx + 3, sy + 1, 5, 5);
++	}
 +	GrDestroyGC(gc);
 +}
 +#else
  void
  nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
  {
-@@ -125,3 +283,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+@@ -125,3 +299,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
  out:
  	GrDestroyGC(gc);
  }
@@ -1391,7 +1620,7 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..da09c42 100644
+index 27dcbe8..b0001e8 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
 @@ -42,7 +42,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
@@ -1407,14 +1636,14 @@ index 27dcbe8..da09c42 100644
 +	wm_paint_ncarea(window, 1);
 +}
 +
- void wm_redraw_ncarea(win *window)
++void wm_redraw_ncarea(win *window)
 +{
 +	wm_paint_ncarea(window, 0);
 +}
 +
 +static void wm_paint_ncarea(win *window, int onlyifchanged)
 +#else
-+void wm_redraw_ncarea(win *window)
+ void wm_redraw_ncarea(win *window)
 +#endif
  {
  	GR_WINDOW_INFO info;
@@ -1444,7 +1673,26 @@ index 27dcbe8..da09c42 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -280,7 +305,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -153,10 +178,18 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 		GrSetFocus(window->wid);
+ 
+ 	/* check for corner resize */
++#if NUGGET
++	/* the grow box, at the right end of the strip under the client */
++	r.x = info.width - 1 - CXGROW;
++	r.y = info.height - 1 - CYGROW;
++	r.width = WM_HASGROW(info.props) ? CXGROW : 0;
++	r.height = CYGROW;
++#else
+ 	r.x = info.width - 5;
+ 	r.y = info.height - 5;
+ 	r.width = 5;
+ 	r.height = 5;
++#endif
+ 
+ 	if (PtInRect(&r,event->x, event->y)
+ 	   && !(info.props & GR_WM_PROPS_NORESIZE) && !(cinfo.props & GR_WM_PROPS_NORESIZE)) {
+@@ -280,7 +313,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
  		/* Get close box rect*/
@@ -1453,7 +1701,7 @@ index 27dcbe8..da09c42 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -309,7 +334,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -309,7 +342,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  
  	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
@@ -1462,11 +1710,58 @@ index 27dcbe8..da09c42 100644
  	  GrDestroyGC(gc);
  #endif
  	  free(window->data);
+@@ -371,10 +404,18 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+ 
+ #if !NO_CORNER_RESIZE
+ 	/* check corner resize cursor on/off*/
++#if NUGGET
++	/* the grow box, at the right end of the strip under the client */
++	r.x = info.width - 1 - CXGROW;
++	r.y = info.height - 1 - CYGROW;
++	r.width = WM_HASGROW(info.props) ? CXGROW : 0;
++	r.height = CYGROW;
++#else
+ 	r.x = info.width - 5;
+ 	r.y = info.height - 5;
+ 	r.width = 5;
+ 	r.height = 5;
++#endif
+ 	if (PtInRect(&r,event->x, event->y))
+ 		set_resize_cursor(window->wid);
+ 	else
+@@ -417,10 +458,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
+ 		return;
+ 
+ 	/* check for corner resize */
++#if NUGGET
++	/* the grow box, at the right end of the strip under the client */
++	r.x = info.width - 1 - CXGROW;
++	r.y = info.height - 1 - CYGROW;
++	r.width = WM_HASGROW(info.props) ? CXGROW : 0;
++	r.height = CYGROW;
++#else
+ 	r.x = info.width - 5;
+ 	r.y = info.height - 5;
+ 	r.width = 5;
+ 	r.height = 5;
++#endif
+ 	if (PtInRect(&r,event->x, event->y))
+ 		set_resize_cursor(window->wid);
+ #endif
 diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
-index 9214904..65915da 100644
+index 9214904..e37c1b6 100644
 --- a/src/nanox/wmclients.c
 +++ b/src/nanox/wmclients.c
-@@ -120,6 +120,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -84,6 +84,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 		xoffset = 0;
+ 		yoffset = 0;
+ 	}
++	if (WM_HASGROW(style))
++		height += CYGROW + 1;		/* grow strip and its line */
+ 	if (style & GR_WM_PROPS_CAPTION) {
+ 		height += CYCAPTION;
+ 		yoffset += CYCAPTION;
+@@ -120,6 +122,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
  	}
  #endif
  	/* create container window*/
@@ -1475,6 +1770,15 @@ index 9214904..65915da 100644
  	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
  		0, LTGRAY, BLACK);
  	window.wid = pid;
+@@ -413,6 +417,8 @@ wm_client_window_resize(win *window)
+ 		width = winfo.width;
+ 		height = winfo.height;
+ 	}
++	if (WM_HASGROW(style))
++		height += CYGROW + 1;		/* grow strip and its line */
+ 	if (style & GR_WM_PROPS_CAPTION) {
+ 		height += CYCAPTION;
+ 		if (style & GR_WM_PROPS_APPFRAME) {
 diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
 index 7cb683f..73ebbe9 100644
 --- a/src/nanox/wmevents.c
