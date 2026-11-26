@@ -1,8 +1,9 @@
 #!/bin/sh
 # desktop: the Nano-X desktop on the Mac's screen. The nanowm window
-# manager is built into the server (nano-X); the launcher (nxstart) starts
-# the apps, and its "quit" ends the desktop and comes back here. Start it
-# from the Mac's own console: the server reads that keyboard.
+# manager is built into the server (nano-X); the file manager (nxfiles)
+# shows the disks and starts the apps (from Nugget's apps folder), and
+# "Quit Desktop" there ends the desktop and comes back here. Start it from
+# the Mac's own console: the server reads that keyboard.
 rm -f /tmp/.nano-X
 nano-X &
 server=$!
@@ -17,8 +18,8 @@ until [ -S /tmp/.nano-X ]; do
 done
 nxclock &
 clock=$!
-# The launcher runs in a session of its own with the apps it starts: its
-# "quit" ends them all. Then the server goes, and the console comes back.
-nxstart
+# The file manager runs until Quit Desktop (it writes out any Mac disks'
+# changes first). Then the server goes, and with it the apps.
+nxfiles
 kill $clock $server 2>/dev/null
 wait

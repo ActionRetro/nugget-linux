@@ -51,8 +51,8 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 
 # Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
 # screen in static data, not on the stack.
-APPS = nxclock nxcalc nxmine nxedit nxterm nxstart
-BINS = bin/nano-X $(addprefix bin/,$(APPS))
+APPS = nxclock nxcalc nxmine nxedit nxterm
+BINS = bin/nano-X $(addprefix bin/,$(APPS)) bin/nxfiles
 
 all: $(BINS)
 
@@ -65,6 +65,14 @@ bin/nano-X: $(SERVER)
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 16384 $@ >/dev/null
+
+# the file manager: with libhfs, from the hfsutils build (hfs/build-hfs.sh)
+HFS = /home/build/work/hfsutils/libhfs
+demos/nanox/nxfiles.o: CFLAGS += -I$(HFS)
+bin/nxfiles: demos/nanox/nxfiles.o lib/libnano-X.a m68kmem.o $(HFS)/libhfs.a
+	@mkdir -p bin
+	$(CC) $(LDFLAGS) -o $@ $^
+	$(FLTHDR) -s 12288 $@ >/dev/null
 
 bin/%: demos/nanox/%.o lib/libnano-X.a m68kmem.o
 	@mkdir -p bin

@@ -1,0 +1,1832 @@
+/*
+ * nxfiles: the Nugget Linux file manager, in the spirit of the classic Mac
+ * desktop (our own design and icons).
+ *
+ * Desktop icons down the right edge: the Nugget disk (the read-only root),
+ * the RAM disk (/tmp), a Mac (HFS) floppy in either drive under its volume
+ * name, and the Trash. Double-click a disk or folder to open its window (an
+ * icon view, scrolling), an application to run it, a text file to edit it
+ * (nxedit; one on a floppy is edited in /tmp and written back when the
+ * editor quits), a command-line program to run it in a terminal.
+ *
+ * Drag an icon to another disk or folder to copy it there (text files get
+ * Mac line endings and type TEXT on a Mac disk, Unix ones the other way),
+ * within a disk to move it, to the Trash to delete it; drag a floppy to the
+ * Trash to eject it. Command-O opens, Command-E ejects, Command-W closes.
+ * A floppy that isn't a Mac disk can be initialized (double-click it).
+ *
+ * Floppies are read and written with libhfs (hfsutils) through /dev/fd0
+ * (internal) and /dev/fd1 (external): no filesystem in the kernel. The
+ * drives are checked for a disk every two seconds. SIGTERM (Quit Desktop)
+ * unmounts the floppies and exits.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
+#include <dirent.h>
+#include <time.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <sys/ioctl.h>
+#include <linux/fd.h>
+#include "nano-X.h"
+#include "hfs.h"
+
+/* ---------- icons: 32x32, drawn from shapes at startup ---------- */
+
+enum { I_FOLDER, I_DOC, I_TEXT, I_APP, I_FLOPPY, I_BADDISK, I_HD, I_RAM,
+	I_TRASH, I_COUNT };
+
+typedef struct {
+	GR_BITMAP bits[64];	/* 32 rows of 2 words, MSB first */
+	GR_BITMAP mask[64];
+} Icon;
+
+static Icon icons[I_COUNT];
+
+static void px(GR_BITMAP *b, int x, int y)
+{
+	if (x >= 0 && x < 32 && y >= 0 && y < 32)
+		b[y * 2 + (x >> 4)] |= 0x8000 >> (x & 15);
+}
+
+static void hline(GR_BITMAP *b, int x1, int x2, int y)
+{
+	for (; x1 <= x2; x1++)
+		px(b, x1, y);
+}
+
+static void vline(GR_BITMAP *b, int x, int y1, int y2)
+{
+	for (; y1 <= y2; y1++)
+		px(b, x, y1);
+}
+
+static void box(GR_BITMAP *b, int x1, int y1, int x2, int y2)
+{
+	hline(b, x1, x2, y1);
+	hline(b, x1, x2, y2);
+	vline(b, x1, y1, y2);
+	vline(b, x2, y1, y2);
+}
+
+static void fill(GR_BITMAP *b, int x1, int y1, int x2, int y2)
+{
+	for (; y1 <= y2; y1++)
+		hline(b, x1, x2, y1);
+}
+
+/* a page with its top right corner folded over */
+static void page(Icon *ic)
+{
+	int i;
+
+	box(ic->bits, 6, 1, 25, 30);
+	for (i = 0; i < 6; i++) {
+		/* cut the corner off the outline and the mask */
+		ic->bits[(1 + i) * 2 + 1] &= ~(0xffff >> (4 + i));
+		px(ic->bits, 20 + i, 1 + i);		/* the diagonal */
+	}
+	vline(ic->bits, 19, 1, 7);			/* the fold */
+	hline(ic->bits, 19, 25, 7);
+	vline(ic->bits, 25, 7, 30);
+	fill(ic->mask, 6, 1, 25, 30);
+	for (i = 0; i < 6; i++)
+		ic->mask[(1 + i) * 2 + 1] &= ~(0xffff >> (5 + i));
+}
+
+static void make_icons(void)
+{
+	Icon *ic;
+	int i;
+
+	memset(icons, 0, sizeof(icons));
+
+	ic = &icons[I_FOLDER];		/* a folder: tab, body, front flap */
+	box(ic->bits, 1, 6, 12, 10);
+	box(ic->bits, 1, 9, 30, 27);
+	hline(ic->bits, 2, 29, 12);
+	fill(ic->mask, 1, 6, 12, 10);
+	fill(ic->mask, 1, 9, 30, 27);
+	for (i = 2; i < 12; i++)	/* the tab opens into the body */
+		ic->bits[9 * 2 + (i >> 4)] &= ~(0x8000 >> (i & 15));
+
+	page(&icons[I_DOC]);		/* a plain document */
+
+	page(&icons[I_TEXT]);		/* a document with lines of text */
+	for (i = 11; i <= 26; i += 3)
+		hline(icons[I_TEXT].bits, 9, i == 26 ? 16 : 22, i);
+
+	ic = &icons[I_APP];		/* a program: a little window */
+	box(ic->bits, 2, 4, 29, 27);
+	fill(ic->bits, 2, 4, 29, 9);
+	hline(ic->bits, 6, 18, 14);
+	hline(ic->bits, 6, 24, 17);
+	hline(ic->bits, 6, 14, 20);
+	fill(ic->bits, 6, 23, 8, 24);
+	fill(ic->mask, 2, 4, 29, 27);
+
+	ic = &icons[I_FLOPPY];		/* a 3.5" disk: shutter, label */
+	box(ic->bits, 2, 2, 29, 29);
+	box(ic->bits, 9, 2, 23, 12);
+	fill(ic->bits, 18, 4, 20, 10);
+	box(ic->bits, 6, 16, 25, 29);
+	hline(ic->bits, 9, 22, 20);
+	hline(ic->bits, 9, 19, 23);
+	fill(ic->mask, 2, 2, 29, 29);
+
+	icons[I_BADDISK] = icons[I_FLOPPY];	/* the same, a question mark */
+	ic = &icons[I_BADDISK];
+	fill(ic->bits, 7, 17, 24, 28);
+	for (i = 17; i <= 28; i++) {		/* clear the label back out */
+		int x;
+
+		for (x = 7; x <= 24; x++)
+			ic->bits[i * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
+	}
+	hline(ic->bits, 14, 17, 18);
+	px(ic->bits, 13, 19); px(ic->bits, 18, 19);
+	px(ic->bits, 18, 20); px(ic->bits, 17, 21);
+	px(ic->bits, 16, 22); vline(ic->bits, 15, 23, 24);
+	px(ic->bits, 15, 27);
+
+	ic = &icons[I_HD];		/* the system disk: a drive box */
+	box(ic->bits, 1, 10, 30, 23);
+	hline(ic->bits, 4, 20, 14);
+	fill(ic->bits, 24, 18, 26, 19);
+	hline(ic->bits, 2, 29, 24);
+	fill(ic->mask, 1, 10, 30, 24);
+
+	ic = &icons[I_RAM];		/* the RAM disk: a chip with pins */
+	fill(ic->bits, 7, 7, 24, 24);
+	for (i = 9; i <= 23; i += 3) {
+		hline(ic->bits, 2, 6, i);
+		hline(ic->bits, 25, 29, i);
+	}
+	fill(ic->mask, 7, 7, 24, 24);
+	for (i = 9; i <= 23; i += 3) {
+		hline(ic->mask, 2, 6, i);
+		hline(ic->mask, 25, 29, i);
+	}
+
+	ic = &icons[I_TRASH];		/* a can: handle, lid, ribbed body */
+	box(ic->bits, 13, 2, 18, 5);
+	box(ic->bits, 6, 5, 25, 8);
+	box(ic->bits, 8, 8, 23, 30);
+	for (i = 12; i <= 20; i += 4)
+		vline(ic->bits, i, 11, 27);
+	fill(ic->mask, 13, 2, 18, 5);
+	fill(ic->mask, 6, 5, 25, 8);
+	fill(ic->mask, 8, 8, 23, 30);
+}
+
+/* the RAM chip: hollow out a label area (white) inside the black chip */
+static void ram_label(void)
+{
+	Icon *ic = &icons[I_RAM];
+	int y, x;
+
+	for (y = 10; y <= 21; y++)
+		for (x = 10; x <= 21; x++)
+			ic->bits[y * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
+	box(ic->bits, 12, 12, 19, 19);
+}
+
+/* ---------- volumes, items, windows ---------- */
+
+enum { V_UNIX, V_HFS };
+enum { K_FOLDER, K_APP, K_TEXT, K_FILE, K_MACAPP };
+
+typedef struct {
+	char name[32];
+	char label[16];		/* as shown: cut to fit the icon's cell */
+	unsigned char kind;
+	unsigned char sel;
+	unsigned long size;
+	char type[5], creator[5];	/* HFS files */
+} Item;
+
+#define NVOL	4		/* Nugget, RAM disk, two floppies */
+enum { VS_EMPTY, VS_HFS, VS_OTHER, VS_NUGGET };
+
+typedef struct {
+	int type;		/* V_UNIX, V_HFS */
+	int state;		/* floppies: VS_... */
+	char name[32];		/* volume name (HFS), or as shown */
+	const char *root;	/* V_UNIX: its directory */
+	hfsvol *hv;		/* V_HFS */
+	int drive;		/* floppies: 0 internal, 1 external */
+	int icon;		/* I_... */
+	int readonly;
+	GR_WINDOW_ID wid;	/* its desktop icon, if shown */
+	int sel;
+} Vol;
+
+static Vol vols[NVOL];
+static GR_WINDOW_ID trash_wid;
+static int trash_sel;
+
+#define MAXWIN	8
+#define CELLW	72
+#define CELLH	54
+#define SBW	16		/* scroll bar */
+
+typedef struct {
+	GR_WINDOW_ID wid;
+	int vol;
+	char path[200];		/* "/tmp/x", or "Disk:Folder" */
+	Item *items;
+	int n;
+	int w, h;
+	int scroll;		/* pixels */
+	unsigned long order;	/* when last used: the front one is highest */
+} Win;
+
+static Win wins[MAXWIN];
+static unsigned long order_counter;
+
+static GR_GC_ID gc;
+static GR_FONT_ID font;
+static int font_h, font_ascent;
+static volatile sig_atomic_t quitting;
+
+/* a text file being edited in /tmp for a floppy */
+typedef struct {
+	pid_t pid;
+	int vol;
+	char hpath[200];
+	char tpath[80];
+	time_t mtime;
+	char type[5], creator[5];
+} Edit;
+static Edit edits[4];
+
+static void redraw_win(Win *w, int x, int y, int width, int height);
+static void refresh_all(int vol);
+
+/* ---------- small helpers ---------- */
+
+static void child_path(char *out, size_t n, const Vol *v, const char *dir,
+		       const char *name)
+{
+	if (v->type == V_HFS)
+		snprintf(out, n, "%s%s%s", dir,
+			 dir[strlen(dir) - 1] == ':' ? "" : ":", name);
+	else
+		snprintf(out, n, "%s%s%s", dir, strcmp(dir, "/") ? "/" : "", name);
+}
+
+static const char *last_part(const Vol *v, const char *path)
+{
+	const char *p;
+
+	if (v->type == V_HFS) {
+		size_t l = strlen(path);
+
+		if (path[l - 1] == ':')
+			return v->name;
+		p = strrchr(path, ':');
+		return p ? p + 1 : path;
+	}
+	if (!strcmp(path, v->root))
+		return v->name;
+	p = strrchr(path, '/');
+	return p ? p + 1 : path;
+}
+
+static unsigned char char_w[256];	/* the label font's widths */
+
+/* (from the font's own table: no round trip to the server per label) */
+static int text_width(const char *s, int n)
+{
+	int w = 0;
+
+	while (n-- > 0)
+		w += char_w[(unsigned char)*s++];
+	return w;
+}
+
+static void make_label(Item *it)
+{
+	int n = strlen(it->name);
+
+	if (n > (int)sizeof(it->label) - 1)
+		n = sizeof(it->label) - 1;
+	while (n > 1 && text_width(it->name, n) > CELLW - 6)
+		n--;
+	memcpy(it->label, it->name, n);
+	it->label[n] = 0;
+	if (n < (int)strlen(it->name) && n > 2) {	/* cut: show it */
+		it->label[n - 1] = '.';
+		it->label[n - 2] = '.';
+	}
+}
+
+static void set_fg(GR_COLOR c)
+{
+	GrSetGCForeground(gc, c);
+}
+
+/*
+ * The desktop's 50% grey, in a window at an even x,y (x here even too):
+ * as few bitmaps as fit a request (Nano-X's are at most 2 KB).
+ */
+static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
+{
+	static GR_BITMAP pat[6 * 80];
+	int words = (w + 15) / 16, rows, i, j;
+
+	if (words > 6)
+		words = 6, w = 96;
+	rows = 80;
+	GrSetGCUseBackground(gc, GR_TRUE);
+	set_fg(BLACK);
+	GrSetGCBackground(gc, WHITE);
+	while (h > 0) {
+		int n = h < rows ? h : rows;
+
+		for (i = 0; i < n; i++)
+			for (j = 0; j < words; j++)
+				pat[i * words + j] = ((y + i) & 1) ? 0x5555 : 0xAAAA;
+		GrBitmap(wid, gc, x, y, w, n, pat);
+		y += n;
+		h -= n;
+	}
+	GrSetGCUseBackground(gc, GR_FALSE);
+}
+
+static void draw_icon(GR_WINDOW_ID wid, int x, int y, int icon, int sel)
+{
+	GrSetGCUseBackground(gc, GR_FALSE);
+	set_fg(sel ? BLACK : WHITE);
+	GrBitmap(wid, gc, x, y, 32, 32, icons[icon].mask);
+	set_fg(sel ? WHITE : BLACK);
+	GrBitmap(wid, gc, x, y, 32, 32, icons[icon].bits);
+	set_fg(BLACK);
+}
+
+/* a label centred at cx, top y: white box (black when selected) */
+static void draw_label(GR_WINDOW_ID wid, int cx, int y, const char *s, int sel)
+{
+	int n = strlen(s), w = text_width(s, n);
+
+	set_fg(sel ? BLACK : WHITE);
+	GrFillRect(wid, gc, cx - w / 2 - 2, y, w + 4, font_h + 1);
+	set_fg(sel ? WHITE : BLACK);
+	GrText(wid, gc, cx - w / 2, y, (void *)s, n, GR_TFASCII | GR_TFTOP);
+	set_fg(BLACK);
+}
+
+/* ---------- alerts ---------- */
+
+/*
+ * A message with buttons ("OK", or "Cancel" and another): returns the
+ * button chosen, 0 for the first. Other windows keep being redrawn.
+ */
+static Win *find_win(GR_WINDOW_ID wid);
+static void redraw_desk_icon(GR_WINDOW_ID wid);
+
+static int alert(const char *msg, const char *b0, const char *b1)
+{
+	int W = 320, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
+	GR_WINDOW_ID wid;
+	GR_EVENT ev;
+	int bx[2], by = H - 30, bw = 76, bh = 20;
+
+	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
+			    GR_WM_PROPS_NOMOVE, "", GR_ROOT_WINDOW_ID,
+			    (512 - W) / 2, (342 - H) / 2 - 20, W, H, WHITE);
+	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+	GrMapWindow(wid);
+	GrSetFocus(wid);
+	bx[0] = W - 16 - bw;
+	bx[1] = W - 16 - 2 * bw - 12;
+	while (chosen < 0) {
+		GrGetNextEvent(&ev);
+		switch (ev.type) {
+		case GR_EVENT_TYPE_EXPOSURE:
+			if (ev.exposure.wid == wid) {
+				const char *p = msg;
+				int y = 14;
+
+				while (*p) {	/* lines, at '\n' */
+					const char *e = strchr(p, '\n');
+					int n = e ? e - p : (int)strlen(p);
+
+					GrText(wid, gc, 16, y, (void *)p, n,
+					       GR_TFASCII | GR_TFTOP);
+					y += font_h + 2;
+					p += n + (e != NULL);
+				}
+				for (i = 0; i < nb; i++) {
+					const char *t = i ? b0 : (b1 ? b1 : b0);
+
+					GrRect(wid, gc, bx[i], by, bw, bh);
+					if (i == 0)	/* the default: a heavier box */
+						GrRect(wid, gc, bx[i] - 2, by - 2,
+						       bw + 4, bh + 4);
+					GrText(wid, gc, bx[i] + (bw - text_width(t, strlen(t))) / 2,
+					       by + 4, (void *)t, strlen(t),
+					       GR_TFASCII | GR_TFTOP);
+				}
+			} else {
+				Win *w = find_win(ev.exposure.wid);
+
+				if (w)
+					redraw_win(w, ev.exposure.x, ev.exposure.y,
+						   ev.exposure.width, ev.exposure.height);
+				else
+					redraw_desk_icon(ev.exposure.wid);
+			}
+			break;
+		case GR_EVENT_TYPE_BUTTON_DOWN:
+			if (ev.button.wid != wid)
+				break;
+			for (i = 0; i < nb; i++)
+				if (ev.button.x >= bx[i] && ev.button.x < bx[i] + bw &&
+				    ev.button.y >= by && ev.button.y < by + bh)
+					chosen = i;
+			break;
+		case GR_EVENT_TYPE_KEY_DOWN:
+			if (ev.keystroke.ch == '\r' || ev.keystroke.ch == '\n')
+				chosen = 0;
+			else if (ev.keystroke.ch == 27 && b1)
+				chosen = 1;
+			break;
+		case GR_EVENT_TYPE_CLOSE_REQ:
+			if (ev.general.wid == wid)
+				chosen = b1 ? 1 : 0;
+			break;
+		}
+	}
+	GrDestroyWindow(wid);
+	/* b1 given: button 0 is b1 (the action, default), 1 is b0 (Cancel) */
+	return b1 ? (chosen == 0 ? 1 : 0) : 0;
+}
+
+/* a "please wait" note while something slow happens; 0 takes it down */
+static GR_WINDOW_ID busy_wid;
+
+static void busy(const char *msg)
+{
+	if (busy_wid) {
+		GrDestroyWindow(busy_wid);
+		busy_wid = 0;
+	}
+	if (!msg)
+		return;
+	busy_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
+				 116, 150, 280, 32, WHITE);
+	GrMapWindow(busy_wid);
+	GrRect(busy_wid, gc, 0, 0, 280, 32);
+	GrRect(busy_wid, gc, 1, 1, 278, 30);
+	GrText(busy_wid, gc, 12, 9, (void *)msg, strlen(msg),
+	       GR_TFASCII | GR_TFTOP);
+	GrFlush();
+}
+
+/* ---------- reading folders ---------- */
+
+static int is_text_unix(const char *path, const struct stat *st)
+{
+	char buf[256];
+	int fd, n, i;
+	const char *dot = strrchr(path, '.');
+
+	if (dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".c") ||
+		    !strcmp(dot, ".h") || !strcmp(dot, ".sh") || !strcmp(dot, ".md")))
+		return 1;
+	if (st->st_size == 0)
+		return 1;
+	if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf));
+	close(fd);
+	for (i = 0; i < n; i++)
+		if (!buf[i])
+			return 0;
+	return n >= 0;
+}
+
+static int cmp_items(const void *a, const void *b)
+{
+	return strcasecmp(((const Item *)a)->name, ((const Item *)b)->name);
+}
+
+static void add_item(Win *w, int *cap, const char *name, int kind,
+		     unsigned long size, const char *type, const char *creator)
+{
+	Item *it;
+
+	if (w->n == *cap) {
+		int nc = *cap ? *cap * 2 : 32;
+		Item *ni = realloc(w->items, nc * sizeof(Item));
+
+		if (!ni)
+			return;
+		w->items = ni;
+		*cap = nc;
+	}
+	it = &w->items[w->n++];
+	memset(it, 0, sizeof(*it));
+	strncpy(it->name, name, sizeof(it->name) - 1);
+	it->kind = kind;
+	it->size = size;
+	if (type) {
+		memcpy(it->type, type, 4);
+		memcpy(it->creator, creator, 4);
+	}
+	make_label(it);
+}
+
+static void load_win(Win *w)
+{
+	Vol *v = &vols[w->vol];
+	int cap = 0;
+
+	free(w->items);
+	w->items = NULL;
+	w->n = 0;
+	if (v->type == V_HFS) {
+		hfsdir *d = v->hv ? hfs_opendir(v->hv, w->path) : NULL;
+		hfsdirent e;
+
+		if (!d)
+			return;
+		while (hfs_readdir(d, &e) == 0) {
+			int kind;
+
+			if (e.fdflags & HFS_FNDR_ISINVISIBLE)
+				continue;
+			if (e.flags & HFS_ISDIR)
+				kind = K_FOLDER;
+			else if (!strcmp(e.u.file.type, "TEXT"))
+				kind = K_TEXT;
+			else if (!strcmp(e.u.file.type, "APPL"))
+				kind = K_MACAPP;
+			else
+				kind = K_FILE;
+			add_item(w, &cap, e.name, kind,
+				 (e.flags & HFS_ISDIR) ? 0 : e.u.file.dsize,
+				 (e.flags & HFS_ISDIR) ? NULL : e.u.file.type,
+				 e.u.file.creator);
+		}
+		hfs_closedir(d);
+	} else {
+		DIR *d = opendir(w->path);
+		struct dirent *de;
+		char p[260];
+		struct stat st;
+
+		if (!d)
+			return;
+		while ((de = readdir(d))) {
+			int kind;
+
+			if (de->d_name[0] == '.')
+				continue;
+			child_path(p, sizeof(p), v, w->path, de->d_name);
+			if (stat(p, &st) < 0)
+				continue;
+			if (S_ISDIR(st.st_mode))
+				kind = K_FOLDER;
+			else if (!S_ISREG(st.st_mode))
+				kind = K_FILE;
+			else if (st.st_mode & 0111)
+				kind = K_APP;
+			else
+				kind = is_text_unix(p, &st) ? K_TEXT : K_FILE;
+			add_item(w, &cap, de->d_name, kind, st.st_size, NULL, NULL);
+		}
+		closedir(d);
+	}
+	qsort(w->items, w->n, sizeof(Item), cmp_items);
+}
+
+/* ---------- folder windows ---------- */
+
+static int cols_of(Win *w)
+{
+	int c = (w->w - SBW) / CELLW;
+
+	return c < 1 ? 1 : c;
+}
+
+static int content_h(Win *w)
+{
+	int c = cols_of(w);
+
+	return ((w->n + c - 1) / c) * CELLH + 4;
+}
+
+static void clamp_scroll(Win *w)
+{
+	int max = content_h(w) - w->h;
+
+	if (w->scroll > max)
+		w->scroll = max;
+	if (w->scroll < 0)
+		w->scroll = 0;
+}
+
+static int item_kind_icon(const Item *it)
+{
+	switch (it->kind) {
+	case K_FOLDER: return I_FOLDER;
+	case K_APP: return I_APP;
+	case K_MACAPP: return I_APP;
+	case K_TEXT: return I_TEXT;
+	default: return I_DOC;
+	}
+}
+
+static void item_pos(Win *w, int i, int *x, int *y)
+{
+	int c = cols_of(w);
+
+	*x = (i % c) * CELLW;
+	*y = (i / c) * CELLH + 4 - w->scroll;
+}
+
+static void draw_item(Win *w, int i)
+{
+	int x, y;
+
+	item_pos(w, i, &x, &y);
+	if (y + CELLH <= 0 || y >= w->h)
+		return;
+	set_fg(WHITE);
+	GrFillRect(w->wid, gc, x, y, CELLW, CELLH);
+	draw_icon(w->wid, x + (CELLW - 32) / 2, y, item_kind_icon(&w->items[i]),
+		  w->items[i].sel);
+	draw_label(w->wid, x + CELLW / 2, y + 34, w->items[i].label,
+		   w->items[i].sel);
+}
+
+static void draw_scrollbar(Win *w)
+{
+	int x = w->w - SBW, ch = content_h(w), track = w->h - 2 * SBW;
+	int i;
+
+	set_fg(WHITE);
+	GrFillRect(w->wid, gc, x, 0, SBW, w->h);
+	set_fg(BLACK);
+	GrLine(w->wid, gc, x, 0, x, w->h - 1);
+	GrLine(w->wid, gc, x, SBW - 1, w->w - 1, SBW - 1);
+	GrLine(w->wid, gc, x, w->h - SBW, w->w - 1, w->h - SBW);
+	for (i = 0; i < 5; i++) {	/* the arrows */
+		GrLine(w->wid, gc, x + 8 - i, 4 + i, x + 8 + i, 4 + i);
+		GrLine(w->wid, gc, x + 8 - i, w->h - 5 - i, x + 8 + i, w->h - 5 - i);
+	}
+	if (ch > w->h && track > SBW) {	/* scrollable: grey, and the thumb */
+		int ty = SBW + (track - SBW) * w->scroll / (ch - w->h);
+
+		grey(w->wid, x + 1, SBW, SBW - 1, track);
+		set_fg(WHITE);
+		GrFillRect(w->wid, gc, x + 1, ty, SBW - 1, SBW);
+		set_fg(BLACK);
+		GrRect(w->wid, gc, x, ty, SBW, SBW);
+	}
+}
+
+static void redraw_win(Win *w, int x, int y, int width, int height)
+{
+	int i;
+
+	set_fg(WHITE);
+	GrFillRect(w->wid, gc, x, y, width, height);
+	for (i = 0; i < w->n; i++) {
+		int ix, iy;
+
+		item_pos(w, i, &ix, &iy);
+		if (ix < x + width && ix + CELLW > x && iy < y + height &&
+		    iy + CELLH > y)
+			draw_item(w, i);
+	}
+	if (x + width > w->w - SBW)
+		draw_scrollbar(w);
+}
+
+static Win *find_win(GR_WINDOW_ID wid)
+{
+	int i;
+
+	for (i = 0; i < MAXWIN; i++)
+		if (wins[i].wid && wins[i].wid == wid)
+			return &wins[i];
+	return NULL;
+}
+
+static void open_win(int vol, const char *path)
+{
+	Win *w = NULL;
+	int i;
+
+	for (i = 0; i < MAXWIN; i++)	/* already open: to the front */
+		if (wins[i].wid && wins[i].vol == vol && !strcmp(wins[i].path, path)) {
+			GrRaiseWindow(wins[i].wid);
+			GrSetFocus(wins[i].wid);
+			wins[i].order = ++order_counter;
+			return;
+		}
+	for (i = 0; i < MAXWIN && !w; i++)
+		if (!wins[i].wid)
+			w = &wins[i];
+	if (!w) {
+		alert("Too many windows are open.\nClose one first.", "OK", NULL);
+		return;
+	}
+	memset(w, 0, sizeof(*w));
+	w->vol = vol;
+	strncpy(w->path, path, sizeof(w->path) - 1);
+	busy("Reading...");
+	load_win(w);
+	busy(NULL);
+	w->w = 5 * CELLW + SBW;
+	w->h = 3 * CELLH + 4;
+	w->order = ++order_counter;
+	w->wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, (char *)last_part(&vols[vol], path),
+			       GR_ROOT_WINDOW_ID, -1, -1, w->w, w->h, WHITE);
+	GrSelectEvents(w->wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION |
+		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
+		       GR_EVENT_MASK_UPDATE);
+	GrMapWindow(w->wid);
+}
+
+static void close_win(Win *w)
+{
+	GrDestroyWindow(w->wid);
+	free(w->items);
+	memset(w, 0, sizeof(*w));
+}
+
+/* close the windows of a volume (ejected) */
+static void close_vol_wins(int vol)
+{
+	int i;
+
+	for (i = 0; i < MAXWIN; i++)
+		if (wins[i].wid && wins[i].vol == vol)
+			close_win(&wins[i]);
+}
+
+static void refresh_all(int vol)
+{
+	int i;
+
+	for (i = 0; i < MAXWIN; i++)
+		if (wins[i].wid && (vol < 0 || wins[i].vol == vol)) {
+			load_win(&wins[i]);
+			clamp_scroll(&wins[i]);
+			redraw_win(&wins[i], 0, 0, wins[i].w, wins[i].h);
+		}
+}
+
+/* the screen position of a window's top left */
+static void win_origin(GR_WINDOW_ID wid, int *x, int *y)
+{
+	GR_WINDOW_INFO info;
+
+	*x = *y = 0;
+	while (wid && wid != GR_ROOT_WINDOW_ID) {
+		GrGetWindowInfo(wid, &info);
+		*x += info.x;
+		*y += info.y;
+		wid = info.parent;
+	}
+}
+
+static int hit_item(Win *w, int x, int y)
+{
+	int c = cols_of(w), col = x / CELLW, row, i, ix, iy;
+
+	if (x >= w->w - SBW || col >= c)
+		return -1;
+	row = (y + w->scroll - 4) / CELLH;
+	i = row * c + col;
+	if (i < 0 || i >= w->n || y + w->scroll - 4 < 0)
+		return -1;
+	item_pos(w, i, &ix, &iy);
+	/* the icon, or the label under it */
+	if ((y - iy < 33 && x - ix >= (CELLW - 32) / 2 && x - ix < (CELLW + 32) / 2) ||
+	    (y - iy >= 33 && y - iy < 34 + font_h + 1))
+		return i;
+	return -1;
+}
+
+static void select_only(Win *keep, int idx)
+{
+	int i, j;
+
+	for (i = 0; i < MAXWIN; i++) {
+		Win *w = &wins[i];
+
+		if (!w->wid)
+			continue;
+		for (j = 0; j < w->n; j++) {
+			int want = (w == keep && j == idx);
+
+			if (w->items[j].sel != want) {
+				w->items[j].sel = want;
+				draw_item(w, j);
+			}
+		}
+	}
+	for (i = 0; i < NVOL; i++)
+		if (vols[i].sel) {
+			vols[i].sel = 0;
+			redraw_desk_icon(vols[i].wid);
+		}
+	if (trash_sel) {
+		trash_sel = 0;
+		redraw_desk_icon(trash_wid);
+	}
+}
+
+/* ---------- desktop icons ---------- */
+
+#define DIW	72
+#define DIH	50
+#define DIX	(512 - DIW - 2)
+
+#define TRASH_SLOT	5	/* the bottom of the screen */
+
+static int desk_y(int slot)
+{
+	return slot == TRASH_SLOT ? 342 - DIH - 4 : 26 + slot * 58;
+}
+
+static void redraw_desk_icon(GR_WINDOW_ID wid)
+{
+	const char *label;
+	int icon, sel, i;
+
+	if (!wid)
+		return;
+	if (wid == trash_wid) {
+		label = "Trash";
+		icon = I_TRASH;
+		sel = trash_sel;
+	} else {
+		for (i = 0; i < NVOL && vols[i].wid != wid; i++)
+			;
+		if (i == NVOL)
+			return;
+		label = vols[i].name;
+		icon = vols[i].icon;
+		sel = vols[i].sel;
+	}
+	grey(wid, 0, 0, DIW, DIH);
+	draw_icon(wid, (DIW - 32) / 2, 0, icon, sel);
+	{
+		char l[16];
+		int n = strlen(label);
+
+		if (n > 15)
+			n = 15;
+		while (n > 1 && text_width(label, n) > DIW - 6)
+			n--;
+		memcpy(l, label, n);
+		l[n] = 0;
+		draw_label(wid, DIW / 2, 34, l, sel);
+	}
+}
+
+static GR_WINDOW_ID new_desk_icon(int slot)
+{
+	GR_WINDOW_ID wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "",
+					 GR_ROOT_WINDOW_ID, DIX, desk_y(slot),
+					 DIW, DIH, WHITE);
+
+	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION |
+		       GR_EVENT_MASK_KEY_DOWN);
+	GrMapWindow(wid);
+	GrLowerWindow(wid);
+	return wid;
+}
+
+static void show_vol(int i)
+{
+	if (!vols[i].wid)
+		vols[i].wid = new_desk_icon(i);
+	else
+		redraw_desk_icon(vols[i].wid);
+}
+
+static void hide_vol(int i)
+{
+	if (vols[i].wid) {
+		GrDestroyWindow(vols[i].wid);
+		vols[i].wid = 0;
+	}
+	vols[i].sel = 0;
+}
+
+/* ---------- floppies ---------- */
+
+static const char *dev_of(int drive)
+{
+	return drive ? "/dev/fd1" : "/dev/fd0";
+}
+
+/*
+ * After a change to a Mac disk: libhfs's buffers out, then the floppy
+ * driver's (it holds a track in RAM until it moves on, the drive is closed
+ * or synced): so that switching off doesn't lose it.
+ */
+static void sync_vol(int i)
+{
+	Vol *v = &vols[i];
+	int fd;
+
+	if (v->type != V_HFS || !v->hv)
+		return;
+	hfs_flush(v->hv);
+	fd = open(dev_of(v->drive), O_RDONLY);
+	if (fd >= 0) {
+		fsync(fd);
+		close(fd);
+	}
+}
+
+/* a disk just found in vols[i]'s drive: an HFS volume, or something else */
+static void mount_floppy(int i)
+{
+	Vol *v = &vols[i];
+	hfsvolent ve;
+
+	v->hv = hfs_mount(dev_of(v->drive), 0, HFS_MODE_ANY);
+	if (v->hv && hfs_vstat(v->hv, &ve) == 0) {
+		v->state = VS_HFS;
+		v->type = V_HFS;
+		strncpy(v->name, ve.name, sizeof(v->name) - 1);
+		v->icon = I_FLOPPY;
+		v->readonly = (ve.flags & HFS_ISLOCKED) != 0;
+	} else {
+		char hdr[16];
+		int fd = open(dev_of(v->drive), O_RDONLY);
+
+		if (v->hv)
+			hfs_umount(v->hv);
+		v->hv = NULL;
+		/* a Nugget Linux floppy: its loader's header at 0xA00 */
+		if (fd >= 0 && lseek(fd, 0xA00, SEEK_SET) == 0xA00 &&
+		    read(fd, hdr, 16) == 16 && !memcmp(hdr, "MacPlusLinux", 12)) {
+			v->state = VS_NUGGET;
+			v->icon = I_FLOPPY;
+			strcpy(v->name, "Nugget disk");
+		} else {
+			v->state = VS_OTHER;
+			v->icon = I_BADDISK;
+			strcpy(v->name, "Unreadable");
+		}
+		if (fd >= 0)
+			close(fd);
+	}
+	show_vol(i);
+}
+
+static void poll_floppies(void)
+{
+	int i;
+
+	for (i = 2; i < NVOL; i++) {
+		int fd;
+
+		if (vols[i].state != VS_EMPTY)
+			continue;
+		fd = open(dev_of(vols[i].drive), O_RDONLY);
+		if (fd < 0)
+			continue;	/* empty */
+		close(fd);
+		busy("Reading the disk...");
+		mount_floppy(i);
+		busy(NULL);
+	}
+}
+
+static void eject(int i)
+{
+	Vol *v = &vols[i];
+	int fd;
+
+	if (i < 2)
+		return;
+	close_vol_wins(i);
+	busy("Ejecting...");
+	if (v->hv) {
+		hfs_umount(v->hv);
+		v->hv = NULL;
+	}
+	fd = open(dev_of(v->drive), O_RDONLY);
+	if (fd >= 0) {
+		ioctl(fd, FDEJECT, 0);
+		close(fd);
+	}
+	busy(NULL);
+	v->state = VS_EMPTY;
+	hide_vol(i);
+}
+
+static void initialize(int i)
+{
+	Vol *v = &vols[i];
+	char *zero;
+	int fd, n, ok = 1;
+
+	if (!alert(v->state == VS_NUGGET ?
+		   "This is a Nugget Linux disk, not a Mac disk.\n"
+		   "Initialize it as a Mac disk? Nugget Linux\n"
+		   "on it will be erased." :
+		   "This disk isn't a Mac disk.\n"
+		   "Initialize it? Everything on it will be erased.",
+		   "Cancel", "Initialize"))
+		return;
+	/* a disk formatted before (an old Mac disk, a Nugget disk): just
+	 * the empty volume, in seconds */
+	busy("Initializing...");
+	if (hfs_format(dev_of(v->drive), 0, 0, "Untitled", 0, NULL) == 0) {
+		busy(NULL);
+		mount_floppy(i);
+		return;
+	}
+	busy("Formatting the disk: a few minutes...");
+	zero = calloc(1, 8192);
+	fd = open(dev_of(v->drive), O_WRONLY);
+	if (fd < 0 || !zero)
+		ok = 0;
+	/* every track written: the driver formats each as it goes */
+	for (n = 0; ok && n < 819200 / 8192; n++)
+		if (write(fd, zero, 8192) != 8192)
+			ok = 0;
+	free(zero);
+	if (fd >= 0 && close(fd) < 0)
+		ok = 0;
+	if (ok && hfs_format(dev_of(v->drive), 0, 0, "Untitled", 0, NULL) < 0)
+		ok = 0;
+	busy(NULL);
+	if (!ok) {
+		alert("Initializing failed. If the disk is locked,\n"
+		      "unlock it and try again.", "OK", NULL);
+		return;
+	}
+	mount_floppy(i);
+}
+
+/* ---------- copying, moving, deleting ---------- */
+
+/* where things are: a volume and a path on it */
+typedef struct {
+	int vol;
+	char path[200];
+} Loc;
+
+static int copy_tree(const Loc *from, int kind, const Item *it,
+		     const Loc *todir, const char *name);
+
+static int is_textish(const char *name)
+{
+	const char *dot = strrchr(name, '.');
+
+	return dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".c") ||
+		       !strcmp(dot, ".h") || !strcmp(dot, ".sh") || !strcmp(dot, ".md"));
+}
+
+/* copy a file's data; line endings: 1 LF to CR, 2 CR to LF, 0 none */
+static int copy_file(const Loc *from, const Item *it, const Loc *to,
+		     const char *type, const char *creator, int conv)
+{
+	Vol *fv = &vols[from->vol], *tv = &vols[to->vol];
+	static char buf[4096];
+	int ifd = -1, ofd = -1, ok = 1;
+	hfsfile *ih = NULL, *oh = NULL;
+	long n;
+
+	if (fv->type == V_HFS)
+		ih = hfs_open(fv->hv, from->path);
+	else
+		ifd = open(from->path, O_RDONLY);
+	if (tv->type == V_HFS)
+		oh = hfs_create(tv->hv, to->path, type, creator);
+	else
+		ofd = open(to->path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if ((!ih && ifd < 0) || (!oh && ofd < 0))
+		ok = 0;
+	while (ok) {
+		int i;
+
+		n = ih ? (long)hfs_read(ih, buf, sizeof(buf)) : read(ifd, buf, sizeof(buf));
+		if (n <= 0) {
+			ok = n == 0;
+			break;
+		}
+		for (i = 0; conv && i < n; i++)
+			if (conv == 1 && buf[i] == '\n')
+				buf[i] = '\r';
+			else if (conv == 2 && buf[i] == '\r')
+				buf[i] = '\n';
+		if ((oh ? (long)hfs_write(oh, buf, n) : write(ofd, buf, n)) != n)
+			ok = 0;
+	}
+	/* Mac to Mac: the resource fork too */
+	if (ok && ih && oh) {
+		hfs_setfork(ih, 1);
+		hfs_setfork(oh, 1);
+		while ((n = hfs_read(ih, buf, sizeof(buf))) > 0)
+			if ((long)hfs_write(oh, buf, n) != n) {
+				ok = 0;
+				break;
+			}
+	}
+	if (ih)
+		hfs_close(ih);
+	if (ifd >= 0)
+		close(ifd);
+	if (oh && hfs_close(oh) < 0)
+		ok = 0;
+	if (ofd >= 0 && close(ofd) < 0)
+		ok = 0;
+	return ok;
+}
+
+static int copy_tree(const Loc *from, int kind, const Item *it,
+		     const Loc *todir, const char *name)
+{
+	Vol *fv = &vols[from->vol], *tv = &vols[todir->vol];
+	Loc to;
+
+	to.vol = todir->vol;
+	child_path(to.path, sizeof(to.path), tv, todir->path, name);
+	if (kind == K_FOLDER) {
+		Win tmp;	/* list it with the window code */
+		int i, ok = 1;
+
+		if (tv->type == V_HFS ? hfs_mkdir(tv->hv, to.path) < 0 :
+		    mkdir(to.path, 0755) < 0)
+			return 0;
+		memset(&tmp, 0, sizeof(tmp));
+		tmp.vol = from->vol;
+		strcpy(tmp.path, from->path);
+		load_win(&tmp);
+		for (i = 0; ok && i < tmp.n; i++) {
+			Loc sub;
+
+			sub.vol = from->vol;
+			child_path(sub.path, sizeof(sub.path), fv, from->path,
+				   tmp.items[i].name);
+			ok = copy_tree(&sub, tmp.items[i].kind, &tmp.items[i], &to,
+				       tmp.items[i].name);
+		}
+		free(tmp.items);
+		return ok;
+	}
+	if (fv->type == V_HFS && tv->type == V_HFS)
+		return copy_file(from, it, &to, it->type, it->creator, 0);
+	if (tv->type == V_HFS) {	/* to a Mac disk */
+		int text = kind == K_TEXT || is_textish(name);
+
+		return copy_file(from, it, &to, text ? "TEXT" : "????",
+				 text ? "ttxt" : "????", text ? 1 : 0);
+	}
+	if (fv->type == V_HFS)		/* from a Mac disk */
+		return copy_file(from, it, &to, NULL, NULL,
+				 !strcmp(it->type, "TEXT") ? 2 : 0);
+	{				/* Unix to Unix */
+		int ok = copy_file(from, it, &to, NULL, NULL, 0);
+		struct stat st;
+
+		if (ok && stat(from->path, &st) == 0)
+			chmod(to.path, st.st_mode & 0777);
+		return ok;
+	}
+}
+
+static int delete_tree(const Loc *at, int kind)
+{
+	Vol *v = &vols[at->vol];
+
+	if (kind == K_FOLDER) {
+		Win tmp;
+		int i, ok = 1;
+
+		memset(&tmp, 0, sizeof(tmp));
+		tmp.vol = at->vol;
+		strcpy(tmp.path, at->path);
+		load_win(&tmp);
+		for (i = 0; ok && i < tmp.n; i++) {
+			Loc sub;
+
+			sub.vol = at->vol;
+			child_path(sub.path, sizeof(sub.path), v, at->path,
+				   tmp.items[i].name);
+			ok = delete_tree(&sub, tmp.items[i].kind);
+		}
+		free(tmp.items);
+		if (!ok)
+			return 0;
+		return v->type == V_HFS ? hfs_rmdir(v->hv, at->path) == 0 :
+		       rmdir(at->path) == 0;
+	}
+	return v->type == V_HFS ? hfs_delete(v->hv, at->path) == 0 :
+	       unlink(at->path) == 0;
+}
+
+static int exists(const Loc *l)
+{
+	Vol *v = &vols[l->vol];
+	struct stat st;
+	hfsdirent e;
+
+	return v->type == V_HFS ? hfs_stat(v->hv, l->path, &e) == 0 :
+	       lstat(l->path, &st) == 0;
+}
+
+/* ---------- opening things ---------- */
+
+static pid_t spawn(const char *prog, const char *arg)
+{
+	pid_t pid = vfork();
+
+	if (pid == 0) {
+		execl(prog, prog, arg, (char *)NULL);
+		_exit(127);
+	}
+	return pid;
+}
+
+static void open_item(Win *w, int i)
+{
+	Vol *v = &vols[w->vol];
+	Item *it = &w->items[i];
+	char p[260];
+
+	child_path(p, sizeof(p), v, w->path, it->name);
+	switch (it->kind) {
+	case K_FOLDER:
+		open_win(w->vol, p);
+		break;
+	case K_MACAPP:
+		alert("This is a Macintosh application:\nit runs on Mac OS, "
+		      "not on Nugget Linux.", "OK", NULL);
+		break;
+	case K_APP: {
+		char real[260], *base;
+		ssize_t n = readlink(p, real, sizeof(real) - 1);
+
+		real[n > 0 ? n : 0] = 0;
+		base = strrchr(n > 0 ? real : p, '/');
+		base = base ? base + 1 : (n > 0 ? real : p);
+		/* desktop programs run as they are, others in a terminal */
+		if (!strncmp(base, "nx", 2) || !strncmp(w->path, "/apps", 5) ||
+		    !strcmp(base, "quitdesktop"))
+			spawn(p, NULL);
+		else
+			spawn("/bin/nxterm", p);
+		break;
+	}
+	case K_TEXT:
+	case K_FILE:
+		if (v->type == V_UNIX) {
+			spawn("/bin/nxedit", p);
+		} else {
+			/* a floppy's file: edited in /tmp, written back later */
+			Edit *e = NULL;
+			Loc from, to;
+			struct stat st;
+			int k;
+
+			for (k = 0; k < 4 && !e; k++)
+				if (!edits[k].pid)
+					e = &edits[k];
+			if (!e) {
+				alert("Too many files from disks are open.", "OK", NULL);
+				break;
+			}
+			mkdir("/tmp/.edit", 0755);
+			from.vol = w->vol;
+			strcpy(from.path, p);
+			to.vol = 1;	/* the RAM disk */
+			snprintf(to.path, sizeof(to.path), "/tmp/.edit/%s", it->name);
+			busy("Reading...");
+			k = copy_file(&from, it, &to, NULL, NULL,
+				      !strcmp(it->type, "TEXT") ? 2 : 0);
+			busy(NULL);
+			if (!k) {
+				alert("The file couldn't be read.", "OK", NULL);
+				break;
+			}
+			stat(to.path, &st);
+			e->vol = w->vol;
+			strcpy(e->hpath, p);
+			strcpy(e->tpath, to.path);
+			e->mtime = st.st_mtime;
+			memcpy(e->type, it->type[0] ? it->type : "TEXT", 5);
+			memcpy(e->creator, it->creator[0] ? it->creator : "ttxt", 5);
+			e->pid = spawn("/bin/nxedit", e->tpath);
+		}
+		break;
+	}
+}
+
+/* an editor has quit: write its file back to the floppy if it changed */
+static void edit_done(Edit *e)
+{
+	struct stat st;
+	Vol *v = &vols[e->vol];
+
+	if (stat(e->tpath, &st) == 0 && st.st_mtime != e->mtime &&
+	    v->state == VS_HFS) {
+		Loc from, to;
+		Item it;
+
+		memset(&it, 0, sizeof(it));
+		from.vol = 1;
+		strcpy(from.path, e->tpath);
+		to.vol = e->vol;
+		strcpy(to.path, e->hpath);
+		busy("Saving to the disk...");
+		hfs_delete(v->hv, e->hpath);
+		if (!copy_file(&from, &it, &to, e->type, e->creator,
+			       !strcmp(e->type, "TEXT") ? 1 : 0))
+			alert("The file couldn't be saved to the disk.\n"
+			      "Your changes are in /tmp/.edit.", "OK", NULL);
+		else
+			unlink(e->tpath);
+		sync_vol(e->vol);
+		busy(NULL);
+		refresh_all(e->vol);
+	} else {
+		unlink(e->tpath);
+	}
+	e->pid = 0;
+}
+
+static void reap(void)
+{
+	pid_t pid;
+	int st, k;
+
+	while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
+		for (k = 0; k < 4; k++)
+			if (edits[k].pid == pid)
+				edit_done(&edits[k]);
+}
+
+static const char *static_path_hfs(Vol *v)
+{
+	static char p[40];
+
+	snprintf(p, sizeof(p), "%s:", v->name);
+	return p;
+}
+
+static void open_vol(int i)
+{
+	Vol *v = &vols[i];
+
+	if (v->state == VS_OTHER || v->state == VS_NUGGET) {
+		initialize(i);
+		return;
+	}
+	open_win(i, v->type == V_HFS ? (static_path_hfs(v)) : v->root);
+}
+
+/* ---------- mouse: clicks, double-clicks, drags ---------- */
+
+static struct {
+	int active;		/* button down on something */
+	int dragging;
+	GR_WINDOW_ID wid;	/* where it started */
+	Win *win;
+	int item;		/* in win, or -1 */
+	int vol;		/* a desktop icon: its volume, -2 the Trash */
+	int x0, y0;		/* root position of the press */
+	int ox, oy;		/* the outline's offset from the pointer */
+	int lx, ly;		/* the outline as drawn */
+} drag;
+
+static GR_GC_ID xor_gc;
+static long last_click;
+static GR_WINDOW_ID last_click_wid;
+static int last_click_item;
+
+static void outline(int x, int y)
+{
+	GrRect(GR_ROOT_WINDOW_ID, xor_gc, x, y, 32, 32);
+}
+
+/* what's under a root position: a desktop icon (-2 Trash, or a volume)
+ * or a window (the frontmost, by our own count), else nothing */
+static int drop_target(int rx, int ry, Win **wp, int *slotvol)
+{
+	int i, best = -1;
+	unsigned long border = 0;
+
+	*wp = NULL;
+	*slotvol = -1;
+	for (i = 0; i < MAXWIN; i++) {
+		int x, y;
+
+		if (!wins[i].wid)
+			continue;
+		win_origin(wins[i].wid, &x, &y);
+		if (rx >= x && rx < x + wins[i].w && ry >= y && ry < y + wins[i].h &&
+		    wins[i].order > border) {
+			best = i;
+			border = wins[i].order;
+		}
+	}
+	if (best >= 0) {
+		*wp = &wins[best];
+		return 1;
+	}
+	if (rx >= DIX && rx < DIX + DIW) {
+		for (i = 0; i < NVOL; i++)
+			if (vols[i].wid && ry >= desk_y(i) && ry < desk_y(i) + DIH) {
+				*slotvol = i;
+				return 1;
+			}
+		if (ry >= desk_y(TRASH_SLOT) && ry < desk_y(TRASH_SLOT) + DIH) {
+			*slotvol = -2;
+			return 1;
+		}
+	}
+	return 0;
+}
+
+static void do_drop(int rx, int ry)
+{
+	Win *tw;
+	int tvol, ok = 1;
+	Loc from, todir;
+	Item it;
+	const char *verb = "copied";
+
+	if (!drop_target(rx, ry, &tw, &tvol))
+		return;
+
+	/* a disk icon dragged: to the Trash, it's ejected */
+	if (!drag.win) {
+		if (drag.vol >= 2 && tvol == -2)
+			eject(drag.vol);
+		return;
+	}
+	it = drag.win->items[drag.item];
+	from.vol = drag.win->vol;
+	child_path(from.path, sizeof(from.path), &vols[from.vol], drag.win->path, it.name);
+
+	if (tvol == -2) {			/* the Trash */
+		if (vols[from.vol].readonly || from.vol == 0) {
+			alert("The Nugget disk can't be changed.", "OK", NULL);
+			return;
+		}
+		if (it.kind == K_FOLDER &&
+		    !alert("Delete this folder and everything in it?",
+			   "Cancel", "Delete"))
+			return;
+		busy("Deleting...");
+		ok = delete_tree(&from, it.kind);
+		sync_vol(from.vol);
+		busy(NULL);
+		if (!ok)
+			alert("It couldn't all be deleted.", "OK", NULL);
+		refresh_all(from.vol);
+		return;
+	}
+
+	/* the destination folder */
+	if (tw) {
+		int i;
+		int wx, wy;
+
+		win_origin(tw->wid, &wx, &wy);
+		i = hit_item(tw, rx - wx, ry - wy);
+		todir.vol = tw->vol;
+		if (i >= 0 && tw->items[i].kind == K_FOLDER &&
+		    !(tw == drag.win && i == drag.item))
+			child_path(todir.path, sizeof(todir.path), &vols[tw->vol],
+				   tw->path, tw->items[i].name);
+		else
+			strcpy(todir.path, tw->path);
+	} else {
+		Vol *v = &vols[tvol];
+
+		if (v->state == VS_OTHER || v->state == VS_NUGGET)
+			return;
+		todir.vol = tvol;
+		if (v->type == V_HFS)
+			snprintf(todir.path, sizeof(todir.path), "%s:", v->name);
+		else
+			strcpy(todir.path, v->root);
+	}
+	if (todir.vol == from.vol && !strcmp(todir.path, drag.win->path))
+		return;			/* dropped where it was */
+	if (todir.vol == 0 || vols[todir.vol].readonly) {
+		alert("The Nugget disk can't be changed.\n"
+		      "Use the RAM disk or a floppy.", "OK", NULL);
+		return;
+	}
+	{
+		Loc to;
+
+		to.vol = todir.vol;
+		child_path(to.path, sizeof(to.path), &vols[to.vol], todir.path, it.name);
+		if (exists(&to)) {
+			alert("Something with that name is already there.", "OK", NULL);
+			return;
+		}
+		if (todir.vol == from.vol) {	/* within a disk: move */
+			Vol *v = &vols[from.vol];
+
+			ok = v->type == V_HFS ? hfs_rename(v->hv, from.path, to.path) == 0 :
+			     rename(from.path, to.path) == 0;
+			sync_vol(from.vol);
+			verb = "moved";
+		} else {
+			char msg[64];
+
+			snprintf(msg, sizeof(msg), "Copying %.40s...", it.name);
+			busy(msg);
+			ok = copy_tree(&from, it.kind, &it, &todir, it.name);
+			sync_vol(todir.vol);
+			busy(NULL);
+		}
+	}
+	if (!ok) {
+		char msg[80];
+
+		snprintf(msg, sizeof(msg), "It couldn't be %s.\nIs the disk full or locked?",
+			 verb);
+		alert(msg, "OK", NULL);
+	}
+	refresh_all(todir.vol);
+	if (from.vol != todir.vol)
+		refresh_all(from.vol);
+}
+
+static void button_down(GR_EVENT_BUTTON *ev)
+{
+	Win *w = find_win(ev->wid);
+	int item = -1, vol = -1;
+	long t = ev->time;	/* when it happened: the server's ms count */
+	int dbl;
+
+	if (w) {
+		w->order = ++order_counter;
+		/* the scroll bar */
+		if (ev->x >= w->w - SBW) {
+			int page = w->h - CELLH;
+
+			if (ev->y < SBW)
+				w->scroll -= CELLH;
+			else if (ev->y >= w->h - SBW)
+				w->scroll += CELLH;
+			else {
+				int track = w->h - 2 * SBW, ch = content_h(w);
+				int ty = ch > w->h ? SBW + (track - SBW) * w->scroll / (ch - w->h) : SBW;
+
+				w->scroll += ev->y < ty ? -page : page;
+			}
+			clamp_scroll(w);
+			redraw_win(w, 0, 0, w->w, w->h);
+			return;
+		}
+		item = hit_item(w, ev->x, ev->y);
+		select_only(w, item);
+	} else {
+		int i;
+
+		GrSetFocus(ev->wid);
+		select_only(NULL, -1);
+		if (ev->wid == trash_wid) {
+			vol = -2;
+			trash_sel = 1;
+			redraw_desk_icon(trash_wid);
+		} else
+			for (i = 0; i < NVOL; i++)
+				if (vols[i].wid == ev->wid) {
+					vol = i;
+					vols[i].sel = 1;
+					redraw_desk_icon(vols[i].wid);
+				}
+	}
+
+	dbl = ev->wid == last_click_wid && (w ? item == last_click_item : 1) &&
+	      t - last_click < 700 && (item >= 0 || !w);
+	last_click = t;
+	last_click_wid = ev->wid;
+	last_click_item = item;
+	if (dbl) {
+		last_click = 0;
+		if (w && item >= 0)
+			open_item(w, item);
+		else if (!w && vol >= 0)
+			open_vol(vol);
+		return;
+	}
+	if ((w && item >= 0) || (!w && vol >= 2)) {
+		int ix, iy, wx, wy;
+
+		drag.active = 1;
+		drag.dragging = 0;
+		drag.wid = ev->wid;
+		drag.win = w;
+		drag.item = item;
+		drag.vol = vol;
+		drag.x0 = ev->rootx;
+		drag.y0 = ev->rooty;
+		win_origin(ev->wid, &wx, &wy);
+		if (w)
+			item_pos(w, item, &ix, &iy), ix += (CELLW - 32) / 2;
+		else
+			ix = (DIW - 32) / 2, iy = 0;
+		drag.ox = wx + ix - ev->rootx;
+		drag.oy = wy + iy - ev->rooty;
+	}
+}
+
+static void mouse_moved(GR_EVENT_MOUSE *ev)
+{
+	int x, y;
+
+	if (!drag.active || !(ev->buttons & GR_BUTTON_L))
+		return;
+	if (!drag.dragging) {
+		if (abs(ev->rootx - drag.x0) < 4 && abs(ev->rooty - drag.y0) < 4)
+			return;
+		drag.dragging = 1;
+	} else
+		outline(drag.lx, drag.ly);	/* erase */
+	x = ev->rootx + drag.ox;
+	y = ev->rooty + drag.oy;
+	outline(x, y);
+	drag.lx = x;
+	drag.ly = y;
+}
+
+static void button_up(GR_EVENT_BUTTON *ev)
+{
+	if (!drag.active)
+		return;
+	drag.active = 0;
+	if (!drag.dragging)
+		return;
+	outline(drag.lx, drag.ly);
+	do_drop(ev->rootx, ev->rooty);
+}
+
+/* ---------- keys ---------- */
+
+static void key(GR_EVENT_KEYSTROKE *ev)
+{
+	Win *w = find_win(ev->wid);
+	int i, ch = ev->ch;
+
+	if (ch == 15 || ch == '\r') {			/* Command-O, Return: open */
+		if (w) {
+			for (i = 0; i < w->n; i++)
+				if (w->items[i].sel) {
+					open_item(w, i);
+					return;
+				}
+		} else
+			for (i = 0; i < NVOL; i++)
+				if (vols[i].sel)
+					open_vol(i);
+	} else if (ch == 5) {				/* Command-E: eject */
+		if (w && w->vol >= 2)
+			eject(w->vol);
+		else
+			for (i = 2; i < NVOL; i++)
+				if (vols[i].sel)
+					eject(i);
+	} else if (ch == 23 && w) {			/* Command-W: close */
+		close_win(w);
+	} else if (w && (ch == MWKEY_DOWN || ch == MWKEY_UP)) {
+		w->scroll += ch == MWKEY_DOWN ? CELLH : -CELLH;
+		clamp_scroll(w);
+		redraw_win(w, 0, 0, w->w, w->h);
+	}
+}
+
+/* ---------- main ---------- */
+
+static void on_term(int sig)
+{
+	quitting = 1;
+}
+
+int main(int argc, char **argv)
+{
+	GR_EVENT ev;
+	GR_FONT_INFO fi;
+	int i;
+
+	if (GrOpen() < 0) {
+		fprintf(stderr, "nxfiles: no Nano-X server\n");
+		return 1;
+	}
+	signal(SIGTERM, on_term);
+	signal(SIGPIPE, SIG_IGN);
+	make_icons();
+	ram_label();
+	gc = GrNewGC();
+	font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
+	GrSetGCFont(gc, font);
+	GrGetFontInfo(font, &fi);
+	font_h = fi.height;
+	for (i = 0; i < 256; i++)
+		char_w[i] = fi.fixed ? fi.maxwidth : fi.widths[i];
+	font_ascent = fi.baseline;
+	GrSetGCForeground(gc, BLACK);
+	GrSetGCBackground(gc, WHITE);
+	GrSetGCUseBackground(gc, GR_FALSE);
+	xor_gc = GrNewGC();
+	GrSetGCMode(xor_gc, GR_MODE_XOR | GR_MODE_EXCLUDECHILDREN);
+	GrSetGCForeground(xor_gc, BLACK);
+
+	vols[0].type = V_UNIX;
+	vols[0].root = "/";
+	strcpy(vols[0].name, "Nugget");
+	vols[0].icon = I_HD;
+	vols[0].readonly = 1;
+	vols[1].type = V_UNIX;
+	vols[1].root = "/tmp";
+	strcpy(vols[1].name, "RAM Disk");
+	vols[1].icon = I_RAM;
+	for (i = 2; i < NVOL; i++) {
+		vols[i].drive = i - 2;
+		vols[i].state = VS_EMPTY;
+	}
+	show_vol(0);
+	show_vol(1);
+	trash_wid = new_desk_icon(TRASH_SLOT);
+	poll_floppies();
+
+	while (!quitting) {
+		GrGetNextEventTimeout(&ev, 2000);
+		switch (ev.type) {
+		case GR_EVENT_TYPE_EXPOSURE: {
+			Win *w = find_win(ev.exposure.wid);
+
+			if (w)
+				redraw_win(w, ev.exposure.x, ev.exposure.y,
+					   ev.exposure.width, ev.exposure.height);
+			else
+				redraw_desk_icon(ev.exposure.wid);
+			break;
+		}
+		case GR_EVENT_TYPE_BUTTON_DOWN:
+			if (ev.button.changebuttons & GR_BUTTON_L)
+				button_down(&ev.button);
+			break;
+		case GR_EVENT_TYPE_BUTTON_UP:
+			if (ev.button.changebuttons & GR_BUTTON_L)
+				button_up(&ev.button);
+			break;
+		case GR_EVENT_TYPE_MOUSE_POSITION:
+			mouse_moved(&ev.mouse);
+			break;
+		case GR_EVENT_TYPE_KEY_DOWN:
+			key(&ev.keystroke);
+			break;
+		case GR_EVENT_TYPE_UPDATE: {
+			Win *w = find_win(ev.update.wid);
+
+			if (w && ev.update.utype == GR_UPDATE_SIZE) {
+				w->w = ev.update.width;
+				w->h = ev.update.height;
+				clamp_scroll(w);
+				redraw_win(w, 0, 0, w->w, w->h);
+			}
+			break;
+		}
+		case GR_EVENT_TYPE_CLOSE_REQ: {
+			Win *w = find_win(ev.general.wid);
+
+			if (w)
+				close_win(w);
+			break;
+		}
+		case GR_EVENT_TYPE_TIMEOUT:
+			poll_floppies();
+			break;
+		}
+		reap();
+	}
+	/* Quit Desktop: the floppies' last changes out */
+	for (i = 2; i < NVOL; i++)
+		if (vols[i].hv)
+			hfs_umount(vols[i].hv);
+	GrClose();
+	return 0;
+}

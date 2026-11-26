@@ -3,7 +3,8 @@
 Nano-X (Microwindows) on the Mac Plus screen, on the desktop disk 2 of the
 two-disk set (`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
 `floppy/linux-plus-set-2-desktop.dsk`). At the shell on the Mac's own
-console, type `desktop`; the Start window's "quit" comes back to the shell.
+console, type `desktop`; Quit Desktop (in the apps folder on the Nugget disk)
+comes back to the shell.
 
 - `microwindows/`: Microwindows, cloned from https://github.com/ghaerr/microwindows
   at 3b20527696f29ddd6726f291400895a034fbec0a, with our changes in place.
@@ -19,7 +20,7 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
   - nxterm on legacy ptys (/dev/ptypN) with vfork; it scrolls by several
     lines at once when output comes faster than it can draw (it waits for
-    the server to finish drawing before reading more); nxstart's app list
+    the server to finish drawing before reading more)
   - nxclock without a second hand, waking once a minute
   - nxedit (the launcher's "editor"): 72x20 and resizable, white; without
     a file it edits /tmp/notes.txt (in RAM: the root is read-only);
@@ -34,10 +35,18 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
     grey pattern: solid over the desktop, dotted over windows (a plain
     inverted line is invisible on a 50% grey)
   - error messages to stderr
+- `nxfiles.c`: the file manager (our own; see the comment at its top): disk
+  icons on the desktop (Nugget, the RAM disk /tmp, Mac floppies, the Trash),
+  folder windows, double-click to open or run, drag to copy, move, delete or
+  eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
+  drawn from shapes in the code.
+- `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
+  floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps
-  nxterm, nxclock, nxcalc, nxmine, nxedit and nxstart (the launcher),
-  as bFLT programs linked against BusyBox's thread-free uClibc.
+  nxfiles, nxterm, nxclock, nxcalc, nxmine and nxedit, as bFLT programs
+  linked against BusyBox's thread-free uClibc. /apps on the desktop disk
+  links them under their own names (Terminal, Clock ...).
 - `mwconfig.nugget`: the Microwindows feature settings.
 - `m68kmem.S`: a 68000 `memcpy`, linked into every program ahead of
   uClibc's (whose generic one merges unaligned longwords with shifts).
@@ -45,8 +54,9 @@ console, type `desktop`; the Start window's "quit" comes back to the shell.
   in `~/work/nanox` in the build container and installs into the desktop root.
 - `desktop`: the script that starts it all.
 
-Memory is what limits it: with the server, the clock and a terminal
-running, about 250 KB is available (the kernel keeps only 48 KB in reserve,
+Memory is what limits it, and the root filesystem is held in RAM, so every
+program on the disk costs its size whether it runs or not. With the server
+and the file manager running (a floppy mounted), about 260 KB is available (the kernel keeps only 48 KB in reserve,
 its tty buffers are 1 KB and TCP's metrics hash 16 slots; see the kernel
 patch). The kernel needs `CONFIG_UNIX` (the apps talk
 to the server over /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped

@@ -1,0 +1,4 @@
+#!/bin/sh
+# quitdesktop: end the desktop (the file manager quits, then desktop stops
+# the server and comes back to the console).
+kill -TERM $(pidof nxfiles) 2>/dev/null

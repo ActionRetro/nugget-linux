@@ -4,6 +4,11 @@
 -- 3 a frame) and then set the button to B (1 = down).
 dofile("boot-linux.lua")
 dofile("screenshot.lua")
+-- MACPLUS_FLOP1 / MACPLUS_FLOP2: floppies inserted after boot (fd.lua)
+if os.getenv("MACPLUS_FLOP1") or os.getenv("MACPLUS_FLOP2") then
+	macplus_gui = true
+	dofile("fd.lua")
+end
 local function field(port)
 	for name, f in pairs(manager.machine.ioport.ports[port].fields) do return f end
 end
@@ -15,7 +20,7 @@ end
 local x, y, i, cur = 0, 0, 1, nil
 local function clamp(v) return math.max(-3, math.min(3, v)) end
 macplus_gui_sub = emu.add_machine_frame_notifier(function()
-	local t = manager.machine.time.seconds
+	local t = manager.machine.time:as_double()
 	if not cur and steps[i] and t >= steps[i].t then
 		cur = { dx = steps[i].dx, dy = steps[i].dy, b = steps[i].b }
 		i = i + 1

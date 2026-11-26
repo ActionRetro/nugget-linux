@@ -12,7 +12,7 @@ macplus_after_reset = f ~= nil
 if f then f:close() end
 -- MACPLUS_NO_KERNEL=1: the Mac boots a floppy in flop1 by itself (fdtest.sh
 -- MACPLUS_BOOT_FLOP) instead of having the kernel loaded into RAM.
-if not macplus_after_reset and os.getenv("MACPLUS_NO_KERNEL") ~= "1" then dofile("boot-linux.lua") end
+if not macplus_after_reset and os.getenv("MACPLUS_NO_KERNEL") ~= "1" and not macplus_gui then dofile("boot-linux.lua") end
 
 local at = tonumber(os.getenv("MACPLUS_FLOP_AT") or "4")
 

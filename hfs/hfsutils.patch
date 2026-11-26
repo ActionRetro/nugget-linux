@@ -1,0 +1,40 @@
+diff --git a/hcwd.c b/hcwd.c
+index 4c9d181..1b53a22 100644
+--- a/hcwd.c
++++ b/hcwd.c
+@@ -83,9 +83,14 @@ int hcwd_init(void)
+   mountent entry;
+   int newcur = -1;
+ 
++# if NUGGET
++  /* Nugget Linux: the root is read-only; /tmp is the writable place */
++  home = "/tmp";
++# else
+   home = getenv("HOME");
+   if (home == 0)
+     home = "";
++# endif
+ 
+   path = malloc(strlen(home) + 1 + sizeof(STATEFNAME));
+   if (path == 0)
+diff --git a/libhfs/libhfs.h b/libhfs/libhfs.h
+index a8943cb..e127555 100644
+--- a/libhfs/libhfs.h
++++ b/libhfs/libhfs.h
+@@ -73,8 +73,14 @@ typedef struct _bucket_ {
+ # define HFS_BUCKET_INUSE	0x01
+ # define HFS_BUCKET_DIRTY	0x02
+ 
+-# define HFS_CACHESZ		128
+-# define HFS_HASHSZ		32
++# if NUGGET
++/* Nugget Linux: 8 KB a volume, not 64 (the floppy driver caches a track) */
++#  define HFS_CACHESZ		16
++#  define HFS_HASHSZ		16
++# else
++#  define HFS_CACHESZ		128
++#  define HFS_HASHSZ		32
++# endif
+ # define HFS_BLOCKBUFSZ		16
+ 
+ typedef struct {

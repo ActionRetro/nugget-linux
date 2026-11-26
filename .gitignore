@@ -50,3 +50,7 @@ System.map*
 .DS_Store
 /mame/prof-cat.txt
 /mame/prof-echo.txt
+/hfs/hfsutils-3.2.6/
+/hfs/download/
+/hfs/test/
+/mame/prof-*.txt

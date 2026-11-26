@@ -1794,7 +1794,7 @@ index bc31c08..d3add03 100644
  		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
  		if (ep == NULL)
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..18f8ff0 100644
+index 3455994..99478ed 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -449,7 +449,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
@@ -1832,7 +1832,33 @@ index 3455994..18f8ff0 100644
  	GsRealizeWindow(wp, GR_FALSE);
  
  	SERVER_UNLOCK();
-@@ -3001,9 +3011,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -2625,6 +2635,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
+ 
+ 	SERVER_LOCK();
+ 
++#if NUGGET
++	/*
++	 * An inverted rectangle on the desktop, over the windows: a drag or
++	 * resize outline (the window manager's, the file manager's). Drawn as
++	 * on the Mac, through the desktop's grey pattern (nx_outline).
++	 */
++	if (id == GR_ROOT_WINDOW_ID) {
++		GR_GC *gcp = GsFindGC(gc);
++
++		if (gcp && (gcp->mode & ~GR_MODE_EXCLUDECHILDREN) == GR_MODE_XOR &&
++		    (gcp->mode & GR_MODE_EXCLUDECHILDREN)) {
++			extern void nx_outline(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h);
++
++			nx_outline(x, y, width, height);
++			SERVER_UNLOCK();
++			return;
++		}
++	}
++#endif
+ 	switch (GsPrepareDrawing(id, gc, &dp)) {
+ 	case GR_DRAW_TYPE_WINDOW:
+ 	case GR_DRAW_TYPE_PIXMAP:
+@@ -3001,9 +3030,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
@@ -2061,22 +2087,10 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..5255fe9 100644
+index 27dcbe8..b0001e8 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
-@@ -9,6 +9,11 @@
- #include "nano-X.h"
- #include "nxdraw.h"
- #include "nanowm.h"
-+#if NUGGET
-+/* every GrRect here is a drag/resize outline: the Mac's grey one (devdraw.c) */
-+void nx_outline(GR_COORD x, GR_COORD y, GR_SIZE w, GR_SIZE h);
-+#define GrRect(wid, gc, x, y, w, h)	nx_outline((x), (y), (w), (h))
-+#endif
- 
- static void set_resize_cursor(int wid);
- 
-@@ -42,7 +47,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
+@@ -42,7 +42,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
  	return GR_FALSE;
  }
  
@@ -2089,19 +2103,19 @@ index 27dcbe8..5255fe9 100644
 +	wm_paint_ncarea(window, 1);
 +}
 +
- void wm_redraw_ncarea(win *window)
++void wm_redraw_ncarea(win *window)
 +{
 +	wm_paint_ncarea(window, 0);
 +}
 +
 +static void wm_paint_ncarea(win *window, int onlyifchanged)
 +#else
-+void wm_redraw_ncarea(win *window)
+ void wm_redraw_ncarea(win *window)
 +#endif
  {
  	GR_WINDOW_INFO info;
  	GR_WM_PROPERTIES props;
-@@ -74,7 +96,15 @@ void wm_redraw_ncarea(win *window)
+@@ -74,7 +91,15 @@ void wm_redraw_ncarea(win *window)
   	 	 */
   		//if(active)
   			//GrRaiseWindow(window->wid);			// FIXME
@@ -2117,7 +2131,7 @@ index 27dcbe8..5255fe9 100644
  	}
  
  	/* free title returned from GrGetWMProperties*/
-@@ -127,7 +157,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -127,7 +152,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	    (GR_WM_PROPS_CAPTION|GR_WM_PROPS_CLOSEBOX)) {
  
  		/* Get close box rect*/
@@ -2126,7 +2140,7 @@ index 27dcbe8..5255fe9 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -153,10 +183,18 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -153,10 +178,18 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  		GrSetFocus(window->wid);
  
  	/* check for corner resize */
@@ -2145,7 +2159,7 @@ index 27dcbe8..5255fe9 100644
  
  	if (PtInRect(&r,event->x, event->y)
  	   && !(info.props & GR_WM_PROPS_NORESIZE) && !(cinfo.props & GR_WM_PROPS_NORESIZE)) {
-@@ -280,7 +318,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -280,7 +313,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
  		/* Get close box rect*/
@@ -2154,7 +2168,7 @@ index 27dcbe8..5255fe9 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -309,7 +347,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -309,7 +342,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  
  	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
@@ -2163,7 +2177,7 @@ index 27dcbe8..5255fe9 100644
  	  GrDestroyGC(gc);
  #endif
  	  free(window->data);
-@@ -371,10 +409,18 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+@@ -371,10 +404,18 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
  
  #if !NO_CORNER_RESIZE
  	/* check corner resize cursor on/off*/
@@ -2182,7 +2196,7 @@ index 27dcbe8..5255fe9 100644
  	if (PtInRect(&r,event->x, event->y))
  		set_resize_cursor(window->wid);
  	else
-@@ -417,10 +463,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
+@@ -417,10 +458,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
  		return;
  
  	/* check for corner resize */
@@ -2202,22 +2216,10 @@ index 27dcbe8..5255fe9 100644
  		set_resize_cursor(window->wid);
  #endif
 diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
-index 9214904..5444d57 100644
+index 9214904..e37c1b6 100644
 --- a/src/nanox/wmclients.c
 +++ b/src/nanox/wmclients.c
-@@ -9,6 +9,11 @@
- #include "nano-X.h"
- #include "nxdraw.h"
- #include "nanowm.h"
-+#if NUGGET
-+/* every GrRect here is a drag/resize outline: the Mac's grey one (devdraw.c) */
-+void nx_outline(GR_COORD x, GR_COORD y, GR_SIZE w, GR_SIZE h);
-+#define GrRect(wid, gc, x, y, w, h)	nx_outline((x), (y), (w), (h))
-+#endif
- 
- /*
-  * A new client window has been mapped, so we need to reparent and decorate it.
-@@ -84,6 +89,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -84,6 +84,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
  		xoffset = 0;
  		yoffset = 0;
  	}
@@ -2226,7 +2228,7 @@ index 9214904..5444d57 100644
  	if (style & GR_WM_PROPS_CAPTION) {
  		height += CYCAPTION;
  		yoffset += CYCAPTION;
-@@ -120,6 +127,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -120,6 +122,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
  	}
  #endif
  	/* create container window*/
@@ -2235,7 +2237,7 @@ index 9214904..5444d57 100644
  	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
  		0, LTGRAY, BLACK);
  	window.wid = pid;
-@@ -413,6 +422,8 @@ wm_client_window_resize(win *window)
+@@ -413,6 +417,8 @@ wm_client_window_resize(win *window)
  		width = winfo.width;
  		height = winfo.height;
  	}

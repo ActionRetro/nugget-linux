@@ -5,7 +5,7 @@
 #   MACPLUS_SHOTS=t,t MACPLUS_MOUSE_SCRIPT="T:DX:DY:B ..." ./guitest.sh SECS 'cmd' ...
 # Screenshots land in shot-T.png.
 cd "$(dirname "$0")"
-rm -f shot-*.pbm shot-*.png
+rm -f shot-*.pbm shot-*.png fdtest/.reset-done
 python3 serial-bridge.py --log serial.log --idle 600 --char-delay 0.005 "${@:2}" > bridge.out 2>&1 &
 BR=$!
 sleep 1

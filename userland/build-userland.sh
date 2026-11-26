@@ -79,11 +79,17 @@ echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # disk 2 the same plus Nano-X (desktop/build-desktop.sh). /etc/disk2 says
 # which one booted.
 if [ -n "$NET" ]; then
+  /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
   echo net > $R/etc/disk2
   D=$W/rootfs-desktop
   rm -rf $D && cp -a $R $D
+  # the root is held in RAM: the file manager has HFS built in, so the
+  # desktop disk goes without the command-line HFS tools (111 KB)
+  for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol; do
+    rm -f $D/bin/$t
+  done
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it from its Start window.'" $D/etc/inittab
+  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in the apps folder.'" $D/etc/inittab
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi
