@@ -10,8 +10,8 @@
  * ends when no move changes the board. N, or the New Game button, starts
  * again.
  *
- * Tiles: small numbers on white, larger on the desktop's grey, the largest
- * white on black.
+ * The board is the desktop's grey, its squares white and outlined; tiles:
+ * small numbers on white, larger on grey, the largest white on black.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -129,19 +129,26 @@ static void new_game(void)
 	add_tile();
 }
 
-/* the desktop's 50% grey over a rectangle (even x and y) */
+/* the desktop's 50% grey over a rectangle (even x and y), in bitmaps
+ * that fit Nano-X's 2 KB requests */
 static void grey(int x, int y, int w, int h)
 {
-	static GR_BITMAP pat[4 * CELL];
-	int words = (w + 15) / 16, i, j;
+	static GR_BITMAP pat[900];
+	int words = (w + 15) / 16, rows = 900 / words, i, j;
 
-	for (i = 0; i < h; i++)
-		for (j = 0; j < words; j++)
-			pat[i * words + j] = ((y + i) & 1) ? 0x5555 : 0xAAAA;
 	GrSetGCUseBackground(gc, GR_TRUE);
 	GrSetGCForeground(gc, BLACK);
 	GrSetGCBackground(gc, WHITE);
-	GrBitmap(win, gc, x, y, w, h, pat);
+	while (h > 0) {
+		int n = h < rows ? h : rows;
+
+		for (i = 0; i < n; i++)
+			for (j = 0; j < words; j++)
+				pat[i * words + j] = ((y + i) & 1) ? 0x5555 : 0xAAAA;
+		GrBitmap(win, gc, x, y, w, n, pat);
+		y += n;
+		h -= n;
+	}
 	GrSetGCUseBackground(gc, GR_FALSE);
 }
 
@@ -153,12 +160,9 @@ static void draw_tile(int i, int j)
 
 	GrSetGCForeground(gc, WHITE);
 	GrFillRect(win, gc, x, y, CELL, CELL);
-	if (!v) {			/* an empty square: a dotted outline */
+	if (!v) {			/* an empty square: white, outlined */
 		GrSetGCForeground(gc, BLACK);
-		GrPoint(win, gc, x, y);
-		GrPoint(win, gc, x + CELL - 1, y);
-		GrPoint(win, gc, x, y + CELL - 1);
-		GrPoint(win, gc, x + CELL - 1, y + CELL - 1);
+		GrRect(win, gc, x, y, CELL, CELL);
 		return;
 	}
 	snprintf(s, sizeof(s), "%d", v);
@@ -210,8 +214,7 @@ static void draw_all(void)
 	int i, j;
 
 	draw_top();
-	GrSetGCForeground(gc, WHITE);
-	GrFillRect(win, gc, 0, TOP, W, W);
+	grey(0, TOP, W, W);		/* the board: grey between the squares */
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
 			draw_tile(i, j);
