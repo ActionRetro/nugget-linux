@@ -2505,7 +2505,7 @@ index 000000000..23c4b03c5
 +	;
 diff --git a/arch/m68k/68000/macplus/prof.c b/arch/m68k/68000/macplus/prof.c
 new file mode 100644
-index 000000000..e4ccf7241
+index 000000000..03880c635
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/prof.c
 @@ -0,0 +1,115 @@
@@ -2529,7 +2529,7 @@ index 000000000..e4ccf7241
 +#include <asm/processor.h>
 +#include <asm/macplus.h>
 +
-+#define NPROF	8192
++#define NPROF	3072
 +
 +static struct {
 +	unsigned long pc, base;
