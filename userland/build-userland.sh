@@ -35,7 +35,15 @@ while read -r p; do
   mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
 done < busybox.links
 ln -sf /bin/busybox $R/sbin/init
-install -m 755 $U/fetch $R/bin/fetch
+# fetch: C (it was a shell script: 17 s in MAME; see fetch.c), built as BusyBox
+# (libgcc's divide and multiply call each other with 16-bit branches: all
+# in at once, as in desktop/Makefile.nugget), with BusyBox's small C library
+# (the toolchain's own has threads: 55 KB, against 5.5)
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
+rm -f $R/bin/fetch.gdb
+$FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # evtest: what the mouse/keyboard report (no C library, so about 1 KB)
 ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
