@@ -2063,10 +2063,18 @@ index 5f31f08..cc17177 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..0c1ad56 100644
+index 6d63bd0..94c4e4b 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
-@@ -30,6 +30,7 @@
+@@ -19,6 +19,7 @@
+  */
+ 
+ #include <stdlib.h>
++#include <stdio.h>
+ #include "uni_std.h"
+ #include "sys_time.h"
+ #include <string.h>
+@@ -30,6 +31,7 @@
  #include <sys/socket.h>
  #include <sys/select.h>
  #include <sys/un.h>
@@ -2074,7 +2082,7 @@ index 6d63bd0..0c1ad56 100644
  
  #if HAVE_SHAREDMEM_SUPPORT
  #include <sys/types.h>
-@@ -74,6 +75,9 @@
+@@ -74,6 +76,9 @@
  #if !NX_PER_CLIENT_DATA
  /* exported global data */
  int 	   nxSocket = -1;	/* The network socket descriptor */
@@ -2084,7 +2092,7 @@ index 6d63bd0..0c1ad56 100644
  LOCK_DECLARE(nxGlobalLock);	/* global lock for threads safety*/
  #if HAVE_SHAREDMEM_SUPPORT
  char *	   nxSharedMem = 0;	/* Address of shared memory segment*/
-@@ -227,6 +231,17 @@ CheckForClientData(GR_EVENT *evp)
+@@ -227,6 +232,17 @@ CheckForClientData(GR_EVENT *evp)
   *
   * @internal
   */
@@ -2102,7 +2110,7 @@ index 6d63bd0..0c1ad56 100644
  static int
  CheckBlockType(short packettype)
  {
-@@ -243,6 +258,9 @@ CheckBlockType(short packettype)
+@@ -243,6 +259,9 @@ CheckBlockType(short packettype)
  
  			/* read event and queue it for later processing*/
  			ReadBlock(&event, sizeof(event));
@@ -2112,7 +2120,7 @@ index 6d63bd0..0c1ad56 100644
  			CheckForClientData(&event);
  			QueueEvent(&event);
  		} else {
-@@ -304,6 +322,60 @@ CheckErrorEvent(GR_EVENT *ep)
+@@ -304,6 +323,60 @@ CheckErrorEvent(GR_EVENT *ep)
  	}
  }
  
@@ -2173,7 +2181,7 @@ index 6d63bd0..0c1ad56 100644
  /**
   * Open a connection to the graphics server.
   *
-@@ -396,6 +468,19 @@ GrOpen(void)
+@@ -396,6 +469,19 @@ GrOpen(void)
  		return -1;
  	}
  
@@ -2193,7 +2201,7 @@ index 6d63bd0..0c1ad56 100644
  	//setbuf(stdout, NULL);
  	//setbuf(stderr, NULL);
  
-@@ -459,6 +544,10 @@ GrClose(void)
+@@ -459,6 +545,10 @@ GrClose(void)
  #endif
  	close(nxSocket);
  	nxSocket = -1;
@@ -2204,34 +2212,25 @@ index 6d63bd0..0c1ad56 100644
  	LOCK_FREE(&nxGlobalLock);
  #if ELKS
  	GrDelay(500); /* partial raw terminal fix, allow nano-X to run to reset terminal */
-@@ -581,12 +670,26 @@ GrGetSysColor(int index)
+@@ -581,6 +671,17 @@ GrGetSysColor(int index)
  {
  	nxGetSysColorReq *req;
  	GR_COLOR color;
 +#if NUGGET
-+	/* the system colors never change: ask the server once each */
-+	static GR_COLOR cache[32];	/* GR_COLOR_*: 22 (nanowm.h MAXSYSCOLORS) */
-+	static unsigned char cached[32];
++	/* the system colors never change: the client has them (the Mac
++	 * scheme's, as the server: nxsyscolors_mac.h) -- no round trip */
++	static const GR_COLOR syscolors[] = {
++#include "nxsyscolors_mac.h"
++	};
 +
-+	if (index >= 0 && index < 32 && cached[index])
-+		return cache[index];
++	if (index >= 0 && index < (int)(sizeof(syscolors) / sizeof(syscolors[0])))
++		return syscolors[index];
++	return 0;
 +#endif
  
  	LOCK(&nxGlobalLock);
  	req = AllocReq(GetSysColor);
- 	req->index = index;
- 	if(TypedReadBlock(&color, sizeof(color),GrNumGetSysColor) == -1)
- 		color = 0;
-+#if NUGGET
-+	else if (index >= 0 && index < 32) {
-+		cache[index] = color;
-+		cached[index] = 1;
-+	}
-+#endif
- 	UNLOCK(&nxGlobalLock);
- 	return color;
- }
-@@ -632,6 +735,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+@@ -632,6 +733,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
  	UNLOCK(&nxGlobalLock);
  }
  
@@ -2339,7 +2338,7 @@ index 6d63bd0..0c1ad56 100644
  /**
   * Calculates the dimensions of a specified text string.  Uses the current font
   * and flags in the specified graphics context. The count argument can be -1
-@@ -660,6 +864,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -660,6 +862,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  
  	size = nxCalcStringBytes(str, count, flags);
  
@@ -2395,7 +2394,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReqExtra(GetGCTextSize, size);
  	req->gcid = gc;
-@@ -670,6 +923,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -670,6 +921,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  	ReadBlock(retheight, sizeof(*retheight));
  	ReadBlock(retbase, sizeof(*retbase));
  	UNLOCK(&nxGlobalLock);
@@ -2416,7 +2415,7 @@ index 6d63bd0..0c1ad56 100644
  }
  
  /**
-@@ -762,7 +1029,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+@@ -762,7 +1027,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
  	ACCESS_PER_THREAD_DATA()
  
  	LOCK(&nxGlobalLock);
@@ -2431,7 +2430,7 @@ index 6d63bd0..0c1ad56 100644
  	GrFlush();
  
  	FD_SET(nxSocket, rfds);
-@@ -818,6 +1092,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
+@@ -818,6 +1090,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
  	else {
  		if(FD_ISSET(nxSocket, rfds)) {
  			TypedReadBlock(&ev, sizeof(ev),GrNumGetNextEvent);
@@ -2441,7 +2440,7 @@ index 6d63bd0..0c1ad56 100644
  			CheckForClientData(&ev);
  			CheckErrorEvent(&ev);
  			fncb(&ev);
-@@ -1018,6 +1295,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
+@@ -1018,6 +1293,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
  			 * implementation.
  			 */
  		        TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
@@ -2451,7 +2450,7 @@ index 6d63bd0..0c1ad56 100644
  			CheckForClientData(ep);
  			CheckErrorEvent(ep);
  			return;
-@@ -1152,6 +1432,27 @@ GrCheckNextEvent(GR_EVENT *ep)
+@@ -1152,6 +1430,27 @@ GrCheckNextEvent(GR_EVENT *ep)
  		return;
  	}
  
@@ -2479,10 +2478,41 @@ index 6d63bd0..0c1ad56 100644
  	AllocReq(CheckNextEvent);
  	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
  	CheckForClientData(ep);
-@@ -1460,6 +1761,10 @@ GrNewGC(void)
+@@ -1454,12 +1753,41 @@ GR_GC_ID
+ GrNewGC(void)
+ {
+ 	GR_GC_ID    gc;
++#if NUGGET
++	/*
++	 * New GCs come NX_GCBATCH at a time (GrNumNewGCs): an app makes a
++	 * few at its start, and each was a round trip. Those not handed out
++	 * go when the client does.
++	 */
++#define NX_GCBATCH 4
++	static GR_GC_ID spare[NX_GCBATCH];
++	static int nspare;
+ 
++	LOCK(&nxGlobalLock);
++	if (!nspare) {
++		nxNewGCsReq *req = AllocReq(NewGCs);
++		GR_GC_ID got[NX_GCBATCH];
++		int i;
++
++		req->count = NX_GCBATCH;
++		if (TypedReadBlock(got, sizeof(got), GrNumNewGCs) != -1)
++			for (i = NX_GCBATCH - 1; i >= 0; i--)	/* first out first */
++				if (got[i])
++					spare[nspare++] = got[i];
++	}
++	gc = nspare ? spare[--nspare] : 0;
++	UNLOCK(&nxGlobalLock);
++#else
+ 	LOCK(&nxGlobalLock);
+ 	AllocReq(NewGC);
  	if(TypedReadBlock(&gc, sizeof(gc),GrNumNewGC) == -1)
  		gc = 0;
  	UNLOCK(&nxGlobalLock);
++#endif
 +#if NUGGET
 +	if (gc)
 +		nxGCFontSet(gc, 0);	/* the standard font */
@@ -2490,7 +2520,7 @@ index 6d63bd0..0c1ad56 100644
  	return gc;
  }
  
-@@ -1484,6 +1789,17 @@ GrCopyGC(GR_GC_ID gc)
+@@ -1484,6 +1812,17 @@ GrCopyGC(GR_GC_ID gc)
  	if(TypedReadBlock(&newgc, sizeof(newgc),GrNumCopyGC) == -1)
  		newgc = 0;
  	UNLOCK(&nxGlobalLock);
@@ -2508,7 +2538,7 @@ index 6d63bd0..0c1ad56 100644
  	return newgc;
  }
  
-@@ -1499,6 +1815,10 @@ GrDestroyGC(GR_GC_ID gc)
+@@ -1499,6 +1838,10 @@ GrDestroyGC(GR_GC_ID gc)
  {
  	nxDestroyGCReq *req;
  
@@ -2519,7 +2549,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyGC);
  	req->gcid = gc;
-@@ -2682,6 +3002,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+@@ -2682,6 +3025,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
  {
  	nxSetFontSizeExReq *req;
  
@@ -2530,7 +2560,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontSizeEx);
  	req->fontid = fontid;
-@@ -2703,6 +3027,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+@@ -2703,6 +3050,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
  {
  	nxSetFontRotationReq *req;
  
@@ -2541,7 +2571,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontRotation);
  	req->fontid = fontid;
-@@ -2725,6 +3053,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+@@ -2725,6 +3076,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
  {
  	nxSetFontAttrReq *req;
  
@@ -2552,7 +2582,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontAttr);
  	req->fontid = fontid;
-@@ -2747,6 +3079,10 @@ GrDestroyFont(GR_FONT_ID fontid)
+@@ -2747,6 +3102,10 @@ GrDestroyFont(GR_FONT_ID fontid)
  {
  	nxDestroyFontReq *req;
  
@@ -2563,7 +2593,7 @@ index 6d63bd0..0c1ad56 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyFont);
  	req->fontid = fontid;
-@@ -2767,6 +3103,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+@@ -2767,6 +3126,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
  {
  	nxSetGCFontReq *req;
  
@@ -2575,37 +2605,16 @@ index 6d63bd0..0c1ad56 100644
  	req = AllocReq(SetGCFont);
  	req->gcid = gc;
 diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
-index ae7cbe0..02335bc 100644
+index ae7cbe0..ab740e2 100644
 --- a/src/nanox/nxdraw.c
 +++ b/src/nanox/nxdraw.c
-@@ -12,6 +12,33 @@
+@@ -12,6 +12,12 @@
  /*
   * GrGetSystemColor color scheme definitions
   */ 
 +#if SCHEME_MAC
 +const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
-+	GR_RGB(128, 128, 128),  /* GR_COLOR_DESKTOP (drawn as a 50% pattern)*/
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_ACTIVECAPTION       */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_ACTIVECAPTIONTEXT   */
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_INACTIVECAPTION     */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_INACTIVECAPTIONTEXT */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_3DFRAME             */
-+	GR_RGB(  0,   0,   0),	/* GR_COLOR_BTNSHADOW           */
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_3DLIGHT             */
-+	GR_RGB(255, 255, 255), 	/* GR_COLOR_BTNHIGHLIGHT        */
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_APPWINDOW           */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_APPTEXT             */
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_BTNFACE             */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_BTNTEXT             */
-+	GR_RGB(255, 255, 255),  /* GR_COLOR_WINDOW              */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_WINDOWTEXT          */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_HIGHLIGHT           */
-+	GR_RGB(255, 255, 255),  /* GR_COLOR_HIGHLIGHTTEXT       */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_GRAYTEXT            */
-+	GR_RGB(255, 255, 255),	/* GR_COLOR_MENU                */
-+	GR_RGB(  0,   0,   0),  /* GR_COLOR_MENUTEXT            */
-+	GR_RGB(  0,   0,   0),	/* GR_COLOR_WINDOWFRAME         */
-+	GR_RGB(  0,   0,   0)   /* GR_COLOR_WINDOWFRAMELT       */
++#include "nxsyscolors_mac.h"
 +};
 +#endif
 +
@@ -2835,7 +2844,7 @@ index 658b4f7..132c781 100644
  			if ( errno == EAGAIN || errno == EINTR )
  				continue;
 diff --git a/src/nanox/nxproto.h b/src/nanox/nxproto.h
-index 3cc7679..1e5ba40 100644
+index 3cc7679..1bdef71 100644
 --- a/src/nanox/nxproto.h
 +++ b/src/nanox/nxproto.h
 @@ -36,6 +36,9 @@
@@ -2848,6 +2857,54 @@ index 3cc7679..1e5ba40 100644
  #else
  #define MAXREQUESTSZ	30000           /* max request size (65532)*/
  #define SZREQBUF        2048	        /* initial request buffer size*/
+@@ -1397,4 +1400,13 @@ typedef struct {
+ 	IDTYPE	imageid;
+ } nxDrawImagePartToFitReq;
+ 
+-#define GrTotalNumCalls         126
++#define GrNumNewGCs             126	/* Nugget Linux: count new GCs at once */
++typedef struct {
++	BYTE8	reqType;
++	BYTE8	hilength;
++	UINT16	length;
++	UINT16	count;
++	UINT16	pad;
++} nxNewGCsReq;
++
++#define GrTotalNumCalls         127
+diff --git a/src/nanox/nxsyscolors_mac.h b/src/nanox/nxsyscolors_mac.h
+new file mode 100644
+index 0000000..2eaa1dd
+--- /dev/null
++++ b/src/nanox/nxsyscolors_mac.h
+@@ -0,0 +1,27 @@
++/*
++ * The Mac scheme's system colors (GR_COLOR_*), shared by the server
++ * (nxdraw.c, nxSysColors) and the client library (client.c, Nugget Linux:
++ * GrGetSysColor answers from this, no round trip -- they never change).
++ */
++	GR_RGB(128, 128, 128),  /* GR_COLOR_DESKTOP (drawn as a 50% pattern)*/
++	GR_RGB(255, 255, 255),	/* GR_COLOR_ACTIVECAPTION       */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_ACTIVECAPTIONTEXT   */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_INACTIVECAPTION     */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_INACTIVECAPTIONTEXT */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_3DFRAME             */
++	GR_RGB(  0,   0,   0),	/* GR_COLOR_BTNSHADOW           */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_3DLIGHT             */
++	GR_RGB(255, 255, 255), 	/* GR_COLOR_BTNHIGHLIGHT        */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_APPWINDOW           */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_APPTEXT             */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_BTNFACE             */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_BTNTEXT             */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_WINDOW              */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_WINDOWTEXT          */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_HIGHLIGHT           */
++	GR_RGB(255, 255, 255),  /* GR_COLOR_HIGHLIGHTTEXT       */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_GRAYTEXT            */
++	GR_RGB(255, 255, 255),	/* GR_COLOR_MENU                */
++	GR_RGB(  0,   0,   0),  /* GR_COLOR_MENUTEXT            */
++	GR_RGB(  0,   0,   0),	/* GR_COLOR_WINDOWFRAME         */
++	GR_RGB(  0,   0,   0)   /* GR_COLOR_WINDOWFRAMELT       */
 diff --git a/src/nanox/serv.h b/src/nanox/serv.h
 index 4a9efee..2ce7d30 100644
 --- a/src/nanox/serv.h
@@ -3189,7 +3246,7 @@ index 47260c5..aa2e834 100644
  		}
  #endif /* NONETWORK */
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..94f5a14 100644
+index 1f106c0..4504502 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
 @@ -17,6 +17,7 @@
@@ -3200,7 +3257,40 @@ index 1f106c0..94f5a14 100644
  #if HAVE_SHAREDMEM_SUPPORT
  #include <sys/types.h>
  #include <sys/ipc.h>
-@@ -1924,6 +1925,54 @@ GsAcceptClient(void)
+@@ -144,6 +145,24 @@ GrNewGCWrapper(void *r)
+ 	GsWrite(current_fd, &gc, sizeof(gc));
+ }
+ 
++/*
++ * Nugget Linux: several new GCs in one round trip (the client library
++ * hands them out as GrNewGC is called; a reply is a round trip, two
++ * process switches, on the Mac Plus).
++ */
++static void
++GrNewGCsWrapper(void *r)
++{
++	nxNewGCsReq *req = r;
++	GR_GC_ID gc[16];
++	int i, n = req->count > 16 ? 16 : req->count;
++
++	for (i = 0; i < n; i++)
++		gc[i] = GrNewGC();
++	GsWriteType(current_fd, GrNumNewGCs);
++	GsWrite(current_fd, gc, n * sizeof(gc[0]));
++}
++
+ static void
+ GrCopyGCWrapper(void *r)
+ {
+@@ -1800,6 +1819,7 @@ static const struct GrFunction GrFunctions[] = {
+ 	/* 123 */ {GrCreateFontFromBufferWrapper, "GrCreateFontFromBuffer"},
+ 	/* 124 */ {GrCopyFontWrapper, "GrCopyFont"},
+ 	/* 125 */ {GrDrawImagePartToFitWrapper, "GrDrawImagePartToFit"},
++	/* 126 */ {GrNewGCsWrapper, "GrNewGCs"},
+ };
+ 
+ void
+@@ -1924,6 +1944,54 @@ GsAcceptClient(void)
  		EPRINTF("nano-X: Error accept failed (%d)\n", errno);
  		return;
  	}
@@ -3255,7 +3345,7 @@ index 1f106c0..94f5a14 100644
  	GsAcceptClientFd(i);
  }
  
-@@ -2145,6 +2194,9 @@ GsDropClient(int fd)
+@@ -2145,6 +2213,9 @@ GsDropClient(int fd)
  	GR_CLIENT *client;
  
  	if((client = GsFindClient(fd))) { /* If it exists */
@@ -3265,7 +3355,7 @@ index 1f106c0..94f5a14 100644
  		close(fd);	/* Close the socket */
  
  		GsDestroyClientResources(client);
-@@ -2174,6 +2226,147 @@ GsDropClient(int fd)
+@@ -2174,6 +2245,147 @@ GsDropClient(int fd)
  	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
  }
  
@@ -3413,7 +3503,7 @@ index 1f106c0..94f5a14 100644
  /*
   * This is a wrapper to read() which handles error conditions, and
   * returns 0 for both error conditions and no data.
-@@ -2222,6 +2415,8 @@ int GsWrite(int fd, void *buf, int c)
+@@ -2222,6 +2434,8 @@ int GsWrite(int fd, void *buf, int c)
  	return 0;
  }
  
@@ -3422,17 +3512,17 @@ index 1f106c0..94f5a14 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
-@@ -2265,7 +2460,14 @@ GsHandleClient(int fd)
+@@ -2265,7 +2479,14 @@ GsHandleClient(int fd)
  	if(req->reqType < GrTotalNumCalls) {
  		curfunc = (char *)GrFunctions[req->reqType].name;
  		/*DPRINTF("HandleClient %s\n", curfunc);*/
 +#if NUGGET
 +		/* the cursor moves between requests, however many there are */
 +		GdCursorBusy(1);
-+		GrFunctions[req->reqType].func(req);
+ 		GrFunctions[req->reqType].func(req);
 +		GdCursorBusy(0);
 +#else
- 		GrFunctions[req->reqType].func(req);
++		GrFunctions[req->reqType].func(req);
 +#endif
  	} else {
  		EPRINTF("nano-X: GsHandleClient bad function\n");

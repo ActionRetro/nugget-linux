@@ -2970,10 +2970,10 @@ index df1f6b450..b0b630047 100644
  #else
  
 diff --git a/arch/m68k/include/asm/flat.h b/arch/m68k/include/asm/flat.h
-index 46379e08c..60259b4fe 100644
+index 46379e08c..1bfe4f1f5 100644
 --- a/arch/m68k/include/asm/flat.h
 +++ b/arch/m68k/include/asm/flat.h
-@@ -6,7 +6,27 @@
+@@ -6,7 +6,28 @@
  #ifndef __M68KNOMMU_FLAT_H__
  #define __M68KNOMMU_FLAT_H__
  
@@ -2985,7 +2985,8 @@ index 46379e08c..60259b4fe 100644
 + * Relocated pointers, read and written in place: bFLT is only used without
 + * an MMU, where user memory is plain memory. (The generic versions call
 + * copy_from_user/copy_to_user, two memcpy calls per relocation, on CPUs
-+ * without efficient unaligned access such as the 68000.)
++ * without efficient unaligned access such as the 68000; get_unaligned
++ * reads an even address directly there: vdso/unaligned.h.)
 + */
 +static inline int flat_get_addr_from_rp(u32 __user *rp, u32 relval, u32 flags,
 +		u32 *addr)
@@ -4752,6 +4753,65 @@ index 640293028..50a79406a 100644
  
  /**
   *	struct pipe_buffer - a linux kernel pipe buffer
+diff --git a/include/vdso/unaligned.h b/include/vdso/unaligned.h
+index 9076483c9..83f23e609 100644
+--- a/include/vdso/unaligned.h
++++ b/include/vdso/unaligned.h
+@@ -17,6 +17,24 @@
+  * expression rather than type, a pointer is used to avoid warnings about mixing
+  * the use of 0 and NULL. The void* cast silences ubsan warnings.
+  */
++#ifdef CONFIG_M68000
++/*
++ * The 68000 reads and writes words and longs at any even address, and gcc
++ * makes these memcpys into calls (it can't know the pointer is even): a
++ * get_user() or put_user() was a memcpy call. So even addresses directly.
++ */
++#define __get_unaligned_t(type, ptr) ({					\
++	type *__get_unaligned_ctrl_type __always_unused = NULL;		\
++	__unqual_scalar_typeof(*__get_unaligned_ctrl_type) __get_unaligned_val; \
++	if (sizeof(__get_unaligned_val) == 1 || !((unsigned long)(ptr) & 1)) \
++		__get_unaligned_val =					\
++			*(const typeof(__get_unaligned_val) *)(const void *)(ptr); \
++	else								\
++		__builtin_memcpy(&__get_unaligned_val, (void *)(ptr),	\
++				 sizeof(__get_unaligned_val));		\
++	__get_unaligned_val;						\
++})
++#else
+ #define __get_unaligned_t(type, ptr) ({					\
+ 	type *__get_unaligned_ctrl_type __always_unused = NULL;		\
+ 	__unqual_scalar_typeof(*__get_unaligned_ctrl_type) __get_unaligned_val; \
+@@ -24,6 +42,7 @@
+ 			 sizeof(__get_unaligned_val));			\
+ 	__get_unaligned_val;						\
+ })
++#endif
+ 
+ /**
+  * __put_unaligned_t - write an unaligned value to memory.
+@@ -35,10 +54,21 @@
+  * behavior from approaches like type punning that require -fno-strict-aliasing
+  * in order to be correct. The void* cast silences ubsan warnings.
+  */
++#ifdef CONFIG_M68000
++#define __put_unaligned_t(type, val, ptr) do {				\
++	type __put_unaligned_val = (val);				\
++	if (sizeof(__put_unaligned_val) == 1 || !((unsigned long)(ptr) & 1)) \
++		*(type *)(void *)(ptr) = __put_unaligned_val;		\
++	else								\
++		__builtin_memcpy((void *)(ptr), &__put_unaligned_val,	\
++				 sizeof(__put_unaligned_val));		\
++} while (0)
++#else
+ #define __put_unaligned_t(type, val, ptr) do {				\
+ 	type __put_unaligned_val = (val);				\
+ 	__builtin_memcpy((void *)(ptr), &__put_unaligned_val,		\
+ 			 sizeof(__put_unaligned_val));			\
+ } while (0)
++#endif
+ 
+ #endif /* __VDSO_UNALIGNED_H */
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 index 913630c0b..77ea30250 100644
 --- a/kernel/sched/fair.c
