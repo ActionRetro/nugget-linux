@@ -2300,10 +2300,10 @@ index 000000000..e1dc130be
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..dd9ab82c0
+index 000000000..7de7cc021
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,232 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -2322,11 +2322,22 @@ index 000000000..dd9ab82c0
 + * counts and the button go to the input layer 60 times a second, from the
 + * vertical blanking interrupt (VIA CA1), which is on only while the mouse
 + * is open.
++ *
++ * With the desktop, the cursor is ours too (see asm/macplus_cursor.h): at
++ * each vertical blank the steps move it, with Nano-X's acceleration, and
++ * it's redrawn there unless the server is drawing. The server finds it
++ * through /dev/kcursor.
 + */
++#include <linux/fs.h>
 +#include <linux/init.h>
 +#include <linux/input.h>
 +#include <linux/kernel.h>
++#include <linux/miscdevice.h>
++#include <linux/uaccess.h>
 +#include <asm/macplus.h>
++#include <asm/macplus_cursor.h>
++
++#define KCURSOR		IS_ENABLED(CONFIG_INPUT_MOUSEDEV)
 +
 +#define PB_BUTTON	0x08	/* 0 = pressed */
 +#define PB_X2		0x10
@@ -2337,6 +2348,37 @@ index 000000000..dd9ab82c0
 +static s16 mouse_dx, mouse_dy;		/* steps not yet reported */
 +static bool mouse_down;
 +static bool dcd_a, dcd_b;		/* X1 and Y1 as last seen */
++static struct macplus_cursor kcur;
++
++/* Nano-X's acceleration: steps beyond thresh count scale times */
++static int accel(int d)
++{
++	int a = d < 0 ? -d : d;
++
++	if (a > kcur.thresh)
++		a = kcur.thresh + (a - kcur.thresh) * kcur.scale;
++	return d < 0 ? -a : a;
++}
++
++/* the steps move the cursor, which is redrawn unless the server is drawing */
++static void kcursor_vbl(int dx, int dy)
++{
++	struct macplus_cursor *c = &kcur;
++
++	if (!c->on)
++		return;
++	if (dx || dy) {
++		int x = c->x + accel(dx), y = c->y + accel(dy);
++
++		c->x = clamp(x, (int)c->minx, (int)c->maxx);
++		c->y = clamp(y, (int)c->miny, (int)c->maxy);
++	}
++	if (!c->busy && (!c->drawn || c->x - c->hotx != c->dx ||
++			 c->y - c->hoty != c->dy)) {
++		mpc_update(c);
++		c->kmoves++;
++	}
++}
 +
 +/*
 + * From the SCC's handler: channel 0 (A: X1) or 1 (B: Y1), its RR0 as
@@ -2380,6 +2422,29 @@ index 000000000..dd9ab82c0
 +	mouse_dx = mouse_dy = 0;
 +	macplus_hard_irq_restore(sr);
 +
++	if (KCURSOR && kcur.on) {
++		static s16 held_dx, held_dy;
++		static u8 held;
++
++		kcursor_vbl(dx, dy);
++		/*
++		 * The cursor's moved already: tell the server about motion (a
++		 * wakeup, five system calls) only every 4th frame, unless the
++		 * button's down (a drag) or changing; and when it stops, so the
++		 * server knows where it came to rest.
++		 */
++		bool moving = dx || dy;
++
++		dx += held_dx;
++		dy += held_dy;
++		if (!down && down == mouse_down && moving && ++held < 4) {
++			held_dx = dx;
++			held_dy = dy;
++			return;
++		}
++		held = 0;
++		held_dx = held_dy = 0;
++	}
 +	if (!dx && !dy && down == mouse_down)
 +		return;
 +	mouse_down = down;
@@ -2409,6 +2474,41 @@ index 000000000..dd9ab82c0
 +	macplus_scc_mouse(false, NULL, NULL);
 +}
 +
++#if KCURSOR
++/* /dev/kcursor: reading it gives the cursor's address; closing it hides it */
++static ssize_t kcursor_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	struct macplus_cursor *c = &kcur;
++
++	if (n < sizeof(c))
++		return -EINVAL;
++	if (copy_to_user(buf, &c, sizeof(c)))
++		return -EFAULT;
++	return sizeof(c);
++}
++
++static int kcursor_release(struct inode *inode, struct file *f)
++{
++	kcur.on = 0;			/* the server's gone: the screen is the console's */
++	kcur.screen = NULL;
++	kcur.drawn = 0;
++	kcur.busy = 0;
++	return 0;
++}
++
++static const struct file_operations kcursor_fops = {
++	.owner = THIS_MODULE,
++	.read = kcursor_read,
++	.release = kcursor_release,
++};
++
++static struct miscdevice kcursor_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "kcursor",
++	.fops = &kcursor_fops,
++};
++#endif
++
 +static int __init macplus_mouse_init(void)
 +{
 +	struct input_dev *dev = input_allocate_device();
@@ -2430,6 +2530,9 @@ index 000000000..dd9ab82c0
 +		return ret;
 +	}
 +	mouse_dev = dev;
++#if KCURSOR
++	misc_register(&kcursor_dev);
++#endif
 +	return 0;
 +}
 +device_initcall(macplus_mouse_init);
@@ -3027,6 +3130,180 @@ index 000000000..3f0977c60
 +#endif
 +
 +#endif /* _ASM_M68K_MACPLUS_H */
+diff --git a/arch/m68k/include/asm/macplus_cursor.h b/arch/m68k/include/asm/macplus_cursor.h
+new file mode 100644
+index 000000000..a2b157fbe
+--- /dev/null
++++ b/arch/m68k/include/asm/macplus_cursor.h
+@@ -0,0 +1,168 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
++ * the Mac's ROM does) and shared with the Nano-X server, which finds it by
++ * reading its address from /dev/kcursor (there's no MMU: the server writes
++ * it directly, with no system call).
++ *
++ * The kernel moves x, y as the mouse moves and redraws the cursor there at
++ * the next vertical blank, unless busy is set: the server sets busy while
++ * it draws on the screen (hiding the cursor itself, with the same code,
++ * where it draws over it), and clears it when it's done. So the cursor
++ * keeps moving between the server's drawing operations, however busy it is.
++ *
++ * The same file is in Nano-X (src/include/macplus_cursor.h): keep the two
++ * the same.
++ */
++#ifndef _MACPLUS_CURSOR_H
++#define _MACPLUS_CURSOR_H
++
++#define MPC_ROWS	16
++
++struct macplus_cursor {
++	volatile short busy;	/* the server is drawing: hands off the screen */
++	volatile short on;	/* the cursor is to be shown */
++	volatile short x, y;	/* the hot spot: the kernel moves it */
++	short minx, miny, maxx, maxy;	/* where x, y may go */
++	short thresh, scale;	/* acceleration (Nano-X's) */
++	short hotx, hoty, h;	/* the image: its hot spot and rows */
++	unsigned short mask[MPC_ROWS];	/* the pixels drawn, MSB leftmost */
++	unsigned short ink[MPC_ROWS];	/* of those, the ones set to 1 (black) */
++	short drawn, dx, dy;	/* on the screen, its top left at dx, dy */
++	short cur;		/* the save[] that holds what's under it */
++	unsigned char save[2][MPC_ROWS][3];
++	unsigned char *screen;	/* 1 bit per pixel, MSB leftmost */
++	short pitch, rows;	/* bytes per screen row; screen rows */
++	unsigned long kmoves;	/* moves the kernel made (for testing) */
++};
++
++/*
++ * The server marks itself busy, or done, with these: the compiler may not
++ * move its screen and cursor writes across them (the kernel reads them).
++ */
++static inline void mpc_busy(struct macplus_cursor *c)
++{
++	c->busy = 1;
++	__asm__ __volatile__("" : : : "memory");
++}
++
++static inline void mpc_done(struct macplus_cursor *c)
++{
++	__asm__ __volatile__("" : : : "memory");
++	c->busy = 0;
++}
++
++/* row r of the image at x, y: drawn (what's under it saved in sv) or put back */
++static inline void mpc_row(struct macplus_cursor *c, unsigned char *sv,
++			   int x, int y, int r, int show)
++{
++	int yy = y + r, b = x >> 3, sh = x & 7, k;
++	unsigned long m, v;
++	unsigned char *line;
++
++	if (yy < 0 || yy >= c->rows)
++		return;
++	line = c->screen + yy * c->pitch;
++	m = ((unsigned long)c->mask[r] << 8) >> sh;	/* 3 bytes, from b */
++	v = ((unsigned long)c->ink[r] << 8) >> sh;
++	for (k = 0; k < 3; k++, b++) {
++		unsigned char mb = m >> (16 - 8 * k), vb = v >> (16 - 8 * k);
++
++		if (b < 0 || b >= c->pitch || !mb)
++			continue;
++		if (show) {
++			sv[k] = line[b];
++			line[b] = (line[b] & ~mb) | (vb & mb);
++		} else
++			line[b] = (line[b] & ~mb) | (sv[k] & mb);
++	}
++}
++
++#ifdef MPC_DEBUG
++/* DEBUG: is the cursor still on the screen as drawn? the row that isn't, or -1 */
++static inline int mpc_check(struct macplus_cursor *c)
++{
++	int r, k;
++
++	for (r = 0; r < c->h; r++) {
++		int yy = c->dy + r, b = c->dx >> 3, sh = c->dx & 7;
++		unsigned long m = ((unsigned long)c->mask[r] << 8) >> sh;
++		unsigned long v = ((unsigned long)c->ink[r] << 8) >> sh;
++
++		if (yy < 0 || yy >= c->rows)
++			continue;
++		for (k = 0; k < 3; k++, b++) {
++			unsigned char mb = m >> (16 - 8 * k), vb = v >> (16 - 8 * k);
++
++			if (b >= 0 && b < c->pitch &&
++			    (c->screen[yy * c->pitch + b] & mb) != (vb & mb))
++				return r;
++		}
++	}
++	return -1;
++}
++#define MPC_CHECK(c, what) do { int _r = mpc_check(c); \
++	if (_r >= 0) MPC_DEBUG("kcursor: " what ": not on screen at %d,%d row %d cur %d\n", \
++			       (c)->dx, (c)->dy, _r, (c)->cur); } while (0)
++#else
++#define MPC_CHECK(c, what) do { } while (0)
++#endif
++
++static inline void mpc_erase(struct macplus_cursor *c)
++{
++	int r;
++
++	if (!c->drawn)
++		return;
++	MPC_CHECK(c, "erase");
++	for (r = 0; r < c->h; r++)
++		mpc_row(c, c->save[c->cur][r], c->dx, c->dy, r, 0);
++	c->drawn = 0;
++}
++
++/*
++ * Draw it where x, y say. If it's on the screen, move it in one pass down
++ * the screen: on each row the old one's pixels put back, then the new one
++ * drawn, so it never leaves the screen (that flickers). The new saves go
++ * in the other save[]: moving up, the old ones are wanted further down.
++ */
++static inline void mpc_place(struct macplus_cursor *c)
++{
++	int x = c->x - c->hotx, y = c->y - c->hoty, h = c->h, top, bot, row;
++	int nc = c->cur ^ 1;
++
++	if (c->drawn && x == c->dx && y == c->dy)
++		return;
++	if (!c->drawn) {
++		for (row = 0; row < h; row++)
++			mpc_row(c, c->save[nc][row], x, y, row, 1);
++	} else {
++		MPC_CHECK(c, "move");
++		top = c->dy < y ? c->dy : y;
++		bot = (c->dy > y ? c->dy : y) + h - 1;
++		for (row = top; row <= bot; row++) {
++			if (row >= c->dy && row < c->dy + h)
++				mpc_row(c, c->save[c->cur][row - c->dy], c->dx,
++					c->dy, row - c->dy, 0);
++			if (row >= y && row < y + h)
++				mpc_row(c, c->save[nc][row - y], x, y, row - y, 1);
++		}
++	}
++	c->cur = nc;
++	c->dx = x;
++	c->dy = y;
++	c->drawn = 1;
++}
++
++/* bring the screen up to date: shown where x, y say, or not at all */
++static inline void mpc_update(struct macplus_cursor *c)
++{
++	if (!c->screen)
++		return;
++	if (c->on)
++		mpc_place(c);
++	else
++		mpc_erase(c);
++}
++
++#endif
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
 index f5a07a70e..ad7e6e678 100644
 --- a/arch/m68k/kernel/process.c

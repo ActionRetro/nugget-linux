@@ -407,7 +407,8 @@ static void redraw_desk_icon(GR_WINDOW_ID wid);
 
 static int bar_event(GR_EVENT *ev);
 
-static int alert(const char *msg, const char *b0, const char *b1)
+/* an alert with a title in its caption ("" for none) */
+static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
 {
 	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
 	GR_WINDOW_ID wid;
@@ -417,7 +418,7 @@ static int alert(const char *msg, const char *b0, const char *b1)
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
 	 * cascade it like a new document window) */
 	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
-			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, "", GR_ROOT_WINDOW_ID,
+			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, (char *)title, GR_ROOT_WINDOW_ID,
 			    /* the frame goes there: a border round it, the
 			     * caption (19) and its line above */
 			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
@@ -490,11 +491,19 @@ static int alert(const char *msg, const char *b0, const char *b1)
 	return b1 ? (chosen == 0 ? 1 : 0) : 0;
 }
 
-/* a "please wait" note while something slow happens; 0 takes it down */
+/*
+ * A "please wait" note while something slow happens (NULL takes it down),
+ * in the Lisa's style: a black triangle, point down, "Wait" in it, and
+ * the message beside it, in a double-bordered box.
+ */
+#define WAIT_W	300
+#define WAIT_H	72
 static GR_WINDOW_ID busy_wid;
 
 static void busy(const char *msg)
 {
+	int y, tw = 48, th = 44, tx = 18, ty = (WAIT_H - 44) / 2;
+
 	if (busy_wid) {
 		GrDestroyWindow(busy_wid);
 		busy_wid = 0;
@@ -502,13 +511,38 @@ static void busy(const char *msg)
 	if (!msg)
 		return;
 	busy_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
-				 (512 - 280) / 2, (342 - 32) / 2, 280, 32, WHITE);
+				 (512 - WAIT_W) / 2, (342 - WAIT_H) / 2, WAIT_W, WAIT_H, WHITE);
 	GrMapWindow(busy_wid);
-	GrRect(busy_wid, gc, 0, 0, 280, 32);
-	GrRect(busy_wid, gc, 1, 1, 278, 30);
-	GrText(busy_wid, gc, 12, 9, (void *)msg, strlen(msg),
+	GrRect(busy_wid, gc, 0, 0, WAIT_W, WAIT_H);
+	GrRect(busy_wid, gc, 3, 3, WAIT_W - 6, WAIT_H - 6);
+	GrRect(busy_wid, gc, 4, 4, WAIT_W - 8, WAIT_H - 8);
+	/* the triangle, in one bitmap: tw wide at the top, a point at the
+	 * bottom */
+	{
+		static GR_BITMAP tri[44 * 3];	/* th rows of tw (48) bits */
+
+		for (y = 0; y < th; y++) {
+			int half = (tw / 2) * (th - 1 - y) / (th - 1), x;
+
+			for (x = 0; x < 3; x++)
+				tri[y * 3 + x] = 0;
+			for (x = tw / 2 - half; x <= tw / 2 + half && x < tw; x++)
+				tri[y * 3 + x / 16] |= 0x8000 >> (x % 16);
+		}
+		GrBitmap(busy_wid, gc, tx, ty, tw, th, tri);
+	}
+	GrSetGCForeground(gc, WHITE);
+	GrText(busy_wid, gc, tx + (tw - text_width("Wait", 4)) / 2, ty + 3, "Wait", 4,
+	       GR_TFASCII | GR_TFTOP);
+	GrSetGCForeground(gc, BLACK);
+	GrText(busy_wid, gc, tx + tw + 20, (WAIT_H - font_h) / 2, (void *)msg, strlen(msg),
 	       GR_TFASCII | GR_TFTOP);
 	GrFlush();
+}
+
+static int alert(const char *msg, const char *b0, const char *b1)
+{
+	return alert_t("", msg, b0, b1);
 }
 
 /* ---------- reading folders ---------- */
@@ -2147,7 +2181,7 @@ static void do_mitem(int i)
 		snprintf(msg, sizeof(msg), "Nugget Linux on the Macintosh Plus\n"
 			 "Linux 7.3.5 without an MMU, Nano-X, BusyBox\n\n"
 			 "Memory available: %ld KB", avail);
-		alert(msg, "OK", NULL);
+		alert_t("About", msg, "OK", NULL);
 		break;
 	}
 	case A_RESTART:

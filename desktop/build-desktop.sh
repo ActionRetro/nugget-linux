@@ -13,6 +13,8 @@ rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/nxfiles.c /desktop/nxdoubles.c $S/demos/nanox/
 cp /desktop/mwconfig.nugget $S/include/
+# the cursor the kernel draws, shared with the server (engine/devmouse.c)
+cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
 # (desktop/microwindows has our changes in place; microwindows.patch records them)
 make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR 2>&1 | grep -E "error|warning: implicit|undefined" || true
 for b in $S/bin/*; do

@@ -1128,7 +1128,7 @@ index c389e46..42af13c 100644
  #if MW_FEATURE_PALETTE
  /**
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
-index ee97b9f..2260b15 100644
+index ee97b9f..b1bbfa7 100644
 --- a/src/engine/devmouse.c
 +++ b/src/engine/devmouse.c
 @@ -157,7 +157,68 @@ MWCURSOR cursor_sm = {
@@ -1201,7 +1201,154 @@ index ee97b9f..2260b15 100644
  MWCURSOR cursor_lg = {
      11, 16, 0, 0, WHITE, BLACK,
      {
-@@ -491,6 +552,12 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
+@@ -247,6 +308,77 @@ MWCURSOR cursor_lg = {
+ 
+ #endif /* USE_SMALL_CURSOR */
+ 
++#if NUGGET
++/*
++ * The kernel draws the cursor (Nugget Linux, Mac Plus: see
++ * macplus_cursor.h), moving it at each vertical blank while we aren't
++ * drawing. kc is shared with it; NULL if there's no /dev/kcursor, and then
++ * the cursor is ours, as before.
++ */
++#include <fcntl.h>
++#include <unistd.h>
++#include "macplus_cursor.h"
++static struct macplus_cursor *kc;
++static int nx_fast_cursor(PSD psd);
++
++static short
++kc_short(MWCOORD v)
++{
++	return v < -32768 ? -32768 : v > 32767 ? 32767 : v;
++}
++
++static void
++kc_open(void)
++{
++	PSD psd = &scrdev;
++	struct macplus_cursor *c;
++	int fd;
++
++	if (!nx_fast_cursor(psd) || (fd = open("/dev/kcursor", O_RDONLY)) < 0)
++		return;
++	if (read(fd, &c, sizeof(c)) != sizeof(c)) {
++		close(fd);
++		return;
++	}
++	fcntl(fd, F_SETFD, FD_CLOEXEC);	/* kept open: closed, the cursor goes */
++	mpc_busy(c);
++	c->on = 0;
++	c->drawn = 0;
++	c->x = kc_short(xpos);
++	c->y = kc_short(ypos);
++	c->minx = kc_short(minx);
++	c->miny = kc_short(miny);
++	c->maxx = kc_short(maxx);
++	c->maxy = kc_short(maxy);
++	c->thresh = thresh;
++	c->scale = scale;
++	c->pitch = psd->pitch;
++	c->rows = psd->yvirtres;
++	c->screen = psd->addr;
++	kc = c;
++}
++
++/*
++ * The server is drawing (busy 1: the kernel leaves the screen alone) or
++ * is done for now (0: the cursor is brought up to date first).
++ */
++void
++GdCursorBusy(int busy)
++{
++	if (!kc)
++		return;
++	if (busy) {
++		mpc_busy(kc);
++		return;
++	}
++	mpc_busy(kc);		/* (it may be clear already: then, the kernel too
++				 * could be drawing it, halfway through ours) */
++	curneedsrestore = FALSE;
++	mpc_update(kc);
++	mpc_done(kc);
++}
++#endif
++
+ /**
+  * Initialize the mouse.
+  * This sets its position to (0, 0) with no boundaries and no buttons pressed.
+@@ -281,6 +413,9 @@ GdOpenMouse(void)
+ 
+ 	/* get default acceleration settings*/
+ 	mousedev.GetDefaultAccel(&scale, &thresh);
++#if NUGGET
++	kc_open();
++#endif
+ 
+ 	/* Force all mice to !RAW mode until the values are set */
+ 	mousedev.flags &= ~MOUSE_RAW;
+@@ -330,6 +465,14 @@ GdRestrictMouse(MWCOORD newminx, MWCOORD newminy, MWCOORD newmaxx,
+ 	miny = newminy;
+ 	maxx = newmaxx;
+ 	maxy = newmaxy;
++#if NUGGET
++	if (kc) {
++		kc->minx = kc_short(minx);
++		kc->miny = kc_short(miny);
++		kc->maxx = kc_short(maxx);
++		kc->maxy = kc_short(maxy);
++	}
++#endif
+ 
+ 	GdMoveMouse(xpos, ypos);
+ }
+@@ -356,6 +499,12 @@ GdSetAccelMouse(int newthresh, int newscale)
+ 		newscale = 0;
+ 	thresh = newthresh;
+ 	scale = newscale;
++#if NUGGET
++	if (kc) {
++		kc->thresh = thresh;
++		kc->scale = scale;
++	}
++#endif
+ }
+ 
+ /**
+@@ -386,6 +535,12 @@ GdMoveMouse(MWCOORD newx, MWCOORD newy)
+ 
+ 	xpos = newx;
+ 	ypos = newy;
++#if NUGGET
++	if (kc) {		/* moved by the server: the kernel's cursor too */
++		kc->x = xpos;
++		kc->y = ypos;
++	}
++#endif
+ }
+ 
+ /**
+@@ -474,6 +629,17 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
+ 	if (!(buttons & (MWBUTTON_SCROLLUP|MWBUTTON_SCROLLDN))) {
+ 
+ 		/* Move the mouse */
++#if NUGGET
++		/* the kernel moved it (with acceleration): where it is now, however
++		 * many reports there were */
++		if (kc && status == MOUSE_RELPOS) {
++			if (kc->x != xpos || kc->y != ypos) {
++				xpos = kc->x;
++				ypos = kc->y;
++				changed = TRUE;
++			}
++		} else
++#endif
+ 		if (status != MOUSE_NOMOVE)
+ 			GdMoveMouse(dx, dy);
+ 
+@@ -491,6 +657,12 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
  	return 1;
  }
  
@@ -1214,11 +1361,13 @@ index ee97b9f..2260b15 100644
  /**
   * Set the cursor position.
   *
-@@ -512,6 +579,18 @@ GdMoveCursor(MWCOORD newx, MWCOORD newy)
+@@ -512,6 +684,20 @@ GdMoveCursor(MWCOORD newx, MWCOORD newy)
  	curminy += shifty;
  	curmaxy += shifty;
  
 +#if NUGGET
++	if (kc)			/* drawn where the kernel's x, y say */
++		return;
 +	/* shown: moved in one pass, no moment without a cursor */
 +	if (curvisible == 1 && nx_fast_cursor(&scrdev)) {
 +		nx_cursor_move(&scrdev, cursavx, cursavy, cursavx2, cursavy2,
@@ -1233,7 +1382,41 @@ index ee97b9f..2260b15 100644
  	/* Restore the screen under the mouse pointer*/
  	GdHideCursor(&scrdev);
  
-@@ -560,6 +639,115 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -544,6 +730,33 @@ GdSetCursor(PMWCURSOR pcursor)
+ {
+ 	int	bytes;
+ 
++#if NUGGET
++	if (kc) {
++		/* the kernel's copy: rows of mask, and which of them are 1 */
++		unsigned short fg = GdFindColor(&scrdev, pcursor->fgcolor) ? 0xffff : 0;
++		unsigned short bg = GdFindColor(&scrdev, pcursor->bgcolor) ? 0xffff : 0;
++		int r, h = MWMIN(pcursor->height, MPC_ROWS);
++
++		mpc_busy(kc);
++		mpc_erase(kc);
++		for (r = 0; r < MPC_ROWS; r++) {
++			unsigned short m = r < h ? pcursor->mask[r] : 0;
++			unsigned short c = r < h ? pcursor->image[r] : 0;
++
++			/* a set image bit is drawn in bgcolor (as below) */
++			kc->mask[r] = m;
++			kc->ink[r] = ((c & bg) | (~c & fg)) & m;
++		}
++		kc->h = h;
++		kc->hotx = pcursor->hotx;
++		kc->hoty = pcursor->hoty;
++		curmaxx = curminx + pcursor->width - 1;
++		curmaxy = curminy + pcursor->height - 1;
++		if (kc->on)
++			mpc_place(kc);
++		return;
++	}
++#endif
+ 	GdHideCursor(&scrdev);
+ 	curmaxx = curminx + pcursor->width - 1;
+ 	curmaxy = curminy + pcursor->height - 1;
+@@ -560,6 +773,115 @@ GdSetCursor(PMWCURSOR pcursor)
  }
  
  
@@ -1349,11 +1532,17 @@ index ee97b9f..2260b15 100644
  /**
   * Draw the mouse pointer.  Save the screen contents underneath
   * before drawing. Returns previous cursor state.
-@@ -590,6 +778,12 @@ GdShowCursor(PSD psd)
+@@ -590,6 +912,18 @@ GdShowCursor(PSD psd)
  	cursavy = curminy;
  	cursavx2 = curmaxx;
  	cursavy2 = curmaxy;
 +#if NUGGET
++	if (kc) {
++		mpc_busy(kc);
++		kc->on = 1;
++		mpc_place(kc);
++		return prevcursor;
++	}
 +	if (nx_fast_cursor(psd)) {
 +		nx_cursor(psd, curminx, curminy, curmaxx, curmaxy, 1);
 +		return prevcursor;
@@ -1362,11 +1551,19 @@ index ee97b9f..2260b15 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
  #else
-@@ -653,6 +847,12 @@ GdHideCursor(PSD psd)
+@@ -653,6 +987,20 @@ GdHideCursor(PSD psd)
  
  	if(curvisible-- <= 0)
  		return prevcursor;
 +#if NUGGET
++	if (kc) {
++		if (curvisible == 0) {
++			mpc_busy(kc);
++			kc->on = 0;
++			mpc_erase(kc);
++		}
++		return prevcursor;
++	}
 +	if (nx_fast_cursor(psd)) {
 +		nx_cursor(psd, cursavx, cursavy, cursavx2, cursavy2, 0);
 +		return prevcursor;
@@ -1375,6 +1572,69 @@ index ee97b9f..2260b15 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(cursavx, cursavy, cursavy2 - cursavy + 1, cursormask);
  #else
+@@ -702,6 +1050,29 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+ {
+ 	MWCOORD temp;
+ 
++#if NUGGET
++	/* on the screen: the kernel's hands off, and the cursor away if in the way */
++	if (kc && (psd->flags & PSF_SCREEN)) {
++		mpc_busy(kc);
++		if (!kc->drawn)
++			return;
++		if (x1 > x2) {
++			temp = x1;
++			x1 = x2;
++			x2 = temp;
++		}
++		if (y1 > y2) {
++			temp = y1;
++			y1 = y2;
++			y2 = temp;
++		}
++		if (x1 > kc->dx + 15 || x2 < kc->dx || y1 > kc->dy + kc->h - 1 || y2 < kc->dy)
++			return;
++		mpc_erase(kc);
++		curneedsrestore = TRUE;
++		return;
++	}
++#endif
+ 	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
+ 		return;
+ 
+@@ -728,6 +1099,16 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+ void
+ GdEraseCursor(PSD psd)
+ {
++#if NUGGET
++	if (kc && (psd->flags & PSF_SCREEN)) {
++		mpc_busy(kc);
++		if (kc->drawn) {
++			mpc_erase(kc);
++			curneedsrestore = TRUE;
++		}
++		return;
++	}
++#endif
+ 	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
+ 		return;
+ 
+@@ -744,6 +1125,15 @@ GdEraseCursor(PSD psd)
+ void
+ GdFixCursor(PSD psd)
+ {
++#if NUGGET
++	/*
++	 * Not yet: drawing operations nest, and the outer one may draw on
++	 * where the cursor was after an inner one is done. It's put back when
++	 * the request is (GdCursorBusy), a few milliseconds at most.
++	 */
++	if (kc)
++		return;
++#endif
+ 	if (curneedsrestore && (psd->flags & PSF_SCREEN)) {
+ 		GdShowCursor(psd);
+ 		curneedsrestore = FALSE;
 diff --git a/src/engine/devpal1.c b/src/engine/devpal1.c
 index 1861554..2d35e8e 100644
 --- a/src/engine/devpal1.c
@@ -1395,10 +1655,10 @@ index 1861554..2d35e8e 100644
  };
 +#endif
 diff --git a/src/include/device.h b/src/include/device.h
-index abd632c..b471dac 100644
+index abd632c..91c19cc 100644
 --- a/src/include/device.h
 +++ b/src/include/device.h
-@@ -342,6 +342,9 @@ void	GdSetCursor(PMWCURSOR pcursor);
+@@ -342,8 +342,14 @@ void	GdSetCursor(PMWCURSOR pcursor);
  int 	GdShowCursor(PSD psd);
  int 	GdHideCursor(PSD psd);
  void	GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2);
@@ -1407,7 +1667,12 @@ index abd632c..b471dac 100644
 +#endif
  void	GdEraseCursor(PSD psd);
  void 	GdFixCursor(PSD psd);
++#if NUGGET
++void	GdCursorBusy(int busy);	/* the kernel draws the cursor while we don't */
++#endif
  void    GdSetTransform(MWTRANSFORM *);
+ 
+ extern MOUSEDEVICE mousedev;
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
 index 5f31f08..6c5d88d 100644
 --- a/src/include/nanowm.h
@@ -2064,20 +2329,26 @@ index 3455994..99478ed 100644
  		spp = GsFindPixmap(srcid);
  		if (spp)
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..db02cc9 100644
+index 47260c5..a7859c4 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
-@@ -499,6 +499,9 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -499,8 +499,15 @@ GsSelect(GR_TIMEOUT timeout)
  #if NONETWORK
  again:
  	SERVER_UNLOCK();	        /* allow other threads to run*/
 +#endif
 +#if NUGGET
 +	GsFlush();		/* replies and events out before waiting */
++	GdCursorBusy(0);	/* waiting: the kernel moves the cursor */
  #endif
  	e = select(setsize+1, &rfds, NULL, NULL, to);
++#if NUGGET
++	GdCursorBusy(1);
++#endif
  #if NONETWORK
-@@ -545,8 +548,18 @@ again:
+ 	SERVER_LOCK();
+ #endif
+@@ -545,8 +552,18 @@ again:
  
  			/* curclient may be freed in GsDropClient*/
  			curclient_next = curclient->next;
@@ -2098,7 +2369,7 @@ index 47260c5..db02cc9 100644
  		}
  #endif /* NONETWORK */
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..d8a22d7 100644
+index 1f106c0..a15f90a 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
 @@ -2145,6 +2145,9 @@ GsDropClient(int fd)
@@ -2251,6 +2522,21 @@ index 1f106c0..d8a22d7 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
+@@ -2265,7 +2394,14 @@ GsHandleClient(int fd)
+ 	if(req->reqType < GrTotalNumCalls) {
+ 		curfunc = (char *)GrFunctions[req->reqType].name;
+ 		/*DPRINTF("HandleClient %s\n", curfunc);*/
++#if NUGGET
++		/* the cursor moves between requests, however many there are */
++		GdCursorBusy(1);
+ 		GrFunctions[req->reqType].func(req);
++		GdCursorBusy(0);
++#else
++		GrFunctions[req->reqType].func(req);
++#endif
+ 	} else {
+ 		EPRINTF("nano-X: GsHandleClient bad function\n");
+ 	}
 diff --git a/src/nanox/srvutil.c b/src/nanox/srvutil.c
 index fae5bfa..bd65849 100644
 --- a/src/nanox/srvutil.c

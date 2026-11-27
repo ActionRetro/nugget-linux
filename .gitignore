@@ -54,3 +54,6 @@ System.map*
 /hfs/download/
 /hfs/test/
 /mame/prof-*.txt
+mame/hits.txt
+mame/out.txt
+mame/m.pbm
