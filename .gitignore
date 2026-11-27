@@ -57,3 +57,5 @@ System.map*
 mame/hits.txt
 mame/out.txt
 mame/m.pbm
+mame/vmlinux.dis
+mame/error.log

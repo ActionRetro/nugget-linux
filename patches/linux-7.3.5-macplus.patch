@@ -27,10 +27,10 @@ index 000000000..6d01e3a82
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..541970bb0
+index 000000000..f12747cfc
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,353 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -45,6 +45,8 @@ index 000000000..541970bb0
 +#include <linux/platform_device.h>
 +#include <linux/random.h>
 +#include <linux/timekeeping.h>
++#include <linux/math64.h>
++#include <linux/sched/clock.h>
 +#include <linux/jiffies.h>
 +#include <asm/machdep.h>
 +#include <asm/irq_regs.h>
@@ -372,6 +374,16 @@ index 000000000..541970bb0
 +	return 0;
 +}
 +late_initcall(macplus_seed_random);
++
++/*
++ * The scheduler's clock: jiffies in nanoseconds, as the default, but a
++ * 32x32 multiply -- the default's (u64) cast makes it a 64-bit library
++ * multiply, and the scheduler asks several times a switch.
++ */
++unsigned long long notrace sched_clock(void)
++{
++	return mul_u32_u32(jiffies - INITIAL_JIFFIES, NSEC_PER_SEC / HZ);
++}
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
 index 000000000..2831336fc
@@ -2919,10 +2931,10 @@ index 000000000..391edca1a
 +CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
 +CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
 diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
-index df1f6b450..1112f32ee 100644
+index df1f6b450..b0b630047 100644
 --- a/arch/m68k/include/asm/div64.h
 +++ b/arch/m68k/include/asm/div64.h
-@@ -3,6 +3,29 @@
+@@ -3,6 +3,33 @@
  #define _M68K_DIV64_H
  
  #ifdef CONFIG_CPU_HAS_NO_MULDIV64
@@ -2948,6 +2960,10 @@ index df1f6b450..1112f32ee 100644
 +	return ((u64)hh << 32) | lo;
 +}
 +#define mul_u32_u32 mul_u32_u32
++
++/* a 68000 version, quick for 16-bit divisors (arch/m68k/lib/div64.c) */
++extern uint32_t __div64_32(uint64_t *dividend, uint32_t divisor);
++#define __div64_32 __div64_32
 +
  #include <asm-generic/div64.h>
  #else
@@ -3461,17 +3477,88 @@ index f724875b1..e0c44fdcb 100644
  
  #ifdef CONFIG_UCDIMM
 diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
-index 15278a952..c1575e683 100644
+index 15278a952..1697b0961 100644
 --- a/arch/m68k/lib/Makefile
 +++ b/arch/m68k/lib/Makefile
 @@ -9,6 +9,7 @@ lib-y	:= memcpy.o memset.o memmove.o
  lib-$(CONFIG_MMU) += uaccess.o
  lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += mulsi3.o divsi3.o udivsi3.o
  lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += modsi3.o umodsi3.o
-+obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += muldi3.o
++obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += muldi3.o div64.o
  
  ifndef CONFIG_GENERIC_CSUM
  lib-y	+= checksum.o
+diff --git a/arch/m68k/lib/div64.c b/arch/m68k/lib/div64.c
+new file mode 100644
+index 000000000..47556d27d
+--- /dev/null
++++ b/arch/m68k/lib/div64.c
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * 64 by 32 bit division (do_div) for the 68000, which has no 64-bit
++ * divide: a divisor that fits in 16 bits -- the scheduler's load weights,
++ * divided by on every wakeup -- takes four divu.w (32 by 16), long
++ * division a 16-bit digit at a time. The generic version subtracts a bit
++ * at a time, up to 64 times, each a 64-bit compare and subtract: several
++ * milliseconds a wakeup on a 7.8 MHz 68000. Larger divisors still go that
++ * way.
++ */
++#include <linux/export.h>
++#include <linux/types.h>
++#include <asm/div64.h>
++
++/* x / d, with the quotient known to fit in 16 bits: it, and the remainder */
++static inline u32 divu16(u32 x, u16 d, u32 *rem)
++{
++	asm("divu.w %2,%0" : "=d" (x) : "0" (x), "d" (d));
++	*rem = x >> 16;
++	return x & 0xffff;
++}
++
++uint32_t notrace __div64_32(uint64_t *n, uint32_t base)
++{
++	uint64_t rem = *n;
++
++	if (base <= 0xffff) {
++		u32 hi = rem >> 32, lo = rem, r, q3, q2, q1, q0;
++
++		/* each step's remainder is under base: its quotient fits */
++		q3 = divu16(hi >> 16, base, &r);
++		q2 = divu16(r << 16 | (hi & 0xffff), base, &r);
++		q1 = divu16(r << 16 | lo >> 16, base, &r);
++		q0 = divu16(r << 16 | (lo & 0xffff), base, &r);
++		*n = (uint64_t)(q3 << 16 | q2) << 32 | (q1 << 16 | q0);
++		return r;
++	}
++
++	/* the generic way (lib/math/div64.c) */
++	{
++		uint64_t b = base, res = 0, d = 1;
++		uint32_t high = rem >> 32;
++
++		if (high >= base) {
++			high /= base;
++			res = (uint64_t)high << 32;
++			rem -= (uint64_t)(high * base) << 32;
++		}
++		while ((int64_t)b > 0 && b < rem) {
++			b = b + b;
++			d = d + d;
++		}
++		do {
++			if (rem >= b) {
++				rem -= b;
++				res += d;
++			}
++			b >>= 1;
++			d >>= 1;
++		} while (d);
++		*n = res;
++		return rem;
++	}
++}
++EXPORT_SYMBOL(__div64_32);
 diff --git a/arch/m68k/lib/memcpy.c b/arch/m68k/lib/memcpy.c
 index c1e2dfb20..4f80b0ab9 100644
 --- a/arch/m68k/lib/memcpy.c
@@ -4481,7 +4568,7 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 913630c0b..9932b796a 100644
+index 913630c0b..77ea30250 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
 @@ -82,8 +82,20 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
@@ -4505,6 +4592,33 @@ index 913630c0b..9932b796a 100644
  
  __read_mostly unsigned int sysctl_sched_migration_cost	= 500000UL;
  
+@@ -6059,9 +6071,25 @@ static inline void util_est_update(struct sched_entity *se)
+ /* Update task and its cfs_rq load average */
+ static inline void update_load_avg(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+ {
+-	u64 now = cfs_rq_clock_pelt(cfs_rq);
++	u64 now;
+ 	int decayed;
+ 
++#ifdef CONFIG_MACPLUS
++	/*
++	 * Mac Plus: one CPU, no cpufreq, no group scheduling: nothing here
++	 * uses the load averages (EEVDF itself goes by weight), and keeping
++	 * them -- 64-bit multiplies and decays at every enqueue, dequeue and
++	 * tick -- was most of the cost of a wakeup on the 68000 (a pipe round
++	 * trip: 30 ms). Only the attach state is kept.
++	 */
++	if (!se->avg.last_update_time && (flags & DO_ATTACH))
++		attach_entity_load_avg(cfs_rq, se);
++	else if (flags & DO_DETACH)
++		detach_entity_load_avg(cfs_rq, se);
++	return;
++#endif
++	now = cfs_rq_clock_pelt(cfs_rq);
++
+ 	/*
+ 	 * Track task load average for carrying it to new CPU after migrated, and
+ 	 * track group sched_entity load average for task_h_load calculation in migration
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
 index 8714425ff..e99ae402b 100644
 --- a/mm/page_alloc.c
