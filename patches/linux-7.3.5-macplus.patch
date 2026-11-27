@@ -1865,10 +1865,10 @@ index 000000000..764d24a5e
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..888a408c9
+index 000000000..8fc02a7fd
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,162 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Mac Plus floppy: the two loops that must keep pace with the disk.
@@ -1962,39 +1962,52 @@ index 000000000..888a408c9
 + * Write n bytes, starting now; the source restarts at buf every 'period'
 + * bytes (period >= n for a plain buffer, 6 to repeat a sync group).
 + * The drive and head must be selected.
-+ * Returns 0, 1 (the IWM stopped taking bytes) or 2 (underrun).
++ * Returns 0, 1 (the IWM stopped taking bytes) or 2 (underrun: a byte came
++ * too late, and the IWM stopped writing).
++ *
++ * On a real Plus the video takes RAM cycles from the 68000, and this loop's
++ * code and buffer are in RAM: it must be well inside a byte's 16 us (125
++ * clocks). The loop per byte is a load, a dbmi poll and a store (~58
++ * clocks); the restart at buf is done once per period, not tested per byte.
 + */
 +ENTRY(macplus_iwm_write_raw)
-+	moveml	%d2-%d3/%a2-%a3,%sp@-
-+	movel	%sp@(20),%a1
-+	movel	%sp@(24),%d1
-+	movel	%sp@(28),%d3
++	moveml	%d2-%d5/%a2-%a3,%sp@-
++	movel	%sp@(28),%a1		/* buf */
++	movel	%sp@(32),%d1		/* n */
++	movel	%sp@(36),%d3		/* period */
 +	movel	%a1,%a3
-+	movel	%d3,%sp@-		/* period, for reloading */
 +	lea	Q6H,%a0			/* data register, written with Q6 and Q7 on */
 +	lea	Q6L,%a2			/* handshake register, read with Q7 on */
++	movew	#IDLE_POLLS,%d4
++	movel	%d3,%d5			/* this run: period bytes, or what's left */
++	cmpl	%d1,%d5
++	bles	1f
++	movel	%d1,%d5
++1:	subl	%d5,%d1			/* %d1: bytes after this run */
 +	tstb	%a0@
 +	moveb	%a1@+,Q7H		/* Q7 on: write mode, first byte */
-+	subql	#1,%d1
-+	subql	#1,%d3
-+	bnes	.Lwbyte
-+	movel	%a3,%a1
-+	movel	%sp@,%d3
++	subqw	#1,%d5
++	bras	.Lwnext
 +.Lwbyte:
 +	moveb	%a1@+,%d0
-+	subql	#1,%d3
-+	bnes	1f
++	movew	%d4,%d2
++1:	tstb	%a2@			/* buffer free? (bit 7) */
++	dbmi	%d2,1b
++	bpls	.Lwstuck
++	moveb	%d0,%a0@
++.Lwnext:
++	dbra	%d5,.Lwbyte
++	tstl	%d1			/* more: from buf again */
++	beqs	.Lwlast
 +	movel	%a3,%a1
-+	movel	%sp@,%d3
-+1:	movew	#IDLE_POLLS,%d2
-+1:	tstb	%a2@			/* buffer free? */
-+	bmis	2f
-+	dbra	%d2,1b
-+	bras	.Lwstuck
-+2:	moveb	%d0,%a0@
-+	subql	#1,%d1
-+	bnes	.Lwbyte
++	movel	%d3,%d5
++	cmpl	%d1,%d5
++	bles	2f
++	movel	%d1,%d5
++2:	subl	%d5,%d1
++	bras	.Lwnext
 +	/* wait for the last byte to move to the shift register */
++.Lwlast:
 +	movew	#IDLE_POLLS,%d2
 +1:	moveb	%a2@,%d0
 +	bmis	2f
@@ -2005,15 +2018,18 @@ index 000000000..888a408c9
 +	beqs	.Lunder
 +	moveq	#0,%d0
 +	bras	.Lwout
-+.Lunder:
-+	moveq	#2,%d0
-+	bras	.Lwout
 +.Lwstuck:
++	moveb	%a2@,%d0		/* why: an underrun stopped it? */
 +	tstb	Q7L
++	btst	#6,%d0
++	beqs	.Lunder
 +	moveq	#1,%d0
++	bras	.Lwout
++.Lunder:
++	tstb	Q7L
++	moveq	#2,%d0
 +.Lwout:
-+	addql	#4,%sp
-+	moveml	%sp@+,%d2-%d3/%a2-%a3
++	moveml	%sp@+,%d2-%d5/%a2-%a3
 +	rts
 diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
 new file mode 100644
