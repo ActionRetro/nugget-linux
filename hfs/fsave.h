@@ -26,6 +26,9 @@ struct fsave {
 
 /* every track side formatted, bad sectors noted: 0, or -1 (f->why) */
 int fsave_format(struct fsave *f, const char *dev);
+/* read every sector, writing nothing: the unreadable ones in f->bad (sides
+ * as the disk says): 0, or -1 (f->why) */
+int fsave_check(struct fsave *f, const char *dev);
 /* the HFS volume, with the bad sectors set aside: 0, or -1 (f->why) */
 int fsave_make(struct fsave *f, const char *dev, const char *name);
 /* how it went, for after the result: the time it took and what the drive

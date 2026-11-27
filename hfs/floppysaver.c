@@ -29,7 +29,7 @@
 #define MACFD_STATUS	_IOR(2, 0x60, int)
 
 static char dev[16];
-static int drive = -1, sides, yes;
+static int drive = -1, sides, yes, check;
 static char name[28];
 static struct fsave fs;
 
@@ -109,9 +109,33 @@ static int disk_in(void)
 
 static void progress(struct fsave *f, int t)
 {
-	printf("\rFormatting: track %d of %d ", t + 1, FSAVE_TRACKS);
+	printf("\r%s: track %d of %d ", check ? "Reading" : "Formatting", t + 1, FSAVE_TRACKS);
 	if (f->nbad)
 		printf("(%d bad sector%s) ", f->nbad, f->nbad == 1 ? "" : "s");
+}
+
+/* -c: read the whole disk, write nothing, and say how it went */
+static int run_check(void)
+{
+	char how[80];
+	int k;
+
+	fs.progress = progress;
+	if (fsave_check(&fs, dev) < 0) {
+		printf("%s\n", fs.why);
+		return 1;
+	}
+	fsave_how(&fs, dev, how, sizeof(how));
+	printf("\nChecked: %s, %s.\n", fs.sides == 1 ? "400K" : "800K", how);
+	if (!fs.nbad)
+		printf("Every sector read.\n");
+	else {
+		printf("%d sector%s wouldn't read:", fs.nbad, fs.nbad == 1 ? "" : "s");
+		for (k = 0; k < fs.nbad && k < 40; k++)
+			printf(" %lu", fs.bad[k]);
+		printf("%s\n", fs.nbad > 40 ? " ..." : "");
+	}
+	return fs.nbad ? 1 : 0;
 }
 
 static int run(void)
@@ -120,11 +144,14 @@ static int run(void)
 	int ok;
 
 	if (!disk_in()) {
-		printf("Insert the disk to format in %s.\n", drive_name(drive));
+		printf("Insert the disk to %s in %s.\n", check ? "check" : "format",
+		       drive_name(drive));
 		do
 			sleep(1);
 		while (!disk_in());
 	}
+	if (check)
+		return run_check();
 	if (!sides) {
 		ask("800K (double-sided) or 400K (single-sided)? [800] ", b, sizeof(b));
 		sides = b[0] == '4' ? 1 : 2;
@@ -174,6 +201,7 @@ static int run(void)
 static int usage(void)
 {
 	printf("usage: floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]\n"
+	       "       floppysaver -c [DRIVE]   (check: read it all, write nothing)\n"
 	       "Low-level formats a floppy, sets its bad sectors aside and makes it\n"
 	       "a Mac disk. -4: 400K (single-sided), -8: 800K. DRIVE: 0 internal,\n"
 	       "1 external. -y: don't ask before erasing.\n");
@@ -192,6 +220,8 @@ int floppysaver_main(int argc, char *argv[])
 			sides = 2;
 		else if (!strcmp(argv[i], "-y"))
 			yes = 1;
+		else if (!strcmp(argv[i], "-c"))
+			check = yes = 1;
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) {
 			if (!fsave_name_ok(argv[++i])) {
 				printf("A disk's name is at most 27 characters, without \":\".\n");
@@ -229,7 +259,11 @@ int floppysaver_main(int argc, char *argv[])
 		}
 	}
 	snprintf(dev, sizeof(dev), "/dev/fd%d", drive);
-	printf("Floppy Saver: formats a floppy in %s as a Mac disk.\n", drive_name(drive));
+	if (check)
+		printf("Floppy Saver: checking the disk in %s (nothing is written).\n",
+		       drive_name(drive));
+	else
+		printf("Floppy Saver: formats a floppy in %s as a Mac disk.\n", drive_name(drive));
 	given_sides = sides;
 	given_name = name[0] != 0;
 	for (;;) {

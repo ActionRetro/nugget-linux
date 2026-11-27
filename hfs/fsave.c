@@ -23,6 +23,7 @@
 
 /* the Mac Plus driver's (arch/m68k/68000/macplus/floppy.c) */
 #define MACFD_STATUS	_IOR(2, 0x60, int)
+#define MACFD_SIDES	_IOR(2, 0x61, int)
 #define MACFD_SETSIDES	_IOW(2, 0x62, int)
 /* write errors, verify failures, read retries, unreadable sectors */
 #define MACFD_STATS	_IOR(2, 0x63, int[7])
@@ -122,6 +123,42 @@ int fsave_format(struct fsave *f, const char *dev)
 		}
 	}
 	fsync(fd);
+	close(fd);
+	return 0;
+}
+
+int fsave_check(struct fsave *f, const char *dev)
+{
+	static char one[512];
+	int fd, t, s, k, st[7];
+
+	f->nbad = 0;
+	f->why[0] = 0;
+	fd = open(dev, O_RDONLY);
+	if (fd < 0) {
+		snprintf(f->why, sizeof(f->why), "%s: %s", dev, strerror(errno));
+		return -1;
+	}
+	f->start = time(NULL);
+	memset(st, 0, sizeof(st));
+	ioctl(fd, MACFD_STATS, st);
+	memcpy(f->stats0, st, sizeof(f->stats0));
+	f->sides = 2;
+	ioctl(fd, MACFD_SIDES, &f->sides);
+	for (t = 0; t < FSAVE_TRACKS; t++) {
+		if (f->progress)
+			f->progress(f, t);
+		for (s = 0; s < f->sides; s++) {
+			unsigned long b = block_of(f->sides, t, s);
+
+			for (k = 0; k < nsect(t); k++)
+				if (lseek(fd, (b + k) * 512, SEEK_SET) != (off_t)((b + k) * 512) ||
+				    read(fd, one, 512) != 512) {
+					if (f->nbad < FSAVE_MAXBAD)
+						f->bad[f->nbad++] = b + k;
+				}
+		}
+	}
 	close(fd);
 	return 0;
 }
