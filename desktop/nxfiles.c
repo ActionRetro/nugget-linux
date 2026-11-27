@@ -1270,6 +1270,7 @@ static void redraw_pending(void)
 /* NugEdit's and FloppySaver's requests come here (see the requests, below) */
 #define REQ_FIFO	"/tmp/.nxfiles"
 static int has_drive(int drive);
+int floppysaver_main(int argc, char *argv[]);	/* /hfs/floppysaver.c */
 
 /* ---------- FloppySaver, the app ---------- */
 
@@ -3294,9 +3295,12 @@ int main(int argc, char **argv)
 	GR_FONT_INFO fi;
 	int i;
 
-	/* run as FloppySaver (a link to us): that app, not the desktop */
+	/* run as FloppySaver (a link to us): that app, not the desktop; as
+	 * floppysaver, the command (/hfs/floppysaver.c) */
 	if (strstr(argv[0], "FloppySaver"))
 		return saver_app();
+	if (strstr(argv[0], "floppysaver"))
+		return floppysaver_main(argc, argv);
 
 	if (GrOpen() < 0) {
 		fprintf(stderr, "nxfiles: no Nano-X server\n");

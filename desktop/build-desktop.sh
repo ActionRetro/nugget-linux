@@ -12,7 +12,7 @@ S=$W/nanox
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c $S/demos/nanox/
-cp /hfs/fsave.c /hfs/fsave.h $S/demos/nanox/	# Floppy Saver's work (Disk menu)
+cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/
 # the cursor the kernel draws, shared with the server (engine/devmouse.c)
 cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
@@ -27,6 +27,7 @@ install -m 755 /desktop/quitdesktop $R/bin/quitdesktop
 # FloppySaver: the file manager run under that name (its code runs in place:
 # a link costs no RAM, a program of its own would hold a second libhfs)
 ln -sf nxfiles $R/bin/FloppySaver
+ln -sf nxfiles $R/bin/floppysaver	# the command, as on the networking disk
 # /apps: the desktop's programs, under their own names (the file manager's
 # Applications)
 mkdir -p $R/apps

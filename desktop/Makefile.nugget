@@ -68,8 +68,8 @@ bin/nano-X: $(SERVER)
 
 # the file manager: with libhfs, from the hfsutils build (hfs/build-hfs.sh)
 HFS = /home/build/work/hfsutils/libhfs
-demos/nanox/nxfiles.o demos/nanox/fsave.o: CFLAGS += -I$(HFS)
-bin/nxfiles: demos/nanox/nxfiles.o demos/nanox/fsave.o lib/libnano-X.a m68kmem.o $(HFS)/libhfs.a
+demos/nanox/nxfiles.o demos/nanox/fsave.o demos/nanox/floppysaver.o: CFLAGS += -I$(HFS)
+bin/nxfiles: demos/nanox/nxfiles.o demos/nanox/fsave.o demos/nanox/floppysaver.o lib/libnano-X.a m68kmem.o $(HFS)/libhfs.a
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 12288 $@ >/dev/null
