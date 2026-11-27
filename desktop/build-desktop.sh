@@ -27,7 +27,7 @@ install -m 755 /desktop/quitdesktop $R/bin/quitdesktop
 # Applications)
 mkdir -p $R/apps
 for a in "Terminal:nxterm" "Clock:nxclock" "Calculator:nxcalc" "Landmine:nxmine" \
-         "NugEdit:nugedit" "Doubles:nxdoubles" "Quit Desktop:quitdesktop"; do
+         "NugEdit:nugedit" "Doubles:nxdoubles" "Floppy Saver:floppysaver" "Quit Desktop:quitdesktop"; do
   ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
 done
 ls -l $S/bin | grep -v gdb | awk 'NR>1 {printf "%s %s, ", $9, $5} END {print ""}'

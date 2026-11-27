@@ -1121,15 +1121,23 @@ static void mount_floppy(int i)
 	show_vol(i);
 }
 
+/* a drive floppysaver is using (its pid): left alone till it's done */
+static pid_t held_by[2];
+
 static void poll_floppies(void)
 {
 	int i;
 
 	for (i = 2; i < NVOL; i++) {
-		int fd;
+		int fd, d = vols[i].drive;
 
 		if (vols[i].state != VS_EMPTY)
 			continue;
+		if (held_by[d]) {
+			if (kill(held_by[d], 0) == 0)
+				continue;
+			held_by[d] = 0;		/* it's gone without saying */
+		}
 		fd = open(dev_of(vols[i].drive), O_RDONLY);
 		if (fd < 0)
 			continue;	/* empty */
@@ -1523,13 +1531,24 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 {
 	static GR_CURSOR_ID watch_cid;
 	char real[64];
+	const char *base;
 	ssize_t rl = readlink(prog, real, sizeof(real) - 1);
 
-	/* Quit Desktop (Apps): done here, as from the triangle menu */
 	real[rl > 0 ? rl : 0] = 0;
-	if (!arg && (!strcmp(real, "/bin/quitdesktop") || strstr(prog, "quitdesktop"))) {
-		quitting = 1;
-		return;
+	base = strrchr(rl > 0 ? real : prog, '/');
+	base = base ? base + 1 : (rl > 0 ? real : prog);
+	if (!arg) {
+		/* Quit Desktop (Apps): done here, as from the triangle menu
+		 * (the script mightn't get the memory to start) */
+		if (!strcmp(base, "quitdesktop")) {
+			quitting = 1;
+			return;
+		}
+		/* desktop programs run as they are, others in a terminal */
+		if (strncmp(base, "nx", 2) && strcmp(base, "nugedit")) {
+			arg = prog;
+			prog = "/bin/nxterm";
+		}
 	}
 
 	watch_end();
@@ -1611,20 +1630,7 @@ static void open_item(Win *w, int i)
 		      "not on Nugget Linux.", "OK", NULL);
 		break;
 	case K_APP: {
-		char real[260], *base;
-		ssize_t n = readlink(p, real, sizeof(real) - 1);
-
-		real[n > 0 ? n : 0] = 0;
-		base = strrchr(n > 0 ? real : p, '/');
-		base = base ? base + 1 : (n > 0 ? real : p);
-		/* desktop programs run as they are, others in a terminal */
-		if (!strcmp(base, "quitdesktop"))
-			quitting = 1;	/* (as the script would ask: but it
-					 * mightn't get the memory to start) */
-		else if (!strncmp(base, "nx", 2) || !strncmp(w->path, "/apps", 5))
-			launch(p, NULL, ix, iy, 32, 32);
-		else
-			launch("/bin/nxterm", p, ix, iy, 32, 32);
+		launch(p, NULL, ix, iy, 32, 32);	/* (in a terminal, or not) */
 		break;
 	}
 	case K_TEXT:
@@ -2014,6 +2020,9 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  *      creator, a new one is TEXT (Mac line ends)
  *   R  a file on the RAM disk changed: redraw (no answer)
  *   C  it was asked to close (close_editors) and the user chose Cancel
+ * And from floppysaver, "C\tPID\tDRIVE":
+ *   U  let go of the drive (unmounted, not looked at) while it formats
+ *   M  done: look at the drive again (no answer)
  */
 #define REQ_FIFO	"/tmp/.nxfiles"
 static int req_fd = -1;
@@ -2065,6 +2074,24 @@ static void req_one(char *line)
 	if (f[0][0] == 'C') {
 		editor_kept = 1;	/* see close_editors */
 		return;
+	}
+	if ((f[0][0] == 'U' || f[0][0] == 'M') && nf >= 3) {
+		int d = atoi(f[2]) ? 1 : 0, i = 2 + d;
+
+		if (f[0][0] == 'M') {
+			held_by[d] = 0;
+			poll_floppies();
+			return;
+		}
+		if (vols[i].hv) {
+			close_vol_wins(i);
+			hfs_umount(vols[i].hv);	/* (its changes out first) */
+			vols[i].hv = NULL;
+		}
+		vols[i].state = VS_EMPTY;
+		hide_vol(i);
+		held_by[d] = atoi(f[1]);
+		goto answer;
 	}
 	if (f[0][0] != 'V' && (nf < 4 || (vi = req_vol(f[2], f[3], why, sizeof(why))) < 0))
 		goto answer;

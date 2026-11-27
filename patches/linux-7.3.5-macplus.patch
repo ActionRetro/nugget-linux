@@ -627,19 +627,24 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..b5686edf7
+index 000000000..2004bede1
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,951 @@
+@@ -0,0 +1,1031 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * Mac Plus floppy driver: 800K GCR disks in the internal (fd0) and
-+ * external (fd1) Sony drives, through the IWM.
++ * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
++ * and external (fd1) Sony drives, through the IWM.
 + *
 + * Character devices, not block devices: the block layer doesn't fit on the
-+ * boot floppy. /dev/fdN is the disk as 1600 512-byte blocks in the usual
-+ * order (track, then side, then sector), the same as an 800K .dsk image,
-+ * so dd and a shell script are enough to copy a disk.
++ * boot floppy. /dev/fdN is the disk as 1600 512-byte blocks (800 for a
++ * 400K disk) in the usual order (track, then side, then sector), the same
++ * as a .dsk image, so dd and a shell script are enough to copy a disk.
++ *
++ * 400K or 800K: what the disk's sector headers say (their format byte),
++ * looked at when it's first used after an open; a blank disk is 800K.
++ * Opening for writing with O_TRUNC (dd of=..., a shell's >) makes it 800K
++ * whatever it was; MACFD_SETSIDES chooses (floppysaver).
 + *
 + * Reading: with interrupts masked, capture the sectors as they pass under
 + * the head, each into its own slot, for up to about two revolutions (one
@@ -694,11 +699,9 @@ index 000000000..b5686edf7
 +
 +#define NDRIVES		2
 +#define TRACKS		80
-+#define SIDES		2
 +#define MAXSECT		12
-+#define DISK_BLOCKS	1600
-+#define DISK_BYTES	(DISK_BLOCKS * 512)
 +#define FORMAT_800K	0x22	/* double-sided, 2:1 interleave */
++#define FORMAT_400K	0x02	/* single-sided, 2:1 interleave */
 +#define SECT_LEN	752	/* bytes per sector as written */
 +#define WBUF_LEN	(MAXSECT * SECT_LEN + 32)
 +/* > 1 revolution: 8 bytes per 16 us at 394 rpm in zone 0 is 9500 bytes */
@@ -729,6 +732,9 @@ index 000000000..b5686edf7
 +
 +struct fd_drive {
 +	bool present;
++	int sides;		/* the disk's: 2 (800K) or 1 (400K) */
++	bool sides_known;	/* looked at (or chosen) since the open */
++	int fmt_seen;		/* the last header's format byte, -1 none */
 +	int track;		/* where the head is; -1 = unknown */
 +	int users;
 +	struct miscdevice misc;
@@ -759,18 +765,24 @@ index 000000000..b5686edf7
 +	return MAXSECT - track / 16;
 +}
 +
++static unsigned int disk_bytes(int unit)
++{
++	return drives[unit].sides * 800 * 512;
++}
++
 +/* Block number -> track, side, sector */
-+static void geometry(unsigned int block, int *track, int *side, int *sector)
++static void geometry(int sides, unsigned int block, int *track, int *side,
++		     int *sector)
 +{
 +	int zone = 0, spt = MAXSECT;
 +
-+	while (block >= 16 * SIDES * spt) {
-+		block -= 16 * SIDES * spt;
++	while (block >= 16 * sides * spt) {
++		block -= 16 * sides * spt;
 +		zone++;
 +		spt--;
 +	}
-+	*track = zone * 16 + block / (SIDES * spt);
-+	*side = (block / spt) % SIDES;
++	*track = zone * 16 + block / (sides * spt);
++	*side = (block / spt) % sides;
 +	*sector = block % spt;
 +}
 +
@@ -1008,7 +1020,8 @@ index 000000000..b5686edf7
 +}
 +
 +/* One sector as written: SECT_LEN bytes. */
-+static u8 *encode_sector(u8 *p, int track, int side, int sector, const u8 *data)
++static u8 *encode_sector(u8 *p, int track, int side, int sector, const u8 *data,
++			     u8 format)
 +{
 +	u8 sidebyte = (track >> 6 & 1) | (side ? 0x20 : 0);
 +	u8 ca = 0, cb = 0, cc = 0;
@@ -1019,8 +1032,8 @@ index 000000000..b5686edf7
 +	*p++ = gcr_enc[track & 0x3f];
 +	*p++ = gcr_enc[sector];
 +	*p++ = gcr_enc[sidebyte];
-+	*p++ = gcr_enc[FORMAT_800K & 0x3f];
-+	*p++ = gcr_enc[(track ^ sector ^ sidebyte ^ FORMAT_800K) & 0x3f];
++	*p++ = gcr_enc[format & 0x3f];
++	*p++ = gcr_enc[(track ^ sector ^ sidebyte ^ format) & 0x3f];
 +	*p++ = 0xde; *p++ = 0xaa; *p++ = 0xff;
 +	p = put_sync(p, 1);
 +	*p++ = 0xd5; *p++ = 0xaa; *p++ = 0xad;
@@ -1140,6 +1153,7 @@ index 000000000..b5686edf7
 +			}
 +			seen_trk = h0 | (h2 & 1) << 6;
 +			seen_side = !!(h2 & 0x20);
++			drives[unit].fmt_seen = h3;
 +			if (seen_trk != track || seen_side != side) {
 +				r = -1;		/* the head is elsewhere */
 +				break;
@@ -1212,7 +1226,8 @@ index 000000000..b5686edf7
 +		p = put_sync(wbuf, 1);
 +		for (slot = 0; slot < ns; slot++)
 +			p = encode_sector(p, c_track, c_side, order[slot],
-+					  cache + order[slot] * 512);
++					  cache + order[slot] * 512,
++					  drives[unit].sides == 2 ? FORMAT_800K : FORMAT_400K);
 +		p = put_sync(p, 2);
 +		*p++ = 0xff;
 +		*p++ = 0xff;
@@ -1321,6 +1336,31 @@ index 000000000..b5686edf7
 +	return 0;
 +}
 +
++/*
++ * 400K or 800K? A sector header's format byte says (bit 5: two sides):
++ * track 0 side 0 read, which the cache keeps. A disk that won't read
++ * (blank, or not a Mac disk) counts as 800K.
++ */
++static void find_sides(int unit)
++{
++	struct fd_drive *d = &drives[unit];
++
++	if (d->sides_known)
++		return;
++	d->sides_known = true;
++	d->sides = 2;
++	if (c_unit == unit) {
++		if (flush_cache())
++			return;
++		c_unit = -1;
++	}
++	d->fmt_seen = -1;
++	load(unit, 0, 0, 1);
++	if (d->fmt_seen >= 0 && !(d->fmt_seen & 0x20))
++		d->sides = 1;
++	drive_idle();
++}
++
 +/* ---- file operations ---- */
 +
 +static int unit_of(struct file *f)
@@ -1368,6 +1408,14 @@ index 000000000..b5686edf7
 +		/* the disk may have been changed since the last open */
 +		if (c_unit == unit && !c_dirty)
 +			c_unit = -1;
++		if (!(f->f_flags & O_NONBLOCK) && !c_dirty)
++			drives[unit].sides_known = false;
++		/* a whole new disk being written: 800K */
++		if ((f->f_flags & O_TRUNC) && (f->f_mode & FMODE_WRITE) &&
++		    !(c_unit == unit && c_dirty)) {
++			drives[unit].sides = 2;
++			drives[unit].sides_known = true;
++		}
 +	}
 +	mutex_unlock(&fd_mutex);
 +	return r;
@@ -1394,19 +1442,23 @@ index 000000000..b5686edf7
 +	int unit = unit_of(f);
 +	ssize_t done = 0;
 +	int r = 0;
-+
-+	if (*ppos >= DISK_BYTES)
-+		return write && count ? -ENOSPC : 0;
-+	count = min_t(size_t, count, DISK_BYTES - *ppos);
++	unsigned int size;
 +
 +	mutex_lock(&fd_mutex);
++	find_sides(unit);
++	size = disk_bytes(unit);
++	if (*ppos >= size) {
++		mutex_unlock(&fd_mutex);
++		return write && count ? -ENOSPC : 0;
++	}
++	count = min_t(size_t, count, size - *ppos);
 +	while (count) {
 +		unsigned int block = *ppos >> 9, off = *ppos & 511;
 +		size_t n = min_t(size_t, count, 512 - off);
 +		int track, side, sector, ns;
 +		u8 *s;
 +
-+		geometry(block, &track, &side, &sector);
++		geometry(drives[unit].sides, block, &track, &side, &sector);
 +		ns = nsect(track);
 +		/* a write of a whole sector needn't read it first */
 +		r = load(unit, track, side, write && n == 512 ? 0 : 1 << sector);
@@ -1453,7 +1505,15 @@ index 000000000..b5686edf7
 +
 +static loff_t fd_llseek(struct file *f, loff_t off, int whence)
 +{
-+	return fixed_size_llseek(f, off, whence, DISK_BYTES);
++	int unit = unit_of(f);
++	unsigned int size;
++
++	mutex_lock(&fd_mutex);
++	if (whence == SEEK_END)
++		find_sides(unit);
++	size = disk_bytes(unit);
++	mutex_unlock(&fd_mutex);
++	return fixed_size_llseek(f, off, whence, size);
 +}
 +
 +static int fd_eject(int unit)
@@ -1483,6 +1543,9 @@ index 000000000..b5686edf7
 + * FDGETDRVSTAT-like status as an int: bit 0 disk in, bit 1 write protected.
 + */
 +#define MACFD_STATUS	_IOR(2, 0x60, int)
++/* MACFD_SIDES: the disk's sides (1 400K, 2 800K); MACFD_SETSIDES: write as */
++#define MACFD_SIDES	_IOR(2, 0x61, int)
++#define MACFD_SETSIDES	_IOW(2, 0x62, int)
 +
 +static long fd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 +{
@@ -1497,6 +1560,22 @@ index 000000000..b5686edf7
 +	case FDFLUSH:
 +	case BLKFLSBUF:
 +		r = c_unit == unit ? flush_cache() : 0;
++		break;
++	case MACFD_SIDES:
++		find_sides(unit);
++		r = put_user(drives[unit].sides, (int __user *)arg);
++		break;
++	case MACFD_SETSIDES:
++		if (arg != 1 && arg != 2) {
++			r = -EINVAL;
++			break;
++		}
++		if (c_unit == unit) {
++			r = flush_cache();
++			c_unit = -1;
++		}
++		drives[unit].sides = arg;
++		drives[unit].sides_known = true;
 +		break;
 +	case MACFD_STATUS:
 +		cancel_delayed_work(&motor_work);
@@ -1566,6 +1645,7 @@ index 000000000..b5686edf7
 +		command(C_MOTOROFF);
 +		iwm(MTROFF);
 +		d->track = -1;
++		d->sides = 2;
 +		if (!d->present)
 +			continue;
 +		snprintf(d->name, sizeof(d->name), "fd%d", unit);

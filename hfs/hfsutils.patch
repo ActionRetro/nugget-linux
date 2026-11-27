@@ -38,3 +38,23 @@ index a8943cb..e127555 100644
  # define HFS_BLOCKBUFSZ		16
  
  typedef struct {
+diff --git a/libhfs/volume.c b/libhfs/volume.c
+index 37c41d7..f059b79 100644
+--- a/libhfs/volume.c
++++ b/libhfs/volume.c
+@@ -269,8 +269,15 @@ int v_geometry(hfsvol *vol, int pnum)
+ 	ERROR(EINVAL, "volume partition is empty");
+     }
+ 
++# if NUGGET
++  /* Nugget Linux: 400K (single-sided) floppies too: HFS itself has no
++   * such limit (floppysaver makes them, the Mac reads them) */
++  if (vol->vlen < 400 * (1024 >> HFS_BLOCKSZ_BITS))
++    ERROR(EINVAL, "volume is smaller than 400K");
++# else
+   if (vol->vlen < 800 * (1024 >> HFS_BLOCKSZ_BITS))
+     ERROR(EINVAL, "volume is smaller than 800K");
++# endif
+ 
+   return 0;
+ 

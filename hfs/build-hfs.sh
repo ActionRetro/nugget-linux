@@ -23,3 +23,8 @@ for t in hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmd
   ln -sf hfsutil $R/bin/$t
 done
 echo "hfsutil: $(stat -c %s hfsutil) bytes"
+# floppysaver: low-level format + an HFS volume, bad sectors set aside
+$CC $CFLAGS -Ilibhfs /hfs/floppysaver.c libhfs/libhfs.a -o floppysaver $LDFLAGS 2>&1 | grep -E "error|undefined|warning" || true
+$FLTHDR -s 8192 floppysaver >/dev/null
+install -m 755 floppysaver $R/bin/floppysaver
+echo "floppysaver: $(stat -c %s floppysaver) bytes"

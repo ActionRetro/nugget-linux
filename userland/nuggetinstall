@@ -107,9 +107,12 @@ wait_disk() {
 	until : 2>/dev/null </dev/fd$1; do sleep 1; done
 }
 
-# blocks IN OUT SKIP SEEK COUNT: copy COUNT 16 KB blocks
+# blocks IN OUT SKIP SEEK COUNT: copy COUNT 16 KB blocks. (To a drive
+# without conv=notrunc: dd then opens it with O_TRUNC from the start, which
+# tells the driver a whole new 800K disk is coming, even onto a 400K one.)
 blocks() {
-	dd if=$1 of=$2 bs=16384 skip=$3 seek=$4 count=$5 conv=notrunc 2>$tmp.err && return
+	case $2 in /dev/fd*) nt= ;; *) nt=conv=notrunc ;; esac
+	dd if=$1 of=$2 bs=16384 skip=$3 seek=$4 count=$5 $nt 2>$tmp.err && return
 	echo
 	cat $tmp.err
 	return 1
