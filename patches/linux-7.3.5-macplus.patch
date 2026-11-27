@@ -2300,10 +2300,10 @@ index 000000000..e1dc130be
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..7de7cc021
+index 000000000..b384681d8
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,232 @@
+@@ -0,0 +1,243 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -2475,7 +2475,13 @@ index 000000000..7de7cc021
 +}
 +
 +#if KCURSOR
-+/* /dev/kcursor: reading it gives the cursor's address; closing it hides it */
++/*
++ * /dev/kcursor: reading it gives the cursor's address. The first to read
++ * it is its owner (the server): when the owner closes it (it's gone), the
++ * cursor goes too, the screen being the console's again.
++ */
++static struct file *kcursor_owner;
++
 +static ssize_t kcursor_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
 +{
 +	struct macplus_cursor *c = &kcur;
@@ -2484,12 +2490,17 @@ index 000000000..7de7cc021
 +		return -EINVAL;
 +	if (copy_to_user(buf, &c, sizeof(c)))
 +		return -EFAULT;
++	if (!kcursor_owner)
++		kcursor_owner = f;
 +	return sizeof(c);
 +}
 +
 +static int kcursor_release(struct inode *inode, struct file *f)
 +{
-+	kcur.on = 0;			/* the server's gone: the screen is the console's */
++	if (f != kcursor_owner)
++		return 0;
++	kcursor_owner = NULL;
++	kcur.on = 0;
 +	kcur.screen = NULL;
 +	kcur.drawn = 0;
 +	kcur.busy = 0;
@@ -3132,10 +3143,10 @@ index 000000000..3f0977c60
 +#endif /* _ASM_M68K_MACPLUS_H */
 diff --git a/arch/m68k/include/asm/macplus_cursor.h b/arch/m68k/include/asm/macplus_cursor.h
 new file mode 100644
-index 000000000..a2b157fbe
+index 000000000..c718f476c
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_cursor.h
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,270 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
@@ -3169,6 +3180,10 @@ index 000000000..a2b157fbe
 +	short drawn, dx, dy;	/* on the screen, its top left at dx, dy */
 +	short cur;		/* the save[] that holds what's under it */
 +	unsigned char save[2][MPC_ROWS][3];
++	/* the image shifted right 0-7 bits, 3 bytes a row (mpc_preshift):
++	 * moves away from the screen's edges are byte work only */
++	unsigned char pm[8][MPC_ROWS][3];	/* mask */
++	unsigned char pi[8][MPC_ROWS][3];	/* ink (within the mask) */
 +	unsigned char *screen;	/* 1 bit per pixel, MSB leftmost */
 +	short pitch, rows;	/* bytes per screen row; screen rows */
 +	unsigned long kmoves;	/* moves the kernel made (for testing) */
@@ -3190,29 +3205,79 @@ index 000000000..a2b157fbe
 +	c->busy = 0;
 +}
 +
-+/* row r of the image at x, y: drawn (what's under it saved in sv) or put back */
-+static inline void mpc_row(struct macplus_cursor *c, unsigned char *sv,
-+			   int x, int y, int r, int show)
++/* the shifted copies, after the image changes */
++static inline void mpc_preshift(struct macplus_cursor *c)
 +{
-+	int yy = y + r, b = x >> 3, sh = x & 7, k;
-+	unsigned long m, v;
-+	unsigned char *line;
++	int sh, r;
 +
-+	if (yy < 0 || yy >= c->rows)
++	for (sh = 0; sh < 8; sh++)
++		for (r = 0; r < MPC_ROWS; r++) {
++			unsigned long m = ((unsigned long)c->mask[r] << 8) >> sh;
++			unsigned long v = ((unsigned long)(c->ink[r] & c->mask[r]) << 8) >> sh;
++
++			c->pm[sh][r][0] = m >> 16;
++			c->pm[sh][r][1] = m >> 8;
++			c->pm[sh][r][2] = m;
++			c->pi[sh][r][0] = v >> 16;
++			c->pi[sh][r][1] = v >> 8;
++			c->pi[sh][r][2] = v;
++		}
++}
++
++/* top left x, y: all of it on the screen, 3 bytes a row (the fast way)? */
++static inline int mpc_inside(struct macplus_cursor *c, int x, int y)
++{
++	return x >= 0 && (x >> 3) + 2 < c->pitch && y >= 0 && y + c->h <= c->rows;
++}
++
++/* the address of screen row y (16-bit multiply: the 68000's is quick) */
++static inline unsigned char *mpc_line(struct macplus_cursor *c, int y)
++{
++	return c->screen + (short)y * (short)c->pitch;
++}
++
++/*
++ * Row r of the image on screen row 'line' (in range), from byte b, shifted
++ * right sh: drawn (what's under it saved in sv) or put back. Away from the
++ * screen's sides (nearly always), all three bytes without checks.
++ */
++static inline void mpc_put(struct macplus_cursor *c, unsigned char *line,
++			   unsigned char *sv, int r, int b, int sh, int show)
++{
++	unsigned long m = ((unsigned long)c->mask[r] << 8) >> sh;
++	unsigned long v = show ? ((unsigned long)c->ink[r] << 8) >> sh : 0;
++	unsigned char *p = line + b;
++	int k;
++
++	if (!m)
 +		return;
-+	line = c->screen + yy * c->pitch;
-+	m = ((unsigned long)c->mask[r] << 8) >> sh;	/* 3 bytes, from b */
-+	v = ((unsigned long)c->ink[r] << 8) >> sh;
-+	for (k = 0; k < 3; k++, b++) {
++	if (b >= 0 && b + 2 < c->pitch) {
++		unsigned char m0 = m >> 16, m1 = m >> 8, m2 = m;
++
++		if (show) {
++			sv[0] = p[0];
++			sv[1] = p[1];
++			sv[2] = p[2];
++			p[0] = (p[0] & ~m0) | ((unsigned char)(v >> 16) & m0);
++			p[1] = (p[1] & ~m1) | ((unsigned char)(v >> 8) & m1);
++			p[2] = (p[2] & ~m2) | ((unsigned char)v & m2);
++		} else {
++			p[0] = (p[0] & ~m0) | (sv[0] & m0);
++			p[1] = (p[1] & ~m1) | (sv[1] & m1);
++			p[2] = (p[2] & ~m2) | (sv[2] & m2);
++		}
++		return;
++	}
++	for (k = 0; k < 3; k++, b++, p++) {
 +		unsigned char mb = m >> (16 - 8 * k), vb = v >> (16 - 8 * k);
 +
 +		if (b < 0 || b >= c->pitch || !mb)
 +			continue;
 +		if (show) {
-+			sv[k] = line[b];
-+			line[b] = (line[b] & ~mb) | (vb & mb);
++			sv[k] = *p;
++			*p = (*p & ~mb) | (vb & mb);
 +		} else
-+			line[b] = (line[b] & ~mb) | (sv[k] & mb);
++			*p = (*p & ~mb) | (sv[k] & mb);
 +	}
 +}
 +
@@ -3248,13 +3313,15 @@ index 000000000..a2b157fbe
 +
 +static inline void mpc_erase(struct macplus_cursor *c)
 +{
-+	int r;
++	int r, b = c->dx >> 3, sh = c->dx & 7, yy = c->dy;
++	unsigned char *line = mpc_line(c, yy);
 +
 +	if (!c->drawn)
 +		return;
 +	MPC_CHECK(c, "erase");
-+	for (r = 0; r < c->h; r++)
-+		mpc_row(c, c->save[c->cur][r], c->dx, c->dy, r, 0);
++	for (r = 0; r < c->h; r++, yy++, line += c->pitch)
++		if (yy >= 0 && yy < c->rows)
++			mpc_put(c, line, c->save[c->cur][r], r, b, sh, 0);
 +	c->drawn = 0;
 +}
 +
@@ -3266,25 +3333,71 @@ index 000000000..a2b157fbe
 + */
 +static inline void mpc_place(struct macplus_cursor *c)
 +{
-+	int x = c->x - c->hotx, y = c->y - c->hoty, h = c->h, top, bot, row;
-+	int nc = c->cur ^ 1;
++	int x = c->x - c->hotx, y = c->y - c->hoty, h = c->h, row, top, bot;
++	int nc = c->cur ^ 1, ox = c->dx, oy = c->dy;
++	int nb = x >> 3, nsh = x & 7, ob = ox >> 3, osh = ox & 7;
++	int old = c->drawn;
++	unsigned char *line;
 +
-+	if (c->drawn && x == c->dx && y == c->dy)
++	if (old && x == ox && y == oy)
 +		return;
-+	if (!c->drawn) {
-+		for (row = 0; row < h; row++)
-+			mpc_row(c, c->save[nc][row], x, y, row, 1);
-+	} else {
-+		MPC_CHECK(c, "move");
-+		top = c->dy < y ? c->dy : y;
-+		bot = (c->dy > y ? c->dy : y) + h - 1;
-+		for (row = top; row <= bot; row++) {
-+			if (row >= c->dy && row < c->dy + h)
-+				mpc_row(c, c->save[c->cur][row - c->dy], c->dx,
-+					c->dy, row - c->dy, 0);
-+			if (row >= y && row < y + h)
-+				mpc_row(c, c->save[nc][row - y], x, y, row - y, 1);
++	/* away from the edges (nearly always): byte work, no checks */
++	if (mpc_inside(c, x, y) && (!old || mpc_inside(c, ox, oy))) {
++		const unsigned char (*om)[3] = c->pm[osh], (*nm)[3] = c->pm[nsh];
++		const unsigned char (*ni)[3] = c->pi[nsh];
++		unsigned char (*os)[3] = c->save[c->cur], (*ns)[3] = c->save[nc];
++		int pitch = c->pitch;
++
++		if (!old)
++			oy = y;
++		top = oy < y ? oy : y;
++		bot = (oy > y ? oy : y) + h;
++		line = mpc_line(c, top);
++		for (row = top; row < bot; row++, line += pitch) {
++			unsigned int r = row - oy;
++
++			if (old && r < (unsigned int)h) {
++				unsigned char *p = line + ob;
++				const unsigned char *m = om[r], *sv = os[r];
++
++				p[0] = (p[0] & ~m[0]) | (sv[0] & m[0]);
++				p[1] = (p[1] & ~m[1]) | (sv[1] & m[1]);
++				p[2] = (p[2] & ~m[2]) | (sv[2] & m[2]);
++			}
++			r = row - y;
++			if (r < (unsigned int)h) {
++				unsigned char *p = line + nb, *sv = ns[r];
++				const unsigned char *m = nm[r], *v = ni[r];
++
++				sv[0] = p[0];
++				sv[1] = p[1];
++				sv[2] = p[2];
++				p[0] = (p[0] & ~m[0]) | v[0];
++				p[1] = (p[1] & ~m[1]) | v[1];
++				p[2] = (p[2] & ~m[2]) | v[2];
++			}
 +		}
++		c->cur = nc;
++		c->dx = x;
++		c->dy = y;
++		c->drawn = 1;
++		return;
++	}
++	if (!old)
++		ox = x, oy = y;
++	top = oy < y ? oy : y;
++	bot = (oy > y ? oy : y) + h - 1;
++	if (top < 0)
++		top = 0;
++	if (bot >= c->rows)
++		bot = c->rows - 1;
++	MPC_CHECK(c, "move");
++	line = mpc_line(c, top);
++	for (row = top; row <= bot; row++, line += c->pitch) {
++		if (old && row >= oy && row < oy + h)
++			mpc_put(c, line, c->save[c->cur][row - oy], row - oy, ob, osh, 0);
++		if (row >= y && row < y + h)
++			mpc_put(c, line, c->save[nc][row - y], row - y, nb, nsh, 1);
 +	}
 +	c->cur = nc;
 +	c->dx = x;

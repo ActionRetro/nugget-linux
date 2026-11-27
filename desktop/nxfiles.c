@@ -414,10 +414,11 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
 	int bx[2], by = H - 30, bw = 76, bh = 20;
+	GR_WINDOW_ID was = GrGetFocus();	/* active again after */
 
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
 	 * cascade it like a new document window) */
-	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
+	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_SAVEUNDER |
 			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, (char *)title, GR_ROOT_WINDOW_ID,
 			    /* the frame goes there: a border round it, the
 			     * caption (19) and its line above */
@@ -487,6 +488,13 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 		}
 	}
 	GrDestroyWindow(wid);
+	if (was && was != GR_ROOT_WINDOW_ID) {
+		GR_WINDOW_INFO wi;
+
+		GrGetWindowInfo(was, &wi);	/* (still there? a bad id is fatal) */
+		if (wi.wid == was && wi.mapped)
+			GrSetFocus(was);
+	}
 	/* b1 given: button 0 is b1 (the action, default), 1 is b0 (Cancel) */
 	return b1 ? (chosen == 0 ? 1 : 0) : 0;
 }
@@ -510,7 +518,7 @@ static void busy(const char *msg)
 	}
 	if (!msg)
 		return;
-	busy_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
+	busy_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE | GR_WM_PROPS_SAVEUNDER, "", GR_ROOT_WINDOW_ID,
 				 (512 - WAIT_W) / 2, (342 - WAIT_H) / 2, WAIT_W, WAIT_H, WHITE);
 	GrMapWindow(busy_wid);
 	GrRect(busy_wid, gc, 0, 0, WAIT_W, WAIT_H);
@@ -2082,8 +2090,10 @@ static void redraw_menu(void)
 
 static void close_menu(void)
 {
-	if (menu_wid)
+	if (menu_wid) {
 		GrDestroyWindow(menu_wid);
+		GrSelectEvents(GR_ROOT_WINDOW_ID, 0);
+	}
 	menu_wid = 0;
 	if (menu_open >= 0)
 		draw_title(menu_open, 0);
@@ -2113,7 +2123,11 @@ static void open_menu(int which)
 	menu_open = which;
 	menu_hot = -1;
 	draw_title(which, 1);
-	menu_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE, "", GR_ROOT_WINDOW_ID,
+	/* the pointer over the desktop, too, while it's open */
+	GrSelectEvents(GR_ROOT_WINDOW_ID, GR_EVENT_MASK_MOUSE_POSITION);
+	/* (SAVEUNDER: the server keeps what's under it, so closing it costs
+	 * no redrawing) */
+	menu_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE | GR_WM_PROPS_SAVEUNDER, "", GR_ROOT_WINDOW_ID,
 				 menu_x, MBH - 1, menu_w, menu_h, WHITE);
 	GrSelectEvents(menu_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION);
@@ -2265,10 +2279,10 @@ static int bar_event(GR_EVENT *ev)
 		GR_EVENT_MOUSE *m = &ev->mouse;
 		int t, it;
 
-		if (m->wid != bar_wid && (!menu_wid || m->wid != menu_wid))
-			return 0;
+		/* (while a menu's open, wherever the pointer is: off the menu,
+		 * the events are the window's under it, and the item lit goes) */
 		if (menu_open < 0 || !(menu_tracking || menu_sticky))
-			return 1;
+			return m->wid == bar_wid || (menu_wid && m->wid == menu_wid);
 		t = mtitle_at(m->rootx, m->rooty);
 		if (t >= 0 && t != menu_open && menu_tracking) {
 			open_menu(t);

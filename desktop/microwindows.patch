@@ -973,8 +973,47 @@ index bb42531..7d61a18 100644
  	write(2, buf, strlen(buf));
  #elif HAVE_FILEIO
  	vsprintf(buf, format, args);
+diff --git a/src/engine/devclip1.c b/src/engine/devclip1.c
+index dbf1c1b..2e21b94 100644
+--- a/src/engine/devclip1.c
++++ b/src/engine/devclip1.c
+@@ -115,6 +115,12 @@ GdSetClipRects(PSD psd,int count, MWCLIPRECT *table)
+  * @param y Y co-ordinate of point to check.
+  * @return TRUE iff the point is visible.
+  */
++#if NUGGET
++/* told of each area (on the screen) drawn on, before it's clipped (the
++ * server's save-unders, srvutil.c); NULL most of the time */
++void (*nx_clip_hook)(MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2);
++#endif
++
+ MWBOOL
+ GdClipPoint(PSD psd,MWCOORD x,MWCOORD y)
+ {
+@@ -122,6 +128,10 @@ GdClipPoint(PSD psd,MWCOORD x,MWCOORD y)
+   MWCLIPRECT *rp;
+   MWCOORD temp;
+ 
++#if NUGGET
++  if (nx_clip_hook && (psd->flags & PSF_SCREEN))
++	nx_clip_hook(x, y, x, y);
++#endif
+   /* First see whether the point lies within the current clip cache
+    * rectangle.  If so, then we already know the result.
+    */
+@@ -249,6 +259,10 @@ GdClipPoint(PSD psd,MWCOORD x,MWCOORD y)
+ int
+ GdClipArea(PSD psd,MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2)
+ {
++#if NUGGET
++  if (nx_clip_hook && (psd->flags & PSF_SCREEN))
++	nx_clip_hook(x1, y1, x2, y2);
++#endif
+   if ((x1 < clipminx) || (x1 > clipmaxx) ||
+       (y1 < clipminy) || (y1 > clipmaxy))
+ 	GdClipPoint(psd, x1, y1);
 diff --git a/src/engine/devdraw.c b/src/engine/devdraw.c
-index c389e46..42af13c 100644
+index c389e46..39f4e0e 100644
 --- a/src/engine/devdraw.c
 +++ b/src/engine/devdraw.c
 @@ -517,6 +517,32 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
@@ -1010,7 +1049,7 @@ index c389e46..42af13c 100644
  	/* Quickly save off the dash settings to avoid problems with drawrow */
  	GdSetDash(&dm, &dc);
  
-@@ -530,6 +556,116 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
+@@ -530,6 +556,120 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
  	GdFixCursor(psd);
  }
  
@@ -1034,6 +1073,8 @@ index c389e46..42af13c 100644
 +
 +	if (w <= 0 || h <= 0 || cx1 > cx2 || y2 < 0 || y >= psd->yres)
 +		return;
++	if (nx_clip_hook)
++		nx_clip_hook(x, y, x2, y2);
 +	GdCheckCursor(psd, cx1, MWMAX(y, 0), cx2, MWMIN(y2, psd->yres - 1));
 +	for (yy = MWMAX(y, 0); yy <= y2 && yy < psd->yres; yy++) {
 +		unsigned char *row = psd->addr + yy * psd->pitch;
@@ -1082,6 +1123,8 @@ index c389e46..42af13c 100644
 +
 +	if (width <= 0 || height <= 0)
 +		return;
++	if (nx_clip_hook)		/* (it skips GdClipArea) */
++		nx_clip_hook(x1, y1, x1 + width - 1, y1 + height - 1);
 +	if (clipcount) {
 +		r = cliprects;
 +		n = clipcount;
@@ -1128,7 +1171,7 @@ index c389e46..42af13c 100644
  #if MW_FEATURE_PALETTE
  /**
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
-index ee97b9f..b1bbfa7 100644
+index ee97b9f..712adb6 100644
 --- a/src/engine/devmouse.c
 +++ b/src/engine/devmouse.c
 @@ -157,7 +157,68 @@ MWCURSOR cursor_sm = {
@@ -1382,7 +1425,7 @@ index ee97b9f..b1bbfa7 100644
  	/* Restore the screen under the mouse pointer*/
  	GdHideCursor(&scrdev);
  
-@@ -544,6 +730,33 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -544,6 +730,34 @@ GdSetCursor(PMWCURSOR pcursor)
  {
  	int	bytes;
  
@@ -1406,6 +1449,7 @@ index ee97b9f..b1bbfa7 100644
 +		kc->h = h;
 +		kc->hotx = pcursor->hotx;
 +		kc->hoty = pcursor->hoty;
++		mpc_preshift(kc);
 +		curmaxx = curminx + pcursor->width - 1;
 +		curmaxy = curminy + pcursor->height - 1;
 +		if (kc->on)
@@ -1416,7 +1460,7 @@ index ee97b9f..b1bbfa7 100644
  	GdHideCursor(&scrdev);
  	curmaxx = curminx + pcursor->width - 1;
  	curmaxy = curminy + pcursor->height - 1;
-@@ -560,6 +773,115 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -560,6 +774,115 @@ GdSetCursor(PMWCURSOR pcursor)
  }
  
  
@@ -1532,7 +1576,7 @@ index ee97b9f..b1bbfa7 100644
  /**
   * Draw the mouse pointer.  Save the screen contents underneath
   * before drawing. Returns previous cursor state.
-@@ -590,6 +912,18 @@ GdShowCursor(PSD psd)
+@@ -590,6 +913,18 @@ GdShowCursor(PSD psd)
  	cursavy = curminy;
  	cursavx2 = curmaxx;
  	cursavy2 = curmaxy;
@@ -1551,7 +1595,7 @@ index ee97b9f..b1bbfa7 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
  #else
-@@ -653,6 +987,20 @@ GdHideCursor(PSD psd)
+@@ -653,6 +988,20 @@ GdHideCursor(PSD psd)
  
  	if(curvisible-- <= 0)
  		return prevcursor;
@@ -1572,7 +1616,7 @@ index ee97b9f..b1bbfa7 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(cursavx, cursavy, cursavy2 - cursavy + 1, cursormask);
  #else
-@@ -702,6 +1050,29 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+@@ -702,6 +1051,29 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
  {
  	MWCOORD temp;
  
@@ -1602,7 +1646,7 @@ index ee97b9f..b1bbfa7 100644
  	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
  		return;
  
-@@ -728,6 +1099,16 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+@@ -728,6 +1100,16 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
  void
  GdEraseCursor(PSD psd)
  {
@@ -1619,7 +1663,7 @@ index ee97b9f..b1bbfa7 100644
  	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
  		return;
  
-@@ -744,6 +1125,15 @@ GdEraseCursor(PSD psd)
+@@ -744,6 +1126,15 @@ GdEraseCursor(PSD psd)
  void
  GdFixCursor(PSD psd)
  {
@@ -1655,10 +1699,10 @@ index 1861554..2d35e8e 100644
  };
 +#endif
 diff --git a/src/include/device.h b/src/include/device.h
-index abd632c..91c19cc 100644
+index abd632c..ce1bd29 100644
 --- a/src/include/device.h
 +++ b/src/include/device.h
-@@ -342,8 +342,14 @@ void	GdSetCursor(PMWCURSOR pcursor);
+@@ -342,8 +342,15 @@ void	GdSetCursor(PMWCURSOR pcursor);
  int 	GdShowCursor(PSD psd);
  int 	GdHideCursor(PSD psd);
  void	GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2);
@@ -1669,10 +1713,23 @@ index abd632c..91c19cc 100644
  void 	GdFixCursor(PSD psd);
 +#if NUGGET
 +void	GdCursorBusy(int busy);	/* the kernel draws the cursor while we don't */
++extern void (*nx_clip_hook)(MWCOORD x1, MWCOORD y1, MWCOORD x2, MWCOORD y2);
 +#endif
  void    GdSetTransform(MWTRANSFORM *);
  
  extern MOUSEDEVICE mousedev;
+diff --git a/src/include/nano-X.h b/src/include/nano-X.h
+index 409290c..dbcd473 100644
+--- a/src/include/nano-X.h
++++ b/src/include/nano-X.h
+@@ -198,6 +198,7 @@ typedef struct {
+ #define GR_WM_PROPS_BUFFER_BGRA	 0x00000400L /* Set window buffer pixtype to MWIF_BGRA8888*/
+ #define GR_WM_PROPS_BUFFER_MWPF	 0x00000800L /* Set window buffer pixtype to MWPF_ config value*/
+ #define GR_WM_PROPS_DRAWING_DONE 0x00001000L /* Buffer valid for output (internal flag)*/
++#define GR_WM_PROPS_SAVEUNDER	 0x00002000L /* Nugget: screen under it kept, put back when it goes*/
+ 
+ /* default decoration style*/
+ #define GR_WM_PROPS_APPWINDOW	0x00000000L /* Leave appearance to WM*/
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
 index 5f31f08..6c5d88d 100644
 --- a/src/include/nanowm.h
@@ -1760,10 +1817,38 @@ index 5f31f08..6c5d88d 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..f15f5e8 100644
+index 6d63bd0..8532106 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
-@@ -581,12 +581,26 @@ GrGetSysColor(int index)
+@@ -227,6 +227,17 @@ CheckForClientData(GR_EVENT *evp)
+  *
+  * @internal
+  */
++#if NUGGET
++/*
++ * A GetNextEvent request is out, its event not yet read. Once a wait with a
++ * timeout (GrGetNextEventTimeout) timed out, there was one more each time,
++ * and the server answered every one: the events piled into the socket,
++ * until both ends blocked writing to each other (the desktop stopped dead).
++ * So, at most one: a wait sends one only if none is out.
++ */
++static int nxEventOwed;
++#endif
++
+ static int
+ CheckBlockType(short packettype)
+ {
+@@ -243,6 +254,9 @@ CheckBlockType(short packettype)
+ 
+ 			/* read event and queue it for later processing*/
+ 			ReadBlock(&event, sizeof(event));
++#if NUGGET
++			nxEventOwed = 0;
++#endif
+ 			CheckForClientData(&event);
+ 			QueueEvent(&event);
+ 		} else {
+@@ -581,12 +595,26 @@ GrGetSysColor(int index)
  {
  	nxGetSysColorReq *req;
  	GR_COLOR color;
@@ -1790,7 +1875,7 @@ index 6d63bd0..f15f5e8 100644
  	UNLOCK(&nxGlobalLock);
  	return color;
  }
-@@ -632,6 +646,30 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+@@ -632,6 +660,30 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
  	UNLOCK(&nxGlobalLock);
  }
  
@@ -1821,7 +1906,7 @@ index 6d63bd0..f15f5e8 100644
  /**
   * Calculates the dimensions of a specified text string.  Uses the current font
   * and flags in the specified graphics context. The count argument can be -1
-@@ -660,6 +698,29 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -660,6 +712,29 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  
  	size = nxCalcStringBytes(str, count, flags);
  
@@ -1851,7 +1936,7 @@ index 6d63bd0..f15f5e8 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReqExtra(GetGCTextSize, size);
  	req->gcid = gc;
-@@ -670,6 +731,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -670,6 +745,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  	ReadBlock(retheight, sizeof(*retheight));
  	ReadBlock(retbase, sizeof(*retbase));
  	UNLOCK(&nxGlobalLock);
@@ -1872,7 +1957,70 @@ index 6d63bd0..f15f5e8 100644
  }
  
  /**
-@@ -1499,6 +1574,9 @@ GrDestroyGC(GR_GC_ID gc)
+@@ -762,7 +851,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+ 	ACCESS_PER_THREAD_DATA()
+ 
+ 	LOCK(&nxGlobalLock);
++#if NUGGET
++	if (!nxEventOwed) {
++		AllocReq(GetNextEvent);
++		nxEventOwed = 1;
++	}
++#else
+ 	AllocReq(GetNextEvent);
++#endif
+ 	GrFlush();
+ 
+ 	FD_SET(nxSocket, rfds);
+@@ -818,6 +914,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
+ 	else {
+ 		if(FD_ISSET(nxSocket, rfds)) {
+ 			TypedReadBlock(&ev, sizeof(ev),GrNumGetNextEvent);
++#if NUGGET
++			nxEventOwed = 0;
++#endif
+ 			CheckForClientData(&ev);
+ 			CheckErrorEvent(&ev);
+ 			fncb(&ev);
+@@ -1018,6 +1117,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
+ 			 * implementation.
+ 			 */
+ 		        TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
++#if NUGGET
++			nxEventOwed = 0;
++#endif
+ 			CheckForClientData(ep);
+ 			CheckErrorEvent(ep);
+ 			return;
+@@ -1152,6 +1254,27 @@ GrCheckNextEvent(GR_EVENT *ep)
+ 		return;
+ 	}
+ 
++#if NUGGET
++	/* a GetNextEvent out: its event, if it's come, is the next one (a
++	 * CheckNextEvent's reply would look the same) */
++	if (nxEventOwed) {
++		fd_set r;
++		struct timeval t = { 0, 0 };
++
++		GrFlush();
++		FD_ZERO(&r);
++		FD_SET(nxSocket, &r);
++		if (select(nxSocket + 1, &r, NULL, NULL, &t) > 0) {
++			TypedReadBlock(ep, sizeof(*ep), GrNumGetNextEvent);
++			nxEventOwed = 0;
++			CheckForClientData(ep);
++			CheckErrorEvent(ep);
++		} else
++			ep->type = GR_EVENT_TYPE_NONE;
++		UNLOCK(&nxGlobalLock);
++		return;
++	}
++#endif
+ 	AllocReq(CheckNextEvent);
+ 	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
+ 	CheckForClientData(ep);
+@@ -1499,6 +1622,9 @@ GrDestroyGC(GR_GC_ID gc)
  {
  	nxDestroyGCReq *req;
  
@@ -1882,7 +2030,7 @@ index 6d63bd0..f15f5e8 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyGC);
  	req->gcid = gc;
-@@ -2682,6 +2760,9 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+@@ -2682,6 +2808,9 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
  {
  	nxSetFontSizeExReq *req;
  
@@ -1892,7 +2040,7 @@ index 6d63bd0..f15f5e8 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontSizeEx);
  	req->fontid = fontid;
-@@ -2703,6 +2784,9 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+@@ -2703,6 +2832,9 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
  {
  	nxSetFontRotationReq *req;
  
@@ -1902,7 +2050,7 @@ index 6d63bd0..f15f5e8 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontRotation);
  	req->fontid = fontid;
-@@ -2725,6 +2809,9 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+@@ -2725,6 +2857,9 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
  {
  	nxSetFontAttrReq *req;
  
@@ -1912,7 +2060,7 @@ index 6d63bd0..f15f5e8 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontAttr);
  	req->fontid = fontid;
-@@ -2767,6 +2854,9 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+@@ -2767,6 +2902,9 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
  {
  	nxSetGCFontReq *req;
  
@@ -1961,10 +2109,10 @@ index ae7cbe0..02335bc 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..af09226 100644
+index 9e40afe..e76997b 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
-@@ -18,6 +18,180 @@
+@@ -18,6 +18,186 @@
  #include "nanowm.h"
  #include "nxdraw.h"
  
@@ -2029,6 +2177,11 @@ index 9e40afe..af09226 100644
 +	}
 +}
 +
++/* set: only the caption, which is all an activation changes (the frame
++ * round it and the grow strip may be under another window: an alert,
++ * whose save-under they'd spoil) */
++int nx_nc_caption_only;
++
 +void
 +nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
 +{
@@ -2043,7 +2196,8 @@ index 9e40afe..af09226 100644
 +
 +	if (props & (GR_WM_PROPS_APPFRAME | GR_WM_PROPS_BORDER)) {
 +		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
-+		GrRect(id, gc, x, y, w, h);
++		if (!nx_nc_caption_only)
++			GrRect(id, gc, x, y, w, h);
 +		x++; y++; w -= 2; h -= 2;
 +	}
 +	bottom = y + h;				/* below the inside */
@@ -2124,7 +2278,7 @@ index 9e40afe..af09226 100644
 +		y += CYCAPTION;
 +		GrLine(id, gc, x, y, x + w - 1, y);
 +	}
-+	if (WM_HASGROW(props)) {
++	if (WM_HASGROW(props) && !nx_nc_caption_only) {
 +		/* the grow strip: a line, white, and the grow box at the right
 +		 * (two overlapping squares, as on the Mac) */
 +		int sy = bottom - CYGROW;		/* first row of the strip */
@@ -2145,7 +2299,7 @@ index 9e40afe..af09226 100644
  void
  nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PROPS props)
  {
-@@ -125,3 +299,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
+@@ -125,3 +305,4 @@ nxPaintNCArea(GR_DRAW_ID id, int w, int h, char *title, GR_BOOL active, GR_WM_PR
  out:
  	GrDestroyGC(gc);
  }
@@ -2165,7 +2319,7 @@ index 3cc7679..1e5ba40 100644
  #define MAXREQUESTSZ	30000           /* max request size (65532)*/
  #define SZREQBUF        2048	        /* initial request buffer size*/
 diff --git a/src/nanox/serv.h b/src/nanox/serv.h
-index 4a9efee..030f56f 100644
+index 4a9efee..e4aac03 100644
 --- a/src/nanox/serv.h
 +++ b/src/nanox/serv.h
 @@ -501,6 +501,11 @@ void		GsDestroyClientResources(GR_CLIENT * client);
@@ -2180,6 +2334,41 @@ index 4a9efee..030f56f 100644
  void		GsHandleClient(int fd);
  void		GsResetScreenSaver(void);
  void		GsActivateScreenSaver(void *arg);
+@@ -526,6 +531,9 @@ extern	GR_WINDOW	*listwp;		/* list of all windows */
+ extern	GR_PIXMAP	*listpp;		/* list of all pixmaps */
+ extern	GR_WINDOW	*rootwp;		/* root window pointer */
+ extern	GR_WINDOW	*clipwp;		/* window clipping is set for */
++#if NUGGET
++extern	GR_WINDOW	*nx_drawwp;		/* the window drawn on last */
++#endif
+ extern	GR_WINDOW	*focuswp;		/* focus window for keyboard */
+ extern	GR_WINDOW	*mousewp;		/* window mouse is currently in */
+ extern	GR_WINDOW	*grabbuttonwp;		/* window grabbed by button */
+diff --git a/src/nanox/srvclip1.c b/src/nanox/srvclip1.c
+index 6afe76a..09af35a 100644
+--- a/src/nanox/srvclip1.c
++++ b/src/nanox/srvclip1.c
+@@ -22,6 +22,10 @@ static GR_COUNT	GsSplitClipRect(MWCLIPRECT *srcrect, MWCLIPRECT *destrect,
+  * area of the window.  The clipping is not done if it is already up to
+  * date of if the window is not outputtable.
+  */
++#if NUGGET
++GR_WINDOW *nx_drawwp;		/* the window drawn on last: save-unders (srvutil.c) */
++#endif
++
+ void
+ GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
+ {
+@@ -40,6 +44,9 @@ GsSetClipWindow(GR_WINDOW *wp, MWCLIPREGION *userregion, int flags)
+ 	GR_BOOL		toomany;	/* TRUE if too many clip rects */
+ 	MWCLIPRECT	cliprects[MAX_CLIPRECTS];	/* clip rectangles */
+ 
++#if NUGGET
++	nx_drawwp = wp;		/* (clipwp, a cache, is often reset) */
++#endif
+ 	if (!wp->realized || !wp->output || (wp == clipwp))
+ 		return;
+ 
 diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
 index bc31c08..d3add03 100644
 --- a/src/nanox/srvevent.c
@@ -2538,10 +2727,168 @@ index 1f106c0..a15f90a 100644
  		EPRINTF("nano-X: GsHandleClient bad function\n");
  	}
 diff --git a/src/nanox/srvutil.c b/src/nanox/srvutil.c
-index fae5bfa..bd65849 100644
+index fae5bfa..fda4ef7 100644
 --- a/src/nanox/srvutil.c
 +++ b/src/nanox/srvutil.c
-@@ -793,8 +793,15 @@ usleep(500000);
+@@ -7,6 +7,7 @@
+  */
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include "uni_std.h"
+ #include "serv.h"
+ #include "../drivers/fb.h"	/* for set_data_formatex()*/
+@@ -58,6 +59,112 @@ GsResetScreenSaver(void)
+ #endif
+ }
+ 
++#if NUGGET
++/*
++ * Save-unders (Nugget Linux): the screen under a menu, alert or note
++ * (GR_WM_PROPS_SAVEUNDER, on a top-level window or the one a frame holds)
++ * is kept while it's up, and put back when it goes, without exposing the
++ * windows under it: they'd redraw, a round trip to their clients each.
++ * Anything else drawn on where it is meanwhile drops what's kept, and then
++ * it's exposures as usual.
++ */
++static struct {
++	GR_WINDOW *wp;			/* the window, NULL if none */
++	int x, y, x2, y2;		/* its screen rectangle, border and all */
++	int bx, nb;			/* first byte of a row, bytes a row */
++	unsigned char *bits;
++} su;
++
++static int
++su_wanted(GR_WINDOW *wp)
++{
++	return (wp->props & GR_WM_PROPS_SAVEUNDER) ||
++	       (wp->children && (wp->children->props & GR_WM_PROPS_SAVEUNDER));
++}
++
++static void
++su_drop(void)
++{
++	free(su.bits);
++	su.bits = NULL;
++	su.wp = NULL;
++	nx_clip_hook = NULL;
++}
++
++/*
++ * x, y..x2, y2 on the screen drawn on, in window nx_drawwp (from GdClipArea
++ * and GdClipPoint, before clipping): under the save-under, and not in it
++ * (it's clipped away there, but what's kept isn't what's there any more)?
++ */
++static void
++su_clip(MWCOORD x, MWCOORD y, MWCOORD x2, MWCOORD y2)
++{
++	GR_WINDOW *p;
++
++	if (!su.wp || x > su.x2 || x2 < su.x || y > su.y2 || y2 < su.y)
++		return;
++	for (p = nx_drawwp; p; p = p->parent)
++		if (p == su.wp)
++			return;		/* its own, or a window in it */
++	su_drop();
++}
++
++static void
++su_save(GR_WINDOW *wp)
++{
++	PSD psd = &scrdev;
++	int bs = wp->bordersize, r;
++
++	su_drop();
++	if (psd->bpp != 1 || psd->pitch * 8 != psd->xvirtres)
++		return;
++	su.x = MWMAX(wp->x - bs, 0);
++	su.y = MWMAX(wp->y - bs, 0);
++	su.x2 = MWMIN(wp->x + wp->width + bs - 1, psd->xvirtres - 1);
++	su.y2 = MWMIN(wp->y + wp->height + bs - 1, psd->yvirtres - 1);
++	if (su.x > su.x2 || su.y > su.y2)
++		return;
++	su.bx = su.x >> 3;
++	su.nb = (su.x2 >> 3) - su.bx + 1;
++	su.bits = malloc(su.nb * (su.y2 - su.y + 1));
++	if (!su.bits)
++		return;
++	GdCheckCursor(psd, su.x, su.y, su.x2, su.y2);	/* not the cursor */
++	for (r = su.y; r <= su.y2; r++)
++		memcpy(su.bits + (r - su.y) * su.nb, psd->addr + r * psd->pitch + su.bx, su.nb);
++	GdFixCursor(psd);
++	su.wp = wp;
++	nx_clip_hook = su_clip;
++}
++
++/* put back what's under wp, if kept: TRUE if done */
++static int
++su_restore(GR_WINDOW *wp)
++{
++	PSD psd = &scrdev;
++	unsigned char lm = 0xff >> (su.x & 7), rm = 0xff << (7 - (su.x2 & 7));
++	int r, k;
++
++	if (wp != su.wp || !su.bits)
++		return GR_FALSE;
++	GdCheckCursor(psd, su.x, su.y, su.x2, su.y2);
++	for (r = su.y; r <= su.y2; r++) {
++		unsigned char *d = psd->addr + r * psd->pitch + su.bx;
++		const unsigned char *s = su.bits + (r - su.y) * su.nb;
++
++		for (k = 0; k < su.nb; k++) {
++			/* the edge bytes: only the pixels inside */
++			unsigned char m = (k == 0 ? lm : 0xff) & (k == su.nb - 1 ? rm : 0xff);
++
++			d[k] = (d[k] & ~m) | (s[k] & m);
++		}
++	}
++	GdFixCursor(psd);
++	su_drop();
++	return GR_TRUE;
++}
++#endif
++
+ /*
+  * Unmap the window to make it and its children invisible on the screen.
+  * This is a recursive routine which unrealizes this window and all of its
+@@ -115,6 +222,14 @@ GsUnrealizeWindow(GR_WINDOW *wp, GR_BOOL temp_unmap)
+ 	 */
+ 	if (!wp->parent->realized || !wp->output)
+ 		return;
++#if NUGGET
++	/* a save-under: what was under it, as it was */
++	if (wp == su.wp) {
++		if (!temp_unmap && su_restore(wp))
++			return;
++		su_drop();
++	}
++#endif
+ 
+ 	/*
+ 	 * Clear the area in the parent for this window, causing an
+@@ -188,6 +303,10 @@ wp->id, wp->mapped, wp->realized, wp->parent->realized);*/
+ 
+ 	/* set window visible flag*/
+ 	wp->realized = GR_TRUE;
++#if NUGGET
++	if (!temp && wp->parent == rootwp && wp->output && su_wanted(wp))
++		su_save(wp);
++#endif
+ 
+ 	if (!temp) {
+ 		GsCheckMouseWindow();
+@@ -251,6 +370,10 @@ GsDestroyWindow(GR_WINDOW *wp)
+ 	 */
+ 	if (wp->realized)
+ 		GsUnrealizeWindow(wp, GR_FALSE);
++#if NUGGET
++	if (wp == su.wp)
++		su_drop();
++#endif
+ 
+ 	/* send destroy update event*/
+ 	GsDeliverUpdateEvent(wp, GR_UPDATE_DESTROY, wp->x, wp->y,
+@@ -793,8 +916,15 @@ usleep(500000);
  				GdFillRect(wp->psd, wp->x, wp->y, wp->width, wp->height);
  		else /* if no pixmap background clear exposed area*/
  			if (!wp->bgpixmap || hasalpha)	/* FIXME will flash with pixmap, should check src_over*/
@@ -2559,10 +2906,10 @@ index fae5bfa..bd65849 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..1778004 100644
+index 27dcbe8..a00d7a7 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
-@@ -42,7 +42,24 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
+@@ -42,7 +42,28 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
  	return GR_FALSE;
  }
  
@@ -2572,22 +2919,26 @@ index 27dcbe8..1778004 100644
 +/* the caption's active/inactive look changed (focus): repaint only if so */
 +void wm_activate_ncarea(win *window)
 +{
++	extern int nx_nc_caption_only;
++
++	nx_nc_caption_only = 1;
 +	wm_paint_ncarea(window, 1);
++	nx_nc_caption_only = 0;
 +}
 +
-+void wm_redraw_ncarea(win *window)
+ void wm_redraw_ncarea(win *window)
 +{
 +	wm_paint_ncarea(window, 0);
 +}
 +
 +static void wm_paint_ncarea(win *window, int onlyifchanged)
 +#else
- void wm_redraw_ncarea(win *window)
++void wm_redraw_ncarea(win *window)
 +#endif
  {
  	GR_WINDOW_INFO info;
  	GR_WM_PROPERTIES props;
-@@ -74,7 +91,15 @@ void wm_redraw_ncarea(win *window)
+@@ -74,7 +95,15 @@ void wm_redraw_ncarea(win *window)
   	 	 */
   		//if(active)
   			//GrRaiseWindow(window->wid);			// FIXME
@@ -2603,7 +2954,7 @@ index 27dcbe8..1778004 100644
  	}
  
  	/* free title returned from GrGetWMProperties*/
-@@ -127,7 +152,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -127,7 +156,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	    (GR_WM_PROPS_CAPTION|GR_WM_PROPS_CLOSEBOX)) {
  
  		/* Get close box rect*/
@@ -2612,7 +2963,7 @@ index 27dcbe8..1778004 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -153,10 +178,18 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -153,10 +182,18 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  		GrSetFocus(window->wid);
  
  	/* check for corner resize */
@@ -2631,7 +2982,7 @@ index 27dcbe8..1778004 100644
  
  	if (PtInRect(&r,event->x, event->y)
  	   && !(info.props & GR_WM_PROPS_NORESIZE) && !(cinfo.props & GR_WM_PROPS_NORESIZE)) {
-@@ -280,7 +313,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -280,7 +317,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
  		/* Get close box rect*/
@@ -2640,7 +2991,7 @@ index 27dcbe8..1778004 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -309,7 +342,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -309,7 +346,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  
  	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
@@ -2649,7 +3000,7 @@ index 27dcbe8..1778004 100644
  	  GrDestroyGC(gc);
  #endif
  	  free(window->data);
-@@ -371,10 +404,18 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+@@ -371,10 +408,18 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
  
  #if !NO_CORNER_RESIZE
  	/* check corner resize cursor on/off*/
@@ -2668,7 +3019,7 @@ index 27dcbe8..1778004 100644
  	if (PtInRect(&r,event->x, event->y))
  		set_resize_cursor(window->wid);
  	else
-@@ -389,11 +430,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+@@ -389,11 +434,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
  	gc = GrNewGC();
  	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
@@ -2682,7 +3033,7 @@ index 27dcbe8..1778004 100644
  	
  	GrDestroyGC(gc);
  #else	
-@@ -417,10 +456,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
+@@ -417,10 +460,18 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
  		return;
  
  	/* check for corner resize */
