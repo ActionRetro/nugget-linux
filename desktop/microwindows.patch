@@ -679,7 +679,7 @@ index 5eef5c0..bf8f874 100644
  	pdriver = fblinear32rgba;
  #else
 diff --git a/src/drivers/fblin1.c b/src/drivers/fblin1.c
-index 818c99e..9a7e5c2 100644
+index 818c99e..bd6c8f7 100644
 --- a/src/drivers/fblin1.c
 +++ b/src/drivers/fblin1.c
 @@ -7,6 +7,7 @@
@@ -831,60 +831,82 @@ index 818c99e..9a7e5c2 100644
  
  	GdRasterOp((PMWIMAGEHDR)psd, gc->dstx, gc->dsty, gc->width, gc->height, gc->op,
  		(PMWIMAGEHDR)gc->srcpsd, gc->srcx, gc->srcy);
-@@ -342,18 +463,126 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
+@@ -342,18 +463,148 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
  	DRAWOFF;
  }
  
 +#if NUGGET && MW_CPU_BIG_ENDIAN
 +/*
-+ * Monochrome masks (text, bitmaps) a destination byte at a time: the 8
-+ * source bits for each come from one 16-bit fetch and a shift. Big endian,
++ * Monochrome masks (text, bitmaps, icons) onto the 1bpp screen. Big endian,
 + * so MSB-first words lie in memory like MSB-first bytes and one routine
 + * does both formats; srcx is a bit offset from the row's start.
++ *
++ * Destination byte k of a row takes the 8 source bits from s0 + 8k: they
++ * straddle two source bytes the same way all along the row, so a register
++ * rolls the source through a byte at a time and one constant shift gives
++ * each destination byte -- a load, a shift and a store for each, the ends'
++ * masks outside the loop and a loop for each way of drawing. (Measured on
++ * a 32x32 icon: it was about 33 instructions a byte.)
 + */
++#define MM_ROWS(SET)							\
++	while (--h >= 0) {						\
++		const unsigned char *p = srow;				\
++		unsigned char *d = drow;				\
++		unsigned short acc = pre ? 0 : *p;			\
++		unsigned char bits, m = lmask;				\
++		int k;							\
++									\
++		acc = (acc << 8) | *++p;				\
++		bits = acc >> sh;					\
++		SET;							\
++		for (k = n - 1, m = 0xff; k > 0; k--) {			\
++			d++;						\
++			acc = (acc << 8) | *++p;			\
++			bits = acc >> sh;				\
++			SET;						\
++		}							\
++		if (n) {						\
++			d++;						\
++			acc = (acc << 8) | *++p;			\
++			bits = acc >> sh;				\
++			m = rmask;					\
++			SET;						\
++		}							\
++		drow += dpitch;						\
++		srow += spitch;						\
++	}
++
 +static void
 +linear1_mask_mono_msb(PSD psd, PMWBLITPARMS gc)
 +{
 +	int dpitch = gc->dst_pitch, spitch = gc->src_pitch;
-+	int w = gc->width, h = gc->height, dx = gc->dstx, sx = gc->srcx;
-+	unsigned char *drow = (unsigned char *)gc->data_out + gc->dsty * dpitch;
-+	const unsigned char *srow = (const unsigned char *)gc->data + gc->srcy * spitch;
-+	int b0 = dx >> 3, b1 = (dx + w - 1) >> 3;
++	int w = gc->width, h = gc->height, dx = gc->dstx;
++	int s0 = gc->srcx - (dx & 7);	/* source bit for the first byte's bit 7 */
++	int sh = 8 - (s0 & 7), pre = s0 < 0;	/* pre: it starts before the row */
++	int b0 = dx >> 3, n = ((dx + w - 1) >> 3) - b0;	/* bytes after the first */
++	/* (16-bit multiplies: the 68000 does them; 32-bit ones are a call) */
++	unsigned char *drow = (unsigned char *)gc->data_out +
++		(short)gc->dsty * (short)dpitch + b0;
++	const unsigned char *srow = (const unsigned char *)gc->data +
++		(short)gc->srcy * (short)spitch + (s0 >> 3);
 +	unsigned char lmask = 0xff >> (dx & 7);
 +	unsigned char rmask = 0xff << (7 - ((dx + w - 1) & 7));
-+	int fg = gc->fg_pixelval & 1, bg = gc->bg_pixelval & 1, usebg = gc->usebg;
++	unsigned char fgm = (gc->fg_pixelval & 1) ? 0xff : 0;
++	unsigned char bgm = (gc->bg_pixelval & 1) ? 0xff : 0;
 +
-+	if (b0 == b1)
++	if (!n)
 +		lmask &= rmask;
 +	DRAWON;
-+	while (--h >= 0) {
-+		unsigned char *d = drow + b0;
-+		int b, s0 = sx - (dx & 7);	/* source bit for the first byte's bit 7 */
-+
-+		for (b = b0; b <= b1; b++, d++, s0 += 8) {
-+			unsigned char m = b == b0 ? lmask : b == b1 ? rmask : 0xff;
-+			unsigned char bits;
-+
-+			if (s0 >= 0) {
-+				const unsigned char *p = srow + (s0 >> 3);
-+
-+				bits = (unsigned char)((((unsigned)p[0] << 8) | p[1]) >> (8 - (s0 & 7)));
-+			} else
-+				bits = srow[0] >> -s0;		/* only the masked-off bits are short */
-+			if (usebg) {
-+				unsigned char v = (fg ? bits : 0) | (bg ? (unsigned char)~bits : 0);
-+
-+				*d = (*d & ~m) | (v & m);
-+			} else if (fg)
-+				*d |= bits & m;
-+			else
-+				*d &= ~(bits & m);
-+		}
-+		drow += dpitch;
-+		srow += spitch;
++	if (gc->usebg) {
++		MM_ROWS(*d = (*d & ~m) | (((bits & fgm) | (~bits & bgm)) & m))
++	} else if (fgm) {
++		MM_ROWS(*d |= bits & m)
++	} else {
++		MM_ROWS(*d &= ~(bits & m))
 +	}
 +	DRAWOFF;
 +}
++#undef MM_ROWS
 +#endif
 +
 +#if NUGGET
