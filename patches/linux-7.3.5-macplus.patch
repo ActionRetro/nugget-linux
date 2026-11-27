@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..3a5bd1afd
+index 000000000..b5686edf7
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,939 @@
+@@ -0,0 +1,951 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K GCR disks in the internal (fd0) and
@@ -881,6 +881,20 @@ index 000000000..3a5bd1afd
 +	schedule_delayed_work(&motor_work, MOTOR_IDLE);
 +}
 +
++/*
++ * One step of the head. Right after the step command the drive may not yet
++ * say it's stepping (STEPPING 0), and its "done" then is the last step's:
++ * a step issued before that one is over is lost (on a real Plus, from track
++ * 79 back to 0 the head fell short of track 0). So: the stepping first, then
++ * its end. (A drive that's done before we look costs the 2 ms.)
++ */
++static int step_once(void)
++{
++	command(C_STEP);
++	wait_sense(S_STEPPING, 0, 2);
++	return wait_sense(S_STEPPING, 1, 50) ? 0 : -EIO;
++}
++
 +static int seek(int unit, int track)
 +{
 +	struct fd_drive *d = &drives[unit];
@@ -889,12 +903,12 @@ index 000000000..3a5bd1afd
 +	if (d->track < 0) {
 +		int i;
 +
++		/* (up to twice across the disk: a step lost now and then
++		 * mustn't leave the head short of track 0) */
 +		command(C_DIROUT);
-+		for (i = 0; i < TRACKS + 10 && sense(S_NOTTK0); i++) {
-+			command(C_STEP);
-+			if (!wait_sense(S_STEPPING, 1, 50))
++		for (i = 0; i < 2 * TRACKS && sense(S_NOTTK0); i++)
++			if (step_once())
 +				return -EIO;
-+		}
 +		if (sense(S_NOTTK0)) {
 +			pr_err("%s: can't find track 0\n", d->name);
 +			return -EIO;
@@ -905,13 +919,11 @@ index 000000000..3a5bd1afd
 +	if (!steps)
 +		return 0;
 +	command(steps > 0 ? C_DIRIN : C_DIROUT);
-+	for (steps = abs(steps); steps; steps--) {
-+		command(C_STEP);
-+		if (!wait_sense(S_STEPPING, 1, 50)) {
++	for (steps = abs(steps); steps; steps--)
++		if (step_once()) {
 +			d->track = -1;
 +			return -EIO;
 +		}
-+	}
 +	d->track = track;
 +	/* settle and, crossing a zone, change speed */
 +	wait_sense(S_NOTREADY, 0, 1000);
