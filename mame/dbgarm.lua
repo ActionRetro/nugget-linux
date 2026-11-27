@@ -3,6 +3,11 @@
 -- log with logerror land in error.log (run MAME with -log); printf output is
 -- lost with -debugger none. Used by mame/cycles.sh.
 dofile("boot-linux.lua")
+-- MACPLUS_FLOP1 / MACPLUS_FLOP2: floppies inserted after boot (fd.lua)
+if os.getenv("MACPLUS_FLOP1") or os.getenv("MACPLUS_FLOP2") then
+	macplus_gui = true
+	dofile("fd.lua")
+end
 local at = tonumber(os.getenv("MACPLUS_DBG_AT") or "100")
 local done = false
 macplus_dbgarm_sub = emu.add_machine_frame_notifier(function()
