@@ -97,7 +97,7 @@ if [ -n "$NET" ]; then
     rm -f $D/bin/$t
   done
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its circle menu.'" $D/etc/inittab
+  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

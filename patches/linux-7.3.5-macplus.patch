@@ -4894,6 +4894,30 @@ index 913630c0b..77ea30250 100644
  	/*
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
+diff --git a/mm/nommu.c b/mm/nommu.c
+index 6e0f9c7da..842cf5a1a 100644
+--- a/mm/nommu.c
++++ b/mm/nommu.c
+@@ -956,7 +956,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
+ 		total = point;
+ 
++#ifdef CONFIG_MACPLUS
++	/*
++	 * The Mac Plus: do_mmap holds nommu_region_sem here, and a process
++	 * the out-of-memory killer stops needs it to exit (delete_vma): an
++	 * allocation that waited on the killer here waited for ever (a
++	 * program starting as memory ran out, and everything behind it).
++	 * Fail instead: the program, or its exec, gets ENOMEM.
++	 */
++	base = alloc_pages_exact(total << PAGE_SHIFT,
++				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
++#else
+ 	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
++#endif
+ 	if (!base)
+ 		goto enomem;
+ 
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
 index 5f372f6e2..1521883e6 100644
 --- a/mm/oom_kill.c
