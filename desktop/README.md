@@ -31,8 +31,11 @@ back to the shell.
     uses libhfs). Fixed-width text wrapped at the window's edge; after a
     change only the rows that differ are drawn. NUGEDIT_KEYS types keys,
     for tests in MAME (which has no Mac keyboard)
-  - Disk > Floppy Saver (`/hfs/fsave.c`): a full low-level format, bad
-    sectors set aside in the volume's bad-block file, 800K or 400K
+  - FloppySaver (Apps; `/hfs/fsave.c`): a full low-level format, bad
+    sectors set aside in the volume's bad-block file, 800K or 400K. It's
+    nxfiles run under that name (/bin/FloppySaver links to it): the code
+    runs in place, so it costs no RAM until it runs, and the desktop goes
+    on meanwhile (nxfiles lets go of the drive: U and M requests)
   - Quit Desktop, Restart and Shut Down ask each NugEdit to close first
     (it asks about unsaved changes; its Cancel cancels the quit)
   - Shift, Command and Option with keys and clicks: the server asks the

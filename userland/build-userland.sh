@@ -93,7 +93,7 @@ if [ -n "$NET" ]; then
   rm -rf $D && cp -a $R $D
   # the root is held in RAM: the file manager has HFS built in, so the
   # desktop disk goes without the command-line HFS tools (111 KB)
-  # (Floppy Saver too: the file manager has it, Disk > Floppy Saver)
+  # (floppysaver too: the file manager has it, run as the FloppySaver app)
   for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver; do
     rm -f $D/bin/$t
   done

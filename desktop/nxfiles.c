@@ -41,6 +41,10 @@
 #include "nano-X.h"
 #include "hfs.h"
 #include "fsave.h"
+#include <sys/select.h>
+
+/* the Mac Plus floppy driver's: bit 0 a disk in, bit 1 locked */
+#define MACFD_STATUS	_IOR(2, 0x60, int)
 
 /* ---------- icons: 32x32, drawn from shapes at startup ---------- */
 
@@ -1263,29 +1267,40 @@ static void redraw_pending(void)
 	}
 }
 
+/* NugEdit's and FloppySaver's requests come here (see the requests, below) */
+#define REQ_FIFO	"/tmp/.nxfiles"
+static int has_drive(int drive);
+
+/* ---------- FloppySaver, the app ---------- */
+
 /*
- * Floppy Saver (fsave.c): a full low-level format, the bad sectors set
- * aside, an HFS volume, 800K or 400K. A dialog for the name and the size,
- * then the Wait box counting the tracks (two or three minutes).
+ * FloppySaver (in Apps) is this program again, under that name: a link,
+ * whose code runs in place from the ROM disk, so it costs no RAM until it
+ * runs (a program of its own would hold a second libhfs in RAM, the root
+ * being there). Its own window, and the desktop goes on meanwhile: the
+ * file manager is asked to let go of the drive (the U and M requests, as
+ * hfsutil's floppysaver does). The work is fsave.c's: every track written
+ * (the driver formats and checks each), the bad sectors found and set
+ * aside in the volume's bad-block file, then the HFS volume. 800K or 400K.
  */
-static void saver_progress(struct fsave *f, int t)
-{
-	char m[40];
+#define SV_W	330
+#define SV_H	218
+#define SV_X	84		/* where the controls start */
+#define SV_DRIVE_Y 52
+#define SV_NAME_Y 76
+#define SV_SIZE_Y 108
+#define SV_STAT_Y 134
+#define SV_BAR_Y 154
+#define SV_BTN_Y (SV_H - 34)
+#define SV_FMT_X (SV_W - 16 - 84)
+#define SV_QUIT_X (SV_FMT_X - 14 - 84)
 
-	snprintf(m, sizeof(m), "Formatting: track %d of %d", t + 1, FSAVE_TRACKS);
-	if (busy_wid) {			/* the message only, not the box again */
-		set_fg(WHITE);
-		GrFillRect(busy_wid, gc, 18 + 48 + 20, 8, WAIT_W - 18 - 48 - 20 - 8, WAIT_H - 16);
-		set_fg(BLACK);
-		GrText(busy_wid, gc, 18 + 48 + 20, (WAIT_H - font_h) / 2, m, strlen(m),
-		       GR_TFASCII | GR_TFTOP);
-		GrFlush();
-	} else
-		busy(m);
-}
+static GR_WINDOW_ID sv_wid;
+static int sv_drive, sv_sides = 2, sv_busy, sv_track = -1, sv_have[2], sv_quit;
+static char sv_name[28] = "Untitled", sv_msg[120];
 
-/* a radio button: a circle, filled in when on */
-static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label)
+/* a radio button: a circle, filled in when on (greyed: no such drive) */
+static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label, int en)
 {
 	static const GR_BITMAP ring[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
 		0x8010, 0x8010, 0x4020, 0x4020, 0x30C0, 0x0F00 };
@@ -1293,173 +1308,287 @@ static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label
 		0x0F00, 0, 0, 0 };
 
 	set_fg(WHITE);
-	GrFillRect(wid, gc, x, y, 12, 12);
+	GrFillRect(wid, gc, x, y, 90, 14);
 	set_fg(BLACK);
-	GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)ring);
+	GrBitmap(wid, gc, x, y + 1, 12, 12, (GR_BITMAP *)ring);
 	if (on)
-		GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)dot);
-	GrText(wid, gc, x + 18, y + (12 - font_h) / 2, (void *)label, strlen(label),
+		GrBitmap(wid, gc, x, y + 1, 12, 12, (GR_BITMAP *)dot);
+	GrText(wid, gc, x + 18, y + (14 - font_h) / 2, (void *)label, strlen(label),
 	       GR_TFASCII | GR_TFTOP);
+	if (!en) {			/* greyed: every other dot cleared */
+		static GR_BITMAP thin[14 * 6];
+		int r, k;
+
+		for (r = 0; r < 14; r++)
+			for (k = 0; k < 6; k++)
+				thin[r * 6 + k] = (y + r) & 1 ? 0x5555 : 0xAAAA;
+		set_fg(WHITE);
+		GrBitmap(wid, gc, x, y, 90, 14, thin);
+		set_fg(BLACK);
+	}
 }
 
-static void floppy_saver(int i)
+static void sv_button(int x, const char *t, int def)
 {
-	Vol *v = &vols[i];
-	const int W = 340, H = 176, fx = 70, fy = 74, fw = 250, ry = 106;
-	static const char *const intro[3] = {
-		"Formats the disk in the %s drive, sets any bad",
-		"sectors aside, and makes it a Mac disk.",
-		"Everything on it will be erased.",
-	};
-	char name[28], msg[200];
-	int sides = 2, done = -1, k, bx0 = W - 16 - 80, bx1 = W - 16 - 80 - 14 - 80, by = H - 34;
-	GR_WINDOW_ID wid, was = GrGetFocus();
+	set_fg(WHITE);
+	GrFillRect(sv_wid, gc, x + 1, SV_BTN_Y + 1, 82, 18);
+	set_fg(BLACK);
+	GrRect(sv_wid, gc, x, SV_BTN_Y, 84, 20);
+	if (def) {
+		GrRect(sv_wid, gc, x - 2, SV_BTN_Y - 2, 88, 24);
+		GrRect(sv_wid, gc, x - 3, SV_BTN_Y - 3, 90, 26);
+	}
+	GrText(sv_wid, gc, x + (84 - text_width(t, strlen(t))) / 2, SV_BTN_Y + 4, (void *)t,
+	       strlen(t), GR_TFASCII | GR_TFTOP);
+}
+
+static void sv_draw_controls(void)
+{
+	int n = strlen(sv_name), tw = text_width(sv_name, n);
+
+	draw_radio(sv_wid, SV_X, SV_DRIVE_Y, sv_drive == 0, "Internal", sv_have[0]);
+	draw_radio(sv_wid, SV_X + 110, SV_DRIVE_Y, sv_drive == 1, "External", sv_have[1]);
+	set_fg(WHITE);
+	GrFillRect(sv_wid, gc, SV_X + 1, SV_NAME_Y + 1, SV_W - SV_X - 18, 18);
+	set_fg(BLACK);
+	GrRect(sv_wid, gc, SV_X, SV_NAME_Y, SV_W - SV_X - 16, 20);
+	GrText(sv_wid, gc, SV_X + 4, SV_NAME_Y + 3, sv_name, n, GR_TFASCII | GR_TFTOP);
+	if (!sv_busy)
+		GrLine(sv_wid, gc, SV_X + 4 + tw, SV_NAME_Y + 3, SV_X + 4 + tw,
+		       SV_NAME_Y + 3 + font_h - 1);
+	draw_radio(sv_wid, SV_X, SV_SIZE_Y, sv_sides == 2, "800K", 1);
+	draw_radio(sv_wid, SV_X + 110, SV_SIZE_Y, sv_sides == 1, "400K", 1);
+}
+
+/* the message line, and while formatting, a bar for the tracks */
+static void sv_draw_status(void)
+{
+	set_fg(WHITE);
+	GrFillRect(sv_wid, gc, 16, SV_STAT_Y, SV_W - 32, SV_BAR_Y + 14 - SV_STAT_Y);
+	set_fg(BLACK);
+	GrText(sv_wid, gc, 16, SV_STAT_Y, sv_msg, strlen(sv_msg), GR_TFASCII | GR_TFTOP);
+	if (sv_track >= 0) {
+		GrRect(sv_wid, gc, 16, SV_BAR_Y, SV_W - 32, 12);
+		GrFillRect(sv_wid, gc, 18, SV_BAR_Y + 2,
+			   (SV_W - 36) * (sv_track + 1) / FSAVE_TRACKS, 8);
+	}
+}
+
+static void sv_draw_all(void)
+{
+	GrText(sv_wid, gc, 16, 10, "Formats a floppy, sets any bad sectors aside,", 45,
+	       GR_TFASCII | GR_TFTOP);
+	GrText(sv_wid, gc, 16, 10 + font_h + 2, "and makes it a Mac disk.", 24,
+	       GR_TFASCII | GR_TFTOP);
+	GrText(sv_wid, gc, 16, SV_DRIVE_Y + (14 - font_h) / 2, "Drive:", 6, GR_TFASCII | GR_TFTOP);
+	GrText(sv_wid, gc, 16, SV_NAME_Y + 3, "Name:", 5, GR_TFASCII | GR_TFTOP);
+	GrText(sv_wid, gc, 16, SV_SIZE_Y + (14 - font_h) / 2, "Size:", 5, GR_TFASCII | GR_TFTOP);
+	sv_draw_controls();
+	sv_draw_status();
+	sv_button(SV_QUIT_X, "Quit", 0);
+	sv_button(SV_FMT_X, "Format", 1);
+}
+
+static void sv_status(const char *m)
+{
+	snprintf(sv_msg, sizeof(sv_msg), "%s", m);
+	sv_draw_status();
+}
+
+/* the desktop's file manager: let go of the drive (U), look again (M) */
+static void sv_tell_desktop(char c)
+{
+	char line[40], ans[40], r[64];
+	int fd = open(REQ_FIFO, O_WRONLY | O_NONBLOCK), afd = -1, n;
+
+	if (fd < 0)
+		return;
+	snprintf(ans, sizeof(ans), "/tmp/.nugedit-%d.r", (int)getpid());
+	if (c == 'U') {
+		unlink(ans);
+		if (mkfifo(ans, 0600) == 0)
+			afd = open(ans, O_RDWR | O_NONBLOCK);
+	}
+	n = snprintf(line, sizeof(line), "%c\t%d\t%d\n", c, (int)getpid(), sv_drive);
+	write(fd, line, n);
+	close(fd);
+	if (afd >= 0) {			/* its answer: the disk is let go */
+		fd_set set;
+		struct timeval tv = { 30, 0 };
+
+		FD_ZERO(&set);
+		FD_SET(afd, &set);
+		if (select(afd + 1, &set, NULL, NULL, &tv) > 0)
+			read(afd, r, sizeof(r));
+		close(afd);
+		unlink(ans);
+	}
+}
+
+/* each track: the bar on, and the window kept drawn (it's us formatting) */
+static void sv_progress(struct fsave *f, int t)
+{
 	GR_EVENT ev;
+
+	sv_track = t;
+	snprintf(sv_msg, sizeof(sv_msg), "Formatting: track %d of %d%s", t + 1, FSAVE_TRACKS,
+		 f->nbad ? " (bad sectors found)" : "");
+	sv_draw_status();
+	for (;;) {
+		GrGetNextEventTimeout(&ev, GR_TIMEOUT_POLL);
+		if (ev.type == GR_EVENT_TYPE_TIMEOUT || ev.type == GR_EVENT_TYPE_NONE)
+			break;
+		if (ev.type == GR_EVENT_TYPE_EXPOSURE && ev.exposure.wid == sv_wid)
+			sv_draw_all();
+		else if (ev.type == GR_EVENT_TYPE_CLOSE_REQ)
+			sv_quit = 1;	/* when it's done */
+	}
+}
+
+static int sv_disk_in(void)
+{
+	int fd = open(dev_of(sv_drive), O_RDONLY | O_NONBLOCK), st = 0;
+
+	if (fd >= 0) {
+		ioctl(fd, MACFD_STATUS, &st);
+		close(fd);
+	}
+	return st & 1;
+}
+
+static void sv_format(void)
+{
 	struct fsave fs;
+	int r;
 
-	snprintf(name, sizeof(name), "%s", v->state == VS_HFS ? v->name : "Untitled");
-	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_NOMOVE |
-			    GR_WM_PROPS_NOAUTOMOVE, "Floppy Saver", GR_ROOT_WINDOW_ID,
-			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
-	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+	if (!fsave_name_ok(sv_name)) {
+		sv_status("Give the disk a name (at most 27 characters).");
+		return;
+	}
+	if (!sv_disk_in()) {
+		sv_status(sv_drive ? "Insert a disk in the external drive." :
+			  "Insert a disk in the internal drive.");
+		return;
+	}
+	snprintf(sv_msg, sizeof(sv_msg), "Erase the disk in the %s drive, and everything on it?",
+		 sv_drive ? "external" : "internal");
+	if (!alert(sv_msg, "Cancel", "Erase")) {
+		sv_status("");
+		return;
+	}
+	sv_busy = 1;
+	sv_draw_controls();
+	sv_status("Formatting...");
+	GrFlush();
+	sv_tell_desktop('U');
+	memset(&fs, 0, sizeof(fs));
+	fs.sides = sv_sides;
+	fs.progress = sv_progress;
+	r = fsave_format(&fs, dev_of(sv_drive));
+	if (r == 0) {
+		sv_status("Making the Mac disk...");
+		GrFlush();
+		r = fsave_make(&fs, dev_of(sv_drive), sv_name);
+	}
+	sv_tell_desktop('M');
+	sv_track = -1;
+	sv_busy = 0;
+	if (r)
+		snprintf(sv_msg, sizeof(sv_msg), "%s", fs.why);
+	else if (fs.nbad)
+		snprintf(sv_msg, sizeof(sv_msg), "\"%s\" is ready: %s, %d bad sector%s set aside.",
+			 sv_name, sv_sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
+	else
+		snprintf(sv_msg, sizeof(sv_msg), "\"%s\" is ready: %s, no bad sectors.", sv_name,
+			 sv_sides == 1 ? "400K" : "800K");
+	sv_draw_controls();
+	sv_draw_status();
+}
+
+static int saver_app(void)
+{
+	GR_EVENT ev;
+	GR_FONT_INFO fi;
+	int i;
+
+	if (GrOpen() < 0) {
+		fprintf(stderr, "FloppySaver: no Nano-X server\n");
+		return 1;
+	}
+	gc = GrNewGC();
+	font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
+	GrSetGCFont(gc, font);
+	GrGetFontInfo(font, &fi);
+	font_h = fi.height;
+	for (i = 0; i < 256; i++)
+		char_w[i] = fi.fixed ? fi.maxwidth : fi.widths[i];
+	GrSetGCForeground(gc, BLACK);
+	GrSetGCBackground(gc, WHITE);
+	GrSetGCUseBackground(gc, GR_FALSE);
+	for (i = 0; i < 2; i++)
+		sv_have[i] = has_drive(i);
+	sv_drive = sv_have[0] ? 0 : 1;
+
+	sv_wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "FloppySaver",
+			       GR_ROOT_WINDOW_ID, 60, 60, SV_W, SV_H, WHITE);
+	GrSelectEvents(sv_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
-	GrMapWindow(wid);
-	GrSetFocus(wid);
-	while (done < 0) {
-		int redraw = 0;
-
+	GrMapWindow(sv_wid);
+	while (!sv_quit) {
 		GrGetNextEvent(&ev);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_EXPOSURE:
-			if (ev.exposure.wid != wid) {
-				Win *w = find_win(ev.exposure.wid);
-
-				if (w)
-					redraw_win(w, ev.exposure.x, ev.exposure.y,
-						   ev.exposure.width, ev.exposure.height, 0);
-				else if (!bar_event(&ev))
-					redraw_desk_icon(ev.exposure.wid);
-				break;
-			}
-			for (k = 0; k < 3; k++) {
-				snprintf(msg, sizeof(msg), intro[k], v->drive ? "external" : "internal");
-				GrText(wid, gc, 16, 12 + k * (font_h + 2), msg, strlen(msg),
-				       GR_TFASCII | GR_TFTOP);
-			}
-			GrText(wid, gc, 16, fy + 3, "Name:", 5, GR_TFASCII | GR_TFTOP);
-			GrText(wid, gc, 16, ry, "Size:", 5, GR_TFASCII | GR_TFTOP);
-			for (k = 0; k < 2; k++) {
-				const char *t = k ? "Format" : "Cancel";
-				int x = k ? bx0 : bx1;
-
-				GrRect(wid, gc, x, by, 80, 20);
-				if (k) {
-					GrRect(wid, gc, x - 2, by - 2, 84, 24);
-					GrRect(wid, gc, x - 3, by - 3, 86, 26);
-				}
-				GrText(wid, gc, x + (80 - text_width(t, strlen(t))) / 2, by + 4,
-				       (void *)t, strlen(t), GR_TFASCII | GR_TFTOP);
-			}
-			redraw = 1;
+			if (ev.exposure.wid == sv_wid)
+				sv_draw_all();
+			break;
+		case GR_EVENT_TYPE_CLOSE_REQ:
+			sv_quit = 1;
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN: {
-			int x = ev.button.x, y = ev.button.y;
+			int x = ev.button.x, y = ev.button.y, k;
 
-			if (ev.button.wid != wid)
+			if (ev.button.wid != sv_wid)
 				break;
-			if (y >= ry - 2 && y < ry + 14 && x >= fx && x < fx + 70)
-				sides = 2, redraw = 1;
-			else if (y >= ry - 2 && y < ry + 14 && x >= fx + 90 && x < fx + 160)
-				sides = 1, redraw = 1;
-			else if (y >= by && y < by + 20 && x >= bx0 && x < bx0 + 80)
-				done = 1;
-			else if (y >= by && y < by + 20 && x >= bx1 && x < bx1 + 80)
-				done = 0;
+			for (k = 0; k < 2; k++) {
+				int rx = SV_X + 110 * k;
+
+				if (x < rx || x >= rx + 90)
+					continue;
+				if (y >= SV_DRIVE_Y && y < SV_DRIVE_Y + 14 && sv_have[k])
+					sv_drive = k;
+				if (y >= SV_SIZE_Y && y < SV_SIZE_Y + 14)
+					sv_sides = 2 - k;
+				sv_draw_controls();
+			}
+			if (y >= SV_BTN_Y && y < SV_BTN_Y + 20) {
+				if (x >= SV_FMT_X && x < SV_FMT_X + 84)
+					sv_format();
+				else if (x >= SV_QUIT_X && x < SV_QUIT_X + 84)
+					sv_quit = 1;
+			}
 			break;
 		}
 		case GR_EVENT_TYPE_KEY_DOWN: {
-			int ch = ev.keystroke.ch, n = strlen(name);
+			int ch = ev.keystroke.ch, n = strlen(sv_name);
 
 			if (ch == '\r' || ch == '\n')
-				done = 1;
-			else if (ch == 27)
-				done = 0;
+				sv_format();
+			else if (ch == 17 || ch == 23)	/* Command-Q, Command-W */
+				sv_quit = 1;
 			else if (ch == 8 || ch == 127) {
 				if (n)
-					name[n - 1] = 0;
+					sv_name[n - 1] = 0;
 			} else if (ch >= 32 && ch < 127 && ch != ':' && n < 27) {
-				name[n] = ch;
-				name[n + 1] = 0;
+				sv_name[n] = ch;
+				sv_name[n + 1] = 0;
 			}
-			redraw = 1;
+			sv_draw_controls();
 			break;
 		}
-		case GR_EVENT_TYPE_CLOSE_REQ:
-			if (ev.general.wid == wid)
-				done = 0;
-			break;
-		case GR_EVENT_TYPE_FDINPUT:
-			serve_requests();
-			break;
-		}
-		if (redraw && done < 0) {
-			int n = strlen(name), tw = text_width(name, n);
-
-			set_fg(WHITE);
-			GrFillRect(wid, gc, fx + 1, fy + 1, fw - 2, 18);
-			set_fg(BLACK);
-			GrRect(wid, gc, fx, fy, fw, 20);
-			GrText(wid, gc, fx + 4, fy + 3, name, n, GR_TFASCII | GR_TFTOP);
-			GrLine(wid, gc, fx + 4 + tw, fy + 3, fx + 4 + tw, fy + 3 + font_h - 1);
-			draw_radio(wid, fx, ry, sides == 2, "800K");
-			draw_radio(wid, fx + 90, ry, sides == 1, "400K");
-		}
-		if (done == 1 && !fsave_name_ok(name)) {
-			done = -1;		/* (an empty name) */
-			GrBell();
 		}
 	}
-	GrDestroyWindow(wid);
-	if (was && was != GR_ROOT_WINDOW_ID) {
-		GR_WINDOW_INFO wi;
-
-		GrGetWindowInfo(was, &wi);
-		if (wi.wid == was && wi.mapped)
-			GrSetFocus(was);
-	}
-	if (!done)
-		return;
-
-	/* the disk let go of, then formatted */
-	close_vol_wins(i);
-	if (v->hv) {
-		hfs_umount(v->hv);
-		v->hv = NULL;
-	}
-	v->state = VS_EMPTY;
-	hide_vol(i);
-	redraw_pending();
-	memset(&fs, 0, sizeof(fs));
-	fs.sides = sides;
-	fs.progress = saver_progress;
-	busy("Formatting...");
-	k = fsave_format(&fs, dev_of(v->drive));
-	if (k == 0) {
-		saver_progress(&fs, FSAVE_TRACKS - 1);
-		busy("Making the Mac disk...");
-		k = fsave_make(&fs, dev_of(v->drive), name);
-	}
-	busy(NULL);
-	if (k)
-		snprintf(msg, sizeof(msg), "%s", fs.why);
-	else if (fs.nbad)
-		snprintf(msg, sizeof(msg), "\"%s\" is ready: %s, with %d bad sector%s set aside.",
-			 name, sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
-	else
-		snprintf(msg, sizeof(msg), "\"%s\" is ready: %s, no bad sectors.", name,
-			 sides == 1 ? "400K" : "800K");
-	poll_floppies();		/* (mounted again, as it is now) */
-	alert(msg, "OK", NULL);
+	GrClose();
+	return 0;
 }
 
 /* ---------- copying, moving, deleting ---------- */
@@ -1486,8 +1615,9 @@ static int copy_file(const Loc *from, const Item *it, const Loc *to,
 		     const char *type, const char *creator, int conv)
 {
 	Vol *fv = &vols[from->vol], *tv = &vols[to->vol];
-	static char buf[4096];
-	int ifd = -1, ofd = -1, ok = 1;
+	char *buf = malloc(4096);	/* (not static: run as FloppySaver, our
+					 * data has to fit in one piece) */
+	int ifd = -1, ofd = -1, ok = buf != NULL;
 	hfsfile *ih = NULL, *oh = NULL;
 	long n;
 
@@ -1504,7 +1634,7 @@ static int copy_file(const Loc *from, const Item *it, const Loc *to,
 	while (ok) {
 		int i;
 
-		n = ih ? (long)hfs_read(ih, buf, sizeof(buf)) : read(ifd, buf, sizeof(buf));
+		n = ih ? (long)hfs_read(ih, buf, 4096) : read(ifd, buf, 4096);
 		if (n <= 0) {
 			ok = n == 0;
 			break;
@@ -1521,7 +1651,7 @@ static int copy_file(const Loc *from, const Item *it, const Loc *to,
 	if (ok && ih && oh) {
 		hfs_setfork(ih, 1);
 		hfs_setfork(oh, 1);
-		while ((n = hfs_read(ih, buf, sizeof(buf))) > 0)
+		while ((n = hfs_read(ih, buf, 4096)) > 0)
 			if ((long)hfs_write(oh, buf, n) != n) {
 				ok = 0;
 				break;
@@ -1535,6 +1665,7 @@ static int copy_file(const Loc *from, const Item *it, const Loc *to,
 		ok = 0;
 	if (ofd >= 0 && close(ofd) < 0)
 		ok = 0;
+	free(buf);
 	return ok;
 }
 
@@ -1770,7 +1901,8 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 			return;
 		}
 		/* desktop programs run as they are, others in a terminal */
-		if (strncmp(base, "nx", 2) && strcmp(base, "nugedit")) {
+		if (strncmp(base, "nx", 2) && strcmp(base, "nugedit") &&
+		    strcmp(base, "FloppySaver")) {
 			arg = prog;
 			prog = "/bin/nxterm";
 		}
@@ -2249,7 +2381,6 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  *   U  let go of the drive (unmounted, not looked at) while it formats
  *   M  done: look at the drive again (no answer)
  */
-#define REQ_FIFO	"/tmp/.nxfiles"
 static int req_fd = -1;
 static int editor_kept;		/* a NugEdit said no to closing (C) */
 
@@ -2526,7 +2657,7 @@ static int close_editors(void)
  */
 #define MBH		20		/* the bar's height (nanowm keeps windows below) */
 #define MITEM_H		16
-enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT, A_SAVER };
+enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
 
 typedef struct {
 	char label[40];
@@ -2631,13 +2762,6 @@ static void build_menu(int which)
 			else
 				snprintf(l, sizeof(l), "Initialize %s Disk...", where[d]);
 			add_mitem(l, A_INIT, 2 + d, v->state != VS_EMPTY);
-		}
-		add_mitem("", A_NONE, 0, 0);
-		for (d = 0; d < 2; d++) {
-			if (!has_drive(d))
-				continue;
-			snprintf(l, sizeof(l), "Floppy Saver: %s Disk...", where[d]);
-			add_mitem(l, A_SAVER, 2 + d, vols[2 + d].state != VS_EMPTY);
 		}
 	}
 }
@@ -2943,9 +3067,6 @@ static void do_mitem(int i)
 	case A_INIT:
 		initialize(m.arg);
 		break;
-	case A_SAVER:
-		floppy_saver(m.arg);
-		break;
 	}
 }
 
@@ -3153,6 +3274,10 @@ int main(int argc, char **argv)
 	GR_EVENT ev;
 	GR_FONT_INFO fi;
 	int i;
+
+	/* run as FloppySaver (a link to us): that app, not the desktop */
+	if (strstr(argv[0], "FloppySaver"))
+		return saver_app();
 
 	if (GrOpen() < 0) {
 		fprintf(stderr, "nxfiles: no Nano-X server\n");

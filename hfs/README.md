@@ -31,7 +31,7 @@ driver formats as it writes and checks each track), finds the sectors that
 fail, and makes the HFS volume with them in its bad-block file, as Apple's
 Disk Initialization did. 800K, or 400K (single-sided). It's an applet of
 hfsutil (`floppysaver.c`); the work is `fsave.c`, which the desktop's file
-manager has too (Disk > Floppy Saver). `hfsutils.patch` lets libhfs take
+manager has too (the FloppySaver app in Apps). `hfsutils.patch` lets libhfs take
 volumes down to 400K (it wanted 800K at least).
 
 The floppy driver holds one track in RAM until it moves to another track or

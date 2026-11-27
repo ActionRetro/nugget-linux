@@ -1,7 +1,8 @@
 /*
  * fsave: Floppy Saver's work, shared by the floppysaver command (an
- * hfsutil applet: floppysaver.c) and the desktop's file manager (nxfiles,
- * Disk > Floppy Saver): low-level format a floppy in the Mac Plus driver,
+ * hfsutil applet: floppysaver.c) and the desktop's file manager
+ * (nxfiles, run as the FloppySaver app): low-level format a floppy in the
+ * Mac Plus driver,
  * find its bad sectors, and make it an HFS volume with them set aside.
  */
 #ifndef FSAVE_H

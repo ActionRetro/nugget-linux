@@ -2,7 +2,7 @@
  * floppysaver: low-level format a floppy, set its bad sectors aside, and
  * make it a Mac (HFS) disk that Mac OS reads too. 800K or 400K. (An
  * applet of hfsutil, sharing its libhfs; the work is fsave.c's, which the
- * desktop's file manager has too: Disk > Floppy Saver.)
+ * desktop's file manager has too: the FloppySaver app.)
  *
  *   floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]
  *

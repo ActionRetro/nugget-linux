@@ -24,11 +24,14 @@ for b in $S/bin/*; do
 done
 install -m 755 /desktop/desktop $R/bin/desktop
 install -m 755 /desktop/quitdesktop $R/bin/quitdesktop
+# FloppySaver: the file manager run under that name (its code runs in place:
+# a link costs no RAM, a program of its own would hold a second libhfs)
+ln -sf nxfiles $R/bin/FloppySaver
 # /apps: the desktop's programs, under their own names (the file manager's
 # Applications)
 mkdir -p $R/apps
 for a in "Terminal:nxterm" "Clock:nxclock" "Calculator:nxcalc" "Landmine:nxmine" \
-         "NugEdit:nugedit" "Doubles:nxdoubles" "Quit Desktop:quitdesktop"; do
+         "NugEdit:nugedit" "Doubles:nxdoubles" "FloppySaver:FloppySaver" "Quit Desktop:quitdesktop"; do
   ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
 done
 ls -l $S/bin | grep -v gdb | awk 'NR>1 {printf "%s %s, ", $9, $5} END {print ""}'

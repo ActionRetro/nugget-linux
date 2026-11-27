@@ -44,7 +44,10 @@ static unsigned long block_of(int sides, int track, int side)
 
 int fsave_format(struct fsave *f, const char *dev)
 {
-	static char zero[12 * 512], one[512];
+	/* (a sector at a time: the driver writes the track side when it has
+	 * all of it; a track's worth here would be 6 KB more in the file
+	 * manager, run as FloppySaver, which needs it in one piece) */
+	static char zero[512], one[512];
 	int fd, t, s, k, st = 0;
 
 	f->nbad = 0;
@@ -70,10 +73,11 @@ int fsave_format(struct fsave *f, const char *dev)
 			f->progress(f, t);
 		for (s = 0; s < f->sides; s++) {
 			unsigned long b = block_of(f->sides, t, s);
-			int n = nsect(t) * 512;
+			int ok = lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512);
 
-			if (lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512) &&
-			    write(fd, zero, n) == n)
+			for (k = 0; ok && k < nsect(t); k++)
+				ok = write(fd, zero, 512) == 512;
+			if (ok)
 				continue;
 			if (errno == EROFS) {
 				snprintf(f->why, sizeof(f->why), "%s", locked);
