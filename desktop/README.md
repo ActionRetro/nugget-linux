@@ -30,9 +30,24 @@ back to the shell.
     every request, which cost more than it gained.)
   - a new window is framed by the window manager before it's drawn, so
     it's drawn once (it was drawn bare on the desktop first, then again)
-  - the pointer: a black arrow with a white halo (crisp on the grey), moved
-    in one pass down the screen (the old one put back and the new one drawn
-    row by row: never a moment without a pointer, which flickered)
+  - the pointer: a black arrow with a white halo (crisp on the grey), drawn
+    by the kernel at each vertical blank, as the Mac's ROM did
+    (`asm/macplus_cursor.h`, shared through /dev/kcursor): it moves while the
+    server is busy, and the server is woken for motion only 15 times a
+    second (each move in one pass down the screen, so never a moment without
+    a pointer). The server marks itself busy around each request and hides
+    the pointer only where it draws over it
+  - save-unders: the screen under a window with `GR_WM_PROPS_SAVEUNDER`
+    (nxfiles' menus, alerts and Wait box) is kept, and put back when it goes,
+    with no redrawing by the windows under it (unless something drew there
+    meanwhile)
+  - the window manager's events (child updates it selects for every client)
+    are dealt with before a client is woken, not sent on as empty events
+  - text: whole strings a row at a time; the client works out text sizes
+    from the font's widths, and keeps the system colours: fewer round trips,
+    each about 80 ms (most of it the kernel's per-message cost)
+  - a timed wait for events (GrGetNextEventTimeout) leaves at most one
+    request out: they used to pile up until client and server deadlocked
   - dragging or resizing a window shows only an outline until the button
     is let go (OUTLINE_MOVE), drawn as on the Mac through the desktop's
     grey pattern: solid over the desktop, dotted over windows (a plain
@@ -42,7 +57,8 @@ back to the shell.
   icons on the desktop (Nugget, the RAM disk /tmp, Mac floppies, the Trash),
   folder windows, double-click to open or run, drag to copy, move, delete or
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
-  drawn from shapes in the code.
+  drawn from shapes in the code. Slow work shows a Lisa-style Wait box;
+  starting a program shows the wristwatch until its window is up.
 - The menu bar (in nxfiles: the desktop shell): the circle menu (About,
   Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk (eject,
   initialize or erase, a drive at a time) and the time, from the Plus's
@@ -81,4 +97,9 @@ takes screenshots) and `mame/settest.sh` (boots the floppies). For timing,
 `mame/lastchange.py` says when the screenshots stopped changing; for
 profiles, build with `PROF=1`, dump /proc/pcprof to the serial port and
 summarise it with `mame/profsum.py` (it needs `System.map-set` and the
-programs' `.syms`, from nm).
+programs' `.syms`, from nm). The profiler can't see work done in
+interrupts (the mouse, the pointer, the timer tick): `/proc/stat` and
+MAME's debugger (cycles between breakpoints, as `mame/tickcyc.sh`) can.
+`userland/tools/pingpong.c` (`TOOLS=1`) times round trips between two
+processes: about 30 ms over a pipe and 60 over a Unix socket (in MAME),
+which is what a Nano-X request with a reply mostly costs.
