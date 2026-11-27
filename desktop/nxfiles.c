@@ -1522,7 +1522,15 @@ static void watch_end(void)
 static void launch(const char *prog, const char *arg, int x, int y, int w, int h)
 {
 	static GR_CURSOR_ID watch_cid;
+	char real[64];
+	ssize_t rl = readlink(prog, real, sizeof(real) - 1);
 
+	/* Quit Desktop (Apps): done here, as from the triangle menu */
+	real[rl > 0 ? rl : 0] = 0;
+	if (!arg && (!strcmp(real, "/bin/quitdesktop") || strstr(prog, "quitdesktop"))) {
+		quitting = 1;
+		return;
+	}
 
 	watch_end();
 	if (!watch_cid) {
@@ -1611,7 +1619,8 @@ static void open_item(Win *w, int i)
 		base = base ? base + 1 : (n > 0 ? real : p);
 		/* desktop programs run as they are, others in a terminal */
 		if (!strcmp(base, "quitdesktop"))
-			spawn(p, NULL);
+			quitting = 1;	/* (as the script would ask: but it
+					 * mightn't get the memory to start) */
 		else if (!strncmp(base, "nx", 2) || !strncmp(w->path, "/apps", 5))
 			launch(p, NULL, ix, iy, 32, 32);
 		else
@@ -2004,9 +2013,11 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  *   P  the data file written to PATH: replacing a file keeps its type and
  *      creator, a new one is TEXT (Mac line ends)
  *   R  a file on the RAM disk changed: redraw (no answer)
+ *   C  it was asked to close (close_editors) and the user chose Cancel
  */
 #define REQ_FIFO	"/tmp/.nxfiles"
 static int req_fd = -1;
+static int editor_kept;		/* a NugEdit said no to closing (C) */
 
 static void req_open(void)
 {
@@ -2049,6 +2060,10 @@ static void req_one(char *line)
 	snprintf(data, sizeof(data), "/tmp/.nugedit-%d", atoi(f[1]));
 	if (f[0][0] == 'R') {
 		refresh_all(1);
+		return;
+	}
+	if (f[0][0] == 'C') {
+		editor_kept = 1;	/* see close_editors */
 		return;
 	}
 	if (f[0][0] != 'V' && (nf < 4 || (vi = req_vol(f[2], f[3], why, sizeof(why))) < 0))
@@ -2173,6 +2188,77 @@ static void serve_requests(void)
 		memmove(buf, s, n);
 		if (n >= (int)sizeof(buf) - 1)
 			n = 0;		/* (no line: nonsense) */
+	}
+}
+
+
+/*
+ * The NugEdits running (ours or not, but not ones that have ended), by
+ * their /proc/PID/stat: "PID (nugedit) S ...".
+ */
+static int find_editors(pid_t *p, int max)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+	int n = 0;
+
+	if (!d)
+		return 0;
+	while (n < max && (de = readdir(d))) {
+		char path[32], st[64];
+		int fd, len;
+
+		if (de->d_name[0] < '1' || de->d_name[0] > '9')
+			continue;
+		snprintf(path, sizeof(path), "/proc/%s/stat", de->d_name);
+		if ((fd = open(path, O_RDONLY)) < 0)
+			continue;
+		len = read(fd, st, sizeof(st) - 1);
+		close(fd);
+		st[len > 0 ? len : 0] = 0;
+		if (strstr(st, " (nugedit) ") && !strstr(st, ") Z"))
+			p[n++] = atoi(st);
+	}
+	closedir(d);
+	return n;
+}
+
+/*
+ * Before the desktop ends: each NugEdit asked to close, which asks about
+ * unsaved changes (its Save may need us, for a floppy: we go on serving).
+ * 1 when they've all gone, 0 if one was kept open (then nothing ends).
+ */
+static int close_editors(void)
+{
+	pid_t p[8];
+	time_t last = 0;
+	GR_EVENT ev;
+	int n, k;
+
+	editor_kept = 0;
+	for (;;) {
+		reap();
+		if (!(n = find_editors(p, 8)))
+			return 1;
+		if (editor_kept)
+			return 0;
+		if (time(NULL) - last >= 2) {
+			for (k = 0; k < n; k++)
+				kill(p[k], SIGUSR1);
+			last = time(NULL);
+		}
+		GrGetNextEventTimeout(&ev, 500);
+		if (ev.type == GR_EVENT_TYPE_FDINPUT)
+			serve_requests();
+		else if (ev.type == GR_EVENT_TYPE_EXPOSURE) {
+			Win *w = find_win(ev.exposure.wid);
+
+			if (w)
+				redraw_win(w, ev.exposure.x, ev.exposure.y,
+					   ev.exposure.width, ev.exposure.height, 0);
+			else if (!bar_event(&ev))
+				redraw_desk_icon(ev.exposure.wid);
+		}
 	}
 }
 
@@ -2580,6 +2666,8 @@ static void do_mitem(int i)
 			   "Shut down the Macintosh?", "Cancel",
 			   m.action == A_RESTART ? "Restart" : "Shut Down"))
 			break;
+		if (!close_editors())
+			break;
 		quit_shell();		/* the floppies' changes out */
 		sync();
 		reboot(m.action == A_RESTART ? RB_AUTOBOOT : RB_HALT_SYSTEM);
@@ -2808,7 +2896,15 @@ int main(int argc, char **argv)
 		fprintf(stderr, "nxfiles: no Nano-X server\n");
 		return 1;
 	}
-	signal(SIGTERM, on_term);
+	{
+		/* (sigaction: uClibc's signal() resets the handler after one,
+		 * and a quit can now be cancelled and asked for again) */
+		struct sigaction sa;
+
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_term;
+		sigaction(SIGTERM, &sa, NULL);
+	}
 	signal(SIGPIPE, SIG_IGN);
 	make_icons();
 	ram_label();
@@ -2856,7 +2952,12 @@ int main(int argc, char **argv)
 	if (getenv("NXFILES_BENCH"))
 		bench_n = atoi(getenv("NXFILES_BENCH"));
 	bench_dir = getenv("NXFILES_BENCH_DIR") ? getenv("NXFILES_BENCH_DIR") : vols[0].root;
-	while (!quitting) {
+	for (;;) {
+		if (quitting) {		/* Quit Desktop: the editors first */
+			if (close_editors())
+				break;
+			quitting = 0;
+		}
 		if (bench_wid) {	/* all asked for so far is drawn: when? */
 			GrGetFocus();
 			bench_last = bench_ms();

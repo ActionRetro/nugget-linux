@@ -38,6 +38,7 @@
 #include <sys/stat.h>
 #include <sys/select.h>
 #include <sys/time.h>
+#include <time.h>
 #include "nano-X.h"
 
 #define MAXR	27		/* rows and columns at most (the screen's) */
@@ -1359,7 +1360,7 @@ static int ask(char c, int drive, const char *path)
 		n = snprintf(line, sizeof(line), "%c\t%d\n", c, (int)getpid());
 	write(fd, line, n);
 	close(fd);
-	if (c == 'R')
+	if (c == 'R' || c == 'C')
 		return 0;
 	for (;;) {
 		fd_set s;
@@ -2745,6 +2746,32 @@ static void bg_event(GR_EVENT *ev)
 			    ev->exposure.height);
 }
 
+/*
+ * The desktop ending (Quit Desktop, Restart, Shut Down): the file manager
+ * asks us to close with SIGUSR1, again every 2 s until we've gone or said
+ * no (a C request). The signal ends Nano-X's wait with an empty event.
+ */
+static volatile sig_atomic_t close_asked;
+static time_t close_cancelled;
+
+static void on_usr1(int sig)
+{
+	close_asked = 1;
+}
+
+static void check_close(void)
+{
+	if (!close_asked)
+		return;
+	close_asked = 0;
+	if (time(NULL) - close_cancelled < 4)
+		return;			/* (a repeat of the one just answered) */
+	if (may_close())
+		quit();
+	close_cancelled = time(NULL);
+	ask('C', 0, NULL);		/* kept open: the desktop stays */
+}
+
 static GR_CURSOR_ID ibeam(void)
 {
 	GR_BITMAP ink[16], mask[16];
@@ -2769,6 +2796,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	signal(SIGPIPE, SIG_IGN);
+	{
+		/* (not signal(): uClibc's resets the handler after one, and the
+		 * file manager asks again every 2 s) */
+		struct sigaction sa;
+
+		memset(&sa, 0, sizeof(sa));
+		sa.sa_handler = on_usr1;
+		sigaction(SIGUSR1, &sa, NULL);
+	}
 	snprintf(data_path, sizeof(data_path), "/tmp/.nugedit-%d", (int)getpid());
 	snprintf(ans_path, sizeof(ans_path), "/tmp/.nugedit-%d.r", (int)getpid());
 
@@ -2841,6 +2877,7 @@ int main(int argc, char **argv)
 
 	test_keys = getenv("NUGEDIT_KEYS");
 	for (;;) {
+		check_close();
 		GrGetNextEventTimeout(&ev, test_keys ? 100 : focused && cur == anchor ? 530 : 0);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
