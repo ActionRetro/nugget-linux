@@ -1245,6 +1245,78 @@ index 818c99e..9f8b161 100644
  	NULL,		/* BlitBlendMaskAlphaByte*/
  	NULL,		/* BlitCopyRGBA8888*/
  	NULL,		/* BlitSrcOverRGBA8888*/
+diff --git a/src/drivers/kbd_tty.c b/src/drivers/kbd_tty.c
+index 3da63c9..178a0dc 100644
+--- a/src/drivers/kbd_tty.c
++++ b/src/drivers/kbd_tty.c
+@@ -13,6 +13,9 @@
+ #include <unistd.h>
+ #include <errno.h>
+ #include <termios.h>
++#if NUGGET
++#include <sys/ioctl.h>
++#endif
+ #include "device.h"
+ 
+ #define DEBUG_ESCAPE_SEQUENCES	0
+@@ -119,13 +122,44 @@ TTY_Close(void)
+ /*
+  * Return the possible modifiers for the keyboard.
+  */
+-static  void
++#if NUGGET
++/*
++ * Nugget Linux: the console's shift state (TIOCLINUX 6), which the tty's
++ * bytes don't carry: Shift-arrows send what arrows do. Command is Ctrl,
++ * Option is Alt (the kernel's Mac keyboard driver).
++ */
++static MWKEYMOD
++tty_shiftstate(void)
++{
++	char st = 6;			/* TIOCL_GETSHIFTSTATE */
++	MWKEYMOD m = 0;
++
++	if (fd < 0 || ioctl(fd, TIOCLINUX, &st) < 0)
++		return 0;
++	if (st & (1 << 0))		/* KG_SHIFT */
++		m |= MWKMOD_LSHIFT;
++	if (st & (1 << 2))		/* KG_CTRL */
++		m |= MWKMOD_LCTRL;
++	if (st & (1 << 3))		/* KG_ALT */
++		m |= MWKMOD_LALT;
++	return m;
++}
++#endif
++
++static void
+ TTY_GetModifierInfo(MWKEYMOD *modifiers, MWKEYMOD *curmodifiers)
+ {
++#if NUGGET
++	if (modifiers)
++		*modifiers = MWKMOD_SHIFT | MWKMOD_CTRL | MWKMOD_ALT;
++	if (curmodifiers)
++		*curmodifiers = tty_shiftstate();
++#else
+ 	if (modifiers)
+ 		*modifiers = 0;		/* no modifiers available */
+ 	if (curmodifiers)
+ 		*curmodifiers = 0;
++#endif
+ }
+ 
+ /*
+@@ -370,7 +404,11 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
+ #endif
+ out:
+ 	*kbuf = mwkey;		/* no translation*/
++#if NUGGET
++	*modifiers = tty_shiftstate();
++#else
+ 	*modifiers = 0;		/* no modifiers*/
++#endif
+ 	*scancode = 0;		/* no scancode*/
+ 	return KBD_KEYPRESS;/* keypress*/
+ }
 diff --git a/src/drivers/osdep.c b/src/drivers/osdep.c
 index bb42531..7d61a18 100644
 --- a/src/drivers/osdep.c
@@ -3129,10 +3201,25 @@ index 6afe76a..09af35a 100644
  		return;
  
 diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
-index bc31c08..71539ac 100644
+index bc31c08..43c5ac5 100644
 --- a/src/nanox/srvevent.c
 +++ b/src/nanox/srvevent.c
-@@ -424,7 +424,24 @@ void GsDeliverMotionEvent(GR_EVENT_TYPE type, int buttons, MWKEYMOD modifiers)
+@@ -204,7 +204,14 @@ void GsHandleMouseStatus(GR_COORD newx, GR_COORD newy, int newbuttons)
+ 	int	 changebuttons;	/* buttons that have changed */
+ 	MWKEYMOD modifiers;	/* latest modifiers */
+ 	
++#if NUGGET
++	/* (a system call each: only when a button changes, not per move) */
++	modifiers = 0;
++	if (newbuttons != curbuttons)
++		GdGetModifierInfo(NULL, &modifiers);
++#else
+ 	GdGetModifierInfo(NULL, &modifiers); /* Read kbd modifiers */
++#endif
+ 
+ #if !MW_FEATURE_TINY
+ 	/* If we are currently in raw mode, then just deliver the raw event */
+@@ -424,7 +431,24 @@ void GsDeliverMotionEvent(GR_EVENT_TYPE type, int buttons, MWKEYMOD modifiers)
  			 */
  			if (type == GR_EVENT_TYPE_MOUSE_POSITION)
  				GsFreePositionEvent(client, wp->id, subwid);
@@ -3158,7 +3245,7 @@ index bc31c08..71539ac 100644
  			ep = (GR_EVENT_MOUSE *) GsAllocEvent(client);
  			if (ep == NULL)
  				continue;
-@@ -630,6 +647,33 @@ GsDeliverExposureEvent(GR_WINDOW *wp, GR_COORD x, GR_COORD y,
+@@ -630,6 +654,33 @@ GsDeliverExposureEvent(GR_WINDOW *wp, GR_COORD x, GR_COORD y,
  			continue;
  
  		GsFreeExposureEvent(ecp->client, wp->id, x, y, width, height);
@@ -3192,7 +3279,7 @@ index bc31c08..71539ac 100644
  
  		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
  		if (ep == NULL)
-@@ -705,7 +749,12 @@ GsDeliverUpdateEvent(GR_WINDOW *wp, GR_UPDATE_TYPE utype, GR_COORD x,
+@@ -705,7 +756,12 @@ GsDeliverUpdateEvent(GR_WINDOW *wp, GR_UPDATE_TYPE utype, GR_COORD x,
  
  update_again:
  	for (ecp = wp->eventclients; ecp; ecp = ecp->next) {

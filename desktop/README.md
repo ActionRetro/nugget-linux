@@ -15,16 +15,25 @@ back to the shell.
     in a black box between vertical bars; on a window too narrow for the
     bars, the whole caption is black, the close box an opening in it;
     a plain square close box at the left), a grow strip with a grow box under
-    resizable windows (only the terminal: the other apps have fixed layouts),
+    resizable windows (the terminal and NugEdit: the other apps have fixed
+    layouts),
     and a 50% grey desktop drawn straight into the screen
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
   - nxterm on legacy ptys (/dev/ptypN) with vfork; it scrolls by several
     lines at once when output comes faster than it can draw (it waits for
     the server to finish drawing before reading more)
   - nxclock without a second hand, waking once a minute
-  - nxedit (the launcher's "editor"): 72x20 and resizable, white; without
-    a file it edits /tmp/notes.txt (in RAM: the root is read-only);
-    Command-S saves, and so does its close box; no round trip per key
+  - NugEdit (`nugedit.c`, our own; it replaced Microwindows' nxedit): one
+    document a window, File and Edit menus in a strip in the window, Undo
+    and Redo, Cut/Copy/Paste through /tmp/.clipboard, Find, Open and Save
+    As dialogs (the RAM disk, Mac floppies, and the Nugget disk to open
+    from). Floppies go through nxfiles (a FIFO, /tmp/.nxfiles: only it
+    uses libhfs). Fixed-width text wrapped at the window's edge; after a
+    change only the rows that differ are drawn. NUGEDIT_KEYS types keys,
+    for tests in MAME (which has no Mac keyboard)
+  - Shift, Command and Option with keys and clicks: the server asks the
+    console for its shift state (TIOCLINUX 6; tty bytes don't carry it),
+    per key and per button change, not per mouse move
   - the server scrolls a buffered window within its buffer, not from the
     screen. (It ran at nice -5 for a while: that made it preempt an app at
     every request, which cost more than it gained.)
@@ -76,7 +85,7 @@ back to the shell.
   floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, and the apps
-  nxfiles, nxterm, nxclock, nxcalc, nxmine and nxedit, as bFLT programs
+  nxfiles, nxterm, nxclock, nxcalc, nxmine, nxdoubles and nugedit, as bFLT programs
   linked against BusyBox's thread-free uClibc. /apps on the desktop disk
   links them under their own names (Terminal, Clock ...).
 - `mwconfig.nugget`: the Microwindows feature settings.

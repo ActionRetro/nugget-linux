@@ -6,8 +6,9 @@
  * the RAM disk (/tmp), a Mac (HFS) floppy in either drive under its volume
  * name, and the Trash. Double-click a disk or folder to open its window (an
  * icon view, scrolling), an application to run it, a text file to edit it
- * (nxedit; one on a floppy is edited in /tmp and written back when the
- * editor quits), a command-line program to run it in a terminal.
+ * (NugEdit, which asks this program to read and write a floppy's files: see
+ * "NugEdit's floppy requests"), a command-line program to run it in a
+ * terminal.
  *
  * Drag an icon to another disk or folder to copy it there (text files get
  * Mac line endings and type TEXT on a Mac disk, Unix ones the other way),
@@ -263,17 +264,6 @@ static GR_FONT_ID font;
 static int font_h, font_ascent;
 static volatile sig_atomic_t quitting;
 
-/* a text file being edited in /tmp for a floppy */
-typedef struct {
-	pid_t pid;
-	int vol;
-	char hpath[200];
-	char tpath[80];
-	time_t mtime;
-	char type[5], creator[5];
-} Edit;
-static Edit edits[4];
-
 static void redraw_win(Win *w, int x, int y, int width, int height, int clear);
 static void refresh_all(int vol);
 
@@ -408,6 +398,7 @@ static Win *find_win(GR_WINDOW_ID wid);
 static void redraw_desk_icon(GR_WINDOW_ID wid);
 
 static int bar_event(GR_EVENT *ev);
+static void serve_requests(void);
 
 /* an alert with a title in its caption ("" for none) */
 static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
@@ -502,6 +493,9 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 		case GR_EVENT_TYPE_CLOSE_REQ:
 			if (ev.general.wid == wid)
 				chosen = b1 ? 1 : 0;
+			break;
+		case GR_EVENT_TYPE_FDINPUT:
+			serve_requests();
 			break;
 		}
 	}
@@ -1445,6 +1439,9 @@ static void opened_add(pid_t pid, const char *prog, const char *arg)
 	const char *n = arg ? arg : prog, *b = strrchr(n, '/');
 	int k;
 
+	if (!b)
+		b = strrchr(n, ':');
+
 	for (k = 0; k < 8; k++)
 		if (!opened[k].pid) {
 			opened[k].pid = pid;
@@ -1624,78 +1621,17 @@ static void open_item(Win *w, int i)
 	case K_TEXT:
 	case K_FILE:
 		if (v->type == V_UNIX) {
-			launch("/bin/nxedit", p, ix, iy, 32, 32);
+			launch("/bin/nugedit", p, ix, iy, 32, 32);
 		} else {
-			/* a floppy's file: edited in /tmp, written back later */
-			Edit *e = NULL;
-			Loc from, to;
-			struct stat st;
-			int k;
+			/* a floppy's: "fdN:Disk:Folder:Name", which NugEdit reads
+			 * and saves through us */
+			char a[280];
 
-			for (k = 0; k < 4 && !e; k++)
-				if (!edits[k].pid)
-					e = &edits[k];
-			if (!e) {
-				alert("Too many files from disks are open.", "OK", NULL);
-				break;
-			}
-			mkdir("/tmp/.edit", 0755);
-			from.vol = w->vol;
-			strcpy(from.path, p);
-			to.vol = 1;	/* the RAM disk */
-			snprintf(to.path, sizeof(to.path), "/tmp/.edit/%s", it->name);
-			busy("Reading...");
-			k = copy_file(&from, it, &to, NULL, NULL,
-				      !strcmp(it->type, "TEXT") ? 2 : 0);
-			busy(NULL);
-			if (!k) {
-				alert("The file couldn't be read.", "OK", NULL);
-				break;
-			}
-			stat(to.path, &st);
-			e->vol = w->vol;
-			strcpy(e->hpath, p);
-			strcpy(e->tpath, to.path);
-			e->mtime = st.st_mtime;
-			memcpy(e->type, it->type[0] ? it->type : "TEXT", 5);
-			memcpy(e->creator, it->creator[0] ? it->creator : "ttxt", 5);
-			e->pid = spawn("/bin/nxedit", e->tpath);
+			snprintf(a, sizeof(a), "fd%d:%s", v->drive, p);
+			launch("/bin/nugedit", a, ix, iy, 32, 32);
 		}
 		break;
 	}
-}
-
-/* an editor has quit: write its file back to the floppy if it changed */
-static void edit_done(Edit *e)
-{
-	struct stat st;
-	Vol *v = &vols[e->vol];
-
-	if (stat(e->tpath, &st) == 0 && st.st_mtime != e->mtime &&
-	    v->state == VS_HFS) {
-		Loc from, to;
-		Item it;
-
-		memset(&it, 0, sizeof(it));
-		from.vol = 1;
-		strcpy(from.path, e->tpath);
-		to.vol = e->vol;
-		strcpy(to.path, e->hpath);
-		busy("Saving to the disk...");
-		hfs_delete(v->hv, e->hpath);
-		if (!copy_file(&from, &it, &to, e->type, e->creator,
-			       !strcmp(e->type, "TEXT") ? 1 : 0))
-			alert("The file couldn't be saved to the disk.\n"
-			      "Your changes are in /tmp/.edit.", "OK", NULL);
-		else
-			unlink(e->tpath);
-		sync_vol(e->vol);
-		busy(NULL);
-		refresh_all(e->vol);
-	} else {
-		unlink(e->tpath);
-	}
-	e->pid = 0;
 }
 
 static void reap(void)
@@ -1704,9 +1640,6 @@ static void reap(void)
 	int st, k;
 
 	while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
-		for (k = 0; k < 4; k++)
-			if (edits[k].pid == pid)
-				edit_done(&edits[k]);
 		for (k = 0; k < 8; k++)
 			if (opened[k].pid == pid) {
 				int starting = watch_wid && pid == watch_pid;
@@ -2051,6 +1984,195 @@ static void key(GR_EVENT_KEYSTROKE *ev)
 		w->scroll += ch == MWKEY_DOWN ? CELLH : -CELLH;
 		clamp_scroll(w);
 		redraw_win(w, 0, 0, w->w, w->h, 1);
+	}
+}
+
+
+/* ---------- NugEdit's floppy requests ---------- */
+
+/*
+ * Only this program reads and writes the Mac floppies (libhfs keeps its own
+ * idea of what's on a disk: two programs at it would wreck it), so NugEdit's
+ * Open and Save on a floppy are done here. It asks through a FIFO,
+ * /tmp/.nxfiles, a line at a time (short: a write that size isn't split):
+ * "C\tPID[\tDRIVE\tPATH]". The data goes through the file /tmp/.nugedit-PID,
+ * and the answer to its FIFO /tmp/.nugedit-PID.r: "0", or "1" and why.
+ *   V  the Mac disks in the drives: lines "DRIVE\tLOCKED\tNAME"
+ *   L  the folder PATH ("Disk:" or "Disk:Folder"): "D\tNAME" for folders,
+ *      "F\tNAME" for files
+ *   G  the file PATH (a TEXT file's line ends made Unix ones)
+ *   P  the data file written to PATH: replacing a file keeps its type and
+ *      creator, a new one is TEXT (Mac line ends)
+ *   R  a file on the RAM disk changed: redraw (no answer)
+ */
+#define REQ_FIFO	"/tmp/.nxfiles"
+static int req_fd = -1;
+
+static void req_open(void)
+{
+	unlink(REQ_FIFO);
+	if (mkfifo(REQ_FIFO, 0600) == 0)
+		req_fd = open(REQ_FIFO, O_RDWR | O_NONBLOCK);
+	if (req_fd >= 0)
+		GrRegisterInput(req_fd);
+}
+
+/* the volume for DRIVE, if PATH ("Disk:...") is on the disk in it */
+static int req_vol(const char *drive, const char *path, char *why, size_t n)
+{
+	int i = 2 + atoi(drive);
+	const char *c = strchr(path, ':');
+	size_t l = c ? (size_t)(c - path) : strlen(path);
+
+	if (i < 2 || i >= NVOL || vols[i].state != VS_HFS || !vols[i].hv ||
+	    strlen(vols[i].name) != l || strncmp(vols[i].name, path, l)) {
+		snprintf(why, n, "The disk \"%.*s\" isn't in the drive.", (int)l, path);
+		return -1;
+	}
+	return i;
+}
+
+static void req_one(char *line)
+{
+	char *f[4], why[120], data[40], *p = line;
+	int nf = 0, vi = -1, fd, n, i;
+
+	while (nf < 4) {
+		f[nf++] = p;
+		if (!(p = strchr(p, '\t')))
+			break;
+		*p++ = 0;
+	}
+	if (nf < 2)
+		return;
+	why[0] = 0;
+	snprintf(data, sizeof(data), "/tmp/.nugedit-%d", atoi(f[1]));
+	if (f[0][0] == 'R') {
+		refresh_all(1);
+		return;
+	}
+	if (f[0][0] != 'V' && (nf < 4 || (vi = req_vol(f[2], f[3], why, sizeof(why))) < 0))
+		goto answer;
+	switch (f[0][0]) {
+	case 'V':
+	case 'L': {
+		char l[64];
+		hfsdir *d = NULL;
+		hfsdirent e;
+
+		fd = open(data, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		if (fd < 0) {
+			snprintf(why, sizeof(why), "The RAM disk is full.");
+			break;
+		}
+		if (f[0][0] == 'V') {
+			for (i = 2; i < NVOL; i++)
+				if (vols[i].state == VS_HFS) {
+					n = snprintf(l, sizeof(l), "%d\t%d\t%s\n", vols[i].drive,
+						     vols[i].readonly, vols[i].name);
+					write(fd, l, n);
+				}
+		} else if ((d = hfs_opendir(vols[vi].hv, f[3]))) {
+			while (hfs_readdir(d, &e) == 0)
+				if (!(e.fdflags & HFS_FNDR_ISINVISIBLE)) {
+					n = snprintf(l, sizeof(l), "%c\t%s\n",
+						     e.flags & HFS_ISDIR ? 'D' : 'F', e.name);
+					write(fd, l, n);
+				}
+			hfs_closedir(d);
+		} else
+			snprintf(why, sizeof(why), "The folder couldn't be read.");
+		close(fd);
+		break;
+	}
+	case 'G':
+	case 'P': {
+		Loc disk, ram;
+		Item it;
+		hfsdirent e;
+		int there = hfs_stat(vols[vi].hv, f[3], &e) == 0 && !(e.flags & HFS_ISDIR);
+		const char *name = strrchr(f[3], ':') + 1;
+
+		memset(&it, 0, sizeof(it));
+		disk.vol = vi;
+		snprintf(disk.path, sizeof(disk.path), "%s", f[3]);
+		ram.vol = 1;
+		snprintf(ram.path, sizeof(ram.path), "%s", data);
+		if (f[0][0] == 'G') {
+			if (!there) {
+				snprintf(why, sizeof(why), "\"%s\" isn't on the disk any more.", name);
+				break;
+			}
+			busy("Reading...");
+			if (!copy_file(&disk, &it, &ram, NULL, NULL,
+				       !strcmp(e.u.file.type, "TEXT") || is_textish(name) ? 2 : 0))
+				snprintf(why, sizeof(why), "\"%s\" couldn't be read.", name);
+			busy(NULL);
+		} else {
+			char type[5] = "TEXT", creator[5] = "ttxt";
+
+			if (vols[vi].readonly) {
+				snprintf(why, sizeof(why), "The disk \"%s\" is locked.", vols[vi].name);
+				break;
+			}
+			if (there) {
+				memcpy(type, e.u.file.type, 5);
+				memcpy(creator, e.u.file.creator, 5);
+			}
+			busy("Saving to the disk...");
+			if (there)
+				hfs_delete(vols[vi].hv, f[3]);
+			if (!copy_file(&ram, &it, &disk, type, creator, !strcmp(type, "TEXT")))
+				snprintf(why, sizeof(why), "\"%s\" couldn't be saved:\nthe disk may be full.", name);
+			sync_vol(vi);
+			busy(NULL);
+			refresh_all(vi);
+		}
+		break;
+	}
+	}
+answer:
+	snprintf(data, sizeof(data), "/tmp/.nugedit-%d.r", atoi(f[1]));
+	fd = open(data, O_WRONLY | O_NONBLOCK);
+	if (fd >= 0) {
+		char r[200], *q;
+
+		/* one line: its line breaks as a backslash and an n */
+		n = snprintf(r, sizeof(r), "%s", why[0] ? "1" : "0");
+		for (q = why; *q && n < (int)sizeof(r) - 3; q++)
+			if (*q == '\n') {
+				r[n++] = '\\';
+				r[n++] = 'n';
+			} else
+				r[n++] = *q;
+		r[n++] = '\n';
+		write(fd, r, n);
+		close(fd);
+	}
+}
+
+static void serve_requests(void)
+{
+	static char buf[600];
+	static int n;
+	int got;
+
+	if (req_fd < 0)
+		return;
+	while ((got = read(req_fd, buf + n, sizeof(buf) - 1 - n)) > 0) {
+		char *s = buf, *e;
+
+		n += got;
+		buf[n] = 0;
+		while ((e = strchr(s, '\n'))) {
+			*e = 0;
+			req_one(s);
+			s = e + 1;
+		}
+		n -= s - buf;
+		memmove(buf, s, n);
+		if (n >= (int)sizeof(buf) - 1)
+			n = 0;		/* (no line: nonsense) */
 	}
 }
 
@@ -2723,6 +2845,7 @@ int main(int argc, char **argv)
 	show_vol(1);
 	trash_wid = new_desk_icon(TRASH_SLOT);
 	poll_floppies();
+	req_open();
 
 	/* testing: NXFILES_TEST_LAUNCH="SECS:PATH" opens PATH as from the
 	 * desktop, SECS in (to see what happens when memory has run out) */
@@ -2808,10 +2931,14 @@ int main(int argc, char **argv)
 			if (watch_wid && ev.general.wid == watch_wid)
 				watch_end();	/* the program's window is up */
 			break;
+		case GR_EVENT_TYPE_FDINPUT:
+			serve_requests();
+			break;
 		}
 		reap();
 	}
 	quit_shell();
+	unlink(REQ_FIFO);
 	GrClose();
 	return 0;
 }
