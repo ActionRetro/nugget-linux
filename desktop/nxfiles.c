@@ -273,7 +273,7 @@ typedef struct {
 } Edit;
 static Edit edits[4];
 
-static void redraw_win(Win *w, int x, int y, int width, int height);
+static void redraw_win(Win *w, int x, int y, int width, int height, int clear);
 static void refresh_all(int vol);
 
 /* ---------- small helpers ---------- */
@@ -463,7 +463,7 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 
 				if (w)
 					redraw_win(w, ev.exposure.x, ev.exposure.y,
-						   ev.exposure.width, ev.exposure.height);
+						   ev.exposure.width, ev.exposure.height, 0);
 				else if (!bar_event(&ev))
 					redraw_desk_icon(ev.exposure.wid);
 			}
@@ -786,12 +786,19 @@ static void draw_scrollbar(Win *w)
 	}
 }
 
-static void redraw_win(Win *w, int x, int y, int width, int height)
+/*
+ * The area, or the whole window. For an exposure (clear 0) the server has
+ * already cleared it to the window's white: filling it again cost as much
+ * as drawing the icons.
+ */
+static void redraw_win(Win *w, int x, int y, int width, int height, int clear)
 {
 	int i;
 
-	set_fg(WHITE);
-	GrFillRect(w->wid, gc, x, y, width, height);
+	if (clear) {
+		set_fg(WHITE);
+		GrFillRect(w->wid, gc, x, y, width, height);
+	}
 	for (i = 0; i < w->n; i++) {
 		int ix, iy;
 
@@ -851,7 +858,7 @@ static void open_win(int vol, const char *path)
 	GrSelectEvents(w->wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
 		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION |
 		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
-		       GR_EVENT_MASK_UPDATE);
+		       GR_EVENT_MASK_UPDATE_SIZE);
 	GrMapWindow(w->wid);
 }
 
@@ -880,7 +887,7 @@ static void refresh_all(int vol)
 		if (wins[i].wid && (vol < 0 || wins[i].vol == vol)) {
 			load_win(&wins[i]);
 			clamp_scroll(&wins[i]);
-			redraw_win(&wins[i], 0, 0, wins[i].w, wins[i].h);
+			redraw_win(&wins[i], 0, 0, wins[i].w, wins[i].h, 1);
 		}
 }
 
@@ -1825,7 +1832,7 @@ static void button_down(GR_EVENT_BUTTON *ev)
 				w->scroll += ev->y < ty ? -page : page;
 			}
 			clamp_scroll(w);
-			redraw_win(w, 0, 0, w->w, w->h);
+			redraw_win(w, 0, 0, w->w, w->h, 1);
 			return;
 		}
 		item = hit_item(w, ev->x, ev->y);
@@ -1942,7 +1949,7 @@ static void key(GR_EVENT_KEYSTROKE *ev)
 	} else if (w && (ch == MWKEY_DOWN || ch == MWKEY_UP)) {
 		w->scroll += ch == MWKEY_DOWN ? CELLH : -CELLH;
 		clamp_scroll(w);
-		redraw_win(w, 0, 0, w->w, w->h);
+		redraw_win(w, 0, 0, w->w, w->h, 1);
 	}
 }
 
@@ -1950,7 +1957,7 @@ static void key(GR_EVENT_KEYSTROKE *ev)
 /* ---------- the menu bar ---------- */
 
 /*
- * Across the top, Mac style: a circle (the system menu: About, Restart,
+ * Across the top, Mac style: a triangle (the system menu: About, Restart,
  * Shut Down, Quit Desktop), Apps (the apps folder) and Disk (eject and
  * initialize, a drive at a time), and the time on the right (from the
  * clock chip, which the kernel reads at boot). Press on a title and drag
@@ -1965,7 +1972,7 @@ typedef struct {
 	int action, arg, enabled;	/* arg: a volume, or an index in app_paths */
 } MItem;
 
-static const char *mtitles[] = { NULL, "Apps", "Disk" };	/* 0: the circle */
+static const char *mtitles[] = { NULL, "Apps", "Disk" };	/* 0: the triangle */
 static int mtitle_x[3], mtitle_w[3];
 static GR_WINDOW_ID bar_wid, menu_wid;
 static int menu_open = -1, menu_hot = -1, menu_n, menu_w, menu_h, menu_x;
@@ -2067,16 +2074,16 @@ static void build_menu(int which)
 	}
 }
 
-/* the circle that stands where the Mac has its apple */
-static void draw_circle(GR_WINDOW_ID wid, int x, int y, int inv)
+/* where the Mac has its apple: a triangle, point down, as in the Wait box */
+static void draw_sysicon(GR_WINDOW_ID wid, int x, int y, int inv)
 {
-	static const GR_BITMAP disc[12] = {
-		0x0F00, 0x3FC0, 0x7FE0, 0x7FE0, 0xFFF0, 0xFFF0,
-		0xFFF0, 0xFFF0, 0x7FE0, 0x7FE0, 0x3FC0, 0x0F00
+	static const GR_BITMAP tri[12] = {
+		0xFFF8, 0x7FF0, 0x7FF0, 0x3FE0, 0x3FE0, 0x1FC0,
+		0x1FC0, 0x0F80, 0x0F80, 0x0700, 0x0700, 0x0200
 	};
 
 	set_fg(inv ? WHITE : BLACK);
-	GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)disc);
+	GrBitmap(wid, gc, x, y, 13, 12, (GR_BITMAP *)tri);
 	set_fg(BLACK);
 }
 
@@ -2087,7 +2094,7 @@ static void draw_title(int i, int inv)
 	set_fg(inv ? BLACK : WHITE);
 	GrFillRect(bar_wid, gc, x, 1, w, MBH - 2);
 	if (i == 0)
-		draw_circle(bar_wid, x + (w - 12) / 2, (MBH - 12) / 2, inv);
+		draw_sysicon(bar_wid, x + (w - 13) / 2, (MBH - 12) / 2, inv);
 	else {
 		set_fg(inv ? WHITE : BLACK);
 		GrText(bar_wid, gc, x + 8, (MBH - font_h) / 2, (void *)mtitles[i],
@@ -2444,6 +2451,81 @@ static void on_term(int sig)
 	quitting = 1;
 }
 
+/*
+ * A benchmark (testing, e.g. under a profiler): NXFILES_BENCH=N in the
+ * environment opens the Nugget window, waits until all is drawn, closes
+ * it, and again, N times, giving on stderr how long each took to draw.
+ * Drawn: after each event the window gets, a round trip (the server
+ * answers once it has done all that came before) gives the time; when no
+ * event has come for BENCH_IDLE ms (once it has had its exposure: the
+ * window manager framing it can take longer), the last such time is when
+ * it was.
+ * With the kernel's profiler (PROF=1), start it (echo 1 > /proc/pcprof;
+ * echo 0 > /proc/pcprof) and it gathers samples only while the windows
+ * draw (and the BENCH_IDLE waits: the idle task's samples).
+ */
+#define BENCH_IDLE	100
+static int bench_n;
+static GR_WINDOW_ID bench_wid;
+static long bench_t0, bench_last;
+static int bench_evs[32];	/* the events while it drew, by type */
+
+/* the kernel's profiler (a PROF=1 build), if there is one: '2' runs it
+ * (without clearing), '0' pauses it -- so it sees only the drawing */
+static void bench_prof(char c)
+{
+	int fd = open("/proc/pcprof", O_WRONLY);
+
+	if (fd >= 0) {
+		write(fd, &c, 1);
+		close(fd);
+	}
+}
+
+static long bench_ms(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* the main loop timed out: the window is drawn, or it's time for the next */
+static void bench_step(void)
+{
+	int i;
+
+	if (bench_wid) {
+		Win *w = find_win(bench_wid);
+
+		/* not yet exposed: the window manager is still framing it */
+		if (!bench_evs[GR_EVENT_TYPE_EXPOSURE] && bench_ms() - bench_t0 < 3000)
+			return;
+
+		bench_prof('0');
+		fprintf(stderr, "bench: drawn in %ld ms; events", bench_last - bench_t0);
+		for (i = 0; i < 32; i++)
+			if (bench_evs[i])
+				fprintf(stderr, " %d:%d", i, bench_evs[i]);
+		fprintf(stderr, "\n");
+		memset(bench_evs, 0, sizeof(bench_evs));
+		if (w)
+			close_win(w);
+		bench_wid = 0;
+		return;
+	}
+	if (bench_n <= 0)
+		return;
+	bench_n--;
+	GrGetFocus();		/* the last close all redrawn */
+	bench_t0 = bench_ms();
+	bench_prof('2');
+	open_win(0, vols[0].root);
+	for (i = 0; i < MAXWIN; i++)
+		if (wins[i].wid && wins[i].vol == 0 && !strcmp(wins[i].path, vols[0].root))
+			bench_wid = wins[i].wid;
+}
+
 int main(int argc, char **argv)
 {
 	GR_EVENT ev;
@@ -2492,8 +2574,21 @@ int main(int argc, char **argv)
 	trash_wid = new_desk_icon(TRASH_SLOT);
 	poll_floppies();
 
+	if (getenv("NXFILES_BENCH"))
+		bench_n = atoi(getenv("NXFILES_BENCH"));
 	while (!quitting) {
-		GrGetNextEventTimeout(&ev, 2000);
+		if (bench_wid) {	/* all asked for so far is drawn: when? */
+			GrGetFocus();
+			bench_last = bench_ms();
+		}
+		GrGetNextEventTimeout(&ev, bench_n || bench_wid ? BENCH_IDLE : 2000);
+		if ((bench_n || bench_wid) && ev.type == GR_EVENT_TYPE_TIMEOUT) {
+			bench_step();
+			continue;
+		}
+		if (bench_wid && ev.type >= 0 && ev.type < 32)
+			bench_evs[ev.type]++;
+
 		tick_clock();
 		if (bar_event(&ev)) {
 			reap();
@@ -2505,7 +2600,7 @@ int main(int argc, char **argv)
 
 			if (w)
 				redraw_win(w, ev.exposure.x, ev.exposure.y,
-					   ev.exposure.width, ev.exposure.height);
+					   ev.exposure.width, ev.exposure.height, 0);
 			else
 				redraw_desk_icon(ev.exposure.wid);
 			break;
@@ -2531,7 +2626,7 @@ int main(int argc, char **argv)
 				w->w = ev.update.width;
 				w->h = ev.update.height;
 				clamp_scroll(w);
-				redraw_win(w, 0, 0, w->w, w->h);
+				redraw_win(w, 0, 0, w->w, w->h, 1);
 			}
 			break;
 		}

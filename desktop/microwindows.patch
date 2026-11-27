@@ -105,7 +105,7 @@ index d605a6c..e91ed42 100644
  		midx + (((midx - 8 - midx / 10) * bsin(ls)) >> 8), 
  		midy - (((midy - 8 - midy / 10) * bcos(ls)) >> 8), 
 diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
-index 1c9acee..c015f4e 100644
+index 1c9acee..3114832 100644
 --- a/src/demos/nanox/nxedit.c
 +++ b/src/demos/nanox/nxedit.c
 @@ -71,12 +71,31 @@
@@ -196,7 +196,7 @@ index 1c9acee..c015f4e 100644
      GrSelectEvents(win,
                     GR_EVENT_MASK_EXPOSURE |
 +#if NUGGET
-+                   GR_EVENT_MASK_UPDATE |
++                   GR_EVENT_MASK_UPDATE_SIZE |
 +#endif
                     GR_EVENT_MASK_KEY_DOWN |
                     GR_EVENT_MASK_CLOSE_REQ);
@@ -1803,7 +1803,7 @@ index abd632c..ce1bd29 100644
  
  extern MOUSEDEVICE mousedev;
 diff --git a/src/include/nano-X.h b/src/include/nano-X.h
-index 409290c..dbcd473 100644
+index 409290c..5f1ce59 100644
 --- a/src/include/nano-X.h
 +++ b/src/include/nano-X.h
 @@ -198,6 +198,7 @@ typedef struct {
@@ -1814,6 +1814,17 @@ index 409290c..dbcd473 100644
  
  /* default decoration style*/
  #define GR_WM_PROPS_APPWINDOW	0x00000000L /* Leave appearance to WM*/
+@@ -377,6 +378,10 @@ typedef struct {
+ #define	GR_EVENT_MASK_FOCUS_OUT		GR_EVENTMASK(GR_EVENT_TYPE_FOCUS_OUT)
+ #define	GR_EVENT_MASK_FDINPUT		GR_EVENTMASK(GR_EVENT_TYPE_FDINPUT)
+ #define	GR_EVENT_MASK_UPDATE		GR_EVENTMASK(GR_EVENT_TYPE_UPDATE)
++/* Nugget Linux: of the updates (GR_EVENT_TYPE_UPDATE), only GR_UPDATE_SIZE --
++ * each update event is a round trip and a wakeup, and a window that wants
++ * only its new size needn't have the rest (map, reparent, move...) */
++#define	GR_EVENT_MASK_UPDATE_SIZE	GR_EVENTMASK(30)
+ #define	GR_EVENT_MASK_CHLD_UPDATE	GR_EVENTMASK(GR_EVENT_TYPE_CHLD_UPDATE)
+ #define	GR_EVENT_MASK_CLOSE_REQ		GR_EVENTMASK(GR_EVENT_TYPE_CLOSE_REQ)
+ #define	GR_EVENT_MASK_TIMEOUT		GR_EVENTMASK(GR_EVENT_TYPE_TIMEOUT)
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
 index 5f31f08..cc17177 100644
 --- a/src/include/nanowm.h
@@ -2759,7 +2770,7 @@ index 6afe76a..09af35a 100644
  		return;
  
 diff --git a/src/nanox/srvevent.c b/src/nanox/srvevent.c
-index bc31c08..d3add03 100644
+index bc31c08..71539ac 100644
 --- a/src/nanox/srvevent.c
 +++ b/src/nanox/srvevent.c
 @@ -424,7 +424,24 @@ void GsDeliverMotionEvent(GR_EVENT_TYPE type, int buttons, MWKEYMOD modifiers)
@@ -2822,6 +2833,20 @@ index bc31c08..d3add03 100644
  
  		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
  		if (ep == NULL)
+@@ -705,7 +749,12 @@ GsDeliverUpdateEvent(GR_WINDOW *wp, GR_UPDATE_TYPE utype, GR_COORD x,
+ 
+ update_again:
+ 	for (ecp = wp->eventclients; ecp; ecp = ecp->next) {
+-		if ((ecp->eventmask & cmask) == 0)
++		if ((ecp->eventmask & cmask) == 0
++#if NUGGET
++		    && !(!lcount && utype == GR_UPDATE_SIZE &&
++			 (ecp->eventmask & GR_EVENT_MASK_UPDATE_SIZE))
++#endif
++		    )
+ 			continue;
+ 
+ #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
 index 3455994..f61d230 100644
 --- a/src/nanox/srvfunc.c

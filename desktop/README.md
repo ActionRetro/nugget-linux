@@ -3,7 +3,7 @@
 Nano-X (Microwindows) on the Mac Plus screen, on the desktop disk 2 of the
 two-disk set (`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
 `floppy/linux-plus-set-2-desktop.dsk`). At the shell on the Mac's own
-console, type `desktop`; Quit Desktop (in the menu bar's circle menu) comes
+console, type `desktop`; Quit Desktop (in the menu bar's triangle menu) comes
 back to the shell.
 
 - `microwindows/`: Microwindows, cloned from https://github.com/ghaerr/microwindows
@@ -48,7 +48,7 @@ back to the shell.
     each about 80 ms (most of it the kernel's per-message cost)
   - requests, replies and events go by two pipes per client, not the Unix
     socket, which only connects (the client sends the server its ends of
-    the pipes over it, SCM_RIGHTS): a round trip by pipe is about 29 ms,
+    the pipes over it, SCM_RIGHTS): a round trip by pipe is about 20 ms,
     by the socket 44 (MAME)
   - a timed wait for events (GrGetNextEventTimeout) leaves at most one
     request out: they used to pile up until client and server deadlocked
@@ -63,7 +63,7 @@ back to the shell.
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
   drawn from shapes in the code. Slow work shows a Lisa-style Wait box;
   starting a program shows the wristwatch until its window is up.
-- The menu bar (in nxfiles: the desktop shell): the circle menu (About,
+- The menu bar (in nxfiles: the desktop shell): the triangle menu (About,
   Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk (eject,
   initialize or erase, a drive at a time) and the time, from the Plus's
   clock chip (read by the kernel at boot). nanowm keeps windows below it
@@ -105,8 +105,15 @@ programs' `.syms`, from nm). The profiler can't see work done in
 interrupts (the mouse, the pointer, the timer tick): `/proc/stat` and
 MAME's debugger (cycles between breakpoints, as `mame/tickcyc.sh`) can.
 `userland/tools/pingpong.c` (`TOOLS=1`) times round trips between two
-processes: about 29 ms over a pipe and 44 over a Unix socket (in MAME),
-which is what a Nano-X request with a reply mostly costs. (A pipe keeps no
-spare pages on the Mac Plus, to save memory: with one kept it would be 20
-ms.) The desktop makes few of them: opening a folder or starting an app
-is mostly the server drawing.
+processes: about 20 ms over a pipe and 44 over a Unix socket (in MAME),
+which is what a Nano-X request with a reply mostly costs. (On the Mac Plus
+a pipe keeps no pages of its own, to save memory; all pipes share one
+spare.) Each event a client is sent costs one too, which is why nxfiles
+asks only for size updates (`GR_EVENT_MASK_UPDATE_SIZE`, a Nugget mask)
+and why the window manager's events are dealt with in the server.
+
+`NXFILES_BENCH=N desktop` opens and closes the Nugget window N times and
+prints how long each took to draw (about 0.6 s in MAME); with a `PROF=1`
+build, `MACPLUS_PROFDUMP_AT` (mame/profwin.lua) reads the kernel
+profiler's samples, gathered only while the windows drew, straight out of
+emulated memory.

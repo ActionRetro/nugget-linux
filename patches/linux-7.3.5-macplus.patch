@@ -2578,15 +2578,16 @@ index 000000000..23c4b03c5
 +	;
 diff --git a/arch/m68k/68000/macplus/prof.c b/arch/m68k/68000/macplus/prof.c
 new file mode 100644
-index 000000000..03880c635
+index 000000000..d239981cd
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/prof.c
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,116 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Sampling profiler for the Mac Plus (CONFIG_MACPLUS_PROF, a debugging aid):
 + * the VIA timer tick and the VBL record the interrupted PC, the process and
 + * its code start. "echo 1 > /proc/pcprof" clears and starts, "echo 0" stops,
++ * "echo 2" starts again without clearing (to profile only chosen moments),
 + * reading it lists the samples: "pid comm u|k pc offset sysno" (offset = pc
 + * minus the process's code start, for user samples; sysno = the system call
 + * under way, for kernel samples, -1 if none).
@@ -2675,10 +2676,10 @@ index 000000000..03880c635
 +
 +	if (len && !get_user(c, buf)) {
 +		prof_on = false;
-+		if (c == '1') {
++		if (c == '1')
 +			prof_n = 0;
++		if (c == '1' || c == '2')
 +			prof_on = true;
-+		}
 +	}
 +	return len;
 +}
@@ -4567,8 +4568,92 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       (memp + memp_size - stack_len -		/* end brk */
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
+diff --git a/fs/pipe.c b/fs/pipe.c
+index 61806a013..c0bbed559 100644
+--- a/fs/pipe.c
++++ b/fs/pipe.c
+@@ -111,6 +111,34 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
+ 	pipe_lock(pipe2);
+ }
+ 
++#ifdef CONFIG_MACPLUS
++/*
++ * The Mac Plus keeps no pages in each pipe (PIPE_PREALLOC_KEEP 0: memory),
++ * but one spare page for all of them: with one CPU, a message is mostly
++ * written and read before the next, so the page a read frees is the one
++ * the next write wants -- without the page allocator, which on the 68000
++ * cost more than the rest of a write.
++ */
++static struct page *pipe_spare;
++
++static struct page *pipe_alloc_page(void)
++{
++	struct page *page = xchg(&pipe_spare, NULL);
++
++	return page ? page : alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++}
++
++static void pipe_free_page(struct page *page)
++{
++	if (page_count(page) == 1 && !cmpxchg(&pipe_spare, NULL, page))
++		return;
++	put_page(page);
++}
++#else
++#define pipe_alloc_page()	alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT)
++#define pipe_free_page(page)	put_page(page)
++#endif
++
+ static struct page *anon_pipe_prealloc_pop(struct anon_pipe_prealloc *prealloc)
+ {
+ 	if (!prealloc->count)
+@@ -155,7 +183,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t tota
+ 	}
+ 
+ 	while (n < need) {
+-		struct page *page = alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++		struct page *page = pipe_alloc_page();
+ 
+ 		if (!page)
+ 			break;
+@@ -171,7 +199,7 @@ static void anon_pipe_prefill_and_lock(struct pipe_inode_info *pipe, size_t tota
+ 	 * effect
+ 	 */
+ 	while (n)
+-		put_page(pages[--n]);
++		pipe_free_page(pages[--n]);
+ }
+ 
+ /*
+@@ -188,7 +216,7 @@ static void anon_pipe_trim_and_unlock(struct pipe_inode_info *pipe)
+ 	mutex_unlock(&pipe->mutex);
+ 
+ 	while (nexcess)
+-		put_page(excess[--nexcess]);
++		pipe_free_page(excess[--nexcess]);
+ }
+ 
+ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
+@@ -201,7 +229,7 @@ static struct page *anon_pipe_get_page(struct pipe_inode_info *pipe)
+ 		return page;
+ 
+ 	/* FWIW: This is called with pipe->mutex held */
+-	return alloc_page(GFP_HIGHUSER | __GFP_ACCOUNT);
++	return pipe_alloc_page();
+ }
+ 
+ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
+@@ -211,7 +239,7 @@ static void anon_pipe_put_page(struct pipe_inode_info *pipe,
+ 	    anon_pipe_prealloc_push(&pipe->prealloc, page))
+ 		return;
+ 
+-	put_page(page);
++	pipe_free_page(page);
+ }
+ 
+ static void anon_pipe_buf_release(struct pipe_inode_info *pipe,
 diff --git a/include/linux/pipe_fs_i.h b/include/linux/pipe_fs_i.h
-index 640293028..f873d9212 100644
+index 640293028..50a79406a 100644
 --- a/include/linux/pipe_fs_i.h
 +++ b/include/linux/pipe_fs_i.h
 @@ -14,8 +14,19 @@
@@ -4579,8 +4664,8 @@ index 640293028..f873d9212 100644
 +/*
 + * The Mac Plus (4 MB): pipes carry the desktop's requests, two to each
 + * program, and an idle pipe holding pages it isn't using costs memory the
-+ * machine hasn't got. No pool: a page is allocated as data arrives and
-+ * freed once it's read.
++ * machine hasn't got. No pool: a page is taken as data arrives and given
++ * back once it's read (to the one spare all pipes share: fs/pipe.c).
 + */
 +#define PIPE_PREALLOC_MAX	1
 +#define PIPE_PREALLOC_KEEP	0

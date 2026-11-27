@@ -1,7 +1,7 @@
 #!/bin/sh
 # desktop: the Nano-X desktop on the Mac's screen. The nanowm window
 # manager is built into the server (nano-X); nxfiles is the desktop shell:
-# the menu bar (the circle menu: Restart, Shut Down, Quit Desktop; Apps;
+# the menu bar (the triangle menu: Restart, Shut Down, Quit Desktop; Apps;
 # Disk), the disks and their windows. Quit Desktop comes back here. Start it from
 # the Mac's own console: the server reads that keyboard.
 rm -f /tmp/.nano-X
