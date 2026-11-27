@@ -1170,6 +1170,90 @@ index c389e46..39f4e0e 100644
  #if MW_FEATURE_IMAGES
  #if MW_FEATURE_PALETTE
  /**
+diff --git a/src/engine/devfont.c b/src/engine/devfont.c
+index f074087..35232e6 100644
+--- a/src/engine/devfont.c
++++ b/src/engine/devfont.c
+@@ -560,6 +560,65 @@ GdText(PSD psd, PMWFONT pfont, MWCOORD x, MWCOORD y, const void *str, int cc,MWT
+ 		FREEA(buf);
+ }
+ 
++#if NUGGET
++/*
++ * A whole string on a 1 bpp screen a row at a time (Nugget Linux, Mac
++ * Plus), when it's all visible and its glyphs are at most 16 pixels wide:
++ * the background in one fill, then each glyph's row shifted into place,
++ * instead of a blit (and a call) per character per row. FALSE if it can't.
++ */
++static int
++nx_text1(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y, MWCOORD width,
++	 MWCOORD height, const unsigned char *str, int cc)
++{
++	const MWIMAGEBITS *bits[128];
++	unsigned char w[128];
++	MWCOORD gw, gh, gb;
++	int i, r, pitch = psd->pitch, fg = gr_foreground & 1;
++	unsigned char *line;
++
++	if (psd->bpp != 1 || psd->pitch * 8 != psd->xvirtres || cc > 128 ||
++	    pfont->fontprocs->encoding == MWTF_UC16)
++		return FALSE;
++	for (i = 0; i < cc; i++) {
++		pfont->fontprocs->GetTextBits(pfont, str[i], &bits[i], &gw, &gh, &gb);
++		if (gw > 16 || gh != height)
++			return FALSE;
++		w[i] = gw;
++	}
++	if (gr_usebg)
++		psd->FillRect(psd, x, y, x + width - 1, y + height - 1, gr_background);
++	line = psd->addr + y * pitch;
++	for (r = 0; r < height; r++, line += pitch) {
++		int bit = x;
++
++		for (i = 0; i < cc; bit += w[i], i++) {
++			unsigned long v = bits[i][r];
++			unsigned char *p;
++
++			if (!v)
++				continue;
++			v = (v << 16) >> (bit & 7);	/* bits 31..: 3 bytes from p */
++			p = line + (bit >> 3);
++			if (fg) {
++				p[0] |= v >> 24;
++				if (v & 0x00ff0000)
++					p[1] |= v >> 16;
++				if (v & 0x0000ff00)
++					p[2] |= v >> 8;
++			} else {
++				p[0] &= ~(v >> 24);
++				if (v & 0x00ff0000)
++					p[1] &= ~(v >> 16);
++				if (v & 0x0000ff00)
++					p[2] &= ~(v >> 8);
++			}
++		}
++	}
++	return TRUE;
++}
++#endif
++
+ /*
+  * Draw ASCII or MWTF_UC16 text using COREFONT type font (buitin, PCF, FNT)
+  */
+@@ -615,6 +674,13 @@ gen_drawtext(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y,
+ 	/* pre-clip entire text area for speed*/
+ 	switch (clip = GdClipArea(psd, x, y, x + width - 1, y + height - 1)) {
+ 	case CLIP_VISIBLE:
++#if NUGGET
++		if (!(pfont->fontattr & MWTF_UNDERLINE) && !(flags & MWTF_DBCSMASK) &&
++		    nx_text1(pfont, psd, x, y, width, height, str, cc)) {
++			GdFixCursor(psd);
++			return;
++		}
++#endif
+ 		/* fast clear background once for all characters if drawing point by point*/
+ 		if (!convblit && gr_usebg) {
+ 			psd->FillRect(psd, x, y, x + width - 1, y + height - 1, gr_background);
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
 index ee97b9f..712adb6 100644
 --- a/src/engine/devmouse.c
@@ -2319,10 +2403,20 @@ index 3cc7679..1e5ba40 100644
  #define MAXREQUESTSZ	30000           /* max request size (65532)*/
  #define SZREQBUF        2048	        /* initial request buffer size*/
 diff --git a/src/nanox/serv.h b/src/nanox/serv.h
-index 4a9efee..e4aac03 100644
+index 4a9efee..9dc5876 100644
 --- a/src/nanox/serv.h
 +++ b/src/nanox/serv.h
-@@ -501,6 +501,11 @@ void		GsDestroyClientResources(GR_CLIENT * client);
+@@ -212,6 +212,9 @@ struct gr_client {
+ 	GR_CLIENT	*next;		/* the next client in the list */
+ 	GR_CLIENT	*prev;		/* the previous client in the list */
+ 	int		waiting_for_event; /* used to implement GrGetNextEvent*/
++#if NUGGET
++	GR_EVENT_LIST	*wm_seen;	/* head event the window manager has seen */
++#endif
+ 	char		*shm_cmds;
+ 	int		shm_cmds_size;
+ 	int		shm_cmds_shmid;
+@@ -501,6 +504,11 @@ void		GsDestroyClientResources(GR_CLIENT * client);
  void		GsDropClient(int fd);
  int		GsRead(int fd, void *buf, int c);
  int		GsWrite(int fd, void *buf, int c);
@@ -2334,7 +2428,7 @@ index 4a9efee..e4aac03 100644
  void		GsHandleClient(int fd);
  void		GsResetScreenSaver(void);
  void		GsActivateScreenSaver(void *arg);
-@@ -526,6 +531,9 @@ extern	GR_WINDOW	*listwp;		/* list of all windows */
+@@ -526,6 +534,9 @@ extern	GR_WINDOW	*listwp;		/* list of all windows */
  extern	GR_PIXMAP	*listpp;		/* list of all pixmaps */
  extern	GR_WINDOW	*rootwp;		/* root window pointer */
  extern	GR_WINDOW	*clipwp;		/* window clipping is set for */
@@ -2344,6 +2438,16 @@ index 4a9efee..e4aac03 100644
  extern	GR_WINDOW	*focuswp;		/* focus window for keyboard */
  extern	GR_WINDOW	*mousewp;		/* window mouse is currently in */
  extern	GR_WINDOW	*grabbuttonwp;		/* window grabbed by button */
+@@ -537,6 +548,9 @@ extern	GR_CLIENT	*curclient;		/* current client */
+ extern	char		*current_shm_cmds;
+ extern	int		current_shm_cmds_size;
+ extern	GR_EVENT_LIST	*eventfree;		/* list of free events */
++#if NUGGET && NANOWM
++void	GsWmFilterEvents(GR_CLIENT *client);
++#endif
+ extern	GR_BOOL		focusfixed;		/* TRUE if focus is fixed */
+ extern	PMWFONT		stdfont;		/* default font*/
+ extern	int		connectcount;		/* # of connections to server */
 diff --git a/src/nanox/srvclip1.c b/src/nanox/srvclip1.c
 index 6afe76a..09af35a 100644
 --- a/src/nanox/srvclip1.c
@@ -2434,10 +2538,55 @@ index bc31c08..d3add03 100644
  		ep = (GR_EVENT_EXPOSURE *) GsAllocEvent(ecp->client);
  		if (ep == NULL)
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..99478ed 100644
+index 3455994..f61d230 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
-@@ -449,7 +449,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
+ 
+ #if NANOWM
+ 	/* let inline window manager look at event*/
++#if NUGGET
++	if (elp == curclient->wm_seen)
++		curclient->wm_seen = NULL;	/* looked at already (GsWmFilterEvents) */
++	else
++#endif
+ 	if (wm_handle_event(ep))
+ 		ep->type = GR_EVENT_TYPE_NONE;
+ #endif
+ }
+ 
++#if NUGGET && NANOWM
++/*
++ * Before a waiting client is woken for its next event: the window manager
++ * looks at the events at the head of its queue, and those it takes (and
++ * child updates, which it selected for the client: no client here wants
++ * them) are dropped, so the client isn't woken for an empty event.
++ */
++void
++GsWmFilterEvents(GR_CLIENT *client)
++{
++	GR_EVENT_LIST *elp;
++
++	while ((elp = client->eventhead) != NULL && elp != client->wm_seen) {
++		GR_EVENT ev = elp->event;
++
++		if (!wm_handle_event(&ev) && ev.type != GR_EVENT_TYPE_CHLD_UPDATE) {
++			client->wm_seen = elp;
++			return;
++		}
++		client->eventhead = elp->next;
++		if (client->eventtail == elp)
++			client->eventtail = NULL;
++		elp->next = eventfree;
++		eventfree = elp;
++	}
++}
++#endif
++
+ /*
+  * Peek at the event queue for the current client to see if there are any
+  * outstanding events.  Returns the event at the head of the queue, or
+@@ -449,7 +482,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
  	 * move algorithms not requiring unmap/map
  	 */
  
@@ -2446,7 +2595,7 @@ index 3455994..99478ed 100644
  	/* perform screen blit if topmost and mapped - no flicker!*/
  	if (wp->mapped && IsUnobscuredBySiblings(wp)
  		/* temp don't blit in portrait mode, still buggy*/
-@@ -576,7 +576,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -576,7 +609,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
  		return;
  	}
  #endif
@@ -2455,7 +2604,7 @@ index 3455994..99478ed 100644
  	/* perform quick move and expose if topmost and mapped - no blit*/
  	if (wp->mapped && wp == wp->parent->children) {
  		int	oldx = wp->x;
-@@ -1936,6 +1936,16 @@ GrMapWindow(GR_WINDOW_ID wid)
+@@ -1936,6 +1969,16 @@ GrMapWindow(GR_WINDOW_ID wid)
  
  	wp->mapped = GR_TRUE;
  
@@ -2472,7 +2621,7 @@ index 3455994..99478ed 100644
  	GsRealizeWindow(wp, GR_FALSE);
  
  	SERVER_UNLOCK();
-@@ -2625,6 +2635,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
+@@ -2625,6 +2668,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
  
  	SERVER_LOCK();
  
@@ -2498,7 +2647,7 @@ index 3455994..99478ed 100644
  	switch (GsPrepareDrawing(id, gc, &dp)) {
  	case GR_DRAW_TYPE_WINDOW:
  	case GR_DRAW_TYPE_PIXMAP:
-@@ -3001,9 +3030,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -3001,9 +3063,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
@@ -2518,10 +2667,31 @@ index 3455994..99478ed 100644
  		spp = GsFindPixmap(srcid);
  		if (spp)
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..a7859c4 100644
+index 47260c5..aa2e834 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
-@@ -499,8 +499,15 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -213,6 +213,9 @@ GsAcceptClientFd(int i)
+ 	client->next = NULL;
+ 	client->prev = NULL;
+ 	client->waiting_for_event = FALSE;
++#if NUGGET
++	client->wm_seen = NULL;
++#endif
+ 	client->shm_cmds = 0;
+ 
+ 	if(connectcount++ == 0)
+@@ -441,6 +444,10 @@ GsSelect(GR_TIMEOUT timeout)
+ 	curclient = root_client;
+ 	while(curclient)
+ 	{
++#if NUGGET && NANOWM
++		if (curclient->waiting_for_event)
++			GsWmFilterEvents(curclient);
++#endif
+ 		if(curclient->waiting_for_event && curclient->eventhead)
+ 		{
+ 			curclient->waiting_for_event = FALSE;
+@@ -499,8 +506,15 @@ GsSelect(GR_TIMEOUT timeout)
  #if NONETWORK
  again:
  	SERVER_UNLOCK();	        /* allow other threads to run*/
@@ -2537,7 +2707,7 @@ index 47260c5..a7859c4 100644
  #if NONETWORK
  	SERVER_LOCK();
  #endif
-@@ -545,8 +552,18 @@ again:
+@@ -545,8 +559,18 @@ again:
  
  			/* curclient may be freed in GsDropClient*/
  			curclient_next = curclient->next;
@@ -3053,10 +3223,21 @@ index 27dcbe8..a00d7a7 100644
  		set_resize_cursor(window->wid);
  #endif
 diff --git a/src/nanox/wmclients.c b/src/nanox/wmclients.c
-index 9214904..d253c16 100644
+index 9214904..6112c55 100644
 --- a/src/nanox/wmclients.c
 +++ b/src/nanox/wmclients.c
-@@ -84,6 +84,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -30,6 +30,10 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+ 	/* if not redecorating or not child of root window, return*/
+ 	if (winfo.parent != GR_ROOT_WINDOW_ID || (style & GR_WM_PROPS_NODECORATE))
+ 		return 0;
++#if NUGGET
++	if (winfo.inputonly)		/* nothing to see: no frame */
++		return 0;
++#endif
+ 
+ 	/* deal with replacing borders with window decorations*/
+ 	if (winfo.bordersize) {
+@@ -84,6 +88,8 @@ int wm_new_client_window(GR_WINDOW_ID wid)
  		xoffset = 0;
  		yoffset = 0;
  	}
@@ -3065,7 +3246,7 @@ index 9214904..d253c16 100644
  	if (style & GR_WM_PROPS_CAPTION) {
  		height += CYCAPTION;
  		yoffset += CYCAPTION;
-@@ -116,10 +118,13 @@ int wm_new_client_window(GR_WINDOW_ID wid)
+@@ -116,10 +122,13 @@ int wm_new_client_window(GR_WINDOW_ID wid)
  		y = lasty + WINDOW_STEP;
  		if((y + height) > si.rows)
  			y = 0;
@@ -3079,7 +3260,7 @@ index 9214904..d253c16 100644
  	pid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, width, height,
  		0, LTGRAY, BLACK);
  	window.wid = pid;
-@@ -413,6 +418,8 @@ wm_client_window_resize(win *window)
+@@ -413,6 +422,8 @@ wm_client_window_resize(win *window)
  		width = winfo.width;
  		height = winfo.height;
  	}

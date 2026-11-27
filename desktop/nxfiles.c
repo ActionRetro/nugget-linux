@@ -257,6 +257,7 @@ static Win wins[MAXWIN];
 static unsigned long order_counter;
 
 static GR_GC_ID gc;
+static GR_GC_ID xor_gc;		/* outlines on the desktop: dragging, zooming */
 static GR_FONT_ID font;
 static int font_h, font_ascent;
 static volatile sig_atomic_t quitting;
@@ -1391,13 +1392,112 @@ static pid_t spawn(const char *prog, const char *arg)
 	return pid;
 }
 
+/*
+ * Starting a program, as the Finder did: the wristwatch at once, until its
+ * window is up (loading it takes a second or two) -- an invisible window
+ * over everything, with the watch for its cursor (clicks meanwhile go
+ * nowhere). It has the focus, and loses it to the program's window (the
+ * window manager gives a new window the focus); or the program's gone, or
+ * it's taken too long. (A zoom out from where it was opened, as the
+ * Finder's, cost more time than it gave.)
+ */
+static GR_WINDOW_ID watch_wid;
+static int watch_left;
+static pid_t watch_pid;
+
+static const char *const watch_pic[16] = {	/* # black, . white */
+	"    #######     ",
+	"    #.....#     ",
+	"    #######     ",
+	"   #########    ",
+	"  #.........#   ",
+	" #.....#.....#  ",
+	" #.....#.....#  ",
+	" #.....###...## ",
+	" #...........#  ",
+	" #...........#  ",
+	"  #.........#   ",
+	"   #########    ",
+	"    #######     ",
+	"    #.....#     ",
+	"    #######     ",
+	"                ",
+};
+
+static void watch_end(void)
+{
+	if (watch_wid)
+		GrDestroyWindow(watch_wid);
+	watch_wid = 0;
+}
+
+/* opened from x, y, w, h on the screen (for a zoom: not done) */
+static void launch(const char *prog, const char *arg, int x, int y, int w, int h)
+{
+	static GR_CURSOR_ID watch_cid;
+
+
+	watch_end();
+	if (!watch_cid) {
+		GR_BITMAP ink[16], mask[16];
+		int r, c;
+
+		GR_BITMAP shape[16];
+
+		for (r = 0; r < 16; r++) {
+			ink[r] = shape[r] = 0;
+			for (c = 0; c < 16; c++) {
+				if (watch_pic[r][c] == '#')
+					ink[r] |= 0x8000 >> c;
+				if (watch_pic[r][c] != ' ')
+					shape[r] |= 0x8000 >> c;
+			}
+		}
+		/* a white halo round it (as the arrow has): clear on the grey */
+		for (r = 0; r < 16; r++) {
+			GR_BITMAP m = shape[r] | shape[r] << 1 | shape[r] >> 1;
+
+			if (r > 0)
+				m |= shape[r - 1];
+			if (r < 15)
+				m |= shape[r + 1];
+			mask[r] = m;
+		}
+		watch_cid = GrNewCursor(16, 16, 7, 7, WHITE, BLACK, ink, mask);
+	}
+	watch_wid = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, 512, 342);
+	GrSetWindowCursor(watch_wid, watch_cid);
+	GrSelectEvents(watch_wid, GR_EVENT_MASK_FOCUS_OUT);
+	GrMapWindow(watch_wid);
+	GrSetFocus(watch_wid);
+	GrFlush();			/* the watch first: loading takes a while */
+	watch_left = 5;			/* idle timeouts (2 s): 10 seconds */
+	watch_pid = spawn(prog, arg);
+	if (watch_pid <= 0)
+		watch_end();
+}
+
+/* nothing's happened for a while: gone, or taking too long? */
+static void watch_check(void)
+{
+	if (watch_wid && (--watch_left <= 0 ||
+			  waitpid(watch_pid, NULL, WNOHANG) == watch_pid))
+		watch_end();
+}
+
 static void open_item(Win *w, int i)
 {
 	Vol *v = &vols[w->vol];
 	Item *it = &w->items[i];
 	char p[260];
 
+	int ix, iy, wx, wy;
+
 	child_path(p, sizeof(p), v, w->path, it->name);
+	win_origin(w->wid, &wx, &wy);
+	item_pos(w, i, &ix, &iy);
+	ix += wx + (CELLW - 32) / 2;
+	iy += wy;
 	switch (it->kind) {
 	case K_FOLDER:
 		open_win(w->vol, p);
@@ -1414,17 +1514,18 @@ static void open_item(Win *w, int i)
 		base = strrchr(n > 0 ? real : p, '/');
 		base = base ? base + 1 : (n > 0 ? real : p);
 		/* desktop programs run as they are, others in a terminal */
-		if (!strncmp(base, "nx", 2) || !strncmp(w->path, "/apps", 5) ||
-		    !strcmp(base, "quitdesktop"))
+		if (!strcmp(base, "quitdesktop"))
 			spawn(p, NULL);
+		else if (!strncmp(base, "nx", 2) || !strncmp(w->path, "/apps", 5))
+			launch(p, NULL, ix, iy, 32, 32);
 		else
-			spawn("/bin/nxterm", p);
+			launch("/bin/nxterm", p, ix, iy, 32, 32);
 		break;
 	}
 	case K_TEXT:
 	case K_FILE:
 		if (v->type == V_UNIX) {
-			spawn("/bin/nxedit", p);
+			launch("/bin/nxedit", p, ix, iy, 32, 32);
 		} else {
 			/* a floppy's file: edited in /tmp, written back later */
 			Edit *e = NULL;
@@ -1542,7 +1643,6 @@ static struct {
 	int lx, ly;		/* the outline as drawn */
 } drag;
 
-static GR_GC_ID xor_gc;
 static long last_click;
 static GR_WINDOW_ID last_click_wid;
 static int last_click_item;
@@ -2179,6 +2279,7 @@ static void quit_shell(void)
 static void do_mitem(int i)
 {
 	MItem m = mitems[i];
+	int ix = menu_x, iy = MBH + i * MITEM_H, iw = menu_w;	/* where it was */
 
 	close_menu();
 	switch (m.action) {
@@ -2212,7 +2313,7 @@ static void do_mitem(int i)
 		quitting = 1;
 		break;
 	case A_APP:
-		spawn(app_paths[m.arg], NULL);
+		launch(app_paths[m.arg], NULL, ix, iy, iw, MITEM_H);
 		break;
 	case A_EJECT:
 		eject(m.arg);
@@ -2324,8 +2425,14 @@ static int bar_event(GR_EVENT *ev)
 /* each wake: the time, when the minute has changed */
 static void tick_clock(void)
 {
+	static time_t last;
 	time_t t = time(NULL);
 
+	/* (localtime is slow, so only when a minute's begun: zones are
+	 * whole minutes off) */
+	if (t / 60 == last / 60)
+		return;
+	last = t;
 	if (localtime(&t)->tm_min != clock_min)
 		draw_clock();
 }
@@ -2436,7 +2543,14 @@ int main(int argc, char **argv)
 			break;
 		}
 		case GR_EVENT_TYPE_TIMEOUT:
-			poll_floppies();
+			if (watch_wid)
+				watch_check();
+			else
+				poll_floppies();
+			break;
+		case GR_EVENT_TYPE_FOCUS_OUT:
+			if (watch_wid && ev.general.wid == watch_wid)
+				watch_end();	/* the program's window is up */
 			break;
 		}
 		reap();
