@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..c5d9d929c
+index 000000000..193f02ea8
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1083 @@
+@@ -0,0 +1,1098 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -1085,7 +1085,18 @@ index 000000000..c5d9d929c
 + */
 +static struct macfd_stats {
 +	int write_errors, verify_fails, read_retries, unreadable;
-+} stats;
++	/* the last that failed for good: track, side, and how (1 a write the
++	 * IWM couldn't keep up with, 2 a write that wouldn't read back, 3 a
++	 * read); track -1: none yet */
++	int fail_track, fail_side, fail_kind;
++} stats = { .fail_track = -1 };
++
++static void note_fail(int track, int side, int kind)
++{
++	stats.fail_track = track;
++	stats.fail_side = side;
++	stats.fail_kind = kind;
++}
 +
 +static u16 last_got;	/* the sectors read_sectors got before it failed */
 +static bool last_data_bad;	/* ...and it failed on the data (on the right
@@ -1121,6 +1132,7 @@ index 000000000..c5d9d929c
 +			stats.read_retries++;
 +		if (++passes > 12) {
 +			stats.unreadable += hweight16(want & ~got);
++			note_fail(track, side, 3);
 +			pr_warn("fd%d: t%d s%d: got %03x of %03x: nodata %d nomark %d badhdr %d baddata %d wrong %d (saw t%d s%d)\n",
 +				unit, track, side, got, want, nodata, nomark, badhdr,
 +				baddata, wrong, seen_trk, seen_side);
@@ -1227,7 +1239,7 @@ index 000000000..c5d9d929c
 + */
 +static int write_trackside(int unit, u16 lost)
 +{
-+	int ns = nsect(c_track), slot, sector, tries, r = -EIO;
++	int ns = nsect(c_track), slot, sector, tries, r = -EIO, kind = 2;
 +	u8 order[MAXSECT];
 +	u8 *p;
 +
@@ -1283,6 +1295,7 @@ index 000000000..c5d9d929c
 +		}
 +		if (w) {
 +			stats.write_errors++;
++			kind = 1;
 +			pr_warn("%s: write error %d on track %d side %d\n",
 +				drives[unit].name, w, c_track, c_side);
 +			continue;
@@ -1297,10 +1310,12 @@ index 000000000..c5d9d929c
 +				return 0;
 +		}
 +		stats.verify_fails++;
++		kind = 2;
 +		pr_warn("%s: verify failed on track %d side %d\n",
 +			drives[unit].name, c_track, c_side);
 +		r = -EIO;
 +	}
++	note_fail(c_track, c_side, kind);
 +	return r;
 +}
 +

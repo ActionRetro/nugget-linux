@@ -25,7 +25,7 @@
 #define MACFD_STATUS	_IOR(2, 0x60, int)
 #define MACFD_SETSIDES	_IOW(2, 0x62, int)
 /* write errors, verify failures, read retries, unreadable sectors */
-#define MACFD_STATS	_IOR(2, 0x63, int[4])
+#define MACFD_STATS	_IOR(2, 0x63, int[7])
 
 static const char locked[] = "The disk is locked: slide its tab to cover the hole.";
 
@@ -66,8 +66,13 @@ int fsave_format(struct fsave *f, const char *dev)
 		return -1;
 	}
 	f->start = time(NULL);
-	memset(f->stats0, 0, sizeof(f->stats0));
-	ioctl(fd, MACFD_STATS, f->stats0);
+	{
+		int st[7];
+
+		memset(st, 0, sizeof(st));
+		ioctl(fd, MACFD_STATS, st);
+		memcpy(f->stats0, st, sizeof(f->stats0));
+	}
 	if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
 		snprintf(f->why, sizeof(f->why), "This floppy driver can't format %s disks.",
 			 f->sides == 1 ? "400K" : "800K");
@@ -121,8 +126,27 @@ int fsave_format(struct fsave *f, const char *dev)
 	return 0;
 }
 
+/* the driver's last failure, as words ("track 41 side 1 wouldn't read
+ * back right"), or "" */
+static void last_failure(const char *dev, char *buf, int n)
+{
+	static const char *const how[4] = { "failed", "couldn't be written in time",
+		"wouldn't read back right", "wouldn't read" };
+	int st[7], fd = open(dev, O_RDONLY | O_NONBLOCK);
+
+	buf[0] = 0;
+	memset(st, 0, sizeof(st));
+	if (fd < 0)
+		return;
+	if (ioctl(fd, MACFD_STATS, st) == 0 && st[4] >= 0 && st[6] >= 0 && st[6] <= 3)
+		snprintf(buf, n, "track %d side %d %s", st[4], st[5], how[st[6]]);
+	close(fd);
+}
+
 int fsave_make(struct fsave *f, const char *dev, const char *name)
 {
+	char where[64];
+
 	hfs_error = NULL;
 	errno = 0;
 	if (hfs_format(dev, 0, 0, name, f->nbad, f->bad) == 0)
@@ -130,6 +154,8 @@ int fsave_make(struct fsave *f, const char *dev, const char *name)
 	if (hfs_error && strstr(hfs_error, "critical"))
 		snprintf(f->why, sizeof(f->why), "Bad sectors where the Mac keeps the disk's "
 			 "own records: this disk can't be used.");
+	else if (errno == EIO && (last_failure(dev, where, sizeof(where)), where[0]))
+		snprintf(f->why, sizeof(f->why), "Making the Mac volume failed: %s.", where);
 	else
 		snprintf(f->why, sizeof(f->why), "It couldn't be made a Mac disk: %s%s%s.",
 			 hfs_error ? hfs_error : "", hfs_error && errno ? ": " : "",
@@ -139,12 +165,12 @@ int fsave_make(struct fsave *f, const char *dev, const char *name)
 
 void fsave_how(struct fsave *f, const char *dev, char *buf, int n)
 {
-	int st[4] = { 0 }, fd = open(dev, O_RDONLY | O_NONBLOCK), k, w, r;
+	int st[7] = { 0 }, fd = open(dev, O_RDONLY | O_NONBLOCK), k, w, r;
 	long t = time(NULL) - f->start;
 
+	memcpy(st, f->stats0, sizeof(f->stats0));	/* (no change, if no answer) */
 	if (fd >= 0) {
-		if (ioctl(fd, MACFD_STATS, st) < 0)
-			memcpy(st, f->stats0, sizeof(st));
+		ioctl(fd, MACFD_STATS, st);
 		close(fd);
 	}
 	for (k = 0; k < 4; k++)

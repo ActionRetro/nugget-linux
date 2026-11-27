@@ -1360,20 +1360,35 @@ static void sv_draw_controls(void)
 	draw_radio(sv_wid, SV_X + 110, SV_SIZE_Y, sv_sides == 1, "400K", 1);
 }
 
-/* the message line, and while formatting, a bar for the tracks */
+/* the message (wrapped at a space, two lines at most), then while
+ * formatting a bar for the tracks, after it the time and retries */
 static void sv_draw_status(void)
 {
+	const char *m = sv_msg;
+	int n = strlen(m), y = SV_STAT_Y, k;
+
 	set_fg(WHITE);
-	GrFillRect(sv_wid, gc, 16, SV_STAT_Y, SV_W - 32, SV_BAR_Y + 14 - SV_STAT_Y);
+	GrFillRect(sv_wid, gc, 16, SV_STAT_Y, SV_W - 32, SV_BTN_Y - 4 - SV_STAT_Y);
 	set_fg(BLACK);
-	GrText(sv_wid, gc, 16, SV_STAT_Y, sv_msg, strlen(sv_msg), GR_TFASCII | GR_TFTOP);
-	if (sv_track < 0 && sv_how[0])	/* after: the time, the retries */
-		GrText(sv_wid, gc, 16, SV_BAR_Y, sv_how, strlen(sv_how), GR_TFASCII | GR_TFTOP);
+	if (text_width(m, n) > SV_W - 32) {
+		for (k = n; k > 0 && (m[k] != ' ' || text_width(m, k) > SV_W - 32); k--)
+			;
+		if (k > 0) {
+			GrText(sv_wid, gc, 16, y, (void *)m, k, GR_TFASCII | GR_TFTOP);
+			m += k + 1;
+			n -= k + 1;
+			y += font_h + 3;
+		}
+	}
+	GrText(sv_wid, gc, 16, y, (void *)m, n, GR_TFASCII | GR_TFTOP);
+	y += font_h + 3;
 	if (sv_track >= 0) {
 		GrRect(sv_wid, gc, 16, SV_BAR_Y, SV_W - 32, 12);
 		GrFillRect(sv_wid, gc, 18, SV_BAR_Y + 2,
 			   (SV_W - 36) * (sv_track + 1) / FSAVE_TRACKS, 8);
-	}
+	} else if (sv_how[0])
+		GrText(sv_wid, gc, 16, y < SV_BAR_Y ? SV_BAR_Y : y, sv_how, strlen(sv_how),
+		       GR_TFASCII | GR_TFTOP);
 }
 
 static void sv_draw_all(void)
