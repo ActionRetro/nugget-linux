@@ -112,8 +112,14 @@ spare.) Each event a client is sent costs one too, which is why nxfiles
 asks only for size updates (`GR_EVENT_MASK_UPDATE_SIZE`, a Nugget mask)
 and why the window manager's events are dealt with in the server.
 
+`userland/tools/selbench.c` (`TOOLS=1`) times a select() that doesn't
+wait: about 2.7 ms on a pipe, 5 ms with a tty too (a getppid() is 0.24
+ms), which is what each of the server's waits costs.
+
 `NXFILES_BENCH=N desktop` opens and closes the Nugget window N times and
-prints how long each took to draw (about 0.6 s in MAME); with a `PROF=1`
+prints how long each took to draw (about 0.48 s in MAME;
+`NXFILES_BENCH_DIR=/bin` for another folder; the clock it reads moves in
+40 ms steps); with a `PROF=1`
 build, `MACPLUS_PROFDUMP_AT` (mame/profwin.lua) reads the kernel
 profiler's samples, gathered only while the windows drew, straight out of
 emulated memory.
