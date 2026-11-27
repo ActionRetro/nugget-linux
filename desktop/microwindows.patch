@@ -1378,7 +1378,7 @@ index f074087..35232e6 100644
  		if (!convblit && gr_usebg) {
  			psd->FillRect(psd, x, y, x + width - 1, y + height - 1, gr_background);
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
-index ee97b9f..712adb6 100644
+index ee97b9f..8317ba3 100644
 --- a/src/engine/devmouse.c
 +++ b/src/engine/devmouse.c
 @@ -157,7 +157,68 @@ MWCURSOR cursor_sm = {
@@ -1451,7 +1451,7 @@ index ee97b9f..712adb6 100644
  MWCURSOR cursor_lg = {
      11, 16, 0, 0, WHITE, BLACK,
      {
-@@ -247,6 +308,77 @@ MWCURSOR cursor_lg = {
+@@ -247,6 +308,81 @@ MWCURSOR cursor_lg = {
  
  #endif /* USE_SMALL_CURSOR */
  
@@ -1518,10 +1518,14 @@ index ee97b9f..712adb6 100644
 +		mpc_busy(kc);
 +		return;
 +	}
-+	mpc_busy(kc);		/* (it may be clear already: then, the kernel too
-+				 * could be drawing it, halfway through ours) */
++	/*
++	 * Not drawn back here: the kernel puts it back at the next vertical
++	 * blank (16 ms at most), once the screen is free. While a window is
++	 * drawn under it the server waits many times, and drawing it back
++	 * each time, for the next drawing to take off again, cost more than
++	 * the window's icons.
++	 */
 +	curneedsrestore = FALSE;
-+	mpc_update(kc);
 +	mpc_done(kc);
 +}
 +#endif
@@ -1529,7 +1533,7 @@ index ee97b9f..712adb6 100644
  /**
   * Initialize the mouse.
   * This sets its position to (0, 0) with no boundaries and no buttons pressed.
-@@ -281,6 +413,9 @@ GdOpenMouse(void)
+@@ -281,6 +417,9 @@ GdOpenMouse(void)
  
  	/* get default acceleration settings*/
  	mousedev.GetDefaultAccel(&scale, &thresh);
@@ -1539,7 +1543,7 @@ index ee97b9f..712adb6 100644
  
  	/* Force all mice to !RAW mode until the values are set */
  	mousedev.flags &= ~MOUSE_RAW;
-@@ -330,6 +465,14 @@ GdRestrictMouse(MWCOORD newminx, MWCOORD newminy, MWCOORD newmaxx,
+@@ -330,6 +469,14 @@ GdRestrictMouse(MWCOORD newminx, MWCOORD newminy, MWCOORD newmaxx,
  	miny = newminy;
  	maxx = newmaxx;
  	maxy = newmaxy;
@@ -1554,7 +1558,7 @@ index ee97b9f..712adb6 100644
  
  	GdMoveMouse(xpos, ypos);
  }
-@@ -356,6 +499,12 @@ GdSetAccelMouse(int newthresh, int newscale)
+@@ -356,6 +503,12 @@ GdSetAccelMouse(int newthresh, int newscale)
  		newscale = 0;
  	thresh = newthresh;
  	scale = newscale;
@@ -1567,7 +1571,7 @@ index ee97b9f..712adb6 100644
  }
  
  /**
-@@ -386,6 +535,12 @@ GdMoveMouse(MWCOORD newx, MWCOORD newy)
+@@ -386,6 +539,12 @@ GdMoveMouse(MWCOORD newx, MWCOORD newy)
  
  	xpos = newx;
  	ypos = newy;
@@ -1580,7 +1584,7 @@ index ee97b9f..712adb6 100644
  }
  
  /**
-@@ -474,6 +629,17 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
+@@ -474,6 +633,17 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
  	if (!(buttons & (MWBUTTON_SCROLLUP|MWBUTTON_SCROLLDN))) {
  
  		/* Move the mouse */
@@ -1598,7 +1602,7 @@ index ee97b9f..712adb6 100644
  		if (status != MOUSE_NOMOVE)
  			GdMoveMouse(dx, dy);
  
-@@ -491,6 +657,12 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
+@@ -491,6 +661,12 @@ GdReadMouse(MWCOORD *px, MWCOORD *py, int *pb)
  	return 1;
  }
  
@@ -1611,7 +1615,7 @@ index ee97b9f..712adb6 100644
  /**
   * Set the cursor position.
   *
-@@ -512,6 +684,20 @@ GdMoveCursor(MWCOORD newx, MWCOORD newy)
+@@ -512,6 +688,20 @@ GdMoveCursor(MWCOORD newx, MWCOORD newy)
  	curminy += shifty;
  	curmaxy += shifty;
  
@@ -1632,7 +1636,7 @@ index ee97b9f..712adb6 100644
  	/* Restore the screen under the mouse pointer*/
  	GdHideCursor(&scrdev);
  
-@@ -544,6 +730,34 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -544,6 +734,45 @@ GdSetCursor(PMWCURSOR pcursor)
  {
  	int	bytes;
  
@@ -1642,17 +1646,28 @@ index ee97b9f..712adb6 100644
 +		unsigned short fg = GdFindColor(&scrdev, pcursor->fgcolor) ? 0xffff : 0;
 +		unsigned short bg = GdFindColor(&scrdev, pcursor->bgcolor) ? 0xffff : 0;
 +		int r, h = MWMIN(pcursor->height, MPC_ROWS);
++		unsigned short mask[MPC_ROWS], ink[MPC_ROWS];
 +
-+		mpc_busy(kc);
-+		mpc_erase(kc);
 +		for (r = 0; r < MPC_ROWS; r++) {
 +			unsigned short m = r < h ? pcursor->mask[r] : 0;
 +			unsigned short c = r < h ? pcursor->image[r] : 0;
 +
 +			/* a set image bit is drawn in bgcolor (as below) */
-+			kc->mask[r] = m;
-+			kc->ink[r] = ((c & bg) | (~c & fg)) & m;
++			mask[r] = m;
++			ink[r] = ((c & bg) | (~c & fg)) & m;
 +		}
++		/* the same image (each window frame has its own cursor, all
++		 * arrows): nothing to do, nor the shifted copies to make */
++		if (h == kc->h && pcursor->hotx == kc->hotx && pcursor->hoty == kc->hoty &&
++		    !memcmp(mask, kc->mask, sizeof(mask)) && !memcmp(ink, kc->ink, sizeof(ink))) {
++			curmaxx = curminx + pcursor->width - 1;
++			curmaxy = curminy + pcursor->height - 1;
++			return;
++		}
++		mpc_busy(kc);
++		mpc_erase(kc);
++		memcpy(kc->mask, mask, sizeof(mask));
++		memcpy(kc->ink, ink, sizeof(ink));
 +		kc->h = h;
 +		kc->hotx = pcursor->hotx;
 +		kc->hoty = pcursor->hoty;
@@ -1667,7 +1682,7 @@ index ee97b9f..712adb6 100644
  	GdHideCursor(&scrdev);
  	curmaxx = curminx + pcursor->width - 1;
  	curmaxy = curminy + pcursor->height - 1;
-@@ -560,6 +774,115 @@ GdSetCursor(PMWCURSOR pcursor)
+@@ -560,6 +789,115 @@ GdSetCursor(PMWCURSOR pcursor)
  }
  
  
@@ -1783,7 +1798,7 @@ index ee97b9f..712adb6 100644
  /**
   * Draw the mouse pointer.  Save the screen contents underneath
   * before drawing. Returns previous cursor state.
-@@ -590,6 +913,18 @@ GdShowCursor(PSD psd)
+@@ -590,6 +928,18 @@ GdShowCursor(PSD psd)
  	cursavy = curminy;
  	cursavx2 = curmaxx;
  	cursavy2 = curmaxy;
@@ -1802,7 +1817,7 @@ index ee97b9f..712adb6 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(curminx, curminy, curmaxy - curminy + 1, cursormask);
  #else
-@@ -653,6 +988,20 @@ GdHideCursor(PSD psd)
+@@ -653,6 +1003,20 @@ GdHideCursor(PSD psd)
  
  	if(curvisible-- <= 0)
  		return prevcursor;
@@ -1823,7 +1838,7 @@ index ee97b9f..712adb6 100644
  #if USE_VGA_XOR_CURSOR
  	vga_drawcursor(cursavx, cursavy, cursavy2 - cursavy + 1, cursormask);
  #else
-@@ -702,6 +1051,29 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+@@ -702,6 +1066,29 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
  {
  	MWCOORD temp;
  
@@ -1853,7 +1868,7 @@ index ee97b9f..712adb6 100644
  	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
  		return;
  
-@@ -728,6 +1100,16 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
+@@ -728,6 +1115,16 @@ GdCheckCursor(PSD psd,MWCOORD x1,MWCOORD y1,MWCOORD x2,MWCOORD y2)
  void
  GdEraseCursor(PSD psd)
  {
@@ -1870,7 +1885,7 @@ index ee97b9f..712adb6 100644
  	if (curvisible <= 0 || (psd->flags & PSF_SCREEN) == 0)
  		return;
  
-@@ -744,6 +1126,15 @@ GdEraseCursor(PSD psd)
+@@ -744,6 +1141,15 @@ GdEraseCursor(PSD psd)
  void
  GdFixCursor(PSD psd)
  {
