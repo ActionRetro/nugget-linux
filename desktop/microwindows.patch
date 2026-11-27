@@ -780,7 +780,7 @@ index 5eef5c0..bf8f874 100644
  	pdriver = fblinear32rgba;
  #else
 diff --git a/src/drivers/fblin1.c b/src/drivers/fblin1.c
-index 818c99e..bd6c8f7 100644
+index 818c99e..9f8b161 100644
 --- a/src/drivers/fblin1.c
 +++ b/src/drivers/fblin1.c
 @@ -7,6 +7,7 @@
@@ -932,7 +932,7 @@ index 818c99e..bd6c8f7 100644
  
  	GdRasterOp((PMWIMAGEHDR)psd, gc->dstx, gc->dsty, gc->width, gc->height, gc->op,
  		(PMWIMAGEHDR)gc->srcpsd, gc->srcx, gc->srcy);
-@@ -342,18 +463,148 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
+@@ -342,18 +463,161 @@ linear1_convblit_copy_mask_mono_word_msb(PSD psd, PMWBLITPARMS gc)
  	DRAWOFF;
  }
  
@@ -1013,7 +1013,7 @@ index 818c99e..bd6c8f7 100644
 +#if NUGGET
 +/*
 + * Fill a rectangle: the row address once, then the pitch added (the 68000
-+ * multiplies 32 bits in software), whole bytes by memset. COPY and XOR;
++ * multiplies 32 bits in software), whole bytes a long at a time. COPY and XOR;
 + * anything else row by row as before.
 + */
 +static void
@@ -1022,6 +1022,7 @@ index 818c99e..bd6c8f7 100644
 +	unsigned char *p = psd->addr + y1 * psd->pitch + (x1 >> 3);
 +	int last = (x2 >> 3) - (x1 >> 3), pitch = psd->pitch, h = y2 - y1 + 1;
 +	unsigned char fill = c ? 0xff : 0x00;
++	unsigned long fill4 = c ? 0xffffffffUL : 0;
 +	unsigned char lmask = 0xff >> (x1 & 7);
 +	unsigned char rmask = 0xff << (7 - (x2 & 7));
 +
@@ -1046,8 +1047,20 @@ index 818c99e..bd6c8f7 100644
 +		} else {
 +			p[0] = (p[0] & ~lmask) | (fill & lmask);
 +			if (last) {
-+				if (last > 1)
-+					memset(p + 1, fill, last - 1);
++				/* the whole bytes: a long at a time from an even
++				 * address (a memset call a row cost more, for its
++				 * setting up, than the bytes) */
++				unsigned char *q = p + 1;
++				int n = last - 1;
++
++				if (n && ((unsigned long)q & 1)) {
++					*q++ = fill;
++					n--;
++				}
++				for (; n >= 4; n -= 4, q += 4)
++					*(unsigned long *)q = fill4;
++				for (; n > 0; n--)
++					*q++ = fill;
 +				p[last] = (p[last] & ~rmask) | (fill & rmask);
 +			}
 +		}
