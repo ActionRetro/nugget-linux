@@ -199,11 +199,13 @@ get_target() {
 	fi
 }
 
+# A disk failed: say why and take the disks out (install_disk then returns
+# 1, and the user can try that disk again).
 failed() {
 	echo "$1"
+	rm -f $img
 	eject /dev/fd$src 2>/dev/null
 	[ $dst = $src ] || eject /dev/fd$dst 2>/dev/null
-	finish 1
 }
 
 # install_disk N: copy disk N of the set from $src onto a disk in $dst.
@@ -217,9 +219,10 @@ install_disk() {
 		s=0; z=1
 		for e in 12 23 33 42 50; do
 			echo -n "copying $z/5 "
-			blocks /dev/fd$src $img $s 0 $((e - s)) || failed "Can't read the disk."
+			blocks /dev/fd$src $img $s 0 $((e - s)) ||
+				{ failed "Can't read the disk."; return 1; }
 			blocks $img /dev/fd$dst 0 $s $((e - s)) ||
-				failed "Writing failed. If the disk is locked, unlock it and try again."
+				{ failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1; }
 			s=$e; z=$((z + 1))
 		done
 		echo
@@ -231,12 +234,13 @@ install_disk() {
 			a=${p%:*}; b=${p#*:}
 			get_source $1 $again
 			echo "Reading $(what $1)${again:+ (second half)}..."
-			xfer /dev/fd$src $img $a $b 0 $a reading || failed "Can't read the disk."
+			xfer /dev/fd$src $img $a $b 0 $a reading ||
+				{ failed "Can't read the disk."; return 1; }
 			eject /dev/fd$src
 			get_target $1 $again
 			echo "Writing${again:+ the second half}..."
 			xfer $img /dev/fd$dst $a $b $a 0 writing ||
-				failed "Writing failed. If the disk is locked, unlock it and try again."
+				{ failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1; }
 			rm -f $img
 			eject /dev/fd$dst	# or the next pass would read it
 			again=1
@@ -259,14 +263,21 @@ yes() {
 	return 1
 }
 
+# install N: disk N, again as often as the user wants after a failure
+install() {
+	until install_disk $1; do
+		yes "Try that disk again (with another disk if writing failed)?" || finish 1
+	done
+}
+
 echo "Installing Nugget Linux from $(name $src) to $(name $dst)."
 disks=1
 while :; do
-	install_disk 1
+	install 1
 	if [ $disks = 2 ]; then
 		echo "This Nugget Linux is on two disks: now a disk 2."
 		while :; do
-			install_disk 2
+			install 2
 			yes "Copy another disk 2 too (networking or desktop)?" || break
 		done
 	fi
