@@ -1815,7 +1815,7 @@ index 409290c..dbcd473 100644
  /* default decoration style*/
  #define GR_WM_PROPS_APPWINDOW	0x00000000L /* Leave appearance to WM*/
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
-index 5f31f08..6c5d88d 100644
+index 5f31f08..cc17177 100644
 --- a/src/include/nanowm.h
 +++ b/src/include/nanowm.h
 @@ -24,7 +24,18 @@
@@ -1868,7 +1868,7 @@ index 5f31f08..6c5d88d 100644
 + */
 +#if NUGGET
 +#define CYGROW		11			/* height of the strip*/
-+#define CXGROW		15			/* width of the grow box (the part to grab)*/
++#define CXGROW		16			/* width of the grow box (the part to grab): a scroll bar's, so its edge lines up with one */
 +#define WM_HASGROW(props)	(((props) & GR_WM_PROPS_APPFRAME) && !((props) & GR_WM_PROPS_NORESIZE))
 +#else
 +#define WM_HASGROW(props)	0
@@ -2341,7 +2341,7 @@ index ae7cbe0..02335bc 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..e76997b 100644
+index 9e40afe..d4e8661 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
 @@ -18,6 +18,186 @@
@@ -2522,8 +2522,8 @@ index 9e40afe..e76997b 100644
 +		GrFillRect(id, gc, x, sy, w, CYGROW);
 +		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
 +		GrLine(id, gc, gx, sy, gx, sy + CYGROW - 1);
-+		GrRect(id, gc, gx + 5, sy + 3, 7, 6);
-+		GrRect(id, gc, gx + 3, sy + 1, 5, 5);
++		GrRect(id, gc, gx + 6, sy + 3, 7, 6);	/* centred in the box */
++		GrRect(id, gc, gx + 4, sy + 1, 5, 5);
 +	}
 +	GrDestroyGC(gc);
 +}
