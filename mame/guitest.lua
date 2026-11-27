@@ -9,6 +9,10 @@ if os.getenv("MACPLUS_PEEK_AT") then dofile("pcpeek.lua") end
 -- MACPLUS_JIFFIES=addr: the kernel clock against emulated time (jiffies.lua)
 if os.getenv("MACPLUS_JIFFIES") then dofile("jiffies.lua") end
 -- MACPLUS_PROFWIN="FROM:TO": the kernel profiler over that time (profwin.lua)
+-- MACPLUS_PCSAMP="FROM:TO": PC samples into pcsamp.txt (pcsamp.lua)
+-- MACPLUS_TASKS_AT=T: every task's state and stack then (tasks.lua)
+if os.getenv("MACPLUS_TASKS_AT") then dofile("tasks.lua") end
+if os.getenv("MACPLUS_PCSAMP") then dofile("pcsamp.lua") end
 if os.getenv("MACPLUS_PROFWIN") or os.getenv("MACPLUS_PROFDUMP_AT") then dofile("profwin.lua") end
 -- MACPLUS_FLOP1 / MACPLUS_FLOP2: floppies inserted after boot (fd.lua)
 if os.getenv("MACPLUS_FLOP1") or os.getenv("MACPLUS_FLOP2") then

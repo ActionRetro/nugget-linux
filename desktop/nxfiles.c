@@ -35,6 +35,7 @@
 #include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <sys/reboot.h>
+#include <sys/utsname.h>
 #include <linux/fd.h>
 #include "nano-X.h"
 #include "hfs.h"
@@ -411,11 +412,27 @@ static int bar_event(GR_EVENT *ev);
 /* an alert with a title in its caption ("" for none) */
 static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
 {
-	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i;
+	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i, lines = 0;
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
-	int bx[2], by = H - 30, bw = 76, bh = 20;
+	int bx[2], by, bw = 76, bh = 20;
 	GR_WINDOW_ID was = GrGetFocus();	/* active again after */
+	const char *q;
+
+	/* as big as the message needs: its lines, the widest, the buttons */
+	for (q = msg; *q; lines++) {
+		const char *e = strchr(q, '\n');
+		int n = e ? e - q : (int)strlen(q);
+
+		if (text_width(q, n) + 32 > W)
+			W = text_width(q, n) + 32;
+		q += n + (e != NULL);
+	}
+	if (W > 500)
+		W = 500;
+	if (14 + lines * (font_h + 2) + 46 > H)
+		H = 14 + lines * (font_h + 2) + 46;
+	by = H - 30;
 
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
 	 * cascade it like a new document window) */
@@ -1388,15 +1405,81 @@ static int exists(const Loc *l)
 
 /* ---------- opening things ---------- */
 
+/*
+ * Why the last spawn's exec failed (0: it didn't): the child sets it, in
+ * the memory it shares with us until it execs or exits (vfork); we go on
+ * only after that.
+ */
+static int spawn_err;
+static void reap(void);
+
 static pid_t spawn(const char *prog, const char *arg)
 {
-	pid_t pid = vfork();
+	pid_t pid;
 
+	spawn_err = 0;
+	pid = vfork();
 	if (pid == 0) {
 		execl(prog, prog, arg, (char *)NULL);
+		spawn_err = errno ? errno : ENOEXEC;
 		_exit(127);
 	}
+	if (pid < 0)
+		spawn_err = errno;
 	return pid;
+}
+
+/*
+ * The programs opened from the desktop, so that when one fails to start
+ * or is stopped, the user hears why: on the Mac Plus, nearly always that
+ * memory ran out (the kernel stops the newest program then, silently).
+ */
+static struct {
+	pid_t pid;
+	int err;		/* spawn_err: its exec failed */
+	char name[40];
+} opened[8];
+
+static void opened_add(pid_t pid, const char *prog, const char *arg)
+{
+	const char *n = arg ? arg : prog, *b = strrchr(n, '/');
+	int k;
+
+	for (k = 0; k < 8; k++)
+		if (!opened[k].pid) {
+			opened[k].pid = pid;
+			opened[k].err = spawn_err;
+			snprintf(opened[k].name, sizeof(opened[k].name), "%s", b ? b + 1 : n);
+			return;
+		}
+}
+
+static const char no_memory[] = "Close a window or quit a program,\nthen try again.";
+
+/* a desktop program has gone: say why, if it didn't just quit */
+static void opened_gone(int k, int st, int starting)
+{
+	char msg[200];
+	const char *name = opened[k].name;
+
+	msg[0] = 0;
+	if (WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL)	/* the out-of-memory killer */
+		snprintf(msg, sizeof(msg), starting ?
+			 "There isn't enough memory to open %s.\n%s" :
+			 "%s was stopped: memory ran out.\n%s", name, no_memory);
+	else if (WIFEXITED(st) && WEXITSTATUS(st) == 127 && opened[k].err) {
+		if (opened[k].err == ENOMEM || opened[k].err == EAGAIN)
+			snprintf(msg, sizeof(msg), "There isn't enough memory to open %s.\n%s",
+				 name, no_memory);
+		else
+			snprintf(msg, sizeof(msg), "%s couldn't be opened:\n%s.", name,
+				 strerror(opened[k].err));
+	} else if (starting && WIFEXITED(st) && WEXITSTATUS(st))
+		snprintf(msg, sizeof(msg), "%s couldn't start. There may not be\n"
+			 "enough memory: %s", name, no_memory);
+	opened[k].pid = 0;
+	if (msg[0])
+		alert(msg, "OK", NULL);
 }
 
 /*
@@ -1480,16 +1563,25 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 	GrFlush();			/* the watch first: loading takes a while */
 	watch_left = 5;			/* idle timeouts (2 s): 10 seconds */
 	watch_pid = spawn(prog, arg);
-	if (watch_pid <= 0)
+	if (watch_pid > 0)
+		opened_add(watch_pid, prog, arg);
+	else {
+		const char *b = strrchr(arg ? arg : prog, '/');
+		char msg[200];
+
 		watch_end();
+		snprintf(msg, sizeof(msg), "There isn't enough memory to open %s.\n%s",
+			 b ? b + 1 : (arg ? arg : prog), no_memory);
+		alert(msg, "OK", NULL);
+	}
 }
 
 /* nothing's happened for a while: gone, or taking too long? */
 static void watch_check(void)
 {
-	if (watch_wid && (--watch_left <= 0 ||
-			  waitpid(watch_pid, NULL, WNOHANG) == watch_pid))
+	if (watch_wid && --watch_left <= 0)
 		watch_end();
+	reap();			/* gone? (and why) */
 }
 
 static void open_item(Win *w, int i)
@@ -1611,10 +1703,19 @@ static void reap(void)
 	pid_t pid;
 	int st, k;
 
-	while ((pid = waitpid(-1, &st, WNOHANG)) > 0)
+	while ((pid = waitpid(-1, &st, WNOHANG)) > 0) {
 		for (k = 0; k < 4; k++)
 			if (edits[k].pid == pid)
 				edit_done(&edits[k]);
+		for (k = 0; k < 8; k++)
+			if (opened[k].pid == pid) {
+				int starting = watch_wid && pid == watch_pid;
+
+				if (starting)
+					watch_end();
+				opened_gone(k, st, starting);
+			}
+	}
 }
 
 static const char *static_path_hfs(Vol *v)
@@ -2283,6 +2384,64 @@ static void quit_shell(void)
 		}
 }
 
+/*
+ * About Nugget Linux: who made it, the machine, the system, and how it's
+ * doing (memory, time since starting).
+ */
+static void about(void)
+{
+	char msg[512], line[96], rel[32] = "?", mem[64] = "", up[48];
+	long total = 0, avail = 0, secs = 0, ram = 0;
+	struct utsname u;
+	FILE *f;
+
+	if (!uname(&u)) {		/* "7.3.5-g4fa7985a3433": 7.3.5 */
+		snprintf(rel, sizeof(rel), "%s", u.release);
+		rel[strcspn(rel, "-")] = 0;
+	}
+	if ((f = fopen("/proc/meminfo", "r"))) {
+		while (fgets(line, sizeof(line), f))
+			if (!strncmp(line, "MemTotal:", 9))
+				total = atol(line + 9);
+			else if (!strncmp(line, "MemAvailable:", 13))
+				avail = atol(line + 13);
+		fclose(f);
+	}
+	/* the RAM fitted: the screen is 0x5900 below its top on the Plus */
+	if ((f = fopen("/proc/iomem", "r"))) {
+		while (fgets(line, sizeof(line), f))
+			if (strstr(line, "macplusfb"))
+				ram = (strtoul(line, NULL, 16) + 0x5900) / 1024;
+		fclose(f);
+	}
+	if ((f = fopen("/proc/uptime", "r"))) {
+		if (fgets(line, sizeof(line), f))
+			secs = atol(line);
+		fclose(f);
+	}
+	if (ram >= 1024)
+		snprintf(mem, sizeof(mem), "%ld%s MB, ", ram / 1024,
+			 ram % 1024 >= 512 ? ".5" : "");
+	if (secs < 60)
+		snprintf(up, sizeof(up), "%ld seconds", secs);
+	else if (secs < 3600)
+		snprintf(up, sizeof(up), "%ld minute%s", secs / 60, secs < 120 ? "" : "s");
+	else
+		snprintf(up, sizeof(up), "%ld hour%s, %ld minute%s", secs / 3600,
+			 secs < 7200 ? "" : "s", secs / 60 % 60, secs / 60 % 60 == 1 ? "" : "s");
+	snprintf(msg, sizeof(msg),
+		 "Nugget Linux on the Macintosh Plus\n"
+		 "Developed by Sean Malseed (Action Retro)\n"
+		 "\n"
+		 "Computer: Macintosh Plus, Motorola 68000 at 7.83 MHz\n"
+		 "Screen: 512 x 342, black and white\n"
+		 "Memory: %s%ld KB for programs, %ld KB free\n"
+		 "System: Linux %s without an MMU, Nano-X, BusyBox\n"
+		 "Running for %s",
+		 mem, total, avail, rel, up);
+	alert_t("About", msg, "OK", NULL);
+}
+
 static void do_mitem(int i)
 {
 	MItem m = mitems[i];
@@ -2290,22 +2449,9 @@ static void do_mitem(int i)
 
 	close_menu();
 	switch (m.action) {
-	case A_ABOUT: {
-		char msg[200], line[80];
-		long avail = 0;
-		FILE *f = fopen("/proc/meminfo", "r");
-
-		while (f && fgets(line, sizeof(line), f))
-			if (!strncmp(line, "MemAvailable:", 13))
-				avail = atol(line + 13);
-		if (f)
-			fclose(f);
-		snprintf(msg, sizeof(msg), "Nugget Linux on the Macintosh Plus\n"
-			 "Linux 7.3.5 without an MMU, Nano-X, BusyBox\n\n"
-			 "Memory available: %ld KB", avail);
-		alert_t("About", msg, "OK", NULL);
+	case A_ABOUT:
+		about();
 		break;
-	}
 	case A_RESTART:
 	case A_SHUTDOWN:
 		if (!alert(m.action == A_RESTART ? "Restart the Macintosh?" :
@@ -2468,6 +2614,8 @@ static void on_term(int sig)
 #define BENCH_IDLE	100
 static int bench_n;
 static const char *bench_dir;	/* NXFILES_BENCH_DIR, or the top */
+static const char *test_prog;	/* NXFILES_TEST_LAUNCH */
+static time_t test_at;
 static GR_WINDOW_ID bench_wid;
 static long bench_t0, bench_last;
 static int bench_evs[32];	/* the events while it drew, by type */
@@ -2576,6 +2724,12 @@ int main(int argc, char **argv)
 	trash_wid = new_desk_icon(TRASH_SLOT);
 	poll_floppies();
 
+	/* testing: NXFILES_TEST_LAUNCH="SECS:PATH" opens PATH as from the
+	 * desktop, SECS in (to see what happens when memory has run out) */
+	if (getenv("NXFILES_TEST_LAUNCH")) {
+		test_at = time(NULL) + atoi(getenv("NXFILES_TEST_LAUNCH"));
+		test_prog = strchr(getenv("NXFILES_TEST_LAUNCH"), ':');
+	}
 	if (getenv("NXFILES_BENCH"))
 		bench_n = atoi(getenv("NXFILES_BENCH"));
 	bench_dir = getenv("NXFILES_BENCH_DIR") ? getenv("NXFILES_BENCH_DIR") : vols[0].root;
@@ -2585,6 +2739,10 @@ int main(int argc, char **argv)
 			bench_last = bench_ms();
 		}
 		GrGetNextEventTimeout(&ev, bench_n || bench_wid ? BENCH_IDLE : 2000);
+		if (test_prog && time(NULL) >= test_at) {
+			launch(test_prog + 1, NULL, 0, 0, 0, 0);
+			test_prog = NULL;
+		}
 		if ((bench_n || bench_wid) && ev.type == GR_EVENT_TYPE_TIMEOUT) {
 			bench_step();
 			continue;

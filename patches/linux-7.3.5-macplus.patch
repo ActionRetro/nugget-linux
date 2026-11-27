@@ -4345,6 +4345,36 @@ index 000000000..916e43375
 +
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
+index 1a6c8a1bc..68b04dc89 100644
+--- a/drivers/tty/tty_io.c
++++ b/drivers/tty/tty_io.c
+@@ -936,6 +936,25 @@ void tty_write_unlock(struct tty_struct *tty)
+ 	wake_up_interruptible_poll(&tty->write_wait, EPOLLOUT);
+ }
+ 
++#ifdef CONFIG_MACPLUS
++/*
++ * A message from the kernel on a terminal (the Mac Plus: "Out of memory"
++ * on a stopped program's terminal, mm/oom_kill.c). Upstream had this once;
++ * its declaration is still in linux/tty.h.
++ */
++void tty_write_message(struct tty_struct *tty, char *msg)
++{
++	if (!tty)
++		return;
++	mutex_lock(&tty->atomic_write_lock);
++	tty_lock(tty);
++	if (tty->ops->write && tty->count > 0)
++		tty->ops->write(tty, msg, strlen(msg));
++	tty_unlock(tty);
++	tty_write_unlock(tty);
++}
++#endif
++
+ int tty_write_lock(struct tty_struct *tty, bool ndelay)
+ {
+ 	if (!mutex_trylock(&tty->atomic_write_lock)) {
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
 index e8cd8cb76..8d9e43c6e 100644
 --- a/drivers/video/fbdev/Kconfig
@@ -4864,6 +4894,83 @@ index 913630c0b..77ea30250 100644
  	/*
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+index 5f372f6e2..1521883e6 100644
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -909,6 +909,64 @@ static bool task_will_free_mem(struct task_struct *task)
+ 	return ret;
+ }
+ 
++#ifdef CONFIG_MACPLUS
++/*
++ * The Mac Plus: say so on the stopped program's terminal (nxterm's, a
++ * serial line), where its user is looking -- otherwise a command just
++ * vanishes, and the kernel's line above goes to the console, under the
++ * desktop. Not the console itself: it has that line already, and while
++ * the desktop is up, text there would land on it. Written later, by a
++ * worker: writing to a terminal can sleep. One message at a time.
++ */
++#include <linux/tty.h>
++#include <linux/tty_driver.h>
++
++static struct tty_struct *oom_tty;
++static char oom_msg[80];
++
++static void oom_tell_work(struct work_struct *w)
++{
++	struct tty_struct *tty = xchg(&oom_tty, NULL);
++
++	if (tty) {
++		tty_write_message(tty, oom_msg);
++		tty_kref_put(tty);
++	}
++}
++static DECLARE_WORK(oom_tell_w, oom_tell_work);
++
++static void oom_tell(struct task_struct *victim)
++{
++	struct tty_struct *tty;
++	unsigned long flags;
++
++	if (READ_ONCE(oom_tty) || !lock_task_sighand(victim, &flags))
++		return;
++	tty = tty_kref_get(victim->signal->tty);
++	unlock_task_sighand(victim, &flags);
++	if (!tty)
++		return;
++	if (tty->driver->type == TTY_DRIVER_TYPE_CONSOLE) {
++		tty_kref_put(tty);
++		return;
++	}
++	/* "exe": a BusyBox command, still being loaded (/proc/self/exe) */
++	if (!strcmp(victim->comm, "exe"))
++		snprintf(oom_msg, sizeof(oom_msg),
++			 "\r\nOut of memory: a command was stopped.\r\n");
++	else
++		snprintf(oom_msg, sizeof(oom_msg),
++			 "\r\nOut of memory: %s was stopped.\r\n", victim->comm);
++	if (cmpxchg(&oom_tty, NULL, tty)) {
++		tty_kref_put(tty);
++		return;
++	}
++	schedule_work(&oom_tell_w);
++}
++#else
++static inline void oom_tell(struct task_struct *victim) { }
++#endif
++
+ static void __oom_kill_process(struct task_struct *victim, const char *message)
+ {
+ 	struct task_struct *p;
+@@ -950,6 +1008,7 @@ static void __oom_kill_process(struct task_struct *victim, const char *message)
+ 		from_kuid(&init_user_ns, task_uid(victim)),
+ 		mm_pgtables_bytes(mm) >> 10, victim->signal->oom_score_adj);
+ 	task_unlock(victim);
++	oom_tell(victim);
+ 
+ 	/*
+ 	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
 index 8714425ff..e99ae402b 100644
 --- a/mm/page_alloc.c
