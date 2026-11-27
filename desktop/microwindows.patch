@@ -1901,7 +1901,7 @@ index 5f31f08..6c5d88d 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..8532106 100644
+index 6d63bd0..d5b7cab 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -227,6 +227,17 @@ CheckForClientData(GR_EVENT *evp)
@@ -1959,7 +1959,7 @@ index 6d63bd0..8532106 100644
  	UNLOCK(&nxGlobalLock);
  	return color;
  }
-@@ -632,6 +660,30 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+@@ -632,6 +660,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
  	UNLOCK(&nxGlobalLock);
  }
  
@@ -1985,16 +1985,119 @@ index 6d63bd0..8532106 100644
 +		if (!gc || nx_ts[i].gc == gc)
 +			nx_ts[i].gc = 0;
 +}
++
++/*
++ * Text sizes worked out here, from the font's widths (asked for once per
++ * font): a GC's first measurements needn't be a round trip each either.
++ * For that, each GC's font as set by this client (font 0, the server's
++ * standard font, for a new GC). Fonts of other kinds than the built-in
++ * bitmap ones, or GCs from elsewhere, are still measured by the server.
++ */
++#define NX_GCF_N	16
++static struct { GR_GC_ID gc; GR_FONT_ID font; } nx_gcf[NX_GCF_N];
++#define NX_FI_N		3
++static struct { GR_FONT_ID font; int valid; GR_FONT_INFO fi; } nx_fi[NX_FI_N];
++static int nx_fi_next;
++
++static void
++nxGCFontSet(GR_GC_ID gc, GR_FONT_ID font)
++{
++	int i, free = -1;
++
++	for (i = 0; i < NX_GCF_N; i++) {
++		if (nx_gcf[i].gc == gc) {
++			nx_gcf[i].font = font;
++			return;
++		}
++		if (!nx_gcf[i].gc && free < 0)
++			free = i;
++	}
++	if (free >= 0) {
++		nx_gcf[free].gc = gc;
++		nx_gcf[free].font = font;
++	}
++}
++
++static void
++nxGCFontForget(GR_GC_ID gc)
++{
++	int i;
++
++	for (i = 0; i < NX_GCF_N; i++)
++		if (nx_gcf[i].gc == gc)
++			nx_gcf[i].gc = 0;
++}
++
++/* forget font's widths (-1: all) */
++static void
++nxFontInfoForget(GR_FONT_ID font)
++{
++	int i;
++
++	for (i = 0; i < NX_FI_N; i++)
++		if (font == (GR_FONT_ID)-1 || nx_fi[i].font == font)
++			nx_fi[i].valid = 0;
++}
++
++/* gc's font's info, or NULL if not known here */
++static GR_FONT_INFO *
++nxGCFontInfo(GR_GC_ID gc)
++{
++	int i, k;
++
++	for (i = 0; i < NX_GCF_N; i++)
++		if (nx_gcf[i].gc == gc && gc)
++			break;
++	if (i == NX_GCF_N)
++		return NULL;
++	for (k = 0; k < NX_FI_N; k++)
++		if (nx_fi[k].valid && nx_fi[k].font == nx_gcf[i].font)
++			return &nx_fi[k].fi;
++	k = nx_fi_next;
++	nx_fi_next = (nx_fi_next + 1) % NX_FI_N;
++	nx_fi[k].font = nx_gcf[i].font;
++	GrGetFontInfo(nx_fi[k].font, &nx_fi[k].fi);
++	if (nx_fi[k].fi.height <= 0)
++		return NULL;	/* (not a font: valid stays 0) */
++	nx_fi[k].valid = 1;
++	return &nx_fi[k].fi;
++}
 +#endif
 +
  /**
   * Calculates the dimensions of a specified text string.  Uses the current font
   * and flags in the specified graphics context. The count argument can be -1
-@@ -660,6 +712,29 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -660,6 +789,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  
  	size = nxCalcStringBytes(str, count, flags);
  
 +#if NUGGET
++	/* plain text in a font known here: the widths added up, as the
++	 * server's built-in fonts do (a character missing from the font is
++	 * as wide as its first) */
++	if ((flags & (MWTF_PACKMASK | MWTF_DBCSMASK)) == MWTF_ASCII) {
++		GR_FONT_INFO *fi = nxGCFontInfo(gc);
++
++		if (fi) {
++			const unsigned char *s = str;
++			int i, w = 0;
++
++			if (fi->fixed)
++				w = count * fi->maxwidth;
++			else
++				for (i = 0; i < count; i++) {
++					int c = s[i];
++
++					if (c < fi->firstchar || c > fi->lastchar)
++						c = fi->firstchar;
++					w += fi->widths[c];
++				}
++			*retwidth = w;
++			*retheight = fi->height;
++			*retbase = fi->baseline;
++			return;
++		}
++	}
 +	/*
 +	 * Apps measure the same labels on every redraw, a round trip each:
 +	 * remember the answers per GC and string (forgotten when the GC's
@@ -2020,7 +2123,7 @@ index 6d63bd0..8532106 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReqExtra(GetGCTextSize, size);
  	req->gcid = gc;
-@@ -670,6 +745,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -670,6 +848,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  	ReadBlock(retheight, sizeof(*retheight));
  	ReadBlock(retbase, sizeof(*retbase));
  	UNLOCK(&nxGlobalLock);
@@ -2041,7 +2144,7 @@ index 6d63bd0..8532106 100644
  }
  
  /**
-@@ -762,7 +851,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+@@ -762,7 +954,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
  	ACCESS_PER_THREAD_DATA()
  
  	LOCK(&nxGlobalLock);
@@ -2056,7 +2159,7 @@ index 6d63bd0..8532106 100644
  	GrFlush();
  
  	FD_SET(nxSocket, rfds);
-@@ -818,6 +914,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
+@@ -818,6 +1017,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
  	else {
  		if(FD_ISSET(nxSocket, rfds)) {
  			TypedReadBlock(&ev, sizeof(ev),GrNumGetNextEvent);
@@ -2066,7 +2169,7 @@ index 6d63bd0..8532106 100644
  			CheckForClientData(&ev);
  			CheckErrorEvent(&ev);
  			fncb(&ev);
-@@ -1018,6 +1117,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
+@@ -1018,6 +1220,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
  			 * implementation.
  			 */
  		        TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
@@ -2076,7 +2179,7 @@ index 6d63bd0..8532106 100644
  			CheckForClientData(ep);
  			CheckErrorEvent(ep);
  			return;
-@@ -1152,6 +1254,27 @@ GrCheckNextEvent(GR_EVENT *ep)
+@@ -1152,6 +1357,27 @@ GrCheckNextEvent(GR_EVENT *ep)
  		return;
  	}
  
@@ -2104,52 +2207,97 @@ index 6d63bd0..8532106 100644
  	AllocReq(CheckNextEvent);
  	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
  	CheckForClientData(ep);
-@@ -1499,6 +1622,9 @@ GrDestroyGC(GR_GC_ID gc)
+@@ -1460,6 +1686,10 @@ GrNewGC(void)
+ 	if(TypedReadBlock(&gc, sizeof(gc),GrNumNewGC) == -1)
+ 		gc = 0;
+ 	UNLOCK(&nxGlobalLock);
++#if NUGGET
++	if (gc)
++		nxGCFontSet(gc, 0);	/* the standard font */
++#endif
+ 	return gc;
+ }
+ 
+@@ -1484,6 +1714,17 @@ GrCopyGC(GR_GC_ID gc)
+ 	if(TypedReadBlock(&newgc, sizeof(newgc),GrNumCopyGC) == -1)
+ 		newgc = 0;
+ 	UNLOCK(&nxGlobalLock);
++#if NUGGET
++	{
++		int i;
++
++		for (i = 0; i < NX_GCF_N; i++)
++			if (nx_gcf[i].gc == gc && gc && newgc) {
++				nxGCFontSet(newgc, nx_gcf[i].font);
++				break;
++			}
++	}
++#endif
+ 	return newgc;
+ }
+ 
+@@ -1499,6 +1740,10 @@ GrDestroyGC(GR_GC_ID gc)
  {
  	nxDestroyGCReq *req;
  
 +#if NUGGET
 +	nxTextSizeForget(gc);
++	nxGCFontForget(gc);
 +#endif
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyGC);
  	req->gcid = gc;
-@@ -2682,6 +2808,9 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+@@ -2682,6 +2927,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
  {
  	nxSetFontSizeExReq *req;
  
 +#if NUGGET
 +	nxTextSizeForget(0);
++	nxFontInfoForget(fontid);
 +#endif
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontSizeEx);
  	req->fontid = fontid;
-@@ -2703,6 +2832,9 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+@@ -2703,6 +2952,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
  {
  	nxSetFontRotationReq *req;
  
 +#if NUGGET
 +	nxTextSizeForget(0);
++	nxFontInfoForget(fontid);
 +#endif
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontRotation);
  	req->fontid = fontid;
-@@ -2725,6 +2857,9 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+@@ -2725,6 +2978,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
  {
  	nxSetFontAttrReq *req;
  
 +#if NUGGET
 +	nxTextSizeForget(0);
++	nxFontInfoForget(fontid);
 +#endif
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontAttr);
  	req->fontid = fontid;
-@@ -2767,6 +2902,9 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+@@ -2747,6 +3004,10 @@ GrDestroyFont(GR_FONT_ID fontid)
+ {
+ 	nxDestroyFontReq *req;
+ 
++#if NUGGET
++	nxTextSizeForget(0);
++	nxFontInfoForget(fontid);
++#endif
+ 	LOCK(&nxGlobalLock);
+ 	req = AllocReq(DestroyFont);
+ 	req->fontid = fontid;
+@@ -2767,6 +3028,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
  {
  	nxSetGCFontReq *req;
  
 +#if NUGGET
 +	nxTextSizeForget(gc);
++	nxGCFontSet(gc, font);
 +#endif
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetGCFont);
