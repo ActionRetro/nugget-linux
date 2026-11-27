@@ -46,6 +46,10 @@ back to the shell.
   - text: whole strings a row at a time; the client works out text sizes
     from the font's widths, and keeps the system colours: fewer round trips,
     each about 80 ms (most of it the kernel's per-message cost)
+  - requests, replies and events go by two pipes per client, not the Unix
+    socket, which only connects (the client sends the server its ends of
+    the pipes over it, SCM_RIGHTS): a round trip by pipe is about 29 ms,
+    by the socket 44 (MAME)
   - a timed wait for events (GrGetNextEventTimeout) leaves at most one
     request out: they used to pile up until client and server deadlocked
   - dragging or resizing a window shows only an outline until the button
@@ -86,8 +90,8 @@ Memory is what limits it, and the root filesystem is held in RAM, so every
 program on the disk costs its size whether it runs or not. With the server
 and the file manager running (a floppy mounted), about 260 KB is available (the kernel keeps only 48 KB in reserve,
 its tty buffers are 1 KB and TCP's metrics hash 16 slots; see the kernel
-patch). The kernel needs `CONFIG_UNIX` (the apps talk
-to the server over /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped
+patch). The kernel needs `CONFIG_UNIX` (the apps connect
+to the server at /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped
 without an MMU through macplusfb's own mmap) and `CONFIG_INPUT_MOUSEDEV`
 (/dev/input/mice, which adds up movement while the server is busy, where
 evdev would drop events): all in `macplus_net.config`, the set's kernel.
@@ -101,5 +105,8 @@ programs' `.syms`, from nm). The profiler can't see work done in
 interrupts (the mouse, the pointer, the timer tick): `/proc/stat` and
 MAME's debugger (cycles between breakpoints, as `mame/tickcyc.sh`) can.
 `userland/tools/pingpong.c` (`TOOLS=1`) times round trips between two
-processes: about 30 ms over a pipe and 60 over a Unix socket (in MAME),
-which is what a Nano-X request with a reply mostly costs.
+processes: about 29 ms over a pipe and 44 over a Unix socket (in MAME),
+which is what a Nano-X request with a reply mostly costs. (A pipe keeps no
+spare pages on the Mac Plus, to save memory: with one kept it would be 20
+ms.) The desktop makes few of them: opening a folder or starting an app
+is mostly the server drawing.
