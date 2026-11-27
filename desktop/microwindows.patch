@@ -1,5 +1,5 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..089428b 100644
+index 84538cc..08bd8fe 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
 @@ -11,6 +11,11 @@
@@ -14,7 +14,23 @@ index 84538cc..089428b 100644
  #if ELKS
  #include <sys/linksym.h>
  #endif
-@@ -83,7 +88,7 @@ int main(int argc, char **argv) {
+@@ -45,6 +50,8 @@ static GR_RECT btn_rects[ROWS][COLS];
+ 
+ /* function prototypes */
+ static void redraw(void);
++static void draw_display(void);
++static void draw_button(int r, int c, int clear);
+ static void press_button(const char *label);
+ static void compute_equal(void);
+ static void apply_pending(double val);
+@@ -77,13 +84,14 @@ static void set_display_from_double(double v) {
+ int main(int argc, char **argv) {
+     GR_EVENT event;
+     int r, c, idx;
++    int pressed_r = -1, pressed_c = 0;  /* the button held down */
+ 
+     if (GrOpen() < 0) {
+         fprintf(stderr, "nxcalc: cannot open Nano-X\n");
          return 1;
      }
  
@@ -23,6 +39,141 @@ index 84538cc..089428b 100644
                          10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
  
      GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+@@ -135,9 +143,12 @@ int main(int argc, char **argv) {
+         }
+     }
+ 
+-    GrMapWindow(win);
++    /* the colors, once: they're the same for every button */
++    GrSetGCForeground(gc_button, GrGetSysColor(GR_COLOR_WINDOW));
++    GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNSHADOW));
++
+     set_display_from_double(0.0);
+-    redraw();
++    GrMapWindow(win);           /* drawn at its exposure (it's not shown before) */
+ 
+     while (1) {
+         GrGetNextEvent(&event);
+@@ -156,6 +167,8 @@ int main(int argc, char **argv) {
+                         if (mx >= rc->x && mx <= rc->x + rc->width &&
+                             my >= rc->y && my <= rc->y + rc->height) {
+                             GrFillRect(win, gc_button_press, rc->x, rc->y, rc->width, rc->height);
++                            pressed_r = r;
++                            pressed_c = c;
+                             found = 1;
+                         }
+                     }
+@@ -176,14 +189,21 @@ int main(int argc, char **argv) {
+                             const char *lbl =
+                                 (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
+                                  ? btn_labels[idx] : NULL);
+-                            if (lbl) {
++                            if (lbl && r == pressed_r && c == pressed_c) {
+                                 press_button(lbl);
+-                                redraw();
++                                draw_display();
+                             }
+                             found = 1;
+                         }
+                     }
+                 }
++                /* the pressed button back up, wherever the button went up:
++                 * only it and the display change (all 20 buttons took most
++                 * of a second on a Mac Plus) */
++                if (pressed_r >= 0)
++                    draw_button(pressed_r, pressed_c, 1);
++                pressed_r = -1;
++                GrFlush();
+                 break;
+             }
+ 
+@@ -198,46 +218,44 @@ int main(int argc, char **argv) {
+ 
+ /* ========================= UI DRAWING ========================= */
+ 
+-static void redraw(void) {
+-    int r, c, idx, tw, th, tb;
++/* the display: cleared, framed, the number right aligned */
++static void draw_display(void) {
++    int tw, th, tb, x;
+ 
+-    /* display area */
+-    GrSetGCForeground(gc_button, GrGetSysColor(GR_COLOR_WINDOW));
+     GrFillRect(win, gc_button, 5, 5, WIN_W - 10, DISP_H - 10);
+-    GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNSHADOW));
+     GrRect(win, gc_border, 5, 5, WIN_W - 11, DISP_H - 10);
+-
+-    /* display text (right aligned) */
+     GrGetGCTextSize(gc_text, display, strlen(display), GR_TFTOP, &tw, &th, &tb);
+-    {
+-        int x = WIN_W - 12 - tw;
+-        if (x < 10) x = 10;
+-        GrText(win, gc_text, x, 5 + (DISP_H / 2) - 10, display, strlen(display), GR_TFTOP);
+-    }
++    x = WIN_W - 12 - tw;
++    if (x < 10)
++        x = 10;
++    GrText(win, gc_text, x, 5 + (DISP_H / 2) - 10, display, strlen(display), GR_TFTOP);
++}
+ 
+-    /* draw buttons */
+-    idx = 0;
+-    GrSetGCForeground(gc_button, GrGetSysColor(GR_COLOR_BTNFACE));
+-    for (r = 0; r < ROWS; r++) {
+-        for (c = 0; c < COLS; c++) {
+-            GR_RECT *rc = &btn_rects[r][c];
+-            char *lbl =
+-                (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
+-                 ? btn_labels[idx] : NULL);
+-
+-            GrSetGCForeground(gc_button, GrGetSysColor(GR_COLOR_WINDOW));
+-            GrFillRect(win, gc_button, rc->x, rc->y, rc->width, rc->height);
+-            GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNSHADOW));
+-            GrRect(win, gc_border, rc->x, rc->y, rc->width, rc->height);
+-
+-            if (lbl) {
+-                GrGetGCTextSize(gc_text, lbl, strlen(lbl), GR_TFTOP, &tw, &th, &tb);
+-                GrText(win, gc_text, rc->x + rc->width/2 - tw/2, rc->y + rc->height/2 - 6, lbl, strlen(lbl), GR_TFTOP);
+-            }
+-            idx++;
+-        }
++/* a button: framed, its label centred (clear: its face painted first) */
++static void draw_button(int r, int c, int clear) {
++    GR_RECT *rc = &btn_rects[r][c];
++    int idx = r * COLS + c, tw, th, tb;
++    char *lbl = idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0])) ? btn_labels[idx] : NULL;
++
++    if (clear)
++        GrFillRect(win, gc_button, rc->x, rc->y, rc->width, rc->height);
++    GrRect(win, gc_border, rc->x, rc->y, rc->width, rc->height);
++    if (lbl) {
++        GrGetGCTextSize(gc_text, lbl, strlen(lbl), GR_TFTOP, &tw, &th, &tb);
++        GrText(win, gc_text, rc->x + rc->width/2 - tw/2, rc->y + rc->height/2 - 6,
++               lbl, strlen(lbl), GR_TFTOP);
+     }
++}
++
++/* the whole window, at an exposure: the server has just cleared it to
++ * the window's white, so the buttons' faces needn't be painted again */
++static void redraw(void) {
++    int r, c;
+ 
++    draw_display();
++    for (r = 0; r < ROWS; r++)
++        for (c = 0; c < COLS; c++)
++            draw_button(r, c, 0);
+     GrFlush();
+ }
+ 
+@@ -340,7 +358,7 @@ static void apply_pending(double val) {
+             pending_op = 0;
+             entering = 0;
+             dot_entered = 0;
+-            redraw();
++            draw_display();
+             return;
+         } else {
+             acc = acc / val;
 diff --git a/src/demos/nanox/nxclock.c b/src/demos/nanox/nxclock.c
 index d605a6c..e91ed42 100644
 --- a/src/demos/nanox/nxclock.c
