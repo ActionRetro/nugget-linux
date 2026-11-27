@@ -154,6 +154,12 @@ static int run(void)
 		printf("Making the Mac volume \"%s\"...\n", name);
 		ok = fsave_make(&fs, dev, name) == 0;
 	}
+	{
+		char how[80];
+
+		fsave_how(&fs, dev, how, sizeof(how));
+		printf("(%s)\n", how);
+	}
 	if (!ok)
 		printf("%s\n", fs.why);
 	else if (fs.nbad)

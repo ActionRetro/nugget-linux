@@ -19,12 +19,18 @@ struct fsave {
 	/* called before each track (0..79), if set */
 	void (*progress)(struct fsave *f, int track);
 	void *ctx;
+	/* (fsave_format notes these, fsave_how reports them) */
+	long start;
+	int stats0[4];
 };
 
 /* every track side formatted, bad sectors noted: 0, or -1 (f->why) */
 int fsave_format(struct fsave *f, const char *dev);
 /* the HFS volume, with the bad sectors set aside: 0, or -1 (f->why) */
 int fsave_make(struct fsave *f, const char *dev, const char *name);
+/* how it went, for after the result: the time it took and what the drive
+ * had to do again ("2 min 40 s; the drive retried 3 writes, 41 reads") */
+void fsave_how(struct fsave *f, const char *dev, char *buf, int n);
 /* a name a volume can have: at most 27 characters, no ':' */
 int fsave_name_ok(const char *name);
 

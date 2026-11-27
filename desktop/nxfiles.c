@@ -1297,7 +1297,7 @@ static int has_drive(int drive);
 
 static GR_WINDOW_ID sv_wid;
 static int sv_drive, sv_sides = 2, sv_busy, sv_track = -1, sv_have[2], sv_quit;
-static char sv_name[28] = "Untitled", sv_msg[120];
+static char sv_name[28] = "Untitled", sv_msg[120], sv_how[80];
 
 /* a radio button: a circle, filled in when on (greyed: no such drive) */
 static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label, int en)
@@ -1367,6 +1367,8 @@ static void sv_draw_status(void)
 	GrFillRect(sv_wid, gc, 16, SV_STAT_Y, SV_W - 32, SV_BAR_Y + 14 - SV_STAT_Y);
 	set_fg(BLACK);
 	GrText(sv_wid, gc, 16, SV_STAT_Y, sv_msg, strlen(sv_msg), GR_TFASCII | GR_TFTOP);
+	if (sv_track < 0 && sv_how[0])	/* after: the time, the retries */
+		GrText(sv_wid, gc, 16, SV_BAR_Y, sv_how, strlen(sv_how), GR_TFASCII | GR_TFTOP);
 	if (sv_track >= 0) {
 		GrRect(sv_wid, gc, 16, SV_BAR_Y, SV_W - 32, 12);
 		GrFillRect(sv_wid, gc, 18, SV_BAR_Y + 2,
@@ -1477,6 +1479,7 @@ static void sv_format(void)
 		return;
 	}
 	sv_busy = 1;
+	sv_how[0] = 0;
 	sv_draw_controls();
 	sv_status("Formatting...");
 	GrFlush();
@@ -1490,6 +1493,7 @@ static void sv_format(void)
 		GrFlush();
 		r = fsave_make(&fs, dev_of(sv_drive), sv_name);
 	}
+	fsave_how(&fs, dev_of(sv_drive), sv_how, sizeof(sv_how));
 	sv_tell_desktop('M');
 	sv_track = -1;
 	sv_busy = 0;

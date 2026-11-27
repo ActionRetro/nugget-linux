@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..2004bede1
+index 000000000..c5d9d929c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1031 @@
+@@ -0,0 +1,1083 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -1077,7 +1077,19 @@ index 000000000..2004bede1
 + * Read the sectors in 'want' of the current track side into buf (sector n
 + * at buf + n * 512). The head must be on the track already.
 + */
++/*
++ * What the drive has had to do again, since boot (MACFD_STATS: Floppy
++ * Saver says, so a slow drive or disk shows): writes the IWM couldn't keep
++ * up with, writes that didn't read back right, track sides a read had to
++ * capture again, sectors that wouldn't read at all.
++ */
++static struct macfd_stats {
++	int write_errors, verify_fails, read_retries, unreadable;
++} stats;
++
 +static u16 last_got;	/* the sectors read_sectors got before it failed */
++static bool last_data_bad;	/* ...and it failed on the data (on the right
++				 * track), not on the drive or the head */
 +
 +/*
 + * Read the sectors in 'want' of the current track side into buf (sector n
@@ -1097,6 +1109,7 @@ index 000000000..2004bede1
 +	u16 got = 0;
 +	static u8 slotof[256];
 +
++	last_data_bad = false;
 +	select_head(side);
 +	while (want & ~got) {
 +		u16 cap = 0, todo = want & ~got;
@@ -1104,7 +1117,10 @@ index 000000000..2004bede1
 +		unsigned int mark;
 +		int bytes = 0, r = 0;
 +
++		if (passes)
++			stats.read_retries++;
 +		if (++passes > 12) {
++			stats.unreadable += hweight16(want & ~got);
 +			pr_warn("fd%d: t%d s%d: got %03x of %03x: nodata %d nomark %d badhdr %d baddata %d wrong %d (saw t%d s%d)\n",
 +				unit, track, side, got, want, nodata, nomark, badhdr,
 +				baddata, wrong, seen_trk, seen_side);
@@ -1120,6 +1136,7 @@ index 000000000..2004bede1
 +				pr_warn("fd%d: s%d: trailer %02x %02x\n",
 +					unit, bad.sec, bad.bytes[0], bad.bytes[1]);
 +			last_got = got;
++			last_data_bad = true;
 +			return -EIO;
 +		}
 +		memset(slotof, 0, sizeof(slotof));
@@ -1167,6 +1184,8 @@ index 000000000..2004bede1
 +			/* nothing at all, three passes running: no disk, or blank */
 +			if (++nodata >= 3) {
 +				pr_warn("fd%d: t%d s%d: no data\n", unit, track, side);
++				last_got = got;
++				last_data_bad = true;
 +				return -EIO;
 +			}
 +			continue;
@@ -1202,8 +1221,11 @@ index 000000000..2004bede1
 +	return 0;
 +}
 +
-+/* Format and write the whole cached track side, then verify it. */
-+static int write_trackside(int unit)
++/*
++ * Format and write the whole cached track side, then verify it: all its
++ * sectors but those in 'lost' (unreadable before: see flush_cache).
++ */
++static int write_trackside(int unit, u16 lost)
 +{
 +	int ns = nsect(c_track), slot, sector, tries, r = -EIO;
 +	u8 order[MAXSECT];
@@ -1260,13 +1282,21 @@ index 000000000..2004bede1
 +			macplus_hard_irq_restore(sr);
 +		}
 +		if (w) {
++			stats.write_errors++;
 +			pr_warn("%s: write error %d on track %d side %d\n",
 +				drives[unit].name, w, c_track, c_side);
 +			continue;
 +		}
-+		r = read_sectors(unit, c_track, c_side, (1 << ns) - 1, vbuf);
-+		if (!r && !memcmp(vbuf, cache, ns * 512))
-+			return 0;
++		r = read_sectors(unit, c_track, c_side, ((1 << ns) - 1) & ~lost, vbuf);
++		if (!r) {
++			for (sector = 0; sector < ns; sector++)
++				if (!(lost & 1 << sector) &&
++				    memcmp(vbuf + sector * 512, cache + sector * 512, 512))
++					break;
++			if (sector == ns)
++				return 0;
++		}
++		stats.verify_fails++;
 +		pr_warn("%s: verify failed on track %d side %d\n",
 +			drives[unit].name, c_track, c_side);
 +		r = -EIO;
@@ -1276,7 +1306,8 @@ index 000000000..2004bede1
 +
 +static int flush_cache(void)
 +{
-+	int ns, r;
++	int ns, r, k;
++	u16 lost = 0;
 +
 +	if (!c_dirty)
 +		return 0;
@@ -1284,12 +1315,29 @@ index 000000000..2004bede1
 +	r = drive_start(c_unit);
 +	if (!r)
 +		r = seek(c_unit, c_track);
-+	/* sectors nobody wrote come from the disk */
-+	if (!r && c_valid != (1 << ns) - 1)
-+		r = read_sectors(c_unit, c_track, c_side,
-+				 ((1 << ns) - 1) & ~c_valid, cache);
++	/*
++	 * Sectors nobody wrote come from the disk. One that won't read has
++	 * lost its data already: it's written as zeros, and not checked, so
++	 * that a bad sector (one Floppy Saver set aside, say) doesn't make the
++	 * good ones on its track unwritable.
++	 */
++	if (!r && c_valid != (1 << ns) - 1) {
++		u16 want = ((1 << ns) - 1) & ~c_valid;
++
++		last_got = 0;
++		r = read_sectors(c_unit, c_track, c_side, want, cache);
++		if (r == -EIO && last_data_bad) {
++			lost = want & ~last_got;
++			for (k = 0; k < ns; k++)
++				if (lost & 1 << k)
++					memset(cache + k * 512, 0, 512);
++			pr_warn("%s: track %d side %d: unreadable sectors %03x written as zeros\n",
++				drives[c_unit].name, c_track, c_side, lost);
++			r = 0;
++		}
++	}
 +	if (!r)
-+		r = write_trackside(c_unit);
++		r = write_trackside(c_unit, lost);
 +	c_dirty = 0;
 +	if (r)
 +		c_unit = -1;	/* what's on the disk is unknown now */
@@ -1546,6 +1594,7 @@ index 000000000..2004bede1
 +/* MACFD_SIDES: the disk's sides (1 400K, 2 800K); MACFD_SETSIDES: write as */
 +#define MACFD_SIDES	_IOR(2, 0x61, int)
 +#define MACFD_SETSIDES	_IOW(2, 0x62, int)
++#define MACFD_STATS	_IOR(2, 0x63, struct macfd_stats)
 +
 +static long fd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 +{
@@ -1560,6 +1609,9 @@ index 000000000..2004bede1
 +	case FDFLUSH:
 +	case BLKFLSBUF:
 +		r = c_unit == unit ? flush_cache() : 0;
++		break;
++	case MACFD_STATS:
++		r = copy_to_user((void __user *)arg, &stats, sizeof(stats)) ? -EFAULT : 0;
 +		break;
 +	case MACFD_SIDES:
 +		find_sides(unit);

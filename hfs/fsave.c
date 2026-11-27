@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include "hfs.h"
 #include "fsave.h"
@@ -23,6 +24,8 @@
 /* the Mac Plus driver's (arch/m68k/68000/macplus/floppy.c) */
 #define MACFD_STATUS	_IOR(2, 0x60, int)
 #define MACFD_SETSIDES	_IOW(2, 0x62, int)
+/* write errors, verify failures, read retries, unreadable sectors */
+#define MACFD_STATS	_IOR(2, 0x63, int[4])
 
 static const char locked[] = "The disk is locked: slide its tab to cover the hole.";
 
@@ -62,6 +65,9 @@ int fsave_format(struct fsave *f, const char *dev)
 		close(fd);
 		return -1;
 	}
+	f->start = time(NULL);
+	memset(f->stats0, 0, sizeof(f->stats0));
+	ioctl(fd, MACFD_STATS, f->stats0);
 	if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
 		snprintf(f->why, sizeof(f->why), "This floppy driver can't format %s disks.",
 			 f->sides == 1 ? "400K" : "800K");
@@ -129,6 +135,26 @@ int fsave_make(struct fsave *f, const char *dev, const char *name)
 			 hfs_error ? hfs_error : "", hfs_error && errno ? ": " : "",
 			 errno ? strerror(errno) : "");
 	return -1;
+}
+
+void fsave_how(struct fsave *f, const char *dev, char *buf, int n)
+{
+	int st[4] = { 0 }, fd = open(dev, O_RDONLY | O_NONBLOCK), k, w, r;
+	long t = time(NULL) - f->start;
+
+	if (fd >= 0) {
+		if (ioctl(fd, MACFD_STATS, st) < 0)
+			memcpy(st, f->stats0, sizeof(st));
+		close(fd);
+	}
+	for (k = 0; k < 4; k++)
+		st[k] -= f->stats0[k];
+	w = st[0] + st[1];		/* writes again */
+	r = st[2];			/* reads again */
+	k = snprintf(buf, n, "%ld min %ld s", t / 60, t % 60);
+	if (w || r)
+		snprintf(buf + k, n - k, "; the drive retried %d write%s, %d read%s", w,
+			 w == 1 ? "" : "s", r, r == 1 ? "" : "s");
 }
 
 int fsave_name_ok(const char *name)
