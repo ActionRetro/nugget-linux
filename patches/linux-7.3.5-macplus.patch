@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..94178ce0b
+index 000000000..3a5bd1afd
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,944 @@
+@@ -0,0 +1,939 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K GCR disks in the internal (fd0) and
@@ -641,10 +641,10 @@ index 000000000..94178ce0b
 + * order (track, then side, then sector), the same as an 800K .dsk image,
 + * so dd and a shell script are enough to copy a disk.
 + *
-+ * Reading: with interrupts masked, wait for the next sector to pass under
-+ * the head and capture its raw bytes (~13 ms), then decode with interrupts
-+ * on. Whole track sides are read into a cache, in whatever order the
-+ * sectors come by.
++ * Reading: with interrupts masked, capture the sectors as they pass under
++ * the head, each into its own slot, for up to about two revolutions (one
++ * is usually enough), then decode them with interrupts on. Whole track
++ * sides are read into a cache, in whatever order the sectors come by.
 + *
 + * Writing always formats: a whole track side is encoded in memory, written
 + * in one revolution (~150 ms, interrupts masked), then read back and
@@ -655,6 +655,7 @@ index 000000000..94178ce0b
 + * control as in Inside Macintosh III and NetBSD's mac68k iwm driver.
 + */
 +#include <linux/kernel.h>
++#include <linux/bitops.h>
 +#include <linux/init.h>
 +#include <linux/module.h>
 +#include <linux/fs.h>
@@ -698,7 +699,6 @@ index 000000000..94178ce0b
 +#define DISK_BLOCKS	1600
 +#define DISK_BYTES	(DISK_BLOCKS * 512)
 +#define FORMAT_800K	0x22	/* double-sided, 2:1 interleave */
-+#define RAW_LEN		760	/* bytes captured after an address mark */
 +#define SECT_LEN	752	/* bytes per sector as written */
 +#define WBUF_LEN	(MAXSECT * SECT_LEN + 32)
 +/* > 1 revolution: 8 bytes per 16 us at 394 rpm in zone 0 is 9500 bytes */
@@ -706,8 +706,11 @@ index 000000000..94178ce0b
 +#define BYTE_VIA_TICKS	13	/* one disk byte (~16.3 us) in VIA ticks */
 +#define MOTOR_IDLE	(2 * HZ)
 +
-+int macplus_iwm_read_raw(u8 *buf, int n, const u8 *want);
 +int macplus_iwm_write_raw(const u8 *buf, int n, int period);
++int macplus_gcr_decode(const u8 *p, u8 *out, u8 *tags, u8 *sums, const u8 *dec);
++int macplus_iwm_read_track(u8 *slots, u8 *slotof, int count, int headers,
++			   int *bytes);
++#define SLOT_LEN	714	/* a captured sector: header 7, data field 706 (iwm.S) */
 +
 +static const u8 gcr_enc[64] = {
 +	0x96, 0x97, 0x9a, 0x9b, 0x9d, 0x9e, 0x9f, 0xa6,
@@ -739,7 +742,10 @@ index 000000000..94178ce0b
 +static struct delayed_work motor_work;
 +
 +/* Track-side cache: one, for whichever drive used it last. */
-+static u8 *cache, *vbuf, *raw, *wbuf;
++static u8 *cache, *vbuf, *wbuf;
++/* sectors as read_sectors captures them: the write buffer (re-encoded for
++ * each write attempt), which nothing else uses meanwhile */
++#define slots wbuf
 +static int c_unit = -1, c_track, c_side;
 +static u16 c_valid, c_dirty;
 +
@@ -929,79 +935,53 @@ index 000000000..94178ce0b
 +	u8 sum[3], rec[3], bytes[3];
 +} bad;
 +
-+/* Decode a data field: p is the first byte after D5 AA AD and the sector byte. */
++/* a byte that isn't GCR among the 4 at q: say where, for the warning */
++static int bad_gcr(const u8 *p0, const u8 *q)
++{
++	int n;
++
++	for (n = 0; n < 4 && !(gcr_dec[q[n]] & 0x80); n++)
++		;
++	bad.why = 1;
++	bad.at = q + n - p0;
++	memcpy(bad.bytes, q + n - 1, 3);
++	return -1;
++}
++
++/*
++ * Decode a data field: p is the first byte after D5 AA AD and the sector
++ * byte. 175 groups of 4 GCR bytes (the last of 3) make 524 bytes: 12 tags,
++ * which nothing uses, then the sector's 512; three running sums check them
++ * (iwm.S: in C it took ~18 ms a sector, longer than a sector takes to pass).
++ */
 +static int decode_data(const u8 *p, u8 *out)
 +{
-+	const u8 *p0 = p;
-+	u8 ca = 0, cb = 0, cc = 0;
-+	int i, j = 0;
++	u8 tags[12], sums[3];
++	unsigned int e0, e1, e2, e3;
++	int i;
 +
-+	for (i = 0; i < 175; i++) {
-+		u8 e0 = gcr_dec[*p++], e1 = gcr_dec[*p++], e2 = gcr_dec[*p++];
-+		u8 e3 = i < 174 ? gcr_dec[*p++] : 0;
-+		u8 va, vb, vc;
-+		unsigned int suma, sumb;
-+
-+		if ((e0 | e1 | e2 | e3) & 0x80) {
-+			const u8 *q = p - (i < 174 ? 4 : 3);
-+			int n;
-+
-+			for (n = 0; n < 4 && !(gcr_dec[q[n]] & 0x80); n++)
-+				;
-+			bad.why = 1;
-+			bad.at = q + n - p0;
-+			memcpy(bad.bytes, q + n - 1, 3);
-+			return -1;
-+		}
-+		va = ((e0 << 2) & 0xc0) | e1;
-+		vb = ((e0 << 4) & 0xc0) | e2;
-+		vc = ((e0 << 6) & 0xc0) | e3;
-+
-+		cc = (cc << 1) | (cc >> 7);
-+		va ^= cc;
-+		suma = ca + va + (cc & 1);
-+		ca = suma;
-+		vb ^= ca;
-+		sumb = cb + vb + (suma >> 8);
-+		cb = sumb;
-+		vc ^= cb;
-+		/* the first 12 bytes are tags, which nothing uses */
-+		if (j >= 12)
-+			out[j - 12] = va;
-+		j++;
-+		if (j >= 12)
-+			out[j - 12] = vb;
-+		j++;
-+		if (i != 174) {
-+			cc = cc + vc + (sumb >> 8);
-+			if (j >= 12)
-+				out[j - 12] = vc;
-+			j++;
-+		}
++	if (macplus_gcr_decode(p, out, tags, sums, gcr_dec)) {
++		for (i = 0; i < 699 && !(gcr_dec[p[i]] & 0x80); i++)
++			;
++		return bad_gcr(p, p + (i & ~3));
 +	}
-+	{
-+		u8 e0 = gcr_dec[p[0]], e1 = gcr_dec[p[1]];
-+		u8 e2 = gcr_dec[p[2]], e3 = gcr_dec[p[3]];
-+
-+		if ((e0 | e1 | e2 | e3) & 0x80) {
-+			bad.why = 1;
-+			bad.at = p - p0;
-+			memcpy(bad.bytes, p, 3);
-+			return -1;
-+		}
-+		bad.sum[0] = ca; bad.sum[1] = cb; bad.sum[2] = cc;
-+		bad.rec[0] = ((e0 << 2) & 0xc0) | e1;
-+		bad.rec[1] = ((e0 << 4) & 0xc0) | e2;
-+		bad.rec[2] = ((e0 << 6) & 0xc0) | e3;
-+		if (memcmp(bad.sum, bad.rec, 3)) {
-+			bad.why = 2;
-+			return -1;
-+		}
-+		if (p[4] != 0xde || p[5] != 0xaa) {
-+			bad.why = 3;
-+			memcpy(bad.bytes, p + 4, 2);
-+			return -1;
-+		}
++	p += 699;
++	e0 = gcr_dec[p[0]]; e1 = gcr_dec[p[1]];
++	e2 = gcr_dec[p[2]]; e3 = gcr_dec[p[3]];
++	if ((e0 | e1 | e2 | e3) & 0x80)
++		return bad_gcr(p - 699, p);
++	memcpy(bad.sum, sums, 3);
++	bad.rec[0] = ((e0 << 2) & 0xc0) | e1;
++	bad.rec[1] = ((e0 << 4) & 0xc0) | e2;
++	bad.rec[2] = ((e0 << 6) & 0xc0) | e3;
++	if (memcmp(bad.sum, bad.rec, 3)) {
++		bad.why = 2;
++		return -1;
++	}
++	if (p[4] != 0xde || p[5] != 0xaa) {
++		bad.why = 3;
++		memcpy(bad.bytes, p + 4, 2);
++		return -1;
 +	}
 +	return 0;
 +}
@@ -1074,107 +1054,122 @@ index 000000000..94178ce0b
 + */
 +static u16 last_got;	/* the sectors read_sectors got before it failed */
 +
++/*
++ * Read the sectors in 'want' of the current track side into buf (sector n
++ * at buf + n * 512). The head must be on the track already.
++ *
++ * A pass captures sectors as they come by, each into its own slot, with
++ * interrupts off (a timer tick would cost one) and nothing decoded between
++ * them -- the next sector's header is only a few bytes behind the last
++ * one's data. Then the slots are decoded; any that fail are captured again.
++ * (Decoding each sector as it came, and capturing past its end, missed the
++ * next ones: a track side took 4-5 revolutions, 600-800 ms.)
++ */
 +static int read_sectors(int unit, int track, int side, u16 want, u8 *buf)
 +{
-+	int ns = nsect(track), tries = 0, nodata = 0, wrong = 0;
++	int ns = nsect(track), passes = 0, nodata = 0, wrong = 0, k;
 +	int seen_trk = -1, seen_side = -1, badhdr = 0, baddata = 0, nomark = 0;
 +	u16 got = 0;
-+	int skips = 0;
-+	u16 table_for = 0xffff;
-+	static u8 wanted[256];
++	static u8 slotof[256];
 +
 +	select_head(side);
 +	while (want & ~got) {
++		u16 cap = 0, todo = want & ~got;
 +		unsigned short sr;
-+		int r, k, trk, sec, sd;
-+		u8 h0, h1, h2, h3, h4;
++		unsigned int mark;
++		int bytes = 0, r = 0;
 +
-+		if (++tries > 4 * ns + 8) {
++		if (++passes > 12) {
 +			pr_warn("fd%d: t%d s%d: got %03x of %03x: nodata %d nomark %d badhdr %d baddata %d wrong %d (saw t%d s%d)\n",
 +				unit, track, side, got, want, nodata, nomark, badhdr,
 +				baddata, wrong, seen_trk, seen_side);
 +			if (bad.why == 1)
-+				pr_warn("fd%d: s%d (data at %d): not GCR at %d: %02x %02x %02x\n",
-+					unit, bad.sec, bad.off, bad.at,
++				pr_warn("fd%d: s%d: not GCR at %d: %02x %02x %02x\n",
++					unit, bad.sec, bad.at,
 +					bad.bytes[0], bad.bytes[1], bad.bytes[2]);
 +			else if (bad.why == 2)
-+				pr_warn("fd%d: s%d (data at %d): checksum %02x %02x %02x, recorded %02x %02x %02x\n",
-+					unit, bad.sec, bad.off, bad.sum[0], bad.sum[1], bad.sum[2],
++				pr_warn("fd%d: s%d: checksum %02x %02x %02x, recorded %02x %02x %02x\n",
++					unit, bad.sec, bad.sum[0], bad.sum[1], bad.sum[2],
 +					bad.rec[0], bad.rec[1], bad.rec[2]);
 +			else if (bad.why == 3)
-+				pr_warn("fd%d: s%d (data at %d): trailer %02x %02x\n",
-+					unit, bad.sec, bad.off, bad.bytes[0], bad.bytes[1]);
++				pr_warn("fd%d: s%d: trailer %02x %02x\n",
++					unit, bad.sec, bad.bytes[0], bad.bytes[1]);
 +			last_got = got;
 +			return -EIO;
 +		}
-+		/* the capture loop skips sectors we have, so it can't fall into
-+		 * step with the disk and miss the same one every revolution */
-+		if (table_for != (want & ~got)) {
-+			table_for = want & ~got;
-+			memset(wanted, 0, sizeof(wanted));
-+			for (k = 0; k < ns; k++)
-+				if (table_for & (1 << k))
-+					wanted[gcr_enc[k]] = 1;
-+		}
++		memset(slotof, 0, sizeof(slotof));
++		for (k = 0; k < ns; k++)
++			if (todo & (1 << k))
++				slotof[gcr_enc[k]] = k + 1;
++
++		/* capture: up to ~2 revolutions' worth of headers, all in
++		 * iwm.S (there's no time to come back here between sectors) */
 +		iwm(Q6L);
 +		sr = macplus_hard_irq_save();
-+		r = macplus_iwm_read_raw(raw, RAW_LEN, wanted);
++		mark = macplus_tick_mark();
++		r = macplus_iwm_read_track(slots, slotof, hweight16(todo),
++					   2 * ns + 4, &bytes);
++		macplus_tick_catchup(mark, (unsigned long)bytes * BYTE_VIA_TICKS);
 +		macplus_hard_irq_restore(sr);
-+		if (r == 3) {
-+			/* not counted as a try: at most ~2 revolutions of these */
-+			if (++skips < 24 * ns)
-+				tries--;
-+			nodata = 0;
-+			continue;
++		if (r == 2)
++			nomark++;
++		for (k = 0; k < ns; k++) {
++			u8 *sl = slots + k * SLOT_LEN, h0, h1, h2, h3, h4;
++
++			if (!(todo & (1 << k)) || slotof[gcr_enc[k]])
++				continue;	/* not wanted, or not stored */
++			h0 = gcr_dec[sl[0]]; h1 = gcr_dec[sl[1]];
++			h2 = gcr_dec[sl[2]]; h3 = gcr_dec[sl[3]];
++			h4 = gcr_dec[sl[4]];
++			if ((h0 | h1 | h2 | h3 | h4) & 0x80 || sl[5] != 0xde ||
++			    ((h0 ^ h1 ^ h2 ^ h3) & 0x3f) != h4) {
++				badhdr++;
++				continue;
++			}
++			seen_trk = h0 | (h2 & 1) << 6;
++			seen_side = !!(h2 & 0x20);
++			if (seen_trk != track || seen_side != side) {
++				r = -1;		/* the head is elsewhere */
++				break;
++			}
++			if (h1 != k || gcr_dec[sl[7]] != k)
++				continue;
++			cap |= 1 << k;
 +		}
-+		if (r) {
-+			if (r == 2)
-+				nomark++;
-+			/* nothing at all twice in a row: no disk, or not formatted */
-+			if (r == 1 && ++nodata >= 3) {
++
++		if (r == 1 && !cap) {
++			/* nothing at all, three passes running: no disk, or blank */
++			if (++nodata >= 3) {
 +				pr_warn("fd%d: t%d s%d: no data\n", unit, track, side);
 +				return -EIO;
 +			}
 +			continue;
 +		}
 +		nodata = 0;
-+		h0 = gcr_dec[raw[0]]; h1 = gcr_dec[raw[1]];
-+		h2 = gcr_dec[raw[2]]; h3 = gcr_dec[raw[3]];
-+		h4 = gcr_dec[raw[4]];
-+		if ((h0 | h1 | h2 | h3 | h4) & 0x80 || raw[5] != 0xde ||
-+		    ((h0 ^ h1 ^ h2 ^ h3) & 0x3f) != h4) {
-+			badhdr++;
-+			continue;
-+		}
-+		trk = h0 | (h2 & 1) << 6;
-+		sec = h1;
-+		sd = !!(h2 & 0x20);
-+		seen_trk = trk;
-+		seen_side = sd;
-+		if (trk != track || sd != side) {
++		if (r == -1) {
 +			/* lost track of the head: recalibrate and try again */
-+			if (++wrong > 2)
++			if (++wrong > 2) {
++				pr_warn("fd%d: t%d s%d: the head reads t%d s%d\n",
++					unit, track, side, seen_trk, seen_side);
 +				return -EIO;
++			}
 +			drives[unit].track = -1;
 +			if (seek(unit, track))
 +				return -EIO;
 +			select_head(side);
 +			continue;
 +		}
-+		if (sec >= ns || !(want & ~got & (1 << sec)))
-+			continue;
-+		for (k = 7; k < RAW_LEN - 709; k++)
-+			if (raw[k] == 0xd5 && raw[k + 1] == 0xaa && raw[k + 2] == 0xad)
-+				break;
-+		if (k >= RAW_LEN - 709 || gcr_dec[raw[k + 3]] != sec)
-+			continue;
-+		bad.why = 0;
-+		if (decode_data(raw + k + 4, buf + sec * 512) == 0)
-+			got |= 1 << sec;
-+		else {
-+			bad.sec = sec;
-+			bad.off = k;
-+			baddata++;
++		/* decode what was captured */
++		for (k = 0; k < ns; k++) {
++			if (!(cap & (1 << k)))
++				continue;
++			bad.why = 0;
++			if (decode_data(slots + k * SLOT_LEN + 8, buf + k * 512) == 0)
++				got |= 1 << k;
++			else {
++				bad.sec = k;
++				baddata++;
++			}
 +		}
 +		cond_resched();
 +	}
@@ -1196,18 +1191,19 @@ index 000000000..94178ce0b
 +		if (slot >= ns)
 +			slot = 1;
 +	}
-+	p = put_sync(wbuf, 1);
-+	for (slot = 0; slot < ns; slot++)
-+		p = encode_sector(p, c_track, c_side, order[slot],
-+				  cache + order[slot] * 512);
-+	p = put_sync(p, 2);
-+	*p++ = 0xff;
-+	*p++ = 0xff;
-+
 +	for (tries = 0; tries < 3; tries++) {
 +		unsigned short sr;
 +		unsigned int mark;
 +		int w;
++
++		/* (each time: the verify's read_sectors uses wbuf too) */
++		p = put_sync(wbuf, 1);
++		for (slot = 0; slot < ns; slot++)
++			p = encode_sector(p, c_track, c_side, order[slot],
++					  cache + order[slot] * 512);
++		p = put_sync(p, 2);
++		*p++ = 0xff;
++		*p++ = 0xff;
 +
 +		if (seek(unit, c_track))
 +			return -EIO;
@@ -1331,10 +1327,9 @@ index 000000000..94178ce0b
 +	if (!cache) {
 +		cache = kmalloc(MAXSECT * 512, GFP_KERNEL);
 +		vbuf = kmalloc(MAXSECT * 512, GFP_KERNEL);
-+		raw = kmalloc(RAW_LEN, GFP_KERNEL);
 +		wbuf = kmalloc(WBUF_LEN, GFP_KERNEL);
-+		if (!cache || !vbuf || !raw || !wbuf) {
-+			kfree(cache); kfree(vbuf); kfree(raw); kfree(wbuf);
++		if (!cache || !vbuf || !wbuf) {
++			kfree(cache); kfree(vbuf); kfree(wbuf);
 +			cache = NULL;
 +			r = -ENOMEM;
 +		}
@@ -1865,13 +1860,13 @@ index 000000000..764d24a5e
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..8fc02a7fd
+index 000000000..d9147861c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,297 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
-+ * Mac Plus floppy: the two loops that must keep pace with the disk.
++ * Mac Plus floppy: the loops that must keep pace with the disk.
 + * The IWM delivers or takes one byte every ~16 us (~125 CPU clocks).
 + * Both run with every interrupt masked; the C side decodes and encodes
 + * the GCR outside them. Modelled on NetBSD's mac68k iwm.s (Hauke Fath).
@@ -1897,64 +1892,199 @@ index 000000000..8fc02a7fd
 +1:	moveb	%a0@,%d0
 +	bmis	2f
 +	dbra	%d2,1b
-+	bras	9f
++	bra	9f		/* (word: 9 may be far) */
 +2:
 +.endm
 +
 +/*
-+ * int macplus_iwm_read_raw(u8 *buf, int n, const u8 *want)
-+ * Find the next address mark (D5 AA 96) and store the n bytes after it,
-+ * if want[sector byte] is set (the sector byte is the second one).
-+ * The drive and head must be selected and the IWM in read mode.
-+ * Returns 0, 1 (no data from the drive), 2 (no address mark) or
-+ * 3 (a sector that isn't wanted: buf holds its first two bytes).
++ * int macplus_iwm_read_track(u8 *slots, u8 *slotof, int count, int headers,
++ *			      int *bytes)
++ * Capture sectors as they pass, without stopping between them: the next
++ * sector's header is only a few bytes behind the last one's data, too
++ * close to go back to C. For each header whose sector byte has
++ * slotof[byte] set (its slot + 1), store the sector in slots + slot *
++ * SLOT_LEN -- the header's track, sector, side, format, checksum and DE
++ * AA (7 bytes), then from the data mark (D5 AA AD, within 64 bytes) the
++ * data field's 706: the sector byte, 699 data, 4 checksum, DE AA -- and
++ * clear slotof[byte]. Stop when 'count' are stored or 'headers' headers
++ * have passed. The caller checks and decodes them. *bytes += the disk
++ * bytes it took (for the time it ran with interrupts off).
++ * Returns 0, 1 (no data from the drive) or 2 (no header mark).
 + */
-+ENTRY(macplus_iwm_read_raw)
-+	moveml	%d2-%d4/%a2,%sp@-
-+	movel	%sp@(20),%a1
-+	movel	%sp@(24),%d1
-+	movel	%sp@(28),%a2
++#define SLOT_LEN	714
++
++ENTRY(macplus_iwm_read_track)
++	moveml	%d2-%d7/%a2-%a4,%sp@-
++	movel	%sp@(40),%a3		/* slots */
++	movel	%sp@(44),%a2		/* slotof */
++	movel	%sp@(48),%d7		/* sectors still to store */
 +	lea	Q6L,%a0
 +	tstb	Q7L
 +	movew	#IDLE_POLLS,%d4
++	moveq	#0,%d6			/* bytes taken */
++.Lthunt0:
 +	movew	#HUNT_BYTES,%d3
-+.Lhunt:
++.Lthunt:
 +	GETB
++	addql	#1,%d6
 +	subqw	#1,%d3
-+	bcss	.Lnomark
-+.Lhunt1:
++	bcs	.Ltnomark
++.Lthunt1:
 +	cmpib	#0xd5,%d0
-+	bnes	.Lhunt
++	bnes	.Lthunt
 +	GETB
 +	cmpib	#0xaa,%d0
-+	bnes	.Lhunt1
++	bnes	.Lthunt1
 +	GETB
 +	cmpib	#0x96,%d0
-+	bnes	.Lhunt1
++	bnes	.Lthunt1
++	subql	#1,%sp@(52)		/* a header: any left of the budget? */
++	bmi	.Ltdone
 +	GETB				/* track */
-+	moveb	%d0,%a1@+
++	moveb	%d0,%d5
 +	GETB				/* sector */
++	moveq	#0,%d1
++	moveb	%d0,%d1
++	moveq	#0,%d3			/* (all of it: it's used as a word) */
++	moveb	%a2@(0,%d1:w),%d3	/* its slot + 1, or 0 */
++	beq	.Lthunt0
++	movew	%d3,%d1
++	subqw	#1,%d1
++	mulu	#SLOT_LEN,%d1
++	lea	%a3@(0,%d1:l),%a1
++	moveb	%d5,%a1@+
 +	moveb	%d0,%a1@+
-+	andiw	#0xff,%d0
-+	tstb	%a2@(0,%d0:w)
-+	beqs	.Lskip
-+	subql	#2,%d1
-+.Lcopy:
++	moveq	#0,%d5
++	moveb	%d0,%d5			/* the sector byte, to clear it later */
++	moveq	#4,%d1			/* side, format, checksum, DE, AA */
++.Lthdr:
 +	GETB
 +	moveb	%d0,%a1@+
-+	subql	#1,%d1
-+	bnes	.Lcopy
++	dbra	%d1,.Lthdr
++	moveq	#63,%d1			/* the data mark, close behind */
++.Ltdm:
++	GETB
++	cmpib	#0xd5,%d0
++	dbeq	%d1,.Ltdm
++	bne	.Ltnodm
++	GETB
++	cmpib	#0xaa,%d0
++	bne	.Ltnodm
++	GETB
++	cmpib	#0xad,%d0
++	bne	.Ltnodm
++	movew	#705,%d1		/* the data field: 706 bytes */
++.Ltcopy:
++	GETB
++	moveb	%d0,%a1@+
++	dbra	%d1,.Ltcopy
++	addil	#720,%d6		/* header, gap, field: about */
++	clrb	%a2@(0,%d5:w)		/* stored */
++	subql	#1,%d7
++	bne	.Lthunt0
++.Ltdone:
 +	moveq	#0,%d0
-+	bras	.Lout
-+.Lskip:
-+	moveq	#3,%d0
-+	bras	.Lout
-+.Lnomark:
++	bras	.Ltout
++.Ltnodm:
++	addil	#80,%d6
++	bra	.Lthunt0
++.Ltnomark:
 +	moveq	#2,%d0
-+	bras	.Lout
++	bras	.Ltout
 +9:	moveq	#1,%d0
-+.Lout:
-+	moveml	%sp@+,%d2-%d4/%a2
++.Ltout:
++	movel	%sp@(56),%a1
++	addl	%d6,%a1@
++	moveml	%sp@+,%d2-%d7/%a2-%a4
++	rts
++
++/*
++ * int macplus_gcr_decode(const u8 *p, u8 *out, u8 *tags, u8 *sums,
++ *			  const u8 *dec)
++ * Decode a sector's data field: p is the first GCR byte after the sector
++ * byte. 175 groups of 4 GCR bytes (the last of 3) give 524 bytes: the 12
++ * tags (to tags) and the 512 (to out). The three running sums (ca, cb, cc)
++ * go to sums[0..2], for the caller to check against the recorded ones.
++ * dec[] is the GCR decoding table (bit 7 set: not GCR).
++ * Returns 0, or 1 if a byte isn't GCR.
++ *
++ * (In C, gcc made each group ~85 instructions: 18 ms a sector. Here the
++ * carries go through X, addx: ~25.)
++ */
++.macro	DNIB reg
++	moveq	#0,\reg
++	moveb	%a0@+,\reg
++	moveb	%a2@(0,\reg:w),\reg
++	bmi	.Ldbad
++.endm
++
++.macro	GROUP last=0
++	DNIB	%d0
++	DNIB	%d1
++	DNIB	%d2
++	.if \last == 0
++	DNIB	%d3
++	.endif
++	moveb	%d0,%d4			/* va0 = (e0 << 2 & c0) | e1 */
++	lslb	#2,%d4
++	andib	#0xc0,%d4
++	orb	%d4,%d1
++	moveb	%d0,%d4			/* vb0 = (e0 << 4 & c0) | e2 */
++	lslb	#4,%d4
++	andib	#0xc0,%d4
++	orb	%d4,%d2
++	.if \last == 0
++	lslb	#6,%d0			/* vc0 = (e0 << 6) | e3 */
++	orb	%d0,%d3
++	.endif
++	rolb	#1,%d7			/* cc rotates */
++	eorb	%d7,%d1			/* va */
++	moveb	%d7,%d4
++	lsrb	#1,%d4			/* X = cc's bit 0 */
++	addxb	%d1,%d5			/* ca += va + X; X = its carry */
++	eorb	%d5,%d2			/* vb */
++	addxb	%d2,%d6			/* cb += vb + X */
++	moveb	%d1,%a1@+
++	moveb	%d2,%a1@+
++	.if \last == 0
++	eorb	%d6,%d3			/* vc */
++	addxb	%d3,%d7			/* cc += vc + X */
++	moveb	%d3,%a1@+
++	.endif
++.endm
++
++ENTRY(macplus_gcr_decode)
++	moveml	%d2-%d7/%a2-%a3,%sp@-
++	movel	%sp,%a3			/* for a way out from anywhere */
++	movel	%sp@(36),%a0		/* p */
++	movel	%sp@(44),%a1		/* tags */
++	movel	%sp@(52),%a2		/* dec */
++	moveq	#0,%d5			/* ca */
++	moveq	#0,%d6			/* cb */
++	moveq	#0,%d7			/* cc */
++	GROUP
++	GROUP
++	GROUP
++	GROUP
++	movel	%sp@(40),%a1		/* out */
++	movel	#170,%sp@-
++.Ldloop:
++	GROUP
++	subql	#1,%sp@
++	bne	.Ldloop
++	addql	#4,%sp
++	GROUP	1
++	movel	%sp@(48),%a1		/* sums */
++	moveb	%d5,%a1@+
++	moveb	%d6,%a1@+
++	moveb	%d7,%a1@
++	moveq	#0,%d0
++	bras	.Ldout
++.Ldbad:
++	movel	%a3,%sp
++	moveq	#1,%d0
++.Ldout:
++	moveml	%sp@+,%d2-%d7/%a2-%a3
 +	rts
 +
 +/*

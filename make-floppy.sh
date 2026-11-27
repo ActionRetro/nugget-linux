@@ -38,7 +38,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e N
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING"
-  /scripts/kbuild.sh 2>&1 | grep -E "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
+  /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
   W=/home/build/work
   if [ -n "$NET" ]; then
     /scripts/mkimage.sh $W/rootfs-net /out/image-net.bin
