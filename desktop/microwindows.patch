@@ -347,7 +347,7 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..211cba0 100755
+index 70ef4c7..d0b500a 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
 @@ -72,6 +72,13 @@
@@ -364,7 +364,7 @@ index 70ef4c7..211cba0 100755
  #else
  #define stdcol 80
  #define stdrow 50
-@@ -96,6 +103,31 @@ GR_SCREEN_INFO si;              /* screen info */
+@@ -96,6 +103,106 @@ GR_SCREEN_INFO si;              /* screen info */
  GR_FONT_INFO fi;                /* Font Info */
  
  #define fonh fi.height
@@ -386,17 +386,92 @@ index 70ef4c7..211cba0 100755
 +    if (y + h > dirty_bottom)
 +        dirty_bottom = y + h;
 +}
++
++/*
++ * The characters on the screen, kept as they're drawn (the drawing calls
++ * below note them), so that a resize can draw the text again: the window
++ * keeps only pixels, and the server's copy of them doesn't know which
++ * lines to keep. Attributes (reverse, bold) aren't kept.
++ */
++#define TXC 104                 /* columns and rows: more than fit on the screen */
++#define TXR 44
++static unsigned char txt[TXR][TXC];
++static GR_COLOR tx_fg;          /* the GC's colour and mode, as last set */
++static int tx_mode = GR_MODE_COPY;
++extern GR_GC_INFO gi;
++
++static int
++tx_clip(int v, int max)
++{
++    return v < 0 ? 0 : v > max ? max : v;
++}
++
++static void
++tx_text(int x, int y, const void *s, int n)
++{
++    int cx = x / fi.maxwidth, cy = y / fi.height;
++
++    if (cy < 0 || cy >= TXR || cx < 0 || cx >= TXC)
++        return;
++    if (n > TXC - cx)
++        n = TXC - cx;
++    memcpy(&txt[cy][cx], s, n);
++}
++
++/* a fill in the background colour clears; the cursor (XOR) and others don't */
++static void
++tx_fill(int x, int y, int w, int h)
++{
++    int x0, x1, y0, y1;
++
++    if (tx_mode != GR_MODE_COPY || tx_fg != gi.background)
++        return;
++    x0 = tx_clip(x / fi.maxwidth, TXC);
++    x1 = tx_clip((x + w) / fi.maxwidth, TXC);
++    y0 = tx_clip(y / fi.height, TXR);
++    y1 = tx_clip((y + h) / fi.height, TXR);
++    for (; y0 < y1; y0++)
++        if (x1 > x0)
++            memset(&txt[y0][x0], ' ', x1 - x0);
++}
++
++static void
++tx_copy(int x, int y, int w, int h, int sx, int sy)
++{
++    int cx = x / fi.maxwidth, cy = y / fi.height, n = w / fi.maxwidth;
++    int scx = sx / fi.maxwidth, scy = sy / fi.height, rows = h / fi.height, i;
++
++    if (cx < 0 || scx < 0 || cx + n > TXC || scx + n > TXC || n <= 0)
++        return;
++    for (i = 0; i < rows; i++) {
++        int k = cy > scy ? rows - 1 - i : i;    /* moving down: bottom first */
++
++        if (cy + k >= 0 && cy + k < TXR && scy + k >= 0 && scy + k < TXR)
++            memmove(&txt[cy + k][cx], &txt[scy + k][scx], n);
++    }
++}
++
 +#define GrText(w, gc, x, y, s, n, f) \
-+    (nx_dirty((y), fonh), (GrText)((w), (gc), (x), (y), (s), (n), (f)))
++    (nx_dirty((y), fonh), tx_text((x), (y), (s), (n)), \
++     (GrText)((w), (gc), (x), (y), (s), (n), (f)))
 +#define GrFillRect(w, gc, x, y, wd, ht) \
-+    (nx_dirty((y), (ht)), (GrFillRect)((w), (gc), (x), (y), (wd), (ht)))
++    (nx_dirty((y), (ht)), tx_fill((x), (y), (wd), (ht)), \
++     (GrFillRect)((w), (gc), (x), (y), (wd), (ht)))
 +#define GrCopyArea(w, gc, x, y, wd, ht, src, sx, sy, op) \
-+    (nx_dirty((y), (ht)), (GrCopyArea)((w), (gc), (x), (y), (wd), (ht), (src), (sx), (sy), (op)))
++    (nx_dirty((y), (ht)), tx_copy((x), (y), (wd), (ht), (sx), (sy)), \
++     (GrCopyArea)((w), (gc), (x), (y), (wd), (ht), (src), (sx), (sy), (op)))
++#undef GrClearWindow            /* (nano-X.h's: GrClearArea, the whole window) */
++#define GrClearWindow(w, f) \
++    (memset(txt, ' ', sizeof(txt)), GrClearArea((w), 0, 0, 0, 0, (f)))
++#define GrSetGCForeground(gc, c) \
++    (tx_fg = (c), (GrSetGCForeground)((gc), (c)))
++#define GrSetGCMode(gc, m) \
++    (tx_mode = (m), (GrSetGCMode)((gc), (m)))
 +#endif
  #define fonw fi.maxwidth
  
  GR_WINDOW_INFO wi;
-@@ -200,7 +232,11 @@ void
+@@ -200,7 +307,11 @@ void
  show_cursor(void)
  {
      GrSetGCMode(gc1, GR_MODE_XOR);
@@ -408,7 +483,7 @@ index 70ef4c7..211cba0 100755
      GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
      GrSetGCForeground(gc1, gi.foreground);
      GrSetGCMode(gc1, GR_MODE_COPY);
-@@ -224,6 +260,40 @@ hide_cursor(void)
+@@ -224,6 +335,40 @@ hide_cursor(void)
      }
  }
  
@@ -449,7 +524,7 @@ index 70ef4c7..211cba0 100755
  void
  vscrollup(int lines)
  {
-@@ -1143,6 +1213,50 @@ init(void)
+@@ -1143,6 +1288,75 @@ init(void)
      escstate = 0;
  }
  
@@ -468,31 +543,56 @@ index 70ef4c7..211cba0 100755
 +}
 +
 +/*
-+ * The window was resized: as many rows and columns as fit, a clear screen
-+ * (nxterm keeps no text to redraw), cursor at the top left.
++ * The window was resized: as many rows and columns as fit, and the text
++ * drawn again from txt[] -- scrolled up, if the cursor's line is now below
++ * the bottom, to keep it in view (as a terminal does). The shell is told
++ * the new size (SIGWINCH).
 + */
 +static void
 +term_resize(int w, int h)
 +{
-+    int c = w / fonw, r = h / fonh;
++    int c = w / fonw, r = h / fonh, s = 0, y;
 +
 +    if (c < 10)
 +        c = 10;
++    if (c > TXC)
++        c = TXC;
 +    if (r < 3)
 +        r = 3;
++    if (r > TXR)
++        r = TXR;
 +    if (c == col && r == row)
 +        return;
++    sflush();
++    hide_cursor();
++    if (cury >= r) {
++        s = cury - r + 1;
++        memmove(txt[0], txt[s], (TXR - s) * TXC);
++        memset(txt[TXR - s], ' ', s * TXC);
++        cury -= s;
++    }
 +    col = c;
 +    row = r;
 +    winw = col * fonw;
 +    winh = row * fonh;
 +    scrolltop = 0;
 +    scrollbottom = row;
-+    curx = cury = 0;
-+    sbufcnt = 0;
++    if (curx >= col)
++        curx = col - 1;
++    for (y = 0; y < TXR; y++)   /* what's off the right edge is gone */
++        memset(&txt[y][col], ' ', TXC - col);
 +    GrSetGCForeground(gc1, gi.background);
-+    GrFillRect(w1, gc1, 0, 0, w, h);
++    (GrFillRect)(w1, gc1, 0, 0, w, h);
 +    GrSetGCForeground(gc1, gi.foreground);
++    for (y = 0; y < row; y++) {
++        int n = col;
++
++        while (n && txt[y][n - 1] == ' ')
++            n--;
++        if (n)
++            (GrText)(w1, gc1, 0, y * fonh, txt[y], n, GR_TFTOP);
++    }
++    nx_dirty(0, h);
 +    set_winsize();
 +}
 +#endif
@@ -500,11 +600,12 @@ index 70ef4c7..211cba0 100755
  /*
   * general code...
   */
-@@ -1161,9 +1275,32 @@ term(void)
+@@ -1161,9 +1375,33 @@ term(void)
          write(termfd, startprogram, strlen(startprogram));
          write(termfd, "\r", 1);
      }
 +#if NUGGET
++    memset(txt, ' ', sizeof(txt));
 +    set_winsize();
 +    /* a buffered window gets no exposure events: start reading now */
 +    GrRegisterInput(termfd);
@@ -533,7 +634,7 @@ index 70ef4c7..211cba0 100755
  
          GrGetNextEvent(&wevent);
  
-@@ -1205,6 +1342,10 @@ term(void)
+@@ -1205,6 +1443,10 @@ term(void)
               */
              if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                  hide_cursor();
@@ -544,7 +645,7 @@ index 70ef4c7..211cba0 100755
              break;
  
          case GR_EVENT_TYPE_EXPOSURE:
-@@ -1219,6 +1360,10 @@ term(void)
+@@ -1219,6 +1461,10 @@ term(void)
                  break;          /* wait until mapped before reading */
              hide_cursor();
              if ((in = read(termfd, buf, sizeof(buf))) > 0) {
@@ -555,7 +656,7 @@ index 70ef4c7..211cba0 100755
                  for (l = 0; l < in; l++) {
                      printc(buf[l]);
                  }
-@@ -1704,8 +1849,17 @@ main(int argc, char **argv)
+@@ -1704,8 +1950,17 @@ main(int argc, char **argv)
      GrGetFontInfo(regFont, &fi);
      winw = col * fi.maxwidth;
      winh = row * fi.height;
@@ -573,7 +674,7 @@ index 70ef4c7..211cba0 100755
  
      GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
                     GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
-@@ -1763,10 +1917,13 @@ main(int argc, char **argv)
+@@ -1763,10 +2018,13 @@ main(int argc, char **argv)
       * everything seems to work correctly...). Unlike putenv(), setenv()
       * allocates also the given string not just a pointer.
       */
@@ -587,7 +688,7 @@ index 70ef4c7..211cba0 100755
  #endif
  
      /* create pty, SIGCHLD handler set afterwards in case of grantpt() called */
-@@ -1802,7 +1959,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+@@ -1802,7 +2060,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -597,7 +698,7 @@ index 70ef4c7..211cba0 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +1971,23 @@ term_init(void)
+@@ -1813,14 +2072,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -622,7 +723,7 @@ index 70ef4c7..211cba0 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +1999,14 @@ again:
+@@ -1832,14 +2100,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
@@ -3309,7 +3410,7 @@ index 1f106c0..94f5a14 100644
  		EPRINTF("nano-X: GsHandleClient bad function\n");
  	}
 diff --git a/src/nanox/srvutil.c b/src/nanox/srvutil.c
-index fae5bfa..fda4ef7 100644
+index fae5bfa..f20fce3 100644
 --- a/src/nanox/srvutil.c
 +++ b/src/nanox/srvutil.c
 @@ -7,6 +7,7 @@
@@ -3470,7 +3571,72 @@ index fae5bfa..fda4ef7 100644
  
  	/* send destroy update event*/
  	GsDeliverUpdateEvent(wp, GR_UPDATE_DESTROY, wp->x, wp->y,
-@@ -793,8 +916,15 @@ usleep(500000);
+@@ -591,11 +714,25 @@ GsInitWindowBuffer(GR_WINDOW *wp, GR_SIZE width, GR_SIZE height)
+ 	/* create same size RGBA pixmap for buffer*/
+ 	GR_WINDOW_ID id;
+ 	MWIMGDATFMT data_format;
++#if NUGGET
++	GR_PIXMAP *old = NULL;		/* resized: its contents, copied over below */
++	GR_SIZE ow = wp->width, oh = wp->height;
++#endif
+ 	
+ 	/* check if buffer size changed*/
+ 	if (wp->buffer) {
+ 		if (wp->width == width && wp->height == height)
+ 			return;
++#if NUGGET
++		/*
++		 * A resize keeps what fits of the window's contents (a terminal
++		 * keeps its text): the new buffer gets the old one's top left.
++		 */
++		if (!(wp->props & GR_WM_PROPS_BUFFER_MMAP)) {
++			old = wp->buffer;
++			wp->buffer = NULL;
++		} else
++#endif
+ 		GsFreeWindowBuffer(wp);
+ 	}
+ 
+@@ -607,6 +744,13 @@ GsInitWindowBuffer(GR_WINDOW *wp, GR_SIZE width, GR_SIZE height)
+ 	else data_format = MWIF_RGBA8888;
+ 
+ 	id = GsNewPixmap(width, height, data_format, NULL);
++#if NUGGET
++	if (!id && old) {		/* not room for both: drop the old first */
++		GsDestroyPixmap(old);
++		old = NULL;
++		id = GsNewPixmap(width, height, data_format, NULL);
++	}
++#endif
+ 	wp->buffer = GsFindPixmap(id);
+ 	if (!wp->buffer) {
+ 		wp->props &= ~(GR_WM_PROPS_BUFFERED | GR_WM_PROPS_DRAWING_DONE);
+@@ -665,6 +809,24 @@ GsInitWindowBuffer(GR_WINDOW *wp, GR_SIZE width, GR_SIZE height)
+ 
+ 		GdFillRect(pp->psd, 0, 0, pp->width, pp->height);
+ 	}
++#if NUGGET
++	if (old) {
++		PSD psd = wp->buffer->psd;
++#if DYNAMICREGIONS
++		GdSetClipRegion(psd, GdAllocRectRegion(0, 0, psd->xvirtres, psd->yvirtres));
++#else
++		MWCLIPRECT cr;
++
++		cr.x = cr.y = 0;
++		cr.width = psd->xvirtres;
++		cr.height = psd->yvirtres;
++		GdSetClipRects(psd, 1, &cr);
++#endif
++		clipwp = NULL;
++		GdBlit(psd, 0, 0, MWMIN(ow, width), MWMIN(oh, height), old->psd, 0, 0, MWROP_COPY);
++		GsDestroyPixmap(old);
++	}
++#endif
+ }
+ 
+ /* deallocate window buffer and unmap if mmaped*/
+@@ -793,8 +955,15 @@ usleep(500000);
  				GdFillRect(wp->psd, wp->x, wp->y, wp->width, wp->height);
  		else /* if no pixmap background clear exposed area*/
  			if (!wp->bgpixmap || hasalpha)	/* FIXME will flash with pixmap, should check src_over*/

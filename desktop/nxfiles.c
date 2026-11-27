@@ -2453,8 +2453,9 @@ static void on_term(int sig)
 
 /*
  * A benchmark (testing, e.g. under a profiler): NXFILES_BENCH=N in the
- * environment opens the Nugget window, waits until all is drawn, closes
- * it, and again, N times, giving on stderr how long each took to draw.
+ * environment opens the Nugget window (or NXFILES_BENCH_DIR's), waits
+ * until all is drawn, closes it, and again, N times, giving on stderr how
+ * long each took to draw.
  * Drawn: after each event the window gets, a round trip (the server
  * answers once it has done all that came before) gives the time; when no
  * event has come for BENCH_IDLE ms (once it has had its exposure: the
@@ -2466,6 +2467,7 @@ static void on_term(int sig)
  */
 #define BENCH_IDLE	100
 static int bench_n;
+static const char *bench_dir;	/* NXFILES_BENCH_DIR, or the top */
 static GR_WINDOW_ID bench_wid;
 static long bench_t0, bench_last;
 static int bench_evs[32];	/* the events while it drew, by type */
@@ -2520,9 +2522,9 @@ static void bench_step(void)
 	GrGetFocus();		/* the last close all redrawn */
 	bench_t0 = bench_ms();
 	bench_prof('2');
-	open_win(0, vols[0].root);
+	open_win(0, bench_dir);
 	for (i = 0; i < MAXWIN; i++)
-		if (wins[i].wid && wins[i].vol == 0 && !strcmp(wins[i].path, vols[0].root))
+		if (wins[i].wid && wins[i].vol == 0 && !strcmp(wins[i].path, bench_dir))
 			bench_wid = wins[i].wid;
 }
 
@@ -2576,6 +2578,7 @@ int main(int argc, char **argv)
 
 	if (getenv("NXFILES_BENCH"))
 		bench_n = atoi(getenv("NXFILES_BENCH"));
+	bench_dir = getenv("NXFILES_BENCH_DIR") ? getenv("NXFILES_BENCH_DIR") : vols[0].root;
 	while (!quitting) {
 		if (bench_wid) {	/* all asked for so far is drawn: when? */
 			GrGetFocus();
