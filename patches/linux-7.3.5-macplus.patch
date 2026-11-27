@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..845bc5f51
+index 000000000..94178ce0b
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,885 @@
+@@ -0,0 +1,944 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K GCR disks in the internal (fd0) and
@@ -919,9 +919,20 @@ index 000000000..845bc5f51
 +
 +/* ---- GCR ---- */
 +
++/*
++ * Why the last data field failed (for the track's warning): 1 a byte that
++ * isn't GCR, at 'at' (0 = the first after the sector byte); 2 the checksum,
++ * computed sum[] against the recorded rec[]; 3 the trailer (not DE AA).
++ */
++static struct {
++	int why, at, sec, off;
++	u8 sum[3], rec[3], bytes[3];
++} bad;
++
 +/* Decode a data field: p is the first byte after D5 AA AD and the sector byte. */
 +static int decode_data(const u8 *p, u8 *out)
 +{
++	const u8 *p0 = p;
 +	u8 ca = 0, cb = 0, cc = 0;
 +	int i, j = 0;
 +
@@ -931,8 +942,17 @@ index 000000000..845bc5f51
 +		u8 va, vb, vc;
 +		unsigned int suma, sumb;
 +
-+		if ((e0 | e1 | e2 | e3) & 0x80)
++		if ((e0 | e1 | e2 | e3) & 0x80) {
++			const u8 *q = p - (i < 174 ? 4 : 3);
++			int n;
++
++			for (n = 0; n < 4 && !(gcr_dec[q[n]] & 0x80); n++)
++				;
++			bad.why = 1;
++			bad.at = q + n - p0;
++			memcpy(bad.bytes, q + n - 1, 3);
 +			return -1;
++		}
 +		va = ((e0 << 2) & 0xc0) | e1;
 +		vb = ((e0 << 4) & 0xc0) | e2;
 +		vc = ((e0 << 6) & 0xc0) | e3;
@@ -963,13 +983,25 @@ index 000000000..845bc5f51
 +		u8 e0 = gcr_dec[p[0]], e1 = gcr_dec[p[1]];
 +		u8 e2 = gcr_dec[p[2]], e3 = gcr_dec[p[3]];
 +
-+		if ((e0 | e1 | e2 | e3) & 0x80)
++		if ((e0 | e1 | e2 | e3) & 0x80) {
++			bad.why = 1;
++			bad.at = p - p0;
++			memcpy(bad.bytes, p, 3);
 +			return -1;
-+		if ((u8)(((e0 << 2) & 0xc0) | e1) != ca ||
-+		    (u8)(((e0 << 4) & 0xc0) | e2) != cb ||
-+		    (u8)(((e0 << 6) & 0xc0) | e3) != cc ||
-+		    p[4] != 0xde || p[5] != 0xaa)
++		}
++		bad.sum[0] = ca; bad.sum[1] = cb; bad.sum[2] = cc;
++		bad.rec[0] = ((e0 << 2) & 0xc0) | e1;
++		bad.rec[1] = ((e0 << 4) & 0xc0) | e2;
++		bad.rec[2] = ((e0 << 6) & 0xc0) | e3;
++		if (memcmp(bad.sum, bad.rec, 3)) {
++			bad.why = 2;
 +			return -1;
++		}
++		if (p[4] != 0xde || p[5] != 0xaa) {
++			bad.why = 3;
++			memcpy(bad.bytes, p + 4, 2);
++			return -1;
++		}
 +	}
 +	return 0;
 +}
@@ -1040,6 +1072,8 @@ index 000000000..845bc5f51
 + * Read the sectors in 'want' of the current track side into buf (sector n
 + * at buf + n * 512). The head must be on the track already.
 + */
++static u16 last_got;	/* the sectors read_sectors got before it failed */
++
 +static int read_sectors(int unit, int track, int side, u16 want, u8 *buf)
 +{
 +	int ns = nsect(track), tries = 0, nodata = 0, wrong = 0;
@@ -1059,6 +1093,18 @@ index 000000000..845bc5f51
 +			pr_warn("fd%d: t%d s%d: got %03x of %03x: nodata %d nomark %d badhdr %d baddata %d wrong %d (saw t%d s%d)\n",
 +				unit, track, side, got, want, nodata, nomark, badhdr,
 +				baddata, wrong, seen_trk, seen_side);
++			if (bad.why == 1)
++				pr_warn("fd%d: s%d (data at %d): not GCR at %d: %02x %02x %02x\n",
++					unit, bad.sec, bad.off, bad.at,
++					bad.bytes[0], bad.bytes[1], bad.bytes[2]);
++			else if (bad.why == 2)
++				pr_warn("fd%d: s%d (data at %d): checksum %02x %02x %02x, recorded %02x %02x %02x\n",
++					unit, bad.sec, bad.off, bad.sum[0], bad.sum[1], bad.sum[2],
++					bad.rec[0], bad.rec[1], bad.rec[2]);
++			else if (bad.why == 3)
++				pr_warn("fd%d: s%d (data at %d): trailer %02x %02x\n",
++					unit, bad.sec, bad.off, bad.bytes[0], bad.bytes[1]);
++			last_got = got;
 +			return -EIO;
 +		}
 +		/* the capture loop skips sectors we have, so it can't fall into
@@ -1122,10 +1168,14 @@ index 000000000..845bc5f51
 +				break;
 +		if (k >= RAW_LEN - 709 || gcr_dec[raw[k + 3]] != sec)
 +			continue;
++		bad.why = 0;
 +		if (decode_data(raw + k + 4, buf + sec * 512) == 0)
 +			got |= 1 << sec;
-+		else
++		else {
++			bad.sec = sec;
++			bad.off = k;
 +			baddata++;
++		}
 +		cond_resched();
 +	}
 +	return 0;
@@ -1245,9 +1295,18 @@ index 000000000..845bc5f51
 +	r = drive_start(unit);
 +	if (!r)
 +		r = seek(unit, track);
-+	if (!r)
++	if (!r) {
++		last_got = 0;
 +		r = read_sectors(unit, track, side, ((1 << nsect(track)) - 1) & ~c_valid,
 +				 cache);
++		/* a sector that won't read fails only reads of it, not the
++		 * whole track's: keep what was read */
++		if (r == -EIO) {
++			c_valid |= last_got;
++			if (!(need & ~c_valid))
++				return 0;
++		}
++	}
 +	if (r)
 +		return r;
 +	c_valid = (1 << nsect(track)) - 1;
