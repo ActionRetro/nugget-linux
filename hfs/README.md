@@ -25,6 +25,15 @@ Using them: `hmount /dev/fd1`, `hls`, `hcopy -t ":Read Me" /tmp/readme.txt`
 has been formatted before; a never-formatted disk needs every track written
 first (`dd if=/dev/zero of=/dev/fd1 bs=16k count=50`, a few minutes).
 
+Floppy Saver does it all, and saves disks with a few bad sectors:
+`floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]` writes every track (the
+driver formats as it writes and checks each track), finds the sectors that
+fail, and makes the HFS volume with them in its bad-block file, as Apple's
+Disk Initialization did. 800K, or 400K (single-sided). It's an applet of
+hfsutil (`floppysaver.c`); the work is `fsave.c`, which the desktop's file
+manager has too (Disk > Floppy Saver). `hfsutils.patch` lets libhfs take
+volumes down to 400K (it wanted 800K at least).
+
 The floppy driver holds one track in RAM until it moves to another track or
 the drive is closed or synced: humount, or eject, before switching off.
 The Plus's clock isn't read yet, so files written get 1970 dates.

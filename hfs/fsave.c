@@ -1,0 +1,133 @@
+/*
+ * fsave: Floppy Saver's work (see fsave.h).
+ *
+ * Formatting: every track side written with zeros. The driver formats as
+ * it writes (sync, headers, data) and reads each track side back to check
+ * it, so a write that fails is a track with bad sectors: those are read
+ * one at a time to find which (the driver keeps the ones that read). libhfs
+ * then makes the volume with them in its bad-block file, as Apple's Disk
+ * Initialization did: Mac OS never puts anything there. Bad sectors at the
+ * very start (boot blocks, the volume's header and bitmap) or the spare
+ * header near the end can't be set aside: such a disk can't be used.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <sys/ioctl.h>
+#include "hfs.h"
+#include "fsave.h"
+
+/* the Mac Plus driver's (arch/m68k/68000/macplus/floppy.c) */
+#define MACFD_STATUS	_IOR(2, 0x60, int)
+#define MACFD_SETSIDES	_IOW(2, 0x62, int)
+
+static const char locked[] = "The disk is locked: slide its tab to cover the hole.";
+
+static int nsect(int track)
+{
+	return 12 - track / 16;
+}
+
+/* the first block of a track side */
+static unsigned long block_of(int sides, int track, int side)
+{
+	unsigned long b = 0;
+	int z;
+
+	for (z = 0; z < track / 16; z++)
+		b += 16 * sides * nsect(z * 16);
+	return b + (track % 16) * sides * nsect(track) + side * nsect(track);
+}
+
+int fsave_format(struct fsave *f, const char *dev)
+{
+	static char zero[12 * 512], one[512];
+	int fd, t, s, k, st = 0;
+
+	f->nbad = 0;
+	f->why[0] = 0;
+	fd = open(dev, O_RDWR);
+	if (fd < 0) {
+		snprintf(f->why, sizeof(f->why), "%s: %s", dev, strerror(errno));
+		return -1;
+	}
+	if (ioctl(fd, MACFD_STATUS, &st) == 0 && (st & 2)) {
+		snprintf(f->why, sizeof(f->why), "%s", locked);
+		close(fd);
+		return -1;
+	}
+	if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
+		snprintf(f->why, sizeof(f->why), "This floppy driver can't format %s disks.",
+			 f->sides == 1 ? "400K" : "800K");
+		close(fd);
+		return -1;
+	}
+	for (t = 0; t < FSAVE_TRACKS; t++) {
+		if (f->progress)
+			f->progress(f, t);
+		for (s = 0; s < f->sides; s++) {
+			unsigned long b = block_of(f->sides, t, s);
+			int n = nsect(t) * 512;
+
+			if (lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512) &&
+			    write(fd, zero, n) == n)
+				continue;
+			if (errno == EROFS) {
+				snprintf(f->why, sizeof(f->why), "%s", locked);
+				close(fd);
+				return -1;
+			}
+			/* which sectors of it? one at a time */
+			for (k = 0; k < nsect(t); k++) {
+				if (lseek(fd, (b + k) * 512, SEEK_SET) == (off_t)((b + k) * 512) &&
+				    read(fd, one, 512) == 512)
+					continue;
+				if (f->nbad >= FSAVE_MAXBAD) {
+					snprintf(f->why, sizeof(f->why),
+						 "Too many bad sectors: this disk can't be saved.");
+					close(fd);
+					return -1;
+				}
+				f->bad[f->nbad++] = b + k;
+			}
+		}
+	}
+	/* testing (MAME's disks don't go bad): FLOPPYSAVER_TEST_BAD="b,b,..."
+	 * blocks counted bad as if they hadn't read */
+	if (getenv("FLOPPYSAVER_TEST_BAD")) {
+		char *p = getenv("FLOPPYSAVER_TEST_BAD");
+
+		while (*p && f->nbad < FSAVE_MAXBAD) {
+			f->bad[f->nbad++] = strtoul(p, &p, 10);
+			while (*p == ',')
+				p++;
+		}
+	}
+	fsync(fd);
+	close(fd);
+	return 0;
+}
+
+int fsave_make(struct fsave *f, const char *dev, const char *name)
+{
+	hfs_error = NULL;
+	errno = 0;
+	if (hfs_format(dev, 0, 0, name, f->nbad, f->bad) == 0)
+		return 0;
+	if (hfs_error && strstr(hfs_error, "critical"))
+		snprintf(f->why, sizeof(f->why), "Bad sectors where the Mac keeps the disk's "
+			 "own records: this disk can't be used.");
+	else
+		snprintf(f->why, sizeof(f->why), "It couldn't be made a Mac disk: %s%s%s.",
+			 hfs_error ? hfs_error : "", hfs_error && errno ? ": " : "",
+			 errno ? strerror(errno) : "");
+	return -1;
+}
+
+int fsave_name_ok(const char *name)
+{
+	return name[0] && strlen(name) <= 27 && !strchr(name, ':');
+}

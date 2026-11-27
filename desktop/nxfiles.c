@@ -40,6 +40,7 @@
 #include <linux/fd.h>
 #include "nano-X.h"
 #include "hfs.h"
+#include "fsave.h"
 
 /* ---------- icons: 32x32, drawn from shapes at startup ---------- */
 
@@ -1171,6 +1172,8 @@ static void eject(int i)
 	hide_vol(i);
 }
 
+static void redraw_pending(void);
+
 static void initialize(int i)
 {
 	Vol *v = &vols[i];
@@ -1207,6 +1210,7 @@ static void initialize(int i)
 		mount_floppy(i);
 		return;
 	}
+	redraw_pending();
 	busy("Formatting the disk: a few minutes...");
 	zero = calloc(1, 8192);
 	errno = 0;
@@ -1235,6 +1239,227 @@ static void initialize(int i)
 		return;
 	}
 	mount_floppy(i);
+}
+
+/* before something long that draws nothing else: what's waiting to be
+ * redrawn (a dialog just closed) drawn now */
+static void redraw_pending(void)
+{
+	GR_EVENT ev;
+
+	for (;;) {
+		GrGetNextEventTimeout(&ev, 100);
+		if (ev.type == GR_EVENT_TYPE_TIMEOUT)
+			return;
+		if (ev.type == GR_EVENT_TYPE_EXPOSURE) {
+			Win *w = find_win(ev.exposure.wid);
+
+			if (w)
+				redraw_win(w, ev.exposure.x, ev.exposure.y,
+					   ev.exposure.width, ev.exposure.height, 0);
+			else if (!bar_event(&ev))
+				redraw_desk_icon(ev.exposure.wid);
+		}
+	}
+}
+
+/*
+ * Floppy Saver (fsave.c): a full low-level format, the bad sectors set
+ * aside, an HFS volume, 800K or 400K. A dialog for the name and the size,
+ * then the Wait box counting the tracks (two or three minutes).
+ */
+static void saver_progress(struct fsave *f, int t)
+{
+	char m[40];
+
+	snprintf(m, sizeof(m), "Formatting: track %d of %d", t + 1, FSAVE_TRACKS);
+	if (busy_wid) {			/* the message only, not the box again */
+		set_fg(WHITE);
+		GrFillRect(busy_wid, gc, 18 + 48 + 20, 8, WAIT_W - 18 - 48 - 20 - 8, WAIT_H - 16);
+		set_fg(BLACK);
+		GrText(busy_wid, gc, 18 + 48 + 20, (WAIT_H - font_h) / 2, m, strlen(m),
+		       GR_TFASCII | GR_TFTOP);
+		GrFlush();
+	} else
+		busy(m);
+}
+
+/* a radio button: a circle, filled in when on */
+static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label)
+{
+	static const GR_BITMAP ring[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
+		0x8010, 0x8010, 0x4020, 0x4020, 0x30C0, 0x0F00 };
+	static const GR_BITMAP dot[12] = { 0, 0, 0, 0x0F00, 0x1F80, 0x1F80, 0x1F80, 0x1F80,
+		0x0F00, 0, 0, 0 };
+
+	set_fg(WHITE);
+	GrFillRect(wid, gc, x, y, 12, 12);
+	set_fg(BLACK);
+	GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)ring);
+	if (on)
+		GrBitmap(wid, gc, x, y, 12, 12, (GR_BITMAP *)dot);
+	GrText(wid, gc, x + 18, y + (12 - font_h) / 2, (void *)label, strlen(label),
+	       GR_TFASCII | GR_TFTOP);
+}
+
+static void floppy_saver(int i)
+{
+	Vol *v = &vols[i];
+	const int W = 340, H = 176, fx = 70, fy = 74, fw = 250, ry = 106;
+	static const char *const intro[3] = {
+		"Formats the disk in the %s drive, sets any bad",
+		"sectors aside, and makes it a Mac disk.",
+		"Everything on it will be erased.",
+	};
+	char name[28], msg[200];
+	int sides = 2, done = -1, k, bx0 = W - 16 - 80, bx1 = W - 16 - 80 - 14 - 80, by = H - 34;
+	GR_WINDOW_ID wid, was = GrGetFocus();
+	GR_EVENT ev;
+	struct fsave fs;
+
+	snprintf(name, sizeof(name), "%s", v->state == VS_HFS ? v->name : "Untitled");
+	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_NOMOVE |
+			    GR_WM_PROPS_NOAUTOMOVE, "Floppy Saver", GR_ROOT_WINDOW_ID,
+			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
+	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+	GrMapWindow(wid);
+	GrSetFocus(wid);
+	while (done < 0) {
+		int redraw = 0;
+
+		GrGetNextEvent(&ev);
+		switch (ev.type) {
+		case GR_EVENT_TYPE_EXPOSURE:
+			if (ev.exposure.wid != wid) {
+				Win *w = find_win(ev.exposure.wid);
+
+				if (w)
+					redraw_win(w, ev.exposure.x, ev.exposure.y,
+						   ev.exposure.width, ev.exposure.height, 0);
+				else if (!bar_event(&ev))
+					redraw_desk_icon(ev.exposure.wid);
+				break;
+			}
+			for (k = 0; k < 3; k++) {
+				snprintf(msg, sizeof(msg), intro[k], v->drive ? "external" : "internal");
+				GrText(wid, gc, 16, 12 + k * (font_h + 2), msg, strlen(msg),
+				       GR_TFASCII | GR_TFTOP);
+			}
+			GrText(wid, gc, 16, fy + 3, "Name:", 5, GR_TFASCII | GR_TFTOP);
+			GrText(wid, gc, 16, ry, "Size:", 5, GR_TFASCII | GR_TFTOP);
+			for (k = 0; k < 2; k++) {
+				const char *t = k ? "Format" : "Cancel";
+				int x = k ? bx0 : bx1;
+
+				GrRect(wid, gc, x, by, 80, 20);
+				if (k) {
+					GrRect(wid, gc, x - 2, by - 2, 84, 24);
+					GrRect(wid, gc, x - 3, by - 3, 86, 26);
+				}
+				GrText(wid, gc, x + (80 - text_width(t, strlen(t))) / 2, by + 4,
+				       (void *)t, strlen(t), GR_TFASCII | GR_TFTOP);
+			}
+			redraw = 1;
+			break;
+		case GR_EVENT_TYPE_BUTTON_DOWN: {
+			int x = ev.button.x, y = ev.button.y;
+
+			if (ev.button.wid != wid)
+				break;
+			if (y >= ry - 2 && y < ry + 14 && x >= fx && x < fx + 70)
+				sides = 2, redraw = 1;
+			else if (y >= ry - 2 && y < ry + 14 && x >= fx + 90 && x < fx + 160)
+				sides = 1, redraw = 1;
+			else if (y >= by && y < by + 20 && x >= bx0 && x < bx0 + 80)
+				done = 1;
+			else if (y >= by && y < by + 20 && x >= bx1 && x < bx1 + 80)
+				done = 0;
+			break;
+		}
+		case GR_EVENT_TYPE_KEY_DOWN: {
+			int ch = ev.keystroke.ch, n = strlen(name);
+
+			if (ch == '\r' || ch == '\n')
+				done = 1;
+			else if (ch == 27)
+				done = 0;
+			else if (ch == 8 || ch == 127) {
+				if (n)
+					name[n - 1] = 0;
+			} else if (ch >= 32 && ch < 127 && ch != ':' && n < 27) {
+				name[n] = ch;
+				name[n + 1] = 0;
+			}
+			redraw = 1;
+			break;
+		}
+		case GR_EVENT_TYPE_CLOSE_REQ:
+			if (ev.general.wid == wid)
+				done = 0;
+			break;
+		case GR_EVENT_TYPE_FDINPUT:
+			serve_requests();
+			break;
+		}
+		if (redraw && done < 0) {
+			int n = strlen(name), tw = text_width(name, n);
+
+			set_fg(WHITE);
+			GrFillRect(wid, gc, fx + 1, fy + 1, fw - 2, 18);
+			set_fg(BLACK);
+			GrRect(wid, gc, fx, fy, fw, 20);
+			GrText(wid, gc, fx + 4, fy + 3, name, n, GR_TFASCII | GR_TFTOP);
+			GrLine(wid, gc, fx + 4 + tw, fy + 3, fx + 4 + tw, fy + 3 + font_h - 1);
+			draw_radio(wid, fx, ry, sides == 2, "800K");
+			draw_radio(wid, fx + 90, ry, sides == 1, "400K");
+		}
+		if (done == 1 && !fsave_name_ok(name)) {
+			done = -1;		/* (an empty name) */
+			GrBell();
+		}
+	}
+	GrDestroyWindow(wid);
+	if (was && was != GR_ROOT_WINDOW_ID) {
+		GR_WINDOW_INFO wi;
+
+		GrGetWindowInfo(was, &wi);
+		if (wi.wid == was && wi.mapped)
+			GrSetFocus(was);
+	}
+	if (!done)
+		return;
+
+	/* the disk let go of, then formatted */
+	close_vol_wins(i);
+	if (v->hv) {
+		hfs_umount(v->hv);
+		v->hv = NULL;
+	}
+	v->state = VS_EMPTY;
+	hide_vol(i);
+	redraw_pending();
+	memset(&fs, 0, sizeof(fs));
+	fs.sides = sides;
+	fs.progress = saver_progress;
+	busy("Formatting...");
+	k = fsave_format(&fs, dev_of(v->drive));
+	if (k == 0) {
+		saver_progress(&fs, FSAVE_TRACKS - 1);
+		busy("Making the Mac disk...");
+		k = fsave_make(&fs, dev_of(v->drive), name);
+	}
+	busy(NULL);
+	if (k)
+		snprintf(msg, sizeof(msg), "%s", fs.why);
+	else if (fs.nbad)
+		snprintf(msg, sizeof(msg), "\"%s\" is ready: %s, with %d bad sector%s set aside.",
+			 name, sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
+	else
+		snprintf(msg, sizeof(msg), "\"%s\" is ready: %s, no bad sectors.", name,
+			 sides == 1 ? "400K" : "800K");
+	poll_floppies();		/* (mounted again, as it is now) */
+	alert(msg, "OK", NULL);
 }
 
 /* ---------- copying, moving, deleting ---------- */
@@ -2301,7 +2526,7 @@ static int close_editors(void)
  */
 #define MBH		20		/* the bar's height (nanowm keeps windows below) */
 #define MITEM_H		16
-enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
+enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT, A_SAVER };
 
 typedef struct {
 	char label[40];
@@ -2406,6 +2631,13 @@ static void build_menu(int which)
 			else
 				snprintf(l, sizeof(l), "Initialize %s Disk...", where[d]);
 			add_mitem(l, A_INIT, 2 + d, v->state != VS_EMPTY);
+		}
+		add_mitem("", A_NONE, 0, 0);
+		for (d = 0; d < 2; d++) {
+			if (!has_drive(d))
+				continue;
+			snprintf(l, sizeof(l), "Floppy Saver: %s Disk...", where[d]);
+			add_mitem(l, A_SAVER, 2 + d, vols[2 + d].state != VS_EMPTY);
 		}
 	}
 }
@@ -2710,6 +2942,9 @@ static void do_mitem(int i)
 		break;
 	case A_INIT:
 		initialize(m.arg);
+		break;
+	case A_SAVER:
+		floppy_saver(m.arg);
 		break;
 	}
 }

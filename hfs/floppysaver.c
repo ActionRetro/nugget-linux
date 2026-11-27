@@ -1,20 +1,13 @@
 /*
  * floppysaver: low-level format a floppy, set its bad sectors aside, and
- * make it a Mac (HFS) disk that Mac OS reads too. 800K or 400K.
+ * make it a Mac (HFS) disk that Mac OS reads too. 800K or 400K. (An
+ * applet of hfsutil, sharing its libhfs; the work is fsave.c's, which the
+ * desktop's file manager has too: Disk > Floppy Saver.)
  *
  *   floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]
  *
  * DRIVE 0 is the internal drive, 1 the external; what isn't given is asked
  * for. -y: don't ask before erasing.
- *
- * Formatting: every track side written with zeros. The driver formats as
- * it writes (sync, headers, data) and reads each track side back to check
- * it, so a write that fails is a track with bad sectors: those are read
- * one at a time to find which. libhfs then makes the volume with them in
- * its bad-block file, as Apple's Disk Initialization did: Mac OS never puts
- * anything there. Bad sectors at the very start (boot blocks, the volume's
- * header and bitmap) or the spare header near the end can't be set aside:
- * such a disk can't be used.
  *
  * With the desktop running, its file manager has the disk mounted and
  * checks the drives every 2 s: it's asked to let go of the drive meanwhile
@@ -31,49 +24,26 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <linux/fd.h>
-#include "hfs.h"
+#include "fsave.h"
 
-/* the Mac Plus driver's (arch/m68k/68000/macplus/floppy.c) */
 #define MACFD_STATUS	_IOR(2, 0x60, int)
-#define MACFD_SETSIDES	_IOW(2, 0x62, int)
-
-#define TRACKS		80
-#define MAXBAD		200
 
 static char dev[16];
 static int drive = -1, sides, yes;
 static char name[28];
-static unsigned long bad[MAXBAD];
-static int nbad;
+static struct fsave fs;
 
 static const char *drive_name(int d)
 {
 	return d ? "the external drive" : "the internal drive";
 }
 
-static int nsect(int track)
-{
-	return 12 - track / 16;
-}
-
-/* the first block of a track side */
-static unsigned long block_of(int track, int side)
-{
-	unsigned long b = 0;
-	int z;
-
-	for (z = 0; z < track / 16; z++)
-		b += 16 * sides * nsect(z * 16);
-	return b + (track % 16) * sides * nsect(track) + side * nsect(track);
-}
-
-/* a line from the keyboard, without its newline ("" at end of input) */
+/* a line from the keyboard, without its newline */
 static char *ask(const char *q, char *buf, int n)
 {
 	char *e;
 
 	fputs(q, stdout);
-	fflush(stdout);
 	if (!fgets(buf, n, stdin)) {
 		putchar('\n');
 		exit(1);
@@ -96,15 +66,14 @@ static int yes_no(const char *q)
 	}
 }
 
-/* ---- the desktop's file manager: let go of the drive (and back) ---- */
-
-static int tell_desktop(char c)
+/* the desktop's file manager: let go of the drive (U), look again (M) */
+static void tell_desktop(char c)
 {
 	char line[40], ans[40], r[64];
 	int fd = open("/tmp/.nxfiles", O_WRONLY | O_NONBLOCK), afd = -1, n;
 
 	if (fd < 0)
-		return 0;		/* no desktop */
+		return;			/* no desktop */
 	snprintf(ans, sizeof(ans), "/tmp/.nugedit-%d.r", (int)getpid());
 	if (c == 'U') {
 		unlink(ans);
@@ -125,116 +94,36 @@ static int tell_desktop(char c)
 		close(afd);
 		unlink(ans);
 	}
-	return 1;
 }
 
-/* ---- formatting ---- */
-
-static int add_bad(unsigned long b)
+static int disk_in(void)
 {
-	if (nbad >= MAXBAD)
-		return -1;
-	bad[nbad++] = b;
-	return 0;
+	int fd = open(dev, O_RDONLY | O_NONBLOCK), st = 0;
+
+	if (fd >= 0) {
+		ioctl(fd, MACFD_STATUS, &st);
+		close(fd);
+	}
+	return st & 1;
 }
 
-/*
- * Format every track side; note the bad sectors. 0, or -1 (and why
- * printed) if the disk can't be formatted at all.
- */
-static int format_disk(void)
+static void progress(struct fsave *f, int t)
 {
-	static char zero[12 * 512], one[512];
-	int fd, t, s, k, st = 0;
-
-	fd = open(dev, O_RDWR);
-	if (fd < 0) {
-		printf("%s: %s\n", dev, strerror(errno));
-		return -1;
-	}
-	if (ioctl(fd, MACFD_STATUS, &st) == 0 && (st & 2)) {
-		printf("The disk is locked: slide its tab to cover the hole, then try again.\n");
-		close(fd);
-		return -1;
-	}
-	if (ioctl(fd, MACFD_SETSIDES, sides) < 0) {
-		printf("This floppy driver can't format %s disks.\n", sides == 1 ? "400K" : "800K");
-		close(fd);
-		return -1;
-	}
-	nbad = 0;
-	for (t = 0; t < TRACKS; t++)
-		for (s = 0; s < sides; s++) {
-			unsigned long b = block_of(t, s);
-			int n = nsect(t) * 512;
-
-			if (s == 0) {
-				printf("\rFormatting: track %d of %d ", t + 1, TRACKS);
-				if (nbad)
-					printf("(%d bad sector%s) ", nbad, nbad == 1 ? "" : "s");
-			}
-			if (lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512) &&
-			    write(fd, zero, n) == n)
-				continue;
-			if (errno == EROFS) {
-				printf("\nThe disk is locked: slide its tab to cover the hole, "
-				       "then try again.\n");
-				close(fd);
-				return -1;
-			}
-			/* which sectors of it? one at a time */
-			for (k = 0; k < nsect(t); k++)
-				if (lseek(fd, (b + k) * 512, SEEK_SET) != (off_t)((b + k) * 512) ||
-				    read(fd, one, 512) != 512)
-					if (add_bad(b + k) < 0) {
-						printf("\nToo many bad sectors: this disk can't "
-						       "be saved.\n");
-						close(fd);
-						return -1;
-					}
-		}
-	printf("\n");
-	/* testing (MAME's disks don't go bad): FLOPPYSAVER_TEST_BAD="b,b,..."
-	 * blocks counted bad as if they hadn't read */
-	if (getenv("FLOPPYSAVER_TEST_BAD")) {
-		char *p = getenv("FLOPPYSAVER_TEST_BAD");
-
-		while (*p) {
-			add_bad(strtoul(p, &p, 10));
-			while (*p == ',')
-				p++;
-		}
-	}
-	if (fsync(fd) < 0 && errno == EIO)
-		printf("(the last track didn't write cleanly)\n");
-	close(fd);
-	return 0;
+	printf("\rFormatting: track %d of %d ", t + 1, FSAVE_TRACKS);
+	if (f->nbad)
+		printf("(%d bad sector%s) ", f->nbad, f->nbad == 1 ? "" : "s");
 }
 
 static int run(void)
 {
 	char b[64];
-	int fd, st, ok;
+	int ok;
 
-	snprintf(dev, sizeof(dev), "/dev/fd%d", drive);
-	/* the disk in */
-	fd = open(dev, O_RDONLY | O_NONBLOCK);
-	st = 0;
-	if (fd >= 0) {
-		ioctl(fd, MACFD_STATUS, &st);
-		close(fd);
-	}
-	if (!(st & 1)) {
+	if (!disk_in()) {
 		printf("Insert the disk to format in %s.\n", drive_name(drive));
-		do {
+		do
 			sleep(1);
-			fd = open(dev, O_RDONLY | O_NONBLOCK);
-			st = 0;
-			if (fd >= 0) {
-				ioctl(fd, MACFD_STATUS, &st);
-				close(fd);
-			}
-		} while (!(st & 1));
+		while (!disk_in());
 	}
 	if (!sides) {
 		ask("800K (double-sided) or 400K (single-sided)? [800] ", b, sizeof(b));
@@ -244,7 +133,7 @@ static int run(void)
 		ask("Name for the disk [Untitled]: ", b, sizeof(b));
 		if (!b[0])
 			strcpy(b, "Untitled");
-		if (strlen(b) > 27 || strchr(b, ':'))
+		if (!fsave_name_ok(b))
 			printf("A disk's name is at most 27 characters, without \":\".\n");
 		else
 			strcpy(name, b);
@@ -257,62 +146,35 @@ static int run(void)
 	}
 
 	tell_desktop('U');
-	ok = format_disk() == 0;
+	fs.sides = sides;
+	fs.progress = progress;
+	ok = fsave_format(&fs, dev) == 0;
+	printf("\n");
 	if (ok) {
 		printf("Making the Mac volume \"%s\"...\n", name);
-		hfs_error = NULL;
-		errno = 0;
-		if (hfs_format(dev, 0, 0, name, nbad, bad) < 0) {
-			printf("It couldn't be made a Mac disk: %s%s%s.\n",
-			       hfs_error ? hfs_error : "", hfs_error && errno ? ": " : "",
-			       errno ? strerror(errno) : "");
-			if (hfs_error && strstr(hfs_error, "critical"))
-				printf("(The bad sectors are where the volume's own records go.)\n");
-			ok = 0;
-		} else if (nbad)
-			printf("Done: \"%s\", %s, %d bad sector%s set aside.\n", name,
-			       sides == 1 ? "400K" : "800K", nbad, nbad == 1 ? "" : "s");
-		else
-			printf("Done: \"%s\", %s, no bad sectors.\n", name,
-			       sides == 1 ? "400K" : "800K");
+		ok = fsave_make(&fs, dev, name) == 0;
 	}
+	if (!ok)
+		printf("%s\n", fs.why);
+	else if (fs.nbad)
+		printf("Done: \"%s\", %s, %d bad sector%s set aside.\n", name,
+		       sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
+	else
+		printf("Done: \"%s\", %s, no bad sectors.\n", name, sides == 1 ? "400K" : "800K");
 	tell_desktop('M');
 	return ok ? 0 : 1;
 }
 
-/*
- * Started by the desktop (Apps): nxterm runs us as its program and closes
- * its window when we end, so the last words would go unread.
- */
-static void done(int r)
-{
-	char p[32], st[64], b[8];
-	int fd, n;
-
-	snprintf(p, sizeof(p), "/proc/%d/stat", (int)getppid());
-	if ((fd = open(p, O_RDONLY)) >= 0) {
-		n = read(fd, st, sizeof(st) - 1);
-		close(fd);
-		st[n > 0 ? n : 0] = 0;
-		if (strstr(st, "(nxterm)")) {
-			fputs("Press Return to close this window.", stdout);
-			if (!fgets(b, sizeof(b), stdin))
-				b[0] = 0;
-		}
-	}
-	exit(r);
-}
-
-static void usage(void)
+static int usage(void)
 {
 	printf("usage: floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]\n"
 	       "Low-level formats a floppy, sets its bad sectors aside and makes it\n"
 	       "a Mac disk. -4: 400K (single-sided), -8: 800K. DRIVE: 0 internal,\n"
 	       "1 external. -y: don't ask before erasing.\n");
-	exit(1);
+	return 1;
 }
 
-int main(int argc, char **argv)
+int floppysaver_main(int argc, char *argv[])
 {
 	int i, r, have[2], given_sides, given_name;
 
@@ -325,7 +187,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-y"))
 			yes = 1;
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) {
-			if (strlen(argv[++i]) > 27 || strchr(argv[i], ':')) {
+			if (!fsave_name_ok(argv[++i])) {
 				printf("A disk's name is at most 27 characters, without \":\".\n");
 				return 1;
 			}
@@ -333,7 +195,7 @@ int main(int argc, char **argv)
 		} else if ((argv[i][0] == '0' || argv[i][0] == '1') && !argv[i][1])
 			drive = argv[i][0] - '0';
 		else
-			usage();
+			return usage();
 	}
 	for (i = 0; i < 2; i++) {
 		char d[16];
@@ -360,13 +222,14 @@ int main(int argc, char **argv)
 			return 1;
 		}
 	}
+	snprintf(dev, sizeof(dev), "/dev/fd%d", drive);
 	printf("Floppy Saver: formats a floppy in %s as a Mac disk.\n", drive_name(drive));
 	given_sides = sides;
 	given_name = name[0] != 0;
 	for (;;) {
 		r = run();
 		if (yes || !yes_no("Format another disk? (y/n) "))
-			done(r);
+			return r;
 		/* the next disk: out with this one */
 		i = open(dev, O_RDONLY | O_NONBLOCK);
 		if (i >= 0) {

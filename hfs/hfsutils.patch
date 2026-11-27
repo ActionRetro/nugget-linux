@@ -17,6 +17,31 @@ index 4c9d181..1b53a22 100644
  
    path = malloc(strlen(home) + 1 + sizeof(STATEFNAME));
    if (path == 0)
+diff --git a/hfsutil.c b/hfsutil.c
+index 7007604..758cc83 100644
+--- a/hfsutil.c
++++ b/hfsutil.c
+@@ -58,6 +58,10 @@ char *getcwd(char *buf, size_t size);
+ # include "humount.h"
+ # include "hvol.h"
+ 
++# if NUGGET
++int floppysaver_main(int, char *[]);	/* /hfs/floppysaver.c */
++# endif
++
+ const char *argv0, *bargv0;
+ 
+ /*
+@@ -87,6 +91,9 @@ int main(int argc, char *argv[])
+     { "hrmdir",  hrmdir_main  },
+     { "humount", humount_main },
+     { "hvol",    hvol_main    },
++# if NUGGET
++    { "floppysaver", floppysaver_main },
++# endif
+     { 0,         0            }
+   };
+ 
 diff --git a/libhfs/libhfs.h b/libhfs/libhfs.h
 index a8943cb..e127555 100644
 --- a/libhfs/libhfs.h
