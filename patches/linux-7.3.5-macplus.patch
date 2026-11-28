@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..11d09a3f3
+index 000000000..e4ecb46b7
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,806 @@
+@@ -0,0 +1,825 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -718,16 +718,34 @@ index 000000000..11d09a3f3
 +	mdelay(250);		/* targets come back from a reset */
 +}
 +
++/* the longest the adapter has held the bus after a transaction (us, roughly) */
++static unsigned long busy_max;
++
++/* The bus free: Asante's driver waits up to a second for it (the EN/SC
++ * can hold it a while after a transfer), then resets it */
++static void wait_bus_free(void)
++{
++	unsigned long n;
++
++	for (n = 0; n < 500000; n++) {
++		if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL))) {
++			if (n * 2 > busy_max)
++				busy_max = n * 2;
++			return;
++		}
++		udelay(1);
++	}
++	pr_warn("ensc: the SCSI bus stays busy: resetting it\n");
++	bus_reset();
++}
++
 +/* Arbitrate, then select 'id' (without attention). 0, or an error. */
 +static int arb_select(int id)
 +{
 +	int tries;
 +
 +	for (tries = 0; ; tries++) {
-+		if (wait5380(R_CSB, CSB_BSY | CSB_SEL, 0, 100000)) {
-+			pr_warn("ensc: the SCSI bus stays busy: resetting it\n");
-+			bus_reset();
-+		}
++		wait_bus_free();
 +		S_WR(W_ODR) = 0x80;		/* host ID 7 */
 +		S_WR(W_MR) = 0;
 +		S_WR(W_MR) = MR_ARB;
@@ -1411,6 +1429,7 @@ index 000000000..11d09a3f3
 +	}
 +	netdev_info(dev, "Asante EN/SC%s at SCSI ID %d, %pM\n",
 +		    model == 2 ? " (ENSC-02)" : "", id, dev->dev_addr);
++	pr_info("ensc: it held the bus up to %lu us after a transaction\n", busy_max);
 +	return 0;
 +}
 +late_initcall(ensc_probe);
