@@ -45,6 +45,12 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
+# askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -o $R/bin/askfirst $U/askfirst.c
+rm -f $R/bin/askfirst.gdb
+$FLTHDR -s 1024 $R/bin/askfirst >/dev/null
 # evtest: what the mouse/keyboard report (no C library, so about 1 KB)
 ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb
@@ -75,7 +81,7 @@ cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/cat /etc/banner
 ::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
 tty1::respawn:-/bin/sh
-ttyS0::respawn:-/bin/sh
+ttyS0::respawn:/bin/askfirst
 TAB
 cat > $R/etc/profile <<'PRO'
 export HOME=/root

@@ -52,6 +52,10 @@ while True:
         pass
     if time.time() - last > a.idle:
         break
+    if b'press Enter for a shell' in buf:	# (userland/askfirst.c)
+        buf = b''
+        conn.sendall(b'\r')
+        continue
     if buf.rstrip(b' ').endswith(prompt.rstrip(b' ')) and buf.endswith(b' '):
         if not cmds:
             break
