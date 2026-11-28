@@ -1,5 +1,5 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..08bd8fe 100644
+index 84538cc..70b9113 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
 @@ -11,6 +11,11 @@
@@ -23,7 +23,20 @@ index 84538cc..08bd8fe 100644
  static void press_button(const char *label);
  static void compute_equal(void);
  static void apply_pending(double val);
-@@ -77,13 +84,14 @@ static void set_display_from_double(double v) {
+@@ -62,6 +69,12 @@ static void set_display_from_double(double v) {
+     double iv;
+ 
+     if (fabs(v) < 1e-12) v = 0.0;
++#if NUGGET
++    if (v == 0.0) {             /* (no float printf: 40 ms at start) */
++        strcpy(display, "0");
++        return;
++    }
++#endif
+     if (modf(v, &iv) == 0.0) {
+         snprintf(buf, sizeof(buf), "%.0f", v);
+     } else {
+@@ -77,13 +90,14 @@ static void set_display_from_double(double v) {
  int main(int argc, char **argv) {
      GR_EVENT event;
      int r, c, idx;
@@ -39,7 +52,7 @@ index 84538cc..08bd8fe 100644
                          10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
  
      GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-@@ -135,9 +143,12 @@ int main(int argc, char **argv) {
+@@ -135,14 +149,29 @@ int main(int argc, char **argv) {
          }
      }
  
@@ -49,12 +62,28 @@ index 84538cc..08bd8fe 100644
 +    GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNSHADOW));
 +
      set_display_from_double(0.0);
--    redraw();
-+    GrMapWindow(win);           /* drawn at its exposure (it's not shown before) */
++    GrMapWindow(win);
++#if NUGGET
++    /* drawn now (mapped and framed first: the server takes requests in
++     * order), not at its exposure, a round trip later */
+     redraw();
++    int fresh = 1;
++#endif
  
      while (1) {
          GrGetNextEvent(&event);
-@@ -156,6 +167,8 @@ int main(int argc, char **argv) {
+         switch (event.type) {
+             case GR_EVENT_TYPE_EXPOSURE:
++#if NUGGET
++                if (fresh) {    /* (drawn as it opened) */
++                    fresh = 0;
++                    break;
++                }
++#endif
+                 redraw();
+                 break;
+ 
+@@ -156,6 +185,8 @@ int main(int argc, char **argv) {
                          if (mx >= rc->x && mx <= rc->x + rc->width &&
                              my >= rc->y && my <= rc->y + rc->height) {
                              GrFillRect(win, gc_button_press, rc->x, rc->y, rc->width, rc->height);
@@ -63,7 +92,7 @@ index 84538cc..08bd8fe 100644
                              found = 1;
                          }
                      }
-@@ -176,14 +189,21 @@ int main(int argc, char **argv) {
+@@ -176,14 +207,21 @@ int main(int argc, char **argv) {
                              const char *lbl =
                                  (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
                                   ? btn_labels[idx] : NULL);
@@ -87,7 +116,7 @@ index 84538cc..08bd8fe 100644
                  break;
              }
  
-@@ -198,46 +218,44 @@ int main(int argc, char **argv) {
+@@ -198,46 +236,44 @@ int main(int argc, char **argv) {
  
  /* ========================= UI DRAWING ========================= */
  
@@ -165,7 +194,7 @@ index 84538cc..08bd8fe 100644
      GrFlush();
  }
  
-@@ -340,7 +358,7 @@ static void apply_pending(double val) {
+@@ -340,7 +376,7 @@ static void apply_pending(double val) {
              pending_op = 0;
              entering = 0;
              dot_entered = 0;

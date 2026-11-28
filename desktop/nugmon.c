@@ -180,7 +180,7 @@ int main(void)
 	GR_EVENT ev;
 	GR_FONT_INFO fi;
 	GR_FONT_ID font;
-	int h;
+	int h, fresh;
 
 	if (GrOpen() < 0)
 		return 1;
@@ -200,14 +200,20 @@ int main(void)
 			    GR_ROOT_WINDOW_ID, 512 - W - 3, 150, W, h, WHITE);
 	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
 	GrMapWindow(win);
+	draw();			/* now, not at its exposure (a round trip later) */
+	fresh = 1;
 	for (;;) {
 		GrGetNextEventTimeout(&ev, TICK);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
 			sample();
-			/* fall through */
-		case GR_EVENT_TYPE_EXPOSURE:
 			draw();
+			break;
+		case GR_EVENT_TYPE_EXPOSURE:
+			if (fresh)
+				fresh = 0;	/* (drawn as it opened) */
+			else
+				draw();
 			break;
 		case GR_EVENT_TYPE_CLOSE_REQ:
 			GrClose();

@@ -1971,10 +1971,14 @@ static const char *const watch_pic[16] = {	/* # black, . white */
 	"                ",
 };
 
+/* (the watch's window: made once, then shown and hidden -- making one
+ * was a round trip, every launch) */
+static GR_WINDOW_ID watch_win;
+
 static void watch_end(void)
 {
 	if (watch_wid)
-		GrDestroyWindow(watch_wid);
+		GrUnmapWindow(watch_wid);
 	watch_wid = 0;
 }
 
@@ -2033,10 +2037,14 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 		}
 		watch_cid = GrNewCursor(16, 16, 7, 7, WHITE, BLACK, ink, mask);
 	}
-	watch_wid = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, 512, 342);
-	GrSetWindowCursor(watch_wid, watch_cid);
-	GrSelectEvents(watch_wid, GR_EVENT_MASK_FOCUS_OUT);
+	if (!watch_win) {
+		watch_win = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, 512, 342);
+		GrSetWindowCursor(watch_win, watch_cid);
+		GrSelectEvents(watch_win, GR_EVENT_MASK_FOCUS_OUT);
+	}
+	watch_wid = watch_win;
 	GrMapWindow(watch_wid);
+	GrRaiseWindow(watch_wid);
 	GrSetFocus(watch_wid);
 	GrFlush();			/* the watch first: loading takes a while */
 	watch_left = 5;			/* idle timeouts (2 s): 10 seconds */
@@ -3298,6 +3306,7 @@ static void do_mitem(int i)
 	int ix = menu_x, iy = MBH + i * MITEM_H, iw = menu_w;	/* where it was */
 
 	close_menu();
+	GrFlush();		/* gone now, not after what it chose is done */
 	switch (m.action) {
 	case A_ABOUT:
 		about();

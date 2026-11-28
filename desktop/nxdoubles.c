@@ -247,7 +247,7 @@ int main(int argc, char **argv)
 	GR_EVENT ev;
 	GR_FONT_INFO fi;
 	GR_FONT_ID font;
-	int i, down = 0, dx0 = 0, dy0 = 0;
+	int i, down = 0, dx0 = 0, dy0 = 0, fresh;
 
 	if (GrOpen() < 0)
 		return 1;
@@ -268,12 +268,18 @@ int main(int argc, char **argv)
 		       GR_EVENT_MASK_CLOSE_REQ);
 	new_game();
 	GrMapWindow(win);
+	/* drawn now, not at its exposure (a round trip later) */
+	draw_all();
+	fresh = 1;
 
 	for (;;) {
 		GrGetNextEvent(&ev);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_EXPOSURE:
-			draw_all();
+			if (fresh)
+				fresh = 0;	/* (drawn as it opened) */
+			else
+				draw_all();
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
 			switch (ev.keystroke.ch) {
