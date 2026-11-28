@@ -1,11 +1,8 @@
 #!/bin/bash
 # Build bootable 800K Linux floppies.
 #   ./make-floppy.sh plus       -> floppy/linux-plus.dsk + .image  (real Mac Plus):
-#                                  the base system on one disk
-#   ./make-floppy.sh plus desktop -> floppy/linux-plus-desktop.dsk (disk 1) and
-#                                  linux-plus-desktop-2.dsk: the Nano-X desktop,
-#                                  without networking (its kernel is ~700 KB
-#                                  smaller: that much more memory for programs)
+#                                  the base system on one disk (a shell, no
+#                                  networking: its kernel doesn't fit one disk)
 #   ./make-floppy.sh plus set   -> floppy/linux-plus-set.dsk (disk 1) and
 #                                  linux-plus-set-2.dsk: networking (the
 #                                  EN/SC, SLIP on the printer port) and the Nano-X
@@ -23,14 +20,13 @@ case $TARGET in
   mame) TC=11 ;;
   *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
 esac
-NET= DESK=
+NET=
 case ${2:-} in
   set|net) NET=1 ;;
-  desktop) DESK=1 ;;
   "") ;;
-  *) echo "usage: $0 plus|mame [set|desktop]"; exit 1 ;;
+  *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
 esac
-NAME=linux-$TARGET${NET:+-set}${DESK:+-desktop}
+NAME=linux-$TARGET${NET:+-set}
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
@@ -41,7 +37,7 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e DESK=$DESK -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING"
@@ -50,17 +46,12 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e N
   if [ -n "$NET" ]; then
     /scripts/mkimage.sh $W/rootfs-desktop /out/image.bin
     /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
-  elif [ -n "$DESK" ]; then
-    /scripts/mkimage.sh $W/rootfs-desk /out/image.bin
-    /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   else
     /scripts/mkimage.sh $W/rootfs /out/image.bin
     /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   fi'
 cd floppy
 if [ -n "$NET" ]; then
-  STREAMS="--stream desktop,DESKTOP,build/stream-desktop.bin"
-elif [ -n "$DESK" ]; then
   STREAMS="--stream desktop,DESKTOP,build/stream-desktop.bin"
 else
   STREAMS="--stream base,,build/stream-base.bin"

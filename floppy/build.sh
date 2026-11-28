@@ -9,7 +9,7 @@ set -e
 cd /floppy
 P=m68k-macplus-uclinux-uclibc-
 K=/src/linux
-KO=/home/build/work/kbuild${NET:+-net}${DESK:+-desktop}
+KO=/home/build/work/kbuild${NET:+-net}
 B=/floppy/build
 mkdir -p /tmp/fl $B
 rm -f $B/stream-*.bin

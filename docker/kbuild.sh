@@ -3,10 +3,8 @@
 set -e
 cd /src/linux
 CROSS=${CROSS:-m68k-linux-gnu-}
-# NET=1: the networking build, in its own tree (macplus_net.config fragment);
-# DESK=1: the desktop's, without networking (macplus_desktop.config)
+# NET=1: the networking build, in its own tree (macplus_net.config fragment)
 if [ -n "$NET" ]; then V=-net; F=macplus_net.config
-elif [ -n "$DESK" ]; then V=-desktop; F=macplus_desktop.config
 else V=; F=; fi
 O=/home/build/work/kbuild$V
 mkdir -p $O

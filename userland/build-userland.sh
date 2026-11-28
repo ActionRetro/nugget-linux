@@ -116,19 +116,3 @@ if [ -n "$NET" ]; then
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi
-# DESK=1: the desktop set's root, ~/work/rootfs-desk: the base system (no
-# networking: its kernel has none) and the desktop. libhfs is built for the
-# file manager, which has HFS built in; the command-line HFS tools aren't
-# kept (as on the networking set's desktop disk 2).
-if [ -n "$DESK" ]; then
-  D=$W/rootfs-desk
-  rm -rf $D && cp -a $R $D
-  /hfs/build-hfs.sh $D
-  for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver; do
-    rm -f $D/bin/$t
-  done
-  echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
-  /desktop/build-desktop.sh $D
-  echo "rootfs-desk: $(du -sk $D | cut -f1) KB"
-fi

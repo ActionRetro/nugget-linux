@@ -1,12 +1,8 @@
 # The Nugget Linux desktop
 
-Nano-X (Microwindows) on the Mac Plus screen. The desktop set
-(`./make-floppy.sh plus desktop` → `floppy/linux-plus-desktop.dsk` and
-`floppy/linux-plus-desktop-2.dsk`) has it without networking: its kernel is
-~700 KB smaller, so about 1.1 MB is free with the desktop and a terminal
-open, against ~340 KB with networking. The networking set (`./make-floppy.sh
-plus set`) has it too, on `floppy/linux-plus-set-2-desktop.dsk`, for both
-at once. At the shell on the Mac's own
+Nano-X (Microwindows) on the Mac Plus screen, on the two-disk set
+(`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
+`floppy/linux-plus-set-2.dsk`), with networking. At the shell on the Mac's own
 console, type `desktop`; Quit Desktop (in the menu bar's triangle menu) comes
 back to the shell.
 
@@ -69,7 +65,7 @@ back to the shell.
   - no socket: requests, replies and events go by two FIFOs per client,
     named after it; it tells the server its pid by the server's FIFO,
     /tmp/.nano-X, and the names go once both ends are open. That works
-    with a kernel without networking (the desktop set's); and a round trip
+    with a kernel without networking; and a round trip
     by pipe is about 20 ms, by a Unix socket 44 (MAME)
   - a timed wait for events (GrGetNextEventTimeout) leaves at most one
     request out: they used to pile up until client and server deadlocked

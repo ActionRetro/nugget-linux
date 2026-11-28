@@ -5,7 +5,7 @@
 set -e
 ROOT=$1; OUT=$2
 CROSS=${CROSS:-m68k-linux-gnu-}
-K=/home/build/work/kbuild${NET:+-net}${DESK:+-desktop}
+K=/home/build/work/kbuild${NET:+-net}
 genromfs -f /tmp/rom.bin -d "$ROOT" -V macplus
 bss=0x$(${CROSS}nm $K/vmlinux | awk '/ __bss_start$/{print $1}')
 ${CROSS}objcopy -O binary --pad-to=$bss $K/vmlinux "$OUT"
