@@ -1771,6 +1771,18 @@ static int delete_tree(const Loc *at, int kind)
 	       unlink(at->path) == 0;
 }
 
+/* what's at l: -1 nothing, K_FOLDER, or K_FILE (anything else) */
+static int exists_kind(const Loc *l)
+{
+	Vol *v = &vols[l->vol];
+	struct stat st;
+	hfsdirent e;
+
+	if (v->type == V_HFS)
+		return hfs_stat(v->hv, l->path, &e) ? -1 : (e.flags & HFS_ISDIR) ? K_FOLDER : K_FILE;
+	return lstat(l->path, &st) ? -1 : S_ISDIR(st.st_mode) ? K_FOLDER : K_FILE;
+}
+
 static int exists(const Loc *l)
 {
 	Vol *v = &vols[l->vol];
@@ -2086,6 +2098,34 @@ static void outline(int x, int y)
 	GrRect(GR_ROOT_WINDOW_ID, xor_gc, x, y, 32, 32);
 }
 
+/*
+ * Where each window is, kept while dragging: finding what's under the
+ * pointer, on every move, would otherwise ask the server (two round
+ * trips a window). Windows don't move during a drag.
+ */
+static int org_x[MAXWIN], org_y[MAXWIN], org_kept;
+
+static void keep_origins(int on)
+{
+	int i;
+
+	org_kept = 0;
+	if (on)
+		for (i = 0; i < MAXWIN; i++)
+			if (wins[i].wid)
+				win_origin(wins[i].wid, &org_x[i], &org_y[i]);
+	org_kept = on;
+}
+
+static void origin_of(int i, int *x, int *y)
+{
+	if (org_kept) {
+		*x = org_x[i];
+		*y = org_y[i];
+	} else
+		win_origin(wins[i].wid, x, y);
+}
+
 /* what's under a root position: a desktop icon (-2 Trash, or a volume)
  * or a window (the frontmost, by our own count), else nothing */
 static int drop_target(int rx, int ry, Win **wp, int *slotvol)
@@ -2100,7 +2140,7 @@ static int drop_target(int rx, int ry, Win **wp, int *slotvol)
 
 		if (!wins[i].wid)
 			continue;
-		win_origin(wins[i].wid, &x, &y);
+		origin_of(i, &x, &y);
 		if (rx >= x && rx < x + wins[i].w && ry >= y && ry < y + wins[i].h &&
 		    wins[i].order > border) {
 			best = i;
@@ -2170,7 +2210,7 @@ static void do_drop(int rx, int ry)
 		int i;
 		int wx, wy;
 
-		win_origin(tw->wid, &wx, &wy);
+		origin_of(tw - wins, &wx, &wy);
 		i = hit_item(tw, rx - wx, ry - wy);
 		todir.vol = tw->vol;
 		if (i >= 0 && tw->items[i].kind == K_FOLDER &&
@@ -2200,11 +2240,37 @@ static void do_drop(int rx, int ry)
 	{
 		Loc to;
 
+		int k, n;
+
 		to.vol = todir.vol;
 		child_path(to.path, sizeof(to.path), &vols[to.vol], todir.path, it.name);
-		if (exists(&to)) {
-			alert("Something with that name is already there.", "OK", NULL);
-			return;
+		if ((k = exists_kind(&to)) >= 0) {
+			char q[120];
+
+			if (to.vol == from.vol && !strcmp(to.path, from.path))
+				return;		/* (itself) */
+			/* a folder holding what's dragged: replacing it would
+			 * delete that too */
+			n = strlen(to.path);
+			if (to.vol == from.vol && !strncmp(from.path, to.path, n) &&
+			    (from.path[n] == '/' || from.path[n] == ':')) {
+				alert("That folder holds what you're dragging:\n"
+				      "it can't be replaced by it.", "OK", NULL);
+				return;
+			}
+			snprintf(q, sizeof(q), "\"%.40s\" is already there.\nReplace it?",
+				 it.name);
+			if (!alert(q, "Cancel", "Replace"))
+				return;
+			busy("Replacing...");
+			n = delete_tree(&to, k);
+			sync_vol(to.vol);
+			busy(NULL);
+			if (!n) {
+				alert("The one there couldn't all be deleted.", "OK", NULL);
+				refresh_all(to.vol);
+				return;
+			}
 		}
 		if (todir.vol == from.vol) {	/* within a disk: move */
 			Vol *v = &vols[from.vol];
@@ -2345,24 +2411,51 @@ static int takes_drop(int v)
 	       vols[v].state != VS_NUGGET;
 }
 
+/* a folder in a window, shown selected while dragging over it */
+static Win *hl_win;
+static int hl_item = -1;
+
+static void folder_sel(Win *w, int i, int on)
+{
+	if (w && w->wid && i >= 0 && i < w->n) {
+		w->items[i].sel = on;
+		draw_item(w, i);
+	}
+}
+
 /* (with the outline erased: it's XOR, over the icon) */
 static void drag_highlight(int rx, int ry)
 {
-	Win *w;
-	int v = -1;
+	Win *w = NULL;
+	int v = -1, i = -1, wx, wy;
 
-	/* only near the icons: finding what's under the pointer asks the
-	 * server where each window is */
-	if (rx >= DIX && rx < DIX + DIW && drop_target(rx, ry, &w, &v) && !w &&
-	    takes_drop(v))
-		;
-	else
-		v = -1;
-	if (v == drag_hl)
-		return;
-	desk_sel(drag_hl, 0);
-	desk_sel(v, 1);
-	drag_hl = v;
+	if (drop_target(rx, ry, &w, &v)) {
+		if (w) {
+			/* a folder that would take it: not the one dragged, on a
+			 * disk that can be written */
+			origin_of(w - wins, &wx, &wy);
+			i = hit_item(w, rx - wx, ry - wy);
+			if (i < 0 || w->items[i].kind != K_FOLDER || !drag.win ||
+			    (w == drag.win && i == drag.item) || w->vol == 0 ||
+			    vols[w->vol].readonly)
+				i = -1;
+			v = -1;
+		} else if (!takes_drop(v))
+			v = -1;
+	}
+	if (v != drag_hl) {
+		desk_sel(drag_hl, 0);
+		desk_sel(v, 1);
+		drag_hl = v;
+	}
+	if (i < 0)
+		w = NULL;
+	if (w != hl_win || i != hl_item) {
+		folder_sel(hl_win, hl_item, 0);
+		folder_sel(w, i, 1);
+		hl_win = w;
+		hl_item = i;
+	}
 }
 
 static void mouse_moved(GR_EVENT_MOUSE *ev)
@@ -2375,6 +2468,7 @@ static void mouse_moved(GR_EVENT_MOUSE *ev)
 		if (abs(ev->rootx - drag.x0) < 4 && abs(ev->rooty - drag.y0) < 4)
 			return;
 		drag.dragging = 1;
+		keep_origins(1);
 	} else
 		outline(drag.lx, drag.ly);	/* erase */
 	drag_highlight(ev->rootx, ev->rooty);
@@ -2395,7 +2489,11 @@ static void button_up(GR_EVENT_BUTTON *ev)
 	outline(drag.lx, drag.ly);
 	desk_sel(drag_hl, 0);
 	drag_hl = -1;
+	folder_sel(hl_win, hl_item, 0);
+	hl_win = NULL;
+	hl_item = -1;
 	do_drop(ev->rootx, ev->rooty);
+	keep_origins(0);
 }
 
 /* ---------- keys ---------- */
