@@ -4,7 +4,9 @@
 # the menu bar (the triangle menu: Restart, Shut Down, Quit Desktop; Apps;
 # Disk), the disks and their windows. Quit Desktop comes back here. Start it from
 # the Mac's own console: the server reads that keyboard.
-rm -f /tmp/.nano-X
+# (no rm -f /tmp/.nano-X first: the server replaces it itself, and the rm,
+# a BusyBox program to start, was half a second; a client that finds an old
+# one tries again till the new one's there)
 nano-X &
 # nxfiles waits for the server (NANOX_PID), runs until Quit Desktop (it
 # writes out any Mac disks' changes first), then stops the server, and with

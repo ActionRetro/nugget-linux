@@ -3838,7 +3838,7 @@ index 3455994..208b792 100644
  		spp = GsFindPixmap(srcid);
  		if (spp)
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..cd7a6c7 100644
+index 47260c5..a62cc63 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
 @@ -47,6 +47,64 @@ GR_CURSOR	*curcursor;		/* currently enabled cursor */
@@ -3991,6 +3991,17 @@ index 47260c5..cd7a6c7 100644
  			curclient = curclient_next;
  		}
  #endif /* NONETWORK */
+@@ -1021,8 +1117,10 @@ GsInitialize(void)
+ 	/* Check for VT change every 50 ms: */
+ 	GdAddTimer(50, CheckVtChange, NULL);
+ #endif
++#if !NUGGET	/* (painted over at once by GsRedrawScreen: the desktop's grey) */
+ 	psd->FillRect(psd, 0, 0, psd->xvirtres-1, psd->yvirtres-1,
+ 		GdFindColor(psd, wp->background));
++#endif
+ 
+ 	/*
+ 	 * Tell the mouse driver some things.
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
 index 1f106c0..0018fb1 100644
 --- a/src/nanox/srvnet.c

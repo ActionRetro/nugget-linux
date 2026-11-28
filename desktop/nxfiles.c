@@ -64,10 +64,22 @@ static void px(GR_BITMAP *b, int x, int y)
 		b[y * 2 + (x >> 4)] |= 0x8000 >> (x & 15);
 }
 
+/* (a word's worth of bits at a time: a pixel at a time, through px, the
+ * icons took ~0.4 s to make at every desktop start, in MAME) */
 static void hline(GR_BITMAP *b, int x1, int x2, int y)
 {
-	for (; x1 <= x2; x1++)
-		px(b, x1, y);
+	if (y < 0 || y >= 32)
+		return;
+	if (x1 < 0)
+		x1 = 0;
+	if (x2 > 31)
+		x2 = 31;
+	while (x1 <= x2) {
+		int w = x1 >> 4, e = (w << 4) + 15 < x2 ? (w << 4) + 15 : x2;
+
+		b[y * 2 + w] |= (0xffff >> (x1 & 15)) & (0xffff << (15 - (e & 15)));
+		x1 = e + 1;
+	}
 }
 
 static void vline(GR_BITMAP *b, int x, int y1, int y2)
