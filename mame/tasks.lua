@@ -5,18 +5,21 @@
 -- Offsets from the kernel build (task_struct: tasks 528, pid 648, comm
 -- 900, thread 1116; thread.ksp 0) and System.map-set (init_task, _stext,
 -- _etext): rebuild them when the kernel's structures change.
-local at = tonumber(os.getenv("MACPLUS_TASKS_AT"))
+-- (several: MACPLUS_TASKS_AT="T1,T2,...", to tasks-T.txt each)
+local ats = {}
+for v in os.getenv("MACPLUS_TASKS_AT"):gmatch("[%d.]+") do ats[#ats + 1] = tonumber(v) end
 local sym = {}
 for l in io.lines("System.map-set") do
 	local a, n = l:match("^(%x+) %a (%S+)$")
 	if n == "init_task" or n == "_stext" or n == "_etext" then sym[n] = tonumber(a, 16) end
 end
-local done = false
+local nexti = 1
 macplus_tasks_sub = emu.add_machine_frame_notifier(function()
-	if done or manager.machine.time:as_double() < at then return end
-	done = true
+	if nexti > #ats or manager.machine.time:as_double() < ats[nexti] then return end
+	local at = ats[nexti]
+	nexti = nexti + 1
 	local mem = manager.machine.devices[":maincpu"].spaces["program"]
-	local f = io.open("tasks.txt", "w")
+	local f = io.open(#ats == 1 and "tasks.txt" or string.format("tasks-%g.txt", at), "w")
 	local t = sym.init_task
 	repeat
 		local comm = {}
