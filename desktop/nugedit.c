@@ -2390,11 +2390,26 @@ done:
 	refresh();
 }
 
+/*
+ * Typed, not yet drawn: the drawing waits till the keys that came with
+ * this one (the server sends a burst together) are in, then shows them
+ * all at once (main loop).
+ */
+static int typed;
+
 static void key(GR_EVENT_KEYSTROKE *k)
 {
 	int ch = k->ch, shift = (k->modifiers & MWKMOD_SHIFT) != 0,
 	    cmd = (k->modifiers & MWKMOD_CTRL) != 0, i;
 	char c;
+
+	/* anything but more typing works on what's shown: show it first */
+	if (typed && !(ch == 127 || ch == 8 || ch == MWKEY_DELETE || ch == '\r' ||
+		       ch == '\n' || ch == '\t' || (ch >= 32 && ch < 256))) {
+		typed = 0;
+		ensure_visible();
+		refresh();
+	}
 
 	switch (ch) {
 	case MWKEY_LEFT:
@@ -2432,15 +2447,13 @@ static void key(GR_EVENT_KEYSTROKE *k)
 			cur = anchor = cur - 1;
 			last_kind = C_BACK;
 		}
-		ensure_visible();
-		refresh();
+		typed = 1;
 		return;
 	}
 	if (ch == '\r' || ch == '\n' || ch == '\t' || (ch >= 32 && ch < 256 && ch != 127)) {
 		c = ch == '\r' ? '\n' : ch;
 		put_text(&c, 1, C_TYPE);
-		ensure_visible();
-		refresh();
+		typed = 1;
 		return;
 	}
 	if (ch > 0 && ch < 32) {	/* Command-letter */
@@ -2475,6 +2488,8 @@ static void key(GR_EVENT_KEYSTROKE *k)
  */
 static const char *test_keys;
 static int test_wait;
+static int keytimes = -1;		/* NUGEDIT_KEYTIMES */
+
 
 static void test_key(void)
 {
@@ -2876,8 +2891,16 @@ int main(int argc, char **argv)
 	}
 
 	test_keys = getenv("NUGEDIT_KEYS");
+	/* NUGEDIT_KEYTIMES=FILE: when each key arrives, in ms (for timing) */
+	if (getenv("NUGEDIT_KEYTIMES"))
+		keytimes = open(getenv("NUGEDIT_KEYTIMES"), O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	for (;;) {
 		check_close();
+		if (typed && !GrQueueLength()) {
+			typed = 0;
+			ensure_visible();
+			refresh();
+		}
 		GrGetNextEventTimeout(&ev, test_keys ? 100 : focused && cur == anchor ? 530 : 0);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
@@ -2913,6 +2936,15 @@ int main(int argc, char **argv)
 				quit();
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
+			if (keytimes >= 0) {
+				struct timespec ts;
+				char t[16];
+				int ms;
+
+				clock_gettime(CLOCK_MONOTONIC, &ts);
+				ms = (int)(ts.tv_sec % 10000) * 1000 + (int)(ts.tv_nsec / 1000000);
+				write(keytimes, t, snprintf(t, sizeof(t), "%d\n", ms));
+			}
 			key(&ev.keystroke);
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:

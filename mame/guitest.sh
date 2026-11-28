@@ -7,7 +7,7 @@
 # (e.g. "-hard1 x.hd").
 cd "$(dirname "$0")"
 rm -f shot-*.pbm shot-*.png fdtest/.reset-done
-python3 serial-bridge.py --log serial.log --idle 600 --char-delay 0.005 "${@:2}" > bridge.out 2>&1 &
+python3 serial-bridge.py --log serial.log --idle 600 --char-delay ${BRIDGE_CHAR_DELAY:-0.005} "${@:2}" > bridge.out 2>&1 &
 BR=$!
 sleep 1
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy MACPLUS_IMAGE=../image.bin \
