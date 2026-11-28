@@ -6,11 +6,12 @@
 #                                  linux-plus-desktop-2.dsk: the Nano-X desktop,
 #                                  without networking (its kernel is ~700 KB
 #                                  smaller: that much more memory for programs)
-#   ./make-floppy.sh plus set   -> floppy/linux-plus-set.dsk (disk 1) and two
-#                                  disk 2s to choose from at boot:
-#                                  linux-plus-set-2-net.dsk (networking: SLIP on
-#                                  the printer port) and linux-plus-set-2-desktop.dsk
-#                                  (networking + the Nano-X desktop)
+#   ./make-floppy.sh plus set   -> floppy/linux-plus-set.dsk (disk 1) and
+#                                  linux-plus-set-2.dsk: networking (the
+#                                  EN/SC, SLIP on the printer port) and the Nano-X
+#                                  desktop with FrogSurf. (It had a networking-only
+#                                  disk 2 as well, with the command-line HFS
+#                                  tools: dropped, the desktop does it all.)
 #   ./make-floppy.sh mame [set] -> the same for MAME (its SCC clock differs)
 # "net" is another name for "set". The set's kernel has networking, which is
 # what puts it on two disks. SPLIT=<bytes> caps disk 1, to test the swap.
@@ -47,10 +48,8 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e N
   /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
   W=/home/build/work
   if [ -n "$NET" ]; then
-    /scripts/mkimage.sh $W/rootfs-net /out/image-net.bin
     /scripts/mkimage.sh $W/rootfs-desktop /out/image.bin
-    /floppy/build.sh net=/out/image-net.bin desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
-    rm -f /out/image-net.bin
+    /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   elif [ -n "$DESK" ]; then
     /scripts/mkimage.sh $W/rootfs-desk /out/image.bin
     /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
@@ -60,7 +59,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e N
   fi'
 cd floppy
 if [ -n "$NET" ]; then
-  STREAMS="--stream net,NETWORKING,build/stream-net.bin --stream desktop,DESKTOP,build/stream-desktop.bin"
+  STREAMS="--stream desktop,DESKTOP,build/stream-desktop.bin"
 elif [ -n "$DESK" ]; then
   STREAMS="--stream desktop,DESKTOP,build/stream-desktop.bin"
 else

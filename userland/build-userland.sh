@@ -91,9 +91,9 @@ export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
-# The two-disk set: the networking disk 2 has the root above, the desktop
-# disk 2 the same plus Nano-X (desktop/build-desktop.sh). /etc/disk2 says
-# which one booted.
+# The networking set's disk 2: the root above (rootfs-net: no longer a
+# disk of its own) plus Nano-X (desktop/build-desktop.sh), as rootfs-desktop.
+# /etc/disk2 says which kind booted.
 if [ -n "$NET" ]; then
   /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
   echo net > $R/etc/disk2
