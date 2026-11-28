@@ -28,10 +28,10 @@ index 000000000..47d4f25f2
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..f12747cfc
+index 000000000..b9020ee87
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,358 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -95,6 +95,8 @@ index 000000000..f12747cfc
 +		macplus_ticks_lost += wraps - 1;
 +}
 +
++void (*macplus_vbl_hook)(void);
++
 +static irqreturn_t macplus_via_isr(int irq, void *dev_id)
 +{
 +	u8 ifr = VIA_IFR & VIA_IER & 0x7f;
@@ -111,8 +113,11 @@ index 000000000..f12747cfc
 +		macplus_kbd_interrupt();	/* SR access clears the flag */
 +	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
 +		macplus_prof_sample();
-+	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1))
++	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1)) {
 +		macplus_mouse_vbl();		/* clears the flag */
++		if (macplus_vbl_hook)
++			macplus_vbl_hook();
++	}
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
 +	/* Anything else that got enabled by accident: clear and ignore. */
@@ -604,10 +609,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..70e1d550a
+index 000000000..1ad4cb45a
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,897 @@
+@@ -0,0 +1,925 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -645,6 +650,10 @@ index 000000000..70e1d550a
 +#include <linux/workqueue.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
++
++/* config.c: called at each vertical blank (asm/macplus.h; not included
++ * here, its register names would clash with the 8390's) */
++extern void (*macplus_vbl_hook)(void);
 +
 +/* ---- the NCR 5380 (reads at 0x580000 + 16n, writes one byte up) ---- */
 +
@@ -1075,6 +1084,7 @@ index 000000000..70e1d550a
 +	unsigned long tx_start;
 +	u8 next;			/* the next packet's page */
 +	bool up;
++	unsigned long hot_until;	/* traffic lately: checked each frame */
 +};
 +
 +/* Remote read of n bytes at buffer address 'at' */
@@ -1276,8 +1286,27 @@ index 000000000..70e1d550a
 +			udelay(300);
 +		}
 +	}
-+	/* every tick; at once again while packets keep coming */
++	if (busy)
++		e->hot_until = jiffies + HZ / 2;
++	/* every tick; at once again while packets keep coming (and, with
++	 * traffic lately, at each vertical blank: ensc_vbl) */
 +	schedule_delayed_work(&e->work, busy && !skb ? 0 : 1);
++}
++
++/*
++ * The vertical blank (60 a second, while the desktop's up): with traffic
++ * in the last half second, look now rather than at the next tick (25 a
++ * second). A TCP download waits for each next segment, so a tick's wait
++ * was paid again and again; idle, the 5380 isn't bothered more.
++ */
++static struct ensc *ensc_vbl_dev;
++
++static void ensc_vbl(void)
++{
++	struct ensc *e = ensc_vbl_dev;
++
++	if (e && e->up && time_before(jiffies, e->hot_until))
++		mod_delayed_work(system_wq, &e->work, 0);
 +}
 +
 +static netdev_tx_t ensc_start_xmit(struct sk_buff *skb, struct net_device *dev)
@@ -1303,6 +1332,8 @@ index 000000000..70e1d550a
 +	ensc_chip_init(e);
 +	e->up = true;
 +	netif_start_queue(dev);
++	ensc_vbl_dev = e;
++	macplus_vbl_hook = ensc_vbl;
 +	schedule_delayed_work(&e->work, 0);
 +	return 0;
 +}
@@ -1313,6 +1344,8 @@ index 000000000..70e1d550a
 +
 +	netif_stop_queue(dev);
 +	e->up = false;
++	macplus_vbl_hook = NULL;
++	ensc_vbl_dev = NULL;
 +	cancel_delayed_work_sync(&e->work);
 +	wreg(CR, CR_STP | CR_RD2);
 +	if (e->tx_skb) {
@@ -4443,10 +4476,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..3f0977c60
+index 000000000..7287b3ff7
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,131 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -4559,6 +4592,8 @@ index 000000000..3f0977c60
 +void macplus_kbd_interrupt(void);
 +extern void (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7 */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
++/* at each vertical blank (while the mouse is open: the desktop), irq context */
++extern void (*macplus_vbl_hook)(void);
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
