@@ -668,9 +668,12 @@ static void load_win(Win *w)
 
 		if (!d)
 			return;
-		/* in a bin folder, the links are BusyBox's programs */
+		/* in a bin folder, the links are BusyBox's programs; in /apps,
+		 * the desktop's (following each, to stat what it's a link to,
+		 * was ~15 ms a link: most of opening /apps) */
 		int bindir = !strcmp(w->path, "/bin") || !strcmp(w->path, "/sbin") ||
-			     !strcmp(w->path, "/usr/bin") || !strcmp(w->path, "/usr/sbin");
+			     !strcmp(w->path, "/usr/bin") || !strcmp(w->path, "/usr/sbin") ||
+			     !strcmp(w->path, "/apps");
 
 		while ((de = readdir(d))) {
 			int kind;
