@@ -498,24 +498,25 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..d0b500a 100755
+index 70ef4c7..bce8938 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
-@@ -72,6 +72,13 @@
+@@ -72,6 +72,14 @@
  #define stdcol 80
  #define stdrow 25
  #define KBDBUF 1024
 +#elif NUGGET
 +/* Mac Plus: 64x20 to start (up to 80x23 fits the 342-line screen with
 + * the caption and the grow strip); the read buffer is on the stack, which
-+ * is 8 KB (flthdr -s in Makefile.nugget) */
++ * is 8 KB (flthdr -s in Makefile.nugget). (No more comes at once: the
++ * kernel's tty buffers are 1 KB, CONFIG_BASE_SMALL.) */
 +#define stdcol 64
 +#define stdrow 20
 +#define KBDBUF 1024
  #else
  #define stdcol 80
  #define stdrow 50
-@@ -96,6 +103,106 @@ GR_SCREEN_INFO si;              /* screen info */
+@@ -96,6 +104,106 @@ GR_SCREEN_INFO si;              /* screen info */
  GR_FONT_INFO fi;                /* Font Info */
  
  #define fonh fi.height
@@ -622,7 +623,19 @@ index 70ef4c7..d0b500a 100755
  #define fonw fi.maxwidth
  
  GR_WINDOW_INFO wi;
-@@ -200,7 +307,11 @@ void
+@@ -156,6 +264,11 @@ void    usage(void);
+ int     do_special_key(unsigned char *buffer, int key, int modifiers);
+ int     do_special_key_ansi(unsigned char *buffer, int key, int modifiers);
+ void    pos_xaxis(int c);       /* cursor position x axis for ansi */
++/* a printable character in the last column: the wrap waits for the next
++ * one (as xterm's does), so a line exactly as wide as the window, then its
++ * newline, isn't a line and a blank one. Anything that moves the cursor
++ * drops it. */
++static int wrapnext;
+ void    pos_yaxis(int c);       /* cursor position x axis for ansi */
+ void    rendition(int escvalue);
+ 
+@@ -200,7 +313,11 @@ void
  show_cursor(void)
  {
      GrSetGCMode(gc1, GR_MODE_XOR);
@@ -634,7 +647,7 @@ index 70ef4c7..d0b500a 100755
      GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
      GrSetGCForeground(gc1, gi.foreground);
      GrSetGCMode(gc1, GR_MODE_COPY);
-@@ -224,6 +335,40 @@ hide_cursor(void)
+@@ -224,6 +341,64 @@ hide_cursor(void)
      }
  }
  
@@ -651,15 +664,39 @@ index 70ef4c7..d0b500a 100755
 +static void
 +jump_scroll(const unsigned char *b, int n)
 +{
-+    int i, lines = 0, s;
++    int i, lines = 0, s, x = curx, wn = wrapnext;
 +
 +    if (escstate || scrolltop != 0 || scrollbottom != row)
 +        return;
++    /* (as esc0 will move the cursor: wrapped lines scroll too -- each was
++     * a copy of the whole window's buffer, one line at a time) */
 +    for (i = 0; i < n; i++) {
-+        if (b[i] == '\n')
++        unsigned char c = b[i];
++
++        if (c == '\n') {
 +            lines++;
-+        else if (b[i] == 27)
++            wn = 0;
++        } else if (c == '\r') {
++            x = 0;
++            wn = 0;
++        } else if (c == 27)
 +            return;
++        else if (c == 8 || c == 9) {
++            wn = 0;
++            x = c == 8 ? (x ? x - 1 : 0) : (((x >> 3) + 1) << 3);
++            if (x >= col)
++                x = col - 1;
++        } else if (c >= 32 && c != 127) {
++            if (wn) {
++                lines++;
++                x = 0;
++                wn = 0;
++            }
++            if (++x >= col) {
++                x = col - 1;
++                wn = wrap;
++            }
++        }
 +    }
 +    s = cury + lines - (scrollbottom - 1);     /* lines it will scroll */
 +    if (s > cury - scrolltop)
@@ -675,7 +712,60 @@ index 70ef4c7..d0b500a 100755
  void
  vscrollup(int lines)
  {
-@@ -1143,6 +1288,75 @@ init(void)
+@@ -510,6 +685,7 @@ esc1(unsigned char c)
+ void
+ pos_xaxis(int c)
+ {
++    wrapnext = 0;
+     curx = c & colmask;
+     if (curx >= col)
+         curx = col - 1;
+@@ -520,6 +696,7 @@ pos_xaxis(int c)
+ void
+ pos_yaxis(int c)
+ {
++    wrapnext = 0;
+     cury = c & rowmask;
+     if (cury >= scrollbottom)
+         cury = scrollbottom - 1;
+@@ -1065,6 +1242,7 @@ esc0(unsigned char c)
+ 
+     case 27:                   /* escape */
+         sflush();
++        wrapnext = 0;
+         semicolonflag = 0;
+         escstate = 1;
+         break;
+@@ -1073,16 +1251,21 @@ esc0(unsigned char c)
+         break;
+ 
+     default:                   /* any printable char */
++        if (wrapnext) {
++            wrapnext = 0;
++            sflush();
++            curx = 0;
++            if (++cury >= scrollbottom) {
++                vscrollup(1);
++                cury = scrollbottom - 1;
++            }
++        }
+         sadd(c);
+         if (++curx >= col) {
+             sflush();
+-            if (!wrap)
+-                curx = col - 1;
+-            else {
+-                curx = 0;
+-                if (++cury >= scrollbottom)
+-                    vscrollup(1);
+-            }
++            curx = col - 1;
++            if (wrap)
++                wrapnext = 1;
+         }
+         break;
+     }
+@@ -1143,6 +1326,75 @@ init(void)
      escstate = 0;
  }
  
@@ -751,7 +841,7 @@ index 70ef4c7..d0b500a 100755
  /*
   * general code...
   */
-@@ -1161,9 +1375,33 @@ term(void)
+@@ -1161,10 +1413,33 @@ term(void)
          write(termfd, startprogram, strlen(startprogram));
          write(termfd, "\r", 1);
      }
@@ -766,6 +856,7 @@ index 70ef4c7..d0b500a 100755
      while (42) {
          if (havefocus)
              draw_cursor();
+-
 +#if NUGGET
 +        /* show the lines drawn into the buffer since last time */
 +        if (dirty_bottom > dirty_top) {
@@ -782,10 +873,10 @@ index 70ef4c7..d0b500a 100755
 +            output_sent = 0;
 +        }
 +#endif
- 
          GrGetNextEvent(&wevent);
  
-@@ -1205,6 +1443,10 @@ term(void)
+         switch (wevent.type) {
+@@ -1205,6 +1480,10 @@ term(void)
               */
              if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                  hide_cursor();
@@ -796,7 +887,7 @@ index 70ef4c7..d0b500a 100755
              break;
  
          case GR_EVENT_TYPE_EXPOSURE:
-@@ -1219,6 +1461,10 @@ term(void)
+@@ -1219,6 +1498,10 @@ term(void)
                  break;          /* wait until mapped before reading */
              hide_cursor();
              if ((in = read(termfd, buf, sizeof(buf))) > 0) {
@@ -807,7 +898,7 @@ index 70ef4c7..d0b500a 100755
                  for (l = 0; l < in; l++) {
                      printc(buf[l]);
                  }
-@@ -1704,8 +1950,17 @@ main(int argc, char **argv)
+@@ -1704,8 +1987,17 @@ main(int argc, char **argv)
      GrGetFontInfo(regFont, &fi);
      winw = col * fi.maxwidth;
      winh = row * fi.height;
@@ -825,7 +916,7 @@ index 70ef4c7..d0b500a 100755
  
      GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
                     GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
-@@ -1763,10 +2018,13 @@ main(int argc, char **argv)
+@@ -1763,10 +2055,13 @@ main(int argc, char **argv)
       * everything seems to work correctly...). Unlike putenv(), setenv()
       * allocates also the given string not just a pointer.
       */
@@ -839,7 +930,7 @@ index 70ef4c7..d0b500a 100755
  #endif
  
      /* create pty, SIGCHLD handler set afterwards in case of grantpt() called */
-@@ -1802,7 +2060,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+@@ -1802,7 +2097,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -849,7 +940,7 @@ index 70ef4c7..d0b500a 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +2072,23 @@ term_init(void)
+@@ -1813,14 +2109,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -874,7 +965,7 @@ index 70ef4c7..d0b500a 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +2100,14 @@ again:
+@@ -1832,14 +2137,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
@@ -1530,10 +1621,10 @@ index c389e46..39f4e0e 100644
  #if MW_FEATURE_PALETTE
  /**
 diff --git a/src/engine/devfont.c b/src/engine/devfont.c
-index f074087..35232e6 100644
+index f074087..8fd680f 100644
 --- a/src/engine/devfont.c
 +++ b/src/engine/devfont.c
-@@ -560,6 +560,65 @@ GdText(PSD psd, PMWFONT pfont, MWCOORD x, MWCOORD y, const void *str, int cc,MWT
+@@ -560,6 +560,99 @@ GdText(PSD psd, PMWFONT pfont, MWCOORD x, MWCOORD y, const void *str, int cc,MWT
  		FREEA(buf);
  }
  
@@ -1554,7 +1645,10 @@ index f074087..35232e6 100644
 +	int i, r, pitch = psd->pitch, fg = gr_foreground & 1;
 +	unsigned char *line;
 +
-+	if (psd->bpp != 1 || psd->pitch * 8 != psd->xvirtres || cc > 128 ||
++	/* (rows at least as wide as the surface -- not only the screen: a
++	 * buffered window's 510 pixels have rows of 512, as nxterm's. The
++	 * bits written are the text's, all inside it, so inside the rows) */
++	if (psd->bpp != 1 || psd->pitch * 8 < psd->xvirtres || cc > 128 ||
 +	    pfont->fontprocs->encoding == MWTF_UC16)
 +		return FALSE;
 +	for (i = 0; i < cc; i++) {
@@ -1566,6 +1660,37 @@ index f074087..35232e6 100644
 +	if (gr_usebg)
 +		psd->FillRect(psd, x, y, x + width - 1, y + height - 1, gr_background);
 +	line = psd->addr + y * pitch;
++	/*
++	 * Black text in glyphs at most 9 wide (the terminal's and the editor's
++	 * fixed fonts): a glyph's row then always lies in 2 bytes. A glyph at a
++	 * time down its rows: its shift and place worked out once, not once a
++	 * row, and 2 bytes to touch, not 3 (half the time of the loop below).
++	 */
++	if (fg) {
++		for (i = 0; i < cc && w[i] <= 9; i++)
++			;
++		if (i == cc) {
++			int bit = x;
++
++			for (i = 0; i < cc; bit += w[i], i++) {
++				const MWIMAGEBITS *b = bits[i];
++				unsigned char *p = line + (bit >> 3);
++				int sh = bit & 7;
++
++				for (r = 0; r < height; r++, p += pitch) {
++					unsigned short v = b[r];
++
++					if (v) {
++						v >>= sh;
++						p[0] |= v >> 8;
++						if (v & 0xff)
++							p[1] |= v;
++					}
++				}
++			}
++			return TRUE;
++		}
++	}
 +	for (r = 0; r < height; r++, line += pitch) {
 +		int bit = x;
 +
@@ -1599,7 +1724,7 @@ index f074087..35232e6 100644
  /*
   * Draw ASCII or MWTF_UC16 text using COREFONT type font (buitin, PCF, FNT)
   */
-@@ -615,6 +674,13 @@ gen_drawtext(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y,
+@@ -615,6 +708,13 @@ gen_drawtext(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y,
  	/* pre-clip entire text area for speed*/
  	switch (clip = GdClipArea(psd, x, y, x + width - 1, y + height - 1)) {
  	case CLIP_VISIBLE:
