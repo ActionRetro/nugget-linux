@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..8e072bbe5
+index 000000000..11d09a3f3
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,733 @@
+@@ -0,0 +1,806 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -1245,6 +1245,52 @@ index 000000000..8e072bbe5
 +
 +/* ---- finding it ---- */
 +
++/*
++ * An 8390 at ensc_id? Stopped, its ISR says reset (0x80) and its CR reads
++ * back. Its station address: the page 1 registers (loaded at power-up?),
++ * else the first bytes of its memory (an NE2000's address PROM is there).
++ * What's read is shown, to learn the adapter from.
++ */
++static bool __init ensc_is_8390(u8 *mac)
++{
++	u8 cr, isr, par[6], mem[32];
++	int i;
++
++	wreg(CR, CR_STP | CR_RD2);
++	mdelay(5);
++	cr = rreg(CR);
++	isr = rreg(ISR);
++	pr_info("ensc: ID %d, 8390 stopped: CR %02x ISR %02x\n", ensc_id, cr, isr);
++	if ((cr & 0x3f) != (CR_STP | CR_RD2) || !(isr & ISR_RST))
++		return false;
++	wreg(CR, CR_PS0 | CR_STP | CR_RD2);
++	for (i = 0; i < 6; i++)
++		par[i] = rreg(PAR0 + i);
++	wreg(CR, CR_STP | CR_RD2);
++	pr_info("ensc: station address registers: %pM\n", par);
++	/* (remote DMA needs the chip started, in loopback, byte-wide) */
++	wreg(DCR, 0x48);
++	wreg(TCR, 0x02);
++	wreg(CR, CR_STA | CR_RD2);
++	memset(mem, 0, sizeof(mem));
++	ensc_read_mem(0, mem, sizeof(mem));
++	wreg(CR, CR_STP | CR_RD2);
++	print_hex_dump(KERN_INFO, "ensc: memory 0: ", DUMP_PREFIX_NONE, 16, 1,
++		       mem, sizeof(mem), false);
++	if (is_valid_ether_addr(par))
++		memcpy(mac, par, 6);
++	else if (is_valid_ether_addr(mem))
++		memcpy(mac, mem, 6);
++	else {
++		/* an NE2000's PROM, byte-wide: each byte twice */
++		for (i = 0; i < 6; i++)
++			mac[i] = mem[2 * i];
++		if (!is_valid_ether_addr(mac) || mem[0] != mem[1])
++			memset(mac, 0, 6);
++	}
++	return true;
++}
++
 +static const char asante[] = "Asante Technologies, Inc.";
 +
 +static int __init ensc_probe(void)
@@ -1253,7 +1299,8 @@ index 000000000..8e072bbe5
 +	struct net_device *dev;
 +	struct ensc *e;
 +	u8 *blk, mac[6];
-+	int id, got, st, model = 0, shift = 0;
++	int id, got, st, model = 0, shift = 0, r;
++	bool have_mac = false, inq_ok = true;
 +
 +	blk = kmalloc(512, GFP_KERNEL);
 +	if (!blk)
@@ -1262,6 +1309,7 @@ index 000000000..8e072bbe5
 +	for (id = 6; id >= 0; id--) {
 +		int k;
 +
++		inq_ok = true;
 +		memset(blk, 0, 512);
 +		st = scsi_cmd(id, read0, 6, blk, 512, &got);
 +		if (st == -ENODEV)
@@ -1296,12 +1344,30 @@ index 000000000..8e072bbe5
 +				}
 +			}
 +			memset(iq, 0, sizeof(iq));
-+			if (scsi_cmd(id, inq, 6, iq, 36, &gi) >= 0)
++			r = scsi_cmd(id, inq, 6, iq, 36, &gi);
++			inq_ok = r >= 0;
++			if (r >= 0)
 +				pr_info("ensc: INQUIRY: type %02x, \"%.8s\" \"%.16s\" \"%.4s\" (%d bytes)\n",
 +					iq[0], iq + 8, iq + 16, iq + 32, gi);
++			else
++				pr_info("ensc: INQUIRY failed (%d)\n", r);
 +		}
-+		if (k + sizeof(asante) - 1 > 512)
++		if (k + sizeof(asante) - 1 > 512) {
++			/* no identity: is it an 8390, spoken to Asante's way?
++			 * (only something that doesn't even answer INQUIRY,
++			 * as the EN/SC doesn't: a disk would, and 0xc0-0xdf are
++			 * vendor commands, who knows what to a disk) */
++			if (inq_ok)
++				continue;
++			ensc_id = id;
++			if (ensc_is_8390(mac)) {
++				model = 1;
++				have_mac = true;
++				break;
++			}
++			ensc_id = -1;
 +			continue;
++		}
 +		shift = k - 0x151;
 +		if (shift)
 +			pr_info("ensc: its identity is at 0x%x, not 0x151: shifted %d\n", k, shift);
@@ -1317,9 +1383,11 @@ index 000000000..8e072bbe5
 +		return -ENODEV;
 +	}
 +	ensc_id = id;
-+	memcpy(mac, blk + 0x100 + shift, 6);
-+	if (mac[3] == 0x40 && mac[4] > 0xdf)	/* (as Asante's driver) */
-+		mac[3] = 0x43;
++	if (!have_mac) {
++		memcpy(mac, blk + 0x100 + shift, 6);
++		if (mac[3] == 0x40 && mac[4] > 0xdf)	/* (as Asante's driver) */
++			mac[3] = 0x43;
++	}
 +	kfree(blk);
 +
 +	dev = alloc_etherdev(sizeof(struct ensc));
@@ -1329,7 +1397,12 @@ index 000000000..8e072bbe5
 +	e->dev = dev;
 +	spin_lock_init(&e->lock);
 +	INIT_DELAYED_WORK(&e->work, ensc_work);
-+	eth_hw_addr_set(dev, mac);
++	if (is_valid_ether_addr(mac))
++		eth_hw_addr_set(dev, mac);
++	else {
++		eth_hw_addr_random(dev);
++		pr_info("ensc: no Ethernet address found: a random local one\n");
++	}
 +	dev->netdev_ops = &ensc_ops;
 +	dev->watchdog_timeo = 2 * HZ;
 +	if (register_netdev(dev)) {
