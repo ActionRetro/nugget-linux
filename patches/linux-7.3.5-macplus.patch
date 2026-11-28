@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..cce24d6c7
+index 000000000..e16ae0c8c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,828 @@
+@@ -0,0 +1,871 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -921,6 +921,48 @@ index 000000000..cce24d6c7
 +	ensc_reg(r, &v, true);
 +}
 +
++/*
++ * After a block's bytes the real EN/SC keeps the bus (register commands
++ * let it go at once): whatever phases it goes on to are taken, by hand,
++ * until it does -- and shown, the first time, to learn what they are.
++ */
++static void ensc_drain(bool out)
++{
++	static bool told;
++	char seen[64];
++	unsigned long end = jiffies + HZ / 4;
++	int n = 0, len = 0;
++
++	seen[0] = 0;
++	while (S_RD(R_CSB) & CSB_BSY) {
++		u8 csb = S_RD(R_CSB), ph, b = 0;
++
++		if (!(csb & CSB_REQ)) {
++			if (time_after(jiffies, end))
++				break;
++			cpu_relax();
++			continue;
++		}
++		ph = (csb & CSB_PHASE) >> 2;
++		S_WR(W_TCR) = ph;
++		if (ph & TCR_IO) {
++			if (byte_in(&b))
++				break;
++		} else if (byte_out(ph == (4 | TCR_CD) ? 0x08 : 0))
++			break;
++		if (len < (int)sizeof(seen) - 8)
++			len += snprintf(seen + len, sizeof(seen) - len, " %d:%02x", ph, b);
++		n++;
++		end = jiffies + HZ / 4;
++	}
++	if ((n || (S_RD(R_CSB) & CSB_BSY)) && !told) {
++		told = true;
++		pr_info("ensc: after a block %s it went on for %d byte%s (phase:byte)%s%s\n",
++			out ? "out" : "in", n, n == 1 ? "" : "s", seen,
++			S_RD(R_CSB) & CSB_BSY ? ", still busy" : ", then let go");
++	}
++}
++
 +/* The data port: n bytes in (0xE8) or out (0xE0), a byte each DRQ */
 +static int ensc_block(u8 *p, int n, bool out)
 +{
@@ -972,8 +1014,9 @@ index 000000000..cce24d6c7
 +	local_irq_save(flags);
 +	S_WR(W_MR) = 0;
 +	S_WR(W_ICR) = 0;
-+	bus_release();
 +	local_irq_restore(flags);
++	ensc_drain(out);
++	bus_release();
 +	return 0;
 +bad:
 +	bus_reset();
