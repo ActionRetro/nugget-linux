@@ -1337,7 +1337,7 @@ index 818c99e..9f8b161 100644
  	NULL,		/* BlitCopyRGBA8888*/
  	NULL,		/* BlitSrcOverRGBA8888*/
 diff --git a/src/drivers/kbd_tty.c b/src/drivers/kbd_tty.c
-index 3da63c9..178a0dc 100644
+index 3da63c9..8e91907 100644
 --- a/src/drivers/kbd_tty.c
 +++ b/src/drivers/kbd_tty.c
 @@ -13,6 +13,9 @@
@@ -1350,7 +1350,7 @@ index 3da63c9..178a0dc 100644
  #include "device.h"
  
  #define DEBUG_ESCAPE_SEQUENCES	0
-@@ -119,13 +122,44 @@ TTY_Close(void)
+@@ -119,14 +122,104 @@ TTY_Close(void)
  /*
   * Return the possible modifiers for the keyboard.
   */
@@ -1393,15 +1393,101 @@ index 3da63c9..178a0dc 100644
  	if (curmodifiers)
  		*curmodifiers = 0;
 +#endif
++}
++
++#if NUGGET
++/*
++ * The tty's bytes, through a buffer: one read() takes all that's waiting
++ * (a key, or a burst), and a short read means the tty is empty, so the
++ * next key isn't looked for with a read that comes back with nothing --
++ * the server asked again after every key (while GsCheckKeyboardEvent()),
++ * two reads a key at ~2 ms each. first: the start of a key (may say "none
++ * now" without a read); else the rest of an escape sequence.
++ */
++static unsigned char rb[32];
++static int rbn, rbi, rb_empty;
++
++static int
++tty_read(unsigned char *d, int n, int first)
++{
++	int k = 0;
++
++	if (rbi == rbn) {
++		if (first && rb_empty) {
++			rb_empty = 0;
++			errno = EAGAIN;
++			return -1;
++		}
++		rbi = 0;
++		rbn = read(fd, rb, sizeof(rb));
++		if (rbn <= 0) {
++			k = rbn;
++			rbn = 0;
++			return k;
++		}
++		rb_empty = rbn < (int)sizeof(rb);
++	}
++	while (k < n && rbi < rbn)
++		d[k++] = rb[rbi++];
++	return k;
  }
++#endif
++
++#if NUGGET
++/*
++ * "No key" while bytes are still in rb (an unknown or partial escape
++ * sequence) must look at them now: select() only sees the tty, which
++ * may be empty, and they'd wait for the next key.
++ */
++static int TTY_Read1(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode);
++
++static int
++TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
++{
++	int r;
++
++	do
++		r = TTY_Read1(kbuf, modifiers, scancode);
++	while (r == 0 && rbi < rbn);
++	return r;
++}
++#define TTY_Read TTY_Read1
++#endif
  
  /*
-@@ -370,7 +404,11 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
+  * This reads one keystroke from the keyboard, and the current state of
+@@ -147,7 +240,11 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
+ 	int	cc;			/* characters read */
+ 	MWKEY mwkey;
+ 
++#if NUGGET
++	cc = tty_read(buf + buflen, 1, 1);
++#else
+ 	cc = read(fd, buf + buflen, 1);
++#endif
+ 	if ((cc < 0) && (errno != EINTR) && (errno != EAGAIN)) {
+ 		return KBD_FAIL;
+ 	}
+@@ -170,7 +267,11 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
+ 		if (buflen < 3) {
+ 			/* Need more characters - escape sequences are 3+ chars */
+ 			do {
++#if NUGGET
++				cc = tty_read(buf + buflen, 3 - buflen, 0);
++#else
+ 				cc = read(fd, buf + buflen, 3 - buflen);
++#endif
+ #if ELKS
+ 				if (cc == 0 && buflen == 1) {   /* allow lone ESC -> ESC */
+ 					buflen = 0;
+@@ -370,7 +471,13 @@ TTY_Read(MWKEY *kbuf, MWKEYMOD *modifiers, MWSCANCODE *scancode)
  #endif
  out:
  	*kbuf = mwkey;		/* no translation*/
 +#if NUGGET
-+	*modifiers = tty_shiftstate();
++	/* (a printable character says its own shift, and Command and Option
++	 * keys don't come as these: no ioctl for them, the most typed) */
++	*modifiers = mwkey > ' ' && mwkey < 127 ? 0 : tty_shiftstate();
 +#else
  	*modifiers = 0;		/* no modifiers*/
 +#endif

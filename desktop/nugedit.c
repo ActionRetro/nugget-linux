@@ -204,6 +204,9 @@ static int room(int n)
 	return 1;
 }
 
+/* changes with the text (for layout's memory, below) */
+static unsigned text_gen;
+
 static int raw_ins(int p, const char *s, int n)
 {
 	if (!room(n))
@@ -211,6 +214,7 @@ static int raw_ins(int p, const char *s, int n)
 	gap_to(p);
 	memcpy(buf + g0, s, n);
 	g0 += n;
+	text_gen++;
 	return 1;
 }
 
@@ -218,6 +222,7 @@ static void raw_del(int p, int n)
 {
 	gap_to(p);
 	g1 += n;
+	text_gen++;
 }
 
 static void copy_out(int p, int n, char *d)
@@ -552,13 +557,35 @@ static struct {
 static int caret_on, caret_x, caret_y;
 static int thumb_drawn = -2;
 
+/*
+ * The rows from top. Remembered: typing laid them out twice a key (to
+ * keep the caret in view, then to draw), walking the text a character at
+ * a time each time; the same top, text and size give the same rows.
+ */
+static int lay_top = -1, lay_cols, lay_rows;
+static unsigned lay_gen;
+
 static void layout(void)
 {
 	int r;
 
+	if (top == lay_top && text_gen == lay_gen && cols == lay_cols && rows == lay_rows)
+		return;
 	starts[0] = top;
 	for (r = 0; r < rows; r++)
 		starts[r + 1] = after(starts[r]);
+	lay_top = top;
+	lay_gen = text_gen;
+	lay_cols = cols;
+	lay_rows = rows;
+}
+
+/* top, moved to the start of its row (already is, if layout just used it) */
+static void fix_top(void)
+{
+	if (top == lay_top && text_gen == lay_gen && cols == lay_cols)
+		return;
+	top = line_start_of(top);
 }
 
 /* the row (on the screen) the insertion point p is on, or -1 */
@@ -649,6 +676,26 @@ static void draw_row(int r)
 	if (shown[r].valid && shown[r].n == n && shown[r].c0 == c0 && shown[r].c1 == c1 &&
 	    !memcmp(shown[r].t, t, n))
 		return;
+	/*
+	 * No selection, now or before: draw from the first character that
+	 * differs (typing at the end of a line changes one or two), and
+	 * white only where the old text went further.
+	 */
+	if (shown[r].valid && !c0 && !c1 && !shown[r].c0 && !shown[r].c1) {
+		int k = 0, m = shown[r].n < n ? shown[r].n : n;
+
+		while (k < m && shown[r].t[k] == t[k])
+			k++;
+		row_text(k, y, t + k, n - k, 0);
+		if (shown[r].n > n) {
+			fg(WHITE);
+			GrFillRect(win, gc, n * FW, y, (shown[r].n - n) * FW, FH);
+			fg(BLACK);
+		}
+		shown[r].n = n;
+		memcpy(shown[r].t + k, t + k, n - k);
+		return;
+	}
 	if (c0 == c1) {
 		row_text(0, y, t, n, 0);
 	} else {
@@ -748,7 +795,7 @@ static void refresh(void)
 	caret(0);
 	if (top > LEN)
 		top = LEN;
-	top = line_start_of(top);
+	fix_top();
 	layout();
 	if (shown_top >= 0 && top != shown_top) {
 		for (k = 1; k < rows && starts[k] != shown_top; k++)
@@ -789,7 +836,7 @@ static void ensure_visible(void)
 
 	if (top > LEN)
 		top = LEN;
-	top = line_start_of(top);
+	fix_top();
 	layout();
 	if (row_of(cur) >= 0)
 		return;
@@ -818,6 +865,7 @@ static void scroll_rows(int n)
 		n++;
 	}
 	top = starts[0];
+	lay_top = -1;		/* (starts changed here, not by layout) */
 	refresh();
 }
 
@@ -1448,6 +1496,7 @@ static int load_file(const char *path, const char *name)
 	cap = nc;
 	g0 = n;
 	g1 = cap;
+	text_gen++;
 	cur = anchor = top = 0;
 	forget_all();
 	saved_at = 0;
@@ -2131,6 +2180,7 @@ static void new_doc(void)
 	buf = malloc(cap = 1024);
 	g0 = 0;
 	g1 = cap;
+	text_gen++;
 	cur = anchor = top = 0;
 	forget_all();
 	saved_at = 0;
@@ -2855,6 +2905,7 @@ int main(int argc, char **argv)
 	buf = malloc(cap = 1024);
 	g0 = 0;
 	g1 = cap;
+	text_gen++;
 	saved_at = 0;
 
 	/* 64 columns by 20 rows to start with */

@@ -6054,7 +6054,7 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
 diff --git a/fs/pipe.c b/fs/pipe.c
-index 61806a013..c0bbed559 100644
+index 61806a013..217aae04b 100644
 --- a/fs/pipe.c
 +++ b/fs/pipe.c
 @@ -111,6 +111,34 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
@@ -6137,6 +6137,31 @@ index 61806a013..c0bbed559 100644
  }
  
  static void anon_pipe_buf_release(struct pipe_inode_info *pipe,
+@@ -483,8 +511,15 @@ static ssize_t
+ fifo_pipe_read(struct kiocb *iocb, struct iov_iter *to)
+ {
+ 	int ret = anon_pipe_read(iocb, to);
++#ifndef CONFIG_MACPLUS
++	/*
++	 * (Mac Plus: a FIFO's times aren't kept. Nano-X talks over FIFOs, two
++	 * reads and writes a key typed, and each stamp is 64-bit time math
++	 * and a dirtied inode: milliseconds on a 68000, for times nobody reads.)
++	 */
+ 	if (ret > 0)
+ 		file_accessed(iocb->ki_filp);
++#endif
+ 	return ret;
+ }
+ 
+@@ -679,7 +714,7 @@ static ssize_t
+ fifo_pipe_write(struct kiocb *iocb, struct iov_iter *from)
+ {
+ 	int ret = anon_pipe_write(iocb, from);
+-	if (ret > 0) {
++	if (!IS_ENABLED(CONFIG_MACPLUS) && ret > 0) {	/* (see fifo_pipe_read) */
+ 		struct file *filp = iocb->ki_filp;
+ 		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
+ 			int err = file_update_time(filp);
 diff --git a/fs/romfs/storage.c b/fs/romfs/storage.c
 index b57b3ffcb..533214bdf 100644
 --- a/fs/romfs/storage.c
