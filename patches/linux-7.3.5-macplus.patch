@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..e4ecb46b7
+index 000000000..cce24d6c7
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,825 @@
+@@ -0,0 +1,828 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -1324,6 +1324,9 @@ index 000000000..e4ecb46b7
 +	if (!blk)
 +		return -ENOMEM;
 +	bus_release();
++	/* a SCSI bus reset first, as Asante's driver and INIT do (SCSIReset):
++	 * the EN/SC may answer block 0 with its identity only after one */
++	bus_reset();
 +	for (id = 6; id >= 0; id--) {
 +		int k;
 +
