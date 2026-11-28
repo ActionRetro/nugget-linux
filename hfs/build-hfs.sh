@@ -15,7 +15,7 @@ cd $S
 SYS="--sysroot=$W/sysroot-bb"
 export CC="${CROSS}gcc" AR="${CROSS}ar" RANLIB="${CROSS}ranlib"
 export CFLAGS="$SYS -Os -m68000 -msep-data -fno-common -ffunction-sections -fdata-sections -DNUGGET=1 -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration"
-export LDFLAGS="$SYS -m68000 -msep-data -Wl,-elf2flt -Wl,--gc-sections -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"
+export LDFLAGS="$SYS -m68000 -msep-data -Wl,-elf2flt -Wl,-move-rodata -Wl,--gc-sections -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3"
 ./configure --host=m68k-linux --build=x86_64-linux --without-tcl --without-tk >/dev/null
 # (with floppysaver: an applet, sharing libhfs)
 make -s hfsutil CLIOBJS="hattrib.o hcd.o hcopy.o hdel.o hformat.o hls.o hmkdir.o hmount.o hpwd.o hrename.o hrmdir.o humount.o hvol.o floppysaver.o fsave.o" \
