@@ -52,7 +52,7 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 # Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
 # screen in static data, not on the stack.
 APPS = nxclock nxcalc nxmine nugedit nxterm nxdoubles
-BINS = bin/nano-X $(addprefix bin/,$(APPS)) bin/nxfiles
+BINS = bin/nano-X $(addprefix bin/,$(APPS)) bin/nxfiles bin/frogsurf
 
 all: $(BINS)
 
@@ -74,13 +74,21 @@ bin/nxfiles: demos/nanox/nxfiles.o demos/nanox/fsave.o demos/nanox/floppysaver.o
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 12288 $@ >/dev/null
 
+# FrogSurf (desktop/frogsurf): FrogFind's web browser; its page reader is
+# the C64 FrogSurf's own
+FROGSURF = $(addprefix demos/nanox/frogsurf/,nxfrogsurf.o fsp.o doc.o url.o)
+bin/frogsurf: $(FROGSURF) lib/libnano-X.a m68kmem.o
+	@mkdir -p bin
+	$(CC) $(LDFLAGS) -o $@ $^
+	$(FLTHDR) -s 8192 $@ >/dev/null
+
 bin/%: demos/nanox/%.o lib/libnano-X.a m68kmem.o
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 8192 $@ >/dev/null
 
 clean:
-	rm -f lib/*.a $(BINS) nanox/*.o engine/*.o drivers/*.o demos/nanox/*.o fonts/compiled/*.o
+	rm -f lib/*.a $(BINS) nanox/*.o engine/*.o drivers/*.o demos/nanox/*.o demos/nanox/frogsurf/*.o fonts/compiled/*.o
 
 # keep the demo objects (make deletes intermediate files otherwise)
 .SECONDARY:

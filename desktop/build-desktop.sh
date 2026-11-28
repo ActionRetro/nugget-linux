@@ -12,6 +12,7 @@ S=$W/nanox
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c $S/demos/nanox/
+mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/
 # the cursor the kernel draws, shared with the server (engine/devmouse.c)
@@ -20,6 +21,10 @@ cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
 make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR 2>&1 | grep -E "error|warning: implicit|undefined" || true
 for b in $S/bin/*; do
   [ -f "$b" ] && [ "${b%.gdb}" = "$b" ] || continue
+  # FrogSurf needs the network: only on the networking set's desktop disk
+  [ "${b##*/}" = frogsurf ] && [ -z "$NET" ] && continue
+  # ... where Landmine makes room for it (the root is held in RAM)
+  [ "${b##*/}" = nxmine ] && [ -n "$NET" ] && continue
   install -m 755 $b $R/bin/
 done
 install -m 755 /desktop/desktop $R/bin/desktop
@@ -33,6 +38,7 @@ ln -sf nxfiles $R/bin/floppysaver	# the command, as on the networking disk
 mkdir -p $R/apps
 for a in "Terminal:nxterm" "Clock:nxclock" "Calculator:nxcalc" "Landmine:nxmine" \
          "NugEdit:nugedit" "Doubles:nxdoubles" "FloppySaver:FloppySaver" "Quit Desktop:quitdesktop"; do
-  ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
+  [ -e "$R/bin/${a#*:}" ] && ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
 done
+[ -n "$NET" ] && ln -sf /bin/frogsurf "$R/apps/FrogSurf"
 ls -l $S/bin | grep -v gdb | awk 'NR>1 {printf "%s %s, ", $9, $5} END {print ""}'
