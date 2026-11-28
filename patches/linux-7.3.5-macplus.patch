@@ -2080,10 +2080,10 @@ index 000000000..764d24a5e
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..974545654
+index 000000000..660cce137
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,322 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Mac Plus floppy: the loops that must keep pace with the disk.
@@ -2138,6 +2138,8 @@ index 000000000..974545654
 +	movel	%sp@(40),%a3		/* slots */
 +	movel	%sp@(44),%a2		/* slotof */
 +	movel	%sp@(48),%d7		/* sectors still to store */
++	subql	#8,%sp			/* scratch for a header */
++	movel	%sp,%a4
 +	lea	Q6L,%a0
 +	tstb	Q7L
 +	movew	#IDLE_POLLS,%d4
@@ -2158,29 +2160,42 @@ index 000000000..974545654
 +	GETB
 +	cmpib	#0x96,%d0
 +	bnes	.Lthunt1
-+	subql	#1,%sp@(52)		/* a header: any left of the budget? */
++	subql	#1,%sp@(60)		/* a header: any left of the budget? */
 +	bmi	.Ltdone
++	/*
++	 * The header's bytes go to the scratch at %a4 as they come: between
++	 * two of them there's only a byte's time (125 clocks, less on a real
++	 * Plus, where the video takes RAM cycles), and working out the slot
++	 * here (a mulu) lost the next byte -- most headers came out bad. That
++	 * is done after, in the gap's sync bytes, where a byte lost is none
++	 * missed.
++	 */
 +	GETB				/* track */
-+	moveb	%d0,%d5
++	moveb	%d0,%a4@
 +	GETB				/* sector */
-+	moveq	#0,%d1
-+	moveb	%d0,%d1
-+	moveq	#0,%d3			/* (all of it: it's used as a word) */
-+	moveb	%a2@(0,%d1:w),%d3	/* its slot + 1, or 0 */
++	moveq	#0,%d5
++	moveb	%d0,%d5			/* (to clear its slotof later) */
++	tstb	%a2@(0,%d5:w)		/* wanted? */
 +	beq	.Lthunt0
-+	movew	%d3,%d1
++	moveb	%d0,%a4@(1)
++	GETB				/* side */
++	moveb	%d0,%a4@(2)
++	GETB				/* format */
++	moveb	%d0,%a4@(3)
++	GETB				/* checksum */
++	moveb	%d0,%a4@(4)
++	GETB				/* DE */
++	moveb	%d0,%a4@(5)
++	GETB				/* AA */
++	moveb	%d0,%a4@(6)
++	moveq	#0,%d1			/* now its slot: slotof[sector] - 1 */
++	moveb	%a2@(0,%d5:w),%d1
 +	subqw	#1,%d1
 +	mulu	#SLOT_LEN,%d1
 +	lea	%a3@(0,%d1:l),%a1
-+	moveb	%d5,%a1@+
-+	moveb	%d0,%a1@+
-+	moveq	#0,%d5
-+	moveb	%d0,%d5			/* the sector byte, to clear it later */
-+	moveq	#4,%d1			/* side, format, checksum, DE, AA */
-+.Lthdr:
-+	GETB
-+	moveb	%d0,%a1@+
-+	dbra	%d1,.Lthdr
++	movel	%a4@,%a1@+		/* (both even: slots, SLOT_LEN, the stack) */
++	movew	%a4@(4),%a1@+
++	moveb	%a4@(6),%a1@+
 +	moveq	#63,%d1			/* the data mark, close behind */
 +.Ltdm:
 +	GETB
@@ -2222,8 +2237,9 @@ index 000000000..974545654
 +	bras	.Ltout
 +9:	moveq	#1,%d0
 +.Ltout:
-+	movel	%sp@(56),%a1
++	movel	%sp@(64),%a1
 +	addl	%d6,%a1@
++	addql	#8,%sp
 +	moveml	%sp@+,%d2-%d7/%a2-%a4
 +	rts
 +
