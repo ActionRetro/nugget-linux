@@ -6,10 +6,7 @@
 # the Mac's own console: the server reads that keyboard.
 rm -f /tmp/.nano-X
 nano-X &
-server=$!
-# nxfiles waits for the server (NANOX_PID) and runs until Quit Desktop: it
-# writes out any Mac disks' changes first. Then the server goes, and with
-# it the apps.
-NANOX_PID=$server nxfiles
-kill $server 2>/dev/null
-wait
+# nxfiles waits for the server (NANOX_PID), runs until Quit Desktop (it
+# writes out any Mac disks' changes first), then stops the server, and with
+# it the apps. exec: this shell doesn't stay, waiting, the whole session.
+NANOX_PID=$! exec nxfiles

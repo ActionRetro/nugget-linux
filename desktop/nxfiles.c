@@ -3289,6 +3289,20 @@ static void bench_step(void)
 			bench_wid = wins[i].wid;
 }
 
+/*
+ * desktop starts the server, then becomes us (exec: no shell kept waiting
+ * the whole session, 40 KB or so): we stop the server when we're done.
+ */
+static pid_t server_pid;
+
+static void stop_server(void)
+{
+	if (server_pid > 0) {
+		kill(server_pid, SIGTERM);
+		waitpid(server_pid, NULL, 0);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	GR_EVENT ev;
@@ -3311,12 +3325,13 @@ int main(int argc, char **argv)
 	 * "sleep 1" between looks cost up to a second.
 	 */
 	if (getenv("NANOX_PID")) {
-		pid_t srv = atoi(getenv("NANOX_PID"));
 		int n;
 
+		server_pid = atoi(getenv("NANOX_PID"));
 		for (n = 0; access("/tmp/.nano-X", F_OK) != 0; n++) {
-			if (n > 30 * 20 || kill(srv, 0) != 0) {
+			if (n > 30 * 20 || kill(server_pid, 0) != 0) {
 				fprintf(stderr, "desktop: the Nano-X server didn't start\n");
+				stop_server();
 				return 1;
 			}
 			usleep(50000);
@@ -3324,6 +3339,7 @@ int main(int argc, char **argv)
 	}
 	if (GrOpen() < 0) {
 		fprintf(stderr, "nxfiles: no Nano-X server\n");
+		stop_server();
 		return 1;
 	}
 	{
@@ -3469,5 +3485,6 @@ int main(int argc, char **argv)
 	quit_shell();
 	unlink(REQ_FIFO);
 	GrClose();
+	stop_server();
 	return 0;
 }

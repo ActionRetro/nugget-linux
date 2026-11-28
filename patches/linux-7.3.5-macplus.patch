@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..293d16a24
+index 000000000..9ec9efbf9
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1162 @@
+@@ -0,0 +1,1183 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -1412,10 +1412,39 @@ index 000000000..293d16a24
 +	return r;
 +}
 +
++/*
++ * The track buffers (32 KB, one piece of 16): only while a drive is open,
++ * and first needed -- not for the file manager's look for a disk every 2 s.
++ */
++static int need_bufs(void)
++{
++	if (cache)
++		return 0;
++	cache = kmalloc(MAXSECT * 512, GFP_KERNEL);
++	vbuf = kmalloc(MAXSECT * 512, GFP_KERNEL);
++	wbuf = kmalloc(WBUF_LEN, GFP_KERNEL);
++	if (cache && vbuf && wbuf)
++		return 0;
++	kfree(cache); kfree(vbuf); kfree(wbuf);
++	cache = vbuf = wbuf = NULL;
++	return -ENOMEM;
++}
++
++static void free_bufs(void)
++{
++	kfree(cache); kfree(vbuf); kfree(wbuf);
++	cache = vbuf = wbuf = NULL;
++	c_unit = -1;
++	c_dirty = 0;
++}
++
 +/* Make the cache hold (unit, track, side); read sectors in 'need'. */
 +static int load(int unit, int track, int side, u16 need)
 +{
 +	int r;
++
++	if (need_bufs())
++		return -ENOMEM;
 +
 +	if (c_unit != unit || c_track != track || c_side != side) {
 +		r = flush_cache();
@@ -1490,16 +1519,6 @@ index 000000000..293d16a24
 +	int r = 0;
 +
 +	mutex_lock(&fd_mutex);
-+	if (!cache) {
-+		cache = kmalloc(MAXSECT * 512, GFP_KERNEL);
-+		vbuf = kmalloc(MAXSECT * 512, GFP_KERNEL);
-+		wbuf = kmalloc(WBUF_LEN, GFP_KERNEL);
-+		if (!cache || !vbuf || !wbuf) {
-+			kfree(cache); kfree(vbuf); kfree(wbuf);
-+			cache = NULL;
-+			r = -ENOMEM;
-+		}
-+	}
 +	/*
 +	 * A plain open needs a disk in the drive (so a script can wait for
 +	 * one with "until : </dev/fd0; do sleep 1; done"); O_NONBLOCK opens,
@@ -1545,6 +1564,8 @@ index 000000000..293d16a24
 +		pr_err("%s: data lost writing track %d side %d (%d)\n",
 +		       drives[unit].name, c_track, c_side, r);
 +	drives[unit].users--;
++	if (!drives[0].users && !drives[1].users)
++		free_bufs();
 +	drive_idle();
 +	mutex_unlock(&fd_mutex);
 +	return 0;
@@ -3243,10 +3264,10 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
-index 000000000..645e7cdc7
+index 000000000..9e3b330cb
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_defconfig
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,90 @@
 +CONFIG_DEFAULT_HOSTNAME="macplus"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -3326,11 +3347,17 @@ index 000000000..645e7cdc7
 +# CONFIG_DEBUG_BUGVERBOSE is not set
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
-+CONFIG_BOOTPARAM_STRING="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1"
++CONFIG_BOOTPARAM_STRING="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
 +# Speed on a 68000: don't zero every stack variable in every kernel call,
 +# and no syscall filtering (nothing here uses it)
 +CONFIG_INIT_STACK_NONE=y
 +# CONFIG_SECCOMP is not set
++# Nothing to drive on a Mac Plus (on by default): RAM for programs instead
++# CONFIG_HID_SUPPORT is not set
++# CONFIG_USB_SUPPORT is not set
++# CONFIG_HWMON is not set
++# CONFIG_NVMEM is not set
++# CONFIG_DEBUG_KERNEL is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
 index 000000000..391edca1a
@@ -4828,6 +4855,43 @@ index 1a6c8a1bc..68b04dc89 100644
  int tty_write_lock(struct tty_struct *tty, bool ndelay)
  {
  	if (!mutex_trylock(&tty->atomic_write_lock)) {
+diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
+index 49a140b49..51149a6c1 100644
+--- a/drivers/tty/vt/vt.c
++++ b/drivers/tty/vt/vt.c
+@@ -3965,7 +3965,11 @@ int __init vty_init(const struct file_operations *console_fops)
+ 	vcs_init();
+ 
+ 	console_driver = tty_alloc_driver(MAX_NR_CONSOLES, TTY_DRIVER_REAL_RAW |
+-			TTY_DRIVER_RESET_TERMIOS);
++			TTY_DRIVER_RESET_TERMIOS
++#ifdef CONFIG_MACPLUS
++			| TTY_DRIVER_DYNAMIC_DEV	/* (devices: below) */
++#endif
++			);
+ 	if (IS_ERR(console_driver))
+ 		panic("Couldn't allocate console driver\n");
+ 
+@@ -3980,6 +3984,19 @@ int __init vty_init(const struct file_operations *console_fops)
+ 	tty_set_operations(console_driver, &con_ops);
+ 	if (tty_register_driver(console_driver))
+ 		panic("Couldn't register console driver\n");
++#ifdef CONFIG_MACPLUS
++	/*
++	 * Mac Plus: /dev/tty1 and tty2, not all 63 -- each a device, its
++	 * name and a devtmpfs inode and dentry, ~1 KB of ~1 MB, for consoles
++	 * nothing opens.
++	 */
++	{
++		int i;
++
++		for (i = 0; i < 2; i++)
++			tty_register_device(console_driver, i, NULL);
++	}
++#endif
+ 	kbd_init();
+ 	console_map_init();
+ 	return 0;
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
 index e8cd8cb76..8d9e43c6e 100644
 --- a/drivers/video/fbdev/Kconfig
@@ -5347,6 +5411,94 @@ index 913630c0b..77ea30250 100644
  	/*
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
+diff --git a/kernel/workqueue.c b/kernel/workqueue.c
+index c1cb328bc..3e0659b9b 100644
+--- a/kernel/workqueue.c
++++ b/kernel/workqueue.c
+@@ -110,7 +110,11 @@ enum wq_internal_consts {
+ 	BUSY_WORKER_HASH_ORDER	= 6,		/* 64 pointers */
+ 
+ 	MAX_IDLE_WORKERS_RATIO	= 4,		/* 1/4 of busy can be idle */
++#ifdef CONFIG_MACPLUS
++	IDLE_WORKER_TIMEOUT	= 30 * HZ,	/* (Mac Plus: their memory back sooner) */
++#else
+ 	IDLE_WORKER_TIMEOUT	= 300 * HZ,	/* keep idle ones for 5 mins */
++#endif
+ 
+ 	MAYDAY_INITIAL_TIMEOUT  = HZ / 100 >= 2 ? HZ / 100 : 2,
+ 						/* call for help after 10ms
+@@ -979,7 +983,12 @@ static bool too_many_workers(struct worker_pool *pool)
+ 	int nr_idle = pool->nr_idle + managing; /* manager is considered idle */
+ 	int nr_busy = pool->nr_workers - nr_idle;
+ 
++#ifdef CONFIG_MACPLUS
++	/* Mac Plus: an idle worker is a thread, ~11 KB of ~1 MB: keep one */
++	return nr_idle > 1 && (nr_idle - 1) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
++#else
+ 	return nr_idle > 2 && (nr_idle - 2) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
++#endif
+ }
+ 
+ /**
+@@ -5791,6 +5800,15 @@ static int init_rescuer(struct workqueue_struct *wq)
+ 
+ 	if (!(wq->flags & WQ_MEM_RECLAIM))
+ 		return 0;
++#ifdef CONFIG_MACPLUS
++	/*
++	 * Mac Plus: no rescuers. Each is a thread (an 8 KB stack and more) of
++	 * the 1 MB or so programs get, idle for good: nothing is written back
++	 * here (no block devices, no swap), so reclaim never waits on work.
++	 * Such workqueues go as those without WQ_MEM_RECLAIM do.
++	 */
++	return 0;
++#endif
+ 
+ 	rescuer = alloc_worker(NUMA_NO_NODE);
+ 	if (!rescuer) {
+@@ -5903,6 +5921,13 @@ static struct workqueue_struct *__alloc_workqueue(const char *fmt,
+ 			return NULL;
+ 	}
+ 
++#ifdef CONFIG_MACPLUS
++	/* Mac Plus: one CPU, no latency to win: high priority work goes to
++	 * the normal pool, and the high priority pool needs no thread */
++	if (!(flags & WQ_BH))
++		flags &= ~WQ_HIGHPRI;
++#endif
++
+ 	/* see the comment above the definition of WQ_POWER_EFFICIENT */
+ 	if ((flags & WQ_POWER_EFFICIENT) && wq_power_efficient)
+ 		flags = (flags & ~WQ_PERCPU) | WQ_UNBOUND;
+@@ -8335,6 +8360,10 @@ void __init workqueue_init(void)
+ 	for_each_online_cpu(cpu) {
+ 		for_each_cpu_worker_pool(pool, cpu) {
+ 			pool->flags &= ~POOL_DISASSOCIATED;
++#ifdef CONFIG_MACPLUS
++			if (pool->attrs->nice < 0)	/* unused: see __alloc_workqueue */
++				continue;
++#endif
+ 			BUG_ON(!create_worker(pool));
+ 		}
+ 	}
+diff --git a/lib/rhashtable.c b/lib/rhashtable.c
+index 6362896e4..dd472ebdb 100644
+--- a/lib/rhashtable.c
++++ b/lib/rhashtable.c
+@@ -28,7 +28,13 @@
+ #include <linux/export.h>
+ #include <linux/workqueue.h>
+ 
++#ifdef CONFIG_MACPLUS
++/* Mac Plus: tables start at 4 buckets and grow -- netlink's 32 (one a
++ * protocol, nearly all unused) were 17 KB of the ~1 MB at 64 */
++#define HASH_DEFAULT_SIZE	4UL
++#else
+ #define HASH_DEFAULT_SIZE	64UL
++#endif
+ #define HASH_MIN_SIZE		4U
+ 
+ union nested_table {
 diff --git a/mm/nommu.c b/mm/nommu.c
 index 6e0f9c7da..842cf5a1a 100644
 --- a/mm/nommu.c
