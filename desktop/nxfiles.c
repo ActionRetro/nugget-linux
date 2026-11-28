@@ -2316,6 +2316,55 @@ static void button_down(GR_EVENT_BUTTON *ev)
 	}
 }
 
+/*
+ * While dragging: the desktop icon under the pointer is shown selected
+ * (inverted) if it would take the drop -- a disk that can be written, or
+ * the Trash. -1 none.
+ */
+static int drag_hl = -1;
+
+static void desk_sel(int v, int on)
+{
+	if (v == -2) {
+		trash_sel = on;
+		redraw_desk_icon(trash_wid);
+	} else if (v >= 0) {
+		vols[v].sel = on;
+		redraw_desk_icon(vols[v].wid);
+	}
+}
+
+static int takes_drop(int v)
+{
+	if (v == -2)		/* the Trash: deletes a file, ejects a floppy */
+		return drag.win ? drag.win->vol != 0 && !vols[drag.win->vol].readonly :
+		       drag.vol >= 2;
+	if (!drag.win || v < 0 || v == drag.vol)
+		return 0;
+	return v != 0 && !vols[v].readonly && vols[v].state != VS_OTHER &&
+	       vols[v].state != VS_NUGGET;
+}
+
+/* (with the outline erased: it's XOR, over the icon) */
+static void drag_highlight(int rx, int ry)
+{
+	Win *w;
+	int v = -1;
+
+	/* only near the icons: finding what's under the pointer asks the
+	 * server where each window is */
+	if (rx >= DIX && rx < DIX + DIW && drop_target(rx, ry, &w, &v) && !w &&
+	    takes_drop(v))
+		;
+	else
+		v = -1;
+	if (v == drag_hl)
+		return;
+	desk_sel(drag_hl, 0);
+	desk_sel(v, 1);
+	drag_hl = v;
+}
+
 static void mouse_moved(GR_EVENT_MOUSE *ev)
 {
 	int x, y;
@@ -2328,6 +2377,7 @@ static void mouse_moved(GR_EVENT_MOUSE *ev)
 		drag.dragging = 1;
 	} else
 		outline(drag.lx, drag.ly);	/* erase */
+	drag_highlight(ev->rootx, ev->rooty);
 	x = ev->rootx + drag.ox;
 	y = ev->rooty + drag.oy;
 	outline(x, y);
@@ -2343,6 +2393,8 @@ static void button_up(GR_EVENT_BUTTON *ev)
 	if (!drag.dragging)
 		return;
 	outline(drag.lx, drag.ly);
+	desk_sel(drag_hl, 0);
+	drag_hl = -1;
 	do_drop(ev->rootx, ev->rooty);
 }
 
