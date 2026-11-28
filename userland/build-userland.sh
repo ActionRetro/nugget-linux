@@ -51,6 +51,12 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -o $R/bin/askfirst $U/askfirst.c
 rm -f $R/bin/askfirst.gdb
 $FLTHDR -s 1024 $R/bin/askfirst >/dev/null
+# fdcopy: nuggetinstall's one-drive copy (see fdcopy.c), as askfirst
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -o $R/bin/fdcopy $U/fdcopy.c
+rm -f $R/bin/fdcopy.gdb
+$FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
 # evtest: what the mouse/keyboard report (no C library, so about 1 KB)
 ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb

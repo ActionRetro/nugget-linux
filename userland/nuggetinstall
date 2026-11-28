@@ -9,20 +9,18 @@
 #
 # The boot drive comes from the kernel command line (nugget.boot=fdN, which
 # the floppy loader leaves for the kernel). A two-disk set is copied disk by
-# disk; disk 1 says whether there is a disk 2. A set has one disk 1 and a
-# choice of disk 2s (networking, desktop): any or all of them can be copied.
+# disk; disk 1 says whether there is a disk 2.
 #
-# Between two drives the copy goes across a zone (up to 192 KB) at a time
-# through RAM (/tmp). With one drive the whole disk goes through RAM if
-# there's room, else it's copied in halves (two swaps more per disk).
+# fdcopy (fdcopy.c) does the copying: as much of the disk as there's
+# memory for at a time, the whole disk or it in parts; with one drive, two
+# swaps more for each part after the first.
 
-img=/tmp/nugget.img
 tmp=/tmp/nugget.$$
 DISK1_HDR=2560		# 0xA00: the loader's header on disk 1 (floppy/layout.h)
 DISK2_HDR=2560		# ...and the disk 2 header on disk 2
 
 finish() {
-	rm -f $img $tmp.*
+	rm -f $tmp.*
 	exit $1
 }
 trap 'echo; finish 1' INT
@@ -83,56 +81,11 @@ else
 	fi
 fi
 
-# One drive: hold the disk in RAM, whole or in halves (in 16 KB blocks; a
-# disk is 50). Each dd needs room to run too, besides what it copies.
-passes="0:50"
-if [ $src = $dst ]; then
-	# (one sed, not a read loop: the shell's read takes a byte per system
-	# call, ~0.1 s a line here)
-	free=$(sed -n 's/^MemFree: *\([0-9]*\).*/\1/p' /proc/meminfo)
-	if [ "${free:-0}" -ge 1000 ]; then
-		passes="0:50"
-	elif [ "${free:-0}" -ge 650 ]; then
-		passes="0:23 23:50"
-	else
-		echo "nuggetinstall: needs 650 KB of free memory with one drive, only $free KB free"
-		exit 1
-	fi
-fi
-
 # Wait for a disk: opening the drive fails while it is empty.
 wait_disk() {
 	: 2>/dev/null </dev/fd$1 && return
 	echo "$2"
 	until : 2>/dev/null </dev/fd$1; do sleep 1; done
-}
-
-# blocks IN OUT SKIP SEEK COUNT: copy COUNT 16 KB blocks. (To a drive
-# without conv=notrunc: dd then opens it with O_TRUNC from the start, which
-# tells the driver a whole new 800K disk is coming, even onto a 400K one.)
-blocks() {
-	case $2 in /dev/fd*) nt= ;; *) nt=conv=notrunc ;; esac
-	dd if=$1 of=$2 bs=16384 skip=$3 seek=$4 count=$5 $nt 2>$tmp.err && return
-	echo
-	cat $tmp.err
-	return 1
-}
-
-# xfer IN OUT FIRST LAST INBASE OUTBASE LABEL: 16 KB blocks FIRST..LAST-1
-# of the disk, from block b-INBASE of IN to block b-OUTBASE of OUT, a speed
-# zone at a time so as to say how far it got.
-xfer() {
-	s=$3; z=1
-	for e in 12 23 33 42 50; do
-		if [ $e -gt $s ] && [ $s -lt $4 ]; then
-			[ $e -gt $4 ] && e=$4
-			echo -n "$7 $z/5 "
-			blocks $1 $2 $((s - $5)) $((s - $6)) $((e - s)) || return 1
-			s=$e
-		fi
-		z=$((z + 1))
-	done
-	echo
 }
 
 # bytes FILE OFFSET COUNT: those bytes of FILE (or a drive), to stdout
@@ -157,12 +110,7 @@ count_disks() {
 what() {
 	if [ $disks = 1 ]; then echo "the Nugget Linux disk"
 	elif [ $1 = 1 ]; then echo "Nugget Linux disk 1"
-	else echo "a Nugget Linux disk 2 (networking or desktop)"; fi
-}
-
-# The kind of disk 2 in drive $1 ("networking", "desktop"), from its header.
-kind_of() {
-	bytes /dev/fd$1 $((DISK2_HDR + 24)) 16 | tr -d '\000' | tr A-Z a-z
+	else echo "Nugget Linux disk 2"; fi
 }
 
 # get_source N [again]: wait for disk N of the set in $src. A wrong disk
@@ -185,7 +133,6 @@ get_source() {
 			fi
 		else
 			if bytes /dev/fd$src $DISK2_HDR 20 | cmp -s - $tmp.d2; then
-				kind=$(kind_of $src)
 				return
 			fi
 			msg="That isn't a disk 2 of this Nugget Linux. Insert $(what 2) in $(name $src)."
@@ -206,56 +153,36 @@ get_target() {
 # 1, and the user can try that disk again).
 failed() {
 	echo "$1"
-	rm -f $img
 	eject /dev/fd$src 2>/dev/null
 	[ $dst = $src ] || eject /dev/fd$dst 2>/dev/null
 }
 
-# install_disk N: copy disk N of the set from $src onto a disk in $dst.
+# install_disk N: copy disk N of the set from $src onto a disk in $dst
+# (fdcopy: through memory, in parts if it must be; with one drive, the
+# disks swapped for each part).
 install_disk() {
-	if [ $src != $dst ]; then
-		get_source $1
+	get_source $1
+	if [ $src = $dst ]; then
+		echo "Copying $(what $1), in the same drive..."
+	else
 		get_target $1
 		echo "Copying $(what $1) from $(name $src) to $(name $dst)..."
-		# A zone at a time through RAM: only the selected drive's motor
-		# runs, so every switch between drives waits for a spin-up.
-		s=0; z=1
-		for e in 12 23 33 42 50; do
-			echo -n "copying $z/5 "
-			blocks /dev/fd$src $img $s 0 $((e - s)) ||
-				{ failed "Can't read the disk."; return 1; }
-			blocks $img /dev/fd$dst 0 $s $((e - s)) ||
-				{ failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1; }
-			s=$e; z=$((z + 1))
-		done
-		echo
-		rm -f $img
-		eject /dev/fd$src
-	else
-		again=
-		for p in $passes; do
-			a=${p%:*}; b=${p#*:}
-			get_source $1 $again
-			echo "Reading $(what $1)${again:+ (second half)}..."
-			xfer /dev/fd$src $img $a $b 0 $a reading ||
-				{ failed "Can't read the disk."; return 1; }
-			eject /dev/fd$src
-			get_target $1 $again
-			echo "Writing${again:+ the second half}..."
-			xfer $img /dev/fd$dst $a $b $a 0 writing ||
-				{ failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1; }
-			rm -f $img
-			eject /dev/fd$dst	# or the next pass would read it
-			again=1
-		done
 	fi
-	[ $src = $dst ] || eject /dev/fd$dst
+	fdcopy $src $dst "$(what $1)"
+	case $? in
+	0) ;;
+	1) failed "Can't read the disk."; return 1 ;;
+	2) finish 1 ;;
+	*) failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1 ;;
+	esac
+	[ $src = $dst ] || eject /dev/fd$src
+	eject /dev/fd$dst
 	if [ $disks = 1 ]; then
 		echo "Done."
 	elif [ $1 = 1 ]; then
 		echo "Done: label it Nugget Linux disk 1."
 	else
-		echo "Done: label it Nugget Linux disk 2 ($kind)."
+		echo "Done: label it Nugget Linux disk 2."
 	fi
 }
 
@@ -279,10 +206,7 @@ while :; do
 	install 1
 	if [ $disks = 2 ]; then
 		echo "This Nugget Linux is on two disks: now a disk 2."
-		while :; do
-			install 2
-			yes "Copy another disk 2 too (networking or desktop)?" || break
-		done
+		install 2
 	fi
 	yes "Install Nugget Linux on another disk$([ $disks = 2 ] && echo " set")?" || finish 0
 done
