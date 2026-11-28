@@ -604,7 +604,7 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..b95dda814
+index 000000000..70e1d550a
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
 @@ -0,0 +1,897 @@
@@ -957,7 +957,7 @@ index 000000000..b95dda814
 +	}
 +	if ((n || (S_RD(R_CSB) & CSB_BSY)) && !told) {
 +		told = true;
-+		pr_info("ensc: after a block %s it went on for %d byte%s (phase:byte)%s%s\n",
++		pr_debug("ensc: after a block %s it went on for %d byte%s (phase:byte)%s%s\n",
 +			out ? "out" : "in", n, n == 1 ? "" : "s", seen,
 +			S_RD(R_CSB) & CSB_BSY ? ", still busy" : ", then let go");
 +	}
@@ -1347,14 +1347,14 @@ index 000000000..b95dda814
 +	mdelay(5);
 +	cr = rreg(CR);
 +	isr = rreg(ISR);
-+	pr_info("ensc: ID %d, 8390 stopped: CR %02x ISR %02x\n", ensc_id, cr, isr);
++	pr_debug("ensc: ID %d, 8390 stopped: CR %02x ISR %02x\n", ensc_id, cr, isr);
 +	if ((cr & 0x3f) != (CR_STP | CR_RD2) || !(isr & ISR_RST))
 +		return false;
 +	wreg(CR, CR_PS0 | CR_STP | CR_RD2);
 +	for (i = 0; i < 6; i++)
 +		par[i] = rreg(PAR0 + i);
 +	wreg(CR, CR_STP | CR_RD2);
-+	pr_info("ensc: station address registers: %pM\n", par);
++	pr_debug("ensc: station address registers: %pM\n", par);
 +	/* (remote DMA needs the chip started, in loopback, byte-wide) */
 +	wreg(DCR, 0x48);
 +	wreg(TCR, 0x02);
@@ -1362,7 +1362,7 @@ index 000000000..b95dda814
 +	memset(mem, 0, sizeof(mem));
 +	ensc_read_mem(0, mem, sizeof(mem));
 +	wreg(CR, CR_STP | CR_RD2);
-+	print_hex_dump(KERN_INFO, "ensc: memory 0: ", DUMP_PREFIX_NONE, 16, 1,
++	print_hex_dump_debug("ensc: memory 0: ", DUMP_PREFIX_NONE, 16, 1,
 +		       mem, sizeof(mem), false);
 +	if (is_valid_ether_addr(par))
 +		memcpy(mac, par, 6);
@@ -1404,7 +1404,7 @@ index 000000000..b95dda814
 +		st = scsi_cmd(id, read0, 6, blk, 512, &got);
 +		if (st == -ENODEV)
 +			continue;
-+		pr_info("ensc: SCSI ID %d answers (status %d, %d bytes)\n", id, st, got);
++		pr_debug("ensc: SCSI ID %d answers (status %d, %d bytes)\n", id, st, got);
 +		if (st != 0 || got < 0x190)
 +			continue;
 +		/* "Asante Technologies, Inc." where Asante's driver looks (a
@@ -1422,14 +1422,14 @@ index 000000000..b95dda814
 +			 * device's own name) */
 +			for (j = 0; j < 512; j++)
 +				ff += blk[j] == 0xff;
-+			pr_info("ensc: block 0: %d of 512 bytes 0xff\n", ff);
++			pr_debug("ensc: block 0: %d of 512 bytes 0xff\n", ff);
 +			for (j = 0; j < 512 && shown < 20; j += 16) {
 +				for (i = 0; i < 16 && blk[j + i] == 0xff; i++)
 +					;
 +				if (i < 16) {
-+					print_hex_dump(KERN_INFO, "ensc: ", DUMP_PREFIX_NONE, 16, 1,
++					print_hex_dump_debug("ensc: ", DUMP_PREFIX_NONE, 16, 1,
 +						       blk + j, 16, true);
-+					pr_info("ensc:   (that was at 0x%03x)\n", j);
++					pr_debug("ensc:   (that was at 0x%03x)\n", j);
 +					shown++;
 +				}
 +			}
@@ -1437,10 +1437,10 @@ index 000000000..b95dda814
 +			r = scsi_cmd(id, inq, 6, iq, 36, &gi);
 +			inq_ok = r >= 0;
 +			if (r >= 0)
-+				pr_info("ensc: INQUIRY: type %02x, \"%.8s\" \"%.16s\" \"%.4s\" (%d bytes)\n",
++				pr_debug("ensc: INQUIRY: type %02x, \"%.8s\" \"%.16s\" \"%.4s\" (%d bytes)\n",
 +					iq[0], iq + 8, iq + 16, iq + 32, gi);
 +			else
-+				pr_info("ensc: INQUIRY failed (%d)\n", r);
++				pr_debug("ensc: INQUIRY failed (%d)\n", r);
 +		}
 +		if (k + sizeof(asante) - 1 > 512) {
 +			/* no identity: is it an 8390, spoken to Asante's way?
@@ -1460,7 +1460,7 @@ index 000000000..b95dda814
 +		}
 +		shift = k - 0x151;
 +		if (shift)
-+			pr_info("ensc: its identity is at 0x%x, not 0x151: shifted %d\n", k, shift);
++			pr_debug("ensc: its identity is at 0x%x, not 0x151: shifted %d\n", k, shift);
 +		if (0x100 + shift < 0 || 0x187 + shift > 511)
 +			continue;
 +		model = blk[0x17f + shift] == 7 &&
@@ -1491,7 +1491,7 @@ index 000000000..b95dda814
 +		eth_hw_addr_set(dev, mac);
 +	else {
 +		eth_hw_addr_random(dev);
-+		pr_info("ensc: no Ethernet address found: a random local one\n");
++		pr_debug("ensc: no Ethernet address found: a random local one\n");
 +	}
 +	dev->netdev_ops = &ensc_ops;
 +	dev->watchdog_timeo = 2 * HZ;
@@ -1501,7 +1501,7 @@ index 000000000..b95dda814
 +	}
 +	netdev_info(dev, "Asante EN/SC%s at SCSI ID %d, %pM\n",
 +		    model == 2 ? " (ENSC-02)" : "", id, dev->dev_addr);
-+	pr_info("ensc: it held the bus up to %lu us after a transaction\n", busy_max);
++	pr_debug("ensc: it held the bus up to %lu us after a transaction\n", busy_max);
 +	return 0;
 +}
 +late_initcall(ensc_probe);
