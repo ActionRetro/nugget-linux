@@ -6,9 +6,10 @@ for l in open('System.map-mame'):
     p = l.split()
     if len(p) >= 3 and p[1] in 'tTwW': syms.append((int(p[0], 16), p[2]))
 syms.sort(); ks = [s[0] for s in syms]
+ETEXT = max([a for a, n in syms if n in ('_etext', '__init_begin')] or [0x130000])
 def fn(a):
     i = bisect.bisect_right(ks, a) - 1
-    return syms[i][1] if i >= 0 and a < 0x130000 else '<other>'
+    return syms[i][1] if i >= 0 and a < ETEXT else "<other>"
 def cyc(m):
     m = m.lower()
     if m.startswith('div'): return 140

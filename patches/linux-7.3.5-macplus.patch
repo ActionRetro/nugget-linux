@@ -6321,6 +6321,26 @@ index 9076483c9..83f23e609 100644
 +#endif
  
  #endif /* __VDSO_UNALIGNED_H */
+diff --git a/kernel/sched/deadline.c b/kernel/sched/deadline.c
+index 0663c00c4..39ab91e04 100644
+--- a/kernel/sched/deadline.c
++++ b/kernel/sched/deadline.c
+@@ -1845,6 +1845,15 @@ void sched_init_dl_servers(void)
+ 	struct rq *rq;
+ 	struct sched_dl_entity *dl_se;
+ 
++	/*
++	 * Mac Plus: no fair server. It keeps real-time tasks from starving
++	 * the rest, and there are none here; each tick it re-armed its hrtimer
++	 * (64-bit division and all), ~30% of a tick, 15% of the CPU even
++	 * when idle. Unset (not a dl_server), it never starts.
++	 */
++	if (IS_ENABLED(CONFIG_MACPLUS))
++		return;
++
+ 	for_each_online_cpu(cpu) {
+ 		u64 runtime =  50 * NSEC_PER_MSEC;
+ 		u64 period = 1000 * NSEC_PER_MSEC;
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
 index 913630c0b..77ea30250 100644
 --- a/kernel/sched/fair.c
@@ -6373,6 +6393,28 @@ index 913630c0b..77ea30250 100644
  	/*
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
+diff --git a/kernel/time/timekeeping.c b/kernel/time/timekeeping.c
+index cae3e51ea..be916cfed 100644
+--- a/kernel/time/timekeeping.c
++++ b/kernel/time/timekeeping.c
+@@ -843,8 +843,15 @@ static void timekeeping_update_from_shadow(struct tk_data *tkd, unsigned int act
+ 		update_vsyscall(tk);
+ 		update_pvclock_gtod(tk, action & TK_CLOCK_WAS_SET);
+ 
+-		update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
+-		update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
++		/*
++		 * (Mac Plus: nothing built reads these -- ktime_get_*_fast_ns
++		 * are dropped as unused -- and the four copies a tick were a
++		 * tenth of it. Something that reads them would need this back.)
++		 */
++		if (!IS_ENABLED(CONFIG_MACPLUS)) {
++			update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
++			update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
++		}
+ 	} else if (tk_is_aux(tk)) {
+ 		vdso_time_update_aux(tk);
+ 	}
 diff --git a/kernel/workqueue.c b/kernel/workqueue.c
 index c1cb328bc..3e0659b9b 100644
 --- a/kernel/workqueue.c
