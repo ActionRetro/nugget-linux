@@ -27,9 +27,19 @@
 #include "fsave.h"
 
 #define MACFD_STATUS	_IOR(2, 0x60, int)
+/* the driver's read details (floppy.c, struct macfd_rstats), and its wait
+ * after a seek */
+struct rstats {
+	int passes, fresh, fresh_bad, later_bad, missed, badhdr, gcr, sum, trailer;
+	int gcr_at[4];
+	unsigned int waited, copied;
+	int settle_ms;
+};
+#define MACFD_RSTATS	_IOR(2, 0x64, struct rstats)
+#define MACFD_SETTLE	_IOW(2, 0x65, int)
 
 static char dev[16];
-static int drive = -1, sides, yes, check;
+static int drive = -1, sides, yes, check, settle = -1;
 static char name[28];
 static struct fsave fs;
 
@@ -115,11 +125,29 @@ static void progress(struct fsave *f, int t)
 }
 
 /* -c: read the whole disk, write nothing, and say how it went */
+static int rstats(struct rstats *r)
+{
+	int fd = open(dev, O_RDONLY | O_NONBLOCK), ok;
+
+	memset(r, 0, sizeof(*r));
+	if (fd < 0)
+		return 0;
+	ok = ioctl(fd, MACFD_RSTATS, r) == 0;
+	close(fd);
+	return ok;
+}
+
 static int run_check(void)
 {
 	char how[80];
-	int k;
+	int k, fd;
+	struct rstats a, b;
 
+	if (settle >= 0 && (fd = open(dev, O_RDONLY | O_NONBLOCK)) >= 0) {
+		ioctl(fd, MACFD_SETTLE, settle);
+		close(fd);
+	}
+	rstats(&a);
 	fs.progress = progress;
 	if (fsave_check(&fs, dev) < 0) {
 		printf("%s\n", fs.why);
@@ -127,6 +155,19 @@ static int run_check(void)
 	}
 	fsave_how(&fs, dev, how, sizeof(how));
 	printf("\nChecked: %s, %s.\n", fs.sides == 1 ? "400K" : "800K", how);
+	if (rstats(&b)) {
+		unsigned int cp = b.copied - a.copied, w = b.waited - a.waited;
+
+		printf("Passes %d: after a seek %d (%d short), later %d short.\n"
+		       "Short by: %d not found, %d bad header, %d not GCR (by quarter %d %d %d %d),\n"
+		       "  %d checksum, %d trailer. Settle %d ms. Spare polls a byte: %u.%02u\n",
+		       b.passes - a.passes, b.fresh - a.fresh, b.fresh_bad - a.fresh_bad,
+		       b.later_bad - a.later_bad, b.missed - a.missed, b.badhdr - a.badhdr,
+		       b.gcr - a.gcr, b.gcr_at[0] - a.gcr_at[0], b.gcr_at[1] - a.gcr_at[1],
+		       b.gcr_at[2] - a.gcr_at[2], b.gcr_at[3] - a.gcr_at[3], b.sum - a.sum,
+		       b.trailer - a.trailer, b.settle_ms,
+		       cp ? w / cp : 0, cp ? (unsigned int)((unsigned long long)w * 100 / cp % 100) : 0);
+	}
 	if (!fs.nbad)
 		printf("Every sector read.\n");
 	else {
@@ -201,7 +242,8 @@ static int run(void)
 static int usage(void)
 {
 	printf("usage: floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]\n"
-	       "       floppysaver -c [DRIVE]   (check: read it all, write nothing)\n"
+	       "       floppysaver -c [-s MS] [DRIVE]   (check: read it all, write\n"
+	       "       nothing; -s: wait MS ms after each seek from now on)\n"
 	       "Low-level formats a floppy, sets its bad sectors aside and makes it\n"
 	       "a Mac disk. -4: 400K (single-sided), -8: 800K. DRIVE: 0 internal,\n"
 	       "1 external. -y: don't ask before erasing.\n");
@@ -222,6 +264,8 @@ int floppysaver_main(int argc, char *argv[])
 			yes = 1;
 		else if (!strcmp(argv[i], "-c"))
 			check = yes = 1;
+		else if (!strcmp(argv[i], "-s") && i + 1 < argc)
+			settle = atoi(argv[++i]);
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) {
 			if (!fsave_name_ok(argv[++i])) {
 				printf("A disk's name is at most 27 characters, without \":\".\n");

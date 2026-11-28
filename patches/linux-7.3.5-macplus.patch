@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..193f02ea8
+index 000000000..6f986f335
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1098 @@
+@@ -0,0 +1,1159 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -754,6 +754,25 @@ index 000000000..193f02ea8
 +#define slots wbuf
 +static int c_unit = -1, c_track, c_side;
 +static u16 c_valid, c_dirty;
++
++/*
++ * How reads go, in detail (MACFD_RSTATS; floppysaver -c prints them): what
++ * capture passes missed and why, and how much time the CPU had to spare in
++ * iwm.S's copy loop. A pass is "fresh" if it's the first after the head
++ * moved.
++ */
++static struct macfd_rstats {
++	int passes, fresh, fresh_bad, later_bad;
++	int missed;		/* wanted sectors a pass didn't capture at all */
++	int badhdr;		/* captured, but the header's wrong */
++	int gcr, sum, trailer;	/* the data field: a byte not GCR, checksum, DE AA */
++	int gcr_at[4];		/* where the bad byte was, by quarter of the field */
++	unsigned int waited;	/* polls of the IWM that found no byte yet, and */
++	unsigned int copied;	/* the data-field bytes they were for */
++	int settle_ms;		/* the wait after a seek (MACFD_SETTLE) */
++} rst;
++unsigned int macplus_iwm_waited;	/* (iwm.S adds to it) */
++static bool fresh;		/* the head moved since the last pass */
 +
 +static inline void iwm(int line)
 +{
@@ -939,6 +958,9 @@ index 000000000..193f02ea8
 +	d->track = track;
 +	/* settle and, crossing a zone, change speed */
 +	wait_sense(S_NOTREADY, 0, 1000);
++	if (rst.settle_ms)
++		msleep(rst.settle_ms);
++	fresh = true;
 +	return 0;
 +}
 +
@@ -1098,6 +1120,7 @@ index 000000000..193f02ea8
 +	stats.fail_kind = kind;
 +}
 +
++
 +static u16 last_got;	/* the sectors read_sectors got before it failed */
 +static bool last_data_bad;	/* ...and it failed on the data (on the right
 +				 * track), not on the drive or the head */
@@ -1167,6 +1190,16 @@ index 000000000..193f02ea8
 +		macplus_hard_irq_restore(sr);
 +		if (r == 2)
 +			nomark++;
++		rst.passes++;
++		if (fresh)
++			rst.fresh++;
++		for (k = 0; k < ns; k++)
++			if (!(todo & (1 << k)))
++				;
++			else if (slotof[gcr_enc[k]])
++				rst.missed++;
++			else
++				rst.copied += 706;	/* (iwm.S: the data field) */
 +		for (k = 0; k < ns; k++) {
 +			u8 *sl = slots + k * SLOT_LEN, h0, h1, h2, h3, h4;
 +
@@ -1178,6 +1211,7 @@ index 000000000..193f02ea8
 +			if ((h0 | h1 | h2 | h3 | h4) & 0x80 || sl[5] != 0xde ||
 +			    ((h0 ^ h1 ^ h2 ^ h3) & 0x3f) != h4) {
 +				badhdr++;
++				rst.badhdr++;
 +				continue;
 +			}
 +			seen_trk = h0 | (h2 & 1) << 6;
@@ -1226,8 +1260,22 @@ index 000000000..193f02ea8
 +			else {
 +				bad.sec = k;
 +				baddata++;
++				if (bad.why == 1) {
++					rst.gcr++;
++					rst.gcr_at[clamp(bad.at, 0, 699) * 4 / 700]++;
++				} else if (bad.why == 2)
++					rst.sum++;
++				else
++					rst.trailer++;
 +			}
 +		}
++		if (todo & ~got) {
++			if (fresh)
++				rst.fresh_bad++;
++			else
++				rst.later_bad++;
++		}
++		fresh = false;
 +		cond_resched();
 +	}
 +	return 0;
@@ -1610,6 +1658,9 @@ index 000000000..193f02ea8
 +#define MACFD_SIDES	_IOR(2, 0x61, int)
 +#define MACFD_SETSIDES	_IOW(2, 0x62, int)
 +#define MACFD_STATS	_IOR(2, 0x63, struct macfd_stats)
++/* MACFD_RSTATS: how reads went, in detail; MACFD_SETTLE: ms to wait after a seek */
++#define MACFD_RSTATS	_IOR(2, 0x64, struct macfd_rstats)
++#define MACFD_SETTLE	_IOW(2, 0x65, int)
 +
 +static long fd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 +{
@@ -1627,6 +1678,16 @@ index 000000000..193f02ea8
 +		break;
 +	case MACFD_STATS:
 +		r = copy_to_user((void __user *)arg, &stats, sizeof(stats)) ? -EFAULT : 0;
++		break;
++	case MACFD_RSTATS:
++		rst.waited = macplus_iwm_waited;
++		r = copy_to_user((void __user *)arg, &rst, sizeof(rst)) ? -EFAULT : 0;
++		break;
++	case MACFD_SETTLE:
++		if (arg > 500)
++			r = -EINVAL;
++		else
++			rst.settle_ms = arg;
 +		break;
 +	case MACFD_SIDES:
 +		find_sides(unit);
@@ -2019,10 +2080,10 @@ index 000000000..764d24a5e
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..d9147861c
+index 000000000..974545654
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,306 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Mac Plus floppy: the loops that must keep pace with the disk.
@@ -2133,10 +2194,19 @@ index 000000000..d9147861c
 +	cmpib	#0xad,%d0
 +	bne	.Ltnodm
 +	movew	#705,%d1		/* the data field: 706 bytes */
++	moveq	#0,%d3			/* the polls left over, summed (below) */
 +.Ltcopy:
 +	GETB
++	addw	%d2,%d3
 +	moveb	%d0,%a1@+
 +	dbra	%d1,.Ltcopy
++	/* The polls that found no byte yet: the CPU's time to spare (floppy.c,
++	 * MACFD_RSTATS). Each byte left IDLE_POLLS - waited in %d2: the sum,
++	 * mod 64K, is 706 * IDLE_POLLS - waited. */
++	moveq	#0,%d2
++	movew	#(706 * IDLE_POLLS) & 0xffff,%d2
++	subw	%d3,%d2
++	addl	%d2,macplus_iwm_waited
 +	addil	#720,%d6		/* header, gap, field: about */
 +	clrb	%a2@(0,%d5:w)		/* stored */
 +	subql	#1,%d7
