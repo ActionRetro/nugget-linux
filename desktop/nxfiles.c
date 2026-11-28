@@ -258,6 +258,7 @@ typedef struct {
 	int w, h;
 	int scroll;		/* pixels */
 	unsigned long order;	/* when last used: the front one is highest */
+	int fresh;		/* drawn as it opened: its first exposure's done */
 } Win;
 
 static Win wins[MAXWIN];
@@ -876,6 +877,10 @@ static void open_win(int vol, const char *path)
 		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
 		       GR_EVENT_MASK_UPDATE_SIZE);
 	GrMapWindow(w->wid);
+	/* drawn now (the server's framed and cleared it, in order), not
+	 * when its exposure comes back: that was a round trip later */
+	redraw_win(w, 0, 0, w->w, w->h, 0);
+	w->fresh = 1;
 }
 
 static void close_win(Win *w)
@@ -939,7 +944,14 @@ static int hit_item(Win *w, int x, int y)
 	return -1;
 }
 
-static void select_only(Win *keep, int idx)
+/*
+ * Selected: item idx of window keep, or desktop icon kvol (-2 the Trash;
+ * -1 none); everything else not. Only what changes is redrawn: a click on
+ * a desktop icon redrew it twice (off, then on), four times a double-click.
+ */
+static void desk_sel_set(int v, int on);
+
+static void select_with(Win *keep, int idx, int kvol)
 {
 	int i, j;
 
@@ -958,14 +970,15 @@ static void select_only(Win *keep, int idx)
 		}
 	}
 	for (i = 0; i < NVOL; i++)
-		if (vols[i].sel) {
-			vols[i].sel = 0;
-			redraw_desk_icon(vols[i].wid);
-		}
-	if (trash_sel) {
-		trash_sel = 0;
-		redraw_desk_icon(trash_wid);
-	}
+		if (vols[i].sel != (i == kvol))
+			desk_sel_set(i, i == kvol);
+	if (trash_sel != (kvol == -2))
+		desk_sel_set(-2, kvol == -2);
+}
+
+static void select_only(Win *keep, int idx)
+{
+	select_with(keep, idx, -1);
 }
 
 /* ---------- desktop icons ---------- */
@@ -981,7 +994,19 @@ static int desk_y(int slot)
 	return slot == TRASH_SLOT ? 342 - DIH - 4 : 26 + slot * 58;
 }
 
+static void desk_icon(GR_WINDOW_ID wid, int full);
+
 static void redraw_desk_icon(GR_WINDOW_ID wid)
+{
+	desk_icon(wid, 1);
+}
+
+/*
+ * full: the grey behind it too; else (only the selection's changed) the
+ * icon and label alone, which cover what they covered before: the grey
+ * first erased the icon, which showed.
+ */
+static void desk_icon(GR_WINDOW_ID wid, int full)
 {
 	const char *label;
 	int icon, sel, i;
@@ -1001,7 +1026,8 @@ static void redraw_desk_icon(GR_WINDOW_ID wid)
 		icon = vols[i].icon;
 		sel = vols[i].sel;
 	}
-	grey(wid, 0, 0, DIW, DIH);
+	if (full)
+		grey(wid, 0, 0, DIW, DIH);
 	draw_icon(wid, (DIW - 32) / 2, 0, icon, sel);
 	{
 		char l[16];
@@ -1258,7 +1284,9 @@ static void redraw_pending(void)
 		if (ev.type == GR_EVENT_TYPE_EXPOSURE) {
 			Win *w = find_win(ev.exposure.wid);
 
-			if (w)
+			if (w && w->fresh)
+				w->fresh = 0;	/* (drawn as it opened) */
+			else if (w)
 				redraw_win(w, ev.exposure.x, ev.exposure.y,
 					   ev.exposure.width, ev.exposure.height, 0);
 			else if (!bar_event(&ev))
@@ -2075,6 +2103,18 @@ static void open_vol(int i)
 	open_win(i, v->type == V_HFS ? (static_path_hfs(v)) : v->root);
 }
 
+/* desktop icon v (-2 the Trash) selected or not, redrawn lightly */
+static void desk_sel_set(int v, int on)
+{
+	if (v == -2) {
+		trash_sel = on;
+		desk_icon(trash_wid, 0);
+	} else if (v >= 0) {
+		vols[v].sel = on;
+		desk_icon(vols[v].wid, 0);
+	}
+}
+
 /* ---------- mouse: clicks, double-clicks, drags ---------- */
 
 static struct {
@@ -2334,18 +2374,13 @@ static void button_down(GR_EVENT_BUTTON *ev)
 		int i;
 
 		GrSetFocus(ev->wid);
-		select_only(NULL, -1);
-		if (ev->wid == trash_wid) {
+		if (ev->wid == trash_wid)
 			vol = -2;
-			trash_sel = 1;
-			redraw_desk_icon(trash_wid);
-		} else
+		else
 			for (i = 0; i < NVOL; i++)
-				if (vols[i].wid == ev->wid) {
+				if (vols[i].wid == ev->wid)
 					vol = i;
-					vols[i].sel = 1;
-					redraw_desk_icon(vols[i].wid);
-				}
+		select_with(NULL, -1, vol);
 	}
 
 	dbl = ev->wid == last_click_wid && (w ? item == last_click_item : 1) &&
@@ -2391,13 +2426,7 @@ static int drag_hl = -1;
 
 static void desk_sel(int v, int on)
 {
-	if (v == -2) {
-		trash_sel = on;
-		redraw_desk_icon(trash_wid);
-	} else if (v >= 0) {
-		vols[v].sel = on;
-		redraw_desk_icon(vols[v].wid);
-	}
+	desk_sel_set(v, on);
 }
 
 static int takes_drop(int v)
@@ -2807,7 +2836,9 @@ static int close_editors(void)
 		else if (ev.type == GR_EVENT_TYPE_EXPOSURE) {
 			Win *w = find_win(ev.exposure.wid);
 
-			if (w)
+			if (w && w->fresh)
+				w->fresh = 0;	/* (drawn as it opened) */
+			else if (w)
 				redraw_win(w, ev.exposure.x, ev.exposure.y,
 					   ev.exposure.width, ev.exposure.height, 0);
 			else if (!bar_event(&ev))
@@ -3604,7 +3635,9 @@ int main(int argc, char **argv)
 		case GR_EVENT_TYPE_EXPOSURE: {
 			Win *w = find_win(ev.exposure.wid);
 
-			if (w)
+			if (w && w->fresh)
+				w->fresh = 0;	/* (drawn as it opened) */
+			else if (w)
 				redraw_win(w, ev.exposure.x, ev.exposure.y,
 					   ev.exposure.width, ev.exposure.height, 0);
 			else

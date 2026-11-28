@@ -3553,7 +3553,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..f61d230 100644
+index 3455994..34f7081 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -3601,16 +3601,131 @@ index 3455994..f61d230 100644
  /*
   * Peek at the event queue for the current client to see if there are any
   * outstanding events.  Returns the event at the head of the queue, or
-@@ -449,7 +482,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -411,6 +444,106 @@ IsUnobscuredBySiblings(GR_WINDOW *wp)
+ }
+ #endif
+ 
++#if NUGGET
++/*
++ * Nugget Linux: a top-level window that nothing covers, moved by whole
++ * bytes (the window manager snaps frames so: WM_SNAPX), is moved on the
++ * screen itself -- its bytes copied in the 1 bpp frame buffer -- and only
++ * what it uncovered of where it was is exposed. Otherwise it's unmapped
++ * and mapped again: its client redraws all of it, and the bounding box
++ * of old and new had everything in it redrawn too (~0.75 s to settle,
++ * a window moved in MAME). (Microwindows' own blit move, through
++ * GrCopyArea, left windows blank here.)
++ */
++static void
++nx_expose(GR_WINDOW *stop, int x, int y, int w, int h)
++{
++	if (w > 0 && h > 0)
++		GsExposeArea(rootwp, x, y, w, h, stop);
++}
++
++static int
++nx_fast_move(GR_WINDOW *wp, int offx, int offy)
++{
++	PSD psd = rootwp->psd;
++	int bs = wp->bordersize, ox, oy, w, h, nx, ny, r, bx, nb, from, to, step;
++	unsigned char lm, rm, row[128];
++
++	if (!wp->mapped || !wp->realized || wp->parent != rootwp || (offx & 7) ||
++	    wp->clipregion || psd->bpp != 1 || psd->pitch * 8 != psd->xvirtres ||
++	    !IsUnobscuredBySiblings(wp))
++		return 0;
++	ox = wp->x - bs;
++	oy = wp->y - bs;
++	w = wp->width + 2 * bs;
++	h = wp->height + 2 * bs;
++	nx = ox + offx;
++	ny = oy + offy;
++	if (ox < 0 || oy < 0 || nx < 0 || ny < 0 || ox + w > psd->xvirtres ||
++	    nx + w > psd->xvirtres || oy + h > psd->yvirtres || ny + h > psd->yvirtres)
++		return 0;
++	bx = ox >> 3;
++	nb = ((ox + w - 1) >> 3) - bx + 1;
++	if (nb > (int)sizeof(row))
++		return 0;
++	lm = 0xff >> (ox & 7);
++	rm = 0xff << (7 - ((ox + w - 1) & 7));
++	if (nb == 1)
++		lm = rm = lm & rm;
++
++	GdCheckCursor(psd, MWMIN(ox, nx), MWMIN(oy, ny), MWMAX(ox, nx) + w - 1,
++		      MWMAX(oy, ny) + h - 1);
++	/* drawing where a save-under's kept drops it (srvutil.c) */
++	if (nx_clip_hook) {
++		nx_drawwp = rootwp;
++		nx_clip_hook(nx, ny, nx + w - 1, ny + h - 1);
++	}
++	/* rows in the order that doesn't overwrite what's still to copy;
++	 * each through row[], for a move along the row */
++	from = offy > 0 ? h - 1 : 0;
++	to = offy > 0 ? -1 : h;
++	step = offy > 0 ? -1 : 1;
++	for (r = from; r != to; r += step) {
++		unsigned char *s = psd->addr + (oy + r) * psd->pitch + bx;
++		unsigned char *d = psd->addr + (ny + r) * psd->pitch + bx + (offx >> 3);
++
++		const unsigned char *src = s;
++
++		if (!offy) {		/* (along its own row: overlaps) */
++			memcpy(row, s, nb);
++			src = row;
++		}
++		d[0] = (d[0] & ~lm) | (src[0] & lm);
++		if (nb > 1) {
++			unsigned char last = src[nb - 1];
++
++			if (nb > 2)
++				memcpy(d + 1, src + 1, nb - 2);
++			d[nb - 1] = (d[nb - 1] & ~rm) | (last & rm);
++		}
++	}
++	GdFixCursor(psd);
++
++	OffsetWindow(wp, offx, offy);
++	clipwp = NULL;
++
++	/* what it uncovered: the old rectangle less the new */
++	if (ny > oy)
++		nx_expose(wp, ox, oy, w, MWMIN(h, ny - oy));
++	else if (ny < oy)
++		nx_expose(wp, ox, MWMAX(oy, ny + h), w, oy + h - MWMAX(oy, ny + h));
++	{
++		int y0 = MWMAX(oy, ny), y1 = MWMIN(oy + h, ny + h);
++
++		if (nx > ox)
++			nx_expose(wp, ox, y0, MWMIN(w, nx - ox), y1 - y0);
++		else if (nx < ox)
++			nx_expose(wp, MWMAX(ox, nx + w), y0, ox + w - MWMAX(ox, nx + w), y1 - y0);
++	}
++	return 1;
++}
++#endif
++
+ /*
+  * Move the window to the specified position relative to its parent.
+  */
+@@ -448,8 +581,15 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+ 	/*
  	 * move algorithms not requiring unmap/map
  	 */
++#if NUGGET
++	if (nx_fast_move(wp, offx, offy)) {
++		DeliverUpdateMoveEventAndChildren(wp);
++		SERVER_UNLOCK();
++		return;
++	}
++#endif
  
 -#if 1 && !(SWIEROS | ELKS)
 +#if 1 && !(SWIEROS | ELKS | NUGGET)	/* NUGGET: the 1 bpp blit left moved windows blank */
  	/* perform screen blit if topmost and mapped - no flicker!*/
  	if (wp->mapped && IsUnobscuredBySiblings(wp)
  		/* temp don't blit in portrait mode, still buggy*/
-@@ -576,7 +609,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -576,7 +716,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
  		return;
  	}
  #endif
@@ -3619,7 +3734,7 @@ index 3455994..f61d230 100644
  	/* perform quick move and expose if topmost and mapped - no blit*/
  	if (wp->mapped && wp == wp->parent->children) {
  		int	oldx = wp->x;
-@@ -1936,6 +1969,16 @@ GrMapWindow(GR_WINDOW_ID wid)
+@@ -1936,6 +2076,16 @@ GrMapWindow(GR_WINDOW_ID wid)
  
  	wp->mapped = GR_TRUE;
  
@@ -3636,7 +3751,7 @@ index 3455994..f61d230 100644
  	GsRealizeWindow(wp, GR_FALSE);
  
  	SERVER_UNLOCK();
-@@ -2625,6 +2668,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
+@@ -2625,6 +2775,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
  
  	SERVER_LOCK();
  
@@ -3662,7 +3777,7 @@ index 3455994..f61d230 100644
  	switch (GsPrepareDrawing(id, gc, &dp)) {
  	case GR_DRAW_TYPE_WINDOW:
  	case GR_DRAW_TYPE_PIXMAP:
-@@ -3001,9 +3063,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -3001,9 +3170,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
