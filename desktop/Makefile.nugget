@@ -51,7 +51,7 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 
 # Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
 # screen in static data, not on the stack.
-APPS = nxclock nxcalc nxmine nugedit nxterm nxdoubles
+APPS = nxclock nxcalc nxmine nugedit nxterm nxdoubles nugmon
 BINS = bin/nano-X $(addprefix bin/,$(APPS)) bin/nxfiles bin/frogsurf
 
 all: $(BINS)

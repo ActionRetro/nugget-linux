@@ -11,7 +11,7 @@ S=$W/nanox
 # A fresh copy of the source with our files and changes
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
-cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c $S/demos/nanox/
+cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c /desktop/nugmon.c $S/demos/nanox/
 mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/
@@ -37,7 +37,7 @@ ln -sf nxfiles $R/bin/floppysaver	# the command, as on the networking disk
 # Applications)
 mkdir -p $R/apps
 for a in "Terminal:nxterm" "Clock:nxclock" "Calculator:nxcalc" "Landmine:nxmine" \
-         "NugEdit:nugedit" "Doubles:nxdoubles" "FloppySaver:FloppySaver" "Quit Desktop:quitdesktop"; do
+         "NugEdit:nugedit" "NugMon:nugmon" "Doubles:nxdoubles" "FloppySaver:FloppySaver" "Quit Desktop:quitdesktop"; do
   [ -e "$R/bin/${a#*:}" ] && ln -sf "/bin/${a#*:}" "$R/apps/${a%%:*}"
 done
 [ -n "$NET" ] && ln -sf /bin/frogsurf "$R/apps/FrogSurf"
