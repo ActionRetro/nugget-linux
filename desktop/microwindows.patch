@@ -2411,7 +2411,7 @@ index 5f31f08..cc17177 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..94c4e4b 100644
+index 6d63bd0..1cbf435 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -19,6 +19,7 @@
@@ -2422,15 +2422,16 @@ index 6d63bd0..94c4e4b 100644
  #include "uni_std.h"
  #include "sys_time.h"
  #include <string.h>
-@@ -30,6 +31,7 @@
+@@ -30,6 +31,8 @@
  #include <sys/socket.h>
  #include <sys/select.h>
  #include <sys/un.h>
 +#include <fcntl.h>
++#include <sys/stat.h>
  
  #if HAVE_SHAREDMEM_SUPPORT
  #include <sys/types.h>
-@@ -74,6 +76,9 @@
+@@ -74,6 +77,9 @@
  #if !NX_PER_CLIENT_DATA
  /* exported global data */
  int 	   nxSocket = -1;	/* The network socket descriptor */
@@ -2440,7 +2441,7 @@ index 6d63bd0..94c4e4b 100644
  LOCK_DECLARE(nxGlobalLock);	/* global lock for threads safety*/
  #if HAVE_SHAREDMEM_SUPPORT
  char *	   nxSharedMem = 0;	/* Address of shared memory segment*/
-@@ -227,6 +232,17 @@ CheckForClientData(GR_EVENT *evp)
+@@ -227,6 +233,17 @@ CheckForClientData(GR_EVENT *evp)
   *
   * @internal
   */
@@ -2458,7 +2459,7 @@ index 6d63bd0..94c4e4b 100644
  static int
  CheckBlockType(short packettype)
  {
-@@ -243,6 +259,9 @@ CheckBlockType(short packettype)
+@@ -243,6 +260,9 @@ CheckBlockType(short packettype)
  
  			/* read event and queue it for later processing*/
  			ReadBlock(&event, sizeof(event));
@@ -2468,88 +2469,111 @@ index 6d63bd0..94c4e4b 100644
  			CheckForClientData(&event);
  			QueueEvent(&event);
  		} else {
-@@ -304,6 +323,60 @@ CheckErrorEvent(GR_EVENT *ep)
+@@ -304,6 +324,73 @@ CheckErrorEvent(GR_EVENT *ep)
  	}
  }
  
 +#if NUGGET
-+/* the pipes: the server's ends go over the connected socket, which closes */
++/* the connection: two FIFOs, named after us (srvnet.c, GsAcceptClient) */
 +static int
 +nxPipes(void)
 +{
-+	int c2s[2], s2c[2], *fd;
-+	char b = 'P';
-+	struct iovec iov;
-+	struct msghdr m;
-+	struct cmsghdr *h;
-+	union {
-+		struct cmsghdr h;
-+		char c[CMSG_SPACE(2 * sizeof(int))];
-+	} u;
++	char q[32], r[32], ack;
++	int pid = getpid(), sfd = -1, qfd = -1, qhold = -1, rfd = -1, tries;
++	fd_set fs;
++	struct timeval tv;
 +
-+	if (pipe(c2s) < 0)
-+		return -1;
-+	if (pipe(s2c) < 0) {
-+		close(c2s[0]);
-+		close(c2s[1]);
-+		return -1;
++	/* two FIFOs, named after us: requests (q), replies and events (r) */
++	sprintf(q, "/tmp/.nx-%d-q", pid);
++	sprintf(r, "/tmp/.nx-%d-r", pid);
++	unlink(q);
++	unlink(r);
++	if (mkfifo(q, 0600) < 0 || mkfifo(r, 0600) < 0)
++		goto fail;
++	/* our end of r, for the server to open for writing; and q held open
++	 * both ways meanwhile, so that its end never sees q with no writer
++	 * (as a client gone) before ours is open */
++	if ((rfd = open(r, O_RDONLY | O_NONBLOCK)) < 0 ||
++	    (qhold = open(q, O_RDWR | O_NONBLOCK)) < 0)
++		goto fail;
++	/* our pid to the server (GR_NAMED_SOCKET is its FIFO) */
++	for (tries = 1; tries <= 10; ++tries) {
++		sfd = open(GR_NAMED_SOCKET, O_WRONLY | O_NONBLOCK);
++		if (sfd >= 0)
++			break;
++		GrDelay(200);
 +	}
-+	memset(&m, 0, sizeof(m));
-+	memset(&u, 0, sizeof(u));
-+	iov.iov_base = &b;
-+	iov.iov_len = 1;
-+	m.msg_iov = &iov;
-+	m.msg_iovlen = 1;
-+	m.msg_control = u.c;
-+	m.msg_controllen = sizeof(u.c);
-+	h = CMSG_FIRSTHDR(&m);
-+	h->cmsg_level = SOL_SOCKET;
-+	h->cmsg_type = SCM_RIGHTS;
-+	h->cmsg_len = CMSG_LEN(2 * sizeof(int));
-+	fd = (int *)CMSG_DATA(h);
-+	fd[0] = c2s[0];			/* the server reads requests here */
-+	fd[1] = s2c[1];			/* and writes replies and events here */
-+	if (sendmsg(nxSocket, &m, 0) != 1) {
-+		close(c2s[0]); close(c2s[1]);
-+		close(s2c[0]); close(s2c[1]);
-+		return -1;
++	if (sfd < 0)
++		goto fail;
++	if (write(sfd, &pid, sizeof(pid)) != sizeof(pid)) {
++		close(sfd);
++		goto fail;
 +	}
-+	close(c2s[0]);
-+	close(s2c[1]);
-+	close(nxSocket);
-+	nxSocket = s2c[0];
-+	nxSocketOut = c2s[1];
++	close(sfd);
++	/* its byte on r: it has both open (10 s at most) */
++	FD_ZERO(&fs);
++	FD_SET(rfd, &fs);
++	tv.tv_sec = 10;
++	tv.tv_usec = 0;
++	if (select(rfd + 1, &fs, NULL, NULL, &tv) != 1 || read(rfd, &ack, 1) != 1)
++		goto fail;
++	if ((qfd = open(q, O_WRONLY)) < 0)	/* (it reads: at once) */
++		goto fail;
++	close(qhold);
++	unlink(q);
++	unlink(r);
++	fcntl(rfd, F_SETFL, 0);			/* blocking, as pipes were */
++	nxSocket = rfd;
++	nxSocketOut = qfd;
 +	/* not for the programs this one starts */
 +	fcntl(nxSocket, F_SETFD, FD_CLOEXEC);
 +	fcntl(nxSocketOut, F_SETFD, FD_CLOEXEC);
 +	return 0;
++fail:
++	if (rfd >= 0)
++		close(rfd);
++	if (qhold >= 0)
++		close(qhold);
++	unlink(q);
++	unlink(r);
++	return -1;
 +}
 +#endif
 +
  /**
   * Open a connection to the graphics server.
   *
-@@ -396,6 +469,19 @@ GrOpen(void)
- 		return -1;
+@@ -353,6 +440,20 @@ GrOpen(void)
  	}
+ #endif
  
 +#if NUGGET
 +	/*
-+	 * The socket only connects (Nugget Linux, Mac Plus): requests and
-+	 * replies go by two pipes, whose server ends are sent over it. On the
-+	 * 68000 a round trip by pipe is about half a Unix socket's.
++	 * Nugget Linux (Mac Plus): no socket (the desktop's kernel has no
++	 * networking): two FIFOs, requests and replies, the server told of
++	 * them by its FIFO (nxPipes). (On the 68000 a round trip by pipe is
++	 * about half a Unix socket's.)
 +	 */
++	LOCK_INIT(&nxGlobalLock);
++	(void)sockname; (void)size; (void)tries; (void)ret; (void)name;
 +	if (nxPipes() < 0) {
-+		close(nxSocket);
 +		nxSocket = -1;
 +		return -1;
 +	}
-+#endif
++#else
+ 	/* try to get socket*/
+ 	if ((nxSocket = socket(ADDR_FAM, SOCK_STREAM, 0)) == -1)
+ 		return -1;
+@@ -396,6 +497,8 @@ GrOpen(void)
+ 		return -1;
+ 	}
+ 
++#endif /* !NUGGET */
 +
  	//setbuf(stdout, NULL);
  	//setbuf(stderr, NULL);
  
-@@ -459,6 +545,10 @@ GrClose(void)
+@@ -459,6 +562,10 @@ GrClose(void)
  #endif
  	close(nxSocket);
  	nxSocket = -1;
@@ -2560,7 +2584,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK_FREE(&nxGlobalLock);
  #if ELKS
  	GrDelay(500); /* partial raw terminal fix, allow nano-X to run to reset terminal */
-@@ -581,6 +671,17 @@ GrGetSysColor(int index)
+@@ -581,6 +688,17 @@ GrGetSysColor(int index)
  {
  	nxGetSysColorReq *req;
  	GR_COLOR color;
@@ -2578,7 +2602,7 @@ index 6d63bd0..94c4e4b 100644
  
  	LOCK(&nxGlobalLock);
  	req = AllocReq(GetSysColor);
-@@ -632,6 +733,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+@@ -632,6 +750,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
  	UNLOCK(&nxGlobalLock);
  }
  
@@ -2686,7 +2710,7 @@ index 6d63bd0..94c4e4b 100644
  /**
   * Calculates the dimensions of a specified text string.  Uses the current font
   * and flags in the specified graphics context. The count argument can be -1
-@@ -660,6 +862,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -660,6 +879,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  
  	size = nxCalcStringBytes(str, count, flags);
  
@@ -2742,7 +2766,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReqExtra(GetGCTextSize, size);
  	req->gcid = gc;
-@@ -670,6 +921,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -670,6 +938,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  	ReadBlock(retheight, sizeof(*retheight));
  	ReadBlock(retbase, sizeof(*retbase));
  	UNLOCK(&nxGlobalLock);
@@ -2763,7 +2787,7 @@ index 6d63bd0..94c4e4b 100644
  }
  
  /**
-@@ -762,7 +1027,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+@@ -762,7 +1044,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
  	ACCESS_PER_THREAD_DATA()
  
  	LOCK(&nxGlobalLock);
@@ -2778,7 +2802,7 @@ index 6d63bd0..94c4e4b 100644
  	GrFlush();
  
  	FD_SET(nxSocket, rfds);
-@@ -818,6 +1090,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
+@@ -818,6 +1107,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
  	else {
  		if(FD_ISSET(nxSocket, rfds)) {
  			TypedReadBlock(&ev, sizeof(ev),GrNumGetNextEvent);
@@ -2788,7 +2812,7 @@ index 6d63bd0..94c4e4b 100644
  			CheckForClientData(&ev);
  			CheckErrorEvent(&ev);
  			fncb(&ev);
-@@ -1018,6 +1293,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
+@@ -1018,6 +1310,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
  			 * implementation.
  			 */
  		        TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
@@ -2798,7 +2822,7 @@ index 6d63bd0..94c4e4b 100644
  			CheckForClientData(ep);
  			CheckErrorEvent(ep);
  			return;
-@@ -1152,6 +1430,27 @@ GrCheckNextEvent(GR_EVENT *ep)
+@@ -1152,6 +1447,27 @@ GrCheckNextEvent(GR_EVENT *ep)
  		return;
  	}
  
@@ -2826,7 +2850,7 @@ index 6d63bd0..94c4e4b 100644
  	AllocReq(CheckNextEvent);
  	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
  	CheckForClientData(ep);
-@@ -1454,12 +1753,41 @@ GR_GC_ID
+@@ -1454,12 +1770,41 @@ GR_GC_ID
  GrNewGC(void)
  {
  	GR_GC_ID    gc;
@@ -2868,7 +2892,7 @@ index 6d63bd0..94c4e4b 100644
  	return gc;
  }
  
-@@ -1484,6 +1812,17 @@ GrCopyGC(GR_GC_ID gc)
+@@ -1484,6 +1829,17 @@ GrCopyGC(GR_GC_ID gc)
  	if(TypedReadBlock(&newgc, sizeof(newgc),GrNumCopyGC) == -1)
  		newgc = 0;
  	UNLOCK(&nxGlobalLock);
@@ -2886,7 +2910,7 @@ index 6d63bd0..94c4e4b 100644
  	return newgc;
  }
  
-@@ -1499,6 +1838,10 @@ GrDestroyGC(GR_GC_ID gc)
+@@ -1499,6 +1855,10 @@ GrDestroyGC(GR_GC_ID gc)
  {
  	nxDestroyGCReq *req;
  
@@ -2897,7 +2921,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyGC);
  	req->gcid = gc;
-@@ -2682,6 +3025,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+@@ -2682,6 +3042,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
  {
  	nxSetFontSizeExReq *req;
  
@@ -2908,7 +2932,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontSizeEx);
  	req->fontid = fontid;
-@@ -2703,6 +3050,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+@@ -2703,6 +3067,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
  {
  	nxSetFontRotationReq *req;
  
@@ -2919,7 +2943,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontRotation);
  	req->fontid = fontid;
-@@ -2725,6 +3076,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+@@ -2725,6 +3093,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
  {
  	nxSetFontAttrReq *req;
  
@@ -2930,7 +2954,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontAttr);
  	req->fontid = fontid;
-@@ -2747,6 +3102,10 @@ GrDestroyFont(GR_FONT_ID fontid)
+@@ -2747,6 +3119,10 @@ GrDestroyFont(GR_FONT_ID fontid)
  {
  	nxDestroyFontReq *req;
  
@@ -2941,7 +2965,7 @@ index 6d63bd0..94c4e4b 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyFont);
  	req->fontid = fontid;
-@@ -2767,6 +3126,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+@@ -2767,6 +3143,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
  {
  	nxSetGCFontReq *req;
  
@@ -3609,18 +3633,22 @@ index 47260c5..aa2e834 100644
  		}
  #endif /* NONETWORK */
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..4504502 100644
+index 1f106c0..22fafa5 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
-@@ -17,6 +17,7 @@
+@@ -17,6 +17,11 @@
  #include <errno.h>
  #include <string.h>
  #include <sys/socket.h>
 +#include <fcntl.h>
++#if NUGGET
++#include <stdio.h>
++#include <sys/stat.h>
++#endif
  #if HAVE_SHAREDMEM_SUPPORT
  #include <sys/types.h>
  #include <sys/ipc.h>
-@@ -144,6 +145,24 @@ GrNewGCWrapper(void *r)
+@@ -144,6 +149,24 @@ GrNewGCWrapper(void *r)
  	GsWrite(current_fd, &gc, sizeof(gc));
  }
  
@@ -3645,7 +3673,7 @@ index 1f106c0..4504502 100644
  static void
  GrCopyGCWrapper(void *r)
  {
-@@ -1800,6 +1819,7 @@ static const struct GrFunction GrFunctions[] = {
+@@ -1800,6 +1823,7 @@ static const struct GrFunction GrFunctions[] = {
  	/* 123 */ {GrCreateFontFromBufferWrapper, "GrCreateFontFromBuffer"},
  	/* 124 */ {GrCopyFontWrapper, "GrCopyFont"},
  	/* 125 */ {GrDrawImagePartToFitWrapper, "GrDrawImagePartToFit"},
@@ -3653,7 +3681,88 @@ index 1f106c0..4504502 100644
  };
  
  void
-@@ -1924,6 +1944,54 @@ GsAcceptClient(void)
+@@ -1876,6 +1900,21 @@ GsOpenSocket(void)
+ 	sckt.sin_len = sizeof(sckt);
+ 	sckt.sin_port = htons(6600);
+ 	sckt.sin_addr.s_addr = INADDR_ANY;
++#elif NUGGET
++	/*
++	 * Nugget Linux (Mac Plus): no socket -- the desktop's kernel has no
++	 * networking (~700 KB more for programs). /tmp/.nano-X is a FIFO a
++	 * client writes its pid to; it has made two FIFOs named after it, by
++	 * which its requests come and replies and events go (client.c,
++	 * nxPipes). (Open for writing too: it never reads as at an end.)
++	 */
++	unlink(GR_NAMED_SOCKET);
++	if (mkfifo(GR_NAMED_SOCKET, 0666) < 0)
++		return -1;
++	if ((un_sock = open(GR_NAMED_SOCKET, O_RDWR | O_NONBLOCK)) < 0)
++		return -1;
++	fcntl(un_sock, F_SETFD, FD_CLOEXEC);
++	return 1;
+ #else
+ 	/* remove named pipe if exists */
+ 	unlink(GR_NAMED_SOCKET);
+@@ -1909,6 +1948,58 @@ GsCloseSocket(void)
+ /*
+  * This function is used to accept a connnection from a client.
+  */
++#if NUGGET
++/* a client's FIFOs (client.c): its requests (q), replies and events (r) */
++static void
++nx_fifo_name(char *buf, int pid, char which)
++{
++	sprintf(buf, "/tmp/.nx-%d-%c", pid, which);
++}
++
++void
++GsAcceptClient(void)
++{
++	int pid;
++
++	/* each 4 bytes a client: its pid (writes this small are whole) */
++	while (read(un_sock, &pid, sizeof(pid)) == sizeof(pid)) {
++		char name[32];
++		int fd[2];
++
++		nx_fifo_name(name, pid, 'q');
++		fd[0] = open(name, O_RDONLY | O_NONBLOCK);
++		nx_fifo_name(name, pid, 'r');
++		fd[1] = open(name, O_WRONLY | O_NONBLOCK);	/* (it reads already) */
++		if (fd[0] < 0 || fd[1] < 0) {
++			EPRINTF("nano-X: client %d's FIFOs won't open\n", pid);
++			if (fd[0] >= 0)
++				close(fd[0]);
++			if (fd[1] >= 0)
++				close(fd[1]);
++			continue;
++		}
++		/* the client waits for this: both open */
++		if (write(fd[1], "A", 1) != 1) {
++			close(fd[0]);
++			close(fd[1]);
++			continue;
++		}
++		/* blocking, as the pipes it sent were */
++		fcntl(fd[0], F_SETFL, 0);
++		fcntl(fd[1], F_SETFL, 0);
++		fcntl(fd[0], F_SETFD, FD_CLOEXEC);
++		fcntl(fd[1], F_SETFD, FD_CLOEXEC);
++		if (GsSetWriteFd(fd[0], fd[1]) < 0) {
++			close(fd[0]);
++			close(fd[1]);
++			continue;
++		}
++		GsAcceptClientFd(fd[0]);
++		if (!GsFindClient(fd[0]))	/* no memory: it's closed */
++			GsForget(fd[0]);
++	}
++}
++#else
+ void
+ GsAcceptClient(void)
+ {
+@@ -1924,8 +2015,57 @@ GsAcceptClient(void)
  		EPRINTF("nano-X: Error accept failed (%d)\n", errno);
  		return;
  	}
@@ -3707,8 +3816,11 @@ index 1f106c0..4504502 100644
 +#endif
  	GsAcceptClientFd(i);
  }
++#endif
  
-@@ -2145,6 +2213,9 @@ GsDropClient(int fd)
+ /*
+  * This function accepts a client ID, and searches through the
+@@ -2145,6 +2285,9 @@ GsDropClient(int fd)
  	GR_CLIENT *client;
  
  	if((client = GsFindClient(fd))) { /* If it exists */
@@ -3718,7 +3830,7 @@ index 1f106c0..4504502 100644
  		close(fd);	/* Close the socket */
  
  		GsDestroyClientResources(client);
-@@ -2174,6 +2245,147 @@ GsDropClient(int fd)
+@@ -2174,6 +2317,147 @@ GsDropClient(int fd)
  	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
  }
  
@@ -3866,7 +3978,7 @@ index 1f106c0..4504502 100644
  /*
   * This is a wrapper to read() which handles error conditions, and
   * returns 0 for both error conditions and no data.
-@@ -2222,6 +2434,8 @@ int GsWrite(int fd, void *buf, int c)
+@@ -2222,6 +2506,8 @@ int GsWrite(int fd, void *buf, int c)
  	return 0;
  }
  
@@ -3875,7 +3987,7 @@ index 1f106c0..4504502 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
-@@ -2265,7 +2479,14 @@ GsHandleClient(int fd)
+@@ -2265,7 +2551,14 @@ GsHandleClient(int fd)
  	if(req->reqType < GrTotalNumCalls) {
  		curfunc = (char *)GrFunctions[req->reqType].name;
  		/*DPRINTF("HandleClient %s\n", curfunc);*/

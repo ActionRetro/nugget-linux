@@ -3358,6 +3358,28 @@ index 000000000..9e3b330cb
 +# CONFIG_HWMON is not set
 +# CONFIG_NVMEM is not set
 +# CONFIG_DEBUG_KERNEL is not set
+diff --git a/arch/m68k/configs/macplus_desktop.config b/arch/m68k/configs/macplus_desktop.config
+new file mode 100644
+index 000000000..836697e80
+--- /dev/null
++++ b/arch/m68k/configs/macplus_desktop.config
+@@ -0,0 +1,16 @@
++# The desktop set's kernel (./make-floppy.sh plus desktop): merged over
++# macplus_defconfig. What the Nano-X desktop needs, and no networking: the
++# kernel is ~700 KB smaller, all of it memory for programs. (Nano-X connects
++# by FIFOs, not a socket.) The networking set has macplus_net.config.
++CONFIG_POSIX_TIMERS=y
++# nxterm's terminals
++CONFIG_LEGACY_PTYS=y
++CONFIG_LEGACY_PTY_COUNT=4
++# /dev/fb0, for Nano-X
++CONFIG_FB_DEVICE=y
++# /dev/input/mice for Nano-X: it adds movement up while the reader is busy,
++# where evdev would drop events once its buffer is full
++CONFIG_INPUT_MOUSEDEV=y
++# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
++CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
++CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
 index 000000000..391edca1a
