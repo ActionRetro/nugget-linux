@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..249b7e836
+index 000000000..8e072bbe5
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,711 @@
+@@ -0,0 +1,733 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -1275,9 +1275,31 @@ index 000000000..249b7e836
 +		for (k = 0; k + sizeof(asante) - 1 <= 512; k++)
 +			if (!memcmp(blk + k, asante, sizeof(asante) - 1))
 +				break;
-+		if (k != 0x151)
-+			print_hex_dump(KERN_INFO, "ensc: ", DUMP_PREFIX_OFFSET, 16, 1,
-+				       blk + 0x100, 0xa0, true);
++		if (k != 0x151) {
++			static const u8 inq[6] = { 0x12, 0, 0, 0, 36, 0 };	/* INQUIRY */
++			u8 iq[36];
++			int j, i, shown = 0, ff = 0, gi;
++
++			/* (block 0's lines that aren't all 0xff, and the
++			 * device's own name) */
++			for (j = 0; j < 512; j++)
++				ff += blk[j] == 0xff;
++			pr_info("ensc: block 0: %d of 512 bytes 0xff\n", ff);
++			for (j = 0; j < 512 && shown < 20; j += 16) {
++				for (i = 0; i < 16 && blk[j + i] == 0xff; i++)
++					;
++				if (i < 16) {
++					print_hex_dump(KERN_INFO, "ensc: ", DUMP_PREFIX_NONE, 16, 1,
++						       blk + j, 16, true);
++					pr_info("ensc:   (that was at 0x%03x)\n", j);
++					shown++;
++				}
++			}
++			memset(iq, 0, sizeof(iq));
++			if (scsi_cmd(id, inq, 6, iq, 36, &gi) >= 0)
++				pr_info("ensc: INQUIRY: type %02x, \"%.8s\" \"%.16s\" \"%.4s\" (%d bytes)\n",
++					iq[0], iq + 8, iq + 16, iq + 32, gi);
++		}
 +		if (k + sizeof(asante) - 1 > 512)
 +			continue;
 +		shift = k - 0x151;
