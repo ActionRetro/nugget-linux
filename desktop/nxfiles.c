@@ -2837,9 +2837,16 @@ typedef struct {
 
 static const char *mtitles[] = { NULL, "Apps", "Disk" };	/* 0: the triangle */
 static int mtitle_x[3], mtitle_w[3];
-static GR_WINDOW_ID bar_wid, menu_wid;
+static GR_WINDOW_ID bar_wid, menu_wid;	/* menu_wid: the open menu's, or 0 */
+/*
+ * The menus' window: made once, then moved, sized and shown for each menu
+ * (and hidden, not destroyed). Making one was a round trip (~80 ms in
+ * MAME), and drawing waited for its exposure (~120 ms more).
+ */
+static GR_WINDOW_ID menu_win;
 static int menu_open = -1, menu_hot = -1, menu_n, menu_w, menu_h, menu_x;
 static int menu_tracking, menu_sticky;
+static int menu_fresh;		/* drawn as it opened: its exposure's done */
 static MItem mitems[16];
 static char app_paths[12][48];
 static int clock_min = -1;
@@ -2880,10 +2887,14 @@ static void build_menu(int which)
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
 	} else if (which == 1) {
-		DIR *d = opendir("/apps");
+		static int n = -1;	/* /apps, read once: it's on the Nugget disk */
+		DIR *d;
 		struct dirent *de;
-		int n = 0;
 
+		if (n >= 0)
+			goto apps;
+		n = 0;
+		d = opendir("/apps");
 		while (d && (de = readdir(d)) && n < 12) {
 			if (de->d_name[0] == '.' || !strcmp(de->d_name, "Quit Desktop"))
 				continue;
@@ -2904,6 +2915,7 @@ static void build_menu(int which)
 				strcpy(app_paths[j - 1], t);
 			}
 		}
+apps:
 		for (i = 0; i < n; i++)
 			add_mitem(app_paths[i] + 6, A_APP, i, 1);
 	} else {
@@ -3023,20 +3035,20 @@ static void draw_mitem(int i, int hot)
 	       strlen(m->label), GR_TFASCII | GR_TFTOP);
 	if (!m->enabled) {
 		/* greyed: half its pixels taken back out, through the pattern */
-		static GR_BITMAP thin[2][16];
-		int r, x;
+		/* (one bitmap for the item, not one a row: MITEM_H requests;
+		 * on the stack: this program's data must stay under 32 KB) */
+		GR_BITMAP pat[MITEM_H * 16];
+		int r, x, k, w, words;
 
-		if (!thin[0][0])
-			for (r = 0; r < 16; r++) {
-				thin[0][r] = 0xAAAA;
-				thin[1][r] = 0x5555;
-			}
 		set_fg(WHITE);
-		for (r = 0; r < MITEM_H; r++)
-			for (x = 1; x < menu_w - 3; x += 256)
-				GrBitmap(menu_wid, gc, x, y + r,
-					 menu_w - 4 - x < 256 ? menu_w - 4 - x : 256, 1,
-					 thin[(y + r) & 1]);
+		for (x = 1; x < menu_w - 3; x += 256) {
+			w = menu_w - 4 - x < 256 ? menu_w - 4 - x : 256;
+			words = (w + 15) / 16;
+			for (r = 0; r < MITEM_H; r++)
+				for (k = 0; k < words; k++)
+					pat[r * words + k] = (y + r) & 1 ? 0x5555 : 0xAAAA;
+			GrBitmap(menu_wid, gc, x, y, w, MITEM_H, pat);
+		}
 	}
 	set_fg(BLACK);
 }
@@ -3061,7 +3073,7 @@ static void redraw_menu(void)
 static void close_menu(void)
 {
 	if (menu_wid) {
-		GrDestroyWindow(menu_wid);
+		GrUnmapWindow(menu_wid);
 		GrSelectEvents(GR_ROOT_WINDOW_ID, 0);
 	}
 	menu_wid = 0;
@@ -3097,12 +3109,21 @@ static void open_menu(int which)
 	GrSelectEvents(GR_ROOT_WINDOW_ID, GR_EVENT_MASK_MOUSE_POSITION);
 	/* (SAVEUNDER: the server keeps what's under it, so closing it costs
 	 * no redrawing) */
-	menu_wid = GrNewWindowEx(GR_WM_PROPS_NODECORATE | GR_WM_PROPS_SAVEUNDER, "", GR_ROOT_WINDOW_ID,
-				 menu_x, MBH - 1, menu_w, menu_h, WHITE);
-	GrSelectEvents(menu_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_MOUSE_POSITION);
+	if (!menu_win) {
+		menu_win = GrNewWindowEx(GR_WM_PROPS_NODECORATE | GR_WM_PROPS_SAVEUNDER, "",
+					 GR_ROOT_WINDOW_ID, menu_x, MBH - 1, menu_w, menu_h, WHITE);
+		GrSelectEvents(menu_win, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP |
+			       GR_EVENT_MASK_MOUSE_POSITION | GR_EVENT_MASK_EXPOSURE);
+	} else {
+		GrMoveWindow(menu_win, menu_x, MBH - 1);
+		GrResizeWindow(menu_win, menu_w, menu_h);
+	}
+	menu_wid = menu_win;
 	GrMapWindow(menu_wid);
 	GrRaiseWindow(menu_wid);
+	/* drawn now, not on its exposure (which comes too: menu_fresh) */
+	redraw_menu();
+	menu_fresh = 1;
 }
 
 /* the menu item at a root position, or -1 */
@@ -3267,9 +3288,14 @@ static int bar_event(GR_EVENT *ev)
 			return 1;
 		}
 		if (menu_wid && ev->exposure.wid == menu_wid) {
-			redraw_menu();
+			if (menu_fresh)
+				menu_fresh = 0;	/* (drawn already, as it opened) */
+			else
+				redraw_menu();
 			return 1;
 		}
+		if (ev->exposure.wid == menu_win)
+			return 1;		/* (hidden since) */
 		return 0;
 	case GR_EVENT_TYPE_BUTTON_DOWN: {
 		GR_EVENT_BUTTON *b = &ev->button;
