@@ -627,10 +627,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..6f986f335
+index 000000000..293d16a24
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1159 @@
+@@ -0,0 +1,1162 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -1299,7 +1299,10 @@ index 000000000..6f986f335
 +		if (slot >= ns)
 +			slot = 1;
 +	}
-+	for (tries = 0; tries < 3; tries++) {
++	/* (on a real Plus a write that won't read back is mostly one sector,
++	 * a different one each time -- a bit read late in a long run of the
++	 * same byte -- so it's worth a few more tries) */
++	for (tries = 0; tries < 8; tries++) {
 +		unsigned short sr;
 +		unsigned int mark;
 +		int w;
