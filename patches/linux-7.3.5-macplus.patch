@@ -16,15 +16,16 @@ index 279560add..83cf2199f 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
-index 000000000..6d01e3a82
+index 000000000..47d4f25f2
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/Makefile
-@@ -0,0 +1,5 @@
+@@ -0,0 +1,6 @@
 +obj-y += config.o ints.o early.o fault.o
 +obj-$(CONFIG_INPUT) += keyboard.o
 +obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
 +obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
++obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
 index 000000000..f12747cfc
@@ -601,6 +602,705 @@ index 000000000..2831336fc
 +		unregister_console(&macplus_screen_console);
 +}
 +
+diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
+new file mode 100644
+index 000000000..c725ec2b6
+--- /dev/null
++++ b/arch/m68k/68000/macplus/ensc.c
+@@ -0,0 +1,693 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
++ *
++ * The EN/SC is a National DP8390 (the NE2000's chip) with 32 KB of buffer
++ * memory behind a target-only SCSI interface: the host reads and writes
++ * the 8390's registers one SCSI transaction each, and streams its
++ * remote-DMA data port in another. It never interrupts: it's polled.
++ * What's known of it comes from Asante's Mac driver ("MacCon ENSC, Driver
++ * v5.2.8"; see asante/NOTES.md in the Nugget Linux tree), whose Plus code
++ * this follows:
++ *
++ *  - A transaction: arbitrate (host ID 7), select the adapter, one opcode
++ *    byte in command phase, then data. No status or message phase: the
++ *    adapter leaves the bus itself.
++ *  - 0xD0 | r: read 8390 register r, one byte in. 0xC0 | r: write it, one
++ *    byte out. On the wire r is inverted: 15 - the 8390's register number.
++ *  - 0xE8: the data port, in (the 8390's remote read, programmed first);
++ *    0xE0: out. The bytes go by the 5380's pseudo-DMA, a byte each DRQ.
++ *  - Buffer memory: pages 0x00-0x0b transmit, 0x0c-0x7f the receive ring.
++ *
++ * The 5380 is driven here directly, not through a SCSI layer (which this
++ * machine has no memory for). The adapter is found at boot by a standard
++ * READ(6) of block 0 on each ID, which it answers with its identity and
++ * Ethernet address. All its SCSI work is done in one worker, in process
++ * context: the 8390 polled every tick, packets sent from there too.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/delay.h>
++#include <linux/jiffies.h>
++#include <linux/netdevice.h>
++#include <linux/etherdevice.h>
++#include <linux/skbuff.h>
++#include <linux/workqueue.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++
++/* ---- the NCR 5380 (reads at 0x580000 + 16n, writes one byte up) ---- */
++
++#define S_RD(r)		(*(volatile u8 *)(0x580000 + ((r) << 4)))
++#define S_WR(r)		(*(volatile u8 *)(0x580001 + ((r) << 4)))
++#define DACK_RD		(*(volatile u8 *)0x580200)	/* pseudo-DMA */
++#define DACK_WR		(*(volatile u8 *)0x580201)
++
++/* registers: reads */
++#define R_CSD	0	/* current SCSI data */
++#define R_ICR	1
++#define R_MR	2
++#define R_TCR	3
++#define R_CSB	4	/* current SCSI bus status */
++#define R_BSR	5	/* bus and status */
++/* writes */
++#define W_ODR	0	/* output data */
++#define W_ICR	1
++#define W_MR	2
++#define W_TCR	3
++#define W_SER	4	/* select enable */
++#define W_SDS	5	/* start DMA send */
++#define W_SDIR	7	/* start DMA initiator receive */
++
++#define ICR_DBUS 0x01
++#define ICR_SEL	0x04
++#define ICR_BSY	0x08
++#define ICR_ACK	0x10
++#define ICR_LA	0x20	/* (read) lost arbitration */
++#define ICR_AIP	0x40	/* (read) arbitration in progress */
++#define ICR_RST	0x80
++#define MR_ARB	0x01
++#define MR_DMA	0x02
++#define TCR_IO	0x01
++#define TCR_CD	0x02
++#define CSB_BSY	0x40
++#define CSB_REQ	0x20
++#define CSB_SEL	0x02
++#define CSB_PHASE 0x1c	/* MSG, C/D, I/O */
++#define BSR_DRQ	0x40
++
++#define HOST_ID	7
++
++/* Spin until (reg & mask) == want, about 'us' microseconds at most */
++static int wait5380(int reg, u8 mask, u8 want, unsigned long us)
++{
++	unsigned long n = us / 2 + 1;	/* (a pass is a couple of us) */
++
++	while (n--) {
++		if ((S_RD(reg) & mask) == want)
++			return 0;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++static void bus_release(void)
++{
++	S_WR(W_ICR) = 0;
++	S_WR(W_MR) = 0;
++	S_WR(W_TCR) = 0;
++	S_WR(W_ODR) = 0;
++}
++
++/* A bus the adapter (or something) never let go: reset it */
++static void bus_reset(void)
++{
++	S_WR(W_ICR) = ICR_RST;
++	udelay(30);
++	S_WR(W_ICR) = 0;
++	mdelay(250);		/* targets come back from a reset */
++}
++
++/* Arbitrate, then select 'id' (without attention). 0, or an error. */
++static int arb_select(int id)
++{
++	int tries;
++
++	for (tries = 0; ; tries++) {
++		if (wait5380(R_CSB, CSB_BSY | CSB_SEL, 0, 100000)) {
++			pr_warn("ensc: the SCSI bus stays busy: resetting it\n");
++			bus_reset();
++		}
++		S_WR(W_ODR) = 0x80;		/* host ID 7 */
++		S_WR(W_MR) = 0;
++		S_WR(W_MR) = MR_ARB;
++		if (wait5380(R_ICR, ICR_AIP, ICR_AIP, 100) == 0) {
++			udelay(3);		/* arbitration delay */
++			if (!(S_RD(R_ICR) & ICR_LA))
++				break;
++		}
++		S_WR(W_MR) = 0;
++		if (tries > 20)
++			return -EBUSY;
++		udelay(50);
++	}
++	/* select (as Asante's Plus code) */
++	S_WR(W_TCR) = 0;
++	S_WR(W_ICR) = ICR_BSY | ICR_SEL;
++	S_WR(W_ODR) = 0x80 | (1 << id);
++	S_WR(W_ICR) = ICR_BSY | ICR_SEL | ICR_DBUS;
++	S_WR(W_MR) = 0;
++	S_WR(W_SER) = 0;
++	S_WR(W_ICR) = ICR_SEL | ICR_DBUS;
++	if (wait5380(R_CSB, CSB_BSY, CSB_BSY, 250000)) {	/* selection timeout */
++		bus_release();
++		return -ENODEV;
++	}
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++/* One byte out with REQ/ACK: the target has asserted REQ */
++static int byte_out(u8 b)
++{
++	S_WR(W_ODR) = b;
++	S_WR(W_ICR) = ICR_DBUS;
++	S_WR(W_ICR) = ICR_DBUS | ICR_ACK;
++	if (wait5380(R_CSB, CSB_REQ, 0, 100000))
++		return -ETIMEDOUT;
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++static int byte_in(u8 *b)
++{
++	*b = S_RD(R_CSD);
++	S_WR(W_ICR) = ICR_ACK;
++	if (wait5380(R_CSB, CSB_REQ, 0, 100000))
++		return -ETIMEDOUT;
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++/*
++ * A standard SCSI command, every phase by hand (for the probe): the CDB
++ * out, up to len bytes of data in, the status and message. The status,
++ * or an error. *got: data bytes read.
++ */
++static int scsi_cmd(int id, const u8 *cdb, int clen, u8 *buf, int len, int *got)
++{
++	int ci = 0, n = 0, status = -EIO, r;
++	unsigned long end = jiffies + 2 * HZ;
++	u8 b;
++
++	r = arb_select(id);
++	if (r)
++		return r;
++	for (;;) {
++		u8 csb;
++
++		/* REQ, or the target gone (bus free: done) */
++		for (;;) {
++			csb = S_RD(R_CSB);
++			if (!(csb & CSB_BSY) || (csb & CSB_REQ))
++				break;
++			if (time_after(jiffies, end)) {
++				bus_reset();
++				return -ETIMEDOUT;
++			}
++			cpu_relax();
++		}
++		if (!(csb & CSB_BSY))
++			break;
++		S_WR(W_TCR) = (csb & CSB_PHASE) >> 2;	/* MSG C/D I/O */
++		switch ((csb & CSB_PHASE) >> 2) {
++		case 0:				/* data out: nothing to send */
++			r = byte_out(0);
++			break;
++		case TCR_IO:			/* data in */
++			r = byte_in(&b);
++			if (n < len)
++				buf[n++] = b;
++			break;
++		case TCR_CD:			/* command */
++			r = byte_out(ci < clen ? cdb[ci++] : 0);
++			break;
++		case TCR_CD | TCR_IO:		/* status */
++			r = byte_in(&b);
++			status = b;
++			break;
++		case 4 | TCR_CD:		/* message out: a no-op */
++			r = byte_out(0x08);
++			break;
++		case 4 | TCR_CD | TCR_IO:	/* message in (0: command complete) */
++			r = byte_in(&b);
++			break;
++		default:
++			r = -EIO;
++		}
++		if (r) {
++			bus_reset();
++			return r;
++		}
++	}
++	bus_release();
++	*got = n;
++	return status;
++}
++
++/* ---- the adapter's transactions ---- */
++
++static int ensc_id = -1;
++
++/* 8390 register r: read (0xD0) or write (0xC0) */
++static int ensc_reg(int r, u8 *v, bool write)
++{
++	unsigned long flags;
++	int err;
++
++	local_irq_save(flags);
++	err = arb_select(ensc_id);
++	if (err)
++		goto out;
++	/* the opcode, in command phase */
++	err = -ETIMEDOUT;
++	if (wait5380(R_CSB, CSB_REQ, CSB_REQ, 100000))
++		goto bad;
++	S_WR(W_TCR) = TCR_CD;
++	if (byte_out((write ? 0xc0 : 0xd0) | (15 - r)))
++		goto bad;
++	if (wait5380(R_CSB, CSB_REQ, CSB_REQ, 100000))
++		goto bad;
++	if (write) {
++		S_WR(W_TCR) = 0;
++		S_WR(W_ODR) = *v;
++		S_WR(W_ICR) = ICR_DBUS;
++		S_WR(W_ICR) = ICR_DBUS | ICR_ACK | ICR_BSY;	/* (as Asante's) */
++		if (wait5380(R_CSB, CSB_REQ, 0, 100000))
++			goto bad;
++	} else {
++		S_WR(W_TCR) = TCR_IO;
++		if (byte_in(v))
++			goto bad;
++	}
++	err = 0;
++	bus_release();
++	goto out;
++bad:
++	bus_reset();
++out:
++	local_irq_restore(flags);
++	return err;
++}
++
++static u8 rreg(int r)
++{
++	u8 v = 0xff;
++
++	ensc_reg(r, &v, false);
++	return v;
++}
++
++static void wreg(int r, u8 v)
++{
++	ensc_reg(r, &v, true);
++}
++
++/* The data port: n bytes in (0xE8) or out (0xE0), a byte each DRQ */
++static int ensc_block(u8 *p, int n, bool out)
++{
++	unsigned long flags;
++	int err;
++
++	local_irq_save(flags);
++	err = arb_select(ensc_id);
++	if (err) {
++		local_irq_restore(flags);
++		return err;
++	}
++	err = -ETIMEDOUT;
++	if (wait5380(R_CSB, CSB_REQ, CSB_REQ, 100000))
++		goto bad;
++	S_WR(W_TCR) = TCR_CD;
++	if (byte_out(out ? 0xe0 : 0xe8))
++		goto bad;
++	if (out) {
++		S_WR(W_TCR) = 0;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_ICR) = ICR_DBUS;
++		S_WR(W_SDS) = 0;
++	} else {
++		S_WR(W_TCR) = TCR_IO;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_SDIR) = 0;
++	}
++	/* (the bytes with interrupts on: the handshake waits for us) */
++	local_irq_restore(flags);
++	while (n--) {
++		if (wait5380(R_BSR, BSR_DRQ, BSR_DRQ, 100000)) {
++			local_irq_save(flags);
++			goto bad;
++		}
++		if (out)
++			DACK_WR = *p++;
++		else
++			*p++ = DACK_RD;
++	}
++	/* out: the last byte goes on its handshake after the loop -- DRQ
++	 * again (the chip wants another) says it has (or the target's gone) */
++	if (out) {
++		unsigned long k = 5000;
++
++		while (k-- && !(S_RD(R_BSR) & BSR_DRQ) && (S_RD(R_CSB) & CSB_BSY))
++			udelay(1);
++	}
++	local_irq_save(flags);
++	S_WR(W_MR) = 0;
++	S_WR(W_ICR) = 0;
++	bus_release();
++	local_irq_restore(flags);
++	return 0;
++bad:
++	bus_reset();
++	local_irq_restore(flags);
++	return err;
++}
++
++/* ---- the 8390 ---- */
++
++#define CR	0x00		/* page 0 */
++#define PSTART	0x01
++#define PSTOP	0x02
++#define BNRY	0x03
++#define TPSR	0x04
++#define TBCR0	0x05
++#define TBCR1	0x06
++#define ISR	0x07
++#define RSAR0	0x08
++#define RSAR1	0x09
++#define RBCR0	0x0a
++#define RBCR1	0x0b
++#define RCR	0x0c
++#define TCR	0x0d
++#define DCR	0x0e
++#define IMR	0x0f
++#define PAR0	0x01		/* page 1 */
++#define CURR	0x07
++#define MAR0	0x08
++
++#define CR_STP	0x01
++#define CR_STA	0x02
++#define CR_TXP	0x04
++#define CR_RD0	0x08		/* remote read */
++#define CR_RD1	0x10		/* remote write */
++#define CR_RD2	0x20		/* no remote DMA */
++#define CR_PS0	0x40		/* page 1 */
++
++#define ISR_PRX	0x01
++#define ISR_PTX	0x02
++#define ISR_RXE	0x04
++#define ISR_TXE	0x08
++#define ISR_OVW	0x10
++#define ISR_RDC	0x40
++#define ISR_RST	0x80
++
++#define TX_PAGE	0x00		/* transmit: pages 0x00-0x0b */
++#define RX_START 0x0c		/* the receive ring: 0x0c-0x7f */
++#define RX_STOP	0x80
++
++struct ensc {
++	struct net_device *dev;
++	struct delayed_work work;
++	spinlock_t lock;
++	struct sk_buff *tx_skb;		/* to send (the worker sends it) */
++	bool tx_busy;			/* one on the wire */
++	unsigned long tx_start;
++	u8 next;			/* the next packet's page */
++	bool up;
++};
++
++/* Remote read of n bytes at buffer address 'at' */
++static int ensc_read_mem(int at, u8 *p, int n)
++{
++	int err;
++
++	wreg(RBCR0, n & 0xff);
++	wreg(RBCR1, n >> 8);
++	wreg(RSAR0, at & 0xff);
++	wreg(RSAR1, at >> 8);
++	wreg(CR, CR_RD0 | CR_STA);
++	err = ensc_block(p, n, false);
++	wreg(ISR, ISR_RDC);
++	return err;
++}
++
++static int ensc_write_mem(int at, const u8 *p, int n)
++{
++	int err, i;
++
++	wreg(RBCR0, n & 0xff);
++	wreg(RBCR1, n >> 8);
++	wreg(RSAR0, at & 0xff);
++	wreg(RSAR1, at >> 8);
++	wreg(CR, CR_RD1 | CR_STA);
++	err = ensc_block((u8 *)p, n, true);
++	for (i = 0; i < 20 && !(rreg(ISR) & ISR_RDC); i++)
++		;
++	wreg(ISR, ISR_RDC);
++	return err;
++}
++
++/* The 8390 from reset, as Asante's driver sets it up */
++static void ensc_chip_init(struct ensc *e)
++{
++	const u8 *mac = e->dev->dev_addr;
++	int i;
++
++	wreg(RBCR0, 0);
++	wreg(RBCR1, 0);
++	wreg(ISR, ISR_RDC);
++	wreg(CR, CR_STP | CR_RD2);
++	for (i = 0; i < 50 && !(rreg(ISR) & ISR_RST); i++)
++		mdelay(1);
++	wreg(DCR, 0x48);		/* byte-wide, FIFO threshold 8 */
++	wreg(RCR, 0x0c);		/* broadcast and multicast too */
++	wreg(TCR, 0x02);		/* loopback while setting up */
++	wreg(PSTART, RX_START);
++	wreg(PSTOP, RX_STOP);
++	wreg(BNRY, RX_STOP - 1);
++	wreg(ISR, 0xff);
++	wreg(IMR, 0x40);
++	wreg(CR, CR_PS0 | CR_STP | CR_RD2);
++	wreg(CURR, RX_START);
++	for (i = 0; i < 6; i++)
++		wreg(PAR0 + i, mac[i]);
++	for (i = 0; i < 8; i++)
++		wreg(MAR0 + i, 0xff);	/* (all multicast: few here) */
++	wreg(CR, CR_STA | CR_RD2);
++	wreg(TCR, 0x00);
++	e->next = RX_START;
++	e->tx_busy = false;
++}
++
++static void ensc_receive(struct ensc *e)
++{
++	struct net_device *dev = e->dev;
++	int curr, guard = 0;
++
++	for (;;) {
++		u8 hdr[4];
++		int len, at;
++		struct sk_buff *skb;
++
++		wreg(CR, CR_PS0 | CR_STA | CR_RD2);
++		curr = rreg(CURR);
++		wreg(CR, CR_STA | CR_RD2);
++		if (curr == e->next || ++guard > 16)
++			break;
++		if (ensc_read_mem(e->next << 8, hdr, 4))
++			break;
++		len = (hdr[2] | hdr[3] << 8) - 4;
++		if (hdr[1] < RX_START || hdr[1] >= RX_STOP || len < 14 || len > 1518) {
++			netdev_warn(dev, "receive ring garbled (%02x %02x %d): resetting\n",
++				    hdr[0], hdr[1], len);
++			dev->stats.rx_errors++;
++			ensc_chip_init(e);
++			return;
++		}
++		skb = netdev_alloc_skb(dev, len + 2);
++		if (skb) {
++			u8 *p;
++			int first;
++
++			skb_reserve(skb, 2);
++			p = skb_put(skb, len);
++			at = (e->next << 8) + 4;
++			first = min(len, (RX_STOP << 8) - at);
++			ensc_read_mem(at, p, first);
++			if (first < len)
++				ensc_read_mem(RX_START << 8, p + first, len - first);
++			skb->protocol = eth_type_trans(skb, dev);
++			dev->stats.rx_packets++;
++			dev->stats.rx_bytes += len;
++			netif_rx(skb);
++		} else
++			dev->stats.rx_dropped++;
++		e->next = hdr[1];
++		wreg(BNRY, e->next == RX_START ? RX_STOP - 1 : e->next - 1);
++	}
++	wreg(ISR, ISR_PRX | ISR_RXE);
++}
++
++static void ensc_transmit(struct ensc *e, struct sk_buff *skb)
++{
++	static const u8 zeros[ETH_ZLEN];
++	int len = max_t(int, skb->len, ETH_ZLEN);
++
++	ensc_write_mem(TX_PAGE << 8, skb->data, skb->len);
++	if (skb->len < ETH_ZLEN)
++		ensc_write_mem((TX_PAGE << 8) + skb->len, zeros, ETH_ZLEN - skb->len);
++	wreg(TPSR, TX_PAGE);
++	wreg(TBCR0, len & 0xff);
++	wreg(TBCR1, len >> 8);
++	wreg(CR, CR_STA | CR_TXP | CR_RD2);
++	e->tx_busy = true;
++	e->tx_start = jiffies;
++	e->dev->stats.tx_bytes += len;
++	dev_consume_skb_any(skb);
++}
++
++static void ensc_work(struct work_struct *w)
++{
++	struct ensc *e = container_of(w, struct ensc, work.work);
++	struct sk_buff *skb = NULL;
++	bool busy = false;
++	u8 isr;
++
++	if (!e->up)
++		return;
++	isr = rreg(ISR);
++	if (isr & ISR_OVW) {
++		netdev_warn(e->dev, "receive ring overflow: resetting\n");
++		e->dev->stats.rx_over_errors++;
++		ensc_chip_init(e);
++		isr = 0;
++	}
++	if (isr & (ISR_PTX | ISR_TXE)) {
++		wreg(ISR, isr & (ISR_PTX | ISR_TXE));
++		if (isr & ISR_TXE)
++			e->dev->stats.tx_errors++;
++		else
++			e->dev->stats.tx_packets++;
++		e->tx_busy = false;
++	} else if (e->tx_busy && time_after(jiffies, e->tx_start + HZ)) {
++		netdev_warn(e->dev, "transmit timed out: resetting\n");
++		e->dev->stats.tx_errors++;
++		ensc_chip_init(e);
++	}
++	if (isr & (ISR_PRX | ISR_RXE)) {
++		ensc_receive(e);
++		busy = true;
++	}
++	if (!e->tx_busy) {
++		spin_lock_bh(&e->lock);
++		skb = e->tx_skb;
++		e->tx_skb = NULL;
++		spin_unlock_bh(&e->lock);
++		if (skb) {
++			ensc_transmit(e, skb);
++			busy = true;
++		}
++		netif_wake_queue(e->dev);
++	}
++	/* every tick; at once again while there's traffic */
++	schedule_delayed_work(&e->work, busy || e->tx_busy ? 0 : 1);
++}
++
++static netdev_tx_t ensc_start_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++	struct ensc *e = netdev_priv(dev);
++
++	spin_lock(&e->lock);
++	if (e->tx_skb) {		/* (the queue is stopped: shouldn't be) */
++		spin_unlock(&e->lock);
++		return NETDEV_TX_BUSY;
++	}
++	e->tx_skb = skb;
++	spin_unlock(&e->lock);
++	netif_stop_queue(dev);
++	mod_delayed_work(system_wq, &e->work, 0);
++	return NETDEV_TX_OK;
++}
++
++static int ensc_open(struct net_device *dev)
++{
++	struct ensc *e = netdev_priv(dev);
++
++	ensc_chip_init(e);
++	e->up = true;
++	netif_start_queue(dev);
++	schedule_delayed_work(&e->work, 0);
++	return 0;
++}
++
++static int ensc_stop(struct net_device *dev)
++{
++	struct ensc *e = netdev_priv(dev);
++
++	netif_stop_queue(dev);
++	e->up = false;
++	cancel_delayed_work_sync(&e->work);
++	wreg(CR, CR_STP | CR_RD2);
++	if (e->tx_skb) {
++		dev_kfree_skb(e->tx_skb);
++		e->tx_skb = NULL;
++	}
++	return 0;
++}
++
++static const struct net_device_ops ensc_ops = {
++	.ndo_open		= ensc_open,
++	.ndo_stop		= ensc_stop,
++	.ndo_start_xmit		= ensc_start_xmit,
++	.ndo_validate_addr	= eth_validate_addr,
++	.ndo_set_mac_address	= eth_mac_addr,
++};
++
++/* ---- finding it ---- */
++
++static const char asante[] = "Asante Technologies, Inc.";
++
++static int __init ensc_probe(void)
++{
++	static const u8 read0[6] = { 0x08, 0, 0, 0, 1, 0 };	/* READ(6) block 0 */
++	struct net_device *dev;
++	struct ensc *e;
++	u8 *blk, mac[6];
++	int id, got, st, model = 0;
++
++	blk = kmalloc(512, GFP_KERNEL);
++	if (!blk)
++		return -ENOMEM;
++	bus_release();
++	for (id = 6; id >= 0; id--) {
++		memset(blk, 0, 512);
++		st = scsi_cmd(id, read0, 6, blk, 512, &got);
++		if (st == -ENODEV)
++			continue;
++		pr_info("ensc: SCSI ID %d answers (status %d, %d bytes)\n", id, st, got);
++		if (st != 0 || got < 0x190 || blk[0x150] != sizeof(asante) - 1 ||
++		    memcmp(blk + 0x151, asante, sizeof(asante) - 1))
++			continue;
++		model = blk[0x17f] == 7 && !memcmp(blk + 0x180, "ENSC-02", 7) ? 2 : 1;
++		break;
++	}
++	if (id < 0) {
++		kfree(blk);
++		pr_info("ensc: no Asante EN/SC on the SCSI bus\n");
++		return -ENODEV;
++	}
++	ensc_id = id;
++	memcpy(mac, blk + 0x100, 6);
++	if (mac[3] == 0x40 && mac[4] > 0xdf)	/* (as Asante's driver) */
++		mac[3] = 0x43;
++	kfree(blk);
++
++	dev = alloc_etherdev(sizeof(struct ensc));
++	if (!dev)
++		return -ENOMEM;
++	e = netdev_priv(dev);
++	e->dev = dev;
++	spin_lock_init(&e->lock);
++	INIT_DELAYED_WORK(&e->work, ensc_work);
++	eth_hw_addr_set(dev, mac);
++	dev->netdev_ops = &ensc_ops;
++	dev->watchdog_timeo = 2 * HZ;
++	if (register_netdev(dev)) {
++		free_netdev(dev);
++		return -EIO;
++	}
++	netdev_info(dev, "Asante EN/SC%s at SCSI ID %d, %pM\n",
++		    model == 2 ? " (ENSC-02)" : "", id, dev->dev_addr);
++	return 0;
++}
++late_initcall(ensc_probe);
 diff --git a/arch/m68k/68000/macplus/fault.S b/arch/m68k/68000/macplus/fault.S
 new file mode 100644
 index 000000000..bec8bebd1
@@ -3196,10 +3896,10 @@ index 11835eb59..9e39c3f7d 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..8caf4838c 100644
+index cff990c31..4deb7c5f2 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,49 @@ comment "Machine Types"
+@@ -3,6 +3,58 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -3245,6 +3945,15 @@ index cff990c31..8caf4838c 100644
 +	  The internal and external 800K Sony drives, through the IWM, as
 +	  character devices /dev/fd0 and /dev/fd1: the whole disk as 1600
 +	  512-byte blocks, in .dsk image order. Writing formats as it goes.
++
++config MACPLUS_ENSC
++	bool "Asante EN/SC SCSI Ethernet adapter"
++	depends on MACPLUS && NET
++	help
++	  The Asante EN/SC: a DP8390 Ethernet chip behind a SCSI interface,
++	  driven through the Mac Plus's NCR 5380 directly (no SCSI layer),
++	  polled (it has no interrupt). Found at boot by its identity in
++	  block 0; it's eth0.
 +
  config AMIGA
  	bool "Amiga support"
@@ -3382,10 +4091,10 @@ index 000000000..836697e80
 +CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
-index 000000000..391edca1a
+index 000000000..29ae4752a
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_net.config
-@@ -0,0 +1,47 @@
+@@ -0,0 +1,49 @@
 +# The two-disk set's kernel (./make-floppy.sh plus set): merged over
 +# macplus_defconfig. Unix sockets are for Nano-X (the desktop disk 2).
 +# IPv4 over SLIP on the printer port, ~400 KB more compressed (two floppies).
@@ -3433,6 +4142,8 @@ index 000000000..391edca1a
 +# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
 +CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
 +CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
++# the Asante EN/SC SCSI Ethernet adapter (eth0)
++CONFIG_MACPLUS_ENSC=y
 diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
 index df1f6b450..b0b630047 100644
 --- a/arch/m68k/include/asm/div64.h
