@@ -23,4 +23,6 @@ while ! ifconfig sl0 >/dev/null 2>&1; do
 done
 ifconfig sl0 "$addr" pointopoint "$peer" mtu 296 up
 route add default gw "$peer"
+# slirp answers DNS at 10.0.2.3 (eth-up writes this too, its own)
+[ "$peer" = 10.0.2.2 ] && echo "nameserver 10.0.2.3" > /tmp/resolv.conf
 echo "sl0: $addr <-> $peer at $baud baud"

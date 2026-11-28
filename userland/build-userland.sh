@@ -65,7 +65,9 @@ if [ -n "$TOOLS" ]; then
 fi
 if [ -n "$NET" ]; then
   install -m 755 $U/net-up $R/bin/net-up
-  echo "nameserver 10.0.2.3" > $R/etc/resolv.conf
+  install -m 755 $U/eth-up $R/bin/eth-up
+  # (the root is read-only: net-up and eth-up write the name server here)
+  ln -sf /tmp/resolv.conf $R/etc/resolv.conf
   printf '127.0.0.1\tlocalhost\n10.0.2.15\tmacplus\n' > $R/etc/hosts
   mkdir -p $R/www/cgi-bin
   install -m 644 $U/www/index.html $R/www/index.html
