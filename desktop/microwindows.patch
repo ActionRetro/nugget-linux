@@ -3563,7 +3563,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..34f7081 100644
+index 3455994..208b792 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -3761,7 +3761,7 @@ index 3455994..34f7081 100644
  	GsRealizeWindow(wp, GR_FALSE);
  
  	SERVER_UNLOCK();
-@@ -2625,6 +2775,25 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
+@@ -2625,6 +2775,27 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
  
  	SERVER_LOCK();
  
@@ -3777,8 +3777,10 @@ index 3455994..34f7081 100644
 +		if (gcp && (gcp->mode & ~GR_MODE_EXCLUDECHILDREN) == GR_MODE_XOR &&
 +		    (gcp->mode & GR_MODE_EXCLUDECHILDREN)) {
 +			extern void nx_outline(MWCOORD x, MWCOORD y, MWCOORD w, MWCOORD h);
++			extern void nx_outline_toggle(int x, int y, int w, int h);
 +
 +			nx_outline(x, y, width, height);
++			nx_outline_toggle(x, y, width, height);
 +			SERVER_UNLOCK();
 +			return;
 +		}
@@ -3787,7 +3789,7 @@ index 3455994..34f7081 100644
  	switch (GsPrepareDrawing(id, gc, &dp)) {
  	case GR_DRAW_TYPE_WINDOW:
  	case GR_DRAW_TYPE_PIXMAP:
-@@ -3001,9 +3170,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -3001,9 +3172,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
@@ -3807,10 +3809,10 @@ index 3455994..34f7081 100644
  		spp = GsFindPixmap(srcid);
  		if (spp)
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..6140336 100644
+index 47260c5..cd7a6c7 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
-@@ -47,6 +47,14 @@ GR_CURSOR	*curcursor;		/* currently enabled cursor */
+@@ -47,6 +47,64 @@ GR_CURSOR	*curcursor;		/* currently enabled cursor */
  GR_COORD	cursorx;		/* current x position of cursor */
  GR_COORD	cursory;		/* current y position of cursor */
  GR_BUTTON	curbuttons;		/* current state of buttons */
@@ -3821,11 +3823,61 @@ index 47260c5..6140336 100644
 + * meantime left a dotted trace when the outline was XORed off again.
 + */
 +int		nx_outline_up;
++
++/*
++ * Outlines a client has up (an icon dragged in the file manager): XOR
++ * rectangles on the desktop drawn once and not yet drawn again (which
++ * takes them off). While there are any, only that client is read, as for
++ * the window manager's. (Ten seconds at most: a client that never took
++ * one off doesn't hold the desktop.)
++ */
++#include <time.h>
++extern int	current_fd;		/* (below) */
++#define NX_OUTLINES	4
++static struct { int x, y, w, h, fd; } nx_ol[NX_OUTLINES];
++static int nx_nol;
++static time_t nx_ol_since;
++
++void
++nx_outline_toggle(int x, int y, int w, int h)
++{
++	int i;
++
++	if (nx_outline_up)		/* (the window manager's: it has its own) */
++		return;
++	for (i = 0; i < nx_nol; i++)
++		if (nx_ol[i].x == x && nx_ol[i].y == y && nx_ol[i].w == w &&
++		    nx_ol[i].h == h && nx_ol[i].fd == current_fd) {
++			nx_ol[i] = nx_ol[--nx_nol];
++			return;
++		}
++	if (nx_nol < NX_OUTLINES) {
++		if (!nx_nol)
++			nx_ol_since = time(NULL);
++		nx_ol[nx_nol].x = x, nx_ol[nx_nol].y = y;
++		nx_ol[nx_nol].w = w, nx_ol[nx_nol].h = h;
++		nx_ol[nx_nol].fd = current_fd;
++		nx_nol++;
++	}
++}
++
++/* a client gone: its outlines with it */
++void
++nx_outline_drop(int fd)
++{
++	int i;
++
++	for (i = 0; i < nx_nol; )
++		if (nx_ol[i].fd == fd)
++			nx_ol[i] = nx_ol[--nx_nol];
++		else
++			i++;
++}
 +#endif
  GR_CLIENT	*curclient;		/* client currently executing for */
  GR_EVENT_LIST	*eventfree;		/* list of free events */
  GR_BOOL		focusfixed;		/* TRUE if focus is fixed on a window */
-@@ -213,6 +221,9 @@ GsAcceptClientFd(int i)
+@@ -213,6 +271,9 @@ GsAcceptClientFd(int i)
  	client->next = NULL;
  	client->prev = NULL;
  	client->waiting_for_event = FALSE;
@@ -3835,7 +3887,7 @@ index 47260c5..6140336 100644
  	client->shm_cmds = 0;
  
  	if(connectcount++ == 0)
-@@ -435,20 +446,34 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -435,20 +496,38 @@ GsSelect(GR_TIMEOUT timeout)
  		if (fd > setsize) setsize = fd;
  	}
  #else /* !NONETWORK */
@@ -3843,6 +3895,8 @@ index 47260c5..6140336 100644
 +	/* (an outline left up with the button released: down it goes) */
 +	if (nx_outline_up && !curbuttons)
 +		nx_outline_up = 0;
++	if (nx_nol && time(NULL) - nx_ol_since > 10)
++		nx_nol = 0;
 +#endif
  	/* handle client socket connections*/
  	FD_SET(un_sock, &rfds);
@@ -3861,7 +3915,9 @@ index 47260c5..6140336 100644
  			return;
  		}
 +#if NUGGET
-+		if (!nx_outline_up)	/* (its requests wait: see nx_outline_up) */
++		/* (its requests wait while an outline's up: nx_outline_up,
++		 * nx_ol -- but its own, for the client whose outline it is) */
++		if (!nx_outline_up && (!nx_nol || curclient->id == nx_ol[0].fd))
 +#endif
 +		{
  		FD_SET(curclient->id, &rfds);
@@ -3870,7 +3926,7 @@ index 47260c5..6140336 100644
  		curclient = curclient->next;
  	}
  #endif /* NONETWORK */
-@@ -499,8 +524,15 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -499,8 +578,15 @@ GsSelect(GR_TIMEOUT timeout)
  #if NONETWORK
  again:
  	SERVER_UNLOCK();	        /* allow other threads to run*/
@@ -3886,7 +3942,7 @@ index 47260c5..6140336 100644
  #if NONETWORK
  	SERVER_LOCK();
  #endif
-@@ -545,8 +577,18 @@ again:
+@@ -545,8 +631,18 @@ again:
  
  			/* curclient may be freed in GsDropClient*/
  			curclient_next = curclient->next;
@@ -3907,7 +3963,7 @@ index 47260c5..6140336 100644
  		}
  #endif /* NONETWORK */
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..c4cb6a2 100644
+index 1f106c0..0018fb1 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
 @@ -17,6 +17,11 @@
@@ -4145,17 +4201,24 @@ index 1f106c0..c4cb6a2 100644
  
  /*
   * This function accepts a client ID, and searches through the
-@@ -2145,6 +2322,9 @@ GsDropClient(int fd)
+@@ -2145,6 +2322,16 @@ GsDropClient(int fd)
  	GR_CLIENT *client;
  
  	if((client = GsFindClient(fd))) { /* If it exists */
++#if NUGGET
++		{
++			extern void nx_outline_drop(int fd);
++
++			nx_outline_drop(fd);
++		}
++#endif
 +#if NUGGET
 +		GsForget(fd);
 +#endif
  		close(fd);	/* Close the socket */
  
  		GsDestroyClientResources(client);
-@@ -2174,6 +2354,147 @@ GsDropClient(int fd)
+@@ -2174,6 +2361,147 @@ GsDropClient(int fd)
  	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
  }
  
@@ -4303,7 +4366,7 @@ index 1f106c0..c4cb6a2 100644
  /*
   * This is a wrapper to read() which handles error conditions, and
   * returns 0 for both error conditions and no data.
-@@ -2222,6 +2543,8 @@ int GsWrite(int fd, void *buf, int c)
+@@ -2222,6 +2550,8 @@ int GsWrite(int fd, void *buf, int c)
  	return 0;
  }
  
@@ -4312,7 +4375,7 @@ index 1f106c0..c4cb6a2 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
-@@ -2265,7 +2588,14 @@ GsHandleClient(int fd)
+@@ -2265,7 +2595,14 @@ GsHandleClient(int fd)
  	if(req->reqType < GrTotalNumCalls) {
  		curfunc = (char *)GrFunctions[req->reqType].name;
  		/*DPRINTF("HandleClient %s\n", curfunc);*/
@@ -4572,7 +4635,7 @@ index fae5bfa..f20fce3 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..833f275 100644
+index 27dcbe8..f29c626 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
 @@ -9,6 +9,9 @@
@@ -4668,16 +4731,16 @@ index 27dcbe8..833f275 100644
  	  
  	  /* save off the width/height offset from the window manager */
  	  GrGetWindowInfo(window->clientid,&info);
-@@ -251,6 +294,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -247,6 +290,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 	pos->width = info.width;
+ 	pos->height = info.height;
+ 
++#if NUGGET
++	nx_outline_up = 1;	/* (before: its outlines aren't nx_ol's) */
++#endif
+ 	gc = GrNewGC();
  	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	GrRect(GR_ROOT_WINDOW_ID, gc,info.x, info.y, info.width, info.height);
- 	GrDestroyGC(gc);
-+#if NUGGET
-+	nx_outline_up = 1;
-+#endif
- #endif	
- 	window->active = GR_TRUE;
- }
 @@ -280,7 +326,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
