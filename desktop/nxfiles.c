@@ -259,6 +259,8 @@ typedef struct {
 	int scroll;		/* pixels */
 	unsigned long order;	/* when last used: the front one is highest */
 	int fresh;		/* drawn as it opened: its first exposure's done */
+	/* to draw once the events that came together are in (mark_dirty) */
+	int dirty, dclear, dx0, dy0, dx1, dy1;
 } Win;
 
 static Win wins[MAXWIN];
@@ -826,6 +828,40 @@ static void redraw_win(Win *w, int x, int y, int width, int height, int clear)
 	}
 	if (x + width > w->w - SBW)
 		draw_scrollbar(w);
+}
+
+/*
+ * x, y, width, height of w to be redrawn (clear: cleared first), once the
+ * events that came with this one are in: a resize's exposure and its new
+ * size came together, and the window was drawn at its old size first.
+ */
+static void mark_dirty(Win *w, int x, int y, int width, int height, int clear)
+{
+	if (!w->dirty) {
+		w->dx0 = x, w->dy0 = y, w->dx1 = x + width, w->dy1 = y + height;
+		w->dclear = clear;
+		w->dirty = 1;
+		return;
+	}
+	if (x < w->dx0) w->dx0 = x;
+	if (y < w->dy0) w->dy0 = y;
+	if (x + width > w->dx1) w->dx1 = x + width;
+	if (y + height > w->dy1) w->dy1 = y + height;
+	w->dclear |= clear;
+}
+
+static void draw_dirty(void)
+{
+	int i;
+
+	for (i = 0; i < MAXWIN; i++) {
+		Win *w = &wins[i];
+
+		if (w->wid && w->dirty) {
+			w->dirty = 0;
+			redraw_win(w, w->dx0, w->dy0, w->dx1 - w->dx0, w->dy1 - w->dy0, w->dclear);
+		}
+	}
 }
 
 static Win *find_win(GR_WINDOW_ID wid)
@@ -3610,6 +3646,8 @@ int main(int argc, char **argv)
 				break;
 			quitting = 0;
 		}
+		if (!GrQueueLength())
+			draw_dirty();
 		if (bench_wid) {	/* all asked for so far is drawn: when? */
 			GrGetFocus();
 			bench_last = bench_ms();
@@ -3638,7 +3676,7 @@ int main(int argc, char **argv)
 			if (w && w->fresh)
 				w->fresh = 0;	/* (drawn as it opened) */
 			else if (w)
-				redraw_win(w, ev.exposure.x, ev.exposure.y,
+				mark_dirty(w, ev.exposure.x, ev.exposure.y,
 					   ev.exposure.width, ev.exposure.height, 0);
 			else
 				redraw_desk_icon(ev.exposure.wid);
@@ -3665,7 +3703,7 @@ int main(int argc, char **argv)
 				w->w = ev.update.width;
 				w->h = ev.update.height;
 				clamp_scroll(w);
-				redraw_win(w, 0, 0, w->w, w->h, 1);
+				mark_dirty(w, 0, 0, w->w, w->h, 1);
 			}
 			break;
 		}
