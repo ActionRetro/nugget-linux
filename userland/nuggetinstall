@@ -87,9 +87,9 @@ fi
 # disk is 50). Each dd needs room to run too, besides what it copies.
 passes="0:50"
 if [ $src = $dst ]; then
-	while read -r k v _; do
-		[ "$k" = MemFree: ] && free=$v
-	done < /proc/meminfo
+	# (one sed, not a read loop: the shell's read takes a byte per system
+	# call, ~0.1 s a line here)
+	free=$(sed -n 's/^MemFree: *\([0-9]*\).*/\1/p' /proc/meminfo)
 	if [ "${free:-0}" -ge 1000 ]; then
 		passes="0:50"
 	elif [ "${free:-0}" -ge 650 ]; then

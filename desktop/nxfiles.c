@@ -3302,6 +3302,26 @@ int main(int argc, char **argv)
 	if (strstr(argv[0], "floppysaver"))
 		return floppysaver_main(argc, argv);
 
+	/* (no server needed: done while it starts) */
+	make_icons();
+	ram_label();
+	/*
+	 * desktop starts the server and us together (NANOX_PID: the server):
+	 * wait for its socket here, looking every 50 ms -- the script's
+	 * "sleep 1" between looks cost up to a second.
+	 */
+	if (getenv("NANOX_PID")) {
+		pid_t srv = atoi(getenv("NANOX_PID"));
+		int n;
+
+		for (n = 0; access("/tmp/.nano-X", F_OK) != 0; n++) {
+			if (n > 30 * 20 || kill(srv, 0) != 0) {
+				fprintf(stderr, "desktop: the Nano-X server didn't start\n");
+				return 1;
+			}
+			usleep(50000);
+		}
+	}
 	if (GrOpen() < 0) {
 		fprintf(stderr, "nxfiles: no Nano-X server\n");
 		return 1;
@@ -3316,8 +3336,6 @@ int main(int argc, char **argv)
 		sigaction(SIGTERM, &sa, NULL);
 	}
 	signal(SIGPIPE, SIG_IGN);
-	make_icons();
-	ram_label();
 	gc = GrNewGC();
 	font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
 	GrSetGCFont(gc, font);

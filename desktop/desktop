@@ -7,17 +7,9 @@
 rm -f /tmp/.nano-X
 nano-X &
 server=$!
-n=0
-until [ -S /tmp/.nano-X ]; do
-	n=$((n + 1))
-	if [ $n -gt 30 ] || ! kill -0 $server 2>/dev/null; then
-		echo "desktop: the Nano-X server didn't start"
-		exit 1
-	fi
-	sleep 1
-done
-# The shell runs until Quit Desktop: it writes out any Mac disks' changes
-# first. Then the server goes, and with it the apps.
-nxfiles
+# nxfiles waits for the server (NANOX_PID) and runs until Quit Desktop: it
+# writes out any Mac disks' changes first. Then the server goes, and with
+# it the apps.
+NANOX_PID=$server nxfiles
 kill $server 2>/dev/null
 wait

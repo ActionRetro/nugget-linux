@@ -18,8 +18,8 @@ slattach -p slip -s "$baud" /dev/ttyS1 &
 n=0
 while ! ifconfig sl0 >/dev/null 2>&1; do
 	n=$((n + 1))
-	[ $n -gt 20 ] && { echo "net-up: no sl0"; exit 1; }
-	sleep 1
+	[ $n -gt 100 ] && { echo "net-up: no sl0"; exit 1; }
+	sleep 0.2
 done
 ifconfig sl0 "$addr" pointopoint "$peer" mtu 296 up
 route add default gw "$peer"
