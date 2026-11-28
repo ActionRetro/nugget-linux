@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..94db3cd33
+index 000000000..b95dda814
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,897 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -1075,7 +1075,6 @@ index 000000000..94db3cd33
 +	unsigned long tx_start;
 +	u8 next;			/* the next packet's page */
 +	bool up;
-+	unsigned long hot_until;	/* polling flat out until then */
 +};
 +
 +/* Remote read of n bytes at buffer address 'at' */
@@ -1252,14 +1251,33 @@ index 000000000..94db3cd33
 +		netif_wake_queue(e->dev);
 +	}
 +	/*
-+	 * Every tick; flat out while there's traffic, and for a tenth of a
-+	 * second after (an answer is usually a millisecond or two behind
-+	 * what was sent: a tick, 40 ms, was most of a ping's time).
++	 * Just sent: the answer is usually a millisecond or two behind, and a
++	 * tick (40 ms) was most of a ping's time. Wait for it here, ~20 ms at
++	 * most. (Polling flat out instead, rescheduled at once, kept the CPU
++	 * from the program the answer was for: 240 ms.)
 +	 */
-+	if (busy || e->tx_busy)
-+		e->hot_until = jiffies + HZ / 10;
-+	schedule_delayed_work(&e->work,
-+			      time_before(jiffies, e->hot_until) ? 0 : 1);
++	if (skb) {
++		int i;
++
++		for (i = 0; i < 40; i++) {
++			isr = rreg(ISR);
++			if (isr & (ISR_PTX | ISR_TXE)) {
++				wreg(ISR, isr & (ISR_PTX | ISR_TXE));
++				if (isr & ISR_TXE)
++					e->dev->stats.tx_errors++;
++				else
++					e->dev->stats.tx_packets++;
++				e->tx_busy = false;
++			}
++			if (isr & (ISR_PRX | ISR_RXE)) {
++				ensc_receive(e);
++				break;
++			}
++			udelay(300);
++		}
++	}
++	/* every tick; at once again while packets keep coming */
++	schedule_delayed_work(&e->work, busy && !skb ? 0 : 1);
 +}
 +
 +static netdev_tx_t ensc_start_xmit(struct sk_buff *skb, struct net_device *dev)
