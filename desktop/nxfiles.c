@@ -1922,7 +1922,7 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 		}
 		/* desktop programs run as they are, others in a terminal */
 		if (strncmp(base, "nx", 2) && strcmp(base, "nugedit") &&
-		    strcmp(base, "FloppySaver")) {
+		    strcmp(base, "FloppySaver") && strcmp(base, "frogsurf")) {
 			arg = prog;
 			prog = "/bin/nxterm";
 		}
