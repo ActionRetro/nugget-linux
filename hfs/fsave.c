@@ -46,24 +46,13 @@ static unsigned long block_of(int sides, int track, int side)
 	return b + (track % 16) * sides * nsect(track) + side * nsect(track);
 }
 
-int fsave_format(struct fsave *f, const char *dev)
+/* fsave_format's work, on the open device */
+static int format(struct fsave *f, int fd, char *zero, char *one)
 {
-	/* (a sector at a time: the driver writes the track side when it has
-	 * all of it; a track's worth here would be 6 KB more in the file
-	 * manager, run as FloppySaver, which needs it in one piece) */
-	static char zero[512], one[512];
-	int fd, t, s, k, st = 0;
+	int t, s, k, st = 0;
 
-	f->nbad = 0;
-	f->why[0] = 0;
-	fd = open(dev, O_RDWR);
-	if (fd < 0) {
-		snprintf(f->why, sizeof(f->why), "%s: %s", dev, strerror(errno));
-		return -1;
-	}
 	if (ioctl(fd, MACFD_STATUS, &st) == 0 && (st & 2)) {
 		snprintf(f->why, sizeof(f->why), "%s", locked);
-		close(fd);
 		return -1;
 	}
 	f->start = time(NULL);
@@ -77,7 +66,6 @@ int fsave_format(struct fsave *f, const char *dev)
 	if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
 		snprintf(f->why, sizeof(f->why), "This floppy driver can't format %s disks.",
 			 f->sides == 1 ? "400K" : "800K");
-		close(fd);
 		return -1;
 	}
 	for (t = 0; t < FSAVE_TRACKS; t++) {
@@ -93,8 +81,7 @@ int fsave_format(struct fsave *f, const char *dev)
 				continue;
 			if (errno == EROFS) {
 				snprintf(f->why, sizeof(f->why), "%s", locked);
-				close(fd);
-				return -1;
+						return -1;
 			}
 			/* which sectors of it? one at a time */
 			for (k = 0; k < nsect(t); k++) {
@@ -104,8 +91,7 @@ int fsave_format(struct fsave *f, const char *dev)
 				if (f->nbad >= FSAVE_MAXBAD) {
 					snprintf(f->why, sizeof(f->why),
 						 "Too many bad sectors: this disk can't be saved.");
-					close(fd);
-					return -1;
+								return -1;
 				}
 				f->bad[f->nbad++] = b + k;
 			}
@@ -123,20 +109,54 @@ int fsave_format(struct fsave *f, const char *dev)
 		}
 	}
 	fsync(fd);
-	close(fd);
 	return 0;
+}
+
+int fsave_format(struct fsave *f, const char *dev)
+{
+	/* (a sector at a time: the driver writes the track side when it has
+	 * all of it. On the heap, not static: a program's data, bss and
+	 * stack come in one piece, rounded up to a power of two -- the file
+	 * manager, run as FloppySaver or floppysaver, stays under 32 KB) */
+	char *zero, *one;
+	int fd, r;
+
+	f->nbad = 0;
+	f->why[0] = 0;
+	zero = calloc(2, 512);
+	if (!zero) {
+		snprintf(f->why, sizeof(f->why), "Out of memory.");
+		return -1;
+	}
+	one = zero + 512;
+	fd = open(dev, O_RDWR);
+	if (fd < 0) {
+		snprintf(f->why, sizeof(f->why), "%s: %s", dev, strerror(errno));
+		free(zero);
+		return -1;
+	}
+	r = format(f, fd, zero, one);
+	close(fd);
+	free(zero);
+	return r;
 }
 
 int fsave_check(struct fsave *f, const char *dev)
 {
-	static char one[512];
+	char *one;
 	int fd, t, s, k, st[7];
 
 	f->nbad = 0;
 	f->why[0] = 0;
+	one = malloc(512);	/* (not static: see fsave_format) */
+	if (!one) {
+		snprintf(f->why, sizeof(f->why), "Out of memory.");
+		return -1;
+	}
 	fd = open(dev, O_RDONLY);
 	if (fd < 0) {
 		snprintf(f->why, sizeof(f->why), "%s: %s", dev, strerror(errno));
+		free(one);
 		return -1;
 	}
 	f->start = time(NULL);
@@ -160,6 +180,7 @@ int fsave_check(struct fsave *f, const char *dev)
 		}
 	}
 	close(fd);
+	free(one);
 	return 0;
 }
 

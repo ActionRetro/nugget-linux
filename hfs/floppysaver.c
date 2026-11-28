@@ -41,7 +41,8 @@ struct rstats {
 static char dev[16];
 static int drive = -1, sides, yes, check, settle = -1;
 static char name[28];
-static struct fsave fs;
+static struct fsave *fsp;	/* (malloc'd: bss counts towards the block a
+				 * program needs in one piece; see fsave.c) */
 
 static const char *drive_name(int d)
 {
@@ -148,13 +149,13 @@ static int run_check(void)
 		close(fd);
 	}
 	rstats(&a);
-	fs.progress = progress;
-	if (fsave_check(&fs, dev) < 0) {
-		printf("%s\n", fs.why);
+	fsp->progress = progress;
+	if (fsave_check(fsp, dev) < 0) {
+		printf("%s\n", fsp->why);
 		return 1;
 	}
-	fsave_how(&fs, dev, how, sizeof(how));
-	printf("\nChecked: %s, %s.\n", fs.sides == 1 ? "400K" : "800K", how);
+	fsave_how(fsp, dev, how, sizeof(how));
+	printf("\nChecked: %s, %s.\n", fsp->sides == 1 ? "400K" : "800K", how);
 	if (rstats(&b)) {
 		unsigned int cp = b.copied - a.copied, w = b.waited - a.waited;
 
@@ -168,15 +169,15 @@ static int run_check(void)
 		       b.trailer - a.trailer, b.settle_ms,
 		       cp ? w / cp : 0, cp ? (unsigned int)((unsigned long long)w * 100 / cp % 100) : 0);
 	}
-	if (!fs.nbad)
+	if (!fsp->nbad)
 		printf("Every sector read.\n");
 	else {
-		printf("%d sector%s wouldn't read:", fs.nbad, fs.nbad == 1 ? "" : "s");
-		for (k = 0; k < fs.nbad && k < 40; k++)
-			printf(" %lu", fs.bad[k]);
-		printf("%s\n", fs.nbad > 40 ? " ..." : "");
+		printf("%d sector%s wouldn't read:", fsp->nbad, fsp->nbad == 1 ? "" : "s");
+		for (k = 0; k < fsp->nbad && k < 40; k++)
+			printf(" %lu", fsp->bad[k]);
+		printf("%s\n", fsp->nbad > 40 ? " ..." : "");
 	}
-	return fs.nbad ? 1 : 0;
+	return fsp->nbad ? 1 : 0;
 }
 
 static int run(void)
@@ -214,25 +215,25 @@ static int run(void)
 	}
 
 	tell_desktop('U');
-	fs.sides = sides;
-	fs.progress = progress;
-	ok = fsave_format(&fs, dev) == 0;
+	fsp->sides = sides;
+	fsp->progress = progress;
+	ok = fsave_format(fsp, dev) == 0;
 	printf("\n");
 	if (ok) {
 		printf("Making the Mac volume \"%s\"...\n", name);
-		ok = fsave_make(&fs, dev, name) == 0;
+		ok = fsave_make(fsp, dev, name) == 0;
 	}
 	{
 		char how[80];
 
-		fsave_how(&fs, dev, how, sizeof(how));
+		fsave_how(fsp, dev, how, sizeof(how));
 		printf("(%s)\n", how);
 	}
 	if (!ok)
-		printf("%s\n", fs.why);
-	else if (fs.nbad)
+		printf("%s\n", fsp->why);
+	else if (fsp->nbad)
 		printf("Done: \"%s\", %s, %d bad sector%s set aside.\n", name,
-		       sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
+		       sides == 1 ? "400K" : "800K", fsp->nbad, fsp->nbad == 1 ? "" : "s");
 	else
 		printf("Done: \"%s\", %s, no bad sectors.\n", name, sides == 1 ? "400K" : "800K");
 	tell_desktop('M');
@@ -255,6 +256,11 @@ int floppysaver_main(int argc, char *argv[])
 	int i, r, have[2], given_sides, given_name;
 
 	setvbuf(stdout, NULL, _IONBF, 0);
+	fsp = calloc(1, sizeof(*fsp));
+	if (!fsp) {
+		printf("Out of memory.\n");
+		return 1;
+	}
 	for (i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-4"))
 			sides = 1;
