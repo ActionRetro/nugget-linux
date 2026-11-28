@@ -604,10 +604,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..c725ec2b6
+index 000000000..249b7e836
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,693 @@
+@@ -0,0 +1,711 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -1253,22 +1253,40 @@ index 000000000..c725ec2b6
 +	struct net_device *dev;
 +	struct ensc *e;
 +	u8 *blk, mac[6];
-+	int id, got, st, model = 0;
++	int id, got, st, model = 0, shift = 0;
 +
 +	blk = kmalloc(512, GFP_KERNEL);
 +	if (!blk)
 +		return -ENOMEM;
 +	bus_release();
 +	for (id = 6; id >= 0; id--) {
++		int k;
++
 +		memset(blk, 0, 512);
 +		st = scsi_cmd(id, read0, 6, blk, 512, &got);
 +		if (st == -ENODEV)
 +			continue;
 +		pr_info("ensc: SCSI ID %d answers (status %d, %d bytes)\n", id, st, got);
-+		if (st != 0 || got < 0x190 || blk[0x150] != sizeof(asante) - 1 ||
-+		    memcmp(blk + 0x151, asante, sizeof(asante) - 1))
++		if (st != 0 || got < 0x190)
 +			continue;
-+		model = blk[0x17f] == 7 && !memcmp(blk + 0x180, "ENSC-02", 7) ? 2 : 1;
++		/* "Asante Technologies, Inc." where Asante's driver looks (a
++		 * Pascal string at 0x150), or anywhere: the block as found,
++		 * shifted, everything else read as far from it */
++		for (k = 0; k + sizeof(asante) - 1 <= 512; k++)
++			if (!memcmp(blk + k, asante, sizeof(asante) - 1))
++				break;
++		if (k != 0x151)
++			print_hex_dump(KERN_INFO, "ensc: ", DUMP_PREFIX_OFFSET, 16, 1,
++				       blk + 0x100, 0xa0, true);
++		if (k + sizeof(asante) - 1 > 512)
++			continue;
++		shift = k - 0x151;
++		if (shift)
++			pr_info("ensc: its identity is at 0x%x, not 0x151: shifted %d\n", k, shift);
++		if (0x100 + shift < 0 || 0x187 + shift > 511)
++			continue;
++		model = blk[0x17f + shift] == 7 &&
++			!memcmp(blk + 0x180 + shift, "ENSC-02", 7) ? 2 : 1;
 +		break;
 +	}
 +	if (id < 0) {
@@ -1277,7 +1295,7 @@ index 000000000..c725ec2b6
 +		return -ENODEV;
 +	}
 +	ensc_id = id;
-+	memcpy(mac, blk + 0x100, 6);
++	memcpy(mac, blk + 0x100 + shift, 6);
 +	if (mac[3] == 0x40 && mac[4] > 0xdf)	/* (as Asante's driver) */
 +		mac[3] = 0x43;
 +	kfree(blk);
