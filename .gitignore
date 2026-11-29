@@ -59,3 +59,8 @@ mame/out.txt
 mame/m.pbm
 mame/vmlinux.dis
 mame/error.log
+
+# FrogSurf: not public (its own local repo, desktop/frogsurf/.git)
+/desktop/frogsurf/
+# local backups
+/backup/
