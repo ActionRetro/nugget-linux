@@ -425,13 +425,22 @@ static void redraw_desk_icon(GR_WINDOW_ID wid);
 static int bar_event(GR_EVENT *ev);
 static void serve_requests(void);
 
+/* a button held down: inverted (again: as it was) */
+static void invert_rect(GR_WINDOW_ID wid, int x, int y, int w, int h)
+{
+	GrSetGCMode(gc, GR_MODE_XOR);
+	set_fg(BLACK);
+	GrFillRect(wid, gc, x, y, w, h);
+	GrSetGCMode(gc, GR_MODE_COPY);
+}
+
 /* an alert with a title in its caption ("" for none) */
 static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
 {
 	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i, lines = 0;
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
-	int bx[2], by, bw = 76, bh = 20;
+	int bx[2], by, bw = 76, bh = 20, held = -1;
 	GR_WINDOW_ID was = GrGetFocus();	/* active again after */
 	const char *q;
 
@@ -458,7 +467,7 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 			     * caption (19) and its line above */
 			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
 	GrSelectEvents(wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
 	GrMapWindow(wid);
 	GrSetFocus(wid);
 	bx[0] = W - 16 - bw;
@@ -490,6 +499,8 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 					GrText(wid, gc, bx[i] + (bw - text_width(t, strlen(t))) / 2,
 					       by + 4, (void *)t, strlen(t),
 					       GR_TFASCII | GR_TFTOP);
+					if (i == held)
+						invert_rect(wid, bx[i], by, bw, bh);
 				}
 			} else {
 				Win *w = find_win(ev.exposure.wid);
@@ -501,13 +512,24 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 					redraw_desk_icon(ev.exposure.wid);
 			}
 			break;
-		case GR_EVENT_TYPE_BUTTON_DOWN:
+		case GR_EVENT_TYPE_BUTTON_DOWN:	/* held: inverted till let go */
 			if (ev.button.wid != wid)
 				break;
 			for (i = 0; i < nb; i++)
 				if (ev.button.x >= bx[i] && ev.button.x < bx[i] + bw &&
-				    ev.button.y >= by && ev.button.y < by + bh)
-					chosen = i;
+				    ev.button.y >= by && ev.button.y < by + bh) {
+					held = i;
+					invert_rect(wid, bx[i], by, bw, bh);
+				}
+			break;
+		case GR_EVENT_TYPE_BUTTON_UP:	/* chosen if let go on it */
+			if (ev.button.wid != wid || held < 0)
+				break;
+			invert_rect(wid, bx[held], by, bw, bh);
+			if (ev.button.x >= bx[held] && ev.button.x < bx[held] + bw &&
+			    ev.button.y >= by && ev.button.y < by + bh)
+				chosen = held;
+			held = -1;
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
 			if (ev.keystroke.ch == '\r' || ev.keystroke.ch == '\n')
@@ -1419,6 +1441,8 @@ static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label
 	}
 }
 
+static int sv_held;		/* the button held down (its x), 0 none */
+
 static void sv_button(int x, const char *t, int def)
 {
 	set_fg(WHITE);
@@ -1642,7 +1666,7 @@ static int saver_app(void)
 	sv_wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "FloppySaver",
 			       GR_ROOT_WINDOW_ID, 60, 60, SV_W, SV_H, WHITE);
 	GrSelectEvents(sv_wid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		       GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
 	GrMapWindow(sv_wid);
 	while (!sv_quit) {
 		GrGetNextEvent(&ev);
@@ -1670,11 +1694,14 @@ static int saver_app(void)
 					sv_sides = 2 - k;
 				sv_draw_controls();
 			}
+			/* a button held: inverted, done if let go on it */
 			if (y >= SV_BTN_Y && y < SV_BTN_Y + 20) {
 				if (x >= SV_FMT_X && x < SV_FMT_X + 84)
-					sv_format();
+					sv_held = SV_FMT_X;
 				else if (x >= SV_QUIT_X && x < SV_QUIT_X + 84)
-					sv_quit = 1;
+					sv_held = SV_QUIT_X;
+				if (sv_held)
+					invert_rect(sv_wid, sv_held, SV_BTN_Y, 84, 20);
 			}
 			break;
 		}
@@ -1693,6 +1720,21 @@ static int saver_app(void)
 				sv_name[n + 1] = 0;
 			}
 			sv_draw_controls();
+			break;
+		}
+		case GR_EVENT_TYPE_BUTTON_UP: {
+			int x = ev.button.x, y = ev.button.y, b = sv_held;
+
+			if (!b)
+				break;
+			sv_held = 0;
+			invert_rect(sv_wid, b, SV_BTN_Y, 84, 20);
+			if (y >= SV_BTN_Y && y < SV_BTN_Y + 20 && x >= b && x < b + 84) {
+				if (b == SV_FMT_X)
+					sv_format();
+				else
+					sv_quit = 1;
+			}
 			break;
 		}
 		}
@@ -2026,10 +2068,17 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 			quitting = 1;
 			return;
 		}
-		/* desktop programs run as they are, others in a terminal */
-		if (strncmp(base, "nx", 2) && strcmp(base, "nugedit") &&
+		/* desktop programs run as they are, others in a terminal: ours
+		 * are links to nxapps (/apps/Eyes -> /bin/eyes -> nxapps) */
+		char in_bin[40], to[16];
+		ssize_t tl;
+
+		snprintf(in_bin, sizeof(in_bin), "/bin/%s", base);
+		tl = readlink(in_bin, to, sizeof(to) - 1);
+		to[tl > 0 ? tl : 0] = 0;
+		if (strcmp(to, "nxapps") && strncmp(base, "nx", 2) && strcmp(base, "nugedit") &&
 		    strcmp(base, "FloppySaver") && strcmp(base, "frogsurf") &&
-		    strcmp(base, "nugmon")) {
+		    strcmp(base, "nugmon") && strcmp(base, "eyes")) {
 			arg = prog;
 			prog = "/bin/nxterm";
 		}

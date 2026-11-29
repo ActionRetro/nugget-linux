@@ -1,5 +1,5 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..70b9113 100644
+index 84538cc..46e74fa 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
 @@ -11,6 +11,11 @@
@@ -52,7 +52,17 @@ index 84538cc..70b9113 100644
                          10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
  
      GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-@@ -135,14 +149,29 @@ int main(int argc, char **argv) {
+@@ -102,6 +116,9 @@ int main(int argc, char **argv) {
+ 
+     GrSetGCForeground(gc_button_press, GrGetSysColor(GR_COLOR_BTNSHADOW));
+     GrSetGCBackground(gc_button_press, GrGetSysColor(GR_COLOR_WINDOW));
++#if NUGGET
++    GrSetGCMode(gc_button_press, GR_MODE_XOR);  /* inverted, its label white */
++#endif
+ 
+     GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNTEXT));
+     GrSetGCBackground(gc_border, GrGetSysColor(GR_COLOR_WINDOW));
+@@ -135,14 +152,29 @@ int main(int argc, char **argv) {
          }
      }
  
@@ -83,7 +93,7 @@ index 84538cc..70b9113 100644
                  redraw();
                  break;
  
-@@ -156,6 +185,8 @@ int main(int argc, char **argv) {
+@@ -156,6 +188,8 @@ int main(int argc, char **argv) {
                          if (mx >= rc->x && mx <= rc->x + rc->width &&
                              my >= rc->y && my <= rc->y + rc->height) {
                              GrFillRect(win, gc_button_press, rc->x, rc->y, rc->width, rc->height);
@@ -92,7 +102,7 @@ index 84538cc..70b9113 100644
                              found = 1;
                          }
                      }
-@@ -176,14 +207,21 @@ int main(int argc, char **argv) {
+@@ -176,14 +210,21 @@ int main(int argc, char **argv) {
                              const char *lbl =
                                  (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
                                   ? btn_labels[idx] : NULL);
@@ -116,7 +126,7 @@ index 84538cc..70b9113 100644
                  break;
              }
  
-@@ -198,46 +236,44 @@ int main(int argc, char **argv) {
+@@ -198,46 +239,44 @@ int main(int argc, char **argv) {
  
  /* ========================= UI DRAWING ========================= */
  
@@ -194,7 +204,7 @@ index 84538cc..70b9113 100644
      GrFlush();
  }
  
-@@ -340,7 +376,7 @@ static void apply_pending(double val) {
+@@ -340,7 +379,7 @@ static void apply_pending(double val) {
              pending_op = 0;
              entering = 0;
              dot_entered = 0;
@@ -4797,10 +4807,10 @@ index fae5bfa..f20fce3 100644
  #if MW_FEATURE_AREAS
  		if (wp->bgpixmap)
 diff --git a/src/nanox/wmaction.c b/src/nanox/wmaction.c
-index 27dcbe8..9e6a46b 100644
+index 27dcbe8..6c5cc11 100644
 --- a/src/nanox/wmaction.c
 +++ b/src/nanox/wmaction.c
-@@ -9,6 +9,9 @@
+@@ -9,9 +9,26 @@
  #include "nano-X.h"
  #include "nxdraw.h"
  #include "nanowm.h"
@@ -4810,7 +4820,24 @@ index 27dcbe8..9e6a46b 100644
  
  static void set_resize_cursor(int wid);
  
-@@ -42,7 +45,28 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
++#if NUGGET
++/* the close box held down: inverted (again: as it was), as the Mac's */
++static void invert_closebox(GR_WINDOW_ID wid, int cxborder, int cyborder)
++{
++	GR_GC_ID gc = GrNewGC();
++	int n = CYCLOSEBOX - 2;
++
++	GrSetGCForeground(gc, BLACK);
++	GrSetGCMode(gc, GR_MODE_XOR);
++	GrFillRect(wid, gc, CLOSEBOX_X(0, cxborder) + 1, cyborder + (CYCAPTION - n) / 2, n, n);
++	GrDestroyGC(gc);
++}
++#endif
++
+ /*
+  * This function performs a depth first search on window 
+  * and finds if any of its children has focus. 
+@@ -42,7 +59,28 @@ checkHasFocus(GR_WINDOW_ID wid,GR_WINDOW_ID ref)
  	return GR_FALSE;
  }
  
@@ -4827,19 +4854,19 @@ index 27dcbe8..9e6a46b 100644
 +	nx_nc_caption_only = 0;
 +}
 +
-+void wm_redraw_ncarea(win *window)
+ void wm_redraw_ncarea(win *window)
 +{
 +	wm_paint_ncarea(window, 0);
 +}
 +
 +static void wm_paint_ncarea(win *window, int onlyifchanged)
 +#else
- void wm_redraw_ncarea(win *window)
++void wm_redraw_ncarea(win *window)
 +#endif
  {
  	GR_WINDOW_INFO info;
  	GR_WM_PROPERTIES props;
-@@ -74,7 +98,15 @@ void wm_redraw_ncarea(win *window)
+@@ -74,7 +112,15 @@ void wm_redraw_ncarea(win *window)
   	 	 */
   		//if(active)
   			//GrRaiseWindow(window->wid);			// FIXME
@@ -4855,7 +4882,7 @@ index 27dcbe8..9e6a46b 100644
  	}
  
  	/* free title returned from GrGetWMProperties*/
-@@ -89,6 +121,60 @@ void wm_container_exposure(win *window, GR_EVENT_EXPOSURE *event)
+@@ -89,6 +135,60 @@ void wm_container_exposure(win *window, GR_EVENT_EXPOSURE *event)
  	wm_redraw_ncarea(window);
  }
  
@@ -4916,7 +4943,7 @@ index 27dcbe8..9e6a46b 100644
  static GR_BOOL
  PtInRect(GR_RECT *prc, GR_SIZE x, GR_SIZE y)
  {
-@@ -127,7 +213,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -127,7 +227,7 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	    (GR_WM_PROPS_CAPTION|GR_WM_PROPS_CLOSEBOX)) {
  
  		/* Get close box rect*/
@@ -4925,7 +4952,17 @@ index 27dcbe8..9e6a46b 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -153,10 +239,15 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -136,6 +236,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+ 		if (PtInRect(&r, event->x, event->y)) {
+ 			/* close on button up*/
+ 			window->close = GR_TRUE;
++#if NUGGET
++			invert_closebox(window->wid, cxborder, cyborder);
++#endif
+       		return;
+ 		}
+ 	}
+@@ -153,10 +256,15 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  		GrSetFocus(window->wid);
  
  	/* check for corner resize */
@@ -4941,7 +4978,7 @@ index 27dcbe8..9e6a46b 100644
  
  	if (PtInRect(&r,event->x, event->y)
  	   && !(info.props & GR_WM_PROPS_NORESIZE) && !(cinfo.props & GR_WM_PROPS_NORESIZE)) {
-@@ -168,6 +259,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -168,6 +276,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  			return;
  
  	  window->sizing = GR_TRUE;
@@ -4951,7 +4988,7 @@ index 27dcbe8..9e6a46b 100644
  	  
  	  /* save off the width/height offset from the window manager */
  	  GrGetWindowInfo(window->clientid,&info);
-@@ -215,6 +309,11 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -215,6 +326,11 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	/* Check for mousedn in caption box*/
  	if (!PtInRect(&r, event->x, event->y))
  		return;
@@ -4963,7 +5000,7 @@ index 27dcbe8..9e6a46b 100644
  	
  	/*
  	 * Now we have a click on the caption. 
-@@ -247,6 +346,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
+@@ -247,6 +363,9 @@ void wm_container_buttondown(win *window, GR_EVENT_BUTTON *event)
  	pos->width = info.width;
  	pos->height = info.height;
  
@@ -4973,7 +5010,7 @@ index 27dcbe8..9e6a46b 100644
  	gc = GrNewGC();
  	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	GrRect(GR_ROOT_WINDOW_ID, gc,info.x, info.y, info.width, info.height);
-@@ -280,7 +382,7 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -280,11 +399,15 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  		}
  
  		/* Get close box rect*/
@@ -4982,7 +5019,15 @@ index 27dcbe8..9e6a46b 100644
  		r.y = cyborder + 2;
  		r.width = CXCLOSEBOX;
  		r.height = CYCLOSEBOX;
-@@ -309,12 +411,15 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+ 
++#if NUGGET
++		if (window->close == GR_TRUE)	/* (let go anywhere: back up) */
++			invert_closebox(window->wid, cxborder, cyborder);
++#endif
+ 		/* Check mouseup in close box*/
+ 		if (PtInRect(&r, event->x, event->y)) {
+ 			if(window->close == GR_TRUE) {
+@@ -309,12 +432,15 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  
  	  GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	  GrRect(GR_ROOT_WINDOW_ID, gc, pos->xorig, pos->yorig, pos->width, pos->height);
@@ -4999,7 +5044,7 @@ index 27dcbe8..9e6a46b 100644
  	}
  	
  	if(window->sizing) {
-@@ -336,6 +441,9 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
+@@ -336,6 +462,9 @@ void wm_container_buttonup(win *window, GR_EVENT_BUTTON *event)
  	  free(window->data);
  	  window->sizing = GR_FALSE;
  	  window->data = 0;
@@ -5009,7 +5054,7 @@ index 27dcbe8..9e6a46b 100644
  	}
  }
  
-@@ -371,10 +479,15 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+@@ -371,10 +500,15 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
  
  #if !NO_CORNER_RESIZE
  	/* check corner resize cursor on/off*/
@@ -5025,7 +5070,7 @@ index 27dcbe8..9e6a46b 100644
  	if (PtInRect(&r,event->x, event->y))
  		set_resize_cursor(window->wid);
  	else
-@@ -389,11 +502,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
+@@ -389,11 +523,9 @@ void wm_container_mousemoved(win *window, GR_EVENT_MOUSE *event)
  	gc = GrNewGC();
  	GrSetGCMode(gc, GR_MODE_XOR|GR_MODE_EXCLUDECHILDREN);
  	GrRect(GR_ROOT_WINDOW_ID,gc,pos->xorig, pos->yorig, pos->width, pos->height);
@@ -5039,7 +5084,7 @@ index 27dcbe8..9e6a46b 100644
  	
  	GrDestroyGC(gc);
  #else	
-@@ -417,10 +528,15 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
+@@ -417,10 +549,15 @@ void wm_container_mouse_enter(win *window, GR_EVENT_GENERAL *event)
  		return;
  
  	/* check for corner resize */
@@ -5152,7 +5197,7 @@ index 9214904..e0de6e3 100644
  	pid = pwin->wid;
  	wm_remove_window_and_children(pwin);
 diff --git a/src/nanox/wmevents.c b/src/nanox/wmevents.c
-index 7cb683f..cbfdb50 100644
+index 7cb683f..a4a574c 100644
 --- a/src/nanox/wmevents.c
 +++ b/src/nanox/wmevents.c
 @@ -43,8 +43,26 @@ void wm_init(void)
@@ -5208,18 +5253,20 @@ index 7cb683f..cbfdb50 100644
  		default:
  			Dprintf("Unhandled button down on window %d "
  				"(type %d)\n", window->wid, window->type);
-@@ -146,6 +176,10 @@ int wm_button_up(GR_EVENT_BUTTON *event)
+@@ -146,6 +176,12 @@ int wm_button_up(GR_EVENT_BUTTON *event)
  		case WINDOW_TYPE_CONTAINER:
  			wm_container_buttonup(window, event);
  			return 1;	/* eat event*/
 +#if NUGGET
 +		case WINDOW_TYPE_GROWBOX:
 +			return wm_growbox_event(window, (GR_EVENT *)event);
++		case WINDOW_TYPE_TILE:
++			return wm_tile_event(window, (GR_EVENT *)event);
 +#endif
  		default:
  			Dprintf("Unhandled button up on window %d "
  				"(type %d)\n", window->wid, window->type);
-@@ -212,6 +246,10 @@ int wm_mouse_moved(GR_EVENT_MOUSE *event)
+@@ -212,6 +248,10 @@ int wm_mouse_moved(GR_EVENT_MOUSE *event)
  		case WINDOW_TYPE_CONTAINER:
  			wm_container_mousemoved(window, event);
  			return 1; 	/* eat event*/
@@ -5230,7 +5277,7 @@ index 7cb683f..cbfdb50 100644
  		default:
  			Dprintf("Unhandled mouse movement in window %d "
  				"(type %d)\n", window->wid, window->type);
-@@ -276,9 +314,22 @@ int wm_chld_update(GR_EVENT_UPDATE *event)
+@@ -276,9 +316,22 @@ int wm_chld_update(GR_EVENT_UPDATE *event)
  		return 0;
  	}
  
@@ -5521,10 +5568,10 @@ index 0000000..d0d8114
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..a44039e
+index 0000000..450da88
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,323 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -5535,6 +5582,9 @@ index 0000000..a44039e
 + * its events come to the window manager when that program reads its own),
 + * and Nano-X keeps no pixels of a hidden window: restored, the program
 + * draws it again from its exposure, as after a resize.
++ *
++ * A tile held down is inverted. Tiles fill their places in order: when one
++ * goes, the ones after it move up into the gap.
 + */
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -5551,6 +5601,7 @@ index 0000000..a44039e
 +#define NSLOTS		18		/* two rows of 9 */
 +
 +static GR_WINDOW_ID slots[NSLOTS];	/* the tile in each place, 0 none */
++static GR_WINDOW_ID held;		/* the tile held down (inverted) */
 +
 +struct tile {
 +	int icon;			/* WMI_* */
@@ -5616,6 +5667,45 @@ index 0000000..a44039e
 +		free(props.title);
 +}
 +
++/* place i on the screen: along the bottom from the left, two rows */
++static void tile_xy(int i, GR_COORD *x, GR_COORD *y)
++{
++	GR_SCREEN_INFO si;
++
++	GrGetScreenInfo(&si);
++	*x = TILE_GAP + (i % 9) * (TILE + TILE_GAP);
++	*y = si.rows - (TILE + TILE_GAP) * (1 + i / 9);
++}
++
++/* the tiles after a gap move up into it */
++static void close_gaps(void)
++{
++	GR_COORD x, y;
++	int i, j = 0;
++
++	for (i = 0; i < NSLOTS; i++)
++		if (slots[i]) {
++			if (i != j) {
++				slots[j] = slots[i];
++				slots[i] = 0;
++				tile_xy(j, &x, &y);
++				GrMoveWindow(slots[j], x, y);
++			}
++			j++;
++		}
++}
++
++/* inside its frame, black for white (twice: as it was) */
++static void invert_tile(GR_WINDOW_ID wid)
++{
++	GR_GC_ID gc = GrNewGC();
++
++	GrSetGCForeground(gc, BLACK);
++	GrSetGCMode(gc, GR_MODE_XOR);
++	GrFillRect(wid, gc, 1, 1, TILE - 3, TILE - 3);
++	GrDestroyGC(gc);
++}
++
 +static void draw_tile(win *tw)
 +{
 +	static GR_FONT_ID font;
@@ -5645,6 +5735,8 @@ index 0000000..a44039e
 +	GrSetGCUseBackground(gc, GR_FALSE);
 +	GrText(tw->wid, gc, (TILE - 1 - w) / 2, 36, t->label, n, GR_TFASCII | GR_TFTOP);
 +	GrDestroyGC(gc);
++	if (tw->wid == held)
++		invert_tile(tw->wid);
 +}
 +
 +/* the tile goes (restored, or its window or program gone) */
@@ -5657,6 +5749,8 @@ index 0000000..a44039e
 +	for (i = 0; i < NSLOTS; i++)
 +		if (slots[i] == container->tile)
 +			slots[i] = 0;
++	if (held == container->tile)
++		held = 0;
 +	if (tw) {
 +		free(tw->data);
 +		tw->data = NULL;
@@ -5666,6 +5760,7 @@ index 0000000..a44039e
 +	if (info.wid)			/* (not destroyed with its program already) */
 +		GrDestroyWindow(container->tile);
 +	container->tile = 0;
++	close_gaps();
 +}
 +
 +/* a double-click on a window's title bar: minimize it (1), or not (0) */
@@ -5690,7 +5785,7 @@ index 0000000..a44039e
 +	GR_CLIENT	*save = curclient;
 +	GR_WINDOW_INFO	info;
 +	GR_WM_PROPERTIES props;
-+	GR_SCREEN_INFO	si;
++	GR_COORD	x, y;
 +	struct tile	*t;
 +	win		window;
 +	GR_WINDOW_ID	tid;
@@ -5710,13 +5805,13 @@ index 0000000..a44039e
 +	/* made as the window's program: its own, gone when it goes */
 +	if (cwp->owner)
 +		curclient = cwp->owner;
-+	GrGetScreenInfo(&si);
-+	tid = GrNewWindow(GR_ROOT_WINDOW_ID, TILE_GAP + (i % 9) * (TILE + TILE_GAP),
-+			  si.rows - (TILE + TILE_GAP) * (1 + i / 9), TILE, TILE, 0, WHITE, BLACK);
++	tile_xy(i, &x, &y);
++	tid = GrNewWindow(GR_ROOT_WINDOW_ID, x, y, TILE, TILE, 0, WHITE, BLACK);
 +	props.flags = GR_WM_FLAGS_PROPS;
 +	props.props = GR_WM_PROPS_NODECORATE;
 +	GrSetWMProperties(tid, &props);
-+	GrSelectEvents(tid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN);
++	GrSelectEvents(tid, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
++		       GR_EVENT_MASK_BUTTON_UP);
 +
 +	memset(&window, 0, sizeof(window));
 +	window.wid = tid;
@@ -5747,7 +5842,7 @@ index 0000000..a44039e
 +	drop_tile(container);
 +}
 +
-+/* a tile's events: drawn, double-clicked */
++/* a tile's events: drawn, held down (inverted till let go), double-clicked */
 +int wm_tile_event(win *tw, GR_EVENT *ev)
 +{
 +	static GR_WINDOW_ID last;
@@ -5758,11 +5853,19 @@ index 0000000..a44039e
 +	else if (ev->type == GR_EVENT_TYPE_BUTTON_DOWN) {
 +		if (ev->button.wid == last && ev->button.time - when < DBLCLICK_MS) {
 +			last = 0;
++			held = 0;
 +			restore(tw);
 +			return 1;
 +		}
 +		last = ev->button.wid;
 +		when = ev->button.time;
++		if (!held) {
++			held = tw->wid;
++			invert_tile(held);
++		}
++	} else if (ev->type == GR_EVENT_TYPE_BUTTON_UP && held == tw->wid) {
++		held = 0;
++		invert_tile(tw->wid);
 +	}
 +	return 1;
 +}
@@ -5783,11 +5886,14 @@ index 0000000..a44039e
 +	for (i = 0; i < NSLOTS; i++)
 +		if (slots[i] == tw->wid)
 +			slots[i] = 0;
++	if (held == tw->wid)
++		held = 0;
 +	if (container && container->tile == tw->wid)
 +		container->tile = 0;
 +	free(tw->data);
 +	tw->data = NULL;
 +	wm_remove_window(tw);
++	close_gaps();
 +}
 diff --git a/src/nanox/wmutil.c b/src/nanox/wmutil.c
 index 5af65d6..d8ac210 100644

@@ -246,6 +246,17 @@ static void play(int dir)
 	draw_top();
 }
 
+/* New Game held down: inverted (again: as it was) */
+static int held;
+
+static void invert_button(void)
+{
+	GrSetGCForeground(gc, BLACK);
+	GrSetGCMode(gc, GR_MODE_XOR);
+	GrFillRect(win, gc, BTN_X, 4, BTN_W, TOP - 8);
+	GrSetGCMode(gc, GR_MODE_COPY);
+}
+
 int main(int argc, char **argv)
 {
 	GR_EVENT ev;
@@ -298,10 +309,10 @@ int main(int argc, char **argv)
 			}
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
-			if (ev.button.y < TOP) {
+			if (ev.button.y < TOP) {	/* New Game: inverted while held */
 				if (ev.button.x >= BTN_X && ev.button.x < BTN_X + BTN_W) {
-					new_game();
-					draw_all();
+					held = 1;
+					invert_button();
 				}
 				break;
 			}
@@ -313,6 +324,16 @@ int main(int argc, char **argv)
 			/* a drag on the board: its main direction is the move */
 			int dx = ev.button.x - dx0, dy = ev.button.y - dy0;
 
+			if (held) {	/* New Game, if let go on it */
+				held = 0;
+				invert_button();
+				if (ev.button.y >= 4 && ev.button.y < TOP - 4 &&
+				    ev.button.x >= BTN_X && ev.button.x < BTN_X + BTN_W) {
+					new_game();
+					draw_all();
+				}
+				break;
+			}
 			if (!down)
 				break;
 			down = 0;
