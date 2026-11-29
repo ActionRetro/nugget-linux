@@ -13,6 +13,8 @@ if os.getenv("MACPLUS_JIFFIES") then dofile("jiffies.lua") end
 -- MACPLUS_TASKS_AT=T: every task's state and stack then (tasks.lua)
 if os.getenv("MACPLUS_TASKS_AT") then dofile("tasks.lua") end
 if os.getenv("MACPLUS_PCSAMP") then dofile("pcsamp.lua") end
+-- MACPLUS_IWMWATCH=1: the floppy controller's motor-on and drive commands (iwmwatch.lua)
+if os.getenv("MACPLUS_IWMWATCH") then dofile("iwmwatch.lua") end
 if os.getenv("MACPLUS_PROFWIN") or os.getenv("MACPLUS_PROFDUMP_AT") then dofile("profwin.lua") end
 -- MACPLUS_FLOP1 / MACPLUS_FLOP2: floppies inserted after boot (fd.lua)
 if os.getenv("MACPLUS_FLOP1") or os.getenv("MACPLUS_FLOP2") then
