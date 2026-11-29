@@ -2488,19 +2488,20 @@ index abd632c..ce1bd29 100644
  
  extern MOUSEDEVICE mousedev;
 diff --git a/src/include/nano-X.h b/src/include/nano-X.h
-index 409290c..5071251 100644
+index 409290c..4adebef 100644
 --- a/src/include/nano-X.h
 +++ b/src/include/nano-X.h
-@@ -198,6 +198,8 @@ typedef struct {
+@@ -198,6 +198,9 @@ typedef struct {
  #define GR_WM_PROPS_BUFFER_BGRA	 0x00000400L /* Set window buffer pixtype to MWIF_BGRA8888*/
  #define GR_WM_PROPS_BUFFER_MWPF	 0x00000800L /* Set window buffer pixtype to MWPF_ config value*/
  #define GR_WM_PROPS_DRAWING_DONE 0x00001000L /* Buffer valid for output (internal flag)*/
 +#define GR_WM_PROPS_SAVEUNDER	 0x00002000L /* Nugget: screen under it kept, put back when it goes*/
 +#define GR_WM_PROPS_GROWINSIDE	 0x00004000L /* Nugget: no grow strip: the client draws the grow box in its own bottom-right corner (16x16)*/
++#define GR_WM_PROPS_LIVETILE	 0x00008000L /* Nugget: minimized, the client draws its own tile (GR_UPDATE_TILE)*/
  
  /* default decoration style*/
  #define GR_WM_PROPS_APPWINDOW	0x00000000L /* Leave appearance to WM*/
-@@ -347,6 +349,11 @@ typedef struct {
+@@ -347,6 +350,11 @@ typedef struct {
  #define	GR_EVENT_TYPE_KEY_UP		9
  #define	GR_EVENT_TYPE_FOCUS_IN		10
  #define	GR_EVENT_TYPE_FOCUS_OUT		11
@@ -2512,7 +2513,7 @@ index 409290c..5071251 100644
  #define GR_EVENT_TYPE_FDINPUT		12
  #define GR_EVENT_TYPE_UPDATE		13
  #define GR_EVENT_TYPE_CHLD_UPDATE	14
-@@ -377,6 +384,10 @@ typedef struct {
+@@ -377,6 +385,10 @@ typedef struct {
  #define	GR_EVENT_MASK_FOCUS_OUT		GR_EVENTMASK(GR_EVENT_TYPE_FOCUS_OUT)
  #define	GR_EVENT_MASK_FDINPUT		GR_EVENTMASK(GR_EVENT_TYPE_FDINPUT)
  #define	GR_EVENT_MASK_UPDATE		GR_EVENTMASK(GR_EVENT_TYPE_UPDATE)
@@ -2523,6 +2524,15 @@ index 409290c..5071251 100644
  #define	GR_EVENT_MASK_CHLD_UPDATE	GR_EVENTMASK(GR_EVENT_TYPE_CHLD_UPDATE)
  #define	GR_EVENT_MASK_CLOSE_REQ		GR_EVENTMASK(GR_EVENT_TYPE_CLOSE_REQ)
  #define	GR_EVENT_MASK_TIMEOUT		GR_EVENTMASK(GR_EVENT_TYPE_TIMEOUT)
+@@ -400,6 +412,8 @@ typedef struct {
+ #define GR_UPDATE_ACTIVATE	6	/* toplevel window [de]activate*/
+ #define GR_UPDATE_DESTROY	7
+ #define GR_UPDATE_REPARENT      8
++#define GR_UPDATE_TILE		9	/* Nugget, LIVETILE: minimized, subwid its tile (x, y on the screen)*/
++#define GR_UPDATE_UNTILE	10	/* Nugget, LIVETILE: back from its tile*/
+ 
+ /* Timeout parameters for GrGetNextEventTimeout()*/
+ #define GR_TIMEOUT_BLOCK	((GR_TIMEOUT)0)		/* block and wait until next event*/
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
 index 5f31f08..2527deb 100644
 --- a/src/include/nanowm.h
@@ -2637,7 +2647,7 @@ index 5f31f08..2527deb 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..6c20459 100644
+index 6d63bd0..81c6277 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -19,6 +19,7 @@
@@ -2849,7 +2859,7 @@ index 6d63bd0..6c20459 100644
  
  	LOCK(&nxGlobalLock);
  	req = AllocReq(GetSysColor);
-@@ -632,6 +764,107 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
+@@ -632,6 +764,122 @@ GrGetGCInfo(GR_GC_ID gc, GR_GC_INFO *gcip)
  	UNLOCK(&nxGlobalLock);
  }
  
@@ -2862,7 +2872,7 @@ index 6d63bd0..6c20459 100644
 +	int size;
 +	char str[NX_TS_STR];
 +	GR_SIZE w, h, b;
-+} nx_ts[NX_TS_N];
++} *nx_ts;		/* [NX_TS_N]; with nx_fi: allocated when first used (nxCaches) */
 +static int nx_ts_next;
 +
 +/* forget the text sizes measured with gc (0: all of them) */
@@ -2871,7 +2881,7 @@ index 6d63bd0..6c20459 100644
 +{
 +	int i;
 +
-+	for (i = 0; i < NX_TS_N; i++)
++	for (i = 0; nx_ts && i < NX_TS_N; i++)
 +		if (!gc || nx_ts[i].gc == gc)
 +			nx_ts[i].gc = 0;
 +}
@@ -2886,8 +2896,23 @@ index 6d63bd0..6c20459 100644
 +#define NX_GCF_N	16
 +static struct { GR_GC_ID gc; GR_FONT_ID font; } nx_gcf[NX_GCF_N];
 +#define NX_FI_N		3
-+static struct { GR_FONT_ID font; int valid; GR_FONT_INFO fi; } nx_fi[NX_FI_N];
++static struct nx_fi { GR_FONT_ID font; int valid; GR_FONT_INFO fi; } *nx_fi;	/* [NX_FI_N] */
 +static int nx_fi_next;
++
++/*
++ * The caches, allocated (not static data: an nxapps program's data, bss and
++ * stack must fit a 32 KB block, and every program's static data is in each).
++ * 0 if there's no memory for them: then the server's asked every time.
++ */
++static int
++nxCaches(void)
++{
++	if (!nx_ts)
++		nx_ts = calloc(NX_TS_N, sizeof(*nx_ts));
++	if (!nx_fi)
++		nx_fi = calloc(NX_FI_N, sizeof(*nx_fi));
++	return nx_ts && nx_fi;
++}
 +
 +static void
 +nxGCFontSet(GR_GC_ID gc, GR_FONT_ID font)
@@ -2924,7 +2949,7 @@ index 6d63bd0..6c20459 100644
 +{
 +	int i;
 +
-+	for (i = 0; i < NX_FI_N; i++)
++	for (i = 0; nx_fi && i < NX_FI_N; i++)
 +		if (font == (GR_FONT_ID)-1 || nx_fi[i].font == font)
 +			nx_fi[i].valid = 0;
 +}
@@ -2938,7 +2963,7 @@ index 6d63bd0..6c20459 100644
 +	for (i = 0; i < NX_GCF_N; i++)
 +		if (nx_gcf[i].gc == gc && gc)
 +			break;
-+	if (i == NX_GCF_N)
++	if (i == NX_GCF_N || !nxCaches())
 +		return NULL;
 +	for (k = 0; k < NX_FI_N; k++)
 +		if (nx_fi[k].valid && nx_fi[k].font == nx_gcf[i].font)
@@ -2957,7 +2982,7 @@ index 6d63bd0..6c20459 100644
  /**
   * Calculates the dimensions of a specified text string.  Uses the current font
   * and flags in the specified graphics context. The count argument can be -1
-@@ -660,6 +893,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -660,6 +908,55 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  
  	size = nxCalcStringBytes(str, count, flags);
  
@@ -2993,7 +3018,7 @@ index 6d63bd0..6c20459 100644
 +	 * remember the answers per GC and string (forgotten when the GC's
 +	 * font changes or the GC goes, see nxTextSizeForget).
 +	 */
-+	if (size <= NX_TS_STR) {
++	if (size <= NX_TS_STR && nxCaches()) {
 +		int i;
 +
 +		for (i = 0; i < NX_TS_N; i++) {
@@ -3013,12 +3038,12 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReqExtra(GetGCTextSize, size);
  	req->gcid = gc;
-@@ -670,6 +952,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
+@@ -670,6 +967,20 @@ GrGetGCTextSize(GR_GC_ID gc, void *str, int count, GR_TEXTFLAGS flags,
  	ReadBlock(retheight, sizeof(*retheight));
  	ReadBlock(retbase, sizeof(*retbase));
  	UNLOCK(&nxGlobalLock);
 +#if NUGGET
-+	if (size <= NX_TS_STR) {
++	if (size <= NX_TS_STR && nxCaches()) {
 +		struct nx_ts *t = &nx_ts[nx_ts_next];
 +
 +		nx_ts_next = (nx_ts_next + 1) % NX_TS_N;
@@ -3034,7 +3059,7 @@ index 6d63bd0..6c20459 100644
  }
  
  /**
-@@ -762,7 +1058,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
+@@ -762,7 +1073,14 @@ GrPrepareSelect(int *maxfd,void *rfdset)
  	ACCESS_PER_THREAD_DATA()
  
  	LOCK(&nxGlobalLock);
@@ -3049,7 +3074,7 @@ index 6d63bd0..6c20459 100644
  	GrFlush();
  
  	FD_SET(nxSocket, rfds);
-@@ -818,6 +1121,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
+@@ -818,6 +1136,9 @@ GrServiceSelect(void *rfdset, GR_FNCALLBACKEVENT fncb)
  	else {
  		if(FD_ISSET(nxSocket, rfds)) {
  			TypedReadBlock(&ev, sizeof(ev),GrNumGetNextEvent);
@@ -3059,7 +3084,7 @@ index 6d63bd0..6c20459 100644
  			CheckForClientData(&ev);
  			CheckErrorEvent(&ev);
  			fncb(&ev);
-@@ -1018,6 +1324,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
+@@ -1018,6 +1339,9 @@ _GrGetNextEventTimeout(GR_EVENT *ep, GR_TIMEOUT timeout)
  			 * implementation.
  			 */
  		        TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
@@ -3069,7 +3094,7 @@ index 6d63bd0..6c20459 100644
  			CheckForClientData(ep);
  			CheckErrorEvent(ep);
  			return;
-@@ -1152,6 +1461,27 @@ GrCheckNextEvent(GR_EVENT *ep)
+@@ -1152,6 +1476,27 @@ GrCheckNextEvent(GR_EVENT *ep)
  		return;
  	}
  
@@ -3097,7 +3122,7 @@ index 6d63bd0..6c20459 100644
  	AllocReq(CheckNextEvent);
  	TypedReadBlock(ep, sizeof(*ep),GrNumGetNextEvent);
  	CheckForClientData(ep);
-@@ -1454,12 +1784,41 @@ GR_GC_ID
+@@ -1454,12 +1799,41 @@ GR_GC_ID
  GrNewGC(void)
  {
  	GR_GC_ID    gc;
@@ -3110,13 +3135,13 @@ index 6d63bd0..6c20459 100644
 +#define NX_GCBATCH 4
 +	static GR_GC_ID spare[NX_GCBATCH];
 +	static int nspare;
-+
+ 
 +	LOCK(&nxGlobalLock);
 +	if (!nspare) {
 +		nxNewGCsReq *req = AllocReq(NewGCs);
 +		GR_GC_ID got[NX_GCBATCH];
 +		int i;
- 
++
 +		req->count = NX_GCBATCH;
 +		if (TypedReadBlock(got, sizeof(got), GrNumNewGCs) != -1)
 +			for (i = NX_GCBATCH - 1; i >= 0; i--)	/* first out first */
@@ -3139,7 +3164,7 @@ index 6d63bd0..6c20459 100644
  	return gc;
  }
  
-@@ -1484,6 +1843,17 @@ GrCopyGC(GR_GC_ID gc)
+@@ -1484,6 +1858,17 @@ GrCopyGC(GR_GC_ID gc)
  	if(TypedReadBlock(&newgc, sizeof(newgc),GrNumCopyGC) == -1)
  		newgc = 0;
  	UNLOCK(&nxGlobalLock);
@@ -3157,7 +3182,7 @@ index 6d63bd0..6c20459 100644
  	return newgc;
  }
  
-@@ -1499,6 +1869,10 @@ GrDestroyGC(GR_GC_ID gc)
+@@ -1499,6 +1884,10 @@ GrDestroyGC(GR_GC_ID gc)
  {
  	nxDestroyGCReq *req;
  
@@ -3168,7 +3193,7 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyGC);
  	req->gcid = gc;
-@@ -2682,6 +3056,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
+@@ -2682,6 +3071,10 @@ GrSetFontSizeEx(GR_FONT_ID fontid, GR_SIZE height, GR_SIZE width)
  {
  	nxSetFontSizeExReq *req;
  
@@ -3179,7 +3204,7 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontSizeEx);
  	req->fontid = fontid;
-@@ -2703,6 +3081,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
+@@ -2703,6 +3096,10 @@ GrSetFontRotation(GR_FONT_ID fontid, int tenthdegrees)
  {
  	nxSetFontRotationReq *req;
  
@@ -3190,7 +3215,7 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontRotation);
  	req->fontid = fontid;
-@@ -2725,6 +3107,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
+@@ -2725,6 +3122,10 @@ GrSetFontAttr(GR_FONT_ID fontid, int setflags, int clrflags)
  {
  	nxSetFontAttrReq *req;
  
@@ -3201,7 +3226,7 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetFontAttr);
  	req->fontid = fontid;
-@@ -2747,6 +3133,10 @@ GrDestroyFont(GR_FONT_ID fontid)
+@@ -2747,6 +3148,10 @@ GrDestroyFont(GR_FONT_ID fontid)
  {
  	nxDestroyFontReq *req;
  
@@ -3212,7 +3237,7 @@ index 6d63bd0..6c20459 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(DestroyFont);
  	req->fontid = fontid;
-@@ -2767,6 +3157,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
+@@ -2767,6 +3172,10 @@ GrSetGCFont(GR_GC_ID gc, GR_FONT_ID font)
  {
  	nxSetGCFontReq *req;
  
@@ -5302,10 +5327,10 @@ index 7cb683f..a4a574c 100644
  
 diff --git a/src/nanox/wmicons.h b/src/nanox/wmicons.h
 new file mode 100644
-index 0000000..d0d8114
+index 0000000..1edf743
 --- /dev/null
 +++ b/src/nanox/wmicons.h
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,304 @@
 +/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py
 + * (from icons/NAME-tile.png, where there's one) */
 +enum {
@@ -5320,6 +5345,8 @@ index 0000000..d0d8114
 +	WMI_DOUBLES,
 +	WMI_FLOPPYSAVER,
 +	WMI_FOLDER,
++	WMI_NETWORK,
++	WMI_SETTINGS,
 +	WMI_COUNT
 +};
 +
@@ -5434,6 +5461,26 @@ index 0000000..d0d8114
 +		0x8000, 0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0xffff, 0xffff,
 +		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* NETWORK */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++		0x7ffc, 0x3ffe, 0x4004, 0x2002, 0x5ff4, 0x2ffa, 0x5014, 0x280a,
++		0x5014, 0x280a, 0x5014, 0x280a, 0x5014, 0x280a, 0x5014, 0x280a,
++		0x5ff4, 0x2ffa, 0x4004, 0x2002, 0x4004, 0x2002, 0x7ffc, 0x3ffe,
++		0x07c0, 0x03e0, 0x07c0, 0x03e0, 0xfffe, 0x7fff, 0x8002, 0x4001,
++		0xfffe, 0x7fff, 0x0100, 0x0080, 0x0100, 0x0080, 0x0100, 0x0080,
++		0x0100, 0x0080, 0x0103, 0xc080, 0x01ff, 0xff80, 0x0003, 0xc000,
++		0x0003, 0xc000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
++	{	/* SETTINGS */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x3fff, 0xfffc, 0x2000, 0x0004,
++		0x2000, 0x0004, 0x2000, 0x0004, 0x2080, 0x8084, 0x27f0, 0x8084,
++		0x2410, 0x8084, 0x27f0, 0x8084, 0x2410, 0x8084, 0x27f0, 0x87f4,
++		0x2080, 0x8414, 0x2080, 0x87f4, 0x2080, 0x8414, 0x2080, 0x87f4,
++		0x2080, 0x8084, 0x2087, 0xf084, 0x2084, 0x1084, 0x2087, 0xf084,
++		0x2084, 0x1084, 0x2087, 0xf084, 0x2080, 0x8084, 0x2080, 0x8084,
++		0x2080, 0x8084, 0x2080, 0x8084, 0x2000, 0x0004, 0x2000, 0x0004,
++		0x2000, 0x0004, 0x3fff, 0xfffc, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +static const GR_BITMAP wm_masks[WMI_COUNT][64] = {
@@ -5547,6 +5594,26 @@ index 0000000..d0d8114
 +		0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
 +		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* NETWORK */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++		0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe,
++		0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe,
++		0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe, 0x7ffc, 0x3ffe,
++		0x07c0, 0x03e0, 0x07c0, 0x03e0, 0xfffe, 0x7fff, 0xfffe, 0x7fff,
++		0xfffe, 0x7fff, 0x0100, 0x0080, 0x0100, 0x0080, 0x0100, 0x0080,
++		0x0100, 0x0080, 0x0103, 0xc080, 0x01ff, 0xff80, 0x0003, 0xc000,
++		0x0003, 0xc000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
++	{	/* SETTINGS */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +/* the programs, by name (lower case): their icons */
@@ -5565,13 +5632,15 @@ index 0000000..d0d8114
 +	{ "doubles", WMI_DOUBLES },
 +	{ "nxdoubles", WMI_DOUBLES },
 +	{ "floppysaver", WMI_FLOPPYSAVER },
++	{ "network", WMI_NETWORK },
++	{ "settings", WMI_SETTINGS },
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..450da88
+index 0000000..454030f
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,323 @@
+@@ -0,0 +1,352 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -5583,8 +5652,14 @@ index 0000000..450da88
 + * and Nano-X keeps no pixels of a hidden window: restored, the program
 + * draws it again from its exposure, as after a resize.
 + *
-+ * A tile held down is inverted. Tiles fill their places in order: when one
-+ * goes, the ones after it move up into the gap.
++ * A tile held down is inverted; let go on it, the window's back (one
++ * click). Tiles fill their places in order: when one goes, the ones after
++ * it move up into the gap.
++ *
++ * A live tile (GR_WM_PROPS_LIVETILE, NugMon's, Eyes'): its program is told
++ * (an update event, GR_UPDATE_TILE: subwid the tile, x, y where it is) and
++ * draws in it (it's its window); the tile's exposures go on to it too, after
++ * the frame and icon are drawn. GR_UPDATE_UNTILE when the window's back.
 + */
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -5597,7 +5672,7 @@ index 0000000..450da88
 +
 +#define TILE		52		/* a tile's size */
 +#define TILE_GAP	4		/* between tiles, and from the screen's edge */
-+#define DBLCLICK_MS	500		/* the second click within this is a double */
++#define DBLCLICK_MS	500		/* (a title bar's): the second click within this */
 +#define NSLOTS		18		/* two rows of 9 */
 +
 +static GR_WINDOW_ID slots[NSLOTS];	/* the tile in each place, 0 none */
@@ -5605,6 +5680,7 @@ index 0000000..450da88
 +
 +struct tile {
 +	int icon;			/* WMI_* */
++	int live;			/* its program draws in it */
 +	char label[24];
 +};
 +
@@ -5621,6 +5697,7 @@ index 0000000..450da88
 +	{ "calculator", "Calculator", WMI_CALCULATOR },	{ "nxmine", "Landmine", WMI_LANDMINE },
 +	{ "landmine", "Landmine", WMI_LANDMINE },	{ "nxdoubles", "Doubles", WMI_DOUBLES },
 +	{ "doubles", "Doubles", WMI_DOUBLES },		{ "floppysaver", "FloppySaver", WMI_FLOPPYSAVER },
++	{ "network", "Network", WMI_NETWORK },		{ "settings", "Settings", WMI_SETTINGS },
 +	{ "nxfiles", NULL, WMI_FOLDER },
 +};
 +
@@ -5660,8 +5737,12 @@ index 0000000..450da88
 +			break;
 +		}
 +	GrGetWMProperties(container->clientid, &props);
-+	if (!label)	/* a folder or a program we don't know: its title */
-+		label = props.title && *props.title ? props.title : comm;
++	/* a folder, a program we don't know, or a window whose title isn't
++	 * the program's (a document's, a picture's): its title */
++	if (props.title && *props.title && (!label || !strstr(props.title, label)))
++		label = props.title;
++	if (!label)
++		label = comm;
 +	snprintf(t->label, sizeof(t->label), "%s", label);
 +	if (props.title)
 +		free(props.title);
@@ -5779,6 +5860,24 @@ index 0000000..450da88
 +	return dbl && wm_minimize(container);
 +}
 +
++/* the window's program told (GR_UPDATE_TILE, _UNTILE): only a live tile's */
++static void tell(win *container, int utype, GR_WINDOW_ID tid, GR_COORD x, GR_COORD y)
++{
++	GR_WINDOW *cwp = GsFindWindow(container->clientid);
++	GR_EVENT_UPDATE *ep;
++
++	if (!cwp || !cwp->owner || !(ep = (GR_EVENT_UPDATE *)GsAllocEvent(cwp->owner)))
++		return;
++	ep->type = GR_EVENT_TYPE_UPDATE;
++	ep->wid = container->clientid;
++	ep->subwid = tid;
++	ep->utype = utype;
++	ep->x = x;
++	ep->y = y;
++	ep->width = TILE;
++	ep->height = TILE;
++}
++
 +int wm_minimize(win *container)
 +{
 +	GR_WINDOW	*cwp = GsFindWindow(container->wid);
@@ -5801,6 +5900,7 @@ index 0000000..450da88
 +	if (i == NSLOTS || !(t = malloc(sizeof(*t))))
 +		return 0;
 +	identify(container, t);
++	t->live = (info.props & GR_WM_PROPS_LIVETILE) != 0;
 +
 +	/* made as the window's program: its own, gone when it goes */
 +	if (cwp->owner)
@@ -5826,6 +5926,8 @@ index 0000000..450da88
 +	GrUnmapWindow(container->wid);
 +	GrMapWindow(tid);
 +	curclient = save;
++	if (t->live)
++		tell(container, GR_UPDATE_TILE, tid, x, y);
 +	return 1;
 +}
 +
@@ -5836,36 +5938,32 @@ index 0000000..450da88
 +
 +	if (!container)
 +		return;
++	if (((struct tile *)tw->data)->live)
++		tell(container, GR_UPDATE_UNTILE, tw->wid, 0, 0);
 +	GrMapWindow(container->wid);
 +	GrRaiseWindow(container->wid);
 +	GrSetFocus(container->clientid);
 +	drop_tile(container);
 +}
 +
-+/* a tile's events: drawn, held down (inverted till let go), double-clicked */
++/* a tile's events: drawn (a live one's exposure goes on to its program
++ * too), held down (inverted), let go on it: the window's back */
 +int wm_tile_event(win *tw, GR_EVENT *ev)
 +{
-+	static GR_WINDOW_ID last;
-+	static GR_TIMEOUT when;
-+
-+	if (ev->type == GR_EVENT_TYPE_EXPOSURE)
++	if (ev->type == GR_EVENT_TYPE_EXPOSURE) {
 +		draw_tile(tw);
-+	else if (ev->type == GR_EVENT_TYPE_BUTTON_DOWN) {
-+		if (ev->button.wid == last && ev->button.time - when < DBLCLICK_MS) {
-+			last = 0;
-+			held = 0;
-+			restore(tw);
-+			return 1;
-+		}
-+		last = ev->button.wid;
-+		when = ev->button.time;
-+		if (!held) {
-+			held = tw->wid;
-+			invert_tile(held);
-+		}
++		return !((struct tile *)tw->data)->live;
++	}
++	if (ev->type == GR_EVENT_TYPE_BUTTON_DOWN && !held) {
++		held = tw->wid;
++		invert_tile(held);
 +	} else if (ev->type == GR_EVENT_TYPE_BUTTON_UP && held == tw->wid) {
 +		held = 0;
-+		invert_tile(tw->wid);
++		if (ev->button.x >= 0 && ev->button.x < TILE &&
++		    ev->button.y >= 0 && ev->button.y < TILE)
++			restore(tw);
++		else
++			invert_tile(tw->wid);
 +	}
 +	return 1;
 +}

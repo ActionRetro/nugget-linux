@@ -40,6 +40,12 @@ APP(nxdoubles)
 #ifdef HAVE_frogsurf
 APP(frogsurf)
 #endif
+#ifdef HAVE_network
+APP(network)
+#endif
+#ifdef HAVE_settings
+APP(settings)
+#endif
 
 /* by the names they're run as: /bin's, and /apps' (any case) */
 static const struct {
@@ -69,6 +75,12 @@ static const struct {
 #endif
 #ifdef HAVE_frogsurf
 	{ "frogsurf", NULL, frogsurf_main },
+#endif
+#ifdef HAVE_network
+	{ "network", NULL, network_main },
+#endif
+#ifdef HAVE_settings
+	{ "settings", NULL, settings_main },
 #endif
 };
 

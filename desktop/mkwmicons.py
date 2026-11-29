@@ -225,6 +225,33 @@ def folder():
     return ic
 
 
+def network():
+    # two computers and the cable between them
+    ic = Icon()
+    for x0 in (1, 18):
+        ic.rect(x0, 4, x0 + 12, 15)
+        ic.rect(x0 + 2, 6, x0 + 10, 12)
+        ic.fill(x0 + 4, 16, x0 + 8, 17)
+        ic.rect(x0 - 1, 18, x0 + 13, 20)
+    ic.vline(7, 21, 26)
+    ic.vline(24, 21, 26)
+    ic.hline(7, 24, 26)
+    ic.fill(14, 25, 17, 28)
+    return ic
+
+
+def settings():
+    # three sliders, as a control panel's
+    ic = Icon()
+    ic.rect(2, 2, 29, 29)
+    for x, k in ((8, 9), (16, 19), (24, 13)):
+        ic.vline(x, 6, 25)
+        ic.fill(x - 3, k - 2, x + 3, k + 2)
+        ic.fill(x - 2, k - 1, x + 2, k + 1, 0)
+        ic.hline(x - 2, x + 2, k)
+    return ic
+
+
 def generic():
     ic = Icon()
     # any other program: a window (its title bar, close box, contents)
@@ -319,7 +346,8 @@ ICONS = [
     ("GENERIC", generic), ("TERMINAL", terminal), ("FROGSURF", frogsurf),
     ("NUGEDIT", nugedit), ("NUGMON", nugmon), ("EYES", eyes),
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
-    ("FLOPPYSAVER", floppysaver), ("FOLDER", folder),
+    ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
+    ("SETTINGS", settings),
 ]
 
 
@@ -331,6 +359,7 @@ NAMES = [
     ("xeyes", "EYES"), ("calculator", "CALCULATOR"), ("nxcalc", "CALCULATOR"),
     ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
+    ("network", "NETWORK"), ("settings", "SETTINGS"),
 ]
 
 
@@ -383,6 +412,28 @@ def main():
     out += ["};"]
     with open(os.path.join(HERE, "microwindows/src/nanox/wmicons.h"), "w") as f:
         f.write("\n".join(out) + "\n")
+    # the About box's picture (the file manager's): ../icons/actionretro-logo.png, 64x64
+    logo = os.path.join(HERE, "..", "icons", "actionretro-logo.png")
+    if os.path.exists(logo):
+        global N
+        N = 64
+        ic = read_png(logo)
+        N = 32
+        w = []
+        for row in ic.p:
+            for q in range(4):
+                v = 0
+                for b in row[q * 16:q * 16 + 16]:
+                    v = v << 1 | b
+                w.append("0x%04x" % v)
+        lines = ["/* the About box's picture, 64x64: made by desktop/mkwmicons.py from",
+                 " * icons/actionretro-logo.png */",
+                 "static const GR_BITMAP about_logo[64 * 4] = {"]
+        for i in range(0, len(w), 8):
+            lines.append("\t" + ", ".join(w[i:i + 8]) + ",")
+        lines.append("};")
+        with open(os.path.join(HERE, "aboutlogo.h"), "w") as f:
+            f.write("\n".join(lines) + "\n")
 
 
 main()

@@ -38,10 +38,13 @@
 #include <sys/reboot.h>
 #include <sys/utsname.h>
 #include <linux/fd.h>
+#include <sys/socket.h>
+#include <net/if.h>
 #include "nano-X.h"
 #include "hfs.h"
 #include "fsave.h"
 #include "../../nanox/wmicons.h"	/* the programs' own icons, as their tiles */
+#include "aboutlogo.h"		/* About's picture (mkwmicons.py makes it) */
 #include <sys/select.h>
 
 /* the Mac Plus floppy driver's: bit 0 a disk in, bit 1 locked */
@@ -57,7 +60,9 @@ typedef struct {
 	GR_BITMAP mask[64];
 } Icon;
 
-static Icon icons[I_COUNT];
+/* [I_COUNT], and wins below: allocated at the start (main), not static
+ * data: its data, bss and a 16 KB stack must fit a 32 KB block */
+static Icon *icons;
 
 static void px(GR_BITMAP *b, int x, int y)
 {
@@ -127,7 +132,7 @@ static void make_icons(void)
 	Icon *ic;
 	int i;
 
-	memset(icons, 0, sizeof(icons));
+	memset(icons, 0, I_COUNT * sizeof(*icons));
 
 	ic = &icons[I_FOLDER];		/* a folder, Lisa style: a plain body, a */
 	box(ic->bits, 0, 9, 31, 27);	/* rounded tab on its top edge */
@@ -276,7 +281,7 @@ typedef struct {
 	int dirty, dclear, dx0, dy0, dx1, dy1;
 } Win;
 
-static Win wins[MAXWIN];
+static Win *wins;		/* [MAXWIN] */
 static unsigned long order_counter;
 
 static GR_GC_ID gc;
@@ -434,10 +439,14 @@ static void invert_rect(GR_WINDOW_ID wid, int x, int y, int w, int h)
 	GrSetGCMode(gc, GR_MODE_COPY);
 }
 
+/* a 64x64 picture at an alert's left, its text beside it (About's), or NULL */
+static const GR_BITMAP *alert_pic;
+
 /* an alert with a title in its caption ("" for none) */
 static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
 {
 	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i, lines = 0;
+	int tx = alert_pic ? 16 + 64 + 18 : 16;	/* the text's left */
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
 	int bx[2], by, bw = 76, bh = 20, held = -1;
@@ -449,14 +458,16 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 		const char *e = strchr(q, '\n');
 		int n = e ? e - q : (int)strlen(q);
 
-		if (text_width(q, n) + 32 > W)
-			W = text_width(q, n) + 32;
+		if (text_width(q, n) + tx + 16 > W)
+			W = text_width(q, n) + tx + 16;
 		q += n + (e != NULL);
 	}
 	if (W > 500)
 		W = 500;
 	if (14 + lines * (font_h + 2) + 46 > H)
 		H = 14 + lines * (font_h + 2) + 46;
+	if (alert_pic && 14 + 64 + 8 + 46 > H)
+		H = 14 + 64 + 8 + 46;
 	by = H - 30;
 
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
@@ -480,11 +491,17 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 				const char *p = msg;
 				int y = 14;
 
+				if (alert_pic) {
+					GrSetGCUseBackground(gc, GR_FALSE);
+					set_fg(BLACK);
+					GrBitmap(wid, gc, 16, 14, 64, 64, (GR_BITMAP *)alert_pic);
+				}
+
 				while (*p) {	/* lines, at '\n' */
 					const char *e = strchr(p, '\n');
 					int n = e ? e - p : (int)strlen(p);
 
-					GrText(wid, gc, 16, y, (void *)p, n,
+					GrText(wid, gc, tx, y, (void *)p, n,
 					       GR_TFASCII | GR_TFTOP);
 					y += font_h + 2;
 					p += n + (e != NULL);
@@ -1196,6 +1213,30 @@ static void why(char *buf, size_t n)
 	hfs_error = NULL;
 }
 
+/* ---------- the network ---------- */
+
+static int net_up(void);
+
+/*
+ * A Mac disk with network settings ("Nugget Settings:Network", the Network
+ * applet's) and nothing connected: connect as they say, once a session
+ * (network -auto, which asks us for the file; no window).
+ */
+static void net_auto(Vol *v)
+{
+	static int tried;
+	hfsdirent e;
+	pid_t p;
+
+	if (tried || net_up() || hfs_stat(v->hv, ":Nugget Settings:Network", &e))
+		return;
+	tried = 1;
+	if ((p = vfork()) == 0) {
+		execl("/bin/network", "network", "-auto", (char *)NULL);
+		_exit(127);
+	}
+}
+
 static void mount_floppy(int i)
 {
 	Vol *v = &vols[i];
@@ -1212,6 +1253,7 @@ static void mount_floppy(int i)
 		strncpy(v->name, ve.name, sizeof(v->name) - 1);
 		v->icon = I_FLOPPY;
 		v->readonly = (ve.flags & HFS_ISLOCKED) != 0;
+		net_auto(v);
 	} else {
 		char hdr[16];
 		int fd = open(dev_of(v->drive), O_RDONLY);
@@ -1855,8 +1897,10 @@ static int copy_tree(const Loc *from, int kind, const Item *it,
 	if (fv->type == V_HFS && tv->type == V_HFS)
 		return copy_file(from, it, &to, it->type, it->creator, 0);
 	if (tv->type == V_HFS) {	/* to a Mac disk */
-		int text = kind == K_TEXT || is_textish(name);
+		int text = kind == K_TEXT || is_textish(name), l = strlen(name);
 
+		if (l > 5 && !strcasecmp(name + l - 5, ".pntg"))	/* FrogSurf's */
+			return copy_file(from, it, &to, "PNTG", "MPNT", 0);
 		return copy_file(from, it, &to, text ? "TEXT" : "????",
 				 text ? "ttxt" : "????", text ? 1 : 0);
 	}
@@ -2697,6 +2741,8 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  *   R  a file on the RAM disk changed: redraw (no answer)
  *   C  it was asked to close (close_editors) and the user chose Cancel
  *   D  the folder PATH made, if it isn't there (FrogSurf's, for bookmarks)
+ *      (P can have a fifth field: the file's type and creator, as
+ *      "PNTGMPNT": FrogSurf's pictures)
  * (FrogSurf asks too, for its bookmarks: G, P, V, D, under its own PID.)
  * And from floppysaver, "C\tPID\tDRIVE":
  *   U  let go of the drive (unmounted, not looked at) while it formats
@@ -2731,10 +2777,10 @@ static int req_vol(const char *drive, const char *path, char *why, size_t n)
 
 static void req_one(char *line)
 {
-	char *f[4], why[120], data[40], *p = line;
+	char *f[5], why[120], data[40], *p = line;
 	int nf = 0, vi = -1, fd, n, i;
 
-	while (nf < 4) {
+	while (nf < 5) {
 		f[nf++] = p;
 		if (!(p = strchr(p, '\t')))
 			break;
@@ -2852,7 +2898,10 @@ static void req_one(char *line)
 				snprintf(why, sizeof(why), "The disk \"%s\" is locked.", vols[vi].name);
 				break;
 			}
-			if (there) {
+			if (nf >= 5 && strlen(f[4]) == 8) {	/* asked for */
+				memcpy(type, f[4], 4);
+				memcpy(creator, f[4] + 4, 4);
+			} else if (there) {
 				memcpy(type, e.u.file.type, 5);
 				memcpy(creator, e.u.file.creator, 5);
 			}
@@ -2998,7 +3047,7 @@ static int close_editors(void)
  */
 #define MBH		20		/* the bar's height (nanowm keeps windows below) */
 #define MITEM_H		16
-enum { A_NONE, A_ABOUT, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
+enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
 
 typedef struct {
 	char label[40];
@@ -3051,6 +3100,7 @@ static void build_menu(int which)
 	menu_n = 0;
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
+		add_mitem("Settings...", A_SETTINGS, 0, 1);
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Restart", A_RESTART, 0, 1);
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
@@ -3162,6 +3212,56 @@ static void draw_clock(void)
 	clock_min = tm->tm_min;
 }
 
+/*
+ * The network icon, left of the clock: an Ethernet socket, grey when
+ * nothing's connected (eth0 or sl0 up). Checked every 2 s while idle
+ * (tray_check), with the floppies; a click opens Network.
+ */
+#define TRAY_X	(512 - 90 - 22)
+#define TRAY_W	16
+static int tray_shown = -1;
+
+static int net_up(void)
+{
+	static int s = -1;
+	static const char *const ifs[] = { "eth0", "sl0" };
+	struct ifreq r;
+	unsigned i;
+
+	if (s < 0 && (s = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return 0;
+	for (i = 0; i < 2; i++) {
+		memset(&r, 0, sizeof(r));
+		strcpy(r.ifr_name, ifs[i]);
+		if (ioctl(s, SIOCGIFFLAGS, &r) == 0 && (r.ifr_flags & IFF_UP))
+			return 1;
+	}
+	return 0;
+}
+
+static void draw_tray(void)
+{
+	static const GR_BITMAP jack[12] = {
+		0x1FF8, 0x1008, 0x7AAE, 0x4002, 0x4002, 0x4002,
+		0x4002, 0x4002, 0x7C3E, 0x0420, 0x07E0, 0x0000 };
+	GR_BITMAP b[12];
+	int i, on = tray_shown = net_up();
+
+	for (i = 0; i < 12; i++)
+		b[i] = on ? jack[i] : jack[i] & (i & 1 ? 0x5555 : 0xAAAA);
+	set_fg(WHITE);
+	GrFillRect(bar_wid, gc, TRAY_X, 1, TRAY_W, MBH - 2);
+	set_fg(BLACK);
+	GrSetGCUseBackground(gc, GR_FALSE);
+	GrBitmap(bar_wid, gc, TRAY_X, (MBH - 12) / 2, 16, 12, b);
+}
+
+static void tray_check(void)
+{
+	if (net_up() != tray_shown)
+		draw_tray();
+}
+
 static void redraw_bar(void)
 {
 	int i;
@@ -3173,6 +3273,7 @@ static void redraw_bar(void)
 	for (i = 0; i < 3; i++)
 		draw_title(i, i == menu_open);
 	draw_clock();
+	draw_tray();
 }
 
 static void draw_mitem(int i, int hot)
@@ -3388,7 +3489,9 @@ static void about(void)
 		 "System: Linux %s without an MMU, Nano-X, BusyBox\n"
 		 "Running for %s",
 		 mem, total, avail, rel, up);
+	alert_pic = about_logo;
 	alert_t("About", msg, "OK", NULL);
+	alert_pic = NULL;
 }
 
 static void do_mitem(int i)
@@ -3401,6 +3504,9 @@ static void do_mitem(int i)
 	switch (m.action) {
 	case A_ABOUT:
 		about();
+		break;
+	case A_SETTINGS:
+		launch("/bin/settings", NULL, ix, iy, iw, MITEM_H);
 		break;
 	case A_RESTART:
 	case A_SHUTDOWN:
@@ -3472,6 +3578,11 @@ static int bar_event(GR_EVENT *ev)
 			if (menu_open >= 0)
 				close_menu();	/* a click elsewhere */
 			return 0;
+		}
+		if (b->wid == bar_wid && menu_open < 0 && b->x >= TRAY_X - 2 &&
+		    b->x < TRAY_X + TRAY_W + 2) {
+			launch("/bin/network", NULL, TRAY_X, 0, TRAY_W, MBH);
+			return 1;
 		}
 		t = mtitle_at(b->rootx, b->rooty);
 		if (t >= 0) {
@@ -3653,6 +3764,10 @@ int main(int argc, char **argv)
 	GR_FONT_INFO fi;
 	int i;
 
+	icons = calloc(I_COUNT, sizeof(*icons));
+	wins = calloc(MAXWIN, sizeof(*wins));
+	if (!icons || !wins)
+		return 1;
 	/* run as FloppySaver (a link to us): that app, not the desktop; as
 	 * floppysaver, the command (/hfs/floppysaver.c) */
 	if (strstr(argv[0], "FloppySaver"))
@@ -3819,6 +3934,7 @@ int main(int argc, char **argv)
 				watch_check();
 			else
 				poll_floppies();
+			tray_check();
 			break;
 		case GR_EVENT_TYPE_FOCUS_OUT:
 			if (watch_wid && ev.general.wid == watch_wid)

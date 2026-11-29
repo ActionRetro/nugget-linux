@@ -10,34 +10,44 @@
  * redraws a second on the Plus.
  *
  * Its window's place on the screen: asked for at the start and after each
- * move of it (a move reports only where it is in its frame).
+ * move of it (a move reports only where it is in its frame). Minimized, its
+ * tile is live (GR_WM_PROPS_LIVETILE): two small eyes in it, still looking.
  */
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include "nano-X.h"
 
-#define EW	30		/* an eye's size */
-#define EH	40
-#define GAP	4		/* around and between them */
-#define RING	2		/* the eye's outline */
-#define PR	5		/* the pupil's radius */
-#define W	(2 * EW + 3 * GAP)
-#define H	(EH + 2 * GAP)
-#define WORDS	((EW + 15) / 16)
+#define GAP	4		/* around and between the window's eyes */
+#define W	(2 * 30 + 3 * GAP)
+#define H	(40 + 2 * GAP)
+#define MAXH	40
 #define REST_MS	150
 
+/* a pair of eyes: their size, outline, pupil, and where they are */
+struct eyes {
+	int ew, eh, ring, pr;		/* an eye's size, its outline, the pupil's radius */
+	int x0, y0, gap;		/* the first eye in its window, the gap */
+	GR_WINDOW_ID wid;
+	int sx, sy;			/* the window on the screen */
+	int px[2], py[2];		/* the pupils, from the eyes' centres */
+	GR_BITMAP white[MAXH * 2];	/* an eye without its pupil */
+};
+
+static struct eyes big = { 30, 40, 2, 5, GAP, GAP, GAP, 0, 0, 0, { 99, 99 } };
+static struct eyes small = { 15, 22, 1, 2, 10, 5, 2, 0, 0, 0, { 99, 99 } };
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
-static GR_BITMAP white[EH * WORDS];	/* the eye without its pupil */
-static GR_BITMAP bits[EH * WORDS];
-static int wx, wy;			/* the window on the screen */
-static int px[2] = { 99, 99 }, py[2];	/* the pupils, from the eyes' centres */
 static int mx = 256, my = 171;		/* the pointer */
 
-static void dot(GR_BITMAP *b, int x, int y)
+static int words(const struct eyes *e)
 {
-	b[y * WORDS + (x >> 4)] |= 0x8000 >> (x & 15);
+	return (e->ew + 15) / 16;
+}
+
+static void dot(GR_BITMAP *b, int w, int x, int y)
+{
+	b[y * w + (x >> 4)] |= 0x8000 >> (x & 15);
 }
 
 /* inside the ellipse with these radii (doubled: centred between pixels) */
@@ -47,17 +57,17 @@ static int inside(int x2, int y2, int a2, int b2)
 }
 
 /* the outline: inside the eye, not inside its white */
-static void make_eye(void)
+static void make_eye(struct eyes *e)
 {
 	int x, y;
 
-	for (y = 0; y < EH; y++)
-		for (x = 0; x < EW; x++) {
-			int x2 = 2 * x + 1 - EW, y2 = 2 * y + 1 - EH;
+	for (y = 0; y < e->eh; y++)
+		for (x = 0; x < e->ew; x++) {
+			int x2 = 2 * x + 1 - e->ew, y2 = 2 * y + 1 - e->eh;
 
-			if (inside(x2, y2, EW, EH) &&
-			    !inside(x2, y2, EW - 2 * RING, EH - 2 * RING))
-				dot(white, x, y);
+			if (inside(x2, y2, e->ew, e->eh) &&
+			    !inside(x2, y2, e->ew - 2 * e->ring, e->eh - 2 * e->ring))
+				dot(e->white, words(e), x, y);
 		}
 }
 
@@ -79,11 +89,11 @@ static long isqrt(long n)
 }
 
 /* where eye i's pupil goes: toward the pointer, kept inside its white */
-static void aim(int i, int *ox, int *oy)
+static void aim(const struct eyes *e, int i, int *ox, int *oy)
 {
-	int cx = wx + GAP + i * (EW + GAP) + EW / 2, cy = wy + GAP + EH / 2;
+	int cx = e->sx + e->x0 + i * (e->ew + e->gap) + e->ew / 2, cy = e->sy + e->y0 + e->eh / 2;
 	long dx = mx - cx, dy = my - cy;
-	long ra = EW / 2 - RING - PR - 1, rb = EH / 2 - RING - PR - 1;
+	long ra = e->ew / 2 - e->ring - e->pr - 1, rb = e->eh / 2 - e->ring - e->pr - 1;
 	long k = dx * dx * rb * rb + dy * dy * ra * ra;
 
 	if (k <= ra * ra * rb * rb) {		/* the pointer's in the eye */
@@ -96,29 +106,30 @@ static void aim(int i, int *ox, int *oy)
 	}
 }
 
-static void draw_eye(int i)
+static void draw_eye(const struct eyes *e, int i)
 {
-	int x, y, cx = EW / 2 + px[i], cy = EH / 2 + py[i];
+	GR_BITMAP bits[MAXH * 2];
+	int x, y, w = words(e), cx = e->ew / 2 + e->px[i], cy = e->eh / 2 + e->py[i];
 
-	memcpy(bits, white, sizeof(bits));
-	for (y = -PR; y <= PR; y++)
-		for (x = -PR; x <= PR; x++)
-			if (x * x + y * y <= PR * PR + 1)
-				dot(bits, cx + x, cy + y);
-	GrBitmap(win, gc, GAP + i * (EW + GAP), GAP, EW, EH, bits);
+	memcpy(bits, e->white, sizeof(bits));
+	for (y = -e->pr; y <= e->pr; y++)
+		for (x = -e->pr; x <= e->pr; x++)
+			if (x * x + y * y <= e->pr * e->pr + 1)
+				dot(bits, w, cx + x, cy + y);
+	GrBitmap(e->wid, gc, e->x0 + i * (e->ew + e->gap), e->y0, e->ew, e->eh, bits);
 }
 
 /* the pupils moved (or force): draw the eyes that changed */
-static int update(int force)
+static int update(struct eyes *e, int force)
 {
 	int i, nx, ny, drawn = 0;
 
 	for (i = 0; i < 2; i++) {
-		aim(i, &nx, &ny);
-		if (force || nx != px[i] || ny != py[i]) {
-			px[i] = nx;
-			py[i] = ny;
-			draw_eye(i);
+		aim(e, i, &nx, &ny);
+		if (force || nx != e->px[i] || ny != e->py[i]) {
+			e->px[i] = nx;
+			e->py[i] = ny;
+			draw_eye(e, i);
 			drawn = 1;
 		}
 	}
@@ -131,13 +142,22 @@ static void locate(void)
 	GR_WINDOW_INFO info, pinfo;
 
 	GrGetWindowInfo(win, &info);
-	wx = info.x;
-	wy = info.y;
+	big.sx = info.x;
+	big.sy = info.y;
 	if (info.parent && info.parent != GR_ROOT_WINDOW_ID) {
 		GrGetWindowInfo(info.parent, &pinfo);
-		wx += pinfo.x;
-		wy += pinfo.y;
+		big.sx += pinfo.x;
+		big.sy += pinfo.y;
 	}
+}
+
+/* the tile's inside (its frame and label the window manager's) */
+static void draw_tile(void)
+{
+	GrSetGCForeground(gc, WHITE);
+	GrFillRect(small.wid, gc, 1, 1, 49, 33);
+	GrSetGCForeground(gc, BLACK);
+	update(&small, 1);
 }
 
 int main(void)
@@ -146,13 +166,15 @@ int main(void)
 
 	if (GrOpen() < 0)
 		return 1;
-	make_eye();
+	make_eye(&big);
+	make_eye(&small);
 	gc = GrNewGC();
 	GrSetGCForeground(gc, BLACK);
 	GrSetGCBackground(gc, WHITE);
 	GrSetGCUseBackground(gc, GR_TRUE);
-	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "Eyes",
-			    GR_ROOT_WINDOW_ID, -1, -1, W, H, WHITE);
+	win = big.wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
+				      GR_WM_PROPS_LIVETILE, "Eyes",
+				      GR_ROOT_WINDOW_ID, -1, -1, W, H, WHITE);
 	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ |
 		       GR_EVENT_MASK_UPDATE);
 	GrSelectEvents(GR_ROOT_WINDOW_ID, GR_EVENT_MASK_MOUSE_POSITION);
@@ -163,19 +185,30 @@ int main(void)
 		case GR_EVENT_TYPE_MOUSE_POSITION:
 			mx = ev.mouse.rootx;
 			my = ev.mouse.rooty;
-			if (update(0)) {
+			if (update(small.wid ? &small : &big, 0)) {
 				GrFlush();
 				usleep(REST_MS * 1000);
 			}
 			break;
 		case GR_EVENT_TYPE_UPDATE:
-			if (ev.update.utype == GR_UPDATE_MOVE ||
-			    ev.update.utype == GR_UPDATE_MAP)
+			if (ev.update.utype == GR_UPDATE_TILE) {	/* minimized */
+				small.wid = ev.update.subwid;
+				small.sx = ev.update.x;
+				small.sy = ev.update.y;
+				draw_tile();
+			} else if (ev.update.utype == GR_UPDATE_UNTILE)
+				small.wid = 0;
+			else if (ev.update.utype == GR_UPDATE_MOVE ||
+				 ev.update.utype == GR_UPDATE_MAP)
 				locate();
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:	/* (rare: where it is, again) */
-			locate();
-			update(1);
+			if (small.wid && ev.exposure.wid == small.wid)
+				draw_tile();
+			else if (ev.exposure.wid == win) {
+				locate();
+				update(&big, 1);
+			}
 			break;
 		case GR_EVENT_TYPE_CLOSE_REQ:
 			GrClose();

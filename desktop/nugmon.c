@@ -9,6 +9,9 @@
  *        MMU a program needs its data in one piece, so this, not Free,
  *        says what can still start
  *
+ * Minimized, its tile is live (GR_WM_PROPS_LIVETILE): the graph, small,
+ * and the CPU's share under it, every 2 seconds, and nothing else drawn.
+ *
  * It wakes every 2 seconds and draws what changed: the graph (one bitmap),
  * and a number or the bar only when it's not what's shown. It costs what
  * it measures, so it asks little: the CPU from /proc/uptime (its idle
@@ -30,6 +33,7 @@
 
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
+static GR_FONT_ID font;
 static int fh = 13;
 static unsigned char hist[GW];	/* CPU %, oldest first */
 static int cpu, free_k, total_k, block_k;
@@ -156,20 +160,48 @@ static void bar(int y, int part, int whole)
 	GrFillRect(win, gc, 5, y + 1, w, 6);
 }
 
-static void graph(int y)
+/* the last w samples, h high, at x, y in wid */
+static void graph_in(GR_WINDOW_ID wid, int x0, int y, int w, int h)
 {
 	static GR_BITMAP bits[GH * ((GW + 15) / 16)];
-	int words = (GW + 15) / 16, x, r, h;
+	int words = (w + 15) / 16, x, r, n;
 
 	memset(bits, 0, sizeof(bits));
-	for (x = 0; x < GW; x++) {
-		h = (hist[x] * GH + 50) / 100;
-		for (r = GH - h; r < GH; r++)
+	for (x = 0; x < w; x++) {
+		n = (hist[GW - w + x] * h + 50) / 100;
+		for (r = h - n; r < h; r++)
 			bits[r * words + x / 16] |= 0x8000 >> (x % 16);
 	}
 	GrSetGCUseBackground(gc, GR_TRUE);
-	GrBitmap(win, gc, 4, y, GW, GH, bits);
+	GrBitmap(wid, gc, x0, y, w, h, bits);
 	GrSetGCUseBackground(gc, GR_FALSE);
+}
+
+static void graph(int y)
+{
+	graph_in(win, 4, y, GW, GH);
+}
+
+/* the live tile (52 square: its frame the window manager's) */
+static GR_WINDOW_ID tile;
+static GR_FONT_ID tile_font;
+
+static void draw_tile(void)
+{
+	char s[12], *e;
+	GR_SIZE w, h, b;
+
+	GrSetGCForeground(gc, WHITE);
+	GrFillRect(tile, gc, 1, 1, 49, 49);
+	GrSetGCForeground(gc, BLACK);
+	GrRect(tile, gc, 5, 4, 42, 27);
+	graph_in(tile, 6, 5, 40, 25);
+	e = putn(put(s, "CPU "), cpu > 100 ? 100 : cpu);
+	*e++ = '%';
+	GrSetGCFont(gc, tile_font);
+	GrGetGCTextSize(gc, s, e - s, GR_TFASCII, &w, &h, &b);
+	GrText(tile, gc, (51 - w) / 2, 35, s, e - s, GR_TFASCII | GR_TFTOP);
+	GrSetGCFont(gc, font);
 }
 
 /* (all: as it opens, or uncovered; otherwise what changed) */
@@ -203,7 +235,6 @@ int main(void)
 {
 	GR_EVENT ev;
 	GR_FONT_INFO fi;
-	GR_FONT_ID font;
 	int h, fresh;
 
 	if (GrOpen() < 0)
@@ -221,9 +252,10 @@ int main(void)
 	/* the top left of the screen, a little in from the corner (the menu
 	 * bar is 20 high) */
 	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
-			    GR_WM_PROPS_NOAUTOMOVE, "NugMon",
+			    GR_WM_PROPS_NOAUTOMOVE | GR_WM_PROPS_LIVETILE, "NugMon",
 			    GR_ROOT_WINDOW_ID, 6, 20 + 6, W, h, WHITE);
-	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
+	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ |
+		       GR_EVENT_MASK_UPDATE);
 	GrMapWindow(win);
 	draw(1);		/* now, not at its exposure (a round trip later) */
 	fresh = 1;
@@ -232,10 +264,26 @@ int main(void)
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
 			sample();
-			draw(0);
+			if (tile)
+				draw_tile();
+			else
+				draw(0);
+			break;
+		case GR_EVENT_TYPE_UPDATE:	/* minimized (to its tile), back */
+			if (ev.update.utype == GR_UPDATE_TILE) {
+				tile = ev.update.subwid;
+				if (!tile_font)
+					tile_font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
+				draw_tile();
+			} else if (ev.update.utype == GR_UPDATE_UNTILE)
+				tile = 0;
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
-			if (fresh)
+			if (tile && ev.exposure.wid == tile)
+				draw_tile();
+			else if (ev.exposure.wid != win)
+				break;
+			else if (fresh)
 				fresh = 0;	/* (drawn as it opened) */
 			else
 				draw(1);

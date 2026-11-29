@@ -79,7 +79,13 @@ back to the shell.
     `mkwmicons.py`, or by hand in `../icons/NAME-tile.png` (32x32, black
     and white), which take the place of its own; it writes
     `nanox/wmicons.h` (`--show` prints them). The file manager shows the
-    same icons for the programs in Apps.
+    same icons for the programs in Apps. One click on a tile brings the
+    window back (it's inverted while held). A tile's label is the program's
+    name, or the window's title when that isn't the program's (a document,
+    a picture). Live tiles (`GR_WM_PROPS_LIVETILE`: NugMon's graph, Eyes'
+    eyes): the program is sent an update event, `GR_UPDATE_TILE` (subwid
+    the tile, x, y on the screen), draws in the tile (it's its window, and
+    its exposures go on to it), and `GR_UPDATE_UNTILE` when it's back.
   - `GR_WM_PROPS_GROWINSIDE`: no grow strip under the window; the window
     manager puts an input-only 16x16 grow box over the client's own
     bottom-right corner, and the client draws it there (FrogSurf, at the
@@ -96,13 +102,40 @@ back to the shell.
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
   drawn from shapes in the code. Slow work shows a Lisa-style Wait box;
   starting a program shows the wristwatch until its window is up.
+- About (the triangle menu): the Action Retro logo (`../icons/actionretro-logo.png`,
+  64x64; `mkwmicons.py` writes it into `aboutlogo.h`) at the left of its text.
 - The menu bar (in nxfiles: the desktop shell): the triangle menu (About,
-  Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk (eject,
-  initialize or erase, a drive at a time) and the time, from the Plus's
+  Settings, Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk
+  (eject, initialize or erase, a drive at a time), the network icon (an
+  Ethernet socket, grey when neither eth0 nor sl0 is up; checked every 2 s
+  while idle; a click opens Network) and the time, from the Plus's
   clock chip (read by the kernel at boot). nanowm keeps windows below it
   (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
   your Macintosh." Restart jumps back into the ROM (as before; MAME doesn't
-  come back from it, the real Plus is untested).
+  come back from it, the real Plus is untested). When a Mac disk with
+  network settings (`Nugget Settings:Network`) is mounted and nothing's
+  connected, nxfiles runs `network -auto` (once a session). nxfiles has a
+  16 KB stack: writing a new file onto a floppy (libhfs's B-tree inserts)
+  overflowed 12 KB into the client library's request buffer; its icons and
+  window table are allocated, not static, so it still starts from 32 KB.
+- FrogSurf's pictures: each in a window of its own (up to four), with a
+  File menu (Save..., Close; Command-S, Command-W). Save writes MacPaint
+  (576x720, PackBits) onto a Mac disk, typed PNTG/MPNT (the file
+  manager's P request takes a fifth field, type and creator), or onto the
+  RAM disk as NAME.pntg (the file manager types a .pntg copied to a Mac
+  disk the same). Over a link, a button or a picture, the pointer's a hand
+  (FrogSurf asks for mouse moves, at most every 100 ms).
+  `FROGSURF_TEST_PICTURE` opens a test picture, for MAME without FrogFind.
+- `network.c`: Network (the menu bar's network icon, Settings): Ethernet
+  (eth-up) or the serial port (SLIP: net-up), an address, the router (or
+  the other end) and a name server, SLIP's speed; Connect, Disconnect,
+  Save onto a Mac floppy (`Nugget Settings:Network`, key=value lines,
+  through nxfiles: `fmclient.c`). What's connected is read from the
+  interfaces, the routing table and /tmp/resolv.conf. No DHCP (it needs
+  CONFIG_PACKET, ~20 KB of kernel).
+- `settings.c`: Settings (the triangle menu): the date and time (set into
+  the clock chip through the kernel's /proc/macplus_rtc, which reads it
+  back too) and Network...
 - `eyes.c`: Eyes (our own, after xeyes; in Apps, and `xeyes`): two eyes
   that follow the pointer, drawn again only when a pupil moves, at most a
   few times a second (it took Clock's place in Apps).
