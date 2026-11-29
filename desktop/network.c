@@ -24,6 +24,9 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <net/route.h>
+#include <signal.h>
+#include <dirent.h>
 #include "nano-X.h"
 #include "fmclient.h"
 
@@ -240,10 +243,127 @@ static int run(const char *cmd)
 	return st;
 }
 
+/*
+ * Done here, with the calls ifconfig and route make: starting a program
+ * (a shell, ifconfig, killall) costs most of a second each on the Plus,
+ * and Disconnect took several. Only SLIP's connecting runs net-up: it
+ * needs slattach, a program that stays running.
+ */
+static int set_flags(const char *ifn, int up)
+{
+	struct ifreq r;
+
+	if (sock < 0 && (sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return -1;
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, ifn, IFNAMSIZ - 1);
+	if (ioctl(sock, SIOCGIFFLAGS, &r) < 0)
+		return -1;
+	if (up)
+		r.ifr_flags |= IFF_UP | IFF_RUNNING;
+	else
+		r.ifr_flags &= ~IFF_UP;
+	return ioctl(sock, SIOCSIFFLAGS, &r);
+}
+
+static int set_addr(const char *ifn, int req, const char *a)
+{
+	struct ifreq r;
+	struct sockaddr_in *sin = (struct sockaddr_in *)&r.ifr_addr;
+
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, ifn, IFNAMSIZ - 1);
+	sin->sin_family = AF_INET;
+	inet_aton(a, &sin->sin_addr);
+	return ioctl(sock, req, &r);
+}
+
+/* the default route: through gw (NULL: just the old one gone) */
+static int default_route(const char *gw)
+{
+	struct rtentry rt;
+	struct sockaddr_in *sin;
+
+	memset(&rt, 0, sizeof(rt));
+	sin = (struct sockaddr_in *)&rt.rt_dst;
+	sin->sin_family = AF_INET;
+	sin = (struct sockaddr_in *)&rt.rt_genmask;
+	sin->sin_family = AF_INET;
+	ioctl(sock, SIOCDELRT, &rt);
+	if (!gw)
+		return 0;
+	sin = (struct sockaddr_in *)&rt.rt_gateway;
+	sin->sin_family = AF_INET;
+	inet_aton(gw, &sin->sin_addr);
+	rt.rt_flags = RTF_UP | RTF_GATEWAY;
+	return ioctl(sock, SIOCADDRT, &rt);
+}
+
+/* slattach (SLIP's: net-up's) stopped, which takes sl0 away */
+static void stop_slattach(void)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+
+	if (!d)
+		return;
+	while ((de = readdir(d))) {
+		char path[32], comm[20] = "";
+		int fd, n;
+
+		if (de->d_name[0] < '1' || de->d_name[0] > '9')
+			continue;
+		snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+		if ((fd = open(path, O_RDONLY)) < 0)
+			continue;
+		n = read(fd, comm, sizeof(comm) - 1);
+		close(fd);
+		comm[n > 0 ? n : 0] = 0;
+		if (!strncmp(comm, "slattach", 8))
+			kill(atoi(de->d_name), SIGTERM);
+	}
+	closedir(d);
+}
+
 static void disconnect(void)
 {
-	run("ifconfig eth0 down 2>/dev/null; killall slattach 2>/dev/null;"
-	    " ifconfig sl0 down 2>/dev/null; true");
+	if (if_up("eth0", NULL, NULL)) {
+		default_route(NULL);
+		set_flags("eth0", 0);
+	}
+	if (if_up("sl0", NULL, NULL)) {
+		stop_slattach();
+		set_flags("sl0", 0);
+	}
+}
+
+/* Ethernet: what eth-up does (the router: the address with .1 last, the
+ * name server the router, unless given) */
+static int eth_up(const char *a, const char *r, const char *d)
+{
+	char gw[16], *dot;
+	FILE *f;
+
+	set_addr("lo", SIOCSIFADDR, "127.0.0.1");
+	set_flags("lo", 1);
+	if (set_addr("eth0", SIOCSIFADDR, a) < 0) {
+		snprintf(msg, sizeof(msg), "No Ethernet: is the EN/SC on and connected?");
+		return -1;
+	}
+	set_addr("eth0", SIOCSIFNETMASK, "255.255.255.0");
+	set_flags("eth0", 1);
+	snprintf(gw, sizeof(gw), "%s", r[0] ? r : a);
+	if (!r[0] && (dot = strrchr(gw, '.')))
+		strcpy(dot, ".1");
+	if (default_route(gw) < 0) {
+		snprintf(msg, sizeof(msg), "The router %s couldn't be set.", gw);
+		return -1;
+	}
+	if ((f = fopen("/tmp/resolv.conf", "w"))) {
+		fprintf(f, "nameserver %s\n", d[0] ? d : gw);
+		fclose(f);
+	}
+	return 0;
 }
 
 static int valid(const char *s)
@@ -267,10 +387,12 @@ static void connect_(void)
 	snprintf(msg, sizeof(msg), "Connecting...");
 	status();
 	disconnect();
-	if (type == ETH)
-		snprintf(cmd, sizeof(cmd), "eth-up %s %s %s", a, r[0] ? r : "", r[0] ? d : "");
-	else
-		snprintf(cmd, sizeof(cmd), "net-up %d %s %s", speed, a, r);
+	if (type == ETH) {
+		if (eth_up(a, r, d) == 0)
+			say_live();
+		return;
+	}
+	snprintf(cmd, sizeof(cmd), "net-up %d %s %s", speed, a, r);
 	if (run(cmd) == 0) {
 		if (type == SLIP && d[0]) {
 			FILE *f = fopen("/tmp/resolv.conf", "w");
@@ -397,6 +519,8 @@ static void act(int b)
 		status();
 		save();
 	} else if (b == B_DISC) {
+		snprintf(msg, sizeof(msg), "Disconnecting...");
+		status();
 		disconnect();
 		say_live();
 	} else

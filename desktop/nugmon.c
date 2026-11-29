@@ -186,21 +186,37 @@ static void graph(int y)
 static GR_WINDOW_ID tile;
 static GR_FONT_ID tile_font;
 
-static void draw_tile(void)
+/*
+ * (all: as it's made, or uncovered.) Otherwise nothing is cleared first:
+ * the graph is one opaque bitmap over the last, the label's drawn with its
+ * background, and only what's either side of it is filled -- clearing the
+ * tile and drawing it again flickered every 2 seconds.
+ */
+static void draw_tile(int all)
 {
 	char s[12], *e;
 	GR_SIZE w, h, b;
+	int x;
 
-	GrSetGCForeground(gc, WHITE);
-	GrFillRect(tile, gc, 1, 1, 49, 49);
-	GrSetGCForeground(gc, BLACK);
-	GrRect(tile, gc, 5, 4, 42, 27);
+	if (all) {
+		GrSetGCForeground(gc, WHITE);
+		GrFillRect(tile, gc, 1, 1, 49, 49);
+		GrSetGCForeground(gc, BLACK);
+		GrRect(tile, gc, 5, 4, 42, 27);
+	}
 	graph_in(tile, 6, 5, 40, 25);
 	e = putn(put(s, "CPU "), cpu > 100 ? 100 : cpu);
 	*e++ = '%';
 	GrSetGCFont(gc, tile_font);
 	GrGetGCTextSize(gc, s, e - s, GR_TFASCII, &w, &h, &b);
-	GrText(tile, gc, (51 - w) / 2, 35, s, e - s, GR_TFASCII | GR_TFTOP);
+	x = (51 - w) / 2;
+	GrSetGCForeground(gc, WHITE);
+	GrFillRect(tile, gc, 1, 35, x - 1, h);
+	GrFillRect(tile, gc, x + w, 35, 50 - x - w, h);
+	GrSetGCForeground(gc, BLACK);
+	GrSetGCUseBackground(gc, GR_TRUE);
+	GrText(tile, gc, x, 35, s, e - s, GR_TFASCII | GR_TFTOP);
+	GrSetGCUseBackground(gc, GR_FALSE);
 	GrSetGCFont(gc, font);
 }
 
@@ -265,7 +281,7 @@ int main(void)
 		case GR_EVENT_TYPE_TIMEOUT:
 			sample();
 			if (tile)
-				draw_tile();
+				draw_tile(0);
 			else
 				draw(0);
 			break;
@@ -274,13 +290,13 @@ int main(void)
 				tile = ev.update.subwid;
 				if (!tile_font)
 					tile_font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
-				draw_tile();
+				draw_tile(1);
 			} else if (ev.update.utype == GR_UPDATE_UNTILE)
 				tile = 0;
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (tile && ev.exposure.wid == tile)
-				draw_tile();
+				draw_tile(1);
 			else if (ev.exposure.wid != win)
 				break;
 			else if (fresh)

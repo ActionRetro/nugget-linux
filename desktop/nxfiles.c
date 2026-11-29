@@ -472,8 +472,11 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
 	 * cascade it like a new document window) */
-	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_SAVEUNDER |
-			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, (char *)title, GR_ROOT_WINDOW_ID,
+	/* (About, with its picture, can be dragged: then no save-under, the
+	 * windows under it are drawn again as for any window) */
+	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_NOAUTOMOVE |
+			    (alert_pic ? 0 : GR_WM_PROPS_SAVEUNDER | GR_WM_PROPS_NOMOVE),
+			    (char *)title, GR_ROOT_WINDOW_ID,
 			    /* the frame goes there: a border round it, the
 			     * caption (19) and its line above */
 			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
@@ -3213,7 +3216,7 @@ static void draw_clock(void)
 }
 
 /*
- * The network icon, left of the clock: an Ethernet socket, grey when
+ * The network icon, left of the clock: an Ethernet socket (solid), grey when
  * nothing's connected (eth0 or sl0 up). Checked every 2 s while idle
  * (tray_check), with the floppies; a click opens Network.
  */
@@ -3241,9 +3244,8 @@ static int net_up(void)
 
 static void draw_tray(void)
 {
-	static const GR_BITMAP jack[12] = {
-		0x1FF8, 0x1008, 0x7AAE, 0x4002, 0x4002, 0x4002,
-		0x4002, 0x4002, 0x7C3E, 0x0420, 0x07E0, 0x0000 };
+	static const GR_BITMAP jack[12] = {	/* solid, its contacts white */
+		0x0000, 0x3FFC, 0x2AAC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x0FF0, 0x0FF0, 0x0000, 0x0000 };
 	GR_BITMAP b[12];
 	int i, on = tray_shown = net_up();
 
