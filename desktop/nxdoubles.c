@@ -133,8 +133,12 @@ static void new_game(void)
  * that fit Nano-X's 2 KB requests */
 static void grey(int x, int y, int w, int h)
 {
-	static GR_BITMAP pat[900];
+	static GR_BITMAP *pat;	/* [900], when first needed (nxapps: no
+				 * program keeps big buffers in static data) */
 	int words = (w + 15) / 16, rows = 900 / words, i, j;
+
+	if (!pat && !(pat = malloc(900 * sizeof(*pat))))
+		return;
 
 	GrSetGCUseBackground(gc, GR_TRUE);
 	GrSetGCForeground(gc, BLACK);

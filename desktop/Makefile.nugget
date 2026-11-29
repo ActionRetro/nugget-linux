@@ -28,7 +28,7 @@ DRIVERS += drivers/mou_devmice.o drivers/kbd_tty.o drivers/rasterops.o
 DRIVERS += fonts/compiled/winFreeSansSerif11x13.o fonts/compiled/X6x13.o
 NANOX = nanox/srvmain.o nanox/srvfunc.o nanox/srvutil.o nanox/srvevent.o \
 	nanox/nxutil.o nanox/nxdraw.o nanox/nxpaintnc.o nanox/srvclip1.o
-NANOX += nanox/wmaction.o nanox/wmclients.o nanox/wmevents.o nanox/wmutil.o
+NANOX += nanox/wmaction.o nanox/wmclients.o nanox/wmevents.o nanox/wmutil.o nanox/wmtile.o
 ENGINE = engine/devdraw.o engine/devmouse.o engine/devkbd.o engine/devclip1.o \
 	engine/devopen.o engine/devfont.o engine/devlist.o engine/devblit.o \
 	engine/devpal1.o engine/devpal2.o engine/devpal4.o engine/devpal8.o
@@ -51,8 +51,12 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 
 # Stacks (flthdr -s): the server draws with alloca; nxterm keeps its
 # screen in static data, not on the stack.
-APPS = nxclock nxcalc nxmine nugedit nxterm nxdoubles nugmon
-BINS = bin/nano-X $(addprefix bin/,$(APPS)) bin/nxfiles bin/frogsurf
+# The desktop's programs are one file, bin/nxapps (nxapps.c: it runs the one
+# it's run as), sharing one C library and one Nano-X client library: the
+# root filesystem is held in RAM, and a copy each cost ~40 KB a program.
+# MULTI: which are in it (build-desktop.sh: FrogSurf only with networking).
+MULTI ?= eyes nxcalc nxmine nugedit nxterm nxdoubles nugmon frogsurf
+BINS = bin/nano-X bin/nxapps bin/nxfiles
 
 all: $(BINS)
 
@@ -77,18 +81,28 @@ bin/nxfiles: demos/nanox/nxfiles.o demos/nanox/fsave.o demos/nanox/floppysaver.o
 # FrogSurf (desktop/frogsurf): FrogFind's web browser; its page reader is
 # the C64 FrogSurf's own
 FROGSURF = $(addprefix demos/nanox/frogsurf/,nxfrogsurf.o fsp.o doc.o url.o)
-bin/frogsurf: $(FROGSURF) lib/libnano-X.a m68kmem.o
-	@mkdir -p bin
-	$(CC) $(LDFLAGS) -o $@ $^
-	$(FLTHDR) -s 8192 $@ >/dev/null
 
-bin/%: demos/nanox/%.o lib/libnano-X.a m68kmem.o
+# Each program on its own first: its objects as one, main renamed NAME_main,
+# all else it defines made local (so two programs' names can't clash)
+OBJCOPY = $(CROSS)objcopy
+OBJS_frogsurf = $(FROGSURF)
+app_objs = $(or $(OBJS_$(1)),demos/nanox/$(1).o)
+.SECONDEXPANSION:
+multi/%.o: $$(call app_objs,$$*)
+	@mkdir -p multi
+	$(CC) -nostdlib -r -o $@.tmp $^
+	$(OBJCOPY) --redefine-sym main=$*_main $@.tmp
+	$(OBJCOPY) --keep-global-symbol=$*_main $@.tmp $@
+	rm -f $@.tmp
+
+demos/nanox/nxapps.o: CFLAGS += $(foreach a,$(MULTI),-DHAVE_$(a))
+bin/nxapps: demos/nanox/nxapps.o $(MULTI:%=multi/%.o) lib/libnano-X.a m68kmem.o
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 8192 $@ >/dev/null
 
 clean:
-	rm -f lib/*.a $(BINS) nanox/*.o engine/*.o drivers/*.o demos/nanox/*.o demos/nanox/frogsurf/*.o fonts/compiled/*.o
+	rm -f lib/*.a $(BINS) multi/*.o nanox/*.o engine/*.o drivers/*.o demos/nanox/*.o demos/nanox/frogsurf/*.o fonts/compiled/*.o
 
 # keep the demo objects (make deletes intermediate files otherwise)
 .SECONDARY:

@@ -9,16 +9,21 @@
  *        MMU a program needs its data in one piece, so this, not Free,
  *        says what can still start
  *
- * It wakes every 2 seconds, reads /proc/stat, /proc/meminfo and
- * /proc/buddyinfo, and draws the window in a handful of requests (the
- * graph is one bitmap). No stdio: numbers are written by hand.
+ * It wakes every 2 seconds and draws what changed: the graph (one bitmap),
+ * and a number or the bar only when it's not what's shown. It costs what
+ * it measures, so it asks little: the CPU from /proc/uptime (its idle
+ * time; /proc/stat makes the kernel total every interrupt), memory from
+ * sysinfo() (no text to make), and only the block from a /proc file,
+ * /proc/buddyinfo. No stdio: numbers are written by hand.
  */
+#include <stdlib.h>
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/sysinfo.h>
 #include "nano-X.h"
 
-#define W	80		/* beside FrogSurf (which ends at x 428) */
+#define W	80
 #define GH	24		/* the graph's height */
 #define GW	(W - 8)
 #define TICK	2000		/* ms */
@@ -28,16 +33,20 @@ static GR_GC_ID gc;
 static int fh = 13;
 static unsigned char hist[GW];	/* CPU %, oldest first */
 static int cpu, free_k, total_k, block_k;
-static unsigned long last_busy, last_all;
+static unsigned long last_up, last_idle;	/* /proc/uptime, in 10 ms */
 
-static char buf[1024];
+#define BUFSZ	1024
+static char *buf;		/* [BUFSZ], when first needed (nxapps: no
+				 * program keeps big buffers in static data) */
 
 static int slurp(const char *path)
 {
-	int fd = open(path, O_RDONLY), n = 0;
+	int fd, n = 0;
 
-	if (fd >= 0) {
-		n = read(fd, buf, sizeof(buf) - 1);
+	if (!buf && !(buf = malloc(BUFSZ)))
+		return 0;
+	if ((fd = open(path, O_RDONLY)) >= 0) {
+		n = read(fd, buf, BUFSZ - 1);
 		close(fd);
 	}
 	buf[n > 0 ? n : 0] = 0;
@@ -55,36 +64,40 @@ static unsigned long num(const char **p)
 	return v;
 }
 
-static int field(const char *name)
+/* "12.34": in hundredths */
+static unsigned long hundredths(const char **p)
 {
-	const char *p = strstr(buf, name);
+	unsigned long v = num(p) * 100;
 
-	if (!p)
-		return 0;
-	p += strlen(name);
-	return num(&p);
+	if (**p == '.') {
+		(*p)++;
+		v += num(p);	/* (two digits) */
+	}
+	return v;
 }
 
 static void sample(void)
 {
+	struct sysinfo si;
 	const char *p;
-	unsigned long v[8], all = 0, busy;
-	int i, order, n;
+	unsigned long up, idle;
+	int order, n;
 
-	/* cpu  user nice system idle iowait irq softirq steal */
-	if (slurp("/proc/stat") && !strncmp(buf, "cpu ", 4)) {
-		p = buf + 4;
-		for (i = 0; i < 8; i++)
-			all += v[i] = num(&p);
-		busy = all - v[3] - v[4];
-		if (last_all && all > last_all)
-			cpu = (busy - last_busy) * 100 / (all - last_all);
-		last_busy = busy;
-		last_all = all;
+	/* "UPTIME IDLE": the share of the time since that wasn't idle */
+	if (slurp("/proc/uptime")) {
+		p = buf;
+		up = hundredths(&p);
+		idle = hundredths(&p);
+		if (last_up && up > last_up) {
+			n = 100 - (int)((idle - last_idle) * 100 / (up - last_up));
+			cpu = n < 0 ? 0 : n;
+		}
+		last_up = up;
+		last_idle = idle;
 	}
-	if (slurp("/proc/meminfo")) {
-		total_k = field("MemTotal:");
-		free_k = field("MemFree:");
+	if (!sysinfo(&si)) {
+		total_k = si.totalram * si.mem_unit / 1024;
+		free_k = si.freeram * si.mem_unit / 1024;
 	}
 	/* "Node 0, zone      DMA      1      3 ...": free blocks of 4K << order */
 	block_k = 0;
@@ -159,20 +172,31 @@ static void graph(int y)
 	GrSetGCUseBackground(gc, GR_FALSE);
 }
 
-static void draw(void)
+/* (all: as it opens, or uncovered; otherwise what changed) */
+static void draw(int all)
 {
-	int y = 3;
+	static int shown_cpu = -1, shown_free = -1, shown_block = -1, shown_bar = -1;
+	int y = 3, w = total_k ? (int)((long)(W - 10) * (total_k - free_k) / total_k) : 0;
 
-	line(y, "CPU ", cpu, "%");
+	if (all)
+		shown_cpu = shown_free = shown_block = shown_bar = -1;
+	if (cpu != shown_cpu)
+		line(y, "CPU ", shown_cpu = cpu, "%");
 	y += fh;
 	graph(y);
-	GrRect(win, gc, 3, y - 1, GW + 2, GH + 2);
+	if (all)
+		GrRect(win, gc, 3, y - 1, GW + 2, GH + 2);
 	y += GH + 4;
-	line(y, "Free ", free_k, "K");
+	if (free_k != shown_free)
+		line(y, "Free ", shown_free = free_k, "K");
 	y += fh;
-	bar(y, total_k - free_k, total_k);
+	if (w != shown_bar) {
+		shown_bar = w;
+		bar(y, total_k - free_k, total_k);
+	}
 	y += 11;
-	line(y, "Block ", block_k, "K");
+	if (block_k != shown_block)
+		line(y, "Block ", shown_block = block_k, "K");
 }
 
 int main(void)
@@ -194,26 +218,27 @@ int main(void)
 	GrSetGCUseBackground(gc, GR_FALSE);
 	sample();
 	h = 3 + fh + GH + 4 + fh + 11 + fh + 3;
-	/* the right of the screen, between the RAM Disk and the Trash */
+	/* the top left of the screen, a little in from the corner (the menu
+	 * bar is 20 high) */
 	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE |
 			    GR_WM_PROPS_NOAUTOMOVE, "NugMon",
-			    GR_ROOT_WINDOW_ID, 512 - W - 3, 150, W, h, WHITE);
+			    GR_ROOT_WINDOW_ID, 6, 20 + 6, W, h, WHITE);
 	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_CLOSE_REQ);
 	GrMapWindow(win);
-	draw();			/* now, not at its exposure (a round trip later) */
+	draw(1);		/* now, not at its exposure (a round trip later) */
 	fresh = 1;
 	for (;;) {
 		GrGetNextEventTimeout(&ev, TICK);
 		switch (ev.type) {
 		case GR_EVENT_TYPE_TIMEOUT:
 			sample();
-			draw();
+			draw(0);
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
 			if (fresh)
 				fresh = 0;	/* (drawn as it opened) */
 			else
-				draw();
+				draw(1);
 			break;
 		case GR_EVENT_TYPE_CLOSE_REQ:
 			GrClose();

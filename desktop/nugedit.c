@@ -90,10 +90,10 @@ static void stext(GR_WINDOW_ID wid, int x, int y, const char *s, int n)
 /* a 50% grey (c's dots on the other's: opaque; or c's dots alone) */
 static void checker(GR_WINDOW_ID wid, int x, int y, int w, int h, GR_COLOR c, int opaque)
 {
-	static GR_BITMAP pat[512];
+	static GR_BITMAP *pat;		/* [512], when first needed */
 	int words = (w + 15) / 16, per, i, j, n;
 
-	if (w <= 0 || h <= 0)
+	if (w <= 0 || h <= 0 || (!pat && !(pat = malloc(512 * sizeof(*pat)))))
 		return;
 	per = 512 / words;
 	GrSetGCUseBackground(gc, opaque ? GR_TRUE : GR_FALSE);
@@ -251,7 +251,8 @@ typedef struct {
 	int pos, len, off;
 	unsigned char ins, start, kind;
 } Op;
-static Op ops[MAXOPS];
+static Op *ops;			/* [MAXOPS], allocated in main (nxapps: no
+					 * program keeps big buffers in static data) */
 static int nops, curop, saved_at;	/* saved_at: curop when saved, -1 never */
 static char *pool;
 static int poolcap;
@@ -553,7 +554,7 @@ static struct {
 	char valid;
 	short n, c0, c1;	/* cells; the selection's (c0 == c1: none) */
 	char t[MAXC + 2];
-} shown[MAXR];
+} *shown;	/* [MAXR], allocated in main */
 static int caret_on, caret_x, caret_y;
 static int thumb_drawn = -2;
 
@@ -2856,6 +2857,12 @@ int main(int argc, char **argv)
 	GR_FONT_ID sfont, tfont;
 	int i;
 
+	ops = calloc(MAXOPS, sizeof(*ops));
+	shown = calloc(MAXR, sizeof(*shown));
+	if (!ops || !shown) {
+		fprintf(stderr, "nugedit: not enough memory\n");
+		return 1;
+	}
 	if (GrOpen() < 0) {
 		fprintf(stderr, "nugedit: no Nano-X server\n");
 		return 1;

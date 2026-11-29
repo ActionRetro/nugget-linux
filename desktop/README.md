@@ -22,7 +22,6 @@ back to the shell.
   - nxterm on legacy ptys (/dev/ptypN) with vfork; it scrolls by several
     lines at once when output comes faster than it can draw (it waits for
     the server to finish drawing before reading more)
-  - nxclock without a second hand, waking once a minute
   - NugEdit (`nugedit.c`, our own; it replaced Microwindows' nxedit): one
     document a window, File and Edit menus in a strip in the window, Undo
     and Redo, Cut/Copy/Paste through /tmp/.clipboard, Find, Open and Save
@@ -73,6 +72,23 @@ back to the shell.
     is let go (OUTLINE_MOVE), drawn as on the Mac through the desktop's
     grey pattern: solid over the desktop, dotted over windows (a plain
     inverted line is invisible on a 50% grey)
+  - minimizing, as NeXTSTEP's miniwindows (`nanox/wmtile.c`): double-click
+    a window's title bar and it's hidden, a 52x52 tile at the bottom left
+    in its place (the program's icon, its name); double-click the tile and
+    it's back. The program runs on meanwhile. The icons are drawn by
+    `mkwmicons.py`, or by hand in `../icons/NAME-tile.png` (32x32, black
+    and white), which take the place of its own; it writes
+    `nanox/wmicons.h` (`--show` prints them). The file manager shows the
+    same icons for the programs in Apps.
+  - `GR_WM_PROPS_GROWINSIDE`: no grow strip under the window; the window
+    manager puts an input-only 16x16 grow box over the client's own
+    bottom-right corner, and the client draws it there (FrogSurf, at the
+    end of its status line)
+  - the window manager's own XOR outlines are never taken for a client's
+    (`nx_in_wm`): the end of a drag is often handled after the button's up,
+    and its last outlines held every other client for ten seconds
+  - a new window title repaints its frame's caption at once (an
+    activation repaints one only when it goes active or inactive)
   - error messages to stderr
 - `nxfiles.c`: the file manager (our own; see the comment at its top): disk
   icons on the desktop (Nugget, the RAM disk /tmp, Mac floppies, the Trash),
@@ -87,15 +103,25 @@ back to the shell.
   (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
   your Macintosh." Restart jumps back into the ROM (as before; MAME doesn't
   come back from it, the real Plus is untested).
+- `eyes.c`: Eyes (our own, after xeyes; in Apps, and `xeyes`): two eyes
+  that follow the pointer, drawn again only when a pupil moves, at most a
+  few times a second (it took Clock's place in Apps).
 - `nxdoubles.c`: Doubles (our own sliding-tile game): equal tiles merge
   into their sum; arrow keys or mouse drags; in Apps.
 - `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
   floppies' changes), after which `desktop` stops the server.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
-  server `nano-X` with the nanowm window manager built in, and the apps
-  nxfiles, nxterm, nxclock, nxcalc, nxmine, nxdoubles and nugedit, as bFLT programs
-  linked against BusyBox's thread-free uClibc. /apps on the desktop disk
-  links them under their own names (Terminal, Clock ...).
+  server `nano-X` with the nanowm window manager built in, the file manager
+  `nxfiles`, and `nxapps`: the other programs (nxterm, eyes, nxcalc,
+  nugedit, nugmon, nxdoubles, FrogSurf; Landmine without networking) in one
+  file, as BusyBox is (`nxapps.c` runs the one it's run as; /bin/nxterm and
+  the rest link to it). They were a file each, each with its own C library
+  and Nano-X client library: the root is held in RAM, so that cost ~40 KB a
+  program, ~230 KB in all. Each program is linked on its own first, its
+  names made local, so they can't clash; none keeps big buffers in static
+  data (every program's would be in each process). All bFLT, linked
+  against BusyBox's thread-free uClibc. /apps on the desktop disk links
+  them under their own names (Terminal, Clock ...).
 - `mwconfig.nugget`: the Microwindows feature settings.
 - `m68kmem.S`: a 68000 `memcpy`, linked into every program ahead of
   uClibc's (whose generic one merges unaligned longwords with shifts).
@@ -105,7 +131,8 @@ back to the shell.
 
 Memory is what limits it, and the root filesystem is held in RAM, so every
 program on the disk costs its size whether it runs or not. With the server
-and the file manager running (a floppy mounted), about 260 KB is available (the kernel keeps only 48 KB in reserve,
+and the file manager running (a floppy mounted), about 410 KB is free in
+MAME (180 KB before nxapps; the kernel keeps only 48 KB in reserve,
 its tty buffers are 1 KB and TCP's metrics hash 16 slots; see the kernel
 patch). The kernel needs `CONFIG_UNIX` (the apps connect
 to the server at /tmp/.nano-X), `CONFIG_FB_DEVICE` (/dev/fb0, mapped
