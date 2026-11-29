@@ -44,7 +44,6 @@
 #include "hfs.h"
 #include "fsave.h"
 #include "../../nanox/wmicons.h"	/* the programs' own icons, as their tiles */
-#include "aboutlogo.h"		/* About's picture (mkwmicons.py makes it) */
 #include <sys/select.h>
 
 /* the Mac Plus floppy driver's: bit 0 a disk in, bit 1 locked */
@@ -439,14 +438,11 @@ static void invert_rect(GR_WINDOW_ID wid, int x, int y, int w, int h)
 	GrSetGCMode(gc, GR_MODE_COPY);
 }
 
-/* a 64x64 picture at an alert's left, its text beside it (About's), or NULL */
-static const GR_BITMAP *alert_pic;
-
 /* an alert with a title in its caption ("" for none) */
 static int alert_t(const char *title, const char *msg, const char *b0, const char *b1)
 {
 	int W = 360, H = 110, nb = b1 ? 2 : 1, chosen = -1, i, lines = 0;
-	int tx = alert_pic ? 16 + 64 + 18 : 16;	/* the text's left */
+	int tx = 16;	/* the text's left */
 	GR_WINDOW_ID wid;
 	GR_EVENT ev;
 	int bx[2], by, bw = 76, bh = 20, held = -1;
@@ -466,17 +462,12 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 		W = 500;
 	if (14 + lines * (font_h + 2) + 46 > H)
 		H = 14 + lines * (font_h + 2) + 46;
-	if (alert_pic && 14 + 64 + 8 + 46 > H)
-		H = 14 + 64 + 8 + 46;
 	by = H - 30;
 
 	/* NOAUTOMOVE: where asked, centred (else the window manager would
 	 * cascade it like a new document window) */
-	/* (About, with its picture, can be dragged: then no save-under, the
-	 * windows under it are drawn again as for any window) */
-	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_NOAUTOMOVE |
-			    (alert_pic ? 0 : GR_WM_PROPS_SAVEUNDER | GR_WM_PROPS_NOMOVE),
-			    (char *)title, GR_ROOT_WINDOW_ID,
+	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_SAVEUNDER |
+			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, (char *)title, GR_ROOT_WINDOW_ID,
 			    /* the frame goes there: a border round it, the
 			     * caption (19) and its line above */
 			    (512 - W - 2) / 2, (342 - H - 22) / 2, W, H, WHITE);
@@ -493,12 +484,6 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 			if (ev.exposure.wid == wid) {
 				const char *p = msg;
 				int y = 14;
-
-				if (alert_pic) {
-					GrSetGCUseBackground(gc, GR_FALSE);
-					set_fg(BLACK);
-					GrBitmap(wid, gc, 16, 14, 64, 64, (GR_BITMAP *)alert_pic);
-				}
 
 				while (*p) {	/* lines, at '\n' */
 					const char *e = strchr(p, '\n');
@@ -2039,6 +2024,12 @@ static void opened_gone(int k, int st, int starting)
 		snprintf(msg, sizeof(msg), starting ?
 			 "There isn't enough memory to open %s.\n%s" :
 			 "%s was stopped: memory ran out.\n%s", name, no_memory);
+	/* (a program that can't get the memory for its data once loading it
+	 * has begun can't be told: the kernel stops it, as a segfault) */
+	else if (WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV)
+		snprintf(msg, sizeof(msg), starting ?
+			 "There isn't enough memory to open %s.\n%s" :
+			 "%s quit unexpectedly.", name, no_memory);
 	else if (WIFEXITED(st) && WEXITSTATUS(st) == 127 && opened[k].err) {
 		if (opened[k].err == ENOMEM || opened[k].err == EAGAIN)
 			snprintf(msg, sizeof(msg), "There isn't enough memory to open %s.\n%s",
@@ -3440,62 +3431,6 @@ static void quit_shell(void)
  * About Nugget Linux: who made it, the machine, the system, and how it's
  * doing (memory, time since starting).
  */
-static void about(void)
-{
-	char msg[512], line[96], rel[32] = "?", mem[64] = "", up[48];
-	long total = 0, avail = 0, secs = 0, ram = 0;
-	struct utsname u;
-	FILE *f;
-
-	if (!uname(&u)) {		/* "7.3.5-g4fa7985a3433": 7.3.5 */
-		snprintf(rel, sizeof(rel), "%s", u.release);
-		rel[strcspn(rel, "-")] = 0;
-	}
-	if ((f = fopen("/proc/meminfo", "r"))) {
-		while (fgets(line, sizeof(line), f))
-			if (!strncmp(line, "MemTotal:", 9))
-				total = atol(line + 9);
-			else if (!strncmp(line, "MemAvailable:", 13))
-				avail = atol(line + 13);
-		fclose(f);
-	}
-	/* the RAM fitted: the screen is 0x5900 below its top on the Plus */
-	if ((f = fopen("/proc/iomem", "r"))) {
-		while (fgets(line, sizeof(line), f))
-			if (strstr(line, "macplusfb"))
-				ram = (strtoul(line, NULL, 16) + 0x5900) / 1024;
-		fclose(f);
-	}
-	if ((f = fopen("/proc/uptime", "r"))) {
-		if (fgets(line, sizeof(line), f))
-			secs = atol(line);
-		fclose(f);
-	}
-	if (ram >= 1024)
-		snprintf(mem, sizeof(mem), "%ld%s MB, ", ram / 1024,
-			 ram % 1024 >= 512 ? ".5" : "");
-	if (secs < 60)
-		snprintf(up, sizeof(up), "%ld seconds", secs);
-	else if (secs < 3600)
-		snprintf(up, sizeof(up), "%ld minute%s", secs / 60, secs < 120 ? "" : "s");
-	else
-		snprintf(up, sizeof(up), "%ld hour%s, %ld minute%s", secs / 3600,
-			 secs < 7200 ? "" : "s", secs / 60 % 60, secs / 60 % 60 == 1 ? "" : "s");
-	snprintf(msg, sizeof(msg),
-		 "Nugget Linux on the Macintosh Plus\n"
-		 "Developed by Sean Malseed (Action Retro)\n"
-		 "\n"
-		 "Computer: Macintosh Plus, Motorola 68000 at 7.83 MHz\n"
-		 "Screen: 512 x 342, black and white\n"
-		 "Memory: %s%ld KB for programs, %ld KB free\n"
-		 "System: Linux %s without an MMU, Nano-X, BusyBox\n"
-		 "Running for %s",
-		 mem, total, avail, rel, up);
-	alert_pic = about_logo;
-	alert_t("About", msg, "OK", NULL);
-	alert_pic = NULL;
-}
-
 static void do_mitem(int i)
 {
 	MItem m = mitems[i];
@@ -3504,8 +3439,8 @@ static void do_mitem(int i)
 	close_menu();
 	GrFlush();		/* gone now, not after what it chose is done */
 	switch (m.action) {
-	case A_ABOUT:
-		about();
+	case A_ABOUT:		/* a program of its own (about.c, in nxapps) */
+		launch("/bin/about", NULL, ix, iy, iw, MITEM_H);
 		break;
 	case A_SETTINGS:
 		launch("/bin/settings", NULL, ix, iy, iw, MITEM_H);

@@ -55,7 +55,7 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 # it's run as), sharing one C library and one Nano-X client library: the
 # root filesystem is held in RAM, and a copy each cost ~40 KB a program.
 # MULTI: which are in it (build-desktop.sh: FrogSurf only with networking).
-MULTI ?= eyes nxcalc nxmine nugedit nxterm nxdoubles nugmon frogsurf network settings
+MULTI ?= eyes nxcalc nxmine nugedit nxterm nxdoubles nugmon frogsurf network settings about
 BINS = bin/nano-X bin/nxapps bin/nxfiles
 
 all: $(BINS)

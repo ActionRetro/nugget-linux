@@ -347,7 +347,7 @@ ICONS = [
     ("NUGEDIT", nugedit), ("NUGMON", nugmon), ("EYES", eyes),
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
-    ("SETTINGS", settings),
+    ("SETTINGS", settings), ("ABOUT", generic),
 ]
 
 
@@ -359,7 +359,7 @@ NAMES = [
     ("xeyes", "EYES"), ("calculator", "CALCULATOR"), ("nxcalc", "CALCULATOR"),
     ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
-    ("network", "NETWORK"), ("settings", "SETTINGS"),
+    ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
 ]
 
 

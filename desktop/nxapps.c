@@ -46,6 +46,9 @@ APP(network)
 #ifdef HAVE_settings
 APP(settings)
 #endif
+#ifdef HAVE_about
+APP(about)
+#endif
 
 /* by the names they're run as: /bin's, and /apps' (any case) */
 static const struct {
@@ -81,6 +84,9 @@ static const struct {
 #endif
 #ifdef HAVE_settings
 	{ "settings", NULL, settings_main },
+#endif
+#ifdef HAVE_about
+	{ "about", NULL, about_main },
 #endif
 };
 

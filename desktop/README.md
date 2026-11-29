@@ -102,8 +102,20 @@ back to the shell.
   eject, Command-O/E/W. Mac floppies through libhfs (../hfs). Its icons are
   drawn from shapes in the code. Slow work shows a Lisa-style Wait box;
   starting a program shows the wristwatch until its window is up.
-- About (the triangle menu): the Action Retro logo (`../icons/actionretro-logo.png`,
-  64x64; `mkwmicons.py` writes it into `aboutlogo.h`) at the left of its text.
+- About (the triangle menu): `about.c`, a program of its own in nxapps (the
+  desktop and menu bar go on while it's open; it moves and minimizes; its
+  tile's icon `../icons/about-tile.png`): the Action Retro logo
+  (`../icons/actionretro-logo.png`, 64x64; `mkwmicons.py` writes it into
+  `aboutlogo.h`) at the left of what this Mac is and has.
+- Copy and Paste: `clip.h`, the clipboard NugEdit has always used
+  (/tmp/.clipboard, a text file). Command-C, Command-V in Calculator (the
+  number), Network's fields, FrogSurf (text dragged across on a page, or
+  Command-A for all of it; else a link's address or the page's; Paste into
+  the address bar or a form field) and its Save dialog's name. The
+  Terminal: drag to select, Command-Shift-C and Command-Shift-V (Command
+  is Control there: Control-C must stay an interrupt). A window asks for
+  the button's release from the start, so that a press holds the mouse
+  for it (moves and release coming to it).
 - The menu bar (in nxfiles: the desktop shell): the triangle menu (About,
   Settings, Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk
   (eject, initialize or erase, a drive at a time), the network icon (an

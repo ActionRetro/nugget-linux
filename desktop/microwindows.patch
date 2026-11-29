@@ -1,11 +1,14 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..46e74fa 100644
+index 84538cc..5213ab2 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
-@@ -11,6 +11,11 @@
+@@ -11,6 +11,14 @@
  #include <ctype.h>
  #include <math.h>
  #include "nano-X.h"
++#if NUGGET
++#include "clip.h"	/* (desktop/clip.h, copied here by build-desktop.sh) */
++#endif
 +#if NUGGET
 +#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
 +#else
@@ -14,7 +17,7 @@ index 84538cc..46e74fa 100644
  #if ELKS
  #include <sys/linksym.h>
  #endif
-@@ -45,6 +50,8 @@ static GR_RECT btn_rects[ROWS][COLS];
+@@ -45,6 +53,8 @@ static GR_RECT btn_rects[ROWS][COLS];
  
  /* function prototypes */
  static void redraw(void);
@@ -23,7 +26,7 @@ index 84538cc..46e74fa 100644
  static void press_button(const char *label);
  static void compute_equal(void);
  static void apply_pending(double val);
-@@ -62,6 +69,12 @@ static void set_display_from_double(double v) {
+@@ -62,6 +72,12 @@ static void set_display_from_double(double v) {
      double iv;
  
      if (fabs(v) < 1e-12) v = 0.0;
@@ -36,7 +39,7 @@ index 84538cc..46e74fa 100644
      if (modf(v, &iv) == 0.0) {
          snprintf(buf, sizeof(buf), "%.0f", v);
      } else {
-@@ -77,13 +90,14 @@ static void set_display_from_double(double v) {
+@@ -77,17 +93,26 @@ static void set_display_from_double(double v) {
  int main(int argc, char **argv) {
      GR_EVENT event;
      int r, c, idx;
@@ -48,11 +51,24 @@ index 84538cc..46e74fa 100644
      }
  
 -    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW, "nxcalc", GR_ROOT_WINDOW_ID,
++#if NUGGET
++    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "Calculator", GR_ROOT_WINDOW_ID,
++#else
 +    win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW|NX_FIXEDSIZE, "nxcalc", GR_ROOT_WINDOW_ID,
++#endif
                          10, 10, WIN_W, WIN_H, GrGetSysColor(GR_COLOR_WINDOW));
  
      GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-@@ -102,6 +116,9 @@ int main(int argc, char **argv) {
+-                   GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_CLOSE_REQ);
++                   GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_CLOSE_REQ
++#if NUGGET
++                   | GR_EVENT_MASK_KEY_DOWN
++#endif
++                   );
+ 
+     gc_text = GrNewGC();
+     gc_button = GrNewGC();
+@@ -102,6 +127,9 @@ int main(int argc, char **argv) {
  
      GrSetGCForeground(gc_button_press, GrGetSysColor(GR_COLOR_BTNSHADOW));
      GrSetGCBackground(gc_button_press, GrGetSysColor(GR_COLOR_WINDOW));
@@ -62,7 +78,7 @@ index 84538cc..46e74fa 100644
  
      GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNTEXT));
      GrSetGCBackground(gc_border, GrGetSysColor(GR_COLOR_WINDOW));
-@@ -135,14 +152,29 @@ int main(int argc, char **argv) {
+@@ -135,14 +163,29 @@ int main(int argc, char **argv) {
          }
      }
  
@@ -93,7 +109,7 @@ index 84538cc..46e74fa 100644
                  redraw();
                  break;
  
-@@ -156,6 +188,8 @@ int main(int argc, char **argv) {
+@@ -156,6 +199,8 @@ int main(int argc, char **argv) {
                          if (mx >= rc->x && mx <= rc->x + rc->width &&
                              my >= rc->y && my <= rc->y + rc->height) {
                              GrFillRect(win, gc_button_press, rc->x, rc->y, rc->width, rc->height);
@@ -102,7 +118,7 @@ index 84538cc..46e74fa 100644
                              found = 1;
                          }
                      }
-@@ -176,14 +210,21 @@ int main(int argc, char **argv) {
+@@ -176,17 +221,77 @@ int main(int argc, char **argv) {
                              const char *lbl =
                                  (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
                                   ? btn_labels[idx] : NULL);
@@ -126,7 +142,63 @@ index 84538cc..46e74fa 100644
                  break;
              }
  
-@@ -198,46 +239,44 @@ int main(int argc, char **argv) {
++#if NUGGET
++            /*
++             * The keyboard: digits and . + - * / as their buttons, Return
++             * or = for =, Delete for <-, Esc or Clear for C. Command-C
++             * copies the number shown, Command-V puts the clipboard's in
++             * (its first number), Command-Q and -W quit.
++             */
++            case GR_EVENT_TYPE_KEY_DOWN: {
++                int ch = event.keystroke.ch;
++                char k[2] = { 0, 0 };
++                const char *lbl = NULL;
++
++                if (event.keystroke.modifiers & MWKMOD_CTRL) {
++                    ch |= 0x20;
++                    if (ch == 'c')
++                        clip_put(display, strlen(display));
++                    else if (ch == 'v') {
++                        int n;
++                        char *s = clip_get(64, &n), *e;
++                        double v;
++
++                        if (s) {
++                            v = strtod(s + strspn(s, " \t\n"), &e);
++                            if (e != s + strspn(s, " \t\n")) {
++                                set_display_from_double(v);
++                                entering = 1;
++                                dot_entered = strchr(display, '.') != NULL;
++                                draw_display();
++                            }
++                            free(s);
++                        }
++                    } else if (ch == 'q' || ch == 'w') {
++                        GrClose();
++                        return 0;
++                    }
++                    break;
++                }
++                if ((ch >= '0' && ch <= '9') || strchr("+-*/.=", ch)) {
++                    k[0] = ch;
++                    lbl = k;
++                } else if (ch == '\r' || ch == '\n')
++                    lbl = "=";
++                else if (ch == 8 || ch == 127)
++                    lbl = "<-";
++                else if (ch == 27)
++                    lbl = "C";
++                if (lbl && ch) {
++                    press_button(lbl);
++                    draw_display();
++                }
++                break;
++            }
++#endif
+             case GR_EVENT_TYPE_CLOSE_REQ:
+                 GrClose();
+                 return 0;
+@@ -198,46 +303,44 @@ int main(int argc, char **argv) {
  
  /* ========================= UI DRAWING ========================= */
  
@@ -204,7 +276,7 @@ index 84538cc..46e74fa 100644
      GrFlush();
  }
  
-@@ -340,7 +379,7 @@ static void apply_pending(double val) {
+@@ -340,7 +443,7 @@ static void apply_pending(double val) {
              pending_op = 0;
              entering = 0;
              dot_entered = 0;
@@ -537,10 +609,18 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..904e847 100755
+index 70ef4c7..a334e47 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
-@@ -72,6 +72,14 @@
+@@ -66,19 +66,33 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <termios.h>
++#include <time.h>
++#include <sys/wait.h>
+ #endif
+ 
+ #if ELKS
  #define stdcol 80
  #define stdrow 25
  #define KBDBUF 1024
@@ -555,7 +635,18 @@ index 70ef4c7..904e847 100755
  #else
  #define stdcol 80
  #define stdrow 50
-@@ -96,6 +104,108 @@ GR_SCREEN_INFO si;              /* screen info */
+ #define KBDBUF 10240
+ #endif
+ 
++#if NUGGET
++#define TITLE "Terminal"	/* (its tile's label too, minimized) */
++#else
+ #define TITLE "nxterm"
++#endif
+ #define stdforeground BLACK
+ #define stdbackground LTGRAY
+ //#define stdbackground GR_COLOR_GAINSBORO
+@@ -96,6 +110,110 @@ GR_SCREEN_INFO si;              /* screen info */
  GR_FONT_INFO fi;                /* Font Info */
  
  #define fonh fi.height
@@ -568,6 +659,8 @@ index 70ef4c7..904e847 100755
 + */
 +static int dirty_top = 1 << 14, dirty_bottom;
 +static int output_sent;
++static time_t started;                  /* (see sigchild) */
++static volatile int shell_failed;
 +
 +static void
 +nx_dirty(int y, int h)
@@ -664,7 +757,7 @@ index 70ef4c7..904e847 100755
  #define fonw fi.maxwidth
  
  GR_WINDOW_INFO wi;
-@@ -156,6 +266,11 @@ void    usage(void);
+@@ -156,6 +274,11 @@ void    usage(void);
  int     do_special_key(unsigned char *buffer, int key, int modifiers);
  int     do_special_key_ansi(unsigned char *buffer, int key, int modifiers);
  void    pos_xaxis(int c);       /* cursor position x axis for ansi */
@@ -676,7 +769,7 @@ index 70ef4c7..904e847 100755
  void    pos_yaxis(int c);       /* cursor position x axis for ansi */
  void    rendition(int escvalue);
  
-@@ -200,7 +315,11 @@ void
+@@ -200,7 +323,11 @@ void
  show_cursor(void)
  {
      GrSetGCMode(gc1, GR_MODE_XOR);
@@ -688,7 +781,7 @@ index 70ef4c7..904e847 100755
      GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
      GrSetGCForeground(gc1, gi.foreground);
      GrSetGCMode(gc1, GR_MODE_COPY);
-@@ -224,6 +343,64 @@ hide_cursor(void)
+@@ -224,6 +351,64 @@ hide_cursor(void)
      }
  }
  
@@ -753,7 +846,7 @@ index 70ef4c7..904e847 100755
  void
  vscrollup(int lines)
  {
-@@ -510,6 +687,7 @@ esc1(unsigned char c)
+@@ -510,6 +695,7 @@ esc1(unsigned char c)
  void
  pos_xaxis(int c)
  {
@@ -761,7 +854,7 @@ index 70ef4c7..904e847 100755
      curx = c & colmask;
      if (curx >= col)
          curx = col - 1;
-@@ -520,6 +698,7 @@ pos_xaxis(int c)
+@@ -520,6 +706,7 @@ pos_xaxis(int c)
  void
  pos_yaxis(int c)
  {
@@ -769,7 +862,7 @@ index 70ef4c7..904e847 100755
      cury = c & rowmask;
      if (cury >= scrollbottom)
          cury = scrollbottom - 1;
-@@ -1065,6 +1244,7 @@ esc0(unsigned char c)
+@@ -1065,6 +1252,7 @@ esc0(unsigned char c)
  
      case 27:                   /* escape */
          sflush();
@@ -777,7 +870,7 @@ index 70ef4c7..904e847 100755
          semicolonflag = 0;
          escstate = 1;
          break;
-@@ -1073,16 +1253,21 @@ esc0(unsigned char c)
+@@ -1073,16 +1261,21 @@ esc0(unsigned char c)
          break;
  
      default:                   /* any printable char */
@@ -806,7 +899,7 @@ index 70ef4c7..904e847 100755
          }
          break;
      }
-@@ -1143,6 +1328,75 @@ init(void)
+@@ -1143,9 +1336,193 @@ init(void)
      escstate = 0;
  }
  
@@ -882,7 +975,125 @@ index 70ef4c7..904e847 100755
  /*
   * general code...
   */
-@@ -1161,10 +1415,33 @@ term(void)
++#if NUGGET
++#include "clip.h"	/* (desktop/clip.h, copied here by build-desktop.sh) */
++/*
++ * Selecting text (dragging across it), Copy and Paste: Command-Shift-C and
++ * Command-Shift-V, as Linux terminals have them (Command is the Control key
++ * here, and Control-C must stay an interrupt). The selection's inverted in
++ * the window, rows by columns from where the button went down to where it
++ * is; it goes as soon as anything's typed or printed (they draw over it).
++ * The mouse's moves are asked for only while its button's down.
++ */
++/* (the button's going up always asked for: then a press holds the mouse
++ * for this window, its moves and its release coming here wherever it goes) */
++#define TERM_EVENTS (GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_BUTTON_UP | \
++        GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN | \
++        GR_EVENT_MASK_FOCUS_OUT | GR_EVENT_MASK_UPDATE | GR_EVENT_MASK_CLOSE_REQ)
++static int sel_on, sel_down;
++static int sa_r, sa_c, sb_r, sb_c;      /* its anchor and end: row, column */
++static GR_GC_ID sel_gc;
++
++static void
++sel_order(int *r0, int *c0, int *r1, int *c1)
++{
++    if (sa_r < sb_r || (sa_r == sb_r && sa_c <= sb_c))
++        *r0 = sa_r, *c0 = sa_c, *r1 = sb_r, *c1 = sb_c;
++    else
++        *r0 = sb_r, *c0 = sb_c, *r1 = sa_r, *c1 = sa_c;
++}
++
++/* the selection inverted (again: as it was) */
++static void
++sel_xor(void)
++{
++    int r0, c0, r1, c1, r, a, b;
++
++    if (!sel_gc) {
++        sel_gc = GrNewGC();
++        GrSetGCForeground(sel_gc, BLACK);
++        GrSetGCMode(sel_gc, GR_MODE_XOR);
++    }
++    sel_order(&r0, &c0, &r1, &c1);
++    for (r = r0; r <= r1; r++) {
++        a = r == r0 ? c0 : 0;
++        b = r == r1 ? c1 : col;
++        if (b > a) {
++            GrFillRect(w1, sel_gc, a * fonw, r * fonh, (b - a) * fonw, fonh);
++            nx_dirty(r * fonh, fonh);
++        }
++    }
++}
++
++static void
++sel_clear(void)
++{
++    if (sel_on) {
++        sel_xor();
++        sel_on = 0;
++    }
++}
++
++/* the row, and the column (between characters), at x, y */
++static void
++sel_cell(int x, int y, int *r, int *c)
++{
++    int maxr = row < TXR ? row : TXR, maxc = col < TXC ? col : TXC;
++
++    *r = y < 0 ? 0 : y / fonh;
++    if (*r >= maxr)
++        *r = maxr - 1;
++    *c = x < 0 ? 0 : (x + fonw / 2) / fonw;
++    if (*c > maxc)
++        *c = maxc;
++}
++
++static void
++sel_copy(void)
++{
++    int r0, c0, r1, c1, r, a, b, n = 0;
++    char *buf;
++
++    if (!sel_on || !(buf = malloc(TXR * (TXC + 1))))
++        return;
++    sel_order(&r0, &c0, &r1, &c1);
++    for (r = r0; r <= r1; r++) {
++        a = r == r0 ? c0 : 0;
++        b = r == r1 ? c1 : (col < TXC ? col : TXC);
++        while (b > a && txt[r][b - 1] == ' ')
++            b--;
++        if (b > a) {
++            memcpy(buf + n, &txt[r][a], b - a);
++            n += b - a;
++        }
++        if (r < r1)
++            buf[n++] = '\n';
++    }
++    clip_put(buf, n);
++    free(buf);
++}
++
++/* the clipboard typed in (its line breaks as Return) */
++static void
++sel_paste(void)
++{
++    int n, i;
++    char *s = clip_get(4096, &n);
++
++    if (!s)
++        return;
++    for (i = 0; i < n; i++)
++        if (s[i] == '\n')
++            s[i] = '\r';
++    write(termfd, s, n);
++    free(s);
++}
++#endif
++
+ void
+ term(void)
+ {
+@@ -1161,10 +1538,46 @@ term(void)
          write(termfd, startprogram, strlen(startprogram));
          write(termfd, "\r", 1);
      }
@@ -895,6 +1106,19 @@ index 70ef4c7..904e847 100755
 +    GrFlushWindow(w1);          /* the whole (empty) window, once */
 +#endif
      while (42) {
++#if NUGGET
++        if (shell_failed == 1) {        /* (see sigchild) */
++            static const char m[] = "\r\nThere isn't enough memory for the shell.\r\n"
++                "Close a window or quit a program, then open\r\nTerminal again.\r\n";
++            const char *q;
++
++            shell_failed = 2;
++            GrUnregisterInput(termfd);
++            for (q = m; *q; q++)
++                printc(*q);
++            sflush();
++        }
++#endif
          if (havefocus)
              draw_cursor();
 -
@@ -917,7 +1141,33 @@ index 70ef4c7..904e847 100755
          GrGetNextEvent(&wevent);
  
          switch (wevent.type) {
-@@ -1205,6 +1482,10 @@ term(void)
+@@ -1176,6 +1589,25 @@ term(void)
+         case GR_EVENT_TYPE_KEY_DOWN:
+             /* deal with special keys */
+             kp = (GR_EVENT_KEYSTROKE *) & wevent;
++#if NUGGET
++            /* Command-Shift-C, -V: Copy, Paste (Command's Control here) */
++            if ((kp->modifiers & MWKMOD_CTRL) && (kp->modifiers & MWKMOD_SHIFT)) {
++                int k = kp->ch < 32 ? kp->ch + 'a' - 1 : kp->ch | 0x20;
++
++                if (k == 'c') {
++                    sel_copy();
++                    break;
++                }
++                if (k == 'v') {
++                    hide_cursor();
++                    sel_clear();
++                    sel_paste();
++                    break;
++                }
++            }
++            hide_cursor();
++            sel_clear();
++#endif
+             if (kp->ch & MWKEY_NONASCII_MASK)
+                 if (termtype == ANSI) {
+                     bufflen = do_special_key_ansi(buf, kp->ch, kp->modifiers);
+@@ -1205,6 +1637,10 @@ term(void)
               */
              if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                  hide_cursor();
@@ -928,9 +1178,50 @@ index 70ef4c7..904e847 100755
              break;
  
          case GR_EVENT_TYPE_EXPOSURE:
-@@ -1219,6 +1500,10 @@ term(void)
+@@ -1214,11 +1650,51 @@ term(void)
+             }
+             break;
+ 
++#if NUGGET
++        case GR_EVENT_TYPE_BUTTON_DOWN:         /* a selection begins */
++            hide_cursor();
++            sel_clear();
++            sel_down = 1;
++            sel_cell(wevent.button.x, wevent.button.y, &sa_r, &sa_c);
++            sb_r = sa_r;
++            sb_c = sa_c;
++            GrSelectEvents(w1, TERM_EVENTS | GR_EVENT_MASK_MOUSE_POSITION);
++            break;
++
++        case GR_EVENT_TYPE_MOUSE_POSITION:
++            if (sel_down) {
++                int r, c;
++
++                sel_cell(wevent.mouse.x, wevent.mouse.y, &r, &c);
++                if (r == sb_r && c == sb_c)
++                    break;
++                if (sel_on)
++                    sel_xor();          /* (the old one off) */
++                sb_r = r;
++                sb_c = c;
++                sel_on = 1;
++                sel_xor();
++            }
++            break;
++
++        case GR_EVENT_TYPE_BUTTON_UP:
++            sel_down = 0;
++            GrSelectEvents(w1, TERM_EVENTS);
++            break;
++#endif
++
+         case GR_EVENT_TYPE_FDINPUT:
+             if (!gotexpose)
                  break;          /* wait until mapped before reading */
              hide_cursor();
++#if NUGGET
++            sel_clear();
++#endif
              if ((in = read(termfd, buf, sizeof(buf))) > 0) {
 +#if NUGGET
 +                jump_scroll(buf, in);
@@ -939,7 +1230,42 @@ index 70ef4c7..904e847 100755
                  for (l = 0; l < in; l++) {
                      printc(buf[l]);
                  }
-@@ -1687,6 +1972,12 @@ main(int argc, char **argv)
+@@ -1618,12 +2094,34 @@ sigpipe(int sig)
+     _exit(sig);
+ }
+ 
++#if NUGGET
++/*
++ * The shell gone. Just started and stopped by the kernel (a segfault: the
++ * memory for it couldn't be had once loading it had begun), it's said in
++ * the window, which stays (shell_failed); otherwise the Terminal ends.
++ */
+ static void
+ sigchild(int sig)
+ {
++    int st;
++
++    if (waitpid(-1, &st, WNOHANG) <= 0)
++        return;                 /* (none's gone: see main) */
++    if (WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV && time(NULL) - started < 15) {
++        shell_failed = 1;
++        return;
++    }
+     GrClose();
+     _exit(sig);
+ }
++#else
++static void
++sigchild(int sig)
++{
++    GrClose();
++    _exit(sig);
++}
++#endif
+ 
+ static void
+ sigquit(int sig)
+@@ -1687,6 +2185,12 @@ main(int argc, char **argv)
      }
  #endif
  
@@ -952,7 +1278,7 @@ index 70ef4c7..904e847 100755
      if (GrOpen() < 0) {
          GrError("cannot open graphics\n");
          exit(1);
-@@ -1704,8 +1995,17 @@ main(int argc, char **argv)
+@@ -1704,13 +2208,26 @@ main(int argc, char **argv)
      GrGetFontInfo(regFont, &fi);
      winw = col * fi.maxwidth;
      winh = row * fi.height;
@@ -968,9 +1294,18 @@ index 70ef4c7..904e847 100755
                         winw, winh, stdbackground);
 +#endif
  
++#if NUGGET
++    GrSelectEvents(w1, TERM_EVENTS);
++#else
      GrSelectEvents(w1, GR_EVENT_MASK_BUTTON_DOWN | GR_EVENT_MASK_EXPOSURE |
                     GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_FOCUS_IN |
-@@ -1763,10 +2063,13 @@ main(int argc, char **argv)
+                    GR_EVENT_MASK_FOCUS_OUT | GR_EVENT_MASK_UPDATE |
+                    GR_EVENT_MASK_CLOSE_REQ);
++#endif
+     GrMapWindow(w1);
+ 
+     gc1 = GrNewGC();
+@@ -1763,13 +2280,19 @@ main(int argc, char **argv)
       * everything seems to work correctly...). Unlike putenv(), setenv()
       * allocates also the given string not just a pointer.
       */
@@ -984,7 +1319,23 @@ index 70ef4c7..904e847 100755
  #endif
  
      /* create pty, SIGCHLD handler set afterwards in case of grantpt() called */
-@@ -1802,7 +2105,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
++#if NUGGET
++    started = time(NULL);
++#endif
+     termfd = term_init();       /* create pty */
+     if (termfd < 0) {
+         GrClose();
+@@ -1780,6 +2303,9 @@ main(int argc, char **argv)
+     mysignal(SIGQUIT, sigquit);
+     mysignal(SIGPIPE, sigpipe);
+     mysignal(SIGCHLD, sigchild);
++#if NUGGET
++    sigchild(SIGCHLD);          /* (the shell gone already, before that) */
++#endif
+     mysignal(SIGINT, SIG_IGN);
+ #ifdef SIGTTOU
+     signal(SIGTTOU, SIG_IGN);   /* just in case we're started in the
+@@ -1802,7 +2328,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -994,7 +1345,7 @@ index 70ef4c7..904e847 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +2117,23 @@ term_init(void)
+@@ -1813,14 +2340,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -1019,7 +1370,7 @@ index 70ef4c7..904e847 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +2145,14 @@ again:
+@@ -1832,14 +2368,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
@@ -5365,10 +5716,10 @@ index 7cb683f..a4a574c 100644
  
 diff --git a/src/nanox/wmicons.h b/src/nanox/wmicons.h
 new file mode 100644
-index 0000000..1edf743
+index 0000000..3d2edaa
 --- /dev/null
 +++ b/src/nanox/wmicons.h
-@@ -0,0 +1,304 @@
+@@ -0,0 +1,326 @@
 +/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py
 + * (from icons/NAME-tile.png, where there's one) */
 +enum {
@@ -5385,6 +5736,7 @@ index 0000000..1edf743
 +	WMI_FOLDER,
 +	WMI_NETWORK,
 +	WMI_SETTINGS,
++	WMI_ABOUT,
 +	WMI_COUNT
 +};
 +
@@ -5519,6 +5871,16 @@ index 0000000..1edf743
 +		0x2080, 0x8084, 0x2080, 0x8084, 0x2000, 0x0004, 0x2000, 0x0004,
 +		0x2000, 0x0004, 0x3fff, 0xfffc, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* ABOUT */
++		0x0000, 0x0000, 0x002f, 0x0000, 0x006f, 0xff80, 0x00ef, 0xff80,
++		0x03ef, 0xff80, 0x07ec, 0x00c0, 0x0fec, 0x00c0, 0x0fec, 0x00c0,
++		0x1ff4, 0x00c0, 0x1ff4, 0x00e0, 0x1ff6, 0x0060, 0x1ff6, 0x0060,
++		0x1ff6, 0x0060, 0x1ff6, 0x0070, 0x1ff6, 0x0070, 0x1ff6, 0xfff0,
++		0x1ff7, 0xfff0, 0x1ff7, 0xfff8, 0x0ff7, 0xfc78, 0x0ff7, 0xf3f8,
++		0x0ffb, 0xfff8, 0x0ffb, 0xffe0, 0x0ffb, 0xff00, 0x0ffb, 0xf8e0,
++		0x0ffb, 0xc7e0, 0x0ffa, 0x3fe0, 0x0ff9, 0xff00, 0x0fff, 0xfc00,
++		0x0fff, 0xe000, 0x01ff, 0x8000, 0x007c, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +static const GR_BITMAP wm_masks[WMI_COUNT][64] = {
@@ -5652,6 +6014,16 @@ index 0000000..1edf743
 +		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
 +		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* ABOUT */
++		0x0000, 0x0000, 0x002f, 0x0000, 0x006f, 0xff80, 0x00ef, 0xff80,
++		0x03ef, 0xff80, 0x07ef, 0xffc0, 0x0fef, 0xffc0, 0x0fef, 0xffc0,
++		0x1fff, 0xffc0, 0x1fff, 0xffe0, 0x1fff, 0xffe0, 0x1fff, 0xffe0,
++		0x1fff, 0xffe0, 0x1fff, 0xfff0, 0x1fff, 0xfff0, 0x1fff, 0xfff0,
++		0x1fff, 0xfff0, 0x1fff, 0xfff8, 0x0fff, 0xfff8, 0x0fff, 0xfff8,
++		0x0fff, 0xfff8, 0x0fff, 0xffe0, 0x0fff, 0xff00, 0x0fff, 0xffe0,
++		0x0fff, 0xffe0, 0x0fff, 0xffe0, 0x0fff, 0xff00, 0x0fff, 0xfc00,
++		0x0fff, 0xe000, 0x01ff, 0x8000, 0x007c, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +/* the programs, by name (lower case): their icons */
@@ -5672,13 +6044,14 @@ index 0000000..1edf743
 +	{ "floppysaver", WMI_FLOPPYSAVER },
 +	{ "network", WMI_NETWORK },
 +	{ "settings", WMI_SETTINGS },
++	{ "about", WMI_ABOUT },
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..20a61be
+index 0000000..84dae8c
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,354 @@
+@@ -0,0 +1,355 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -5737,6 +6110,7 @@ index 0000000..20a61be
 +	{ "landmine", "Landmine", WMI_LANDMINE },	{ "nxdoubles", "Doubles", WMI_DOUBLES },
 +	{ "doubles", "Doubles", WMI_DOUBLES },		{ "floppysaver", "FloppySaver", WMI_FLOPPYSAVER },
 +	{ "network", "Network", WMI_NETWORK },		{ "settings", "Settings", WMI_SETTINGS },
++	{ "about", "About", WMI_ABOUT },
 +	{ "nxfiles", NULL, WMI_FOLDER },
 +};
 +
