@@ -212,6 +212,31 @@ def floppysaver():
     return ic
 
 
+def nuggetinstall():
+    ic = Icon()
+    # a 3.5" disk (as FloppySaver's, smaller, low right) and an arrow down
+    # into it: Nugget Linux going onto a disk
+    ic.hline(9, 29, 10)
+    ic.vline(9, 10, 30)
+    ic.hline(9, 29, 30)
+    ic.vline(29, 13, 30)
+    ic.line(26, 10, 29, 13)
+    ic.fill(14, 10, 24, 16)
+    ic.fill(21, 11, 22, 15, 0)
+    ic.rect(12, 20, 26, 30)
+    for y in (23, 26):
+        ic.hline(14, 24, y)
+    # the arrow, over the disk's top left, outlined in white
+    for y in range(0, 12):
+        ic.hline(2, 8, y, 0)
+    ic.fill(3, 0, 7, 9, 0)
+    ic.fill(4, 0, 6, 8)
+    for j in range(5):
+        ic.hline(1 + j - 1, 9 - j + 1, 9 + j, 0)
+        ic.hline(1 + j, 9 - j, 9 + j)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -347,7 +372,7 @@ ICONS = [
     ("NUGEDIT", nugedit), ("NUGMON", nugmon), ("EYES", eyes),
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
-    ("SETTINGS", settings), ("ABOUT", generic),
+    ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
 ]
 
 
@@ -360,6 +385,7 @@ NAMES = [
     ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
+    ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
 ]
 
 

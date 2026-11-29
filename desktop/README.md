@@ -159,6 +159,20 @@ back to the shell.
   one to type it; set into
   the clock chip through the kernel's /proc/macplus_rtc, which reads it
   back too) and Network...
+- `nuginstall.c`: NuggetInstall (in Apps; `/bin/nuginstall`, as the shell's
+  installer is `nuggetinstall`): copies Nugget Linux onto blank floppies,
+  as the shell's does, in a window that shows both drives and says what
+  goes where. It works with what's already in them (disks 1 and 2 in the
+  two drives, a blank in one), copies drive to drive, or with one drive a
+  part at a time with swaps, each swap checked (the disk copied is known
+  by its first 4 KB, and told from the new copy by its last). It copies
+  through what memory the desktop leaves (often under 100 KB: in parts),
+  and has the file manager leave the drives alone meanwhile (U and M, as
+  FloppySaver). It makes the two-disk set or the single (shell) disk,
+  chosen at the start (a disk 1 already in a drive chooses). With one
+  drive and too little memory (dozens of swaps), Close Desktop runs the
+  shell's nuggetinstall in the desktop's place, with its memory: the file
+  manager runs /tmp/.after-desktop once it's quit, then the desktop again.
 - `eyes.c`: Eyes (our own, after xeyes; in Apps, and `xeyes`): two eyes
   that follow the pointer, drawn again only when a pupil moves, at most a
   few times a second (it took Clock's place in Apps).

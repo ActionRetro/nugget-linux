@@ -3944,5 +3944,22 @@ int main(int argc, char **argv)
 	unlink(REQ_FIFO);
 	GrClose();
 	stop_server();
+	/* something to run with the desktop gone, in its place (NuggetInstall:
+	 * the shell's installer, with the memory the desktop had, then the
+	 * desktop again): /tmp/.after-desktop, a shell command */
+	{
+		char cmd[160];
+		int fd = open("/tmp/.after-desktop", O_RDONLY), n = 0;
+
+		if (fd >= 0) {
+			n = read(fd, cmd, sizeof(cmd) - 1);
+			close(fd);
+			unlink("/tmp/.after-desktop");
+		}
+		if (n > 0) {
+			cmd[n] = 0;
+			execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+		}
+	}
 	return 0;
 }
