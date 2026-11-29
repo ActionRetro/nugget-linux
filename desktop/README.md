@@ -116,6 +116,16 @@ back to the shell.
   is Control there: Control-C must stay an interrupt). A window asks for
   the button's release from the start, so that a press holds the mouse
   for it (moves and release coming to it).
+  The menu bar's Edit (Copy, Paste) sends them to the program in front --
+  the window that had the keys as the menu opened -- as Command-Shift-C
+  and -V (GrInjectKeyboardEvent, built in for Nugget though
+  MW_FEATURE_TINY), as control characters, as the keyboard sends them
+  (`cmdkey.h`: a Command key's letter, whichever way it comes), and
+  gives it the keys back.
+- The server waits with epoll (`CONFIG_EPOLL` in the networking kernel),
+  not select(): a key reached the screen ~15-20% sooner in MAME
+  (`typekey`, a TOOLS=1 test tool, with MACPLUS_SHOTS_FAST), for 12 KB of
+  RAM.
 - The menu bar (in nxfiles: the desktop shell): the triangle menu (About,
   Settings, Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk
   (eject, initialize or erase, a drive at a time), the network icon (an
@@ -145,7 +155,8 @@ back to the shell.
   through nxfiles: `fmclient.c`). What's connected is read from the
   interfaces, the routing table and /tmp/resolv.conf. No DHCP (it needs
   CONFIG_PACKET, ~20 KB of kernel).
-- `settings.c`: Settings (the triangle menu): the date and time (set into
+- `settings.c`: Settings (the triangle menu): the date and time (double-click
+  one to type it; set into
   the clock chip through the kernel's /proc/macplus_rtc, which reads it
   back too) and Network...
 - `eyes.c`: Eyes (our own, after xeyes; in Apps, and `xeyes`): two eyes

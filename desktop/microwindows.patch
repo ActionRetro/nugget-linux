@@ -1,13 +1,14 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..5213ab2 100644
+index 84538cc..5c0a7d9 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
-@@ -11,6 +11,14 @@
+@@ -11,6 +11,15 @@
  #include <ctype.h>
  #include <math.h>
  #include "nano-X.h"
 +#if NUGGET
 +#include "clip.h"	/* (desktop/clip.h, copied here by build-desktop.sh) */
++#include "cmdkey.h"
 +#endif
 +#if NUGGET
 +#define NX_FIXEDSIZE GR_WM_PROPS_NORESIZE  /* fixed layout: no grow box */
@@ -17,7 +18,7 @@ index 84538cc..5213ab2 100644
  #if ELKS
  #include <sys/linksym.h>
  #endif
-@@ -45,6 +53,8 @@ static GR_RECT btn_rects[ROWS][COLS];
+@@ -45,6 +54,8 @@ static GR_RECT btn_rects[ROWS][COLS];
  
  /* function prototypes */
  static void redraw(void);
@@ -26,7 +27,7 @@ index 84538cc..5213ab2 100644
  static void press_button(const char *label);
  static void compute_equal(void);
  static void apply_pending(double val);
-@@ -62,6 +72,12 @@ static void set_display_from_double(double v) {
+@@ -62,6 +73,12 @@ static void set_display_from_double(double v) {
      double iv;
  
      if (fabs(v) < 1e-12) v = 0.0;
@@ -39,7 +40,7 @@ index 84538cc..5213ab2 100644
      if (modf(v, &iv) == 0.0) {
          snprintf(buf, sizeof(buf), "%.0f", v);
      } else {
-@@ -77,17 +93,26 @@ static void set_display_from_double(double v) {
+@@ -77,17 +94,26 @@ static void set_display_from_double(double v) {
  int main(int argc, char **argv) {
      GR_EVENT event;
      int r, c, idx;
@@ -68,7 +69,7 @@ index 84538cc..5213ab2 100644
  
      gc_text = GrNewGC();
      gc_button = GrNewGC();
-@@ -102,6 +127,9 @@ int main(int argc, char **argv) {
+@@ -102,6 +128,9 @@ int main(int argc, char **argv) {
  
      GrSetGCForeground(gc_button_press, GrGetSysColor(GR_COLOR_BTNSHADOW));
      GrSetGCBackground(gc_button_press, GrGetSysColor(GR_COLOR_WINDOW));
@@ -78,7 +79,7 @@ index 84538cc..5213ab2 100644
  
      GrSetGCForeground(gc_border, GrGetSysColor(GR_COLOR_BTNTEXT));
      GrSetGCBackground(gc_border, GrGetSysColor(GR_COLOR_WINDOW));
-@@ -135,14 +163,29 @@ int main(int argc, char **argv) {
+@@ -135,14 +164,29 @@ int main(int argc, char **argv) {
          }
      }
  
@@ -109,7 +110,7 @@ index 84538cc..5213ab2 100644
                  redraw();
                  break;
  
-@@ -156,6 +199,8 @@ int main(int argc, char **argv) {
+@@ -156,6 +200,8 @@ int main(int argc, char **argv) {
                          if (mx >= rc->x && mx <= rc->x + rc->width &&
                              my >= rc->y && my <= rc->y + rc->height) {
                              GrFillRect(win, gc_button_press, rc->x, rc->y, rc->width, rc->height);
@@ -118,7 +119,7 @@ index 84538cc..5213ab2 100644
                              found = 1;
                          }
                      }
-@@ -176,17 +221,77 @@ int main(int argc, char **argv) {
+@@ -176,17 +222,77 @@ int main(int argc, char **argv) {
                              const char *lbl =
                                  (idx < (int)(sizeof(btn_labels)/sizeof(btn_labels[0]))
                                   ? btn_labels[idx] : NULL);
@@ -155,7 +156,7 @@ index 84538cc..5213ab2 100644
 +                const char *lbl = NULL;
 +
 +                if (event.keystroke.modifiers & MWKMOD_CTRL) {
-+                    ch |= 0x20;
++                    ch = cmd_letter(ch);
 +                    if (ch == 'c')
 +                        clip_put(display, strlen(display));
 +                    else if (ch == 'v') {
@@ -198,7 +199,7 @@ index 84538cc..5213ab2 100644
              case GR_EVENT_TYPE_CLOSE_REQ:
                  GrClose();
                  return 0;
-@@ -198,46 +303,44 @@ int main(int argc, char **argv) {
+@@ -198,46 +304,44 @@ int main(int argc, char **argv) {
  
  /* ========================= UI DRAWING ========================= */
  
@@ -276,7 +277,7 @@ index 84538cc..5213ab2 100644
      GrFlush();
  }
  
-@@ -340,7 +443,7 @@ static void apply_pending(double val) {
+@@ -340,7 +444,7 @@ static void apply_pending(double val) {
              pending_op = 0;
              entering = 0;
              dot_entered = 0;
@@ -609,7 +610,7 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..a334e47 100755
+index 70ef4c7..7cf2f4d 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
 @@ -66,19 +66,33 @@
@@ -748,7 +749,7 @@ index 70ef4c7..a334e47 100755
 +     (GrCopyArea)((w), (gc), (x), (y), (wd), (ht), (src), (sx), (sy), (op)))
 +#undef GrClearWindow            /* (nano-X.h's: GrClearArea, the whole window) */
 +#define GrClearWindow(w, f) \
-+    (memset(txt, ' ', sizeof(txt)), GrClearArea((w), 0, 0, 0, 0, (f)))
++    (memset(txt, ' ', TXR * TXC), GrClearArea((w), 0, 0, 0, 0, (f)))
 +#define GrSetGCForeground(gc, c) \
 +    (tx_fg = (c), (GrSetGCForeground)((gc), (c)))
 +#define GrSetGCMode(gc, m) \
@@ -1098,7 +1099,7 @@ index 70ef4c7..a334e47 100755
          write(termfd, "\r", 1);
      }
 +#if NUGGET
-+    memset(txt, ' ', sizeof(txt));
++    memset(txt, ' ', TXR * TXC);   /* (txt is a pointer now: not sizeof) */
 +    set_winsize();
 +    /* a buffered window gets no exposure events: start reading now */
 +    GrRegisterInput(termfd);
@@ -2998,7 +2999,7 @@ index 5f31f08..2527deb 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..81c6277 100644
+index 6d63bd0..014644f 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -19,6 +19,7 @@
@@ -3599,6 +3600,16 @@ index 6d63bd0..81c6277 100644
  	LOCK(&nxGlobalLock);
  	req = AllocReq(SetGCFont);
  	req->gcid = gc;
+@@ -3948,6 +4357,9 @@ GrInjectPointerEvent(GR_COORD x, GR_COORD y, int button, int visible)
+ 	UNLOCK(&nxGlobalLock);
+ }
+ 
++#endif
++
++#if !MW_FEATURE_TINY || NUGGET	/* (Nugget: the menu bar's Edit) */
+ /**
+  * Sends a keyboard event to the specified window, or to the window with the
+  * current keyboard focus if 0 is used as the ID. The other arguments
 diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
 index ae7cbe0..ab740e2 100644
 --- a/src/nanox/nxdraw.c
@@ -4067,7 +4078,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..d2487f6 100644
+index 3455994..fecd815 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -4350,7 +4361,17 @@ index 3455994..d2487f6 100644
  
  	if (op == MWROP_USE_GC_MODE) {
  		GR_GC *gcp = GsFindGC(gc);
-@@ -3472,8 +3683,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
+@@ -3395,6 +3606,9 @@ GrInjectPointerEvent(GR_COORD x, GR_COORD y, int button, int visible)
+ 	SERVER_UNLOCK();
+ }
+ 
++#endif
++
++#if !MW_FEATURE_TINY || NUGGET	/* (Nugget: the menu bar's Edit sends Command-C, -V) */
+ void
+ GrInjectKeyboardEvent(GR_WINDOW_ID wid, GR_KEY keyvalue, GR_KEYMOD modifiers,
+ 	GR_SCANCODE scancode, GR_BOOL pressed)
+@@ -3472,8 +3686,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
  				memcpy(wp->title, props->title, tl);
  		}
  		
@@ -4376,7 +4397,7 @@ index 3455994..d2487f6 100644
  
  	/* Set window background, also fill window's pixmap if buffered*/
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..9c1c7ba 100644
+index 47260c5..c87f4bd 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
 @@ -47,6 +47,72 @@ GR_CURSOR	*curcursor;		/* currently enabled cursor */
@@ -4462,7 +4483,70 @@ index 47260c5..9c1c7ba 100644
  	client->shm_cmds = 0;
  
  	if(connectcount++ == 0)
-@@ -435,20 +504,38 @@ GsSelect(GR_TIMEOUT timeout)
+@@ -361,6 +430,62 @@ GsPumpEvents(void)
+ }
+ #endif
+ 
++#if NUGGET && !NONETWORK
++/*
++ * The wait is epoll's, not select()'s: select() set up a wait on every fd
++ * (each client's pipe, the keyboard, the mouse, the server's FIFO) each
++ * time, then took them all down -- 3 to 5 ms a call on the Plus, two or
++ * three calls a keystroke. The fds to wait on are worked out as before
++ * (rfds), and the epoll set made the same: only what's changed is added
++ * or taken out (a client's while an outline's up, see below). Taken out,
++ * not disabled: a pipe whose other end has gone is reported regardless.
++ */
++#include <sys/epoll.h>
++#define NX_EP_FDS	64
++static int nx_ep = -1;
++static unsigned char nx_ep_in[NX_EP_FDS];	/* in the epoll set */
++
++/* a client's fd closed (GsDropClient): out of the set with it */
++void nx_ep_forget(int fd)
++{
++	if (fd >= 0 && fd < NX_EP_FDS)
++		nx_ep_in[fd] = 0;
++}
++
++/* select() on rfds, by epoll: rfds becomes the fds that are ready */
++static int nx_ep_select(int setsize, fd_set *rfds, struct timeval *to)
++{
++	struct epoll_event ev[16];
++	int fd, n, i, ms;
++
++	if (nx_ep < 0 && (nx_ep = epoll_create1(EPOLL_CLOEXEC)) < 0)
++		return select(setsize + 1, rfds, NULL, NULL, to);
++	for (fd = 0; fd <= setsize && fd < NX_EP_FDS; fd++) {
++		int want = FD_ISSET(fd, rfds) != 0;
++
++		if (want == nx_ep_in[fd])
++			continue;
++		if (want) {
++			struct epoll_event e;
++
++			e.events = EPOLLIN;
++			e.data.fd = fd;
++			if (epoll_ctl(nx_ep, EPOLL_CTL_ADD, fd, &e) == 0 || errno == EEXIST)
++				nx_ep_in[fd] = 1;
++		} else {
++			epoll_ctl(nx_ep, EPOLL_CTL_DEL, fd, NULL);
++			nx_ep_in[fd] = 0;
++		}
++	}
++	ms = to ? (int)(to->tv_sec * 1000 + (to->tv_usec + 999) / 1000) : -1;
++	n = epoll_wait(nx_ep, ev, 16, ms);
++	FD_ZERO(rfds);
++	for (i = 0; i < n; i++)
++		FD_SET(ev[i].data.fd, rfds);
++	return n;
++}
++#endif
++
+ void
+ GsSelect(GR_TIMEOUT timeout)
+ {
+@@ -435,20 +560,38 @@ GsSelect(GR_TIMEOUT timeout)
  		if (fd > setsize) setsize = fd;
  	}
  #else /* !NONETWORK */
@@ -4501,23 +4585,26 @@ index 47260c5..9c1c7ba 100644
  		curclient = curclient->next;
  	}
  #endif /* NONETWORK */
-@@ -499,8 +586,15 @@ GsSelect(GR_TIMEOUT timeout)
- #if NONETWORK
+@@ -500,7 +643,18 @@ GsSelect(GR_TIMEOUT timeout)
  again:
  	SERVER_UNLOCK();	        /* allow other threads to run*/
-+#endif
+ #endif
 +#if NUGGET
 +	GsFlush();		/* replies and events out before waiting */
 +	GdCursorBusy(0);	/* waiting: the kernel moves the cursor */
- #endif
++#endif
++#if NUGGET && !NONETWORK
++	e = nx_ep_select(setsize, &rfds, to);
++#else
  	e = select(setsize+1, &rfds, NULL, NULL, to);
++#endif
 +#if NUGGET
 +	GdCursorBusy(1);
 +#endif
  #if NONETWORK
  	SERVER_LOCK();
  #endif
-@@ -545,8 +639,18 @@ again:
+@@ -545,8 +699,18 @@ again:
  
  			/* curclient may be freed in GsDropClient*/
  			curclient_next = curclient->next;
@@ -4537,7 +4624,7 @@ index 47260c5..9c1c7ba 100644
  			curclient = curclient_next;
  		}
  #endif /* NONETWORK */
-@@ -1021,8 +1125,10 @@ GsInitialize(void)
+@@ -1021,8 +1185,10 @@ GsInitialize(void)
  	/* Check for VT change every 50 ms: */
  	GdAddTimer(50, CheckVtChange, NULL);
  #endif
@@ -4549,7 +4636,7 @@ index 47260c5..9c1c7ba 100644
  	/*
  	 * Tell the mouse driver some things.
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..0018fb1 100644
+index 1f106c0..16aafcb 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
 @@ -17,6 +17,11 @@
@@ -4640,7 +4727,27 @@ index 1f106c0..0018fb1 100644
  	GsWriteType(fd,GrNumGetNextEvent);
  	GsWrite(fd, &evt, sizeof(evt));
  	if(evt.type == GR_EVENT_TYPE_CLIENT_DATA) {
-@@ -1800,6 +1860,7 @@ static const struct GrFunction GrFunctions[] = {
+@@ -1041,16 +1101,18 @@ GrFindColorWrapper(void *r)
+ static void
+ GrInjectEventWrapper(void *r)
+ {
+-#if !MW_FEATURE_TINY
++#if !MW_FEATURE_TINY || NUGGET	/* (Nugget: the keyboard's, for the menu bar's Edit) */
+ 	nxInjectEventReq *req = r;
+ 
+ 	switch(req->event_type) {
++#if !MW_FEATURE_TINY
+ 	case GR_INJECT_EVENT_POINTER:
+ 		GrInjectPointerEvent(req->event.pointer.x,
+ 				     req->event.pointer.y,
+ 				     req->event.pointer.button,
+ 				     req->event.pointer.visible);
+ 		break;
++#endif
+ 
+ 	case GR_INJECT_EVENT_KEYBOARD:
+ 		GrInjectKeyboardEvent(req->event.keyboard.wid,
+@@ -1800,6 +1862,7 @@ static const struct GrFunction GrFunctions[] = {
  	/* 123 */ {GrCreateFontFromBufferWrapper, "GrCreateFontFromBuffer"},
  	/* 124 */ {GrCopyFontWrapper, "GrCopyFont"},
  	/* 125 */ {GrDrawImagePartToFitWrapper, "GrDrawImagePartToFit"},
@@ -4648,7 +4755,7 @@ index 1f106c0..0018fb1 100644
  };
  
  void
-@@ -1876,6 +1937,21 @@ GsOpenSocket(void)
+@@ -1876,6 +1939,21 @@ GsOpenSocket(void)
  	sckt.sin_len = sizeof(sckt);
  	sckt.sin_port = htons(6600);
  	sckt.sin_addr.s_addr = INADDR_ANY;
@@ -4670,7 +4777,7 @@ index 1f106c0..0018fb1 100644
  #else
  	/* remove named pipe if exists */
  	unlink(GR_NAMED_SOCKET);
-@@ -1909,6 +1985,58 @@ GsCloseSocket(void)
+@@ -1909,6 +1987,58 @@ GsCloseSocket(void)
  /*
   * This function is used to accept a connnection from a client.
   */
@@ -4729,7 +4836,7 @@ index 1f106c0..0018fb1 100644
  void
  GsAcceptClient(void)
  {
-@@ -1924,8 +2052,57 @@ GsAcceptClient(void)
+@@ -1924,8 +2054,57 @@ GsAcceptClient(void)
  		EPRINTF("nano-X: Error accept failed (%d)\n", errno);
  		return;
  	}
@@ -4787,7 +4894,7 @@ index 1f106c0..0018fb1 100644
  
  /*
   * This function accepts a client ID, and searches through the
-@@ -2145,6 +2322,16 @@ GsDropClient(int fd)
+@@ -2145,6 +2324,21 @@ GsDropClient(int fd)
  	GR_CLIENT *client;
  
  	if((client = GsFindClient(fd))) { /* If it exists */
@@ -4800,11 +4907,16 @@ index 1f106c0..0018fb1 100644
 +#endif
 +#if NUGGET
 +		GsForget(fd);
++		{
++			extern void nx_ep_forget(int fd);
++
++			nx_ep_forget(fd);	/* (srvmain.c: its epoll set) */
++		}
 +#endif
  		close(fd);	/* Close the socket */
  
  		GsDestroyClientResources(client);
-@@ -2174,6 +2361,147 @@ GsDropClient(int fd)
+@@ -2174,6 +2368,147 @@ GsDropClient(int fd)
  	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
  }
  
@@ -4952,7 +5064,7 @@ index 1f106c0..0018fb1 100644
  /*
   * This is a wrapper to read() which handles error conditions, and
   * returns 0 for both error conditions and no data.
-@@ -2222,6 +2550,8 @@ int GsWrite(int fd, void *buf, int c)
+@@ -2222,6 +2557,8 @@ int GsWrite(int fd, void *buf, int c)
  	return 0;
  }
  
@@ -4961,7 +5073,7 @@ index 1f106c0..0018fb1 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
-@@ -2265,7 +2595,14 @@ GsHandleClient(int fd)
+@@ -2265,7 +2602,14 @@ GsHandleClient(int fd)
  	if(req->reqType < GrTotalNumCalls) {
  		curfunc = (char *)GrFunctions[req->reqType].name;
  		/*DPRINTF("HandleClient %s\n", curfunc);*/

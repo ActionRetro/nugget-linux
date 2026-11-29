@@ -12,7 +12,7 @@ S=$W/nanox
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c /desktop/nugmon.c /desktop/eyes.c /desktop/nxapps.c \
-   /desktop/network.c /desktop/settings.c /desktop/about.c /desktop/fmclient.[ch] /desktop/clip.h /desktop/aboutlogo.h $S/demos/nanox/
+   /desktop/network.c /desktop/settings.c /desktop/about.c /desktop/fmclient.[ch] /desktop/clip.h /desktop/cmdkey.h /desktop/aboutlogo.h $S/demos/nanox/
 mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/

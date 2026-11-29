@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/utsname.h>
 #include "nano-X.h"
+#include "cmdkey.h"
 #include "aboutlogo.h"
 
 #define TX	(16 + 64 + 18)		/* the text's left */
@@ -19,7 +20,7 @@
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13, W, H, held;
-static char lines[8][64];
+static char lines[9][64];
 static int nlines;
 
 static void info(void)
@@ -69,8 +70,9 @@ static void info(void)
 	snprintf(lines[4], 64, "Screen: 512 x 342, black and white");
 	snprintf(lines[5], 64, "Memory: %s%ld KB for programs, %ld KB free", mem, total, avail);
 	snprintf(lines[6], 64, "System: Linux %s without an MMU, Nano-X, BusyBox", rel);
-	snprintf(lines[7], 64, "Running for %s", up);
-	nlines = 8;
+	snprintf(lines[7], 64, "Desktop: Nugget Advanced Desktop System (NADS)");
+	snprintf(lines[8], 64, "Running for %s", up);
+	nlines = 9;
 }
 
 static void draw(void)
@@ -163,7 +165,7 @@ int main(void)
 		case GR_EVENT_TYPE_KEY_DOWN:	/* Return, Esc, Command-W, -Q */
 			if (ev.keystroke.ch == '\r' || ev.keystroke.ch == '\n' ||
 			    ev.keystroke.ch == 27 || ((ev.keystroke.modifiers & MWKMOD_CTRL) &&
-			    ((ev.keystroke.ch | 0x20) == 'w' || (ev.keystroke.ch | 0x20) == 'q'))) {
+			    (cmd_letter(ev.keystroke.ch) == 'w' || cmd_letter(ev.keystroke.ch) == 'q'))) {
 				GrClose();
 				return 0;
 			}

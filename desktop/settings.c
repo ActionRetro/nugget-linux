@@ -5,7 +5,10 @@
  * The date and time follow the clock until one of their parts is changed:
  * click a part (it's inverted), then the arrows beside them, the Up and
  * Down keys, or digits; Tab (or Left, Right) goes from part to part. Set
- * Clock sets the system time and the Plus's clock chip (the kernel's
+ * Clock sets the system time and the Plus's clock chip. Double-click the
+ * date or the time and it can be typed instead ("11/28/2026", "10:29 PM"
+ * or "22:29"): Return (or a click elsewhere) takes it, Tab goes to the
+ * other, Esc leaves it as it was. Set Clock (the kernel's
  * /proc/macplus_rtc), which keeps it while the Mac is off. Like Mac OS,
  * the chip keeps local time, and so does Nugget Linux (no time zones).
  */
@@ -17,6 +20,7 @@
 #include <fcntl.h>
 #include <sys/wait.h>
 #include "nano-X.h"
+#include "cmdkey.h"
 
 #define W	264
 #define H	140
@@ -39,6 +43,8 @@ static int fh = 13;
 static unsigned char cw[256];
 static struct tm t;		/* what's shown */
 static int sel = -1, edited, held = -1, typed;
+static int editing;		/* a row being typed: 1 the date, 2 the time */
+static char ebuf[20];
 static char msg[64];
 static int px[NP], pw[NP];	/* where the parts are */
 
@@ -152,8 +158,19 @@ static void draw_all(void)
 
 	text(12, ROW1, "Date:");
 	text(12, ROW2, "Time:");
+	/* (all of where a field can be: its frame goes with it) */
+	fill(PX - 4, ROW1 - 3, AX - PX - 7, fh + 6, WHITE);
+	fill(PX - 4, ROW2 - 3, AX - PX - 7, fh + 6, WHITE);
 	draw_row(ROW1, P_MON, P_YEAR, "/");
 	draw_row(ROW2, P_HOUR, P_AMPM, ":");
+	if (editing) {		/* the row as a field, typed into */
+		int y = editing == 1 ? ROW1 : ROW2, w = AX - PX - 8;
+
+		fill(PX - 4, y - 3, w + 4, fh + 6, WHITE);
+		GrRect(win, gc, PX - 4, y - 3, w, fh + 6);
+		text(PX, y, ebuf);
+		GrLine(win, gc, PX + tw(ebuf), y - 1, PX + tw(ebuf), y + fh - 1);
+	}
 	draw_arrows();
 	draw_msg();
 	for (i = 0; i < NB; i++)
@@ -267,6 +284,80 @@ static int in(int x, int y, int bx_, int by, int bw, int bh)
 	return x >= bx_ && x < bx_ + bw && y >= by && y < by + bh;
 }
 
+static int num(const char **p)
+{
+	int v = -1;
+
+	while (**p == ' ')
+		(*p)++;
+	while (**p >= '0' && **p <= '9')
+		v = (v < 0 ? 0 : v * 10) + *(*p)++ - '0';
+	return v;
+}
+
+/* the typed row into t: 1, else 0 (msg says what's wanted) */
+static int commit(void)
+{
+	static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+	const char *p = ebuf;
+	int a, b, c;
+
+	if (editing == 1) {		/* month/day/year */
+		a = num(&p);
+		if (*p == '/' || *p == '-' || *p == '.')
+			p++;
+		b = num(&p);
+		if (*p == '/' || *p == '-' || *p == '.')
+			p++;
+		c = num(&p);
+		if (c >= 0 && c < 100)
+			c += 2000;
+		if (a < 1 || a > 12 || b < 1 || b > mdays[a - 1] || c < 1970 || c > 2100) {
+			snprintf(msg, sizeof(msg), "A date as 11/28/2026, please.");
+			return 0;
+		}
+		t.tm_mon = a - 1;
+		t.tm_mday = b;
+		t.tm_year = c - 1900;
+	} else {			/* hours:minutes, AM or PM, or 24-hour */
+		a = num(&p);
+		if (*p == ':' || *p == '.')
+			p++;
+		b = num(&p);
+		while (*p == ' ')
+			p++;
+		c = (*p | 0x20) == 'a' ? 1 : (*p | 0x20) == 'p' ? 2 : 0;
+		if (b < 0)
+			b = 0;
+		if (a < 0 || b > 59 || (c && (a < 1 || a > 12)) || (!c && a > 23)) {
+			snprintf(msg, sizeof(msg), "A time as 10:29 PM, or 22:29, please.");
+			return 0;
+		}
+		t.tm_hour = c ? a % 12 + (c == 2 ? 12 : 0) : a;
+		t.tm_min = b;
+	}
+	edited = 1;
+	msg[0] = 0;
+	return 1;
+}
+
+/* row (1 the date, 2 the time) to be typed, as it is now */
+static void begin_edit(int row)
+{
+	char s[8];
+
+	editing = row;
+	sel = -1;
+	if (row == 1)
+		snprintf(ebuf, sizeof(ebuf), "%d/%d/%d", t.tm_mon + 1, t.tm_mday, t.tm_year + 1900);
+	else {
+		part(P_HOUR, s);
+		snprintf(ebuf, sizeof(ebuf), "%s:%02d %s", s, t.tm_min, t.tm_hour < 12 ? "AM" : "PM");
+	}
+	edited = 1;
+	msg[0] = 0;
+}
+
 static void click(int x, int y)
 {
 	int i;
@@ -278,6 +369,15 @@ static void click(int x, int y)
 		held = A_UP;
 	else if (in(x, y, AX, ROW1 + 19, 20, 21))
 		held = A_DOWN;
+	if (editing && !(held < 0 && in(x, y, PX - 4, (editing == 1 ? ROW1 : ROW2) - 3,
+					   AX - PX - 8, fh + 6))) {
+		if (commit())	/* (a click elsewhere: what's typed is taken) */
+			editing = 0;
+		else {
+			draw_all();
+			return;
+		}
+	}
 	if (held >= 0) {	/* inverted till let go (release) */
 		draw_all();
 		return;
@@ -316,7 +416,28 @@ static void key(GR_EVENT_KEYSTROKE *k)
 {
 	int ch = k->ch;
 
-	if ((k->modifiers & MWKMOD_CTRL) && (ch == 'w' || ch == 'q')) {
+	if (editing && !(k->modifiers & MWKMOD_CTRL)) {
+		int n = strlen(ebuf);
+
+		if (ch == '\r' || ch == '\n') {
+			if (commit())
+				editing = 0;
+		} else if (ch == '\t') {
+			if (commit())
+				begin_edit(3 - editing);
+		} else if (ch == 27) {
+			editing = 0;
+			msg[0] = 0;
+		} else if ((ch == 8 || ch == 127) && n)
+			ebuf[n - 1] = 0;
+		else if (ch >= ' ' && ch < 127 && n < (int)sizeof(ebuf) - 1) {
+			ebuf[n] = ch;
+			ebuf[n + 1] = 0;
+		}
+		draw_all();
+		return;
+	}
+	if ((k->modifiers & MWKMOD_CTRL) && (cmd_letter(ch) == 'w' || cmd_letter(ch) == 'q')) {
 		GrClose();
 		exit(0);
 	}
@@ -386,6 +507,21 @@ int main(void)
 			draw_all();
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
+			{	/* a double-click on the date or the time: typed */
+				static GR_TIMEOUT last_t;
+				static int last_row;
+				int row = in(ev.button.x, ev.button.y, PX - 4, ROW1 - 3, AX - PX - 8, fh + 6) ? 1 :
+					  in(ev.button.x, ev.button.y, PX - 4, ROW2 - 3, AX - PX - 8, fh + 6) ? 2 : 0;
+
+				if (row && !editing && row == last_row && ev.button.time - last_t < 500) {
+					begin_edit(row);
+					last_row = 0;
+					draw_all();
+					break;
+				}
+				last_row = row;
+				last_t = ev.button.time;
+			}
 			click(ev.button.x, ev.button.y);
 			break;
 		case GR_EVENT_TYPE_BUTTON_UP:

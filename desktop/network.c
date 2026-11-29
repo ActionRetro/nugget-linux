@@ -30,6 +30,7 @@
 #include "nano-X.h"
 #include "fmclient.h"
 #include "clip.h"
+#include "cmdkey.h"
 
 #define W	300
 #define H	206
@@ -643,7 +644,7 @@ int main(int argc, char **argv)
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
 			if (ev.keystroke.modifiers & MWKMOD_CTRL) {	/* Command */
-				int c = ev.keystroke.ch | 0x20;
+				int c = cmd_letter(ev.keystroke.ch);
 				char *f = fld[type][focus];
 
 				if (c == 'w' || c == 'q') {

@@ -3041,15 +3041,17 @@ static int close_editors(void)
  */
 #define MBH		20		/* the bar's height (nanowm keeps windows below) */
 #define MITEM_H		16
-enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT };
+enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
+       A_COPY, A_PASTE };
 
 typedef struct {
 	char label[40];
 	int action, arg, enabled;	/* arg: a volume, or an index in app_paths */
 } MItem;
 
-static const char *mtitles[] = { NULL, "Apps", "Disk" };	/* 0: the triangle */
-static int mtitle_x[3], mtitle_w[3];
+#define NMENUS	4
+static const char *mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 0: the triangle */
+static int mtitle_x[NMENUS], mtitle_w[NMENUS];
 static GR_WINDOW_ID bar_wid, menu_wid;	/* menu_wid: the open menu's, or 0 */
 /*
  * The menus' window: made once, then moved, sized and shown for each menu
@@ -3087,6 +3089,22 @@ static int has_drive(int drive)
 	return access(dev_of(drive), F_OK) == 0;
 }
 
+/*
+ * Edit: Copy and Paste for the program in front -- the window that had the
+ * keys as the menu opened. They're sent to it as Command-Shift-C and -V
+ * (as the keyboard sends them: control characters), which every program
+ * with a clipboard takes (the Terminal only those: its Command-C is ^C),
+ * and the keys go back to it.
+ */
+static GR_WINDOW_ID edit_to;
+
+static void edit_send(int ch)
+{
+	GrInjectKeyboardEvent(edit_to, ch, MWKMOD_LCTRL | MWKMOD_LSHIFT, 0, GR_TRUE);
+	GrInjectKeyboardEvent(edit_to, ch, MWKMOD_LCTRL | MWKMOD_LSHIFT, 0, GR_FALSE);
+	GrSetFocus(edit_to);
+}
+
 static void build_menu(int which)
 {
 	int i;
@@ -3100,6 +3118,17 @@ static void build_menu(int which)
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
+	} else if (which == 3) {	/* Edit: the program in front's (edit_to) */
+		GR_WINDOW_INFO info;
+		struct stat st;
+		int other;
+
+		edit_to = GrGetFocus();
+		GrGetWindowInfo(edit_to, &info);
+		other = edit_to > GR_ROOT_WINDOW_ID && info.wid && info.processid != getpid();
+		add_mitem("Copy", A_COPY, 0, other);
+		add_mitem("Paste", A_PASTE, 0, other && stat("/tmp/.clipboard", &st) == 0 &&
+			  st.st_size > 0);
 	} else if (which == 1) {
 		static int n = -1;	/* /apps, read once: it's on the Nugget disk */
 		DIR *d;
@@ -3263,7 +3292,7 @@ static void redraw_bar(void)
 	GrFillRect(bar_wid, gc, 0, 0, 512, MBH - 1);
 	set_fg(BLACK);
 	GrLine(bar_wid, gc, 0, MBH - 1, 511, MBH - 1);
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < NMENUS; i++)
 		draw_title(i, i == menu_open);
 	draw_clock();
 	draw_tray();
@@ -3427,7 +3456,7 @@ static int mtitle_at(int rx, int ry)
 
 	if (ry < 0 || ry >= MBH)
 		return -1;
-	for (i = 0; i < 3; i++)
+	for (i = 0; i < NMENUS; i++)
 		if (rx >= mtitle_x[i] && rx < mtitle_x[i] + mtitle_w[i])
 			return i;
 	return -1;
@@ -3487,6 +3516,12 @@ static void do_mitem(int i)
 	case A_INIT:
 		initialize(m.arg);
 		break;
+	case A_COPY:
+		edit_send('C' - '@');	/* ^C */
+		break;
+	case A_PASTE:
+		edit_send('V' - '@');	/* ^V */
+		break;
 	}
 }
 
@@ -3494,7 +3529,7 @@ static void make_bar(void)
 {
 	int i, x = 8;
 
-	for (i = 0; i < 3; i++) {
+	for (i = 0; i < NMENUS; i++) {
 		mtitle_x[i] = x;
 		mtitle_w[i] = i ? text_width(mtitles[i], strlen(mtitles[i])) + 16 : 28;
 		x += mtitle_w[i];
