@@ -40,12 +40,18 @@ static const char *const blab[NB] = { "Network...", "Wallpaper...", "Set Clock" 
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13;
-static unsigned char cw[256];
+/* (allocated at the start: nxapps's programs share one static data
+ * block, so what's here all of them would pay for) */
+static struct st_vars {
+	unsigned char cw[256];
+	char msg[64];
+} *V;
+#define cw	(V->cw)
+#define msg	(V->msg)
 static struct tm t;		/* what's shown */
 static int sel = -1, edited, held = -1, typed;
 static int editing;		/* a row being typed: 1 the date, 2 the time */
 static char ebuf[20];
-static char msg[64];
 static int px[NP], pw[NP];	/* where the parts are */
 
 static int tw(const char *s)
@@ -482,6 +488,8 @@ int main(void)
 	GR_FONT_INFO fi;
 	GR_FONT_ID font;
 	int i;
+	if (!(V = calloc(1, sizeof(*V))))
+		return 1;
 
 	if (GrOpen() < 0)
 		return 1;

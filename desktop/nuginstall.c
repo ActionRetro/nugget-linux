@@ -70,7 +70,14 @@ static int ndrv;
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13, st, held = -1, blink;
-static char head[64], body[480], note[120];
+/* (allocated at the start: nxapps's programs share one static data
+ * block, so what's here all of them would pay for) */
+static struct ni_vars {
+	char head[64], body[480], note[120];
+} *V;
+#define head	(V->head)
+#define body	(V->body)
+#define note	(V->note)
 
 /* while it works: a Nugget Fact, a new one every FACT_SECS */
 #define FACT_SECS	15
@@ -502,12 +509,14 @@ static void buttons(const char *left, const char *right)
 	held = -1;
 }
 
+static int exposed;		/* the window's been drawn whole */
+
 static void show(void)
 {
 	unsigned long t;
 	int i, d = 0;
 
-	if (!win)
+	if (!exposed)	/* (drawn whole then) */
 		return;
 	if ((t = text_sum()) != sum_text) {
 		int was = wfull;
@@ -1317,6 +1326,8 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+	if (!(V = calloc(1, sizeof(*V))))
+		return 1;
 	/* (pages: malloc's header would make each take two) */
 	first = mmap(NULL, CH, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 	blk = mmap(NULL, CH, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -1345,22 +1356,12 @@ int main(int argc, char **argv)
 		}
 		ndrv++;
 	}
-	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "NuggetInstall",
-			    GR_ROOT_WINDOW_ID, (512 - W - 2) / 2, 20 + (342 - 20 - H - 22) / 2,
-			    W, H, WHITE);
-	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
-	GrMapWindow(win);
-	GrSetFocus(win);
 	if (!ndrv) {
 		st = S_NODRIVE;
 		snprintf(head, sizeof(head), "No floppy drives");
 		snprintf(body, sizeof(body), "NuggetInstall found no floppy drive to use.");
 		buttons(NULL, "Quit");
 	} else {
-		snprintf(head, sizeof(head), "NuggetInstall");
-		snprintf(body, sizeof(body), "Looking at the drives...");
-		show();
 		for (i = 0; i < ndrv; i++) {
 			identify(i);
 			if (dr[i].kind == K_D1)	/* (what's in the drive, chosen) */
@@ -1368,7 +1369,14 @@ int main(int argc, char **argv)
 		}
 		welcome();
 	}
-	show();
+	/* the window once there's what to show in it: drawn as it's exposed */
+	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "NuggetInstall",
+			    GR_ROOT_WINDOW_ID, (512 - W - 2) / 2, 20 + (342 - 20 - H - 22) / 2,
+			    W, H, WHITE);
+	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+	GrMapWindow(win);
+	GrSetFocus(win);
 	for (;;) {
 		if (st == S_COPY) {		/* (a piece between events) */
 			GrGetNextEventTimeout(&ev, GR_TIMEOUT_POLL);
@@ -1406,14 +1414,16 @@ int main(int argc, char **argv)
 			}
 			blink = !blink;
 			poll_drives();
-			for (i = 0; i < ndrv; i++)
+			for (i = 0; i < ndrv && exposed; i++)
 				if (wants_disk(i))
 					draw_arrow_down(box_x(i) + DW / 2, DY - 16, !blink);
 			GrFlush();
 			break;
 		case GR_EVENT_TYPE_EXPOSURE:
-			if (ev.exposure.wid == win)
+			if (ev.exposure.wid == win) {
+				exposed = 1;
 				draw_all();
+			}
 			break;
 		case GR_EVENT_TYPE_BUTTON_DOWN:
 			if ((i = on_choice(ev.button.x, ev.button.y))) {

@@ -20,7 +20,12 @@
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13, W, H, held;
-static char lines[9][64];
+/* (allocated at the start: nxapps's programs share one static data
+ * block, so what's here all of them would pay for) */
+static struct ab_vars {
+	char lines[9][64];
+} *V;
+#define lines	(V->lines)
 static int nlines;
 
 static void info(void)
@@ -114,6 +119,8 @@ int main(void)
 	GR_SIZE tw, th, tb;
 	int i;
 
+	if (!(V = calloc(1, sizeof(*V))))
+		return 1;
 	if (GrOpen() < 0)
 		return 1;
 	font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);

@@ -59,7 +59,31 @@ static GR_WINDOW_ID win, textwin;
 static GR_GC_ID gc, tgc, xgc;	/* the system font; the text's; XOR */
 static int FW = 6, FH = 13;	/* the text font's cell */
 static int sfh;			/* the system font's height, widths */
-static unsigned char sw[256];
+/*
+ * The bigger arrays, allocated at the start: nxapps's programs share one
+ * static data block, so what's here all of them would pay for.
+ */
+static struct ed_vars {
+	unsigned char sw[256];		/* the system font's widths */
+	char doc_path[256];		/* "" for Untitled */
+	int starts[MAXR + 1];		/* where each row starts, -1 past the end */
+	int old_starts[MAXR + 1];
+	char data_path[40], ans_path[40];
+	char req_why[160];
+	char fd_path[256];		/* the folder shown */
+	char fd_labs[8][32];		/* the folder box's enclosing folders */
+	char find_s[64];
+} *V;
+#define sw		(V->sw)
+#define doc_path	(V->doc_path)
+#define starts		(V->starts)
+#define old_starts	(V->old_starts)
+#define data_path	(V->data_path)
+#define ans_path	(V->ans_path)
+#define req_why		(V->req_why)
+#define fd_path		(V->fd_path)
+#define fd_labs		(V->fd_labs)
+#define find_s		(V->find_s)
 static int ww, wh;		/* the window */
 static int tw, cols, rows;	/* the text area's width, in cells */
 static int focused;
@@ -238,7 +262,6 @@ static int cur, anchor;		/* the insertion point, the selection's other end */
 #define SEL0	(cur < anchor ? cur : anchor)
 #define SEL1	(cur < anchor ? anchor : cur)
 static int doc_drive = -1;	/* -1: doc_path is a path; else on that floppy */
-static char doc_path[256];	/* "" for Untitled */
 
 /* ---------- Undo ---------- */
 
@@ -548,8 +571,7 @@ static int pos_at_col(int a, int c)
 /* ---------- drawing the text ---------- */
 
 static int top;			/* the first row shown */
-static int starts[MAXR + 1];	/* where each row starts, -1 past the end */
-static int old_starts[MAXR + 1], shown_top = -1;
+static int shown_top = -1;
 #define EDGE	1000		/* a selection on to the right edge */
 static struct {
 	char valid;
@@ -1376,9 +1398,7 @@ static int ask_text(const char *title, const char *prompt, const char *ok, char 
 
 /* ---------- the file manager, for floppies ---------- */
 
-static char data_path[40], ans_path[40];
 static int ans_fd = -1;
-static char req_why[160];
 
 /*
  * Ask the file manager (see the top): 0 done, else req_why says why not.
@@ -1590,9 +1610,8 @@ typedef struct {
 	char dir;
 } Ent;
 
-static DVol dv[4];
+static DVol *dv;		/* [4] */
 static int ndv, fd_vol;
-static char fd_path[256];	/* the folder shown */
 static Ent *ents;
 static int nents, lsel, ltop;
 static int last_drive = -1;	/* where the last dialog was */
@@ -1945,7 +1964,6 @@ static int file_dialog(int save, int *drive, char *path, size_t pn, const char *
 			y = ev.button.y;
 			if (y >= 8 && y < 28 && x >= LX && x < LX + LW) {
 				/* the folder box: up to an enclosing folder */
-				static char labs[8][32];
 				const char *lp[8];
 				char p[256];
 				Popup pp;
@@ -1953,8 +1971,8 @@ static int file_dialog(int save, int *drive, char *path, size_t pn, const char *
 
 				snprintf(p, sizeof(p), "%s", fd_path);
 				do {
-					snprintf(labs[n], 32, "%s", dir_name(p));
-					lp[n] = labs[n];
+					snprintf(fd_labs[n], 32, "%s", dir_name(p));
+					lp[n] = fd_labs[n];
 					n++;
 				} while (n < 8 && dir_up(p));
 				memset(&pp, 0, sizeof(pp));
@@ -2140,7 +2158,6 @@ static int file_dialog(int save, int *drive, char *path, size_t pn, const char *
 
 /* ---------- commands ---------- */
 
-static char find_s[64];
 
 static int save_as(void)
 {
@@ -2863,7 +2880,9 @@ int main(int argc, char **argv)
 
 	ops = calloc(MAXOPS, sizeof(*ops));
 	shown = calloc(MAXR, sizeof(*shown));
-	if (!ops || !shown) {
+	V = calloc(1, sizeof(*V));
+	dv = calloc(4, sizeof(*dv));
+	if (!ops || !shown || !V || !dv) {
 		fprintf(stderr, "nugedit: not enough memory\n");
 		return 1;
 	}

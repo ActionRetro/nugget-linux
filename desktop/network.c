@@ -3,7 +3,7 @@
  * icon, or Settings). Ethernet (the EN/SC: eth-up) or the serial port
  * (SLIP: net-up): an address, the router (SLIP: the other end) and a name
  * server, and for SLIP its speed. Connect, Disconnect, and Save: onto a
- * Mac floppy, "Nugget Settings:Network", through the file manager.
+ * Mac floppy, "NugPrefs:Network", through the file manager.
  *
  *   network          the window
  *   network -auto    no window: connect as saved, if there's a Mac disk
@@ -41,7 +41,7 @@
 #define BTN_W	84
 #define BTN_H	20
 #define BTN_Y	(H - 30)
-#define FOLDER	"Nugget Settings"
+#define FOLDER	"NugPrefs"
 #define FILE_	"Network"
 
 enum { ETH, SLIP };
@@ -52,12 +52,19 @@ static const int bx[NB] = { 12, W - 12 - 2 * BTN_W - 12, W - 12 - BTN_W };
 static const char *const blab[NB] = { "Save", "Disconnect", "Connect" };
 
 static int type = ETH, speed = 9600, focus = F_ADDR, held = -1;
-static char fld[2][NF][16];		/* each type's own */
-static char msg[96];
+/* (allocated at the start: nxapps's programs share one static data
+ * block, so what's here all of them would pay for) */
+static struct nw_vars {
+	char fld[2][NF][16];		/* each type's own */
+	char msg[96];
+	unsigned char cw[256];		/* the font's widths */
+} *V;
+#define fld	(V->fld)
+#define msg	(V->msg)
+#define cw	(V->cw)
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13;
-static unsigned char cw[256];		/* the font's widths */
 static int sock = -1;
 
 /* ---------- what's connected ---------- */
@@ -596,6 +603,8 @@ int main(int argc, char **argv)
 	GR_FONT_ID font;
 	int i, t;
 
+	if (!(V = calloc(1, sizeof(*V))))
+		return 1;
 	atexit(fmc_cleanup);
 	if (argc > 1 && !strcmp(argv[1], "-auto")) {	/* (no window) */
 		if (live(0) < 0 && load())
@@ -621,17 +630,29 @@ int main(int argc, char **argv)
 		       GR_EVENT_MASK_MOUSE_POSITION);
 	GrMapWindow(win);
 	GrSetFocus(win);
-	/* what's connected now, else what's saved */
+	/* what's connected now, else what's saved. Drawn once it's exposed (what's
+	 * drawn before then the server clears), and the disk's settings over it */
 	if ((t = live(1)) < 0) {
+		int ot = type, os = speed;
+
 		snprintf(msg, sizeof(msg), "Reading the settings from the disk...");
+		do
+			GrGetNextEvent(&ev);
+		while (ev.type != GR_EVENT_TYPE_EXPOSURE);
 		draw_all();
 		if (load())
 			say_live();
 		else if (!strstr(msg, "No network"))
 			snprintf(msg, sizeof(msg), "Not connected.");
+		if (type != ot || speed != os)
+			draw_all();
+		else {
+			for (i = 0; i < NF; i++)
+				draw_field(i);
+			status();
+		}
 	} else
 		say_live();
-	draw_all();
 	for (;;) {
 		GrGetNextEvent(&ev);
 		switch (ev.type) {

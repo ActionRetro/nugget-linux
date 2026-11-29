@@ -6500,10 +6500,10 @@ index 0000000..2c2ed3c
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..4d3670d
+index 0000000..28e05ea
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,366 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -6662,8 +6662,16 @@ index 0000000..4d3670d
 +	GR_GC_ID gc = GrNewGC();
 +	int n, w, h, b;
 +
-+	if (!font)	/* the fixed font: Chicago (the system's) is too big for a tile */
++	/* the fixed font: Chicago (the system's) is too big for a tile. The
++	 * server's own (no client): a client's goes when it quits, and every
++	 * tile after would be in the system font */
++	if (!font) {
++		GR_CLIENT *save = curclient;
++
++		curclient = NULL;
 +		font = GrCreateFont(GR_FONT_SYSTEM_FIXED, 0, NULL);
++		curclient = save;
++	}
 +	GrSetGCFont(gc, font);
 +	/* raised: an outline, a shadow inside it at the right and bottom */
 +	GrSetGCForeground(gc, BLACK);

@@ -135,7 +135,7 @@ back to the shell.
   (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
   your Macintosh." Restart jumps back into the ROM (as before; MAME doesn't
   come back from it, the real Plus is untested). When a Mac disk with
-  network settings (`Nugget Settings:Network`) is mounted and nothing's
+  network settings (`NugPrefs:Network`) is mounted and nothing's
   connected, nxfiles runs `network -auto` (once a session). nxfiles has a
   16 KB stack: writing a new file onto a floppy (libhfs's B-tree inserts)
   overflowed 12 KB into the client library's request buffer; its icons and
@@ -151,7 +151,7 @@ back to the shell.
 - `network.c`: Network (the menu bar's network icon, Settings): Ethernet
   (eth-up) or the serial port (SLIP: net-up), an address, the router (or
   the other end) and a name server, SLIP's speed; Connect, Disconnect,
-  Save onto a Mac floppy (`Nugget Settings:Network`, key=value lines,
+  Save onto a Mac floppy (`NugPrefs:Network`, key=value lines,
   through nxfiles: `fmclient.c`). What's connected is read from the
   interfaces, the routing table and /tmp/resolv.conf. No DHCP (it needs
   CONFIG_PACKET, ~20 KB of kernel).
@@ -175,7 +175,7 @@ back to the shell.
   manager runs /tmp/.after-desktop once it's quit, then the desktop again.
 - `wallpaper.c`: Wallpaper (Settings' Wallpaper...): the desktop's pattern
   -- 32 to pick from, fat bits to draw in, a preview; Set Desktop, and Save
-  ("Nugget Settings:Desktop" on a Mac disk, put back by the file manager
+  ("NugPrefs:Desktop" on a Mac disk, put back by the file manager
   whenever that disk goes in, as Network's are). The file manager sets it
   (its K request): the server paints the root with it (GrSetDesktopPattern,
   a request of ours) and the file manager the desktop icons' backgrounds,
@@ -206,8 +206,11 @@ back to the shell.
   the rest link to it). They were a file each, each with its own C library
   and Nano-X client library: the root is held in RAM, so that cost ~40 KB a
   program, ~230 KB in all. Each program is linked on its own first, its
-  names made local, so they can't clash; none keeps big buffers in static
-  data (every program's would be in each process). All bFLT, linked
+  names made local, so they can't clash; fmclient.o is linked once for
+  them all. None keeps arrays in static data (every program's would be in
+  each process, inside the 32 KB it starts in): they're in a struct
+  allocated at the start, `V`, its fields #defined to the old names. Static
+  data and bss are ~17 KB with an 8 KB stack, ~6.5 KB spare. All bFLT, linked
   against BusyBox's thread-free uClibc. /apps on the desktop disk links
   them under their own names (Terminal, Clock ...).
 - `mwconfig.nugget`: the Microwindows feature settings.

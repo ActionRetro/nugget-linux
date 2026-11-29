@@ -2,7 +2,7 @@
  * Wallpaper (Settings' Wallpaper...): the desktop's pattern. A palette of
  * patterns to pick from, the chosen one in fat bits to draw in (a click
  * turns a pixel over, a drag paints), and a preview; Set Desktop puts it
- * on the desktop now, Save keeps it on a Mac disk ("Nugget Settings:
+ * on the desktop now, Save keeps it on a Mac disk ("NugPrefs:
  * Desktop", as Network's settings are kept): the file manager puts it back
  * whenever that disk is put in.
  *
@@ -79,7 +79,7 @@ static const unsigned char pats[][8] = {
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13, held = -1, sel = 0, paint = -1;
-static unsigned char pat[8];
+static unsigned char pat[8], cur[8];	/* the one shown; the desktop's */
 static char msg[96];
 static GR_BITMAP *pvbuf;	/* the preview's rows (heap: nxapps' data is tight) */
 
@@ -232,11 +232,24 @@ static int set_desktop(void)
 		snprintf(msg, sizeof(msg), "%s", fmc_why);
 		return 1;
 	}
-	snprintf(msg, sizeof(msg), "The desktop has it now.");
+	memcpy(cur, pat, 8);
+	snprintf(msg, sizeof(msg), "Desktop pattern applied.");
 	return 0;
 }
 
-/* on a Mac disk, as Nugget Settings:Desktop (and on the desktop) */
+/* the pattern changed (picked or drawn): say whether it's the desktop's */
+static void pat_msg(void)
+{
+	const char *m = memcmp(pat, cur, 8) ? "Apply new desktop pattern." :
+		"This is the current desktop pattern.";
+
+	if (strcmp(msg, m)) {
+		snprintf(msg, sizeof(msg), "%s", m);
+		draw_msg();
+	}
+}
+
+/* on a Mac disk, as NugPrefs:Desktop (and on the desktop) */
 static void save(void)
 {
 	char h[17];
@@ -254,7 +267,7 @@ static void save(void)
 		snprintf(msg, sizeof(msg), "To save it, insert a Mac disk.");
 		return;
 	}
-	i = fmc_get("Nugget Settings", "Desktop");	/* (where it is already) */
+	i = fmc_get("NugPrefs", "Desktop");	/* (where it is already) */
 	unlink(fmc_data);
 	if (!(f = fopen(fmc_data, "w"))) {
 		snprintf(msg, sizeof(msg), "The RAM disk is full.");
@@ -263,7 +276,7 @@ static void save(void)
 	hex(h);
 	fprintf(f, "pattern=%s\n", h);
 	fclose(f);
-	if (fmc_put(i, "Nugget Settings", "Desktop"))
+	if (fmc_put(i, "NugPrefs", "Desktop"))
 		snprintf(msg, sizeof(msg), "Not saved: %s", fmc_why);
 	else
 		snprintf(msg, sizeof(msg), "Saved on the disk \"%s\": it comes back with it.",
@@ -281,6 +294,7 @@ static void choose(int i)
 	draw_swatch(i);
 	draw_fat();
 	draw_preview();
+	pat_msg();
 }
 
 /* a fat bit painted (v 0 or 1): no palette pattern now */
@@ -299,6 +313,7 @@ static void set_bit(int r, int c, int v)
 		sel = -1;
 		draw_swatch(old);
 	}
+	pat_msg();
 }
 
 static int fat_at(int x, int y, int *r, int *c)
@@ -357,6 +372,7 @@ static void start_pattern(void)
 			}
 		fclose(f);
 	}
+	memcpy(cur, pat, 8);
 	sel = -1;
 	for (i = 0; i < NPAT; i++)
 		if (!memcmp(pat, pats[i], 8))

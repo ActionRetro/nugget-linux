@@ -87,11 +87,10 @@ bin/nxfiles: demos/nanox/nxfiles.o demos/nanox/fsave.o demos/nanox/floppysaver.o
 FROGSURF = $(addprefix demos/nanox/frogsurf/,nxfrogsurf.o fsp.o doc.o url.o)
 
 # Each program on its own first: its objects as one, main renamed NAME_main,
-# all else it defines made local (so two programs' names can't clash)
+# all else it defines made local (so two programs' names can't clash).
+# fmclient (asking nxfiles for the floppies) is linked once, for them all
 OBJCOPY = $(CROSS)objcopy
-OBJS_frogsurf = $(FROGSURF) demos/nanox/fmclient.o
-OBJS_network = demos/nanox/network.o demos/nanox/fmclient.o
-OBJS_wallpaper = demos/nanox/wallpaper.o demos/nanox/fmclient.o
+OBJS_frogsurf = $(FROGSURF)
 app_objs = $(or $(OBJS_$(1)),demos/nanox/$(1).o)
 .SECONDEXPANSION:
 multi/%.o: $$(call app_objs,$$*)
@@ -102,7 +101,7 @@ multi/%.o: $$(call app_objs,$$*)
 	rm -f $@.tmp
 
 demos/nanox/nxapps.o: CFLAGS += $(foreach a,$(MULTI),-DHAVE_$(a))
-bin/nxapps: demos/nanox/nxapps.o $(MULTI:%=multi/%.o) lib/libnano-X.a m68kmem.o
+bin/nxapps: demos/nanox/nxapps.o $(MULTI:%=multi/%.o) demos/nanox/fmclient.o lib/libnano-X.a m68kmem.o
 	@mkdir -p bin
 	$(CC) $(LDFLAGS) -o $@ $^
 	$(FLTHDR) -s 8192 $@ >/dev/null

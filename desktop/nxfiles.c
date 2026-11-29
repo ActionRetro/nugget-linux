@@ -386,7 +386,7 @@ static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
 
 /*
  * The desktop's pattern (the Wallpaper app chooses it; a Mac disk's
- * "Nugget Settings:Desktop" brings it back): the server paints the root
+ * "NugPrefs:Desktop" brings it back): the server paints the root
  * with it (GrSetDesktopPattern), and the desktop icons' windows are filled
  * with it here, lined up with the screen -- at sx, sy on it.
  */
@@ -1245,11 +1245,6 @@ static void why(char *buf, size_t n)
 
 static int net_up(void);
 
-/*
- * A Mac disk with network settings ("Nugget Settings:Network", the Network
- * applet's) and nothing connected: connect as they say, once a session
- * (network -auto, which asks us for the file; no window).
- */
 /* a pattern as 16 hex digits into desk_pat: 0, or -1 if it isn't one */
 static int desk_parse(const char *h)
 {
@@ -1285,12 +1280,12 @@ static void desk_apply(void)
 	}
 }
 
-/* a Mac disk with "Nugget Settings:Desktop" (pattern=16 hex digits): that
+/* a Mac disk with "NugPrefs:Desktop" (pattern=16 hex digits): that
  * pattern on the desktop */
 static void desk_auto(Vol *v)
 {
 	char buf[64], *p;
-	hfsfile *h = hfs_open(v->hv, ":Nugget Settings:Desktop");
+	hfsfile *h = hfs_open(v->hv, ":NugPrefs:Desktop");
 	long n;
 
 	if (!h)
@@ -1302,13 +1297,18 @@ static void desk_auto(Vol *v)
 		desk_apply();
 }
 
+/*
+ * A Mac disk with network settings ("NugPrefs:Network", the Network
+ * applet's) and nothing connected: connect as they say, once a session
+ * (network -auto, which asks us for the file; no window).
+ */
 static void net_auto(Vol *v)
 {
 	static int tried;
 	hfsdirent e;
 	pid_t p;
 
-	if (tried || net_up() || hfs_stat(v->hv, ":Nugget Settings:Network", &e))
+	if (tried || net_up() || hfs_stat(v->hv, ":NugPrefs:Network", &e))
 		return;
 	tried = 1;
 	if ((p = vfork()) == 0) {
