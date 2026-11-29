@@ -3716,7 +3716,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..26cfbc0 100644
+index 3455994..d2487f6 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -3961,7 +3961,45 @@ index 3455994..26cfbc0 100644
  	} else {
  		spp = GsFindPixmap(srcid);
  		if (spp)
-@@ -3472,8 +3652,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
+@@ -3055,6 +3235,37 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+ 		}
+ 	}
+ #endif /* DYNAMICREGIONS*/
++#if NUGGET && !DYNAMICREGIONS
++	/*
++	 * The same with the clip rectangles (srvclip1): a window copying part
++	 * of itself (scrolling) while another window covers some of what it
++	 * copies would copy that window's pixels (a minimized tile over
++	 * FrogSurf's page, scrolled along with it). Then no copy: an exposure
++	 * of where it would have gone, for the program to draw.
++	 */
++	if (swp && srcpsd == dp->psd && !((swp->props & GR_WM_PROPS_BUFFERED) && swp->buffer) &&
++	    swp->eventclients && (swp->eventclients->eventmask & GR_EVENT_MASK_EXPOSURE)) {
++		extern int clipcount;
++		extern MWCLIPRECT cliprects[];
++		long seen = 0;
++		int i;
++
++		for (i = 0; i < clipcount; i++) {
++			MWCLIPRECT *r = &cliprects[i];
++			int x0 = srcx > r->x ? srcx : r->x, y0 = srcy > r->y ? srcy : r->y;
++			int x1 = srcx + width < r->x + r->width ? srcx + width : r->x + r->width;
++			int y1 = srcy + height < r->y + r->height ? srcy + height : r->y + r->height;
++
++			if (x1 > x0 && y1 > y0)
++				seen += (long)(x1 - x0) * (y1 - y0);
++		}
++		if (seen < (long)width * height) {
++			GsExposeArea(swp, dp->x + x, dp->y + y, width, height, NULL);
++			SERVER_UNLOCK();
++			return;
++		}
++	}
++#endif
+ 
+ 	if (op == MWROP_USE_GC_MODE) {
+ 		GR_GC *gcp = GsFindGC(gc);
+@@ -3472,8 +3683,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
  				memcpy(wp->title, props->title, tl);
  		}
  		
@@ -5637,10 +5675,10 @@ index 0000000..1edf743
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..454030f
+index 0000000..20a61be
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,352 @@
+@@ -0,0 +1,354 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -5652,7 +5690,8 @@ index 0000000..454030f
 + * and Nano-X keeps no pixels of a hidden window: restored, the program
 + * draws it again from its exposure, as after a resize.
 + *
-+ * A tile held down is inverted; let go on it, the window's back (one
++ * Tiles are behind the programs' windows (lowered as they're made). A tile
++ * held down is inverted; let go on it, the window's back (one
 + * click). Tiles fill their places in order: when one goes, the ones after
 + * it move up into the gap.
 + *
@@ -5925,6 +5964,7 @@ index 0000000..454030f
 +
 +	GrUnmapWindow(container->wid);
 +	GrMapWindow(tid);
++	GrLowerWindow(tid);	/* behind the programs' windows, on the desktop */
 +	curclient = save;
 +	if (t->live)
 +		tell(container, GR_UPDATE_TILE, tid, x, y);
