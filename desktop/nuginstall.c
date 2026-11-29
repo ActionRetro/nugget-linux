@@ -52,7 +52,7 @@
 #define BH	22
 #define BY	(H - 36)
 #define DY	158			/* the drives' pictures */
-#define DW	136
+#define DW	160
 #define DH	46
 #define PY	(DY + DH + 30)		/* the progress bar */
 
@@ -71,6 +71,21 @@ static GR_WINDOW_ID win;
 static GR_GC_ID gc;
 static int fh = 13, st, held = -1, blink;
 static char head[64], body[480], note[120];
+
+/* while it works: a Nugget Fact, a new one every FACT_SECS */
+#define FACT_SECS	15
+static const char *const facts[] = {
+	"The chicken nugget was developed in the 1950s by Robert C. Baker.",
+	"Most nuggets are made of chicken, but this one is made of Linux.",
+	"Chicken nuggets were originally called \"Chicken Crispies\".",
+	"Perdue Farms trademarked dinosaur-shaped nuggets in 1991.",
+	"Chicken nuggets typically contain 40 to 50 calories per piece.",
+	"Chicken nuggets were first developed in a Cornell University lab in 1963.",
+	"McDonald's released their popular nuggets in the US in 1983.",
+};
+#define NFACTS	(int)(sizeof(facts) / sizeof(facts[0]))
+static int fact = -1;
+static time_t fact_at;
 
 static int step = 1, ndisks;		/* which disk of the set; how many */
 static int want = 2;			/* chosen: the two-disk set, or a single disk */
@@ -180,8 +195,8 @@ static const char *dname(int i)
 static const char *what(int k)
 {
 	if ((ndisks ? ndisks : want) == 1)
-		return "the Nugget Linux disk";
-	return k == 1 ? "Nugget Linux disk 1" : "Nugget Linux disk 2";
+		return "the Nugget Linux Single Disk";
+	return k == 1 ? "Nugget Linux Disk 1" : "Nugget Linux Disk 2";
 }
 
 static const char *contents(int i)
@@ -191,15 +206,14 @@ static const char *contents(int i)
 	switch (dr[i].kind) {
 	case K_EMPTY:
 		return "empty";
-	case K_D1:
-		if (!dr[i].has2)
-			return memcmp(dr[i].id, setid, 4) && ndisks ? "another single disk" :
-			       "Single disk";
-		return memcmp(dr[i].id, setid, 4) && ndisks ? "another disk 1" : "Disk 1";
+	case K_D1:		/* (by name always, whichever set it's of) */
+		return dr[i].has2 ? "Nugget Linux Disk 1" : "Nugget Linux Single Disk";
 	case K_D2:
-		return memcmp(dr[i].id, setid, 4) && ndisks ? "another disk 2" : "Disk 2";
+		return "Nugget Linux Disk 2";
 	case K_COPY:
-		snprintf(s, sizeof(s), "New disk %d", step);
+		if ((ndisks ? ndisks : want) == 1)
+			return "New Nugget Linux Disk";
+		snprintf(s, sizeof(s), "New Nugget Linux Disk %d", step);
 		return s;
 	case K_MAC:
 		snprintf(s, sizeof(s), "\"%.18s\"", dr[i].name);
@@ -296,14 +310,14 @@ static void draw_drives(void)
 	draw_flow();
 }
 
+static int prog_on(void);
+
 static void draw_progress(void)
 {
 	int w = W - 48, n;
 
 	fill(24, PY, w, 12, WHITE);
-	if (st != S_COPY && st != S_AGAIN_SRC && st != S_AGAIN_DST &&
-	    !(st == S_NEED_DST && ndrv == 1 && done_ops) &&
-	    !(st == S_CONFIRM && ndrv == 1 && done_ops))
+	if (!prog_on())
 		return;
 	GrRect(win, gc, 24, PY, w, 12);
 	n = (w - 4) * done_ops / (2 * NCH);
@@ -372,6 +386,8 @@ static int on_choice(int x, int y)
 	return 0;
 }
 
+/* the text above the drives: heading, what to do, a note, the welcome's
+ * choice (all below what's above them), and a Nugget Fact if there's room */
 static void draw_text(void)
 {
 	int y;
@@ -382,22 +398,79 @@ static void draw_text(void)
 	GrLine(win, gc, 16, 14 + fh, W - 16, 14 + fh);
 	y = wrap(16, 22 + fh, W - 32, body);
 	if (note[0])
-		wrap(16, y + 4, W - 32, note);
+		y = wrap(16, y + 4, W - 32, note);
 	if (st == S_WELCOME) {
 		CY = y + 6;
 		draw_choice();
+		y = CY + fh + 2;
 	}
+	/* "Nugget Fact:" on a line of its own, the fact under it (room for
+	 * it on two): a little above the drives, or lower if the text above
+	 * runs long, or not at all if there's no room */
+	if (fact >= 0) {
+		int bh = 3 * (fh + 1), fy = DY - 30 - bh;
+
+		if (fy < y + 8)
+			fy = y + 8;
+		if (fy + bh <= DY - 18) {
+			text(16, fy, "Nugget Fact:");
+			text(17, fy, "Nugget Fact:");
+			wrap(16, fy + fh + 1, W - 32, facts[fact]);
+		}
+	}
+}
+
+/* what was last drawn (a sum of it), to draw again only what's changed:
+ * drawing all for every change made the window flash */
+static unsigned long sum_text, sum_drive[2], sum_btn[3], sum_prog;
+
+static unsigned long sum_str(unsigned long h, const char *s)
+{
+	while (s && *s)
+		h = (h ^ (unsigned char)*s++) * 16777619UL;
+	return h * 31 + 7;
+}
+
+static unsigned long text_sum(void)
+{
+	unsigned long h = sum_str(sum_str(sum_str(2166136261UL, head), body), note);
+
+	return h * 31 + (st == S_WELCOME ? want : 0) * 7 + fact;
+}
+
+static unsigned long drive_sum(int i)
+{
+	return sum_str(dr[i].kind * 3 + wants_disk(i), contents(i)) * 31 +
+	       (st == S_COPY) * 5 + src;
+}
+
+static unsigned long btn_sum(int i)
+{
+	return sum_str(i == held, blab[i]);
+}
+
+static int prog_on(void)
+{
+	return st == S_COPY || st == S_AGAIN_SRC || st == S_AGAIN_DST ||
+	       ((st == S_NEED_DST || st == S_CONFIRM) && ndrv == 1 && done_ops);
 }
 
 static void draw_all(void)
 {
+	int i;
+
 	fill(0, 0, W, H, WHITE);
 	draw_text();
 	draw_drives();
 	draw_progress();
-	draw_button(0);
-	draw_button(1);
-	draw_button(2);
+	for (i = 0; i < 3; i++)
+		draw_button(i);
+	sum_text = text_sum();
+	for (i = 0; i < ndrv; i++)
+		sum_drive[i] = drive_sum(i);
+	for (i = 0; i < 3; i++)
+		sum_btn[i] = btn_sum(i);
+	sum_prog = prog_on() * 1000 + done_ops;
 }
 
 static void buttons(const char *left, const char *right)
@@ -410,10 +483,47 @@ static void buttons(const char *left, const char *right)
 
 static void show(void)
 {
-	if (win) {
-		draw_all();
-		GrFlush();
+	unsigned long t;
+	int i, d = 0;
+
+	if (!win)
+		return;
+	if ((t = text_sum()) != sum_text) {
+		sum_text = t;
+		draw_text();
 	}
+	for (i = 0; i < ndrv; i++)
+		if ((t = drive_sum(i)) != sum_drive[i]) {
+			sum_drive[i] = t;
+			draw_drive(i);
+			d = 1;
+		}
+	if (d)
+		draw_flow();
+	for (i = 0; i < 3; i++)
+		if ((t = btn_sum(i)) != sum_btn[i]) {
+			sum_btn[i] = t;
+			draw_button(i);
+		}
+	if ((t = prog_on() * 1000 + done_ops) != sum_prog) {
+		sum_prog = t;
+		draw_progress();
+	}
+	GrFlush();
+}
+
+/* a new Nugget Fact, now and then (not the one shown last) */
+static void next_fact(void)
+{
+	int f;
+
+	if (fact >= 0 && time(NULL) - fact_at < FACT_SECS)
+		return;
+	do
+		f = rand() % NFACTS;
+	while (f == fact);
+	fact = f;
+	fact_at = time(NULL);
 }
 
 /* --- the drives --- */
@@ -566,17 +676,17 @@ static void out(int i, int as_src)
 	struct drive *d = &dr[i];
 
 	if (d->kind == K_COPY)
-		snprintf(note, sizeof(note), "The new disk %d is out: label it \"%s\".", step, what(step));
+		snprintf(note, sizeof(note), "The new disk is out: label it \"%s\".", what(step));
 	else if (as_src && d->kind == K_D1 && step == 1 && (d->has2 ? 2 : 1) != want)
-		snprintf(note, sizeof(note), d->has2 ? "That's disk 1 of the two-disk set, but "
+		snprintf(note, sizeof(note), d->has2 ? "That's Nugget Linux Disk 1 of the two-disk set, but "
 			 "the single disk was chosen." : "That's the single disk, but the two-disk "
 			 "set was chosen.");
 	else if (d->kind == K_D2 && step == 1)
-		snprintf(note, sizeof(note), "Disk 2 is out for now: it's copied after disk 1.");
+		snprintf(note, sizeof(note), "Nugget Linux Disk 2 is out for now: it's copied after Disk 1.");
 	else if (d->kind == K_D1 && step == 2 && ours(i))
-		snprintf(note, sizeof(note), "That's disk 1, which is done. Disk 2 is next.");
+		snprintf(note, sizeof(note), "That's Nugget Linux Disk 1, which is done. Disk 2 is next.");
 	else if (!as_src && ours(i))
-		snprintf(note, sizeof(note), "That's Nugget Linux disk %d of this set: it can't "
+		snprintf(note, sizeof(note), "That's Nugget Linux Disk %d of this set: it can't "
 			 "be written on.", d->kind == K_D1 ? 1 : 2);
 	else if (!as_src && d->locked)
 		snprintf(note, sizeof(note), "That disk is locked. Slide its tab to unlock it, "
@@ -633,7 +743,7 @@ static int target_ok(int t)
 		else
 			snprintf(body, sizeof(body), "The disk in the %s has a different Nugget Linux "
 				 "on it. It will be erased, to put %s on it.", dname(t), what(step));
-		buttons("Eject", "Erase");
+		buttons("Eject", "Install");
 		return 1;
 	}
 	dst = t;
@@ -672,7 +782,7 @@ static void plan(void)
 			snprintf(body, sizeof(body), "Put %s in %s. It's the disk that "
 				 "starts Nugget Linux.", what(1), where());
 		else
-			snprintf(body, sizeof(body), "Put Nugget Linux disk 2 in %s.", where());
+			snprintf(body, sizeof(body), "Put Nugget Linux Disk 2 in %s.", where());
 		buttons(NULL, "Cancel");
 		return;
 	}
@@ -741,8 +851,7 @@ static void begin_read(void)
 static void begin_write(void)
 {
 	writing = 1;
-	if (ndrv == 1)
-		dr[dst].kind = K_COPY;	/* (it reads as disk 1 once part 1 is on) */
+	dr[dst].kind = K_COPY;		/* (shown as the new disk from now) */
 	st = S_COPY;
 	copy_text();
 	show();
@@ -809,9 +918,9 @@ static void disk_done(void)
 		step++;
 		plan();
 		snprintf(note, sizeof(note), "Disk 1 is done: label the new disk \"Nugget Linux "
-			 "disk 1\".");
+			 "Disk 1\".");
 		if (st == S_NEED_SRC && ndrv == 2 && nempty() == 2)
-			snprintf(body, sizeof(body), "Put Nugget Linux disk 2 in either drive, "
+			snprintf(body, sizeof(body), "Put Nugget Linux Disk 2 in either drive, "
 				 "and another blank disk in the other.");
 		return;
 	}
@@ -819,8 +928,8 @@ static void disk_done(void)
 	snprintf(head, sizeof(head), "Nugget Linux is installed");
 	if (ndisks == 2)
 		snprintf(body, sizeof(body), "The new set is ready. Label the disks \"Nugget Linux "
-			 "disk 1\" and \"Nugget Linux disk 2\". To start it, put disk 1 in the "
-			 "internal drive and turn the Mac on; it asks for disk 2.");
+			 "Disk 1\" and \"Nugget Linux Disk 2\". To start it, put Disk 1 in the "
+			 "internal drive and turn the Mac on; it asks for Disk 2.");
 	else
 		snprintf(body, sizeof(body), "The new disk is ready: label it \"Nugget Linux\". "
 			 "To start it, put it in the internal drive and turn the Mac on.");
@@ -1144,7 +1253,7 @@ static void click(int b)
 				eject(dst);
 			plan();
 		}
-	} else if (!strcmp(l, "Erase")) {
+	} else if (!strcmp(l, "Install")) {	/* (onto the disk shown: erased) */
 		dr[dst].erase_ok = 1;
 		if (ndrv == 1 && done_ops)
 			target_ready();
@@ -1192,6 +1301,8 @@ int main(int argc, char **argv)
 	gc = GrNewGC();
 	GrSetGCFont(gc, font);
 	GrSetGCUseBackground(gc, GR_FALSE);
+	srand(time(NULL) ^ getpid());
+	next_fact();
 	/* the drives there are (fd1 only with an external drive), left to us */
 	for (i = 0; i < 2; i++) {
 		devname[7] = '0' + i;
@@ -1234,7 +1345,12 @@ int main(int argc, char **argv)
 		if (st == S_COPY) {		/* (a piece between events) */
 			GrGetNextEventTimeout(&ev, GR_TIMEOUT_POLL);
 			if (ev.type == GR_EVENT_TYPE_TIMEOUT || ev.type == GR_EVENT_TYPE_NONE) {
+				int f = fact;
+
 				copy_piece();
+				next_fact();
+				if (f != fact)
+					show();
 				continue;
 			}
 		} else
@@ -1243,6 +1359,13 @@ int main(int argc, char **argv)
 		case GR_EVENT_TYPE_TIMEOUT:
 			if (st == S_NODRIVE)
 				break;
+			{
+				int f = fact;
+
+				next_fact();
+				if (f != fact)
+					show();
+			}
 			if (st == S_LEAVING) {
 				if (time(NULL) - leaving > 90) {
 					unlink("/tmp/.after-desktop");

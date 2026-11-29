@@ -4078,7 +4078,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..fecd815 100644
+index 3455994..6466ada 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -4126,7 +4126,30 @@ index 3455994..fecd815 100644
  /*
   * Peek at the event queue for the current client to see if there are any
   * outstanding events.  Returns the event at the head of the queue, or
-@@ -411,6 +444,106 @@ IsUnobscuredBySiblings(GR_WINDOW *wp)
+@@ -282,6 +315,12 @@ GrRaiseWindow(GR_WINDOW_ID wid)
+ 	prevwp->siblings = wp->siblings;
+ 	wp->siblings = wp->parent->children;
+ 	wp->parent->children = wp;
++#if NUGGET
++	/* the windows' clipping has changed: the cached clip rects (of the
++	 * window drawn on last, maybe one this now covers) are stale. Without
++	 * this, a window behind went on drawing over the one raised. */
++	clipwp = NULL;
++#endif
+ 
+ 	/*
+ 	 * Finally redraw the window if necessary.
+@@ -347,6 +386,9 @@ GrLowerWindow(GR_WINDOW_ID wid)
+ 	sibwp->siblings = wp;
+ 
+ 	wp->siblings = NULL;
++#if NUGGET
++	clipwp = NULL;		/* (as in GrRaiseWindow) */
++#endif
+ 
+ 	/*
+ 	 * Finally redraw the sibling windows which this window covered
+@@ -411,6 +453,106 @@ IsUnobscuredBySiblings(GR_WINDOW *wp)
  }
  #endif
  
@@ -4233,7 +4256,7 @@ index 3455994..fecd815 100644
  /*
   * Move the window to the specified position relative to its parent.
   */
-@@ -448,8 +581,15 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -448,8 +590,15 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
  	/*
  	 * move algorithms not requiring unmap/map
  	 */
@@ -4250,7 +4273,7 @@ index 3455994..fecd815 100644
  	/* perform screen blit if topmost and mapped - no flicker!*/
  	if (wp->mapped && IsUnobscuredBySiblings(wp)
  		/* temp don't blit in portrait mode, still buggy*/
-@@ -576,7 +716,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
+@@ -576,7 +725,7 @@ GrMoveWindow(GR_WINDOW_ID wid, GR_COORD x, GR_COORD y)
  		return;
  	}
  #endif
@@ -4259,7 +4282,7 @@ index 3455994..fecd815 100644
  	/* perform quick move and expose if topmost and mapped - no blit*/
  	if (wp->mapped && wp == wp->parent->children) {
  		int	oldx = wp->x;
-@@ -1936,6 +2076,16 @@ GrMapWindow(GR_WINDOW_ID wid)
+@@ -1936,6 +2085,16 @@ GrMapWindow(GR_WINDOW_ID wid)
  
  	wp->mapped = GR_TRUE;
  
@@ -4276,7 +4299,7 @@ index 3455994..fecd815 100644
  	GsRealizeWindow(wp, GR_FALSE);
  
  	SERVER_UNLOCK();
-@@ -2625,6 +2775,27 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
+@@ -2625,6 +2784,27 @@ GrRect(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE width,
  
  	SERVER_LOCK();
  
@@ -4304,7 +4327,7 @@ index 3455994..fecd815 100644
  	switch (GsPrepareDrawing(id, gc, &dp)) {
  	case GR_DRAW_TYPE_WINDOW:
  	case GR_DRAW_TYPE_PIXMAP:
-@@ -3001,9 +3172,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -3001,9 +3181,18 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  	}
  
  	if (swp) {
@@ -4323,7 +4346,7 @@ index 3455994..fecd815 100644
  	} else {
  		spp = GsFindPixmap(srcid);
  		if (spp)
-@@ -3055,6 +3235,37 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
+@@ -3055,6 +3244,37 @@ GrCopyArea(GR_DRAW_ID id, GR_GC_ID gc, GR_COORD x, GR_COORD y,
  		}
  	}
  #endif /* DYNAMICREGIONS*/
@@ -4361,7 +4384,7 @@ index 3455994..fecd815 100644
  
  	if (op == MWROP_USE_GC_MODE) {
  		GR_GC *gcp = GsFindGC(gc);
-@@ -3395,6 +3606,9 @@ GrInjectPointerEvent(GR_COORD x, GR_COORD y, int button, int visible)
+@@ -3395,6 +3615,9 @@ GrInjectPointerEvent(GR_COORD x, GR_COORD y, int button, int visible)
  	SERVER_UNLOCK();
  }
  
@@ -4371,7 +4394,7 @@ index 3455994..fecd815 100644
  void
  GrInjectKeyboardEvent(GR_WINDOW_ID wid, GR_KEY keyvalue, GR_KEYMOD modifiers,
  	GR_SCANCODE scancode, GR_BOOL pressed)
-@@ -3472,8 +3686,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
+@@ -3472,8 +3695,24 @@ GrSetWMProperties(GR_WINDOW_ID wid, GR_WM_PROPERTIES *props)
  				memcpy(wp->title, props->title, tl);
  		}
  		

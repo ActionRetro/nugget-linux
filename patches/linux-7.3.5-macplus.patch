@@ -5942,12 +5942,130 @@ index 0b17c8781..fd4a343b4 100644
  # the test framebuffer is last
 +obj-$(CONFIG_FB_MACPLUS)         += macplusfb.o
  obj-$(CONFIG_FB_VIRTUAL)          += vfb.o
+diff --git a/drivers/video/fbdev/core/bitblit.c b/drivers/video/fbdev/core/bitblit.c
+index 323a9e79a..1c13e4bf3 100644
+--- a/drivers/video/fbdev/core/bitblit.c
++++ b/drivers/video/fbdev/core/bitblit.c
+@@ -147,6 +147,67 @@ static inline void bit_putcs_unaligned(struct vc_data *vc,
+ 
+ }
+ 
++/*
++ * A 1-bit screen in ordinary RAM (the Mac Plus's) and a font under 8 pixels
++ * wide (its 6x11): each glyph's rows shifted straight onto the screen, not
++ * padded into a string image a glyph at a time and that image then copied
++ * onto the screen -- half the work, the console's text about twice as fast.
++ * False: not such a screen, the usual way then.
++ */
++static bool bit_putcs_direct(struct vc_data *vc, struct fb_info *info,
++			     const unsigned short *s, int count, int yy, int xx,
++			     int fg, int bg, u32 attribute, u8 *buf)
++{
++	u32 fw = vc->vc_font.width, h = vc->vc_font.height;
++	u32 pitch = info->fix.line_length, x = xx * fw, y = yy * h;
++	u16 charmask = vc->vc_hi_font_mask ? 0x1ff : 0xff;
++	unsigned int charcnt = vc->vc_font.charcount;
++	u8 fgm = (fg & 1) ? 0xff : 0, bgm = (bg & 1) ? 0xff : 0;
++	u8 cm = (u8)(0xff << (8 - fw));		/* a glyph row's bits: the top fw */
++	u8 *row;
++
++	if (info->var.bits_per_pixel != 1 || !(info->flags & FBINFO_READS_FAST) ||
++	    !info->screen_buffer || fw >= 8 || y + h > info->var.yres)
++		return false;
++	row = (u8 *)info->screen_buffer + y * pitch;
++	while (count-- > 0 && x + fw <= info->var.xres) {
++		u16 ch = scr_readw(s++) & charmask;
++		unsigned int sh = 8 - (x & 7), i;
++		u16 m = (u16)cm << sh;		/* where it goes, in 2 bytes */
++		u8 mh = m >> 8, ml = m, nmh = ~mh, nml = ~ml;
++		u8 *d = row + x / 8;
++		const u8 *src;
++
++		if (ch >= charcnt)
++			ch = 0;
++		/* (16 bits by 16: the 68000's own multiply, not __mulsi3) */
++		src = vc->vc_font.data + (u32)(u16)ch * (u16)h;
++		if (attribute) {
++			update_attr(buf, src, attribute, vc);
++			src = buf;
++		}
++		/* a row's bits: the glyph's, inverted (white on black), or
++		 * all fg (fg == bg) */
++		if (!ml) {			/* within one byte */
++			for (i = 0; i < h; i++, d += pitch) {
++				u8 g = fgm == bgm ? fgm : src[i] ^ bgm;
++
++				*d = (*d & nmh) | (((u16)g << sh >> 8) & mh);
++			}
++		} else {
++			for (i = 0; i < h; i++, d += pitch) {
++				u8 g = fgm == bgm ? fgm : src[i] ^ bgm;
++				u16 v = (u16)g << sh;
++
++				d[0] = (d[0] & nmh) | ((v >> 8) & mh);
++				d[1] = (d[1] & nml) | (v & ml);
++			}
++		}
++		x += fw;
++	}
++	return true;
++}
++
+ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+ 		      const unsigned short *s, int count, int yy, int xx,
+ 		      int fg, int bg)
+@@ -181,6 +242,9 @@ static void bit_putcs(struct vc_data *vc, struct fb_info *info,
+ 			return;
+ 	}
+ 
++	if (bit_putcs_direct(vc, info, s, count, yy, xx, fg, bg, attribute, buf))
++		count = 0;
++
+ 	while (count) {
+ 		if (count > maxcnt)
+ 			cnt = maxcnt;
+diff --git a/drivers/video/fbdev/core/fbcon.c b/drivers/video/fbdev/core/fbcon.c
+index 9a5d50d69..d7d0f241e 100644
+--- a/drivers/video/fbdev/core/fbcon.c
++++ b/drivers/video/fbdev/core/fbcon.c
+@@ -1858,6 +1858,18 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
+ 			count = vc->vc_rows;
+ 		switch (fb_scrollmode(p)) {
+ 		case SCROLL_MOVE:
++			/*
++			 * A screen in ordinary RAM (the Mac Plus's): one block
++			 * move, as SCROLL_PAN_MOVE does, not the text compared
++			 * a character at a time and moved in runs. The VT
++			 * moves its own copy of the text (false).
++			 */
++			if (info->flags & FBINFO_READS_FAST) {
++				fbcon_bmove(vc, t + count, 0, t, 0,
++					    b - t - count, vc->vc_cols);
++				__fbcon_clear(vc, b - count, 0, count, vc->vc_cols);
++				break;
++			}
+ 			fbcon_redraw_blit(vc, info, p, t, b - t - count,
+ 				     count);
+ 			__fbcon_clear(vc, b - count, 0, count, vc->vc_cols);
+@@ -1946,6 +1958,12 @@ static bool fbcon_scroll(struct vc_data *vc, unsigned int t, unsigned int b,
+ 			count = vc->vc_rows;
+ 		switch (fb_scrollmode(p)) {
+ 		case SCROLL_MOVE:
++			if (info->flags & FBINFO_READS_FAST) {	/* (as above) */
++				fbcon_bmove(vc, t, 0, t + count, 0,
++					    b - t - count, vc->vc_cols);
++				__fbcon_clear(vc, t, 0, count, vc->vc_cols);
++				break;
++			}
+ 			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
+ 				     -count);
+ 			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..c9270d30b
+index 000000000..2217f53d9
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,244 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -6007,11 +6125,137 @@ index 000000000..c9270d30b
 +	return 0;
 +}
 +
++/*
++ * The console's drawing, for this screen. The generic sys_imageblit draws a
++ * 1-bit image onto a 1-bit screen a pixel at a time when it isn't 32-bit
++ * aligned -- always, with the 6-pixel font -- and sys_copyarea moves bits
++ * with masks and shifts per long. These move bytes: about three times
++ * faster text on the console.
++ */
++
++/* w bits from s (MSB first, from its bit 0) into the row d from bit 'bit':
++ * each a bit of fg where s has a 1, of bg where a 0 (fgm, bgm: 0 or 0xff) */
++static void mono_bits(u8 *d, unsigned int bit, const u8 *s, unsigned int w,
++		      u8 fgm, u8 bgm)
++{
++	unsigned int sp = 0;
++
++	if (!bit && fgm == 0xff && !bgm) {	/* the usual: byte aligned, as is */
++		for (; w >= 8; w -= 8)
++			*d++ = *s++;
++		if (w) {
++			u8 m = 0xff << (8 - w);
++
++			*d = (*d & ~m) | (*s & m);
++		}
++		return;
++	}
++	while (w) {
++		unsigned int n = 8 - bit, i = sp >> 3, o = sp & 7;
++		u8 v, m;
++
++		if (n > w)
++			n = w;
++		/* the next n bits of s, at the top of v */
++		v = s[i] << o;
++		if (o + n > 8)
++			v |= s[i + 1] >> (8 - o);
++		v = (v & fgm) | (~v & bgm);
++		m = (u8)(0xff << (8 - n)) >> bit;
++		*d = (*d & ~m) | ((v >> bit) & m);
++		d++;
++		bit = 0;
++		sp += n;
++		w -= n;
++	}
++}
++
++static void macplusfb_imageblit(struct fb_info *info, const struct fb_image *image)
++{
++	unsigned int y, pitch = (image->width + 7) / 8, bit = image->dx & 7;
++	u8 fgm = (image->fg_color & 1) ? 0xff : 0, bgm = (image->bg_color & 1) ? 0xff : 0;
++	u8 *d = (u8 *)info->screen_buffer + image->dy * 64 + image->dx / 8;
++	const u8 *s = (const u8 *)image->data;
++
++	if (image->depth != 1 || image->dx + image->width > 512 ||
++	    image->dy + image->height > 342) {
++		sys_imageblit(info, image);
++		return;
++	}
++	for (y = 0; y < image->height; y++, d += 64, s += pitch)
++		mono_bits(d, bit, s, image->width, fgm, bgm);
++}
++
++/*
++ * Whole rows of the screen moved up (to a lower address), n bytes, a
++ * multiple of 32: 32 at a time through eight registers (movem), about
++ * twice as fast as a long at a time.
++ */
++static void rows_up(u8 *d, const u8 *s, unsigned int n)
++{
++	n /= 32;
++	asm volatile("1:	movem.l (%1)+,%%d0-%%d6/%%a2\n"
++		     "	movem.l %%d0-%%d6/%%a2,(%0)\n"
++		     "	lea 32(%0),%0\n"
++		     "	subq.l #1,%2\n"
++		     "	jne 1b"
++		     : "+a" (d), "+a" (s), "+d" (n)
++		     :
++		     : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "a2", "memory", "cc");
++}
++
++static void macplusfb_copyarea(struct fb_info *info, const struct fb_copyarea *a)
++{
++	u8 *base = info->screen_buffer;
++	/* bytes x0 (from bit dx & 7: lm) to xe, and xe's first bits (rm) */
++	unsigned int x0 = a->dx / 8, xe = (a->dx + a->width) / 8, y;
++	u8 lm = 0xff >> (a->dx & 7), rm = (u8)(0xff << (8 - ((a->dx + a->width) & 7)));
++
++	if (a->dx != a->sx || !a->width || a->dx + a->width > 512 ||
++	    a->sy + a->height > 342 || a->dy + a->height > 342) {
++		sys_copyarea(info, a);	/* (moving sideways: not the console's) */
++		return;
++	}
++	/*
++	 * Whole rows: in one. The console's (85 columns of 6 pixels) end 2
++	 * pixels short of the right edge, on a strip it never draws in (black
++	 * from the start), so its rows count as whole too.
++	 */
++	if (a->dx == 0 && a->width >= 510) {
++		if (a->dy < a->sy)
++			rows_up(base + a->dy * 64, base + a->sy * 64, a->height * 64);
++		else
++			memmove(base + a->dy * 64, base + a->sy * 64, a->height * 64);
++		return;
++	}
++	for (y = 0; y < a->height; y++) {
++		/* top down when moving up, else bottom up (they may overlap) */
++		unsigned int r = a->dy <= a->sy ? y : a->height - 1 - y, i = x0;
++		u8 *d = base + (a->dy + r) * 64, *s = base + (a->sy + r) * 64, m;
++
++		if (x0 == xe) {		/* all within one byte */
++			m = lm & rm;
++			d[x0] = (d[x0] & ~m) | (s[x0] & m);
++			continue;
++		}
++		if (lm != 0xff) {
++			d[i] = (d[i] & ~lm) | (s[i] & lm);
++			i++;
++		}
++		if (xe > i)
++			memmove(d + i, s + i, xe - i);
++		if (rm)
++			d[xe] = (d[xe] & ~rm) | (s[xe] & rm);
++	}
++}
++
 +static const struct fb_ops macplusfb_ops = {
 +	.owner		= THIS_MODULE,
 +	__FB_DEFAULT_SYSMEM_OPS_RDWR,
 +	.fb_check_var	= macplusfb_check_var,
-+	__FB_DEFAULT_SYSMEM_OPS_DRAW,
++	.fb_fillrect	= sys_fillrect,
++	.fb_copyarea	= macplusfb_copyarea,
++	.fb_imageblit	= macplusfb_imageblit,
 +	.fb_mmap	= macplusfb_mmap,
 +};
 +
