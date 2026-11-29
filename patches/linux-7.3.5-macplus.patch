@@ -28,10 +28,10 @@ index 000000000..47d4f25f2
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..b9020ee87
+index 000000000..38ba86440
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,358 @@
+@@ -0,0 +1,426 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -49,6 +49,8 @@ index 000000000..b9020ee87
 +#include <linux/math64.h>
 +#include <linux/sched/clock.h>
 +#include <linux/jiffies.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
 +#include <asm/machdep.h>
 +#include <asm/irq_regs.h>
 +#include <asm/macplus.h>
@@ -193,7 +195,7 @@ index 000000000..b9020ee87
 +#define RTC_ENB		0x04
 +#define RTC_OFFSET	2082844800U	/* seconds from 1904 to 1970 */
 +
-+static void __init rtc_send(u8 data)
++static void rtc_send(u8 data)
 +{
 +	u8 reg = VIA_ORB & ~(RTC_CLK | RTC_DATA);
 +	int i;
@@ -206,7 +208,7 @@ index 000000000..b9020ee87
 +	}
 +}
 +
-+static u8 __init rtc_recv(void)
++static u8 rtc_recv(void)
 +{
 +	u8 reg = VIA_ORB & ~RTC_CLK, data = 0;
 +	int i;
@@ -222,7 +224,7 @@ index 000000000..b9020ee87
 +}
 +
 +/* byte n (0 = least significant) of the seconds count */
-+static u8 __init rtc_read_sec(int n)
++static u8 rtc_read_sec(int n)
 +{
 +	unsigned short sr = macplus_hard_irq_save();
 +	u8 v;
@@ -235,6 +237,71 @@ index 000000000..b9020ee87
 +	macplus_hard_irq_restore(sr);
 +	return v;
 +}
++
++/* a command and its data byte: a write */
++static void rtc_write(u8 cmd, u8 data)
++{
++	unsigned short sr = macplus_hard_irq_save();
++
++	VIA_DDRB |= RTC_DATA | RTC_CLK | RTC_ENB;
++	VIA_ORB = (VIA_ORB | RTC_CLK) & ~RTC_ENB;
++	rtc_send(cmd);
++	rtc_send(data);
++	VIA_ORB |= RTC_ENB;
++	macplus_hard_irq_restore(sr);
++}
++
++/*
++ * /proc/macplus_rtc: a Unix time written to it sets the system time and
++ * the clock chip (the desktop's Settings); read, it's the chip's time.
++ * The chip's write-protect register (13) is cleared for a write (0x55)
++ * and set again after (0xd5).
++ */
++static ssize_t rtc_proc_write(struct file *f, const char __user *buf,
++			      size_t n, loff_t *pos)
++{
++	char s[16];
++	unsigned long long t;
++	struct timespec64 ts;
++	u32 secs;
++	int i;
++
++	if (n >= sizeof(s))
++		return -EINVAL;
++	if (copy_from_user(s, buf, n))
++		return -EFAULT;
++	s[n] = 0;
++	if (kstrtoull(strim(s), 10, &t) || t > 0xffffffffULL - RTC_OFFSET)
++		return -EINVAL;
++	ts.tv_sec = t;
++	ts.tv_nsec = 0;
++	do_settimeofday64(&ts);
++	secs = t + RTC_OFFSET;
++	rtc_write(0x35, 0x55);
++	for (i = 0; i < 4; i++)
++		rtc_write(0x01 | (i << 2), secs >> (8 * i));
++	rtc_write(0x35, 0xd5);
++	return n;
++}
++
++/* reading it: what the chip holds, as a Unix time */
++static ssize_t rtc_proc_read(struct file *f, char __user *buf, size_t n,
++			     loff_t *pos)
++{
++	char s[16];
++	u32 secs = 0;
++	int i;
++
++	for (i = 3; i >= 0; i--)
++		secs = (secs << 8) | rtc_read_sec(i);
++	i = scnprintf(s, sizeof(s), "%u\n", secs - RTC_OFFSET);
++	return simple_read_from_buffer(buf, n, pos, s, i);
++}
++
++static const struct proc_ops rtc_proc_ops = {
++	.proc_read = rtc_proc_read,
++	.proc_write = rtc_proc_write,
++};
 +
 +/* The system time from the clock chip, once at boot. */
 +static int __init macplus_rtc_init(void)
@@ -252,6 +319,7 @@ index 000000000..b9020ee87
 +			break;
 +		last = secs;
 +	}
++	proc_create("macplus_rtc", 0600, NULL, &rtc_proc_ops);
 +	if (secs < RTC_OFFSET) {
 +		pr_info("macplus: clock chip not set\n");
 +		return 0;
