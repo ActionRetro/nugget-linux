@@ -69,3 +69,5 @@ mame/error.log
 /lisa/*.dc42
 /lisa/mame/snap/
 /lisa/rom/
+/lisa/build/
+/lisa/mame/nvram/

@@ -23,6 +23,16 @@ def checksum(b):
     return s
 
 
+def write(path, data, tags):
+    """data (800 sectors' worth) and tags as a DiskCopy 4.2 image"""
+    name = b'Nugget Lisa'
+    hdr = bytes([len(name)]) + name.ljust(63, b'\0')
+    # (the tag checksum skips the first sector's 12 tag bytes)
+    hdr += struct.pack('>IIIIBBH', len(data), len(tags), checksum(data),
+                       checksum(tags[12:]), 0, 0x02, 0x0100)
+    open(path, 'wb').write(hdr + data + tags)
+
+
 def main():
     boot = open(sys.argv[1], 'rb').read()
     if len(boot) > DATA:
@@ -35,12 +45,8 @@ def main():
         sys.exit('payload: %d bytes, more than the disk' % len(payload))
     data[DATA:DATA + len(payload)] = payload
     tags[4:6] = b'\xaa\xaa'                  # the boot block
-    name = b'Nugget Lisa'
-    hdr = bytes([len(name)]) + name.ljust(63, b'\0')
-    # (the tag checksum skips the first sector's 12 tag bytes)
-    hdr += struct.pack('>IIIIBBH', len(data), len(tags), checksum(data),
-                       checksum(tags[12:]), 0, 0x02, 0x0100)
-    open(sys.argv[2], 'wb').write(hdr + data + tags)
+    write(sys.argv[2], data, tags)
 
 
-main()
+if __name__ == '__main__':
+    main()

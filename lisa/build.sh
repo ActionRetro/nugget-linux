@@ -1,0 +1,46 @@
+#!/bin/bash
+# Runs in the macplus-build container (lisa/ at /lisa): builds the boot
+# block, stage 2 and the test kernel's stream into /lisa/build. The kernel
+# headers stage 2's zlib needs come from the Plus kernel's build tree.
+set -e
+cd /lisa
+P=m68k-macplus-uclinux-uclibc-
+K=/src/linux
+KO=/home/build/work/kbuild
+B=/lisa/build
+mkdir -p $B /tmp/li
+
+${P}gcc -m68000 -c -o /tmp/li/boot.o boot.S
+${P}ld -Ttext=0x20000 --oformat binary -o $B/boot.bin /tmp/li/boot.o
+echo "boot.bin: $(stat -c %s $B/boot.bin) bytes (max 512)"
+
+${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
+  -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
+  -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
+  -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
+  -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \
+  -c -o /tmp/li/stage2.o stage2.c
+${P}ld -T stage2.ld -o /tmp/li/stage2.elf /tmp/li/stage2.o $(${P}gcc -print-libgcc-file-name)
+${P}objcopy -O binary /tmp/li/stage2.elf $B/stage2.bin
+end=$(${P}nm /tmp/li/stage2.elf | awk '/ _end$/{print $1}')
+echo "stage2: $(stat -c %s $B/stage2.bin) bytes, ends at 0x$end (limit 0x1E4000)"
+[ $((0x$end)) -le $((0x1E4000)) ] || { echo "stage 2 too big"; exit 1; }
+
+# the test kernel: 200 KB of random bytes (incompressible: they spread
+# over most of the disk) and their sum
+head -c 204800 /dev/urandom > $B/testdata.bin
+python3 -c "
+import struct
+d = open('$B/testdata.bin', 'rb').read()
+s = 0
+for i in range(0, len(d), 4):
+    s = (s + struct.unpack('>I', d[i:i + 4])[0]) & 0xffffffff
+    s = (s << 1 | s >> 31) & 0xffffffff
+open('$B/testsum.bin', 'wb').write(struct.pack('>I', s))"
+${P}gcc -m68000 -c -o /tmp/li/testkern.o testkern.S
+${P}ld -Ttext=0x1000 --oformat binary -o $B/testkern.bin /tmp/li/testkern.o
+size=$(stat -c %s $B/testkern.bin)
+{ gzip -9 -n -c $B/testkern.bin
+  printf "$(printf '\\%03o' $((size >> 24 & 255)) $((size >> 16 & 255)) $((size >> 8 & 255)) $((size & 255)))"
+} > $B/stream-test.bin
+echo "test kernel: $size bytes -> $(stat -c %s $B/stream-test.bin)"
