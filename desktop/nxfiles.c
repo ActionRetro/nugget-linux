@@ -3330,12 +3330,23 @@ static void redraw_menu(void)
 		draw_mitem(i, i == menu_hot);
 }
 
+/*
+ * While a menu's open, an invisible window over everything else (below
+ * the menu bar and the menu): a click anywhere but on them -- the desktop,
+ * a program's window -- closes the menu and does nothing else, as on the
+ * Mac. It takes only presses: the mouse's moves go on to the root, where
+ * the menu bar watches them (to go from menu to menu).
+ */
+static GR_WINDOW_ID menu_catch;
+
 static void close_menu(void)
 {
 	if (menu_wid) {
 		GrUnmapWindow(menu_wid);
 		GrSelectEvents(GR_ROOT_WINDOW_ID, 0);
 	}
+	if (menu_catch)
+		GrUnmapWindow(menu_catch);
 	menu_wid = 0;
 	if (menu_open >= 0)
 		draw_title(menu_open, 0);
@@ -3379,6 +3390,13 @@ static void open_menu(int which)
 		GrResizeWindow(menu_win, menu_w, menu_h);
 	}
 	menu_wid = menu_win;
+	if (!menu_catch) {
+		menu_catch = GrNewInputWindow(GR_ROOT_WINDOW_ID, 0, 0, 512, 342);
+		GrSelectEvents(menu_catch, GR_EVENT_MASK_BUTTON_DOWN);
+	}
+	GrMapWindow(menu_catch);
+	GrRaiseWindow(menu_catch);
+	GrRaiseWindow(bar_wid);
 	GrMapWindow(menu_wid);
 	GrRaiseWindow(menu_wid);
 	/* drawn now, not on its exposure (which comes too: menu_fresh) */
@@ -3511,6 +3529,10 @@ static int bar_event(GR_EVENT *ev)
 		GR_EVENT_BUTTON *b = &ev->button;
 		int t;
 
+		if (menu_catch && b->wid == menu_catch) {	/* outside it */
+			close_menu();
+			return 1;
+		}
 		if (b->wid != bar_wid && (!menu_wid || b->wid != menu_wid)) {
 			if (menu_open >= 0)
 				close_menu();	/* a click elsewhere */
