@@ -52,6 +52,9 @@ APP(about)
 #ifdef HAVE_nuginstall
 APP(nuginstall)
 #endif
+#ifdef HAVE_wallpaper
+APP(wallpaper)
+#endif
 
 /* by the names they're run as: /bin's, and /apps' (any case) */
 static const struct {
@@ -93,6 +96,9 @@ static const struct {
 #endif
 #ifdef HAVE_nuginstall
 	{ "nuginstall", "nuggetinstall", nuginstall_main },
+#endif
+#ifdef HAVE_wallpaper
+	{ "wallpaper", NULL, wallpaper_main },
 #endif
 };
 

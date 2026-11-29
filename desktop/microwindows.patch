@@ -1,5 +1,5 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..5c0a7d9 100644
+index 84538cc..627b8da 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
 @@ -11,6 +11,15 @@
@@ -199,7 +199,7 @@ index 84538cc..5c0a7d9 100644
              case GR_EVENT_TYPE_CLOSE_REQ:
                  GrClose();
                  return 0;
-@@ -198,46 +304,44 @@ int main(int argc, char **argv) {
+@@ -198,46 +304,45 @@ int main(int argc, char **argv) {
  
  /* ========================= UI DRAWING ========================= */
  
@@ -260,7 +260,8 @@ index 84538cc..5c0a7d9 100644
 +    GrRect(win, gc_border, rc->x, rc->y, rc->width, rc->height);
 +    if (lbl) {
 +        GrGetGCTextSize(gc_text, lbl, strlen(lbl), GR_TFTOP, &tw, &th, &tb);
-+        GrText(win, gc_text, rc->x + rc->width/2 - tw/2, rc->y + rc->height/2 - 6,
++        /* (th: the font's height; its capitals in the middle of the key) */
++        GrText(win, gc_text, rc->x + rc->width/2 - tw/2, rc->y + (rc->height - th)/2,
 +               lbl, strlen(lbl), GR_TFTOP);
      }
 +}
@@ -277,7 +278,7 @@ index 84538cc..5c0a7d9 100644
      GrFlush();
  }
  
-@@ -340,7 +444,7 @@ static void apply_pending(double val) {
+@@ -340,7 +445,7 @@ static void apply_pending(double val) {
              pending_op = 0;
              entering = 0;
              dot_entered = 0;
@@ -610,10 +611,20 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..7cf2f4d 100755
+index 70ef4c7..2eba7c9 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
-@@ -66,19 +66,33 @@
+@@ -54,6 +54,9 @@
+ #include <string.h>
+ #define MWINCLUDECOLORS
+ #include "nano-X.h"
++#if NUGGET
++#include "romcursor.h"
++#endif
+ #include "nxterm.h"
+ #include "uni_std.h"
+ 
+@@ -66,19 +69,33 @@
  #include <sys/stat.h>
  #include <sys/types.h>
  #include <termios.h>
@@ -647,7 +658,7 @@ index 70ef4c7..7cf2f4d 100755
  #define stdforeground BLACK
  #define stdbackground LTGRAY
  //#define stdbackground GR_COLOR_GAINSBORO
-@@ -96,6 +110,110 @@ GR_SCREEN_INFO si;              /* screen info */
+@@ -96,6 +113,110 @@ GR_SCREEN_INFO si;              /* screen info */
  GR_FONT_INFO fi;                /* Font Info */
  
  #define fonh fi.height
@@ -758,7 +769,7 @@ index 70ef4c7..7cf2f4d 100755
  #define fonw fi.maxwidth
  
  GR_WINDOW_INFO wi;
-@@ -156,6 +274,11 @@ void    usage(void);
+@@ -156,6 +277,11 @@ void    usage(void);
  int     do_special_key(unsigned char *buffer, int key, int modifiers);
  int     do_special_key_ansi(unsigned char *buffer, int key, int modifiers);
  void    pos_xaxis(int c);       /* cursor position x axis for ansi */
@@ -770,7 +781,7 @@ index 70ef4c7..7cf2f4d 100755
  void    pos_yaxis(int c);       /* cursor position x axis for ansi */
  void    rendition(int escvalue);
  
-@@ -200,7 +323,11 @@ void
+@@ -200,7 +326,11 @@ void
  show_cursor(void)
  {
      GrSetGCMode(gc1, GR_MODE_XOR);
@@ -782,7 +793,7 @@ index 70ef4c7..7cf2f4d 100755
      GrFillRect(w1, gc1, curx * fonw, cury * fonh + 1, fonw, fonh - 1);
      GrSetGCForeground(gc1, gi.foreground);
      GrSetGCMode(gc1, GR_MODE_COPY);
-@@ -224,6 +351,64 @@ hide_cursor(void)
+@@ -224,6 +354,64 @@ hide_cursor(void)
      }
  }
  
@@ -847,7 +858,7 @@ index 70ef4c7..7cf2f4d 100755
  void
  vscrollup(int lines)
  {
-@@ -510,6 +695,7 @@ esc1(unsigned char c)
+@@ -510,6 +698,7 @@ esc1(unsigned char c)
  void
  pos_xaxis(int c)
  {
@@ -855,7 +866,7 @@ index 70ef4c7..7cf2f4d 100755
      curx = c & colmask;
      if (curx >= col)
          curx = col - 1;
-@@ -520,6 +706,7 @@ pos_xaxis(int c)
+@@ -520,6 +709,7 @@ pos_xaxis(int c)
  void
  pos_yaxis(int c)
  {
@@ -863,7 +874,7 @@ index 70ef4c7..7cf2f4d 100755
      cury = c & rowmask;
      if (cury >= scrollbottom)
          cury = scrollbottom - 1;
-@@ -1065,6 +1252,7 @@ esc0(unsigned char c)
+@@ -1065,6 +1255,7 @@ esc0(unsigned char c)
  
      case 27:                   /* escape */
          sflush();
@@ -871,7 +882,7 @@ index 70ef4c7..7cf2f4d 100755
          semicolonflag = 0;
          escstate = 1;
          break;
-@@ -1073,16 +1261,21 @@ esc0(unsigned char c)
+@@ -1073,16 +1264,21 @@ esc0(unsigned char c)
          break;
  
      default:                   /* any printable char */
@@ -900,7 +911,7 @@ index 70ef4c7..7cf2f4d 100755
          }
          break;
      }
-@@ -1143,9 +1336,193 @@ init(void)
+@@ -1143,9 +1339,193 @@ init(void)
      escstate = 0;
  }
  
@@ -1094,7 +1105,7 @@ index 70ef4c7..7cf2f4d 100755
  void
  term(void)
  {
-@@ -1161,10 +1538,46 @@ term(void)
+@@ -1161,10 +1541,46 @@ term(void)
          write(termfd, startprogram, strlen(startprogram));
          write(termfd, "\r", 1);
      }
@@ -1142,7 +1153,7 @@ index 70ef4c7..7cf2f4d 100755
          GrGetNextEvent(&wevent);
  
          switch (wevent.type) {
-@@ -1176,6 +1589,25 @@ term(void)
+@@ -1176,6 +1592,25 @@ term(void)
          case GR_EVENT_TYPE_KEY_DOWN:
              /* deal with special keys */
              kp = (GR_EVENT_KEYSTROKE *) & wevent;
@@ -1168,7 +1179,7 @@ index 70ef4c7..7cf2f4d 100755
              if (kp->ch & MWKEY_NONASCII_MASK)
                  if (termtype == ANSI) {
                      bufflen = do_special_key_ansi(buf, kp->ch, kp->modifiers);
-@@ -1205,6 +1637,10 @@ term(void)
+@@ -1205,6 +1640,10 @@ term(void)
               */
              if (wevent.update.utype == GR_UPDATE_UNMAPTEMP)
                  hide_cursor();
@@ -1179,7 +1190,7 @@ index 70ef4c7..7cf2f4d 100755
              break;
  
          case GR_EVENT_TYPE_EXPOSURE:
-@@ -1214,11 +1650,51 @@ term(void)
+@@ -1214,11 +1653,51 @@ term(void)
              }
              break;
  
@@ -1231,7 +1242,7 @@ index 70ef4c7..7cf2f4d 100755
                  for (l = 0; l < in; l++) {
                      printc(buf[l]);
                  }
-@@ -1618,12 +2094,34 @@ sigpipe(int sig)
+@@ -1618,12 +2097,34 @@ sigpipe(int sig)
      _exit(sig);
  }
  
@@ -1266,7 +1277,7 @@ index 70ef4c7..7cf2f4d 100755
  
  static void
  sigquit(int sig)
-@@ -1687,6 +2185,12 @@ main(int argc, char **argv)
+@@ -1687,6 +2188,12 @@ main(int argc, char **argv)
      }
  #endif
  
@@ -1279,7 +1290,7 @@ index 70ef4c7..7cf2f4d 100755
      if (GrOpen() < 0) {
          GrError("cannot open graphics\n");
          exit(1);
-@@ -1704,13 +2208,26 @@ main(int argc, char **argv)
+@@ -1704,13 +2211,26 @@ main(int argc, char **argv)
      GrGetFontInfo(regFont, &fi);
      winw = col * fi.maxwidth;
      winh = row * fi.height;
@@ -1306,7 +1317,18 @@ index 70ef4c7..7cf2f4d 100755
      GrMapWindow(w1);
  
      gc1 = GrNewGC();
-@@ -1763,13 +2280,19 @@ main(int argc, char **argv)
+@@ -1736,6 +2256,10 @@ main(int argc, char **argv)
+     bitmap1bg[5] = MASK7(_, _, X, X, X, _, _);
+     bitmap1bg[6] = MASK7(_, X, X, X, X, X, _);
+ 
++#if NUGGET
++    c1 = rom_cursor(ROMC_IBEAM);	/* the Mac Plus ROM's I-beam (romcursor.h) */
++    if (!c1)
++#endif
+     c1 = GrNewCursor(7, 7, 3, 3, stdforeground, stdbackground, bitmap1fg, bitmap1bg);
+     GrSetWindowCursor(w1, c1);
+     GrSetGCForeground(gc1, stdforeground);
+@@ -1763,13 +2287,19 @@ main(int argc, char **argv)
       * everything seems to work correctly...). Unlike putenv(), setenv()
       * allocates also the given string not just a pointer.
       */
@@ -1326,7 +1348,7 @@ index 70ef4c7..7cf2f4d 100755
      termfd = term_init();       /* create pty */
      if (termfd < 0) {
          GrClose();
-@@ -1780,6 +2303,9 @@ main(int argc, char **argv)
+@@ -1780,6 +2310,9 @@ main(int argc, char **argv)
      mysignal(SIGQUIT, sigquit);
      mysignal(SIGPIPE, sigpipe);
      mysignal(SIGCHLD, sigchild);
@@ -1336,7 +1358,7 @@ index 70ef4c7..7cf2f4d 100755
      mysignal(SIGINT, SIG_IGN);
  #ifdef SIGTTOU
      signal(SIGTTOU, SIG_IGN);   /* just in case we're started in the
-@@ -1802,7 +2328,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
+@@ -1802,7 +2335,8 @@ char   *nargv[2] = {"/bin/sh", NULL};
  
  #endif
  
@@ -1346,7 +1368,7 @@ index 70ef4c7..7cf2f4d 100755
  int 
  term_init(void)
  {
-@@ -1813,14 +2340,23 @@ term_init(void)
+@@ -1813,14 +2347,23 @@ term_init(void)
  
  again:
      strcpy(pty_name, "/dev/ptyp");      /* master side (PTY) /dev/ptyp0 = 2,8 */
@@ -1371,7 +1393,7 @@ index 70ef4c7..7cf2f4d 100755
          GrError("No processes\n");
          return -1;
      }
-@@ -1832,14 +2368,14 @@ again:
+@@ -1832,14 +2375,14 @@ again:
          pty_name[5] = 't';      /* slave side (TTY) /dev/ttyp0 = 4,8 */
          if ((tfd = open(pty_name, O_RDWR)) < 0) {
              GrError("Can't open %s\n", pty_name);
@@ -1755,6 +1777,165 @@ index 818c99e..9f8b161 100644
  	NULL,		/* BlitBlendMaskAlphaByte*/
  	NULL,		/* BlitCopyRGBA8888*/
  	NULL,		/* BlitSrcOverRGBA8888*/
+diff --git a/src/drivers/genfont.c b/src/drivers/genfont.c
+index c2e630b..5c9bd96 100644
+--- a/src/drivers/genfont.c
++++ b/src/drivers/genfont.c
+@@ -12,6 +12,7 @@
+  * supported, with fixed pitch structure allowing much smaller
+  * font files.
+  */
++#include <string.h>
+ #include <stdio.h>
+ #include "device.h"
+ #include "genfont.h"
+@@ -88,6 +89,138 @@ MWFONTPROCS mwfontprocs = {
+  * format for use by the .fnt loader using the fonts/convbdf.c program.
+  */
+ 
++#if NUGGET
++/*
++ * The system font: Chicago 12, the Mac Plus ROM's own (its only font: FONT
++ * 12 in the ROM's resources). Its printable ASCII glyphs are copied out of
++ * the ROM's strike when the first font's made (nx_chicago_load), a word a
++ * row: ~3 KB, against FreeSansSerif's 6 KB in the server and 6 KB more in
++ * the root filesystem, which is held in RAM. No such font in the ROM: the
++ * fixed font in its place.
++ */
++#define ROM_BASE	((const unsigned char *)0x400000)
++#define ROM_SIZE	0x20000
++#define CH_FIRST	32
++#define CH_COUNT	95
++static MWIMAGEBITS chicago_bits[CH_COUNT * 16];
++static unsigned char chicago_width[CH_COUNT];
++MWCFONT font_chicago = { "Chicago", 0, 0, 0, CH_FIRST, CH_COUNT, chicago_bits, NULL,
++			 chicago_width, '?', CH_COUNT * 16 };
++
++static unsigned rd16(const unsigned char *p)
++{
++	return p[0] << 8 | p[1];
++}
++
++static unsigned long rd32(const unsigned char *p)
++{
++	return (unsigned long)rd16(p) << 16 | rd16(p + 2);
++}
++
++/* FONT 12 in the ROM: its data, or NULL */
++static const unsigned char *rom_font(void)
++{
++	const unsigned char *r = ROM_BASE, *map, *tl, *e;
++	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
++	int nt, i, j;
++
++	/* (the map proper starts 4 bytes on: its offsets count from there) */
++	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
++		return NULL;
++	map = r + m + 4;
++	tl = map + rd16(map + 24);		/* the type list */
++	if (tl < r || tl + 2 > r + ROM_SIZE)
++		return NULL;
++	nt = rd16(tl) + 1;
++	for (i = 0; i < nt && i < 64; i++) {
++		const unsigned char *t = tl + 2 + 8 * i;
++
++		if (t + 8 > r + ROM_SIZE || memcmp(t, "FONT", 4))
++			continue;
++		for (j = 0; j <= rd16(t + 4); j++) {
++			unsigned long d;
++
++			e = tl + rd16(t + 6) + 12 * j;	/* id, name, attrs + data */
++			if (e + 8 > r + ROM_SIZE || rd16(e) != 12)
++				continue;
++			d = rd32(e + 4) & 0xffffff;
++			return d + 26 < ROM_SIZE ? r + d : NULL;
++		}
++	}
++	return NULL;
++}
++
++void
++nx_chicago_load(void)
++{
++	static int done;
++	const unsigned char *f = rom_font(), *bits, *loc, *ow;
++	int fc, lc, h, rw, kern, c, y, x, mw = 0;
++
++	if (done++)
++		return;
++	if (!f)
++		goto none;
++	/* the FONT record: first and last char, kernMax at 8, rect height
++	 * at 14, ascent 18, rowWords 24; the strike; its location table and
++	 * the offset/width table after it */
++	fc = rd16(f + 2);
++	lc = rd16(f + 4);
++	kern = (short)rd16(f + 8);
++	h = rd16(f + 14);
++	rw = rd16(f + 24);
++	if (fc > CH_FIRST || lc < CH_FIRST + CH_COUNT - 1 || h > 16 || h < 8 || rw < 1)
++		goto none;
++	bits = f + 26;
++	loc = bits + rw * 2 * h;
++	ow = loc + 2 * (lc - fc + 3);
++	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE)
++		goto none;
++	for (c = 0; c < CH_COUNT; c++) {
++		int i = CH_FIRST + c - fc, owv, x0, x1, off, wid;
++
++		if (rd16(ow + 2 * i) == 0xffff)	/* not in it: the missing glyph */
++			i = lc - fc + 1;
++		owv = rd16(ow + 2 * i);
++		x0 = rd16(loc + 2 * i);
++		x1 = rd16(loc + 2 * i + 2);
++		off = (owv >> 8) + kern;
++		wid = owv & 0xff;
++		if (wid > 16)
++			wid = 16;
++		chicago_width[c] = wid;
++		if (wid > mw)
++			mw = wid;
++		for (y = 0; y < h; y++) {
++			MWIMAGEBITS v = 0;
++
++			for (x = x0; x < x1; x++) {
++				int px = off + x - x0;
++
++				if (px >= 0 && px < 16 && (bits[y * rw * 2 + x / 8] >> (7 - x % 8) & 1))
++					v |= 0x8000 >> px;
++			}
++			chicago_bits[c * h + y] = v;
++		}
++	}
++	font_chicago.maxwidth = mw;
++	font_chicago.height = h;
++	font_chicago.ascent = rd16(f + 18);
++	font_chicago.bits_size = CH_COUNT * h;
++	return;
++none:
++	font_chicago = font_X6x13;
++}
++
++/* first font is default font*/
++MWCOREFONT gen_fonts[NUMBER_FONTS] = {
++	{&mwfontprocs, 0, 0, 0, 0, MWFONT_SYSTEM_VAR,   &font_chicago},
++	{&mwfontprocs, 0, 0, 0, 0, MWFONT_SYSTEM_FIXED, &font_X6x13},
++	/* deprecated redirections for the time being*/
++	{&mwfontprocs, 0, 0, 0, 0, "Helvetica",         &font_chicago}, /* redirect*/
++	{&mwfontprocs, 0, 0, 0, 0, "Terminal",          &font_X6x13}	/* redirect*/
++};
++#else
+ /* first font is default font*/
+ MWCOREFONT gen_fonts[NUMBER_FONTS] = {
+ 	{&mwfontprocs, 0, 0, 0, 0, MWFONT_SYSTEM_VAR,   &font_winFreeSansSerif11x13},
+@@ -96,6 +229,7 @@ MWCOREFONT gen_fonts[NUMBER_FONTS] = {
+ 	{&mwfontprocs, 0, 0, 0, 0, "Helvetica",         &font_winFreeSansSerif11x13}, /* redirect*/
+ 	{&mwfontprocs, 0, 0, 0, 0, "Terminal",          &font_X6x13}	/* redirect*/
+ };
++#endif
+ #endif /* NOFONTS*/
+ 
+ /* Pointer to an user builtin font table. */
 diff --git a/src/drivers/kbd_tty.c b/src/drivers/kbd_tty.c
 index 3da63c9..8e91907 100644
 --- a/src/drivers/kbd_tty.c
@@ -1968,7 +2149,7 @@ index dbf1c1b..2e21b94 100644
        (y1 < clipminy) || (y1 > clipmaxy))
  	GdClipPoint(psd, x1, y1);
 diff --git a/src/engine/devdraw.c b/src/engine/devdraw.c
-index c389e46..ced1633 100644
+index c389e46..b9382a5 100644
 --- a/src/engine/devdraw.c
 +++ b/src/engine/devdraw.c
 @@ -517,6 +517,32 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
@@ -2004,7 +2185,7 @@ index c389e46..ced1633 100644
  	/* Quickly save off the dash settings to avoid problems with drawrow */
  	GdSetDash(&dm, &dc);
  
-@@ -530,6 +556,153 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
+@@ -530,6 +556,157 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
  	GdFixCursor(psd);
  }
  
@@ -2062,13 +2243,17 @@ index c389e46..ced1633 100644
 +
 +#if NUGGET
 +/*
-+ * Fill a rectangle with the Mac desktop's 50% grey (alternate pixels,
-+ * offset on alternate rows), through the clip rectangles, straight into a
-+ * 1 bpp screen. Nugget Linux: the Mac Plus root window.
++ * Fill a rectangle with the desktop's pattern (nx_desk_pat: the Mac's 50%
++ * grey, unless GrSetDesktopPattern changed it), lined up with the screen,
++ * through the clip rectangles, straight into a 1 bpp screen. Nugget
++ * Linux: the Mac Plus root window.
 + */
 +extern int clipcount;
 +extern MWCLIPRECT cliprects[];
 +extern MWCOORD clipminx;
++
++/* the desktop's pattern (GrSetDesktopPattern): the Mac's 50% grey at first */
++unsigned char nx_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 +
 +void
 +GdFillRectGray(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
@@ -2127,7 +2312,7 @@ index c389e46..ced1633 100644
 +			ntail = mid - odd - (nlong << 2);
 +		}
 +		for (yy = ay; yy <= by; yy++, row += pitch) {
-+			unsigned char pat = (yy & 1) ? 0x55 : 0xAA;
++			unsigned char pat = nx_desk_pat[yy & 7];
 +			unsigned char *p = row + first;
 +			int k;
 +
@@ -2138,7 +2323,7 @@ index c389e46..ced1633 100644
 +			if (odd)
 +				*p++ = pat;
 +			if (nlong) {
-+				unsigned long lp = (yy & 1) ? 0x55555555UL : 0xAAAAAAAAUL;
++				unsigned long lp = pat * 0x01010101UL;
 +				unsigned long *q = (unsigned long *)p;
 +
 +				for (k = nlong; k > 0; k--)
@@ -2159,10 +2344,24 @@ index c389e46..ced1633 100644
  #if MW_FEATURE_PALETTE
  /**
 diff --git a/src/engine/devfont.c b/src/engine/devfont.c
-index f074087..8fd680f 100644
+index f074087..b322d0a 100644
 --- a/src/engine/devfont.c
 +++ b/src/engine/devfont.c
-@@ -560,6 +560,99 @@ GdText(PSD psd, PMWFONT pfont, MWCOORD x, MWCOORD y, const void *str, int cc,MWT
+@@ -171,6 +171,13 @@ GdCreateFont(PSD psd, const char *name, MWCOORD height, MWCOORD width, const PMW
+ #endif
+ 
+ 	DPRINTF("GdCreateFont %s, %d,%d\n", name, height, width);
++#if NUGGET
++	{
++		extern void nx_chicago_load(void);
++
++		nx_chicago_load();	/* (the ROM's Chicago: genfont.c) */
++	}
++#endif
+ 
+ 	/* check mwfonts.alias file for alias */
+ 	name = mwfont_findalias(name, &height, &width);
+@@ -560,6 +567,99 @@ GdText(PSD psd, PMWFONT pfont, MWCOORD x, MWCOORD y, const void *str, int cc,MWT
  		FREEA(buf);
  }
  
@@ -2262,7 +2461,7 @@ index f074087..8fd680f 100644
  /*
   * Draw ASCII or MWTF_UC16 text using COREFONT type font (buitin, PCF, FNT)
   */
-@@ -615,6 +708,13 @@ gen_drawtext(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y,
+@@ -615,6 +715,13 @@ gen_drawtext(PMWFONT pfont, PSD psd, MWCOORD x, MWCOORD y,
  	/* pre-clip entire text area for speed*/
  	switch (clip = GdClipArea(psd, x, y, x + width - 1, y + height - 1)) {
  	case CLIP_VISIBLE:
@@ -2840,7 +3039,7 @@ index abd632c..ce1bd29 100644
  
  extern MOUSEDEVICE mousedev;
 diff --git a/src/include/nano-X.h b/src/include/nano-X.h
-index 409290c..4adebef 100644
+index 409290c..4a094f5 100644
 --- a/src/include/nano-X.h
 +++ b/src/include/nano-X.h
 @@ -198,6 +198,9 @@ typedef struct {
@@ -2885,6 +3084,14 @@ index 409290c..4adebef 100644
  
  /* Timeout parameters for GrGetNextEventTimeout()*/
  #define GR_TIMEOUT_BLOCK	((GR_TIMEOUT)0)		/* block and wait until next event*/
+@@ -900,6 +914,7 @@ void		GrInjectKeyboardEvent(GR_WINDOW_ID wid, GR_KEY keyvalue, GR_KEYMOD modifie
+ void		GrCloseWindow(GR_WINDOW_ID wid);
+ void		GrKillWindow(GR_WINDOW_ID wid);
+ void		GrSetScreenSaverTimeout(GR_TIMEOUT timeout);
++void		GrSetDesktopPattern(const unsigned char *pat);	/* Nugget Linux: 8 rows */
+ void		GrSetSelectionOwner(GR_WINDOW_ID wid, const char *typelist);
+ GR_WINDOW_ID	GrGetSelectionOwner(char **typelist);
+ void		GrRequestClientData(GR_WINDOW_ID wid, GR_WINDOW_ID rid,
 diff --git a/src/include/nanowm.h b/src/include/nanowm.h
 index 5f31f08..2527deb 100644
 --- a/src/include/nanowm.h
@@ -2999,7 +3206,7 @@ index 5f31f08..2527deb 100644
  int wm_exposure(GR_EVENT_EXPOSURE *event);
  int wm_button_down(GR_EVENT_BUTTON *event);
 diff --git a/src/nanox/client.c b/src/nanox/client.c
-index 6d63bd0..014644f 100644
+index 6d63bd0..8d05025 100644
 --- a/src/nanox/client.c
 +++ b/src/nanox/client.c
 @@ -19,6 +19,7 @@
@@ -3610,6 +3817,28 @@ index 6d63bd0..014644f 100644
  /**
   * Sends a keyboard event to the specified window, or to the window with the
   * current keyboard focus if 0 is used as the ID. The other arguments
+@@ -4114,6 +4526,21 @@ GrSetScreenSaverTimeout(GR_TIMEOUT timeout)
+ 	UNLOCK(&nxGlobalLock);
+ }
+ 
++/**
++ * Nugget Linux: the desktop's pattern, 8 rows of 8 pixels (a 1 bit
++ * black), repeated over the root window; it's repainted at once.
++ */
++void
++GrSetDesktopPattern(const unsigned char *pat)
++{
++	nxSetDesktopPatternReq *req;
++
++	LOCK(&nxGlobalLock);
++	req = AllocReq(SetDesktopPattern);
++	memcpy(req->pat, pat, 8);
++	UNLOCK(&nxGlobalLock);
++}
++
+ #if MW_FEATURE_CLIENTDATA
+ /**
+  * Sets the current selection (otherwise known as the clipboard) ownership
 diff --git a/src/nanox/nxdraw.c b/src/nanox/nxdraw.c
 index ae7cbe0..ab740e2 100644
 --- a/src/nanox/nxdraw.c
@@ -3850,7 +4079,7 @@ index 658b4f7..132c781 100644
  			if ( errno == EAGAIN || errno == EINTR )
  				continue;
 diff --git a/src/nanox/nxproto.h b/src/nanox/nxproto.h
-index 3cc7679..1bdef71 100644
+index 3cc7679..cef0ef2 100644
 --- a/src/nanox/nxproto.h
 +++ b/src/nanox/nxproto.h
 @@ -36,6 +36,9 @@
@@ -3863,7 +4092,7 @@ index 3cc7679..1bdef71 100644
  #else
  #define MAXREQUESTSZ	30000           /* max request size (65532)*/
  #define SZREQBUF        2048	        /* initial request buffer size*/
-@@ -1397,4 +1400,13 @@ typedef struct {
+@@ -1397,4 +1400,21 @@ typedef struct {
  	IDTYPE	imageid;
  } nxDrawImagePartToFitReq;
  
@@ -3877,7 +4106,15 @@ index 3cc7679..1bdef71 100644
 +	UINT16	pad;
 +} nxNewGCsReq;
 +
-+#define GrTotalNumCalls         127
++#define GrNumSetDesktopPattern  127	/* Nugget Linux: the desktop's 8x8 pattern */
++typedef struct {
++	BYTE8	reqType;
++	BYTE8	hilength;
++	UINT16	length;
++	BYTE8	pat[8];		/* rows, top first; a 1 bit is black */
++} nxSetDesktopPatternReq;
++
++#define GrTotalNumCalls         128
 diff --git a/src/nanox/nxsyscolors_mac.h b/src/nanox/nxsyscolors_mac.h
 new file mode 100644
 index 0000000..2eaa1dd
@@ -4078,7 +4315,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..6466ada 100644
+index 3455994..aa9d6f9 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -4419,6 +4656,31 @@ index 3455994..6466ada 100644
  	}
  
  	/* Set window background, also fill window's pixmap if buffered*/
+@@ -3604,6 +3843,24 @@ GrGetSysColor(int index)
+ 	return color;
+ }
+ 
++#if NUGGET
++/*
++ * Nugget Linux: the desktop's pattern (devdraw.c's GdFillRectGray paints
++ * the root with it): set, and the root's own visible part repainted --
++ * no window above it exposed.
++ */
++void
++GrSetDesktopPattern(const unsigned char *pat)
++{
++	extern unsigned char nx_desk_pat[8];
++
++	SERVER_LOCK();
++	memcpy(nx_desk_pat, pat, 8);
++	GsClearWindow(rootwp, 0, 0, rootwp->width, rootwp->height, 0);
++	SERVER_UNLOCK();
++}
++#endif
++
+ void
+ GrSetScreenSaverTimeout(GR_TIMEOUT timeout)
+ {
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
 index 47260c5..c87f4bd 100644
 --- a/src/nanox/srvmain.c
@@ -4659,7 +4921,7 @@ index 47260c5..c87f4bd 100644
  	/*
  	 * Tell the mouse driver some things.
 diff --git a/src/nanox/srvnet.c b/src/nanox/srvnet.c
-index 1f106c0..16aafcb 100644
+index 1f106c0..2e02e67 100644
 --- a/src/nanox/srvnet.c
 +++ b/src/nanox/srvnet.c
 @@ -17,6 +17,11 @@
@@ -4674,7 +4936,7 @@ index 1f106c0..16aafcb 100644
  #if HAVE_SHAREDMEM_SUPPORT
  #include <sys/types.h>
  #include <sys/ipc.h>
-@@ -144,6 +149,24 @@ GrNewGCWrapper(void *r)
+@@ -144,6 +149,33 @@ GrNewGCWrapper(void *r)
  	GsWrite(current_fd, &gc, sizeof(gc));
  }
  
@@ -4696,10 +4958,19 @@ index 1f106c0..16aafcb 100644
 +	GsWrite(current_fd, gc, n * sizeof(gc[0]));
 +}
 +
++/* Nugget Linux: the desktop's pattern (srvfunc.c) */
++static void
++GrSetDesktopPatternWrapper(void *r)
++{
++	nxSetDesktopPatternReq *req = r;
++
++	GrSetDesktopPattern(req->pat);
++}
++
  static void
  GrCopyGCWrapper(void *r)
  {
-@@ -519,6 +542,9 @@ GrGetNextEventWrapper(void *r)
+@@ -519,6 +551,9 @@ GrGetNextEventWrapper(void *r)
   * The client is still waiting on a read at this point.
   */
  void
@@ -4709,7 +4980,7 @@ index 1f106c0..16aafcb 100644
  GrGetNextEventWrapperFinish(int fd)
  {
  	GR_EVENT evt;
-@@ -528,6 +554,40 @@ GrGetNextEventWrapperFinish(int fd)
+@@ -528,6 +563,40 @@ GrGetNextEventWrapperFinish(int fd)
  	/* this will never be GR_EVENT_TYPE_NONE*/
  	GrCheckNextEvent(&evt);
  
@@ -4750,7 +5021,7 @@ index 1f106c0..16aafcb 100644
  	GsWriteType(fd,GrNumGetNextEvent);
  	GsWrite(fd, &evt, sizeof(evt));
  	if(evt.type == GR_EVENT_TYPE_CLIENT_DATA) {
-@@ -1041,16 +1101,18 @@ GrFindColorWrapper(void *r)
+@@ -1041,16 +1110,18 @@ GrFindColorWrapper(void *r)
  static void
  GrInjectEventWrapper(void *r)
  {
@@ -4770,15 +5041,16 @@ index 1f106c0..16aafcb 100644
  
  	case GR_INJECT_EVENT_KEYBOARD:
  		GrInjectKeyboardEvent(req->event.keyboard.wid,
-@@ -1800,6 +1862,7 @@ static const struct GrFunction GrFunctions[] = {
+@@ -1800,6 +1871,8 @@ static const struct GrFunction GrFunctions[] = {
  	/* 123 */ {GrCreateFontFromBufferWrapper, "GrCreateFontFromBuffer"},
  	/* 124 */ {GrCopyFontWrapper, "GrCopyFont"},
  	/* 125 */ {GrDrawImagePartToFitWrapper, "GrDrawImagePartToFit"},
 +	/* 126 */ {GrNewGCsWrapper, "GrNewGCs"},
++	/* 127 */ {GrSetDesktopPatternWrapper, "GrSetDesktopPattern"},
  };
  
  void
-@@ -1876,6 +1939,21 @@ GsOpenSocket(void)
+@@ -1876,6 +1949,21 @@ GsOpenSocket(void)
  	sckt.sin_len = sizeof(sckt);
  	sckt.sin_port = htons(6600);
  	sckt.sin_addr.s_addr = INADDR_ANY;
@@ -4800,7 +5072,7 @@ index 1f106c0..16aafcb 100644
  #else
  	/* remove named pipe if exists */
  	unlink(GR_NAMED_SOCKET);
-@@ -1909,6 +1987,58 @@ GsCloseSocket(void)
+@@ -1909,6 +1997,58 @@ GsCloseSocket(void)
  /*
   * This function is used to accept a connnection from a client.
   */
@@ -4859,7 +5131,7 @@ index 1f106c0..16aafcb 100644
  void
  GsAcceptClient(void)
  {
-@@ -1924,8 +2054,57 @@ GsAcceptClient(void)
+@@ -1924,8 +2064,57 @@ GsAcceptClient(void)
  		EPRINTF("nano-X: Error accept failed (%d)\n", errno);
  		return;
  	}
@@ -4917,7 +5189,7 @@ index 1f106c0..16aafcb 100644
  
  /*
   * This function accepts a client ID, and searches through the
-@@ -2145,6 +2324,21 @@ GsDropClient(int fd)
+@@ -2145,6 +2334,21 @@ GsDropClient(int fd)
  	GR_CLIENT *client;
  
  	if((client = GsFindClient(fd))) { /* If it exists */
@@ -4939,7 +5211,7 @@ index 1f106c0..16aafcb 100644
  		close(fd);	/* Close the socket */
  
  		GsDestroyClientResources(client);
-@@ -2174,6 +2368,147 @@ GsDropClient(int fd)
+@@ -2174,6 +2378,147 @@ GsDropClient(int fd)
  	} /*else EPRINTF("nano-X: trying to drop non-existent client %d.\n", fd);*/
  }
  
@@ -5087,7 +5359,7 @@ index 1f106c0..16aafcb 100644
  /*
   * This is a wrapper to read() which handles error conditions, and
   * returns 0 for both error conditions and no data.
-@@ -2222,6 +2557,8 @@ int GsWrite(int fd, void *buf, int c)
+@@ -2222,6 +2567,8 @@ int GsWrite(int fd, void *buf, int c)
  	return 0;
  }
  
@@ -5096,7 +5368,7 @@ index 1f106c0..16aafcb 100644
  int GsWriteType(int fd, short type)
  {
  	return GsWrite(fd,&type,sizeof(type));
-@@ -2265,7 +2602,14 @@ GsHandleClient(int fd)
+@@ -2265,7 +2612,14 @@ GsHandleClient(int fd)
  	if(req->reqType < GrTotalNumCalls) {
  		curfunc = (char *)GrFunctions[req->reqType].name;
  		/*DPRINTF("HandleClient %s\n", curfunc);*/
@@ -5851,10 +6123,10 @@ index 7cb683f..a4a574c 100644
  
 diff --git a/src/nanox/wmicons.h b/src/nanox/wmicons.h
 new file mode 100644
-index 0000000..3fd5979
+index 0000000..2c2ed3c
 --- /dev/null
 +++ b/src/nanox/wmicons.h
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,371 @@
 +/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py
 + * (from icons/NAME-tile.png, where there's one) */
 +enum {
@@ -5873,6 +6145,7 @@ index 0000000..3fd5979
 +	WMI_SETTINGS,
 +	WMI_ABOUT,
 +	WMI_NUGGETINSTALL,
++	WMI_WALLPAPER,
 +	WMI_COUNT
 +};
 +
@@ -6027,6 +6300,16 @@ index 0000000..3fd5979
 +		0x0048, 0x0024, 0x0048, 0x0024, 0x004b, 0xffa4, 0x0048, 0x0024,
 +		0x0048, 0x0024, 0x0048, 0x0024, 0x007f, 0xfffc, 0x0000, 0x0000,
 +	},
++	{	/* WALLPAPER */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3222, 0x222c, 0x3555, 0x555c,
++		0x3888, 0x888c, 0x3555, 0x555c, 0x3227, 0xffec, 0x3554, 0x005c,
++		0x388f, 0xffcc, 0x3554, 0x005c, 0x3224, 0x006c, 0x3554, 0x005c,
++		0x388c, 0x004c, 0x3554, 0x005c, 0x3224, 0x006c, 0x3554, 0x005c,
++		0x388c, 0x004c, 0x3557, 0xffdc, 0x3222, 0x222c, 0x3555, 0x555c,
++		0x3888, 0x888c, 0x3555, 0x555c, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +static const GR_BITMAP wm_masks[WMI_COUNT][64] = {
@@ -6180,6 +6463,16 @@ index 0000000..3fd5979
 +		0x007f, 0xfffc, 0x007f, 0xfffc, 0x007f, 0xfffc, 0x007f, 0xfffc,
 +		0x007f, 0xfffc, 0x007f, 0xfffc, 0x007f, 0xfffc, 0x0000, 0x0000,
 +	},
++	{	/* WALLPAPER */
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc, 0x3fff, 0xfffc,
++		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
++	},
 +};
 +
 +/* the programs, by name (lower case): their icons */
@@ -6203,13 +6496,14 @@ index 0000000..3fd5979
 +	{ "about", WMI_ABOUT },
 +	{ "nuginstall", WMI_NUGGETINSTALL },
 +	{ "nuggetinstall", WMI_NUGGETINSTALL },
++	{ "wallpaper", WMI_WALLPAPER },
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644
-index 0000000..074f2a7
+index 0000000..4d3670d
 --- /dev/null
 +++ b/src/nanox/wmtile.c
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,358 @@
 +/*
 + * NUGGET: minimized windows, as NeXTSTEP's miniwindows. Double-click a
 + * window's title bar and it's hidden (its program runs on), a tile in its
@@ -6271,6 +6565,7 @@ index 0000000..074f2a7
 +	{ "about", "About", WMI_ABOUT },
 +	{ "nuginstall", "NuggetInstall", WMI_NUGGETINSTALL },
 +	{ "nuggetinstall", "NuggetInstall", WMI_NUGGETINSTALL },
++	{ "wallpaper", "Wallpaper", WMI_WALLPAPER },
 +	{ "nxfiles", NULL, WMI_FOLDER },
 +};
 +
@@ -6367,8 +6662,8 @@ index 0000000..074f2a7
 +	GR_GC_ID gc = GrNewGC();
 +	int n, w, h, b;
 +
-+	if (!font)
-+		font = GrCreateFont(GR_FONT_SYSTEM_VAR, 0, NULL);
++	if (!font)	/* the fixed font: Chicago (the system's) is too big for a tile */
++		font = GrCreateFont(GR_FONT_SYSTEM_FIXED, 0, NULL);
 +	GrSetGCFont(gc, font);
 +	/* raised: an outline, a shadow inside it at the right and bottom */
 +	GrSetGCForeground(gc, BLACK);

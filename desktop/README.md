@@ -173,6 +173,13 @@ back to the shell.
   drive and too little memory (dozens of swaps), Close Desktop runs the
   shell's nuggetinstall in the desktop's place, with its memory: the file
   manager runs /tmp/.after-desktop once it's quit, then the desktop again.
+- `wallpaper.c`: Wallpaper (Settings' Wallpaper...): the desktop's pattern
+  -- 32 to pick from, fat bits to draw in, a preview; Set Desktop, and Save
+  ("Nugget Settings:Desktop" on a Mac disk, put back by the file manager
+  whenever that disk goes in, as Network's are). The file manager sets it
+  (its K request): the server paints the root with it (GrSetDesktopPattern,
+  a request of ours) and the file manager the desktop icons' backgrounds,
+  lined up with the screen.
 - `eyes.c`: Eyes (our own, after xeyes; in Apps, and `xeyes`): two eyes
   that follow the pointer, drawn again only when a pupil moves, at most a
   few times a second (it took Clock's place in Apps).
@@ -180,6 +187,17 @@ back to the shell.
   into their sum; arrow keys or mouse drags; in Apps.
 - `quitdesktop`: Quit Desktop: tells nxfiles to finish (it writes out the
   floppies' changes), after which `desktop` stops the server.
+- Fonts: the system font (menus, titles, dialogs) is Chicago 12, the Mac
+  Plus ROM's own -- its only font, FONT 12 in the ROM's resources (the map
+  4 bytes past where the ROM header's offset at 0x1A points). The server
+  copies its printable ASCII glyphs out of the ROM when the first font is
+  made (microwindows drivers/genfont.c, nx_chicago_load): ~3 KB, in place
+  of FreeSansSerif (6 KB in the server, 6 KB more in the RAM-held root).
+  No such font in the ROM: the fixed font (X6x13, the Terminal's) instead.
+- Cursors from the ROM too (`romcursor.h`: its CURS 1-4, read where they
+  are): the I-beam over text (NugEdit, the Terminal, Network's fields,
+  FrogSurf's fields and address box) and the wristwatch while a program
+  starts. Each program keeps a drawn one for a ROM without them.
 - `Makefile.nugget`: the build (after Microwindows' Makefile.elks): the
   server `nano-X` with the nanowm window manager built in, the file manager
   `nxfiles`, and `nxapps`: the other programs (nxterm, eyes, nxcalc,

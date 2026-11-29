@@ -25,7 +25,8 @@ LDFLAGS += -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3
 
 DRIVERS = drivers/scr_fb.o drivers/fb.o drivers/fblin1.o drivers/genmem.o drivers/genfont.o
 DRIVERS += drivers/mou_devmice.o drivers/kbd_tty.o drivers/rasterops.o
-DRIVERS += fonts/compiled/winFreeSansSerif11x13.o fonts/compiled/X6x13.o
+# the system font is the ROM's Chicago 12 (drivers/genfont.c): only the fixed one
+DRIVERS += fonts/compiled/X6x13.o
 NANOX = nanox/srvmain.o nanox/srvfunc.o nanox/srvutil.o nanox/srvevent.o \
 	nanox/nxutil.o nanox/nxdraw.o nanox/nxpaintnc.o nanox/srvclip1.o
 NANOX += nanox/wmaction.o nanox/wmclients.o nanox/wmevents.o nanox/wmutil.o nanox/wmtile.o
@@ -55,7 +56,7 @@ SERVER = $(NANOX) $(ENGINE) $(DRIVERS) nanox/srvnet.o drivers/osdep.o m68kmem.o
 # it's run as), sharing one C library and one Nano-X client library: the
 # root filesystem is held in RAM, and a copy each cost ~40 KB a program.
 # MULTI: which are in it (build-desktop.sh: FrogSurf only with networking).
-MULTI ?= eyes nxcalc nxmine nugedit nxterm nxdoubles nugmon frogsurf network settings about nuginstall
+MULTI ?= eyes nxcalc nxmine nugedit nxterm nxdoubles nugmon frogsurf network settings about nuginstall wallpaper
 BINS = bin/nano-X bin/nxapps bin/nxfiles
 
 all: $(BINS)
@@ -90,6 +91,7 @@ FROGSURF = $(addprefix demos/nanox/frogsurf/,nxfrogsurf.o fsp.o doc.o url.o)
 OBJCOPY = $(CROSS)objcopy
 OBJS_frogsurf = $(FROGSURF) demos/nanox/fmclient.o
 OBJS_network = demos/nanox/network.o demos/nanox/fmclient.o
+OBJS_wallpaper = demos/nanox/wallpaper.o demos/nanox/fmclient.o
 app_objs = $(or $(OBJS_$(1)),demos/nanox/$(1).o)
 .SECONDEXPANSION:
 multi/%.o: $$(call app_objs,$$*)

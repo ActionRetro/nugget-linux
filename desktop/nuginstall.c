@@ -48,13 +48,13 @@
 
 #define W	420
 #define H	296
-#define BW	96
+#define BW	104
 #define BH	22
 #define BY	(H - 36)
-#define DY	158			/* the drives' pictures */
-#define DW	160
-#define DH	46
-#define PY	(DY + DH + 30)		/* the progress bar */
+#define DY	166			/* the drives' pictures */
+#define DW	172
+#define DH	42
+#define PY	(DY + DH + 22)		/* the progress bar */
 
 enum { K_EMPTY, K_D1, K_D2, K_BLANK, K_MAC, K_OTHER, K_COPY };
 enum { S_WELCOME, S_NEED_SRC, S_NEED_DST, S_CONFIRM, S_COPY, S_AGAIN_SRC,
@@ -150,6 +150,8 @@ static void fill(int x, int y, int w, int h, GR_COLOR c)
 }
 
 /* s, broken into lines at spaces to fit w ('\n': a new line): the y after */
+static int measuring;		/* wrap only says how far down it would go */
+
 static int wrap(int x, int y, int w, const char *s)
 {
 	while (*s) {
@@ -166,7 +168,8 @@ static int wrap(int x, int y, int w, const char *s)
 		}
 		if (!fit || s[fit] == '\n' || !s[fit])
 			fit = n;
-		GrText(win, gc, x, y, (char *)s, fit, GR_TFASCII | GR_TFTOP);
+		if (!measuring)
+			GrText(win, gc, x, y, (char *)s, fit, GR_TFASCII | GR_TFTOP);
 		y += fh + 1;
 		s += fit;
 		while (*s == ' ')
@@ -210,10 +213,10 @@ static const char *contents(int i)
 		return dr[i].has2 ? "Nugget Linux Disk 1" : "Nugget Linux Single Disk";
 	case K_D2:
 		return "Nugget Linux Disk 2";
-	case K_COPY:
+	case K_COPY:		/* (the one being written: named as it'll be) */
 		if ((ndisks ? ndisks : want) == 1)
-			return "New Nugget Linux Disk";
-		snprintf(s, sizeof(s), "New Nugget Linux Disk %d", step);
+			return "Nugget Linux Single Disk";
+		snprintf(s, sizeof(s), "Nugget Linux Disk %d", step);
 		return s;
 	case K_MAC:
 		snprintf(s, sizeof(s), "\"%.18s\"", dr[i].name);
@@ -259,12 +262,16 @@ static void draw_arrow_down(int cx, int y, int on)
 		GrLine(win, gc, cx - 7 + j, y + 5 + j, cx + 7 - j, y + 5 + j);
 }
 
+static int wfull;		/* the welcome's text where the drives go */
+
 static void draw_drive(int i)
 {
 	int x = box_x(i), y = DY, cx = x + DW / 2;
 	const char *c = contents(i);
 	char lab[20];
 
+	if (wfull)
+		return;
 	fill(x - 3, y - 3, DW + 6, DH + 6, WHITE);
 	GrRect(win, gc, x, y, DW, DH);
 	if (wants_disk(i)) {
@@ -275,10 +282,10 @@ static void draw_drive(int i)
 	GrFillRect(win, gc, cx - 40, y + 9, 81, 5);
 	if (dr[i].kind != K_EMPTY)
 		fill(cx - 36, y + 10, 73, 3, WHITE);
-	GrText(win, gc, cx - tw(c, -1) / 2, y + 22, (char *)c, -1, GR_TFASCII | GR_TFTOP);
+	GrText(win, gc, cx - tw(c, -1) / 2, y + 20, (char *)c, -1, GR_TFASCII | GR_TFTOP);
 	snprintf(lab, sizeof(lab), "%s", dr[i].dev ? "External drive" : "Internal drive");
-	fill(x, y + DH + 4, DW, fh + 2, WHITE);
-	text(cx - tw(lab, -1) / 2, y + DH + 4, lab);
+	fill(x, y + DH + 3, DW, fh + 2, WHITE);
+	text(cx - tw(lab, -1) / 2, y + DH + 3, lab);
 	draw_arrow_down(cx, DY - 16, wants_disk(i) && !blink);
 }
 
@@ -287,7 +294,7 @@ static void draw_flow(void)
 {
 	int x0 = box_x(0) + DW + 4, x1 = box_x(1) - 4, y = DY + DH / 2, j;
 
-	if (ndrv < 2)
+	if (ndrv < 2 || wfull)
 		return;
 	fill(x0, y - 7, x1 - x0 + 1, 15, WHITE);
 	if (st != S_COPY)
@@ -388,11 +395,25 @@ static int on_choice(int x, int y)
 
 /* the text above the drives: heading, what to do, a note, the welcome's
  * choice (all below what's above them), and a Nugget Fact if there's room */
+/* (wfull: the welcome's text where the drives go, above draw_drive) */
+
 static void draw_text(void)
 {
 	int y;
 
-	fill(0, 0, W, DY - 18, WHITE);
+	/* the welcome, when its text and choice need more room than there is
+	 * above the drives (one drive: the swaps explained): the drives left
+	 * off it, the text down to the buttons */
+	wfull = 0;
+	if (st == S_WELCOME) {
+		measuring = 1;
+		y = wrap(16, 22 + fh, W - 32, body);
+		if (note[0])
+			y = wrap(16, y + 4, W - 32, note);
+		measuring = 0;
+		wfull = y + 6 + fh + 2 > DY - 18;
+	}
+	fill(0, 0, W, wfull ? BY - 8 : DY - 18, WHITE);
 	text(16, 12, head);		/* the heading: drawn twice, bold */
 	text(17, 12, head);
 	GrLine(win, gc, 16, 14 + fh, W - 16, 14 + fh);
@@ -489,8 +510,15 @@ static void show(void)
 	if (!win)
 		return;
 	if ((t = text_sum()) != sum_text) {
+		int was = wfull;
+
 		sum_text = t;
 		draw_text();
+		if (wfull != was) {	/* (the drives in, or out) */
+			draw_all();
+			GrFlush();
+			return;
+		}
 	}
 	for (i = 0; i < ndrv; i++)
 		if ((t = drive_sum(i)) != sum_drive[i]) {

@@ -41,6 +41,7 @@
 #include <sys/socket.h>
 #include <net/if.h>
 #include "nano-X.h"
+#include "romcursor.h"
 #include "hfs.h"
 #include "fsave.h"
 #include "../../nanox/wmicons.h"	/* the programs' own icons, as their tiles */
@@ -383,6 +384,41 @@ static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
 	GrSetGCUseBackground(gc, GR_FALSE);
 }
 
+/*
+ * The desktop's pattern (the Wallpaper app chooses it; a Mac disk's
+ * "Nugget Settings:Desktop" brings it back): the server paints the root
+ * with it (GrSetDesktopPattern), and the desktop icons' windows are filled
+ * with it here, lined up with the screen -- at sx, sy on it.
+ */
+static unsigned char desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+
+static void desk_fill(GR_WINDOW_ID wid, int sx, int sy, int w, int h)
+{
+	static GR_BITMAP pat[6 * 80];
+	int words = (w + 15) / 16, rows = 80, y = 0, i, j, rot = sx & 7;
+
+	if (words > 6)
+		words = 6, w = 96;
+	GrSetGCUseBackground(gc, GR_TRUE);
+	set_fg(BLACK);
+	GrSetGCBackground(gc, WHITE);
+	while (h > 0) {
+		int n = h < rows ? h : rows;
+
+		for (i = 0; i < n; i++) {
+			unsigned b = desk_pat[(sy + y + i) & 7];
+
+			b = (b << rot | b >> (8 - rot)) & 0xff;	/* (the window's x 0: sx's bit) */
+			for (j = 0; j < words; j++)
+				pat[i * words + j] = b << 8 | b;
+		}
+		GrBitmap(wid, gc, 0, y, w, n, pat);
+		y += n;
+		h -= n;
+	}
+	GrSetGCUseBackground(gc, GR_FALSE);
+}
+
 /* (on white already, unselected, the white of the icon's shape needn't
  * be drawn: one request fewer an icon) */
 static int on_white;
@@ -501,8 +537,9 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 					if (i == 0)	/* the default: a heavier box */
 						GrRect(wid, gc, bx[i] - 2, by - 2,
 						       bw + 4, bh + 4);
+					/* (2 down: Chicago's capitals centred, as on the Mac) */
 					GrText(wid, gc, bx[i] + (bw - text_width(t, strlen(t))) / 2,
-					       by + 4, (void *)t, strlen(t),
+					       by + (bh - font_h) / 2, (void *)t, strlen(t),
 					       GR_TFASCII | GR_TFTOP);
 					if (i == held)
 						invert_rect(wid, bx[i], by, bw, bh);
@@ -574,7 +611,8 @@ static GR_WINDOW_ID busy_wid;
 
 static void busy(const char *msg)
 {
-	int y, tw = 48, th = 44, tx = 18, ty = (WAIT_H - 44) / 2;
+	/* (60 by 50: room in it for "Wait" in Chicago, the ROM's font) */
+	int y, tw = 60, th = 50, tx = 16, ty = (WAIT_H - 50) / 2;
 
 	if (busy_wid) {
 		GrDestroyWindow(busy_wid);
@@ -591,15 +629,15 @@ static void busy(const char *msg)
 	/* the triangle, in one bitmap: tw wide at the top, a point at the
 	 * bottom */
 	{
-		static GR_BITMAP tri[44 * 3];	/* th rows of tw (48) bits */
+		static GR_BITMAP tri[50 * 4];	/* th rows of tw (60) bits */
 
 		for (y = 0; y < th; y++) {
 			int half = (tw / 2) * (th - 1 - y) / (th - 1), x;
 
-			for (x = 0; x < 3; x++)
-				tri[y * 3 + x] = 0;
+			for (x = 0; x < 4; x++)
+				tri[y * 4 + x] = 0;
 			for (x = tw / 2 - half; x <= tw / 2 + half && x < tw; x++)
-				tri[y * 3 + x / 16] |= 0x8000 >> (x % 16);
+				tri[y * 4 + x / 16] |= 0x8000 >> (x % 16);
 		}
 		GrBitmap(busy_wid, gc, tx, ty, tw, th, tri);
 	}
@@ -1098,7 +1136,7 @@ static void redraw_desk_icon(GR_WINDOW_ID wid)
 static void desk_icon(GR_WINDOW_ID wid, int full)
 {
 	const char *label;
-	int icon, sel, i;
+	int icon, sel, i, slot;
 
 	if (!wid)
 		return;
@@ -1106,6 +1144,7 @@ static void desk_icon(GR_WINDOW_ID wid, int full)
 		label = "Trash";
 		icon = I_TRASH;
 		sel = trash_sel;
+		slot = TRASH_SLOT;
 	} else {
 		for (i = 0; i < NVOL && vols[i].wid != wid; i++)
 			;
@@ -1114,9 +1153,10 @@ static void desk_icon(GR_WINDOW_ID wid, int full)
 		label = vols[i].name;
 		icon = vols[i].icon;
 		sel = vols[i].sel;
+		slot = i;
 	}
 	if (full)
-		grey(wid, 0, 0, DIW, DIH);
+		desk_fill(wid, DIX, desk_y(slot), DIW, DIH);
 	draw_icon(wid, (DIW - 32) / 2, 0, icon, sel);
 	{
 		char l[16];
@@ -1210,6 +1250,58 @@ static int net_up(void);
  * applet's) and nothing connected: connect as they say, once a session
  * (network -auto, which asks us for the file; no window).
  */
+/* a pattern as 16 hex digits into desk_pat: 0, or -1 if it isn't one */
+static int desk_parse(const char *h)
+{
+	unsigned char p[8];
+	int i;
+
+	for (i = 0; i < 16; i++)
+		if (!isxdigit((unsigned char)h[i]))
+			return -1;
+	for (i = 0; i < 8; i++) {
+		char t[3] = { h[2 * i], h[2 * i + 1], 0 };
+
+		p[i] = strtoul(t, NULL, 16);
+	}
+	memcpy(desk_pat, p, 8);
+	return 0;
+}
+
+static void desk_apply(void)
+{
+	FILE *f;
+	int i;
+
+	GrSetDesktopPattern(desk_pat);
+	desk_icon(trash_wid, 1);
+	for (i = 0; i < NVOL; i++)
+		desk_icon(vols[i].wid, 1);
+	if ((f = fopen("/tmp/.desktop-pattern", "w"))) {	/* (for Wallpaper) */
+		for (i = 0; i < 8; i++)
+			fprintf(f, "%02X", desk_pat[i]);
+		fputc('\n', f);
+		fclose(f);
+	}
+}
+
+/* a Mac disk with "Nugget Settings:Desktop" (pattern=16 hex digits): that
+ * pattern on the desktop */
+static void desk_auto(Vol *v)
+{
+	char buf[64], *p;
+	hfsfile *h = hfs_open(v->hv, ":Nugget Settings:Desktop");
+	long n;
+
+	if (!h)
+		return;
+	n = hfs_read(h, buf, sizeof(buf) - 1);
+	hfs_close(h);
+	buf[n > 0 ? n : 0] = 0;
+	if ((p = strstr(buf, "pattern=")) && !desk_parse(p + 8))
+		desk_apply();
+}
+
 static void net_auto(Vol *v)
 {
 	static int tried;
@@ -1241,6 +1333,7 @@ static void mount_floppy(int i)
 		strncpy(v->name, ve.name, sizeof(v->name) - 1);
 		v->icon = I_FLOPPY;
 		v->readonly = (ve.flags & HFS_ISLOCKED) != 0;
+		desk_auto(v);
 		net_auto(v);
 	} else {
 		char hdr[16];
@@ -1483,7 +1576,7 @@ static void sv_button(int x, const char *t, int def)
 		GrRect(sv_wid, gc, x - 2, SV_BTN_Y - 2, 88, 24);
 		GrRect(sv_wid, gc, x - 3, SV_BTN_Y - 3, 90, 26);
 	}
-	GrText(sv_wid, gc, x + (84 - text_width(t, strlen(t))) / 2, SV_BTN_Y + 4, (void *)t,
+	GrText(sv_wid, gc, x + (84 - text_width(t, strlen(t))) / 2, SV_BTN_Y + (20 - font_h) / 2, (void *)t,
 	       strlen(t), GR_TFASCII | GR_TFTOP);
 }
 
@@ -2123,6 +2216,8 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 	}
 
 	watch_end();
+	if (!watch_cid)		/* the ROM's own wristwatch, or ours */
+		watch_cid = rom_cursor(ROMC_WATCH);
 	if (!watch_cid) {
 		GR_BITMAP ink[16], mask[16];
 		int r, c;
@@ -2741,6 +2836,7 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  * And from floppysaver, "C\tPID\tDRIVE":
  *   U  let go of the drive (unmounted, not looked at) while it formats
  *   M  done: look at the drive again (no answer)
+ *   K  the desktop's pattern: PATH is 16 hex digits, its 8 rows (Wallpaper)
  */
 static int req_fd = -1;
 static int editor_kept;		/* a NugEdit said no to closing (C) */
@@ -2791,6 +2887,14 @@ static void req_one(char *line)
 	if (f[0][0] == 'C') {
 		editor_kept = 1;	/* see close_editors */
 		return;
+	}
+	/* K pid 0 HEX: the desktop's pattern (Wallpaper), 16 hex digits */
+	if (f[0][0] == 'K' && nf >= 4) {
+		if (desk_parse(f[3]))
+			snprintf(why, sizeof(why), "That isn't a pattern.");
+		else
+			desk_apply();
+		goto answer;
 	}
 	if ((f[0][0] == 'U' || f[0][0] == 'M') && nf >= 3) {
 		int d = atoi(f[2]) ? 1 : 0, i = 2 + d;
@@ -3264,8 +3368,9 @@ static int net_up(void)
 
 static void draw_tray(void)
 {
-	static const GR_BITMAP jack[12] = {	/* solid, its contacts white */
-		0x0000, 0x3FFC, 0x2AAC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x3FFC, 0x0FF0, 0x0FF0, 0x0000, 0x0000 };
+	/* up and down arrows: ../icons/network-topbar.png (16x12) */
+	static const GR_BITMAP jack[12] = {
+		0x0000, 0x0000, 0x0838, 0x1C38, 0x3E38, 0x7F38, 0x1CFE, 0x1C7C, 0x1C38, 0x1C10, 0x0000, 0x0000 };
 	GR_BITMAP b[12];
 	int i, on = tray_shown = net_up();
 

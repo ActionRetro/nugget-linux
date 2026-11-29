@@ -237,6 +237,22 @@ def nuggetinstall():
     return ic
 
 
+def wallpaper():
+    ic = Icon()
+    # a framed picture of the desktop: a pattern in it (diamonds), and a
+    # little window on it
+    ic.rect(2, 4, 29, 27)
+    ic.rect(3, 5, 28, 26)
+    for y in range(6, 26):
+        for x in range(4, 28):
+            if (x + y) % 4 == 0 or (x - y) % 4 == 0:
+                ic.set(x, y)
+    ic.fill(13, 10, 25, 21, 0)
+    ic.rect(13, 10, 25, 21)
+    ic.hline(13, 25, 12)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -373,6 +389,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
+    ("WALLPAPER", wallpaper),
 ]
 
 
@@ -386,6 +403,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
+    ("wallpaper", "WALLPAPER"),
 ]
 
 

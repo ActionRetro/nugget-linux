@@ -96,7 +96,7 @@ static void draw(void)
 		GR_SIZE tw, th, tb;
 
 		GrGetGCTextSize(gc, "OK", 2, GR_TFASCII, &tw, &th, &tb);
-		GrText(win, gc, bx + (BW - tw) / 2, by + 4, "OK", 2, GR_TFASCII | GR_TFTOP);
+		GrText(win, gc, bx + (BW - tw) / 2, by + (BH - fh) / 2, "OK", 2, GR_TFASCII | GR_TFTOP);
 	}
 	GrSetGCForeground(gc, BLACK);
 }

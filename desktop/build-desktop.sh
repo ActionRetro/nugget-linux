@@ -12,7 +12,7 @@ S=$W/nanox
 rm -rf $S && mkdir -p $S && cp -a /desktop/microwindows/src/. $S/
 cp /desktop/Makefile.nugget /desktop/m68kmem.S $S/
 cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c /desktop/nugmon.c /desktop/eyes.c /desktop/nxapps.c \
-   /desktop/network.c /desktop/settings.c /desktop/about.c /desktop/nuginstall.c /desktop/fmclient.[ch] /desktop/clip.h /desktop/cmdkey.h /desktop/aboutlogo.h $S/demos/nanox/
+   /desktop/network.c /desktop/settings.c /desktop/about.c /desktop/nuginstall.c /desktop/wallpaper.c /desktop/fmclient.[ch] /desktop/clip.h /desktop/cmdkey.h /desktop/romcursor.h /desktop/aboutlogo.h $S/demos/nanox/
 mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/
@@ -22,7 +22,7 @@ cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
 # the programs in nxapps: FrogSurf needs the network, so it's only on the
 # networking set's desktop disk, where Landmine makes room for it (the root
 # is held in RAM)
-MULTI="eyes nxcalc nugedit nxterm nxdoubles nugmon network settings about nuginstall"
+MULTI="eyes nxcalc nugedit nxterm nxdoubles nugmon network settings about nuginstall wallpaper"
 if [ -n "$NET" ]; then MULTI="$MULTI frogsurf"; else MULTI="$MULTI nxmine"; fi
 make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR MULTI="$MULTI" 2>&1 | grep -E "error|warning: implicit|undefined" || true
 for b in $S/bin/*; do

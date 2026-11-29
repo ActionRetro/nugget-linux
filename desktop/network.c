@@ -31,6 +31,7 @@
 #include "fmclient.h"
 #include "clip.h"
 #include "cmdkey.h"
+#include "romcursor.h"
 
 #define W	300
 #define H	206
@@ -616,7 +617,8 @@ int main(int argc, char **argv)
 	win = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE, "Network",
 			    GR_ROOT_WINDOW_ID, -1, -1, W, H, WHITE);
 	GrSelectEvents(win, GR_EVENT_MASK_EXPOSURE | GR_EVENT_MASK_BUTTON_DOWN |
-		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ);
+		       GR_EVENT_MASK_BUTTON_UP | GR_EVENT_MASK_KEY_DOWN | GR_EVENT_MASK_CLOSE_REQ |
+		       GR_EVENT_MASK_MOUSE_POSITION);
 	GrMapWindow(win);
 	GrSetFocus(win);
 	/* what's connected now, else what's saved */
@@ -642,6 +644,23 @@ int main(int argc, char **argv)
 		case GR_EVENT_TYPE_BUTTON_UP:
 			release(ev.button.x, ev.button.y);
 			break;
+		case GR_EVENT_TYPE_MOUSE_POSITION: {	/* the ROM's I-beam over a field */
+			static GR_CURSOR_ID ibeam;
+			static int on;
+			int i, in = 0;
+
+			for (i = 0; i < NF; i++)
+				if (ev.mouse.x >= FX && ev.mouse.x < FX + FW &&
+				    ev.mouse.y >= fy[i] && ev.mouse.y < fy[i] + FLD_H)
+					in = 1;
+			if (in && !ibeam)
+				ibeam = rom_cursor(ROMC_IBEAM);
+			if (in != on && (ibeam || !in)) {
+				GrSetWindowCursor(win, in ? ibeam : 0);
+				on = in;
+			}
+			break;
+		}
 		case GR_EVENT_TYPE_KEY_DOWN:
 			if (ev.keystroke.modifiers & MWKMOD_CTRL) {	/* Command */
 				int c = cmd_letter(ev.keystroke.ch);

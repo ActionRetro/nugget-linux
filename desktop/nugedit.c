@@ -40,6 +40,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include "nano-X.h"
+#include "romcursor.h"
 
 #define MAXR	27		/* rows and columns at most (the screen's) */
 #define MAXC	86
@@ -2841,8 +2842,11 @@ static void check_close(void)
 static GR_CURSOR_ID ibeam(void)
 {
 	GR_BITMAP ink[16], mask[16];
+	GR_CURSOR_ID c = rom_cursor(ROMC_IBEAM);	/* the ROM's own */
 	int r;
 
+	if (c)
+		return c;
 	for (r = 0; r < 16; r++) {
 		ink[r] = r == 1 || r == 15 ? 0x3600 : r > 1 && r < 15 ? 0x0800 : 0;
 		mask[r] = r <= 1 || r == 15 ? 0x7F00 : 0x1C00;

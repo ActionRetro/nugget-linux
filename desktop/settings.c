@@ -1,6 +1,6 @@
 /*
- * Settings (the triangle menu): the date and time, and a way to the
- * network settings (Network...).
+ * Settings (the triangle menu): the date and time, and ways to the
+ * network settings (Network...) and the desktop's pattern (Wallpaper...).
  *
  * The date and time follow the clock until one of their parts is changed:
  * click a part (it's inverted), then the arrows beside them, the Up and
@@ -22,7 +22,7 @@
 #include "nano-X.h"
 #include "cmdkey.h"
 
-#define W	264
+#define W	340
 #define H	140
 #define ROW1	16		/* the date */
 #define ROW2	42		/* the time */
@@ -33,9 +33,9 @@
 #define BTN_Y	(H - 30)
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
-enum { B_NET, B_SET, NB, A_UP = NB, A_DOWN };
-static const int bx[NB] = { 12, W - 12 - BTN_W };
-static const char *const blab[NB] = { "Network...", "Set Clock" };
+enum { B_NET, B_WALL, B_SET, NB, A_UP = NB, A_DOWN };
+static const int bx[NB] = { 12, 12 + BTN_W + 10, W - 12 - BTN_W };
+static const char *const blab[NB] = { "Network...", "Wallpaper...", "Set Clock" };
 
 static GR_WINDOW_ID win;
 static GR_GC_ID gc;
@@ -152,6 +152,18 @@ static void draw_msg(void)
 	text(12, 74, msg);
 }
 
+/* the row being typed into, as a field: only it, at each key (drawing
+ * the clock's value under it first had the row flick between the two) */
+static void draw_field(void)
+{
+	int y = editing == 1 ? ROW1 : ROW2, w = AX - PX - 8;
+
+	fill(PX - 4, y - 3, w + 4, fh + 6, WHITE);
+	GrRect(win, gc, PX - 4, y - 3, w, fh + 6);
+	text(PX, y, ebuf);
+	GrLine(win, gc, PX + tw(ebuf), y - 1, PX + tw(ebuf), y + fh - 1);
+}
+
 static void draw_all(void)
 {
 	int i;
@@ -161,16 +173,14 @@ static void draw_all(void)
 	/* (all of where a field can be: its frame goes with it) */
 	fill(PX - 4, ROW1 - 3, AX - PX - 7, fh + 6, WHITE);
 	fill(PX - 4, ROW2 - 3, AX - PX - 7, fh + 6, WHITE);
-	draw_row(ROW1, P_MON, P_YEAR, "/");
-	draw_row(ROW2, P_HOUR, P_AMPM, ":");
-	if (editing) {		/* the row as a field, typed into */
-		int y = editing == 1 ? ROW1 : ROW2, w = AX - PX - 8;
-
-		fill(PX - 4, y - 3, w + 4, fh + 6, WHITE);
-		GrRect(win, gc, PX - 4, y - 3, w, fh + 6);
-		text(PX, y, ebuf);
-		GrLine(win, gc, PX + tw(ebuf), y - 1, PX + tw(ebuf), y + fh - 1);
-	}
+	if (editing == 1)
+		draw_field();
+	else
+		draw_row(ROW1, P_MON, P_YEAR, "/");
+	if (editing == 2)
+		draw_field();
+	else
+		draw_row(ROW2, P_HOUR, P_AMPM, ":");
 	draw_arrows();
 	draw_msg();
 	for (i = 0; i < NB; i++)
@@ -269,12 +279,13 @@ static void set_clock(void)
 		close(fd);
 }
 
-static void open_network(void)
+/* Network, or Wallpaper: programs of their own (reaped in the loop) */
+static void open_app(const char *path)
 {
 	pid_t p = vfork();
 
 	if (p == 0) {
-		execl("/bin/network", "network", (char *)NULL);
+		execl(path, strrchr(path, '/') + 1, (char *)NULL);
 		_exit(127);
 	}
 }
@@ -407,7 +418,7 @@ static void release(int x, int y)
 		if (b == B_SET)
 			set_clock();
 		else
-			open_network();
+			open_app(b == B_NET ? "/bin/network" : "/bin/wallpaper");
 	}
 	draw_all();
 }
@@ -434,7 +445,10 @@ static void key(GR_EVENT_KEYSTROKE *k)
 			ebuf[n] = ch;
 			ebuf[n + 1] = 0;
 		}
-		draw_all();
+		if (editing && ch != '\r' && ch != '\n' && ch != '\t' && ch != 27)
+			draw_field();	/* (still typing: only the field) */
+		else
+			draw_all();
 		return;
 	}
 	if ((k->modifiers & MWKMOD_CTRL) && (cmd_letter(ch) == 'w' || cmd_letter(ch) == 'q')) {

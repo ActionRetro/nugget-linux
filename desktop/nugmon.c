@@ -288,8 +288,8 @@ int main(void)
 		case GR_EVENT_TYPE_UPDATE:	/* minimized (to its tile), back */
 			if (ev.update.utype == GR_UPDATE_TILE) {
 				tile = ev.update.subwid;
-				if (!tile_font)
-					tile_font = GrCreateFontEx(GR_FONT_SYSTEM_VAR, 0, 0, NULL);
+				if (!tile_font)	/* (fixed: Chicago is too wide for it) */
+					tile_font = GrCreateFontEx(GR_FONT_SYSTEM_FIXED, 0, 0, NULL);
 				draw_tile(1);
 			} else if (ev.update.utype == GR_UPDATE_UNTILE)
 				tile = 0;

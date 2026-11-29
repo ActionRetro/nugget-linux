@@ -6490,8 +6490,21 @@ index 61806a013..217aae04b 100644
  		struct file *filp = iocb->ki_filp;
  		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
  			int err = file_update_time(filp);
+diff --git a/fs/romfs/internal.h b/fs/romfs/internal.h
+index e90df22bd..f6bfa75ee 100644
+--- a/fs/romfs/internal.h
++++ b/fs/romfs/internal.h
+@@ -37,6 +37,8 @@ extern const struct file_operations romfs_ro_fops;
+  */
+ extern int romfs_dev_read(struct super_block *sb, unsigned long pos,
+ 			  void *buf, size_t buflen);
++extern const char *romfs_dev_direct(struct super_block *sb, unsigned long pos,
++				    size_t len);
+ extern ssize_t romfs_dev_strnlen(struct super_block *sb,
+ 				 unsigned long pos, size_t maxlen);
+ extern int romfs_dev_strcmp(struct super_block *sb, unsigned long pos,
 diff --git a/fs/romfs/storage.c b/fs/romfs/storage.c
-index b57b3ffcb..533214bdf 100644
+index b57b3ffcb..c7bd81aed 100644
 --- a/fs/romfs/storage.c
 +++ b/fs/romfs/storage.c
 @@ -17,15 +17,47 @@
@@ -6566,6 +6579,66 @@ index b57b3ffcb..533214bdf 100644
  	/* scan the string up to 16 bytes at a time, and attempt to grab the
  	 * trailing NUL whilst we're at it */
  	buf[0] = 0xff;
+@@ -231,6 +269,23 @@ int romfs_dev_read(struct super_block *sb, unsigned long pos,
+ 	return -EIO;
+ }
+ 
++/*
++ * Where pos..pos+len of the image is in memory, when it's held there (the
++ * Mac Plus's root, in RAM): NULL if it isn't, or that's past its end.
++ */
++const char *romfs_dev_direct(struct super_block *sb, unsigned long pos, size_t len)
++{
++	size_t limit = romfs_maxsize(sb);
++
++	if (pos >= limit || len > limit - pos)
++		return NULL;
++#ifdef CONFIG_ROMFS_ON_MTD
++	if (sb->s_mtd && romfs_mtd_direct(sb))
++		return (const char *)romfs_mtd_direct(sb) + pos;
++#endif
++	return NULL;
++}
++
+ /*
+  * determine the length of a string in romfs
+  */
+diff --git a/fs/romfs/super.c b/fs/romfs/super.c
+index 7f783d617..274b4e585 100644
+--- a/fs/romfs/super.c
++++ b/fs/romfs/super.c
+@@ -340,12 +340,27 @@ static struct inode *romfs_iget(struct super_block *sb, unsigned long pos)
+ 		if (nextfh & ROMFH_EXEC)
+ 			mode |= S_IXUGO;
+ 		break;
+-	case ROMFH_SYM:
+-		i->i_op = &page_symlink_inode_operations;
+-		inode_nohighmem(i);
+-		i->i_data.a_ops = &romfs_aops;
++	case ROMFH_SYM: {
++		/*
++		 * An image held in memory: the link's target where it is
++		 * there, if a NUL ends it (the padding after it, when it's
++		 * not a multiple of 16 bytes long) -- not read into a page of
++		 * its own (4 KB, zeroed, copied into) for each link, as most
++		 * of /bin's, the first time each is followed.
++		 */
++		const char *t = romfs_dev_direct(sb, inode->i_dataoffset, i->i_size + 1);
++
++		if (t && !t[i->i_size] && !memchr(t, 0, i->i_size)) {
++			i->i_link = (char *)t;
++			i->i_op = &simple_symlink_inode_operations;
++		} else {
++			i->i_op = &page_symlink_inode_operations;
++			inode_nohighmem(i);
++			i->i_data.a_ops = &romfs_aops;
++		}
+ 		mode |= S_IRWXUGO;
+ 		break;
++	}
+ 	default:
+ 		/* depending on MBZ for sock/fifos */
+ 		nextfh = be32_to_cpu(ri.spec);
 diff --git a/include/linux/pipe_fs_i.h b/include/linux/pipe_fs_i.h
 index 640293028..50a79406a 100644
 --- a/include/linux/pipe_fs_i.h
