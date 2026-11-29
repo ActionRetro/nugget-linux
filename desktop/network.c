@@ -29,6 +29,7 @@
 #include <dirent.h>
 #include "nano-X.h"
 #include "fmclient.h"
+#include "clip.h"
 
 #define W	300
 #define H	206
@@ -642,9 +643,30 @@ int main(int argc, char **argv)
 			break;
 		case GR_EVENT_TYPE_KEY_DOWN:
 			if (ev.keystroke.modifiers & MWKMOD_CTRL) {	/* Command */
-				if (ev.keystroke.ch == 'w' || ev.keystroke.ch == 'q') {
+				int c = ev.keystroke.ch | 0x20;
+				char *f = fld[type][focus];
+
+				if (c == 'w' || c == 'q') {
 					GrClose();
 					return 0;
+				}
+				if (c == 'c')	/* the field's address */
+					clip_put(f, strlen(f));
+				else if (c == 'v') {	/* an address in: its digits and dots */
+					int n, k = 0;
+					char *p = clip_get(64, &n), *q;
+
+					if (p) {
+						for (q = p; *q && k < 15; q++)
+							if ((*q >= '0' && *q <= '9') || *q == '.')
+								f[k++] = *q;
+							else if (k)
+								break;
+						if (k)
+							f[k] = 0;
+						free(p);
+						draw_field(focus);
+					}
 				}
 			} else
 				key(ev.keystroke.ch);
