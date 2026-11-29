@@ -41,6 +41,7 @@
 #include "nano-X.h"
 #include "hfs.h"
 #include "fsave.h"
+#include "../../nanox/wmicons.h"	/* the programs' own icons, as their tiles */
 #include <sys/select.h>
 
 /* the Mac Plus floppy driver's: bit 0 a disk in, bit 1 locked */
@@ -382,15 +383,19 @@ static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
  * be drawn: one request fewer an icon) */
 static int on_white;
 
+/* (an icon from I_COUNT on is a program's own: wm_icons[icon - I_COUNT]) */
 static void draw_icon(GR_WINDOW_ID wid, int x, int y, int icon, int sel)
 {
+	const GR_BITMAP *bits = icon < I_COUNT ? icons[icon].bits : wm_icons[icon - I_COUNT];
+	const GR_BITMAP *mask = icon < I_COUNT ? icons[icon].mask : wm_masks[icon - I_COUNT];
+
 	GrSetGCUseBackground(gc, GR_FALSE);
 	if (sel || !on_white) {
 		set_fg(sel ? BLACK : WHITE);
-		GrBitmap(wid, gc, x, y, 32, 32, icons[icon].mask);
+		GrBitmap(wid, gc, x, y, 32, 32, (GR_BITMAP *)mask);
 	}
 	set_fg(sel ? WHITE : BLACK);
-	GrBitmap(wid, gc, x, y, 32, 32, icons[icon].bits);
+	GrBitmap(wid, gc, x, y, 32, 32, (GR_BITMAP *)bits);
 	set_fg(BLACK);
 }
 
@@ -752,9 +757,15 @@ static void clamp_scroll(Win *w)
 
 static int item_kind_icon(const Item *it)
 {
+	unsigned i;
+
 	switch (it->kind) {
 	case K_FOLDER: return I_FOLDER;
-	case K_APP: return I_APP;
+	case K_APP:	/* one of ours: its own icon */
+		for (i = 0; i < sizeof(wm_icon_names) / sizeof(wm_icon_names[0]); i++)
+			if (!strcasecmp(it->name, wm_icon_names[i].name))
+				return I_COUNT + wm_icon_names[i].icon;
+		return I_APP;
 	case K_MACAPP: return I_APP;
 	case K_TEXT: return I_TEXT;
 	default: return I_DOC;
@@ -2636,6 +2647,8 @@ static void key(GR_EVENT_KEYSTROKE *ev)
  *      creator, a new one is TEXT (Mac line ends)
  *   R  a file on the RAM disk changed: redraw (no answer)
  *   C  it was asked to close (close_editors) and the user chose Cancel
+ *   D  the folder PATH made, if it isn't there (FrogSurf's, for bookmarks)
+ * (FrogSurf asks too, for its bookmarks: G, P, V, D, under its own PID.)
  * And from floppysaver, "C\tPID\tDRIVE":
  *   U  let go of the drive (unmounted, not looked at) while it formats
  *   M  done: look at the drive again (no answer)
@@ -2740,6 +2753,24 @@ static void req_one(char *line)
 		} else
 			snprintf(why, sizeof(why), "The folder couldn't be read.");
 		close(fd);
+		break;
+	}
+	case 'D': {
+		hfsdirent e;
+
+		if (hfs_stat(vols[vi].hv, f[3], &e) == 0) {
+			if (!(e.flags & HFS_ISDIR))
+				snprintf(why, sizeof(why), "\"%s\" is a file, not a folder.", f[3]);
+			break;
+		}
+		if (vols[vi].readonly) {
+			snprintf(why, sizeof(why), "The disk \"%s\" is locked.", vols[vi].name);
+			break;
+		}
+		if (hfs_mkdir(vols[vi].hv, f[3]) < 0)
+			snprintf(why, sizeof(why), "The folder couldn't be made: the disk may be full.");
+		sync_vol(vi);
+		refresh_all(vi);
 		break;
 	}
 	case 'G':
@@ -3011,25 +3042,21 @@ apps:
 	} else {
 		static const char *where[2] = { "Internal", "External" };
 		char l[40];
-		int d;
+		int d, sep = 0;
 
+		/* a drive's items together, a separator between the drives */
 		for (d = 0; d < 2; d++) {
 			Vol *v = &vols[2 + d];
 
 			if (!has_drive(d))
 				continue;
+			if (sep++)
+				add_mitem("", A_NONE, 0, 0);
 			if (v->state == VS_HFS)
 				snprintf(l, sizeof(l), "Eject \"%.24s\"", v->name);
 			else
 				snprintf(l, sizeof(l), "Eject %s Disk", where[d]);
 			add_mitem(l, A_EJECT, 2 + d, v->state != VS_EMPTY);
-		}
-		add_mitem("", A_NONE, 0, 0);
-		for (d = 0; d < 2; d++) {
-			Vol *v = &vols[2 + d];
-
-			if (!has_drive(d))
-				continue;
 			if (v->state == VS_HFS)
 				snprintf(l, sizeof(l), "Erase \"%.24s\"...", v->name);
 			else
