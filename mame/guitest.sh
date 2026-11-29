@@ -11,7 +11,7 @@ python3 serial-bridge.py --log serial.log --idle 600 --char-delay ${BRIDGE_CHAR_
 BR=$!
 sleep 1
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy MACPLUS_IMAGE=../image.bin \
-  mame macplus -window -nomaximize -rompath roms -cfg_directory "$(mktemp -d)" -kbd "" -ramsize 4M \
+  mame macplus -window -nomaximize -rompath roms -cfg_directory "$(mktemp -d)" -kbd "${MACPLUS_KBD:-}" -ramsize 4M \
   -modem null_modem -bitb1 socket.127.0.0.1:6502 -video none -sound none -nothrottle \
   -seconds_to_run "${1:-120}" ${MACPLUS_MAME_EXTRA:-} -autoboot_script guitest.lua > mame.out 2>&1 || true
 kill $BR 2>/dev/null || true

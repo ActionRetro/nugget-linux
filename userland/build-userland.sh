@@ -64,7 +64,9 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
-    ${CROSS}gcc -Os -m68000 -msep-data -fno-common -Wl,-elf2flt -Wl,-move-rodata -o $R/bin/$(basename $t .c) $t	# as BusyBox
+    # (the thread-free uClibc, as BusyBox: the default one's stdio and
+    # threads made a tool need a 64 KB block to start)
+    ${CROSS}gcc --sysroot=/home/build/work/sysroot-bb -Os -m68000 -msep-data -fno-common -Wl,-elf2flt -Wl,-move-rodata -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/$(basename $t .c) $t
     rm -f $R/bin/$(basename $t .c).gdb	# elf2flt's debug copy
     $FLTHDR -s 16384 $R/bin/$(basename $t .c) >/dev/null	# stdio needs more than 4 KB
   done
