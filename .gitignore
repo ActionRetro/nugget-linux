@@ -64,3 +64,8 @@ mame/error.log
 /desktop/frogsurf/
 # local backups
 /backup/
+/lisa/rom/
+/lisa/*.bin
+/lisa/*.dc42
+/lisa/mame/snap/
+/lisa/rom/
