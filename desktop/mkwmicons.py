@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""
+The programs' icons (32x32, 1 bit): the minimized windows' tiles (the window
+manager's nanox/wmtile.c) and the programs' icons in the file manager
+(nxfiles.c). Drawn here, or drawn by hand: ../icons/NAME-tile.png (32x32,
+black and white) takes the place of the one drawn here. Written, with a
+mask for each (what's inside its outline), to
+microwindows/src/nanox/wmicons.h.
+
+    ./mkwmicons.py            write the header
+    ./mkwmicons.py --show     print them as text, to look at
+"""
+import math
+import os
+import struct
+import sys
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+N = 32
+
+
+class Icon:
+    def __init__(self):
+        self.p = [[0] * N for _ in range(N)]
+
+    def set(self, x, y, v=1):
+        if 0 <= x < N and 0 <= y < N:
+            self.p[y][x] = v
+
+    def hline(self, x0, x1, y, v=1):
+        for x in range(x0, x1 + 1):
+            self.set(x, y, v)
+
+    def vline(self, x, y0, y1, v=1):
+        for y in range(y0, y1 + 1):
+            self.set(x, y, v)
+
+    def rect(self, x0, y0, x1, y1, v=1):
+        self.hline(x0, x1, y0, v)
+        self.hline(x0, x1, y1, v)
+        self.vline(x0, y0, y1, v)
+        self.vline(x1, y0, y1, v)
+
+    def fill(self, x0, y0, x1, y1, v=1):
+        for y in range(y0, y1 + 1):
+            self.hline(x0, x1, y, v)
+
+    def line(self, x0, y0, x1, y1, v=1):
+        n = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for i in range(n + 1):
+            self.set(round(x0 + (x1 - x0) * i / n), round(y0 + (y1 - y0) * i / n), v)
+
+    def disc(self, cx, cy, rx, ry=None, v=1):
+        ry = rx if ry is None else ry
+        for y in range(N):
+            for x in range(N):
+                if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 <= 1.0:
+                    self.set(x, y, v)
+
+    def ring(self, cx, cy, rx, ry=None, v=1):
+        ry = rx if ry is None else ry
+        for i in range(720):
+            a = i * math.pi / 360
+            self.set(round(cx + rx * math.cos(a)), round(cy + ry * math.sin(a)), v)
+
+    def patch(self, x, y, rows):
+        for j, r in enumerate(rows):
+            for i, c in enumerate(r):
+                if c == '#':
+                    self.set(x + i, y + j, 1)
+                elif c == 'o':
+                    self.set(x + i, y + j, 0)
+
+
+def terminal():
+    ic = Icon()
+    ic.rect(2, 2, 29, 23)
+    ic.rect(3, 3, 28, 22)
+    ic.fill(6, 6, 25, 19)
+    # a prompt, white on the black screen: ">" and the cursor
+    ic.patch(9, 9, ["oo...", ".oo..", "..oo.", ".oo..", "oo..."])
+    ic.hline(15, 19, 13, 0)
+    ic.hline(15, 19, 14, 0)
+    # the stand
+    ic.fill(12, 24, 19, 26)
+    ic.rect(6, 27, 25, 29)
+    return ic
+
+
+def frogsurf():
+    ic = Icon()
+    # the head (a thick outline), the eyes on top of it
+    ic.disc(16, 20, 14, 9)
+    ic.disc(16, 20, 12.6, 7.6, 0)
+    for cx in (8, 24):
+        ic.disc(cx, 10, 6)
+        ic.disc(cx, 10, 4.6, v=0)
+        ic.disc(cx, 10.5, 2.2)
+    # its smile and nostrils
+    for x in range(7, 26):
+        ic.set(x, round(21 + 3.2 * math.sin((x - 7) * math.pi / 18)))
+    ic.set(13, 17)
+    ic.set(19, 17)
+    return ic
+
+
+def nugedit():
+    ic = Icon()
+    # a page with its corner turned down
+    ic.vline(4, 1, 30)
+    ic.hline(4, 25, 30)
+    ic.vline(25, 8, 30)
+    ic.hline(4, 18, 1)
+    ic.line(18, 1, 25, 8)
+    ic.vline(18, 1, 8)
+    ic.hline(18, 25, 8)
+    for y in (6, 10, 14, 18, 22):
+        ic.hline(7, 15 if y == 6 else 22, y)
+    # a pencil across it
+    for d in range(3):
+        ic.line(12 + d, 27, 28 + d, 11)
+    ic.line(11, 29, 12, 26)
+    ic.line(11, 29, 14, 28)
+    ic.line(27, 10, 31, 14)
+    ic.line(28, 10, 31, 13)
+    return ic
+
+
+def nugmon():
+    ic = Icon()
+    ic.rect(1, 3, 30, 28)
+    ic.hline(2, 29, 22)
+    # a CPU graph, and "CPU" under it
+    heights = [3, 6, 4, 9, 14, 8, 5, 12, 17, 11, 6, 4, 9, 15, 10, 7, 13, 16, 8, 5, 3, 6, 11, 14, 7, 4, 3, 5]
+    for i, h in enumerate(heights):
+        ic.vline(2 + i, 22 - h, 21)
+    ic.patch(4, 23, ["###.###.#.#", "#...#.#.#.#", "#...###.#.#", "#...#...#.#", "###.#...###"])
+    return ic
+
+
+def eyes():
+    # two eyes (as the app: a thick outline, a round pupil), looking aside
+    ic = Icon()
+    for cx in (8.5, 22.5):
+        ic.disc(cx, 15.5, 7.5, 13.5)
+        ic.disc(cx, 15.5, 5.6, 11.6, v=0)
+        ic.disc(cx + 1.5, 18, 2.4)
+    return ic
+
+
+def calculator():
+    ic = Icon()
+    ic.rect(5, 1, 26, 30)
+    ic.rect(6, 2, 25, 29)
+    ic.fill(9, 5, 22, 10)
+    ic.patch(18, 6, ["ooo", "o.o", "o.o", "o.o"])
+    ic.hline(18, 20, 9, 0)
+    for r in range(4):
+        for c in range(4):
+            x, y = 9 + c * 4, 13 + r * 4
+            ic.fill(x, y, x + 2, y + 2)
+    return ic
+
+
+def landmine():
+    ic = Icon()
+    for a in range(8):
+        t = a * math.pi / 4
+        ic.line(16, 17, round(16 + 14 * math.cos(t)), round(17 + 14 * math.sin(t)))
+        ic.line(16, 17, round(16.5 + 14 * math.cos(t)), round(17.5 + 14 * math.sin(t)))
+    ic.disc(16, 17, 9)
+    ic.fill(11, 12, 13, 14, 0)
+    ic.set(12, 15, 0)
+    return ic
+
+
+def doubles():
+    ic = Icon()
+    ic.rect(2, 2, 29, 29)
+    for i in range(1, 4):
+        ic.vline(2 + i * 7, 2, 29)
+        ic.hline(2, 29, 2 + i * 7)
+    digits = {"1": [".#.", "##.", ".#.", ".#.", "###"],
+              "2": ["##.", "..#", ".#.", "#..", "###"],
+              "4": ["#.#", "#.#", "###", "..#", "..#"],
+              "8": ["###", "#.#", "###", "#.#", "###"]}
+    for (c, r, d, inv) in [(0, 0, "2", 0), (1, 1, "1", 0), (3, 0, "4", 0), (2, 2, "8", 1),
+                           (0, 3, "1", 0), (3, 3, "2", 0)]:
+        x, y = 3 + c * 7, 3 + r * 7
+        if inv:
+            ic.fill(x, y, x + 5, y + 5)
+        ic.patch(x + 2, y + 1, [s.replace('#', 'o' if inv else '#').replace('.', '#' if inv else '.') for s in digits[d]])
+    return ic
+
+
+def floppysaver():
+    ic = Icon()
+    # a 3.5" disk: its outline, the notched corner, the shutter and label
+    ic.hline(2, 29, 2)
+    ic.vline(2, 2, 29)
+    ic.hline(2, 29, 29)
+    ic.vline(29, 5, 29)
+    ic.line(26, 2, 29, 5)
+    ic.fill(9, 2, 23, 11)
+    ic.fill(19, 4, 21, 9, 0)
+    ic.rect(6, 15, 25, 29)
+    for y in (19, 22, 25):
+        ic.hline(9, 22, y)
+    ic.fill(3, 26, 4, 27)
+    return ic
+
+
+def folder():
+    # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
+    # style, a plain body, a rounded tab on its top edge
+    ic = Icon()
+    ic.rect(0, 9, 31, 27)
+    ic.hline(4, 11, 6)
+    ic.hline(2, 3, 7)
+    ic.hline(12, 13, 7)
+    ic.hline(1, 2, 8)
+    ic.hline(13, 14, 8)
+    return ic
+
+
+def generic():
+    ic = Icon()
+    # any other program: a window (its title bar, close box, contents)
+    ic.rect(2, 4, 29, 27)
+    ic.rect(3, 5, 28, 26)
+    ic.hline(4, 27, 11)
+    for y in (6, 8, 10):
+        ic.hline(11, 26, y)
+    ic.rect(5, 6, 9, 10)
+    ic.hline(5, 9, 6)
+    return ic
+
+
+def read_png(path):
+    """a 32x32 PNG as an Icon: anything darker than mid-grey is black"""
+    d = open(path, 'rb').read()
+    assert d[:8] == b'\x89PNG\r\n\x1a\n', path
+    i, idat, plte = 8, b'', None
+    while i < len(d):
+        n, t = struct.unpack('>I4s', d[i:i + 8])
+        c = d[i + 8:i + 8 + n]
+        if t == b'IHDR':
+            w, h, bd, ct, _, _, il = struct.unpack('>IIBBBBB', c)
+        elif t == b'PLTE':
+            plte = c
+        elif t == b'IDAT':
+            idat += c
+        i += 12 + n
+    assert (w, h) == (N, N) and il == 0, "%s: 32x32, not interlaced" % path
+    chans = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ct]
+    bpp = max(1, chans * bd // 8)
+    stride = (w * chans * bd + 7) // 8
+    raw = zlib.decompress(idat)
+    prev = bytearray(stride)
+    ic = Icon()
+    for y in range(h):
+        f = raw[y * (stride + 1)]
+        r = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for x in range(stride):
+            a = r[x - bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x - bpp] if x >= bpp else 0
+            if f == 1:
+                r[x] = (r[x] + a) & 255
+            elif f == 2:
+                r[x] = (r[x] + b) & 255
+            elif f == 3:
+                r[x] = (r[x] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                r[x] = (r[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = r
+        for x in range(w):
+            def sample(k):	# channel k of pixel x, scaled to 0..255
+                if bd == 8:
+                    return r[x * chans + k]
+                if bd == 16:
+                    return r[(x * chans + k) * 2]
+                bit = (x * chans + k) * bd
+                v = (r[bit // 8] >> (8 - bd - bit % 8)) & ((1 << bd) - 1)
+                return v * 255 // ((1 << bd) - 1)
+            if ct == 3:
+                k = sample(0) * ((1 << bd) - 1) // 255
+                lum = sum(plte[k * 3:k * 3 + 3]) // 3
+            elif ct in (2, 6):
+                lum = (sample(0) + sample(1) + sample(2)) // 3
+            else:
+                lum = sample(0)
+            if ct in (4, 6) and sample(chans - 1) < 128:
+                lum = 255	# transparent: white
+            ic.set(x, y, 1 if lum < 128 else 0)
+    return ic
+
+
+def mask_of(ic):
+    """what's inside the icon's outline: all but the white reached from
+    the edges"""
+    out = [[0] * N for _ in range(N)]
+    todo = [(x, y) for x in range(N) for y in (0, N - 1)] + \
+           [(x, y) for y in range(N) for x in (0, N - 1)]
+    while todo:
+        x, y = todo.pop()
+        if 0 <= x < N and 0 <= y < N and not out[y][x] and not ic.p[y][x]:
+            out[y][x] = 1
+            todo += [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]
+    m = Icon()
+    m.p = [[1 - out[y][x] for x in range(N)] for y in range(N)]
+    return m
+
+
+ICONS = [
+    ("GENERIC", generic), ("TERMINAL", terminal), ("FROGSURF", frogsurf),
+    ("NUGEDIT", nugedit), ("NUGMON", nugmon), ("EYES", eyes),
+    ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
+    ("FLOPPYSAVER", floppysaver), ("FOLDER", folder),
+]
+
+
+# the file manager's names for the programs (its Apps folder, /bin), lower
+# case: their icons
+NAMES = [
+    ("terminal", "TERMINAL"), ("nxterm", "TERMINAL"), ("frogsurf", "FROGSURF"),
+    ("nugedit", "NUGEDIT"), ("nugmon", "NUGMON"), ("eyes", "EYES"),
+    ("xeyes", "EYES"), ("calculator", "CALCULATOR"), ("nxcalc", "CALCULATOR"),
+    ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
+    ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
+]
+
+
+def words(ic):
+    out = []
+    for row in ic.p:
+        for half in (row[:16], row[16:]):
+            w = 0
+            for v in half:
+                w = w << 1 | v
+            out.append("0x%04x" % w)
+    return out
+
+
+def table(name, made):
+    out = ["static const GR_BITMAP %s[WMI_COUNT][64] = {" % name]
+    for n, ic in made:
+        w = words(ic)
+        out.append("\t{\t/* %s */" % n)
+        for i in range(0, 64, 8):
+            out.append("\t\t" + ", ".join(w[i:i + 8]) + ",")
+        out.append("\t},")
+    return out + ["};", ""]
+
+
+def main():
+    made = []
+    for name, fn in ICONS:
+        png = os.path.join(HERE, "..", "icons", name.lower() + "-tile.png")
+        made.append((name, read_png(png) if os.path.exists(png) else fn()))
+    if "--show" in sys.argv:
+        for name, ic in made:
+            print(name)
+            for row in ic.p:
+                print("".join("#" if v else "." for v in row))
+            print()
+        return
+    out = [
+        "/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py",
+        " * (from icons/NAME-tile.png, where there's one) */",
+        "enum {",
+    ]
+    out += ["\tWMI_%s," % name for name, _ in made]
+    out += ["\tWMI_COUNT", "};", ""]
+    out += table("wm_icons", made)
+    out += table("wm_masks", [(n, mask_of(ic)) for n, ic in made])
+    out += ["/* the programs, by name (lower case): their icons */",
+            "static const struct { const char *name; unsigned char icon; } wm_icon_names[] = {"]
+    out += ['\t{ "%s", WMI_%s },' % nm for nm in NAMES]
+    out += ["};"]
+    with open(os.path.join(HERE, "microwindows/src/nanox/wmicons.h"), "w") as f:
+        f.write("\n".join(out) + "\n")
+
+
+main()
