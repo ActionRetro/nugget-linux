@@ -1,5 +1,6 @@
 /*
- * fetch: a tiny fastfetch for Nugget Linux on the Macintosh Plus.
+ * fetch: a tiny fastfetch for Nugget Linux on the Macintosh Plus (and,
+ * built with -DLISA, the Lisa 2/10: lisa/mkrootfs.sh).
  *
  * It was a shell script, which took 17 seconds in MAME (half a minute on
  * a Plus): the shell's read takes a byte per system call, about 2 ms each
@@ -43,6 +44,59 @@ static void putn(long v)
 		b[--i] = '0' + v % 10;
 	while ((v /= 10) && i);
 	put(b + i);
+}
+
+/*
+ * The picture, a line of it before each line of details (padded to the
+ * same width), and the machine's particulars.
+ */
+#ifdef LISA
+#define HOSTNAME	"lisa"
+#define HOST		"Apple Lisa 2/10"
+#define DISPLAY		"720x364, 1-bit, 60 Hz"
+#define TERMINAL	"fbcon 120x33, 6x11 font"
+#define MHZ		"5"
+static const char *const logo[] = {
+	"  ________________________     ",
+	" |  _____________   ____  |    ",
+	" | |             | |____| |    ",
+	" | |   Nugget    |        |    ",
+	" | |   >_        |        |    ",
+	" | |             |        |    ",
+	" | |_____________|     o  |    ",
+	" |________________________|    ",
+	"   |____________________|      ",
+	"  ________________________     ",
+	" |________________________|    ",
+};
+#define BLANK		"                               "
+#else
+#define HOSTNAME	"macplus"
+#define HOST		"Apple Macintosh Plus"
+#define DISPLAY		"512x342, 1-bit, 60 Hz"
+#define TERMINAL	"fbcon 85x31, 6x11 font"
+#define MHZ		"7.83"
+static const char *const logo[] = {
+	"   ______________       ",
+	"  |  __________  |      ",
+	"  | |          | |      ",
+	"  | |  Nugget  | |      ",
+	"  | |  >_      | |      ",
+	"  | |__________| |      ",
+	"  |              |      ",
+	"  |      ____  - |      ",
+	"  |______________|      ",
+	"   |____________|       ",
+};
+#define BLANK		"                        "
+#endif
+#define NLOGO	((int)(sizeof(logo) / sizeof(logo[0])))
+static int rows;
+
+static void row(void)
+{
+	put(rows < NLOGO ? logo[rows] : BLANK);
+	rows++;
 }
 
 /* a small file, whole, in one read */
@@ -131,14 +185,23 @@ int main(void)
 
 	slurp("/proc/mtd", mtd, sizeof(mtd));
 
-	put("\n   ______________       root@");
-	put(strcmp(u.nodename, "(none)") ? u.nodename : "macplus");
-	put("\n  |  __________  |      ------------\n"
-	    "  | |          | |      OS: Nugget Linux (no MMU, BusyBox userland)\n"
-	    "  | |  Nugget  | |      Host: Apple Macintosh Plus\n"
-	    "  | |  >_      | |      Kernel: ");
+	put("\n");
+	row();
+	put("root@");
+	put(strcmp(u.nodename, "(none)") ? u.nodename : HOSTNAME);
+	put("\n");
+	row();
+	put("------------\n");
+	row();
+	put("OS: Nugget Linux (no MMU, BusyBox userland)\n");
+	row();
+	put("Host: " HOST "\n");
+	row();
+	put("Kernel: ");
 	put(u.release);
-	put(" m68k\n  | |__________| |      Uptime: ");
+	put(" m68k\n");
+	row();
+	put("Uptime: ");
 	up = si.uptime;
 	if (up < 60) {
 		putn(up);
@@ -155,22 +218,53 @@ int main(void)
 		putn(up / 60 % 60);
 		put(" mins");
 	}
-	put("\n  |              |      Processes: ");
+	put("\n");
+	row();
+	put("Processes: ");
 	putn(si.procs);
-	put("\n  |      ____  - |      Shell: BusyBox hush\n"
-	    "  |______________|      Display: 512x342, 1-bit, 60 Hz\n"
-	    "   |____________|       Terminal: fbcon 85x31, 6x11 font\n"
-	    "                        CPU: Motorola 68000 @ 7.83 MHz (");
+	put("\n");
+	row();
+	put("Shell: BusyBox hush\n");
+	row();
+	put("Display: " DISPLAY "\n");
+	row();
+	put("Terminal: " TERMINAL "\n");
+	row();
+	put("CPU: Motorola 68000 @ " MHZ " MHz (");
 	put(bogo);
-	put(" BogoMIPS)\n                        Memory: ");
+	put(" BogoMIPS)\n");
+	row();
+	put("Memory: ");
 	putn(mt - ma);
 	put(" KiB / ");
 	putn(mt);
-	put(" KiB\n                        Disk (/): ");
+	put(" KiB\n");
+	row();
+	put("Disk (/): ");
 	putn(field(mtd, "mtd0:", 16) / 1024);
-	put(" KiB ROMfs, read-only\n                        Programs: ");
+	put(" KiB ROMfs, read-only\n");
+#ifdef LISA
+	if ((i = open("/dev/profile", O_RDONLY)) >= 0) {
+		long size = lseek(i, 0, SEEK_END);
+
+		close(i);
+		row();
+		put("ProFile: ");
+		putn(size / 1024);
+		put(" KiB at /dev/profile\n");
+	}
+#endif
+	row();
+	put("Programs: ");
 	putn(count("/bin") + count("/sbin") + count("/usr/bin") - 1);	/* not busybox */
-	put(" applets\n\n                        \033[7m      \033[0m      \033[7m      \033[0m"
+	put(" applets\n");
+	while (rows < NLOGO) {
+		row();
+		put("\n");
+	}
+	put("\n");
+	row();
+	put("\033[7m      \033[0m      \033[7m      \033[0m"
 	    "      \033[7m      \033[0m      \n\n");
 	write(1, out, len);
 	return 0;

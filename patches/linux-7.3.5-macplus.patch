@@ -26,10 +26,10 @@ index 000000000..236e67937
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..e02065c60
+index 000000000..32071da4b
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,159 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -44,6 +44,7 @@ index 000000000..e02065c60
 +#include <linux/math64.h>
 +#include <linux/sched/clock.h>
 +#include <linux/platform_device.h>
++#include <linux/pm.h>
 +#include <asm/machdep.h>
 +#include <asm/lisa.h>
 +
@@ -158,6 +159,7 @@ index 000000000..e02065c60
 +	mach_sched_init = lisa_sched_init;
 +	mach_reset = lisa_reset;
 +	mach_halt = lisa_halt;
++	pm_power_off = lisa_halt;	/* (poweroff: the same message) */
 +}
 +
 +/* The screen, for the framebuffer driver (macplusfb, built for the Lisa) */
@@ -5341,10 +5343,10 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
 new file mode 100644
-index 000000000..fe0fca958
+index 000000000..58cac517f
 --- /dev/null
 +++ b/arch/m68k/configs/lisa_defconfig
-@@ -0,0 +1,85 @@
+@@ -0,0 +1,87 @@
 +CONFIG_DEFAULT_HOSTNAME="lisa"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -5420,6 +5422,7 @@ index 000000000..fe0fca958
 +# CONFIG_DEBUG_MISC is not set
 +# CONFIG_MTD_PARTITIONED_MASTER is not set
 +# CONFIG_DEBUG_BUGVERBOSE is not set
++# CONFIG_BUG is not set
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
 +CONFIG_BOOTPARAM_STRING="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
@@ -5430,6 +5433,7 @@ index 000000000..fe0fca958
 +# CONFIG_HWMON is not set
 +# CONFIG_NVMEM is not set
 +# CONFIG_DEBUG_KERNEL is not set
++# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..9e3b330cb
@@ -6426,6 +6430,41 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
+index 7b6dd53e8..7a935a03e 100644
+--- a/drivers/mtd/Makefile
++++ b/drivers/mtd/Makefile
+@@ -5,7 +5,11 @@
+ 
+ # Core functionality.
+ obj-$(CONFIG_MTD)		+= mtd.o
+-mtd-y				:= mtdcore.o mtdsuper.o mtdconcat.o mtdpart.o mtdchar.o
++mtd-y				:= mtdcore.o mtdsuper.o mtdconcat.o mtdpart.o
++# (tiny machines: no /dev/mtdN, which nothing uses; romfs reads MTD itself)
++ifndef CONFIG_NUGGET
++mtd-y				+= mtdchar.o
++endif
+ mtd-$(CONFIG_MTD_VIRT_CONCAT)	+= mtd_virt_concat.o
+ 
+ obj-y				+= parsers/
+diff --git a/drivers/mtd/mtdcore.h b/drivers/mtd/mtdcore.h
+index b014861a0..950bbcb58 100644
+--- a/drivers/mtd/mtdcore.h
++++ b/drivers/mtd/mtdcore.h
+@@ -21,8 +21,13 @@ int parse_mtd_partitions(struct mtd_info *master, const char * const *types,
+ 
+ void mtd_part_parser_cleanup(struct mtd_partitions *parts);
+ 
++#ifdef CONFIG_NUGGET
++static inline int init_mtdchar(void) { return 0; }
++static inline void cleanup_mtdchar(void) { }
++#else
+ int __init init_mtdchar(void);
+ void __exit cleanup_mtdchar(void);
++#endif
+ 
+ #define mtd_for_each_device(mtd)			\
+ 	for ((mtd) = __mtd_next_device(0);		\
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
 index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c

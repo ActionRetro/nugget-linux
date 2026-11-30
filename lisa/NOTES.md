@@ -330,8 +330,36 @@ Lisa only: no devtmpfs (a thread, a filesystem and each node's inode and
 dentry in RAM): /dev is in the root, made by mkrootfs.sh with genromfs's
 @name,c,major,minor files; /dev/profile has a fixed misc minor, 245.
 
-What's left (MemFree 252 at the prompt): slab ~196 KB (kmalloc caches; the
+What was left then (MemFree 252 at the prompt): slab ~196 KB (kmalloc caches; the
 screen buffer 8 KB; inodes and dentries; task_struct + sighand ~2.5 KB a
 task, 10 tasks of which 7 kernel threads), init and sh ~56 KB, stacks.
 Next for RAM: BusyBox's own data and stack (each process ~28 KB), and
 init (could the shell be it?).
+
+### Second round (2026-11-29): MemAvailable ~250 KB with the shell up
+
+- CONFIG_BUG off (Lisa): 51 KB of code and data (every WARN_ON's message
+  and file/line). The checks still run; a failed one says nothing, and a
+  BUG() hangs instead of saying where. Turn it back on to debug.
+- CONFIG_FILE_LOCKING off (Lisa): 15.5 KB.
+- mtdchar left out under CONFIG_NUGGET (/dev/mtdN: nothing uses them; it's
+  no longer an option in 7.x): 7 KB, the Plus too (its desktop set checked
+  in MAME: 660 KB available, was 652).
+- nuginit (userland/nuginit.c) as /sbin/init: ~3 KB of data and stack
+  where BusyBox's init holds ~26 KB for good. It mounts /proc and /tmp,
+  sets the console log level, runs /etc/rc (the banner; LISA_TEST appends
+  its script), keeps a login shell on tty1 (a session of its own, tty1 its
+  controlling terminal; started again when it exits), reaps orphans, and
+  on BusyBox's poweroff/reboot/halt signals (USR2/TERM/USR1; the power key
+  runs poweroff) sends everything TERM, then KILL, syncs and reboots.
+  `test/poweroff.sh` checked it in MAME.
+- pm_power_off is lisa_halt: power-off ends on "You can now switch off
+  your Lisa." (it stopped without a word).
+- fetch is on the Lisa (fetch.c -DLISA: a Lisa 2, its screen, 5 MHz, and
+  /dev/profile's size), ~8 KB of the root.
+
+Measuring the static size: `size vmlinux`, and per object the symbols that
+survive the link (nm of each .o against nm of vmlinux), which is what
+pointed at locks.o and mtdchar.o. Next: fs/namespace.o (33 KB: the new
+mount API's system calls), the scheduler (~90 KB, not configurable in
+7.x), BusyBox's own per-process data and stack.

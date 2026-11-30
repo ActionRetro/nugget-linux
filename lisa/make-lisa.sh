@@ -8,7 +8,7 @@
 # makes the BusyBox root this one starts from).
 set -e
 cd "$(dirname "$0")/.."
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa"
+VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa -v $PWD/userland:/userland"
 python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
 docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
   set -e
