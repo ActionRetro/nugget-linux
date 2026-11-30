@@ -18,18 +18,18 @@ index 279560add..a3e6a4f39 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
 new file mode 100644
-index 000000000..236e67937
+index 000000000..0f1984eae
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/Makefile
 @@ -0,0 +1,2 @@
-+obj-y += config.o ints.o early.o fault.o profile.o
++obj-y += config.o ints.o early.o fault.o profile.o mmu.o
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..07fc88fde
+index 000000000..086067554
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,224 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -116,6 +116,8 @@ index 000000000..07fc88fde
 +	local_irq_disable();
 +	__asm__ __volatile__(
 +		"	move.l	%0,%%a0\n"
++		"	tst.b	0xfce008\n"	/* user mode back in context 0 */
++		"	tst.b	0xfce00c\n"
 +		"	reset\n"
 +		"	jmp	(%%a0)\n" : : "m"(*(u32 *)(LISA_ROM_BASE + 4)) : "a0", "memory");
 +}
@@ -596,10 +598,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..6d4e47237
+index 000000000..a44cc5fef
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,250 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -688,7 +690,9 @@ index 000000000..6d4e47237
 +/*
 + * From user mode: the process gets a signal (fault.S, lisa_user_fault_c).
 + * Bus and address errors first lose their 8 extra bytes, leaving the plain
-+ * SR + PC frame. From the kernel: report and panic.
++ * SR + PC frame. From the kernel: report and panic -- unless it's a bus
++ * error in a probe of the MMU's limits (mmu.c), which goes on at
++ * lisa_probe_fixup.
 + */
 +asm(".globl lisa_exc_common\n"
 +    "lisa_exc_common:\n"
@@ -711,7 +715,15 @@ index 000000000..6d4e47237
 +    "	move.l	(%sp)+,%d0\n"
 +    "	addq.l	#4,%sp\n"			/* just SR + PC left */
 +    "	jra	lisa_user_fault\n"
-+    "9:	move.l	(%sp)+,%d0\n"
++    "9:	tst.l	lisa_probe_fixup\n"	/* a probe (mmu.c) that faulted */
++    "	beq.s	8f\n"
++    "	cmp.l	#2,4(%sp)\n"
++    "	bne.s	8f\n"
++    "	move.l	lisa_probe_fixup,18(%sp)\n"	/* its PC: the way out */
++    "	move.l	(%sp)+,%d0\n"
++    "	lea	12(%sp),%sp\n"		/* the vector, the 8 extra bytes */
++    "	rte\n"
++    "8:	move.l	(%sp)+,%d0\n"
 +    "	lea	4(%sp),%a0\n"		/* the exception frame */
 +    "	move.l	%a0,-(%sp)\n"
 +    "	move.l	4(%sp),-(%sp)\n"	/* vector number */
@@ -764,6 +776,7 @@ index 000000000..6d4e47237
 +
 +/* Set by lisa_exc_common for a fault in user mode. */
 +unsigned long lisa_fault_vec, lisa_fault_addr;
++unsigned long lisa_probe_fixup;
 +
 +/* A user program faulted: give it the signal (fault.S returns to it). */
 +static DEFINE_RATELIMIT_STATE(fault_rs, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
@@ -774,7 +787,7 @@ index 000000000..6d4e47237
 +	int sig = SIGILL, code = ILL_ILLOPC;
 +
 +	switch (vec) {
-+	case 2: sig = SIGBUS; code = BUS_ADRERR; break;
++	case 2: sig = SIGSEGV; code = SEGV_ACCERR; break;	/* the MMU */
 +	case 3: sig = SIGBUS; code = BUS_ADRALN; break;
 +	case 5: sig = SIGFPE; code = FPE_INTDIV; break;
 +	case 6:
@@ -788,9 +801,9 @@ index 000000000..6d4e47237
 +		/* the top of the user stack: return addresses, mostly */
 +		if (copy_from_user(w, (void __user *)usp, sizeof(w)))
 +			w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = 0;
-+		pr_info("%s[%d]: %s at pc 0x%08lx (code 0x%08lx-0x%08lx), sp 0x%08lx: %08lx %08lx %08lx %08lx %08lx %08lx\n",
++		pr_info("%s[%d]: %s (0x%08lx) at pc 0x%08lx (code 0x%08lx-0x%08lx), sp 0x%08lx: %08lx %08lx %08lx %08lx %08lx %08lx\n",
 +			current->comm, task_pid_nr(current), exc_names[vec],
-+			regs->pc, current->mm ? current->mm->start_code : 0,
++			addr, regs->pc, current->mm ? current->mm->start_code : 0,
 +			current->mm ? current->mm->end_code : 0,
 +			usp, w[0], w[1], w[2], w[3], w[4], w[5]);
 +	}
@@ -839,6 +852,345 @@ index 000000000..6d4e47237
 +	for (i = 1; i < 8; i++)
 +		irq_set_chip_and_handler(i, &dummy_irq_chip, handle_simple_irq);
 +}
+diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
+new file mode 100644
+index 000000000..29de91451
+--- /dev/null
++++ b/arch/m68k/68000/lisa/mmu.c
+@@ -0,0 +1,333 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Lisa's MMU: its segment registers from Linux, and a map of its own
++ * for user programs (context 1), which keeps them out of the kernel.
++ *
++ * Four contexts, each 128 segments of 128 KB (the 68000's 16 MB).
++ * Supervisor mode always uses context 0; user mode the one the SEG1/SEG2
++ * latches select. Each segment has an origin (SOR: the physical address
++ * >> 9, 12 bits) and a limit and mode (SLR: bits 11-8 the mode, 7-0 the
++ * length in 512-byte pages: for an ordinary segment 0x100 - pages, for a
++ * stack segment, which grows down from the top, 0xFF - (its lowest page)).
++ * Modes: 4 read-only stack, 5 read-only, 6 read-write stack, 7
++ * read-write, 9 I/O, 0xC invalid, 0xF special I/O (the ROM). An access
++ * outside a segment, or of the wrong kind, is a bus error (which the 68000
++ * can't resume from: everything has to be mapped beforehand).
++ *
++ * The registers are reached in setup mode (its latch: $FCE010 on, $FCE012
++ * off): then an address whose offset within its segment has bit 14 clear
++ * is the ROM or the MMU's registers -- SLR at +$8000 and SOR at +$8008 of
++ * segment (address >> 17), of the context the SEG latches select -- and
++ * only one with bit 14 set is RAM (context 0's map). So the code doing it
++ * runs from .text.hot, the kernel's first page-aligned text ($4000: bit 14
++ * set), with interrupts masked, and touches no stack in setup mode.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/gfp.h>
++#include <linux/mm.h>
++#include <asm/sections.h>
++#include <asm/lisa.h>
++
++#define SLR_MODE(slr)	(((slr) >> 8) & 0xf)
++#define MODE_RO_STACK	0x4
++#define MODE_RO		0x5
++#define MODE_RW_STACK	0x6
++#define MODE_RW		0x7
++#define MODE_INVALID	0xc
++#define SEG_PAGES	256		/* 512-byte pages a segment */
++#define RAM_SEGS	16		/* the 2 MB */
++
++/*
++ * u32 lisa_mmu_get(int ctx, int seg): SLR << 16 | SOR (12 bits each)
++ * void lisa_mmu_set(int ctx, int seg, u32 slr_sor): the same, written
++ * void lisa_mmu_use(int ctx): the context user mode is to run in
++ * (The SEG latches go back to lisa_mmu_uctx, the context user mode runs in.)
++ */
++unsigned long lisa_mmu_uctx;
++
++__asm__(
++	"	.section .text.hot.lisa_mmu,\"ax\"\n"
++	"	.globl	lisa_mmu_code_start, lisa_mmu_code_end\n"
++	"lisa_mmu_code_start:\n"
++	/* d0 = ctx: the SEG latches (accesses outside setup mode) */
++	"lisa_mmu_ctx:\n"
++	"	btst	#0, %d0\n"
++	"	beq.s	1f\n"
++	"	tst.b	0xfce00a\n"		/* SEG1 = 1 */
++	"	bra.s	2f\n"
++	"1:	tst.b	0xfce008\n"		/* SEG1 = 0 */
++	"2:	btst	#1, %d0\n"
++	"	beq.s	3f\n"
++	"	tst.b	0xfce00e\n"		/* SEG2 = 1 */
++	"	rts\n"
++	"3:	tst.b	0xfce00c\n"		/* SEG2 = 0 */
++	"	rts\n"
++	/* d1 = seg -> a0 = its SLR in setup mode: (seg << 17) | 0x8000 */
++	"lisa_mmu_reg:\n"
++	"	swap	%d1\n"
++	"	clr.w	%d1\n"
++	"	add.l	%d1, %d1\n"
++	"	or.w	#0x8000, %d1\n"
++	"	move.l	%d1, %a0\n"
++	"	rts\n"
++
++	"	.globl	lisa_mmu_get\n"
++	"lisa_mmu_get:\n"
++	"	move.l	4(%sp), %d0\n"
++	"	move.l	8(%sp), %d1\n"
++	"	move.w	%sr, -(%sp)\n"
++	"	ori.w	#0x0700, %sr\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	bsr.w	lisa_mmu_reg\n"
++	"	tst.b	0xfce010\n"		/* setup on: no stack from here */
++	"	move.w	(%a0), %d0\n"		/* SLR */
++	"	swap	%d0\n"
++	"	move.w	8(%a0), %d0\n"		/* SOR */
++	"	tst.b	0xfce012\n"		/* setup off */
++	"	and.l	#0x0fff0fff, %d0\n"
++	"	move.l	%d0, %a1\n"
++	"	move.l	lisa_mmu_uctx, %d0\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	move.l	%a1, %d0\n"
++	"	move.w	(%sp)+, %sr\n"
++	"	rts\n"
++
++	"	.globl	lisa_mmu_set\n"
++	"lisa_mmu_set:\n"
++	"	move.l	4(%sp), %d0\n"
++	"	move.l	8(%sp), %d1\n"
++	"	move.l	12(%sp), %a1\n"
++	"	move.w	%sr, -(%sp)\n"
++	"	ori.w	#0x0700, %sr\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	bsr.w	lisa_mmu_reg\n"
++	"	move.l	%a1, %d0\n"
++	"	tst.b	0xfce010\n"		/* setup on: no stack from here */
++	"	move.w	%d0, 8(%a0)\n"		/* SOR */
++	"	swap	%d0\n"
++	"	move.w	%d0, (%a0)\n"		/* SLR */
++	"	tst.b	0xfce012\n"		/* setup off */
++	"	move.l	lisa_mmu_uctx, %d0\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	move.w	(%sp)+, %sr\n"
++	"	rts\n"
++
++	"	.globl	lisa_mmu_use\n"
++	"lisa_mmu_use:\n"
++	"	move.l	4(%sp), %d0\n"
++	"	move.l	%d0, lisa_mmu_uctx\n"
++	"	bra.w	lisa_mmu_ctx\n"
++	"lisa_mmu_code_end:\n"
++	"	.text\n");
++
++extern const char lisa_mmu_code_start[], lisa_mmu_code_end[];
++u32 lisa_mmu_get(int ctx, int seg);
++void lisa_mmu_set(int ctx, int seg, u32 slr_sor);
++void lisa_mmu_use(int ctx);
++
++#define SEG(slr, sor)	((u32)(slr) << 16 | (sor))
++
++/* the code above where setup mode leaves RAM in reach: bit 14 set */
++static bool __init lisa_mmu_code_ok(void)
++{
++	unsigned long a = (unsigned long)lisa_mmu_code_start;
++	unsigned long b = (unsigned long)lisa_mmu_code_end - 1;
++
++	return (a & 0x4000) && (b & 0x4000) && (a >> 14) == (b >> 14);
++}
++
++/*
++ * Whether an access to a gets through the MMU (in context 0: the kernel's),
++ * or is a bus error: lisa_exc_common (ints.c) then goes on at
++ * lisa_probe_fixup. A write writes back what's there.
++ */
++extern unsigned long lisa_probe_fixup;
++
++static bool __init lisa_mmu_probe(volatile u16 *a, bool write)
++{
++	unsigned long flags;
++	int ok;
++
++	local_irq_save(flags);
++	__asm__ __volatile__(
++		"	move.l	#1f, lisa_probe_fixup\n"
++		"	moveq	#0, %0\n"
++		"	tst.b	%2\n"
++		"	beq.s	2f\n"
++		"	move.w	(%1), (%1)\n"
++		"	bra.s	3f\n"
++		"2:	tst.w	(%1)\n"
++		"3:	moveq	#1, %0\n"
++		"1:	clr.l	lisa_probe_fixup\n"
++		: "=&d"(ok) : "a"(a), "d"(write) : "memory", "cc");
++	local_irq_restore(flags);
++	return ok;
++}
++
++/*
++ * A stack segment's length: MAME has a segment whose length is l reach
++ * from page 0xff - l up; the real one may count from one later. Measured
++ * (lisa_mmu_limits): 0 for MAME's way, 1 for the other.
++ */
++static int stack_adj = -1;
++
++static u16 __init slr_stack(int mode, int low)	/* pages low..255 */
++{
++	return mode << 8 | (0xff + stack_adj - low);
++}
++
++static u16 __init slr_ordinary(int mode, int pages)	/* pages 0..pages-1 */
++{
++	return mode << 8 | ((0x100 - pages) & 0xff);
++}
++
++#define TEST_SEG	0x20		/* logical 0x400000: past the RAM */
++
++/*
++ * The limits, tried on a page of RAM at TEST_SEG: which pages an ordinary
++ * segment 4 pages long, and a stack segment meant to start at page 8,
++ * reach; and that a read-only one can't be written.
++ */
++static bool __init lisa_mmu_limits(void)
++{
++	struct page *pg = alloc_page(GFP_KERNEL);
++	unsigned long phys, base = TEST_SEG << 17;
++	u32 old = lisa_mmu_get(0, TEST_SEG);
++	bool o3, o4, s7, s8, s9, ro_r, ro_w;
++
++#define AT(page)	((volatile u16 *)(base + (page) * 512))
++	if (!pg)
++		return false;
++	phys = (unsigned long)page_address(pg);
++
++	lisa_mmu_set(0, TEST_SEG, SEG(MODE_RW << 8 | (0x100 - 4), phys >> 9));
++	o3 = lisa_mmu_probe(AT(3), false);
++	o4 = lisa_mmu_probe(AT(4), false);
++
++	/* page 8 of the segment the page's first (7 is the RAM below it) */
++	lisa_mmu_set(0, TEST_SEG, SEG(MODE_RW_STACK << 8 | (0xff - 8), (phys - 8 * 512) >> 9));
++	s7 = lisa_mmu_probe(AT(7), false);
++	s8 = lisa_mmu_probe(AT(8), false);
++	s9 = lisa_mmu_probe(AT(9), false);
++
++	lisa_mmu_set(0, TEST_SEG, SEG(MODE_RO << 8, phys >> 9));
++	ro_r = lisa_mmu_probe(AT(1), false);
++	ro_w = lisa_mmu_probe(AT(1), true);
++#undef AT
++
++	lisa_mmu_set(0, TEST_SEG, old);
++	__free_page(pg);
++
++	pr_info("Lisa MMU: 4 pages reach 3 %s 4 %s; a stack from 8 (l 0xf7) reaches 7 %s 8 %s 9 %s; read-only: read %s, written %s\n",
++		o3 ? "yes" : "no", o4 ? "yes" : "no", s7 ? "yes" : "no",
++		s8 ? "yes" : "no", s9 ? "yes" : "no", ro_r ? "yes" : "no",
++		ro_w ? "yes" : "no");
++	if (!o3 || o4 || !ro_r || ro_w || !s9)
++		return false;
++	if (!s7 && s8)
++		stack_adj = 0;
++	else if (!s7 && !s8)
++		stack_adj = 1;
++	return stack_adj >= 0;
++}
++
++/*
++ * Context 1, where user programs run: RAM where it is (as everywhere
++ * without an MMU), but only what's theirs to touch --
++ *   - not the vectors, the kernel's code or its data (up to __init_begin:
++ *     the init pages after are freed, and may be a program's)
++ *   - the romfs (BusyBox runs in place there) read-only
++ *   - not the screen
++ *   - nothing else (the I/O space, the ROM)
++ * A segment can only reach its start (an ordinary segment) or its end (a
++ * stack segment), with one mode: a segment with two kinds of page in it
++ * (where the kernel's data meets the freed init pages, or the romfs the
++ * RAM) is read-write, for what programs have there. So the BSS, and the
++ * ends of the romfs, are still in their reach.
++ */
++static int __init page_level(unsigned long a)	/* 0 none, 1 RO, 2 RW */
++{
++	unsigned long top = min_t(unsigned long, _ramend, LISA_SCREEN_ADDR);
++
++	if (a < (unsigned long)__init_begin || a + 512 > top)
++		return 0;
++	if (a >= (unsigned long)__bss_stop && a + 512 <= _ramstart)
++		return 1;
++	return 2;
++}
++
++static u32 __init user_seg(int seg)
++{
++	int pg, lo = -1, hi = 0, level = 0;
++
++	for (pg = 0; seg < RAM_SEGS && pg < SEG_PAGES; pg++) {
++		int l = page_level((seg << 17) + pg * 512);
++
++		if (l) {
++			if (lo < 0)
++				lo = pg;
++			hi = pg + 1;
++			level = max(level, l);
++		}
++	}
++	if (lo < 0)
++		return SEG(MODE_INVALID << 8, 0);
++	if (lo == 0)
++		return SEG(slr_ordinary(level == 2 ? MODE_RW : MODE_RO, hi), seg << 8);
++	return SEG(slr_stack(level == 2 ? MODE_RW_STACK : MODE_RO_STACK, lo), seg << 8);
++}
++
++static void __init lisa_mmu_print(int ctx)
++{
++	char line[80];
++	int seg, len = 0;
++
++	for (seg = 0; seg < 128; seg++) {
++		u32 r = lisa_mmu_get(ctx, seg), slr = r >> 16, sor = r & 0xfff;
++
++		if (SLR_MODE(slr) == MODE_INVALID)
++			continue;
++		len += scnprintf(line + len, sizeof(line) - len, " %02x:%03x %03x", seg, slr, sor);
++		if (len > 60) {
++			pr_info("%s\n", line);
++			len = 0;
++		}
++	}
++	if (len)
++		pr_info("%s\n", line);
++}
++
++static int __init lisa_mmu_init(void)
++{
++	int seg;
++
++	if (!lisa_mmu_code_ok()) {
++		pr_err("Lisa MMU: its code at %px-%px isn't where setup mode reaches RAM\n",
++		       lisa_mmu_code_start, lisa_mmu_code_end);
++		return 0;
++	}
++	pr_info("Lisa MMU: context 0, the kernel's (segment: SLR SOR):\n");
++	lisa_mmu_print(0);
++	if (!lisa_mmu_limits()) {
++		pr_err("Lisa MMU: its limits aren't as expected; user programs stay in context 0\n");
++		return 0;
++	}
++
++	for (seg = 0; seg < 128; seg++)
++		lisa_mmu_set(1, seg, user_seg(seg));
++	for (seg = 0; seg < 128; seg++) {
++		if (lisa_mmu_get(1, seg) != user_seg(seg)) {
++			pr_err("Lisa MMU: context 1 segment %02x reads %08x, not %08x; user programs stay in context 0\n",
++			       seg, lisa_mmu_get(1, seg), user_seg(seg));
++			return 0;
++		}
++	}
++	pr_info("Lisa MMU: context 1, user programs':\n");
++	lisa_mmu_print(1);
++	lisa_mmu_use(1);
++	pr_info("Lisa MMU: user programs run in context 1: the kernel below %px out of their reach, the romfs %px-%08lx read-only\n",
++		__init_begin, __bss_stop, _ramstart);
++	return 0;
++}
++late_initcall(lisa_mmu_init);
 diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
 new file mode 100644
 index 000000000..6707c6b43
@@ -6334,6 +6686,34 @@ index f724875b1..e0c44fdcb 100644
  	pr_info("uClinux with CPU " CPU_NAME "\n");
  
  #ifdef CONFIG_UCDIMM
+diff --git a/arch/m68k/kernel/signal.c b/arch/m68k/kernel/signal.c
+index e628b859e..400cf32eb 100644
+--- a/arch/m68k/kernel/signal.c
++++ b/arch/m68k/kernel/signal.c
+@@ -905,8 +905,9 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
+ 	setup_sigcontext(&context, regs, set->sig[0]);
+ 	err |= copy_to_user (&frame->sc, &context, sizeof(context));
+ 
+-	/* Set up to return from userspace.  */
+-#ifdef CONFIG_MMU
++	/* Set up to return from userspace (on the Lisa too, with no MMU of
++	 * Linux's: its user programs can't reach the kernel's code). */
++#if defined(CONFIG_MMU) || defined(CONFIG_LISA)
+ 	err |= __put_user(frame->retcode, &frame->pretcode);
+ 	/* moveq #,d0; trap #0 */
+ 	err |= __put_user(0x70004e40 + (__NR_sigreturn << 16),
+@@ -977,8 +978,9 @@ static int setup_rt_frame(struct ksignal *ksig, sigset_t *set,
+ 	err |= rt_setup_ucontext(&frame->uc, regs);
+ 	err |= copy_to_user (&frame->uc.uc_sigmask, set, sizeof(*set));
+ 
+-	/* Set up to return from userspace.  */
+-#ifdef CONFIG_MMU
++	/* Set up to return from userspace (on the Lisa too, with no MMU of
++	 * Linux's: its user programs can't reach the kernel's code). */
++#if defined(CONFIG_MMU) || defined(CONFIG_LISA)
+ 	err |= __put_user(frame->retcode, &frame->pretcode);
+ #ifdef __mcoldfire__
+ 	/* movel #__NR_rt_sigreturn,d0; trap #0 */
 diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
 index 15278a952..1697b0961 100644
 --- a/arch/m68k/lib/Makefile

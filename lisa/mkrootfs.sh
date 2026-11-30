@@ -43,5 +43,15 @@ RC
 if [ -n "$LISA_TEST" ]; then
   cp /lisa/$LISA_TEST $R/etc/test.sh && chmod +x $R/etc/test.sh
   echo /etc/test.sh >> $R/etc/rc
+  # and the test programs (test/*.c), as fetch is built
+  for c in /lisa/test/*.c; do
+    [ -e "$c" ] || continue
+    b=$R/bin/$(basename $c .c)
+    ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+      -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+      -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $b $c
+    rm -f $b.gdb
+    $FLTHDR -s 4096 $b >/dev/null
+  done
 fi
 du -sk $R

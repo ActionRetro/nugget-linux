@@ -363,7 +363,7 @@ init (could the shell be it?).
   runs the real COPS code and suspends the CPU when it switches the power
   off, went off only with the ROM's. If it's still on after 2 s, a message
   says so. (In the MAME trace, a powered-off Lisa shows the same PC every
-  second.)
+  second.) Checked on the real Lisa: it switches off.
 - fetch is on the Lisa (fetch.c -DLISA: a Lisa 2, its screen, 5 MHz, and
   /dev/profile's size), ~8 KB of the root.
 
@@ -372,3 +372,65 @@ survive the link (nm of each .o against nm of vmlinux), which is what
 pointed at locks.o and mtdchar.o. Next: fs/namespace.o (33 KB: the new
 mount API's system calls), the scheduler (~90 KB, not configurable in
 7.x), BusyBox's own per-process data and stack.
+
+## The MMU (2026-11-30: user programs in a context of their own; the real Lisa too)
+
+The Lisa's MMU: four contexts, each 128 segments of 128 KB. A segment has
+an origin (SOR: the physical address >> 9) and a limit and mode (SLR: bits
+11-8 the mode -- 4 read-only stack, 5 read-only, 6 read-write stack, 7
+read-write, 9 I/O, C invalid, F the ROM -- and 7-0 a length in 512-byte
+pages). An ordinary segment reaches pages 0..n-1 (length 0x100 - n), a
+stack segment pages p..255 (length 0xFF - p): so a segment's start, or
+its end, never a middle. Supervisor mode always uses context 0; user mode
+the one the SEG1/SEG2 latches choose ($FCE008/A, $FCE00C/E). The 68000
+can't resume after a bus error, so this is protection only: no paging,
+no swap (yet).
+
+Linux is still built without an MMU (one address space: a pointer means
+the same everywhere). `arch/m68k/68000/lisa/mmu.c`:
+
+- The registers are reached in setup mode ($FCE010 on, $FCE012 off), where
+  an address with bit 14 of its segment offset clear is the ROM or the
+  MMU's registers (SLR at seg << 17 | $8000, SOR at +8, of the context the
+  SEG latches choose), and only one with bit 14 set is RAM. So
+  lisa_mmu_get/set run from .text.hot (the kernel's first text, $4000:
+  bit 14 set; checked at boot), interrupts masked, with no stack access in
+  setup mode.
+- The limits are measured at boot: an ordinary segment 4 pages long, a
+  stack segment of length $F7, and a read-only one are tried on a page at
+  $400000, with a probe whose bus error ints.c turns into a return
+  (lisa_probe_fixup). MAME's stack segments reach from page 0xFF - length;
+  if the real one counted from a page later, mmu.c adjusts. If anything
+  else is off, user programs stay in context 0 (as before).
+- Context 1, for user programs: RAM where it is, but not the vectors, the
+  kernel's code or data (below __init_begin: the freed init pages after
+  it may be a program's), the screen, the I/O space or the ROM; the romfs
+  (BusyBox's code) read-only. A segment with two kinds of page (where the
+  kernel's data meets the init pages, or the romfs's ends meet RAM) is
+  read-write. Then the SEG latches stay at 1: nothing to do on a context
+  switch, and the kernel (context 0) still sees everything.
+- A bus error in a user program is now SIGSEGV (the log says where).
+- Signal handlers return through code the kernel writes on the user stack
+  (as Linux with an MMU does: signal.c), not through ret_from_user_signal
+  in the kernel's code, which they can't reach now. That was the first
+  thing context 1 caught: sh's first signal.
+
+`LISA_TEST=test/mmu.sh` (which also builds `test/*.c` into the root)
+checks it with `mmutouch r|w ADDR`: the vectors, the kernel's code and
+data, the screen, $400000, the I/O space and a write to the romfs are
+killed (139); its own code, stack and a romfs read are not. In MAME:
+
+    context 1: 07:6b7 700 08:500 800 09:500 900 0a:700 a00 ... 0f:740 f00
+
+(segment 7 from $E9000, the romfs's whole segments read-only, segment F
+up to the screen.) The real Lisa gave the same table, and the same limits
+as MAME's ("reaches 7 no 8 yes 9 yes": stack segments from 0xFF - length).
+
+MAME: its fdc_ram (nvram/lisa210) is saved at exit, and one saved with the
+floppy controller mid-command ($87/$88 rather than $85/$CC) stopped the
+ROM finding the ProFile on the next run ("Startup from" menu). Delete it.
+
+Next: each process its own context map (the others' memory out of reach).
+Memory a program gets is scattered among the kernel's in the 128 KB
+segments, so that needs programs' memory gathered into segments of its
+own (or windows: their memory mapped where the kernel decides).
