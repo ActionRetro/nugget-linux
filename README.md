@@ -1,5 +1,7 @@
 # Nugget Linux
 
+[![Nugget Linux on a Mac Plus (video)](https://img.youtube.com/vi/66Vu42qfWV4/maxresdefault.jpg)](https://youtu.be/66Vu42qfWV4)
+
 Mainline Linux on a stock Macintosh Plus: a 68000 at 7.83 MHz with no MMU,
 4 MB of RAM, booting from 800K floppies. It has a shell, networking and a
 small desktop with a mashup of Mac, Lisa and NeXT styling.
