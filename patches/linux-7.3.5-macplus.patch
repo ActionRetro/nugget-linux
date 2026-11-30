@@ -776,10 +776,10 @@ index 000000000..6d4e47237
 +}
 diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
 new file mode 100644
-index 000000000..6a0487b71
+index 000000000..6707c6b43
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/profile.c
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,279 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The ProFile (or a Widget, or an ESProFile) on the Lisa's built-in
@@ -1017,8 +1017,11 @@ index 000000000..6a0487b71
 +	.llseek		= pf_llseek,
 +};
 +
++/* a fixed number: /dev/profile is a node in the root (lisa/mkrootfs.sh) */
++#define PROFILE_MINOR	245
++
 +static struct miscdevice pf_misc = {
-+	.minor	= MISC_DYNAMIC_MINOR,
++	.minor	= PROFILE_MINOR,
 +	.name	= "profile",
 +	.fops	= &pf_fops,
 +};
@@ -5338,7 +5341,7 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
 new file mode 100644
-index 000000000..0af2b1cbb
+index 000000000..fe0fca958
 --- /dev/null
 +++ b/arch/m68k/configs/lisa_defconfig
 @@ -0,0 +1,85 @@
@@ -5378,8 +5381,8 @@ index 000000000..0af2b1cbb
 +# CONFIG_COREDUMP is not set
 +CONFIG_SLUB_TINY=y
 +# CONFIG_VM_EVENT_COUNTERS is not set
-+CONFIG_DEVTMPFS=y
-+CONFIG_DEVTMPFS_MOUNT=y
++# /dev is in the root (lisa/mkrootfs.sh): devtmpfs costs a thread, and RAM a node
++# CONFIG_DEVTMPFS is not set
 +# CONFIG_FW_LOADER is not set
 +CONFIG_MTD=y
 +CONFIG_MTD_ROM=y
@@ -5653,6 +5656,19 @@ index 46379e08c..1bfe4f1f5 100644
  
  #define FLAT_PLAT_INIT(regs) \
  	do { \
+diff --git a/arch/m68k/include/asm/irq.h b/arch/m68k/include/asm/irq.h
+index 2263e92d4..ab6d9512b 100644
+--- a/arch/m68k/include/asm/irq.h
++++ b/arch/m68k/include/asm/irq.h
+@@ -24,6 +24,8 @@
+ #define NR_IRQS 72
+ #elif defined(CONFIG_Q40)
+ #define NR_IRQS	43
++#elif defined(CONFIG_NUGGET)
++#define NR_IRQS	8	/* the Plus and the Lisa: the 68000's 7 levels */
+ #elif defined(CONFIG_AMIGA) || !defined(CONFIG_MMU)
+ #define NR_IRQS	32
+ #elif defined(CONFIG_APOLLO)
 diff --git a/arch/m68k/include/asm/irqflags.h b/arch/m68k/include/asm/irqflags.h
 index 3799a2481..72caa8c1f 100644
 --- a/arch/m68k/include/asm/irqflags.h
@@ -7334,10 +7350,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..56d18bc51
+index 000000000..9cfc8cc82
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,274 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -7548,6 +7564,13 @@ index 000000000..56d18bc51
 +	.fb_mmap	= macplusfb_mmap,
 +};
 +
++/*
++ * fbcon builds each run of characters here before drawing it. fbdev
++ * would kmalloc 8 KB; fbcon splits a run to fit, and a whole row (120
++ * characters of 6x11: 990 bytes) fits in 1 KB.
++ */
++static u8 macplusfb_pixmap[1024] __aligned(4);
++
 +static int macplusfb_probe(struct platform_device *pdev)
 +{
 +	struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
@@ -7573,6 +7596,12 @@ index 000000000..56d18bc51
 +	 */
 +	info->flags = FBINFO_VIRTFB | FBINFO_READS_FAST;
 +	info->screen_buffer = (void *)res->start;	/* no MMU: physical = virtual */
++	info->pixmap.addr = macplusfb_pixmap;
++	info->pixmap.size = sizeof(macplusfb_pixmap);
++	info->pixmap.flags = FB_PIXMAP_SYSTEM;
++	info->pixmap.buf_align = 1;	/* (what fbdev sets for its own) */
++	info->pixmap.scan_align = 1;
++	info->pixmap.access_align = 32;
 +
 +	screen_console_stop();	/* fbcon takes the screen from here */
 +	/*
@@ -7670,6 +7699,22 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       (memp + memp_size - stack_len -		/* end brk */
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
+diff --git a/fs/dcache.c b/fs/dcache.c
+index f9c9f3b1b..dce17f038 100644
+--- a/fs/dcache.c
++++ b/fs/dcache.c
+@@ -120,7 +120,11 @@ static inline struct hlist_bl_head *d_hash(unsigned long hashlen)
+ 		runtime_const_shift_right_32(hashlen, d_hash_shift);
+ }
+ 
++#ifdef CONFIG_NUGGET
++#define IN_LOOKUP_SHIFT 4	/* (tiny machines) */
++#else
+ #define IN_LOOKUP_SHIFT 10
++#endif
+ static struct hlist_bl_head in_lookup_hashtable[1 << IN_LOOKUP_SHIFT];
+ 
+ static inline struct hlist_bl_head *in_lookup_hash(const struct dentry *parent,
 diff --git a/fs/pipe.c b/fs/pipe.c
 index 61806a013..fa0e51749 100644
 --- a/fs/pipe.c
@@ -7928,6 +7973,34 @@ index 7f783d617..274b4e585 100644
  	default:
  		/* depending on MBZ for sock/fifos */
  		nextfh = be32_to_cpu(ri.spec);
+diff --git a/include/linux/percpu.h b/include/linux/percpu.h
+index 4f36b8585..a4dba02e9 100644
+--- a/include/linux/percpu.h
++++ b/include/linux/percpu.h
+@@ -22,7 +22,11 @@
+ #endif
+ 
+ /* minimum unit size, also is the maximum supported allocation size */
++#ifdef CONFIG_NUGGET
++#define PCPU_MIN_UNIT_SIZE		PFN_ALIGN(8 << 10)	/* (tiny machines) */
++#else
+ #define PCPU_MIN_UNIT_SIZE		PFN_ALIGN(32 << 10)
++#endif
+ 
+ /* minimum allocation size and shift in bytes */
+ #define PCPU_MIN_ALLOC_SHIFT		2
+@@ -54,7 +58,11 @@
+  * for this.  Keep PERCPU_DYNAMIC_RESERVE equal to or larger than
+  * PERCPU_DYNAMIC_EARLY_SIZE.
+  */
++#ifdef CONFIG_NUGGET
++#define PERCPU_DYNAMIC_EARLY_SIZE	(6 << 10)	/* within its 8 KB unit */
++#else
+ #define PERCPU_DYNAMIC_EARLY_SIZE	(20 << PERCPU_DYNAMIC_SIZE_SHIFT)
++#endif
+ 
+ /*
+  * PERCPU_DYNAMIC_RESERVE indicates the amount of free area to piggy
 diff --git a/include/linux/pipe_fs_i.h b/include/linux/pipe_fs_i.h
 index 640293028..7e48f7e10 100644
 --- a/include/linux/pipe_fs_i.h
@@ -7952,6 +8025,23 @@ index 640293028..7e48f7e10 100644
  
  /**
   *	struct pipe_buffer - a linux kernel pipe buffer
+diff --git a/include/linux/vt.h b/include/linux/vt.h
+index 9820ae4f9..ff3618cf4 100644
+--- a/include/linux/vt.h
++++ b/include/linux/vt.h
+@@ -4,6 +4,12 @@
+ 
+ #include <uapi/linux/vt.h>
+ 
++#ifdef CONFIG_NUGGET
++/* tiny machines: 8 virtual consoles, not 63 (per-console tables) */
++#undef MAX_NR_CONSOLES
++#define MAX_NR_CONSOLES	8
++#endif
++
+ 
+ /* Virtual Terminal events. */
+ #define VT_ALLOCATE		0x0001 /* Console got allocated */
 diff --git a/include/vdso/unaligned.h b/include/vdso/unaligned.h
 index 9076483c9..83f23e609 100644
 --- a/include/vdso/unaligned.h
@@ -8011,6 +8101,45 @@ index 9076483c9..83f23e609 100644
 +#endif
  
  #endif /* __VDSO_UNALIGNED_H */
+diff --git a/kernel/printk/internal.h b/kernel/printk/internal.h
+index 85fbf1801..040c8bd08 100644
+--- a/kernel/printk/internal.h
++++ b/kernel/printk/internal.h
+@@ -45,10 +45,18 @@ int devkmsg_sysctl_set_loglvl(const struct ctl_table *table, int write,
+  * the maximum size of a formatted record (i.e. with prefix added
+  * per line and dropped messages or in extended message format)
+  */
++#ifdef CONFIG_NUGGET
++#define PRINTK_MESSAGE_MAX	512	/* (tiny machines) */
++#else
+ #define PRINTK_MESSAGE_MAX	2048
++#endif
+ 
+ /* the maximum size allowed to be reserved for a record */
++#ifdef CONFIG_NUGGET
++#define PRINTKRB_RECORD_MAX	512
++#else
+ #define PRINTKRB_RECORD_MAX	1024
++#endif
+ 
+ /* Flags for a single printk record. */
+ enum printk_info_flags {
+diff --git a/kernel/printk/printk.c b/kernel/printk/printk.c
+index bc3b9f6e4..539184182 100644
+--- a/kernel/printk/printk.c
++++ b/kernel/printk/printk.c
+@@ -511,7 +511,11 @@ static u32 log_buf_len = __LOG_BUF_LEN;
+  * descriptors that will be available. Underestimating is better than
+  * overestimating (too many available descriptors is better than not enough).
+  */
++#ifdef CONFIG_NUGGET
++#define PRB_AVGBITS 6	/* (tiny machines: 64 records in the 4 KB log) */
++#else
+ #define PRB_AVGBITS 5	/* 32 character average length */
++#endif
+ 
+ #if CONFIG_LOG_BUF_SHIFT <= PRB_AVGBITS
+ #error CONFIG_LOG_BUF_SHIFT value too small.
 diff --git a/kernel/sched/deadline.c b/kernel/sched/deadline.c
 index 0663c00c4..9ec7cdd0f 100644
 --- a/kernel/sched/deadline.c
@@ -8170,6 +8299,22 @@ index 913630c0b..81b1dd798 100644
  	/*
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
+diff --git a/kernel/sched/wait_bit.c b/kernel/sched/wait_bit.c
+index 348f7211b..2d9f16a75 100644
+--- a/kernel/sched/wait_bit.c
++++ b/kernel/sched/wait_bit.c
+@@ -7,7 +7,11 @@
+  * The implementation of the wait_bit*() and related waiting APIs:
+  */
+ 
++#ifdef CONFIG_NUGGET
++#define WAIT_TABLE_BITS 4	/* (tiny machines) */
++#else
+ #define WAIT_TABLE_BITS 8
++#endif
+ #define WAIT_TABLE_SIZE (1 << WAIT_TABLE_BITS)
+ 
+ static wait_queue_head_t bit_wait_table[WAIT_TABLE_SIZE] __cacheline_aligned;
 diff --git a/kernel/time/timekeeping.c b/kernel/time/timekeeping.c
 index cae3e51ea..496585058 100644
 --- a/kernel/time/timekeeping.c
@@ -8192,6 +8337,22 @@ index cae3e51ea..496585058 100644
  	} else if (tk_is_aux(tk)) {
  		vdso_time_update_aux(tk);
  	}
+diff --git a/kernel/ucount.c b/kernel/ucount.c
+index c3de5b94d..14d061f36 100644
+--- a/kernel/ucount.c
++++ b/kernel/ucount.c
+@@ -15,7 +15,11 @@ struct ucounts init_ucounts = {
+ 	.count = RCUREF_INIT(1),
+ };
+ 
++#ifdef CONFIG_NUGGET
++#define UCOUNTS_HASHTABLE_BITS 4	/* (tiny machines) */
++#else
+ #define UCOUNTS_HASHTABLE_BITS 10
++#endif
+ #define UCOUNTS_HASHTABLE_ENTRIES (1 << UCOUNTS_HASHTABLE_BITS)
+ static struct hlist_nulls_head ucounts_hashtable[UCOUNTS_HASHTABLE_ENTRIES] = {
+ 	[0 ... UCOUNTS_HASHTABLE_ENTRIES - 1] = HLIST_NULLS_HEAD_INIT(0)
 diff --git a/kernel/workqueue.c b/kernel/workqueue.c
 index c1cb328bc..f76c1852a 100644
 --- a/kernel/workqueue.c
@@ -8280,6 +8441,22 @@ index 6362896e4..0040b82e5 100644
  #define HASH_MIN_SIZE		4U
  
  union nested_table {
+diff --git a/mm/filemap.c b/mm/filemap.c
+index 73a26cd5b..fe6cc0516 100644
+--- a/mm/filemap.c
++++ b/mm/filemap.c
+@@ -1068,7 +1068,11 @@ EXPORT_SYMBOL(filemap_invalidate_unlock_two);
+  * at a cost of "thundering herd" phenomena during rare hash
+  * collisions.
+  */
++#ifdef CONFIG_NUGGET
++#define PAGE_WAIT_TABLE_BITS 4	/* (tiny machines) */
++#else
+ #define PAGE_WAIT_TABLE_BITS 8
++#endif
+ #define PAGE_WAIT_TABLE_SIZE (1 << PAGE_WAIT_TABLE_BITS)
+ static wait_queue_head_t folio_wait_table[PAGE_WAIT_TABLE_SIZE] __cacheline_aligned;
+ 
 diff --git a/mm/nommu.c b/mm/nommu.c
 index 6e0f9c7da..f1c9e4c48 100644
 --- a/mm/nommu.c
@@ -8401,6 +8578,65 @@ index 8714425ff..541f35c53 100644
  	if (new_min_free_kbytes > user_min_free_kbytes)
  		min_free_kbytes = clamp(new_min_free_kbytes, 128, 262144);
  	else
+diff --git a/mm/percpu.c b/mm/percpu.c
+index b0a4aa4e8..d8406b60d 100644
+--- a/mm/percpu.c
++++ b/mm/percpu.c
+@@ -3342,9 +3342,14 @@ void __init setup_per_cpu_areas(void)
+  */
+ void __init setup_per_cpu_areas(void)
+ {
++#ifdef CONFIG_NUGGET
++	/* (a tiny machine: start small; more chunks come if they're needed) */
++	const size_t unit_size = PCPU_MIN_UNIT_SIZE;
++#else
+ 	const size_t unit_size =
+ 		roundup_pow_of_two(max_t(size_t, PCPU_MIN_UNIT_SIZE,
+ 					 PERCPU_DYNAMIC_RESERVE));
++#endif
+ 	struct pcpu_alloc_info *ai;
+ 	void *fc;
+ 
+diff --git a/mm/slab_common.c b/mm/slab_common.c
+index de11edfd1..a4bace02b 100644
+--- a/mm/slab_common.c
++++ b/mm/slab_common.c
+@@ -194,7 +194,7 @@ bool slab_args_unmergeable(struct kmem_cache_args *args, slab_flags_t flags)
+ static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
+ 		const char *name, struct kmem_cache_args *args)
+ {
+-	struct kmem_cache *s;
++	struct kmem_cache *s, *best = NULL;
+ 	unsigned int align;
+ 
+ 	flags = kmem_cache_flags(flags, name);
+@@ -221,12 +221,25 @@ static struct kmem_cache *find_mergeable(unsigned int size, slab_flags_t flags,
+ 		if ((s->size & ~(align - 1)) != s->size)
+ 			continue;
+ 
++#ifdef CONFIG_NUGGET
++		/*
++		 * A tiny machine: rather than a cache of its own (a page at
++		 * least, mostly empty with few objects), share the closest
++		 * one that wastes at most half an object (or 64 bytes).
++		 */
++		if (s->size - size > max(size / 2, 64U))
++			continue;
++		if (!best || s->size < best->size)
++			best = s;
++		continue;
++#else
+ 		if (s->size - size >= sizeof(void *))
+ 			continue;
+ 
+ 		return s;
++#endif
+ 	}
+-	return NULL;
++	return best;
+ }
+ 
+ static struct kmem_cache *create_cache(const char *name,
 diff --git a/mm/slub.c b/mm/slub.c
 index 544cff397..946373d3f 100644
 --- a/mm/slub.c

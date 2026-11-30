@@ -8,6 +8,13 @@ R=$W/rootfs-lisa
 rm -rf $R && cp -a $W/rootfs $R
 cd $R/bin
 for f in fdcopy nuggetinstall fetch askfirst evtest; do rm -f $f; done
+# /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
+# devtmpfs, which keeps each node's inode and entry in RAM and a thread
+cd $R/dev
+for d in console,c,5,1 tty,c,5,0 tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
+         null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 profile,c,10,245; do
+  touch "@$d"
+done
 cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/dmesg -n 4
 ::sysinit:/bin/mount -t proc proc /proc

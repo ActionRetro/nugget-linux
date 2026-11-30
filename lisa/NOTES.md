@@ -287,9 +287,51 @@ Tested with `LISA_TEST=test/profile-test.sh lisa/make-lisa.sh` (mkrootfs.sh
 runs that script at startup: MAME's keyboard can't type commands) and
 `test/profile-check.py` on the image after.
 
-Memory is the limit now: ~108 KB available after boot, fragmented, and each
+Memory was the limit then: ~108 KB available after boot, fragmented, and each
 BusyBox process needs ~28 KB in one piece (a 32 KB block): a pipeline of
 three failed, and the respawned shell with it. So the HFS tools (120 KB)
 can't join the root (in RAM). Next: trim the kernel (1.1 MB: kernel/ 340
 KB, fs/ 310, drivers/ 270 (tty 100), mm/ 160); then tools kept on the
 ProFile, a romfs there (MTD), loaded only to run.
+
+## Trimming the kernel's RAM (2026-11-29)
+
+At the prompt: MemTotal 548 -> 604 KB, MemFree 164 -> 252 KB, MemAvailable
+108 -> 196 KB. Pipelines of three programs (which failed, and took the
+shell with them) run.
+
+Measured first: `test/meminfo.sh`, then a temporary probe in mm/slub.c
+(pages per cache, and the callers of kmallocs over 256 bytes, in
+/proc/nugget_slabs; taken out again), its report written to /dev/profile by
+`test/slabs.sh` and read out of the image by `test/report.py`. Of 384 KB
+in use: slab 244 KB (some 25 caches, most a page or two for a few
+objects), programs 92 (init and sh, ~28 KB each), kernel stacks 48 (4 KB
+each already), percpu 32. SLUB_DEBUG (for /proc/slabinfo) doesn't fit.
+
+All under CONFIG_NUGGET (so the Plus has them too; its desktop checked in
+MAME):
+- slab merging (mm/slab_common.c): a new cache shares the closest-fitting
+  existing one that wastes at most half an object or 64 bytes, rather
+  than one within a pointer's size; caches with constructors or RCU rules
+  still can't. (At most twice the size put task_struct in kmalloc-2k:
+  worse.)
+- percpu (UP): an 8 KB first unit, not 32 KB (PCPU_MIN_UNIT_SIZE,
+  PERCPU_DYNAMIC_EARLY_SIZE 6 KB): it grows by 8 KB chunks, 24 KB in use.
+- static tables sized for big machines: NR_IRQS 8 (was 32), printk's 64
+  records (PRB_AVGBITS 6, was 128) and 512-byte message buffers (was
+  2048 + 1024, twice), MAX_NR_CONSOLES 8 (was 63; include/linux/vt.h
+  overrides the UAPI value, which only it includes), the ucounts and
+  in-lookup hash tables (4 bits, were 10), the page and bit wait tables
+  (4 bits, were 8).
+- macplusfb gives fbcon a 1 KB pixmap of its own (fbdev kmallocs 8 KB;
+  fbcon splits runs to fit, and a row is 990 bytes).
+
+Lisa only: no devtmpfs (a thread, a filesystem and each node's inode and
+dentry in RAM): /dev is in the root, made by mkrootfs.sh with genromfs's
+@name,c,major,minor files; /dev/profile has a fixed misc minor, 245.
+
+What's left (MemFree 252 at the prompt): slab ~196 KB (kmalloc caches; the
+screen buffer 8 KB; inodes and dentries; task_struct + sighand ~2.5 KB a
+task, 10 tasks of which 7 kernel threads), init and sh ~56 KB, stacks.
+Next for RAM: BusyBox's own data and stack (each process ~28 KB), and
+init (could the shell be it?).
