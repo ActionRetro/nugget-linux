@@ -7,11 +7,11 @@
 -- Environment: LISA_IMAGE (the image), LISA_BOOT_AT (seconds: after the
 -- self-test, ~40 s)
 
-local image = os.getenv("LISA_IMAGE") or "image.bin"
+local image = os.getenv("LISA_IMAGE")
 local boot_at = tonumber(os.getenv("LISA_BOOT_AT") or "45")
 local load_addr = 0x1000
 local done = false
-print("[boot-linux] armed, image=" .. image .. " at " .. boot_at .. "s")
+if image then print("[boot-linux] armed, image=" .. image .. " at " .. boot_at .. "s") end
 
 local function load_and_go()
 	local f = assert(io.open(image, "rb"))
@@ -39,7 +39,7 @@ local function load_and_go()
 end
 
 lisa_boot_sub = emu.add_machine_frame_notifier(function()
-	if not done and manager.machine.time.seconds >= boot_at then
+	if image and not done and manager.machine.time.seconds >= boot_at then
 		done = true
 		local ok, err = pcall(load_and_go)
 		if not ok then print("[boot-linux] error: " .. tostring(err)) end
@@ -133,6 +133,30 @@ if keys_text and keys_at > 0 then
 			f:set_value(0)
 			if shifted[c] then fields.shift:set_value(0) end
 			phase, next_t, i = 0, now + 0.3, i + 1
+		end
+	end)
+end
+
+-- LISA_FLOP2=image: when the floppy is ejected, insert this one (2 s later)
+local flop2 = os.getenv("LISA_FLOP2")
+if flop2 then
+	local drive, out_at, inserted
+	lisa_flop_sub = emu.add_machine_frame_notifier(function()
+		if inserted then return end
+		if not drive then
+			for tag, img in pairs(manager.machine.images) do
+				if img.exists then drive = img print("[boot-linux] floppy is " .. tag) end
+			end
+			return
+		end
+		local now = manager.machine.time:as_double()
+		if not drive.exists then
+			out_at = out_at or now
+			if now - out_at >= 2 then
+				drive:load(flop2)
+				inserted = true
+				print(string.format("[boot-linux] t=%.1f ejected at %.1f, inserted %s", now, out_at, flop2))
+			end
 		end
 	end)
 end

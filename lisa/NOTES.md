@@ -159,3 +159,28 @@ don't match the real codes (its "c" gives O's code). Typing needs the real
 Lisa (or LisaEm). `mame/boot-linux.lua` can type anyway: LISA_KEYS (key by
 key on the matrix) or LISA_TYPE (the natural keyboard); LISA_VIALOG logs
 the keyboard VIA.
+
+## The two-floppy set (2026-11-29: boots to the shell in MAME)
+
+`lisa/make-lisa.sh` builds it all (the kernel with LISA=1 and our gcc,
+mkrootfs.sh, mkimage.sh, build.sh, mklisa.py):
+`lisa/build/nugget-lisa.dc42` and `nugget-lisa-2.dc42`. The image (kernel
+1.1 MB + root 344 KB) compresses to ~731 KB: 392 KB on disk 1, the rest on
+disk 2 (~70 KB spare).
+
+- Disk 2: sector 0 "NuggetLisaDisk2", the build number, its length; the
+  rest from sector 1. Stage 2's header has disk 1's length, disk 2's and
+  the build number (mklisa.py: the time).
+- Stage 2 reads disk 1's part, ejects it (function 2, as the boot ROM does
+  before powering off), says INSERT NUGGET LINUX DISK 2 and tries to read
+  sector 0 about once a second; a disk that isn't this set's disk 2 goes
+  back out. Then the rest, then unpacking: the output may run on into
+  where the compressed data was (what's been read is behind it).
+- MAME: `LISA_FLOP2=../build/nugget-lisa-2.dc42` in boot-linux.lua puts
+  disk 2 in 2 s after the eject:
+
+      cd lisa/mame && LISA_FLOP2=../build/nugget-lisa-2.dc42 LISA_SHOTS=300 \
+        mame lisa210 -rompath ../../mame/roms -flop ../build/nugget-lisa.dc42 \
+        -video none -sound none -nothrottle -seconds_to_run 301 -autoboot_script boot-linux.lua
+
+  Disk 1 is out at ~150 s; the prompt is up by ~200 s.

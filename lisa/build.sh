@@ -44,3 +44,19 @@ size=$(stat -c %s $B/testkern.bin)
   printf "$(printf '\\%03o' $((size >> 24 & 255)) $((size >> 16 & 255)) $((size >> 8 & 255)) $((size & 255)))"
 } > $B/stream-test.bin
 echo "test kernel: $size bytes -> $(stat -c %s $B/stream-test.bin)"
+
+# The Linux image (mkimage.sh's build/image.bin: kernel, then its ROMfs at
+# __bss_start) as the floppy wants it: the kernel's gzip stream, the
+# ROMfs's, then their total size
+if [ -f $B/image.bin ]; then
+  KL=/home/build/work/kbuild-lisa
+  klen=$(( 0x$(${P}nm $KL/vmlinux | awk '/ __bss_start$/{print $1}') - 0x1000 ))
+  head -c $klen $B/image.bin > /tmp/li/kernel.bin
+  tail -c +$((klen + 1)) $B/image.bin > /tmp/li/romfs.bin
+  gz() { zopfli --gzip -i${ZOPFLI_ITER:-15} -c "$1"; }
+  size=$(stat -c %s $B/image.bin)
+  { gz /tmp/li/kernel.bin; gz /tmp/li/romfs.bin
+    printf "$(printf '\\%03o' $((size >> 24 & 255)) $((size >> 16 & 255)) $((size >> 8 & 255)) $((size & 255)))"
+  } > $B/stream-linux.bin
+  echo "linux: kernel $klen + romfs $(stat -c %s /tmp/li/romfs.bin) -> $(stat -c %s $B/stream-linux.bin) bytes"
+fi

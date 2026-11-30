@@ -27,6 +27,13 @@
 #define S2_MAGIC	0		/* "NuggetLisaBoot\0\0", 16 bytes */
 #define S2_PAYLOAD_LEN	16		/* filled in by mklisa.py: compressed bytes */
 #define S2_DRIVE	20		/* filled in by boot.S: the boot drive ($00/$80) */
+#define S2_PART2_LEN	24		/* by mklisa.py: compressed bytes on disk 2 (0: none) */
+#define S2_BUILD_ID	28		/* ...must match disk 2's */
+
+/* Disk 2: sector 0 a header, then the rest of the image from sector 1 */
+#define D2_MAGIC	"NuggetLisaDisk2"	/* 16 bytes with its 0 */
+#define D2_BUILD_ID	16
+#define D2_LEN		20
 #define S2_ENTRY	48
 
 /* The I/O board's shared memory (the floppy controller), odd bytes only */

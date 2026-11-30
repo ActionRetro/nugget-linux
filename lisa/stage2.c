@@ -4,8 +4,10 @@
  *
  * Loaded by the boot block to STAGE2_ADDR. Reads the compressed image from
  * the floppy (after itself) through the I/O board's floppy controller,
- * drawing a progress bar, so that it ends at HEAP_ADDR. Then it
- * decompresses it to KERNEL_ADDR with the kernel's own zlib, and jumps.
+ * drawing a progress bar, so that it ends at HEAP_ADDR: what's on disk 1,
+ * then (if it didn't fit) the rest from disk 2, asked for once disk 1 is
+ * ejected. Then it decompresses it to KERNEL_ADDR with the kernel's own
+ * zlib, and jumps.
  *
  * The image is gzip streams one after another (the kernel, then its ROMfs),
  * followed by their total size (4 bytes, big endian), as on the Plus.
@@ -231,6 +233,76 @@ static int read_sector(u8 drive, u32 l, u8 *dst)
 	return 0;
 }
 
+/* the disk out of the drive (function 2): it can't be ejected by hand */
+static void eject(u8 drive)
+{
+	u32 i;
+
+	FDC(4) = drive;
+	FDC(2) = 2;
+	FDC(0) = 0x81;
+	for (i = 0x400000; !(*(volatile u8 *)FDC_VIA_IRQ & 0x10) && i; i--)
+		;
+	FDC(2) = 0xff;
+	FDC(0) = 0x85;			/* clear the interrupt */
+	for (i = 0x200000; FDC(0) && i; i--)
+		;
+}
+
+static u32 be32(const u8 *p)
+{
+	return (u32)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
+}
+
+static int same(const u8 *a, const char *b, int n)
+{
+	while (n--)
+		if (*a++ != (u8)*b++)
+			return 0;
+	return 1;
+}
+
+/* sectors [first, first + n) of the disk in the drive to dst, the bar
+ * showing done + i of total */
+static void read_run(u8 drive, u32 first, u32 n, u8 *dst, u32 done, u32 total)
+{
+	u32 i;
+	int tries;
+
+	for (i = 0; i < n; i++) {
+		for (tries = 0; read_sector(drive, first + i, dst + 512 * i); )
+			if (++tries == 4)
+				fail("THE DISK COULDN'T BE READ");
+		if (!(i & 7))
+			bar_fill(done + i, total, 0x55);
+	}
+}
+
+/*
+ * Disk 1 out, disk 2 in: wait for a disk that reads, and is disk 2 of
+ * this set (its build number); anything else goes back out.
+ */
+static void get_disk2(u8 drive, u32 build, u32 len2, u8 *scratch)
+{
+	eject(drive);
+	text_at(MSG_Y, "INSERT NUGGET LINUX DISK 2");
+	for (;;) {
+		u32 i;
+
+		if (read_sector(drive, 0, scratch)) {
+			for (i = 0; i < 300000; i++)	/* (about a second) */
+				__asm__ __volatile__("nop");
+			continue;
+		}
+		if (same(scratch, D2_MAGIC, 16) && be32(scratch + D2_BUILD_ID) == build &&
+		    be32(scratch + D2_LEN) == len2)
+			break;
+		eject(drive);
+		text_at(MSG_Y, "THAT ISN'T THIS SET'S DISK 2");
+	}
+	text_at(MSG_Y, "LOADING");
+}
+
 /* ---- unpacking ---- */
 #define OUT_STEP	0x8000
 
@@ -286,12 +358,14 @@ static void gunzip_all(const u8 *in, u32 len, u8 *out, u32 out_total)
 
 void stage2_main(void)
 {
-	u32 len = hdr32(S2_PAYLOAD_LEN);
+	u32 len1 = hdr32(S2_PAYLOAD_LEN), len2 = hdr32(S2_PART2_LEN);
+	u32 len = len1 + len2, s1 = (len1 + 511) / 512, s2 = (len2 + 511) / 512;
 	u8 drive = *(volatile u8 *)(STAGE2_ADDR + S2_DRIVE);
-	u32 sectors = (len + 511) / 512, i, size;
-	u8 *comp = (u8 *)(HEAP_ADDR - sectors * 512);
+	u32 size, i;
+	/* (disk 1's part whole sectors, disk 2's straight after its bytes) */
+	u8 *comp = (u8 *)((HEAP_ADDR - (s1 + s2) * 512) & ~1UL);
+	u8 *part2 = comp + len1;
 	const u8 *e;
-	int tries;
 
 	clear_screen();
 	text_at(120, "NUGGET LINUX");
@@ -299,17 +373,26 @@ void stage2_main(void)
 	bar_frame();
 	if (!len || (u32)comp < KERNEL_ADDR + 0x10000)
 		fail("NO IMAGE ON THIS DISK");
-	for (i = 0; i < sectors; i++) {
-		for (tries = 0; read_sector(drive, PAYLOAD_SECTOR + i, comp + 512 * i); )
-			if (++tries == 4)
-				fail("THE DISK COULDN'T BE READ");
-		if (!(i & 7))
-			bar_fill(i, sectors, 0x55);
+	read_run(drive, PAYLOAD_SECTOR, s1, comp, 0, s1 + s2);
+	if (len2) {
+		/* (part2 may start mid-sector: read its sectors whole just
+		 * above, then move them down; sector 0 goes to the heap) */
+		u8 *at = comp + s1 * 512;
+
+		get_disk2(drive, hdr32(S2_BUILD_ID), len2, (u8 *)HEAP_ADDR);
+		read_run(drive, 1, s2, at, s1, s1 + s2);
+		if (at != part2)
+			memcpy(part2, at, len2);
 	}
 	/* the streams end with their total size, big endian */
 	e = comp + len - 4;
 	size = (u32)e[0] << 24 | e[1] << 16 | e[2] << 8 | e[3];
-	if (KERNEL_ADDR + size > (u32)comp)
+	/*
+	 * Unpacked, it may run on into where the compressed data was: what's
+	 * been read by then is behind it (gunzip_all checks as it goes). It
+	 * can't pass the end, though.
+	 */
+	if (KERNEL_ADDR + size > (u32)comp + len)
 		fail("THE IMAGE IS TOO BIG");
 	text_at(MSG_Y, "UNPACKING");
 	bar_fill(0, 1, 0xff);
