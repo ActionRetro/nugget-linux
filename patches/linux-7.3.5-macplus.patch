@@ -26,10 +26,10 @@ index 000000000..236e67937
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..32071da4b
+index 000000000..07fc88fde
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,222 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -45,6 +45,8 @@ index 000000000..32071da4b
 +#include <linux/sched/clock.h>
 +#include <linux/platform_device.h>
 +#include <linux/pm.h>
++#include <linux/delay.h>
++#include <linux/string.h>
 +#include <asm/machdep.h>
 +#include <asm/lisa.h>
 +
@@ -118,10 +120,71 @@ index 000000000..32071da4b
 +		"	jmp	(%%a0)\n" : : "m"(*(u32 *)(LISA_ROM_BASE + 4)) : "a0", "memory");
 +}
 +
++/*
++ * A command to the COPS, through the boot ROM's own COPSCMD (its jump
++ * table, $FE00A8: d0 the command; carry set if the COPS didn't take it).
++ * It puts the byte on the keyboard VIA's port A and drives it to the COPS
++ * as COPS-ready (PB6) says, with its own small delays; a copy in C
++ * completed the handshake but the COPS didn't act on it (MAME, which runs
++ * the real COPS code, switched off only with the ROM's). 0 if it took it.
++ */
++static int lisa_cops_cmd(u8 cmd)
++{
++	u8 failed;
++
++	__asm__ __volatile__(
++		"	move.l	%1, %%d0\n"
++		"	jsr	%2\n"
++		"	scs	%0\n"
++		: "=d" (failed)
++		: "d" ((u32)cmd), "m" (*(u8 *)(LISA_ROM_BASE + 0xa8))
++		: "d0", "d1", "d2", "d3", "d4", "a0", "a1", "a2", "memory", "cc");
++	return failed ? 1 : 0;
++}
++
++/* (a floppy controller command that ends with its interrupt line) */
++static void lisa_fdc_wait_fdir(u8 drive, u8 func)
++{
++	int i;
++
++	LISA_FDC(2) = drive;
++	LISA_FDC(LISA_FDC_FUNC) = func;
++	LISA_FDC(LISA_FDC_GO) = 0x81;
++	for (i = 0; i < 400000 && !(VIA0_REG(VIA_ORB) & LISA_FDIR); i++)
++		;
++	lisa_fdc_cmd(0x85, 0xff);	/* clear it */
++}
++
 +static void lisa_halt(void)
 +{
 +	local_irq_disable();
 +	lisa_screen_message("You can now switch off your Lisa.");
++	for (;;)
++		;
++}
++
++/*
++ * Off, as the boot ROM does it ($FE2DDE): the floppies ejected (the
++ * controller's interrupts on for it: its line says when it's done; ours
++ * stay masked), the controller put to sleep ($89), and the COPS told to
++ * switch the power off and keep it off ($21). If it's still on after
++ * that, say so.
++ */
++static void lisa_power_off(void)
++{
++	int err;
++
++	local_irq_disable();
++	lisa_fdc_cmd(0x86, 0x88);
++	lisa_fdc_wait_fdir(0x00, 2);
++	lisa_fdc_wait_fdir(0x80, 2);
++	lisa_fdc_cmd(0x89, 0xff);
++	mdelay(250);
++	err = lisa_cops_cmd(0x21);
++	mdelay(2000);
++	/* still here: */
++	lisa_screen_message(err ? "The Lisa didn't take the power-off command. You can switch it off." :
++			    "The Lisa didn't switch itself off. You can switch it off.");
 +	for (;;)
 +		;
 +}
@@ -159,7 +222,7 @@ index 000000000..32071da4b
 +	mach_sched_init = lisa_sched_init;
 +	mach_reset = lisa_reset;
 +	mach_halt = lisa_halt;
-+	pm_power_off = lisa_halt;	/* (poweroff: the same message) */
++	pm_power_off = lisa_power_off;
 +}
 +
 +/* The screen, for the framebuffer driver (macplusfb, built for the Lisa) */

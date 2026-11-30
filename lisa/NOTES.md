@@ -353,8 +353,17 @@ init (could the shell be it?).
   on BusyBox's poweroff/reboot/halt signals (USR2/TERM/USR1; the power key
   runs poweroff) sends everything TERM, then KILL, syncs and reboots.
   `test/poweroff.sh` checked it in MAME.
-- pm_power_off is lisa_halt: power-off ends on "You can now switch off
-  your Lisa." (it stopped without a word).
+- Power-off switches the Lisa off, as the boot ROM does ($FE2DDE): the
+  floppy controller's interrupts on (its line says when a command is
+  done; ours stay masked), both drives ejected, the controller put to
+  sleep ($89), then $21 to the COPS ("power off now, timer off"). The
+  command goes through the ROM's own COPSCMD (jump table $FE00A8): a copy
+  in C completed the handshake (port A written, COPS-ready PB6 low, the
+  port driven until PB6 is high) but the COPS didn't act on it; MAME, which
+  runs the real COPS code and suspends the CPU when it switches the power
+  off, went off only with the ROM's. If it's still on after 2 s, a message
+  says so. (In the MAME trace, a powered-off Lisa shows the same PC every
+  second.)
 - fetch is on the Lisa (fetch.c -DLISA: a Lisa 2, its screen, 5 MHz, and
   /dev/profile's size), ~8 KB of the root.
 
