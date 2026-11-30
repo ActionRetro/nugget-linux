@@ -23,6 +23,16 @@ t w 0x120000
 t r 0x180000       # RAM: other programs' memory, the kernel's
 t w 0x1c0000
 t r 0x7c0000       # a window it doesn't have
+# system calls given those addresses (EFAULT: the kernel wouldn't)
+t s 0x2000         # write(2) from the kernel's code
+t S 0xc8000        # read(2) into its data
+t S 0x180000       # into RAM: other programs' memory
+t s main           # from its own code (the romfs: its constants too)
+t S main           # into it
+t S stack          # into its own memory
+t s stack
+t o 0x2000         # open(2) of a path in the kernel
+t o 0x1f8000       # in the screen
 echo "the MMU against user programs (killed: stopped by it):"
 cat /tmp/r
 dmesg | grep "Lisa MMU"

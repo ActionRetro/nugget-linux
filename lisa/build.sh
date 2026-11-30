@@ -36,6 +36,17 @@ end=$(${P}nm /tmp/li/stage2.elf | awk '/ _end$/{print $1}')
 echo "stage2: $(stat -c %s $B/stage2.bin) bytes, ends at 0x$end (limit 0x1E4000)"
 [ $((0x$end)) -le $((0x1E4000)) ] || { echo "stage 2 too big"; exit 1; }
 
+# the memory test, in stage 2's place (nugget-memtest.image)
+${P}gcc $CF \
+  -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
+  -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
+  -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \
+  -c -o /tmp/li/memtest.o memtest.c
+${P}ld -T stage2.ld -o /tmp/li/memtest.elf /tmp/li/memtest.o $(${P}gcc -print-libgcc-file-name)
+${P}objcopy -O binary /tmp/li/memtest.elf $B/memtest.bin
+end=$(${P}nm /tmp/li/memtest.elf | awk '/ _end$/{print $1}')
+[ $((0x$end)) -le $((0x1E4000)) ] || { echo "the memory test is too big"; exit 1; }
+
 # the test kernel: 200 KB of random bytes (incompressible: they spread
 # over most of the disk) and their sum
 head -c 204800 /dev/urandom > $B/testdata.bin

@@ -26,10 +26,10 @@ index 000000000..0f1984eae
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..086067554
+index 000000000..7cef4c21d
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,231 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -110,16 +110,23 @@ index 000000000..086067554
 +	VIA1_REG(VIA_IER) = VIA_IER_SET | VIA_INT_T1;
 +}
 +
-+/* Back to the boot ROM, as after a reset. */
++/*
++ * Back to the boot ROM, as after a reset: the reset instruction resets the
++ * other chips, not the MMU, and the ROM starts as from a real reset, in
++ * setup mode (its first thing is the MMU's registers, $FC8000) -- so
++ * lisa_mmu_rom (mmu.c, where setup mode leaves RAM in reach) turns it on
++ * and jumps.
++ */
++void lisa_mmu_rom(unsigned long entry);
++
 +static void lisa_reset(void)
 +{
 +	local_irq_disable();
 +	__asm__ __volatile__(
-+		"	move.l	%0,%%a0\n"
 +		"	tst.b	0xfce008\n"	/* user mode back in context 0 */
 +		"	tst.b	0xfce00c\n"
-+		"	reset\n"
-+		"	jmp	(%%a0)\n" : : "m"(*(u32 *)(LISA_ROM_BASE + 4)) : "a0", "memory");
++		"	reset\n" : : : "memory");
++	lisa_mmu_rom(*(u32 *)(LISA_ROM_BASE + 4));
 +}
 +
 +/*
@@ -854,10 +861,10 @@ index 000000000..a44cc5fef
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..a63983874
+index 000000000..5184f5d84
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,541 @@
+@@ -0,0 +1,638 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1015,6 +1022,13 @@ index 000000000..a63983874
 +	"	move.l	4(%sp), %d0\n"
 +	"	move.l	%d0, lisa_mmu_uctx\n"
 +	"	bra.w	lisa_mmu_ctx\n"
++	/* void lisa_mmu_rom(unsigned long entry): setup mode on, to the ROM
++	 * (config.c's lisa_reset) */
++	"	.globl	lisa_mmu_rom\n"
++	"lisa_mmu_rom:\n"
++	"	move.l	4(%sp), %a0\n"
++	"	tst.b	0xfce010\n"
++	"	jmp	(%a0)\n"
 +	"lisa_mmu_code_end:\n"
 +	"	.text\n");
 +
@@ -1128,6 +1142,49 @@ index 000000000..a63983874
 +	else if (!s7 && !s8)
 +		stack_adj = 1;
 +	return stack_adj >= 0;
++}
++
++/*
++ * The origin added to the offset: the windows have origins anywhere (a
++ * page of RAM), not on 128 KB as the boot ROM's map. A buffer of 8 pages,
++ * each long its own address, is seen through TEST_SEG at every page offset
++ * of the segment (the origin so chosen that it's always the buffer): each
++ * read should give the address it's of. What came instead says where the
++ * MMU went.
++ */
++#define ADD_ORDER	3
++static bool __init lisa_mmu_adder(void)
++{
++	unsigned long buf, base = TEST_SEG << 17, size = PAGE_SIZE << ADD_ORDER;
++	u32 old = lisa_mmu_get(0, TEST_SEG), *p;
++	int off, j, bad = 0, tried = 0;
++
++	buf = __get_free_pages(GFP_KERNEL, ADD_ORDER);
++	if (!buf)
++		return true;		/* (not tried) */
++	for (p = (u32 *)buf; p < (u32 *)(buf + size); p++)
++		*p = (unsigned long)p;
++	for (off = 0; off < SZ_128K; off += 512) {
++		for (j = 0; j < size / 512; j++) {
++			unsigned long want = buf + j * 512 + 0x1fc;
++			long origin = (long)(buf + j * 512) - off;
++			u32 got;
++
++			if (origin < 0)
++				continue;
++			lisa_mmu_set(0, TEST_SEG, SEG(MODE_RW << 8, origin >> 9));
++			got = *(volatile u32 *)(base + off + 0x1fc);
++			tried++;
++			if (got != want && bad++ < 6)
++				pr_err("Lisa MMU: origin %06lx + %05x: read %08x's, not %08lx's\n",
++				       origin, off + 0x1fc, got, want);
++		}
++	}
++	lisa_mmu_set(0, TEST_SEG, old);
++	free_pages(buf, ADD_ORDER);
++	pr_info("Lisa MMU: origins: %d of %d reads through a window right\n",
++		tried - bad, tried);
++	return !bad;
 +}
 +
 +/*
@@ -1300,6 +1357,46 @@ index 000000000..a63983874
 +	return 0;
 +}
 +
++/*
++ * How much of the current process's memory there is from a on (access_ok
++ * and the string copies, asm/uaccess.h): a pointer a program gives a system
++ * call is followed only there -- its windows, and the romfs (its code, and
++ * with elf2flt -move-rodata its constants), which only its windows are for
++ * writing (lisa_user_wbase, asm-generic/uaccess.h). Nowhere else in RAM.
++ * Everything for a kernel thread, or with the MMU off.
++ */
++unsigned long lisa_user_wbase;
++static unsigned long romfs_lo, romfs_hi;
++
++unsigned long lisa_user_room(unsigned long a)
++{
++	struct mm_struct *mm = current->mm;
++	struct lisa_windows *w;
++	unsigned long room = 0, off = a & (SZ_128K - 1);
++	int i = (int)(a >> 17) - WIN_FIRST;
++
++	if (!windows_on || !mm)
++		return ULONG_MAX - a;
++	if (a >= romfs_lo && a < romfs_hi)
++		return romfs_hi - a;
++	w = mm->context.lisa;
++	if (!w || a >= (WIN_FIRST + WIN_SEGS) << 17 || i < 0)
++		return 0;
++	for (; i < WIN_SEGS && w->seg[i]; i++) {
++		unsigned long len = ((0x100 - ((w->seg[i] >> 16) & 0xff)) & 0xff) * 512;
++
++		if (!len)
++			len = SZ_128K;
++		if (off >= len)
++			break;
++		room += len - off;
++		if (len < SZ_128K)
++			break;
++		off = 0;
++	}
++	return room;
++}
++
 +/* (the scheduler's switch_mm, and exec's activate_mm) */
 +void lisa_switch_mm(struct mm_struct *next)
 +{
@@ -1380,6 +1477,10 @@ index 000000000..a63983874
 +		pr_err("Lisa MMU: its limits aren't as expected; user programs stay in context 0\n");
 +		return 0;
 +	}
++	if (!lisa_mmu_adder()) {
++		pr_err("Lisa MMU: windows don't land where they should; user programs stay in context 0\n");
++		return 0;
++	}
 +
 +	for (seg = 0; seg < 128; seg++)
 +		lisa_mmu_set(1, seg, user_seg(seg));
@@ -1392,6 +1493,9 @@ index 000000000..a63983874
 +	}
 +	pr_info("Lisa MMU: context 1, user programs':\n");
 +	lisa_mmu_print(1);
++	romfs_lo = (unsigned long)__bss_stop;
++	romfs_hi = _ramstart;
++	lisa_user_wbase = WIN_FIRST << 17;
 +	lisa_mmu_use(1);
 +	windows_on = true;
 +	pr_info("Lisa MMU: user programs run in context 1: their memory through windows from %08x, the romfs %px-%08lx read-only, nothing else\n",
@@ -6939,6 +7043,32 @@ index 141bbdfad..08cfd7e64 100644
  #else /* !CONFIG_MMU */
  
  #include <asm-generic/nommu_context.h>
+diff --git a/arch/m68k/include/asm/uaccess.h b/arch/m68k/include/asm/uaccess.h
+index 31d133faa..0284b5b5b 100644
+--- a/arch/m68k/include/asm/uaccess.h
++++ b/arch/m68k/include/asm/uaccess.h
+@@ -445,6 +445,21 @@ unsigned long __clear_user(void __user *to, unsigned long n);
+ #define clear_user	__clear_user
+ 
+ #else /* !CONFIG_MMU */
++#ifdef CONFIG_LISA
++/*
++ * The Lisa's MMU: a pointer from a user program is good only within its
++ * windows (arch/m68k/68000/lisa/mmu.c); lisa_user_room says how much of
++ * its memory there is from addr on (everything, for a kernel thread, or
++ * with the MMU off).
++ */
++unsigned long lisa_user_room(unsigned long addr);
++
++static inline int __access_ok(const void __user *ptr, unsigned long size)
++{
++	return !size || size <= lisa_user_room((unsigned long)ptr);
++}
++#define __access_ok __access_ok
++#endif
+ #include <asm-generic/uaccess.h>
+ #endif
+ 
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
 index f5a07a70e..ad7e6e678 100644
 --- a/arch/m68k/kernel/process.c
@@ -8407,7 +8537,7 @@ index 000000000..9cfc8cc82
 +};
 +builtin_platform_driver(macplusfb_driver);
 diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
-index b5b5ca1a4..2fe8df5d5 100644
+index b5b5ca1a4..c66b9aa9d 100644
 --- a/fs/binfmt_flat.c
 +++ b/fs/binfmt_flat.c
 @@ -410,6 +410,7 @@ static int load_flat_file(struct linux_binprm *bprm,
@@ -8427,7 +8557,7 @@ index b5b5ca1a4..2fe8df5d5 100644
  	} else {
  
  		len = text_len + data_len + extra +
-@@ -739,7 +742,34 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -739,7 +742,48 @@ static int load_flat_file(struct linux_binprm *bprm,
  	 * really an offset into the image which contains an offset into the
  	 * image.
  	 */
@@ -8453,6 +8583,20 @@ index b5b5ca1a4..2fe8df5d5 100644
 +			if (!r)
 +				continue;
 +			if (r > limit) {
++#ifdef CONFIG_LISA
++				/* (the Lisa's MMU windows: what's in RAM there) */
++				struct vm_area_struct *v = find_vma(current->mm, (unsigned long)gp);
++
++				if (v && v->vm_region) {
++					u32 *ph = (u32 *)(v->vm_region->vm_start +
++						((unsigned long)gp - v->vm_start));
++
++					pr_err("binfmt_flat: GOT at %px (data %lx, of %lx-%lx in RAM at %lx): %08x %08x %08x, in RAM %08x %08x %08x\n",
++					       gp, datapos, v->vm_start, v->vm_end,
++					       v->vm_region->vm_start, gp[-1], gp[0], gp[1],
++					       ph[-1], ph[0], ph[1]);
++				}
++#endif
 +				calc_reloc(r, libinfo);		/* reports, kills */
 +				ret = -ENOEXEC;
 +				goto err;
@@ -8463,7 +8607,7 @@ index b5b5ca1a4..2fe8df5d5 100644
  		rp = skip_got_header((u32 __user *) datapos);
  		for (; ; rp++) {
  			u32 addr, rp_val;
-@@ -833,7 +863,12 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -833,7 +877,12 @@ static int load_flat_file(struct linux_binprm *bprm,
  	flush_icache_user_range(start_code, end_code);
  
  	/* zero the BSS,  BRK and stack areas */
@@ -8751,6 +8895,56 @@ index 7f783d617..274b4e585 100644
  	default:
  		/* depending on MBZ for sock/fifos */
  		nextfh = be32_to_cpu(ri.spec);
+diff --git a/include/asm-generic/uaccess.h b/include/asm-generic/uaccess.h
+index 4569045e7..295b332bf 100644
+--- a/include/asm-generic/uaccess.h
++++ b/include/asm-generic/uaccess.h
+@@ -10,6 +10,18 @@
+ #include <linux/string.h>
+ #include <asm-generic/access_ok.h>
+ 
++/*
++ * The Lisa (arch/m68k/68000/lisa/mmu.c): access_ok lets a program's
++ * pointers reach its windows and the romfs (its code and constants); only
++ * its windows, from lisa_user_wbase up, are for writing.
++ */
++#ifdef CONFIG_LISA
++extern unsigned long lisa_user_wbase;
++#define __user_writable(p)	((unsigned long)(p) >= lisa_user_wbase)
++#else
++#define __user_writable(p)	1
++#endif
++
+ #ifdef CONFIG_UACCESS_MEMCPY
+ #include <linux/unaligned.h>
+ 
+@@ -44,6 +56,8 @@ __put_user_fn(size_t size, void __user *to, void *from)
+ {
+ 	BUILD_BUG_ON(!__builtin_constant_p(size));
+ 
++	if (!__user_writable(to))
++		return -EFAULT;
+ 	switch (size) {
+ 	case 1:
+ 		*(u8 __force *)to = *(u8 *)from;
+@@ -88,6 +102,8 @@ raw_copy_from_user(void *to, const void __user * from, unsigned long n)
+ static inline __must_check unsigned long
+ raw_copy_to_user(void __user *to, const void *from, unsigned long n)
+ {
++	if (!__user_writable(to))
++		return n;
+ 	memcpy((void __force *)to, from, n);
+ 	return 0;
+ }
+@@ -210,6 +226,8 @@ extern int __get_user_bad(void) __attribute__((noreturn));
+ static inline __must_check unsigned long
+ __clear_user(void __user *to, unsigned long n)
+ {
++	if (!__user_writable(to))
++		return n;
+ 	memset((void __force *)to, 0, n);
+ 	return 0;
+ }
 diff --git a/include/linux/percpu.h b/include/linux/percpu.h
 index 4f36b8585..a4dba02e9 100644
 --- a/include/linux/percpu.h
@@ -9219,6 +9413,42 @@ index 6362896e4..0040b82e5 100644
  #define HASH_MIN_SIZE		4U
  
  union nested_table {
+diff --git a/lib/strncpy_from_user.c b/lib/strncpy_from_user.c
+index 5bb752ff7..a8aa251f6 100644
+--- a/lib/strncpy_from_user.c
++++ b/lib/strncpy_from_user.c
+@@ -144,6 +144,13 @@ long strncpy_from_user(char *dst, const char __user *src, long count)
+ 		 */
+ 		if (max > count)
+ 			max = count;
++#ifdef CONFIG_LISA
++		/* only as far as the program's memory goes (access_ok would
++		 * refuse the whole count near a window's end) */
++		max = min(max, lisa_user_room(src_addr));
++		if (!max)
++			return -EFAULT;
++#endif
+ 
+ 		if (user_read_access_begin(src, max)) {
+ 			retval = do_strncpy_from_user(dst, src, count, max);
+diff --git a/lib/strnlen_user.c b/lib/strnlen_user.c
+index 4a6574b67..e0ad134f9 100644
+--- a/lib/strnlen_user.c
++++ b/lib/strnlen_user.c
+@@ -117,6 +117,13 @@ long strnlen_user(const char __user *str, long count)
+ 		 */
+ 		if (max > count)
+ 			max = count;
++#ifdef CONFIG_LISA
++		/* only as far as the program's memory goes (access_ok would
++		 * refuse the whole count near a window's end) */
++		max = min(max, lisa_user_room(src_addr));
++		if (!max)
++			return 0;
++#endif
+ 
+ 		if (user_read_access_begin(str, max)) {
+ 			retval = do_strnlen_user(str, count, max);
 diff --git a/mm/filemap.c b/mm/filemap.c
 index 73a26cd5b..fe6cc0516 100644
 --- a/mm/filemap.c

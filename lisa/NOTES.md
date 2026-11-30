@@ -471,8 +471,55 @@ fast (10.5 s, 10.7 s off): reloading windows doesn't show. 216 KB
 available at the prompt (220 without windows). The real Lisa gave the same
 table.
 
-Not yet: a system call given a pointer outside the caller's windows (into
-the kernel) is still followed (access_ok is always true without an MMU):
-next, access_ok checking the windows (and the romfs, for reading). Then,
-as programs' memory is only seen through windows, the kernel can move it:
-compaction against fragmentation, and swap of whole processes.
+### System calls (2026-11-30): a program's pointers only into its own memory
+
+Without an MMU, access_ok is always true: read(fd, p, n) with p anywhere
+(the kernel, another program) wrote there. On the Lisa (asm/uaccess.h)
+access_ok asks lisa_user_room (mmu.c) how much of the caller's memory
+there is from p on: its windows, and the romfs -- its code, and its
+constants (elf2flt's -move-rodata puts .rodata in the text, so a path
+like "/dev/tty1" is in the romfs: refusing the romfs stopped init). The
+romfs is only for reading: the writing ends of the user copies
+(__put_user_fn, raw_copy_to_user, __clear_user in asm-generic/uaccess.h)
+also want the address at lisa_user_wbase ($200000, the windows) or above.
+strncpy_from_user and strnlen_user (which don't use access_ok for the
+whole count) stop where the caller's memory does. Kernel threads, and
+lisa_mmu=off, can still pass anything.
+
+`test/mmu.sh` (mmutouch s|S|o: write(2) from, read(2) into, open(2) a
+path at an address): the kernel's code and data, other programs' RAM, the
+screen: EFAULT; read(2) into its own code (the romfs): EFAULT; write(2)
+from its code, and both ways on its own stack: fine. In MAME, against
+lisa_mmu=off on the same kernel: 2-5% slower (dd 400 x 64 bytes 4.9 s,
+4.7 off; ten program starts 15.0 s, 14.6).
+
+Checked on the real Lisa: the same table.
+
+- The origins are checked at boot as well (lisa_mmu_adder): a 32 KB buffer
+  of its own addresses read through a window at every page offset of a
+  segment (16384 reads); a wrong one turns the windows off. The real Lisa
+  gets them all right, as MAME.
+- reboot: the ROM starts as after a real reset, in setup mode (its first
+  read is the MMU's $FC8000), which the reset instruction doesn't give it,
+  so it took a bus error (to the kernel's handlers, still there: a panic).
+  lisa_mmu_rom (in the setup-mode code at $4000) turns setup mode on and
+  jumps. Works on the real Lisa (MAME's ROM then stops at error 46: the
+  emulated ProFile, test/reboot.sh).
+
+### The real Lisa's RAM (2026-11-30)
+
+One boot in four or so had a bit flipped, 0 to 1, in the odd byte of a
+long (the 68000's D0-D7): BusyBox's GOT read 0x6B386 for 0x4B386 (bit
+17), so every start of it failed ("reloc outside program": the bad word
+was in the page cache), and once the loader's stack gave 0x9E20CC for
+0x1E20CC (bit 23: a bus error, before Linux). Not MAME, not the MMU (the
+loader runs on the ROM's map): the RAM, or a board's contacts. binfmt_flat
+prints the GOT through the window and in RAM when it fails, to tell.
+`nugget-memtest.image` (memtest.c, booted as stage 2 would be) tests all
+the RAM but itself and the screen, over and over (addresses, complements,
+zeros, ones, random; each read twice), counting the bits wrong on each
+data line, the errors in each 128 KB, the last four, and level 7 (parity)
+interrupts: ~2 minutes a pass.
+
+Next: with programs' memory seen only through windows, the kernel can
+move it -- compaction against fragmentation, swap of whole processes.
