@@ -21,6 +21,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <linux/kd.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
 #include <sys/syscall.h>
@@ -101,11 +102,29 @@ int main(void)
 		}
 	}
 
+	/* which it is, for the desktop's notice (nugdesk reads it at TERM) */
+	{
+		int fd = open("/tmp/.shutdown", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (fd >= 0) {
+			write(fd, stop == RB_POWER_OFF ? "off\n" : stop == RB_AUTOBOOT ?
+			      "reboot\n" : "halt\n", stop == RB_AUTOBOOT ? 7 : 4);
+			close(fd);
+		}
+	}
 	say("\nThe system is going down.\n");
 	kill(-1, SIGTERM);
 	sleep(1);
 	kill(-1, SIGKILL);
 	sync();
+	/* the console back to text if the desktop left it in graphics (not to
+	 * switch off: its notice stays up until the power goes) */
+	if (stop != RB_POWER_OFF) {
+		int vt = open("/dev/tty0", O_RDWR);
+
+		if (vt >= 0)
+			ioctl(vt, KDSETMODE, KD_TEXT);
+	}
 	reboot(stop);
 	return 0;
 }

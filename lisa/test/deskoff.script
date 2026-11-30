@@ -1,0 +1,9 @@
+wait 2000
+move 70 5
+down
+move 80 21
+wait 400
+up
+wait 5000
+key poweroff\n
+wait 10000

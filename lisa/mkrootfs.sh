@@ -17,13 +17,24 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch /userland/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null
+# nugdesk (userland/nugdesk.c): the desktop, with the kernel's 6x11 font
+awk 'BEGIN{print "static const unsigned char font6x11[] = {"} /^\t0x[0-9a-f][0-9a-f],/{print $1} END{print "};"}' \
+  /src/linux/lib/fonts/font_6x11.c > /tmp/font6x11.h
+${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
+rm -f $R/bin/nugdesk.gdb
+$FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev
 for d in console,c,5,1 tty,c,5,0 tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
-         null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 profile,c,10,245; do
+         null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 profile,c,10,245 \
+         fb0,c,29,0 ptyp0,c,2,0 ptyp1,c,2,1 ttyp0,c,3,0 ttyp1,c,3,1 \
+         ptyp2,c,2,2 ptyp3,c,2,3 ttyp2,c,3,2 ttyp3,c,3,3; do
   touch "@$d"
 done
+mkdir -p input && touch input/@mice,c,13,63	# (the desktop: the screen, the mouse, ptys)
 # init: nuginit (userland/nuginit.c: a few KB, where BusyBox's init holds
 # ~28 KB for good), which mounts /proc and /tmp, runs /etc/rc, and keeps a
 # shell on tty1 (/sbin/init was a link to BusyBox: not through it)
@@ -37,15 +48,20 @@ cat > $R/etc/rc <<'RC'
 cat /etc/banner
 sed -n 1,3p /proc/meminfo
 echo 'Nugget Linux on the Lisa. Command = Ctrl, Option = Alt, Clear = Esc.'
+echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'
 RC
 # LISA_TEST=script (under lisa/): run it at startup, before the shell (for
 # testing in MAME, whose keyboard is too slow to type into)
 if [ -n "$LISA_TEST" ]; then
   cp /lisa/$LISA_TEST $R/etc/test.sh && chmod +x $R/etc/test.sh
+  # (and its script, if it has one: test/NAME.script)
+  [ -f /lisa/${LISA_TEST%.sh}.script ] && cp /lisa/${LISA_TEST%.sh}.script $R/etc/desk.script
   echo /etc/test.sh >> $R/etc/rc
-  # and the test programs (test/*.c), as fetch is built
+  # and the test programs (test/*.c) it names, as fetch is built (each
+  # one in the root is RAM)
   for c in /lisa/test/*.c; do
     [ -e "$c" ] || continue
+    grep -qw "$(basename $c .c)" /lisa/$LISA_TEST /lisa/${LISA_TEST%.sh}.script 2>/dev/null || continue
     b=$R/bin/$(basename $c .c)
     ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
       -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \

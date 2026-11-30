@@ -568,3 +568,54 @@ same on the real Lisa. 224 KB available at the prompt (the normal image).
 Next: the kernel's own allocations (the page cache, slab) can't call
 swap yet (a shrinker could); compaction (moving regions, windows with
 them) for what swap can't free.
+
+## The desktop: nugdesk (2026-11-30)
+
+The Plus's desktop (Nano-X 144 KB, nxfiles 136 KB, nxapps 205 KB) can't
+fit the Lisa (~200 KB for programs; the root is RAM, and the server and
+its clients would swap each other in and out). `userland/nugdesk.c` is one
+program, ~43 KB in the root, drawing straight to the screen: no window
+server, no copy of what's under a window (an uncovered part is drawn
+again, each pixel once: from the front window back, the desktop into
+what's left).
+
+- the kernel: the mouse (cops.c: the COPS's 0x00 dx dy and 0x86/0x06, as
+  "Lisa mouse"), /dev/fb0, /dev/input/mice (mousedev, 720x364), 4 legacy
+  ptys; a direct mapping (the screen) gets an MMU window too (do_mmap:
+  lisa_window_direct; nommu_vma_phys from the region for any mapping);
+  /proc/lisaswap (KB out, KB of swap, processes out, in). ~21 KB of kernel.
+- the screen: the kernel's 6x11 font (mkrootfs.sh makes a header of it),
+  the console in graphics mode while it runs (through /dev/tty0: its text
+  and the kernel's messages not drawn over it), the keys from the console
+  in raw mode. Option-N a terminal, Option-W closes, Option-Q quits.
+- a menu bar (Nugget: About, Quit Desktop; New: Terminal, NugMon, Eyes;
+  the clock: UTC, the Lisa's own clock isn't read yet), windows that move
+  (an outline), come to the front, close; terminals (a pty and the shell;
+  the VT100 codes BusyBox uses, ESC[6n answered; scrolling moves the
+  pixels when nothing covers the window); NugMon (CPU from /proc/uptime,
+  free, the largest free block, swap); Eyes (the pupils redrawn alone);
+  About (the Plus's Action Retro logo, desktop/aboutlogo.h); the desktop's
+  icons (Nugget: /, RAM Disk: /tmp) and folders of icons (double-click: a
+  folder opens, a program runs in a terminal, a file in more).
+- no stdio in it (printf and the time zones were 26 KB of its 58).
+- NUGDESK_SCRIPT=file: the mouse and keys from a file (MAME's mouse can't
+  be moved from Lua): `test/desk.sh` and `test/desk.script`. Test images
+  carry only the test programs their script names (each is RAM).
+
+Speed on the real Lisa: "surprisingly responsive". A command takes its
+program's start (~1.5 s each on the Lisa). Selection redraws only the two
+icon cells, so a double click's second click is read in time.
+
+- Eyes draws its picture off the screen (480 bytes) and copies it through
+  what shows of its window: drawn in place behind other windows it
+  flickered black and white.
+- the power key (or poweroff, reboot): nuginit writes which to
+  /tmp/.shutdown before its TERM; nugdesk, at TERM, puts a notice up ("The
+  Lisa is shutting down. It will switch itself off.", the Lisa's Wait
+  triangle) and waits; nuginit puts the console back in text mode before
+  a reboot or halt (not to switch off: the notice stays until the power
+  goes). `test/deskoff.sh`.
+- Booting with Alpha Lock down left the keyboard sending every letter as
+  Command (Ctrl) held: ^Z for Z. Booting again without it was fine. (Not
+  looked into: the keyboard log, Command-Option-Clear at the console, would
+  show what the COPS sends then.)

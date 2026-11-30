@@ -263,13 +263,13 @@ index 000000000..7cef4c21d
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..2dcb2c325
+index 000000000..96cbb3bc3
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,226 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * The Lisa's keyboard (and, later, mouse) through the COPS: the I/O
++ * The Lisa's keyboard and mouse through the COPS: the I/O
 + * board's microcontroller hands the 68000 a byte at a time on VIA 1's
 + * port A, raising CA1 (level 2); reading port A takes it and clears the
 + * flag.
@@ -332,10 +332,11 @@ index 000000000..2dcb2c325
 +	[0x7f] = KEY_LEFTCTRL,	/* Command */
 +};
 +
-+static struct input_dev *kbd_dev;
++static struct input_dev *kbd_dev, *mouse_dev;
 +
 +enum { S_IDLE, S_RESET, S_MOUSE_X, S_MOUSE_Y, S_CLOCK };
 +static int state, clock_left;
++static s8 mouse_dx;
 +
 +/*
 + * Command-Option-Clear turns a log of every byte from the COPS on or off
@@ -394,10 +395,16 @@ index 000000000..2dcb2c325
 +			state = S_IDLE;
 +		return;
 +	case S_MOUSE_X:
++		mouse_dx = b;
 +		state = S_MOUSE_Y;
 +		return;
 +	case S_MOUSE_Y:
 +		state = S_IDLE;
++		if (mouse_dev) {
++			input_report_rel(mouse_dev, REL_X, mouse_dx);
++			input_report_rel(mouse_dev, REL_Y, (s8)b);
++			input_sync(mouse_dev);
++		}
 +		return;
 +	}
 +	if (b == 0x80)
@@ -406,9 +413,33 @@ index 000000000..2dcb2c325
 +		state = S_MOUSE_X;
 +	else if ((b & 0x7f) >= 0x20)
 +		key(b);
-+	else if ((b & 0x7f) != 0x06 && (b & 0x7f) != 0x07)
++	else if ((b & 0x7f) == 0x06) {
++		if (mouse_dev) {
++			input_report_key(mouse_dev, BTN_LEFT, !!(b & 0x80));
++			input_sync(mouse_dev);
++		}
++	} else if ((b & 0x7f) != 0x07)		/* (0x07/0x87: plugged in, out) */
 +		pr_err("Lisa: COPS sent %02x\n", b);
-+	/* (0x06/0x86 the mouse button, 0x07/0x87 mouse plugged: not yet) */
++}
++
++/* the mouse: moves (as the COPS counts them) and its one button */
++static void __init cops_mouse_init(void)
++{
++	mouse_dev = input_allocate_device();
++	if (!mouse_dev)
++		return;
++	mouse_dev->name = "Lisa mouse";
++	mouse_dev->phys = "lisa/cops/mouse";
++	mouse_dev->id.bustype = BUS_HOST;
++	__set_bit(EV_REL, mouse_dev->evbit);
++	__set_bit(REL_X, mouse_dev->relbit);
++	__set_bit(REL_Y, mouse_dev->relbit);
++	__set_bit(EV_KEY, mouse_dev->evbit);
++	__set_bit(BTN_LEFT, mouse_dev->keybit);
++	if (input_register_device(mouse_dev)) {
++		input_free_device(mouse_dev);
++		mouse_dev = NULL;
++	}
 +}
 +
 +static irqreturn_t cops_isr(int irq, void *dev_id)
@@ -442,6 +473,7 @@ index 000000000..2dcb2c325
 +		input_free_device(kbd_dev);
 +		return err;
 +	}
++	cops_mouse_init();
 +	err = request_irq(IRQ_LISA_KBD, cops_isr, 0, "cops", NULL);
 +	if (err) {
 +		pr_err("Lisa: cannot get the COPS interrupt: %d\n", err);
@@ -605,10 +637,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..a44cc5fef
+index 000000000..759e35589
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,252 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -778,6 +810,8 @@ index 000000000..a44cc5fef
 +			pr_cont(" %08x", usp[k]);
 +		pr_cont("\n");
 +	}
++	if (sr & 0x2000)
++		show_stack(NULL, NULL, KERN_EMERG);	/* (who was there) */
 +	panic("%s in %s mode", exc_names[vec], (sr & 0x2000) ? "kernel" : "user");
 +}
 +
@@ -861,10 +895,10 @@ index 000000000..a44cc5fef
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..27ee477c6
+index 000000000..d9fcfcf17
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,677 @@
+@@ -0,0 +1,690 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1234,6 +1268,7 @@ index 000000000..27ee477c6
 +#include "windows.h"
 +
 +static bool windows_on;
++static unsigned long romfs_lo, romfs_hi;	/* (user programs reach it as it is) */
 +static struct mm_struct *installed;	/* whose windows are in the MMU */
 +static int hw_hi;			/* what may be valid there is below */
 +
@@ -1308,6 +1343,19 @@ index 000000000..27ee477c6
 +		hw_load(i, &w->seg[i], n);
 +	local_irq_restore(flags);
 +	return (WIN_FIRST + i) << 17;
++}
++
++/*
++ * A direct mapping (a device's memory: the screen, /dev/fb0) at phys: a
++ * window, unless it's in the romfs, which user programs reach where it is
++ * (XIP code).
++ */
++unsigned long lisa_window_direct(struct mm_struct *mm, unsigned long phys,
++				 unsigned long len, bool write)
++{
++	if (!windows_on || (phys >= romfs_lo && phys < romfs_hi))
++		return phys;
++	return lisa_window_map(mm, phys, len, write);
 +}
 +
 +void lisa_window_set(struct mm_struct *mm, unsigned long addr, unsigned long phys,
@@ -1400,7 +1448,6 @@ index 000000000..27ee477c6
 + * Everything for a kernel thread, or with the MMU off.
 + */
 +unsigned long lisa_user_wbase;
-+static unsigned long romfs_lo, romfs_hi;
 +
 +unsigned long lisa_user_room(unsigned long a)
 +{
@@ -1899,10 +1946,10 @@ index 000000000..337cf1619
 +device_initcall(lisa_profile_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
-index 000000000..ad69e50b6
+index 000000000..6f1eb025f
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/swap.c
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,335 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Swap on the Lisa: whole processes to the ProFile, as Unix did before
@@ -1945,6 +1992,8 @@ index 000000000..ad69e50b6
 +#include <linux/sched/task.h>
 +#include <linux/delay.h>
 +#include <linux/uaccess.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
 +#include <asm/lisa_mmu.h>
 +#include "windows.h"
 +
@@ -1957,11 +2006,20 @@ index 000000000..ad69e50b6
 +static unsigned int nslots;
 +static unsigned long outs, ins;
 +
++/* /proc/lisaswap: KB out on the ProFile, KB there, processes out, in */
++static int lisaswap_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%u %u %lu %lu\n", bitmap_weight(slot_map, nslots) * 4,
++		   nslots * 4, outs, ins);
++	return 0;
++}
++
 +/* profile.c, once it knows the disk */
 +void lisa_swap_init(unsigned int slots)
 +{
 +	nslots = min(slots, (unsigned int)SWAP_MAX);
 +	pr_info("swap: %u KB on the ProFile\n", nslots * 4);
++	proc_create_single("lisaswap", 0444, NULL, lisaswap_show);
 +}
 +
 +static int slots_get(int n)
@@ -6546,10 +6604,10 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
 new file mode 100644
-index 000000000..58cac517f
+index 000000000..59144f209
 --- /dev/null
 +++ b/arch/m68k/configs/lisa_defconfig
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,92 @@
 +CONFIG_DEFAULT_HOSTNAME="lisa"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -6593,6 +6651,10 @@ index 000000000..58cac517f
 +CONFIG_MTD_ROM=y
 +CONFIG_MTD_UCLINUX=y
 +CONFIG_INPUT=y
++CONFIG_INPUT_MOUSEDEV=y
++# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
++CONFIG_INPUT_MOUSEDEV_SCREEN_X=720
++CONFIG_INPUT_MOUSEDEV_SCREEN_Y=364
 +# CONFIG_INPUT_MOUSE is not set
 +# CONFIG_INPUT_KEYBOARD is not set
 +# CONFIG_SERIO is not set
@@ -6602,7 +6664,7 @@ index 000000000..58cac517f
 +# CONFIG_VT_HW_CONSOLE_BINDING is not set
 +CONFIG_FB=y
 +CONFIG_FB_MACPLUS=y
-+# CONFIG_FB_DEVICE is not set
++CONFIG_FB_DEVICE=y
 +CONFIG_FRAMEBUFFER_CONSOLE=y
 +CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
 +CONFIG_FONTS=y
@@ -6611,7 +6673,8 @@ index 000000000..58cac517f
 +# CONFIG_FONT_8x16 is not set
 +# CONFIG_LOGO is not set
 +# CONFIG_UNIX98_PTYS is not set
-+# CONFIG_LEGACY_PTYS is not set
++CONFIG_LEGACY_PTYS=y
++CONFIG_LEGACY_PTY_COUNT=4
 +# CONFIG_HW_RANDOM is not set
 +# CONFIG_DEVMEM is not set
 +# CONFIG_DNOTIFY is not set
@@ -7020,10 +7083,10 @@ index 000000000..1ce6eebcd
 +#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
 new file mode 100644
-index 000000000..b00908b30
+index 000000000..d229c80bd
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa_mmu.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,44 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
@@ -7042,6 +7105,9 @@ index 000000000..b00908b30
 +unsigned long lisa_window_map(struct mm_struct *mm, unsigned long phys,
 +			      unsigned long len, bool write);
 +void lisa_window_unmap(struct mm_struct *mm, unsigned long addr, unsigned long len);
++/* the same for a direct mapping (a device's memory); phys for the romfs */
++unsigned long lisa_window_direct(struct mm_struct *mm, unsigned long phys,
++				 unsigned long len, bool write);
 +/* the window at addr, to len: 0, or -ENOMEM if it can't grow there */
 +int lisa_window_resize(struct mm_struct *mm, unsigned long addr,
 +		       unsigned long old_len, unsigned long len);
@@ -10027,18 +10093,18 @@ index 4f58ad22a..85d7779eb 100644
  				get_page(pages[i]);
  		}
 diff --git a/mm/internal.h b/mm/internal.h
-index 526ad50e3..ede4e0f6d 100644
+index 526ad50e3..49b1cd82f 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
-@@ -1169,6 +1169,29 @@ static inline void mlock_new_folio(struct folio *folio) { }
+@@ -1169,6 +1169,30 @@ static inline void mlock_new_folio(struct folio *folio) { }
  static inline bool need_mlock_drain(int cpu) { return false; }
  static inline void mlock_drain_local(void) { }
  static inline void mlock_drain_remote(int cpu) { }
 +
 +/*
 + * Where an address in a mapping is in memory: the address itself, but on
-+ * the Lisa a private copy is shown to its process through a window of the
-+ * MMU (arch/m68k/68000/lisa/mmu.c), and its memory is the region's.
++ * the Lisa a mapping may be shown to its process through a window of the
++ * MMU (arch/m68k/68000/lisa/mmu.c): its memory is the region's.
 + */
 +static inline unsigned long nommu_vma_phys(struct vm_area_struct *vma,
 +					   unsigned long addr)
@@ -10046,7 +10112,8 @@ index 526ad50e3..ede4e0f6d 100644
 +#ifdef CONFIG_LISA
 +	struct vm_region *r = vma->vm_region;
 +
-+	if (r && (vma->vm_flags & VM_MAPPED_COPY))
++	/* (for a mapping without a window, the address itself again) */
++	if (r)
 +		return r->vm_start + ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT) +
 +		       (addr - vma->vm_start);
 +#endif
@@ -10061,7 +10128,7 @@ index 526ad50e3..ede4e0f6d 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..7dc17a206 100644
+index 6e0f9c7da..5367ed61b 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -10210,7 +10277,30 @@ index 6e0f9c7da..7dc17a206 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1250,6 +1341,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1197,6 +1288,22 @@ unsigned long do_mmap(struct file *file,
+ 
+ share:
+ 	BUG_ON(!vma->vm_region);
++#ifdef CONFIG_LISA
++	/* a device's memory (the screen: /dev/fb0) through a window too, as
++	 * user programs don't reach RAM where it is (the romfs they do) */
++	if (!(vma->vm_flags & VM_MAPPED_COPY)) {
++		unsigned long w = lisa_window_direct(current->mm, vma->vm_start,
++						     vma->vm_end - vma->vm_start,
++						     vma->vm_flags & VM_WRITE);
++
++		if (!w) {
++			ret = -ENOMEM;
++			goto error_just_free;
++		}
++		vma->vm_end = w + (vma->vm_end - vma->vm_start);
++		vma->vm_start = result = w;
++	}
++#endif
+ 	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
+ 	if (vma_iter_prealloc(&vmi, vma))
+ 		goto error_vma_iter_prealloc;
+@@ -1250,6 +1357,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -10221,7 +10311,7 @@ index 6e0f9c7da..7dc17a206 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1590,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1606,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -10230,7 +10320,7 @@ index 6e0f9c7da..7dc17a206 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1697,11 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1713,11 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
@@ -10242,7 +10332,7 @@ index 6e0f9c7da..7dc17a206 100644
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1688,12 +1790,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1688,12 +1806,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
  			len = vma->vm_end - addr;
  
  		/* only read or write mappings where it is permitted */
@@ -10266,7 +10356,7 @@ index 6e0f9c7da..7dc17a206 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +1883,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +1899,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
