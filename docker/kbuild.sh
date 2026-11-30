@@ -6,9 +6,12 @@ CROSS=${CROSS:-m68k-linux-gnu-}
 # NET=1: the networking build, in its own tree (macplus_net.config fragment)
 if [ -n "$NET" ]; then V=-net; F=macplus_net.config
 else V=; F=; fi
+D=macplus_defconfig
+# LISA=1: the Lisa's kernel, in its own tree
+if [ -n "$LISA" ]; then V=-lisa; F=; D=lisa_defconfig; fi
 O=/home/build/work/kbuild$V
 mkdir -p $O
-CONFIGS="macplus_defconfig${F:+ $F}"
+CONFIGS="$D${F:+ $F}"
 regen=; [ -f $O/.config ] || regen=1
 for c in $CONFIGS; do [ arch/m68k/configs/$c -nt $O/.config ] && regen=1; done
 if [ -n "$regen" ]; then

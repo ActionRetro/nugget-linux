@@ -89,3 +89,42 @@ Like the Plus's (floppy/), for a 400K disk:
 
 Room: 767 sectors after stage 2, ~383 KB of compressed image on one disk;
 unpacked, kernel and ROMfs must stay below the compressed data (~1.4 MB).
+
+## The kernel (2026-11-29: boots to /sbin/init in MAME)
+
+`CONFIG_LISA` (arch/m68k/68000/lisa/, asm/lisa.h, configs/lisa_defconfig;
+in patches/linux-7.3.5-macplus.patch with the Plus's):
+
+- config.c: quiets both VIAs and the retrace interrupt, points user mode
+  at MMU context 0 (SEG1/SEG2 cleared: the same one-to-one map as
+  supervisor mode), the tick from VIA 2's timer 1 (1.27344 MHz on a 2/10,
+  HZ 25), reset back into the boot ROM.
+- ints.c, fault.S: autovectors (level 1 the tick, 7 NMI), the exception
+  handling from the Plus.
+- early.c: a screen console, the Nugget banner then the log (6x11 font,
+  120x33). It's the only console for now: no tty on it yet.
+- RAM: 0-0x1F7FFF (the screen above). Kernel 985 KB, 472 KB compressed:
+  more than one 400K floppy holds, so the floppy loader needs a disk 2.
+
+Build with the project's own gcc (Debian's ignores -mstrict-align when it
+initialises arrays and structs: odd-address long moves, address errors):
+
+    docker run --rm -e LISA=1 -e CROSS=m68k-macplus-uclinux-uclibc- \
+      -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
+      -v $PWD/src:/src -v $PWD/docker:/scripts macplus-build /scripts/kbuild.sh
+    docker run --rm -e LISA=1 -e CROSS=m68k-macplus-uclinux-uclibc- ... \
+      -v $PWD/lisa:/out macplus-build /scripts/mkimage.sh /home/build/work/rootfs /out/build/image.bin
+
+Test without the floppy loader: `waitboot.S` (built into
+build/waitboot.dc42) moves itself up and waits; `mame/boot-linux.lua`
+writes the image into RAM through the MMU device's "ram" space (setting
+the PC from Lua crashes MAME's Lisa) and then the go word:
+
+    cd lisa/mame && LISA_IMAGE=../build/image.bin LISA_SHOTS=150,240 mame lisa210 \
+      -rompath ../../mame/roms -flop ../build/waitboot.dc42 -video none -sound none \
+      -nothrottle -seconds_to_run 241 -autoboot_script boot-linux.lua
+
+Booting takes ~3 minutes of emulated time to reach init (5 MHz).
+
+Next: a tty on the screen console (and later a framebuffer + fbcon), the
+COPS keyboard, then the two-disk floppy set and the ProFile.

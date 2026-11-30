@@ -1,19 +1,490 @@
 diff --git a/arch/m68k/68000/Makefile b/arch/m68k/68000/Makefile
-index 279560add..83cf2199f 100644
+index 279560add..a3e6a4f39 100644
 --- a/arch/m68k/68000/Makefile
 +++ b/arch/m68k/68000/Makefile
-@@ -10,7 +10,11 @@
+@@ -10,7 +10,13 @@
  
  # 68328, 68EZ328, 68VZ328
  
 +ifdef CONFIG_MACPLUS
 +obj-y			+= entry.o macplus/
++else ifdef CONFIG_LISA
++obj-y			+= entry.o lisa/
 +else
  obj-y			+= entry.o ints.o timers.o m68328.o
 +endif
  obj-$(CONFIG_ROM)	+= romvec.o
  
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
+diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
+new file mode 100644
+index 000000000..0b318509d
+--- /dev/null
++++ b/arch/m68k/68000/lisa/Makefile
+@@ -0,0 +1 @@
++obj-y += config.o ints.o early.o fault.o
+diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
+new file mode 100644
+index 000000000..780e337e4
+--- /dev/null
++++ b/arch/m68k/68000/lisa/config.c
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
++ * the screen console, reset and halt.
++ */
++#include <linux/types.h>
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/jiffies.h>
++#include <linux/math64.h>
++#include <linux/sched/clock.h>
++#include <asm/machdep.h>
++#include <asm/lisa.h>
++
++extern void legacy_timer_tick(unsigned long ticks);
++
++/* VIA 2's timer 1, free running, is the tick (level 1). */
++#define T1_LATCH	(LISA_VIA_HZ / HZ - 2)
++
++static irqreturn_t lisa_io_isr(int irq, void *dev_id)
++{
++	u8 ifr = VIA1_REG(VIA_IFR) & VIA1_REG(VIA_IER) & 0x7f;
++
++	if (ifr & VIA_INT_T1) {
++		(void)VIA1_REG(VIA_T1CL);	/* reading T1C-L clears the flag */
++		legacy_timer_tick(1);
++		return IRQ_HANDLED;
++	}
++	if (ifr) {				/* nothing else is enabled */
++		VIA1_REG(VIA_IFR) = ifr;
++		return IRQ_HANDLED;
++	}
++	return IRQ_NONE;
++}
++
++static void __init lisa_sched_init(void)
++{
++	int ret;
++
++	VIA1_REG(VIA_ACR) = (VIA1_REG(VIA_ACR) & 0x3f) | 0x40;	/* T1 continuous */
++	VIA1_REG(VIA_T1LL) = T1_LATCH & 0xff;
++	VIA1_REG(VIA_T1LH) = (T1_LATCH >> 8) & 0xff;
++	VIA1_REG(VIA_T1CL) = T1_LATCH & 0xff;
++	VIA1_REG(VIA_T1CH) = (T1_LATCH >> 8) & 0xff;	/* loads and starts it */
++
++	ret = request_irq(IRQ_LISA_IO, lisa_io_isr, 0, "via2-timer", NULL);
++	if (ret)
++		pr_err("Lisa: cannot get the level 1 interrupt: %d\n", ret);
++	VIA1_REG(VIA_IER) = VIA_IER_SET | VIA_INT_T1;
++}
++
++/* Back to the boot ROM, as after a reset. */
++static void lisa_reset(void)
++{
++	local_irq_disable();
++	__asm__ __volatile__(
++		"	move.l	%0,%%a0\n"
++		"	reset\n"
++		"	jmp	(%%a0)\n" : : "m"(*(u32 *)(LISA_ROM_BASE + 4)) : "a0", "memory");
++}
++
++static void lisa_halt(void)
++{
++	local_irq_disable();
++	lisa_screen_message("You can now switch off your Lisa.");
++	for (;;)
++		;
++}
++
++void __init config_BSP(char *command, int len)
++{
++	/* Quiet everything the boot ROM may have left on. */
++	VIA0_REG(VIA_IER) = 0x7f;
++	VIA0_REG(VIA_IFR) = 0x7f;
++	VIA1_REG(VIA_IER) = 0x7f;
++	VIA1_REG(VIA_IFR) = 0x7f;
++	LISA_VTMSK_SET = 0;		/* no vertical retrace interrupts */
++	/* user mode uses context 0 as well: the same one-to-one map */
++	LISA_SEG1_CLR = 0;
++	LISA_SEG2_CLR = 0;
++	lisa_early_traps();
++
++	lisa_screen_console_start();
++	pr_info("Apple Lisa 2/10, 68000 without MMU\n");
++
++	mach_sched_init = lisa_sched_init;
++	mach_reset = lisa_reset;
++	mach_halt = lisa_halt;
++}
++
++/* The scheduler's clock: jiffies in nanoseconds, a 32x32 multiply. */
++unsigned long long notrace sched_clock(void)
++{
++	return mul_u32_u32(jiffies - INITIAL_JIFFIES, NSEC_PER_SEC / HZ);
++}
+diff --git a/arch/m68k/68000/lisa/early.c b/arch/m68k/68000/lisa/early.c
+new file mode 100644
+index 000000000..64a8bbec6
+--- /dev/null
++++ b/arch/m68k/68000/lisa/early.c
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Lisa screen console: kernel messages on the Lisa's screen, in the Mac's
++ * 6x11 font (120 columns, 33 rows), from the first printk. For now it's
++ * the only console (no serial port yet: MAME doesn't connect the Lisa's).
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/console.h>
++#include <linux/font.h>
++#include <linux/string.h>
++#include <asm/lisa.h>
++
++#if !IS_ENABLED(CONFIG_FONT_6x11)
++/* (no framebuffer console to bring the font in: take it ourselves) */
++#include "../../../../lib/fonts/font_6x11.c"
++#endif
++
++#include "../macplus/nugget_logo.h"	/* made from asciilogo.txt by mklogo.py */
++
++#define FW		6
++#define FH		11
++#define SCR_COLS	(LISA_SCREEN_W / FW)
++#define SCR_ROWS	(LISA_SCREEN_H / FH)
++#define SCR_LINE	(FH * LISA_SCREEN_STRIDE)	/* bytes a text row */
++
++static int scr_row, scr_col;
++
++static u8 *scr_fb(void)
++{
++	return (u8 *)LISA_SCREEN_ADDR;
++}
++
++static void scr_newline(void)
++{
++	u8 *fb = scr_fb();
++
++	scr_col = 0;
++	if (++scr_row < SCR_ROWS)
++		return;
++	memmove(fb, fb + SCR_LINE, (SCR_ROWS - 1) * SCR_LINE);
++	memset(fb + (SCR_ROWS - 1) * SCR_LINE, 0, SCR_LINE);
++	scr_row = SCR_ROWS - 1;
++}
++
++static void scr_putc(char c)
++{
++	const u8 *glyph = (const u8 *)font_vga_6x11.data + FH * (u8)c;
++	int x = scr_col * FW, y;
++	/* (volatile: one byte at a time; gcc would merge the two reads into
++	 * a word read, an address error when p is odd) */
++	volatile u8 *p = scr_fb() + scr_row * SCR_LINE + x / 8;
++	unsigned int shift = 10 - x % 8;	/* 6 pixels, MSB first, in a 16-bit window */
++	u16 mask = (u16)(0x3f << shift);
++
++	for (y = 0; y < FH; y++, p += LISA_SCREEN_STRIDE) {
++		u16 bits = (u16)((glyph[y] >> 2) << shift);
++		u16 w = (p[0] << 8 | p[1]) & ~mask;
++
++		w |= bits & mask;
++		p[0] = w >> 8;
++		p[1] = w;
++	}
++	if (++scr_col == SCR_COLS)
++		scr_newline();
++}
++
++static void scr_write(struct console *co, const char *s, unsigned int n)
++{
++	while (n--) {
++		char c = *s++;
++
++		if (c == '\n')
++			scr_newline();
++		else if (c != '\r')
++			scr_putc(c);
++	}
++}
++
++static struct console lisa_screen_console = {
++	.name	= "lisascr",
++	.write	= scr_write,
++	.flags	= CON_PRINTBUFFER | CON_ENABLED,
++	.index	= -1,
++};
++
++void __init lisa_screen_console_start(void)
++{
++	memset(scr_fb(), 0, LISA_SCREEN_BYTES);	/* white */
++	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
++	scr_newline();
++	register_console(&lisa_screen_console);
++}
++
++/* A message alone in the middle of a white screen (halted). */
++void lisa_screen_message(const char *msg)
++{
++	int n = strlen(msg);
++
++	memset(scr_fb(), 0, LISA_SCREEN_BYTES);
++	scr_row = SCR_ROWS / 2 - 1;
++	scr_col = n < SCR_COLS ? (SCR_COLS - n) / 2 : 0;
++	while (*msg)
++		scr_putc(*msg++);
++}
+diff --git a/arch/m68k/68000/lisa/fault.S b/arch/m68k/68000/lisa/fault.S
+new file mode 100644
+index 000000000..cfe0090e4
+--- /dev/null
++++ b/arch/m68k/68000/lisa/fault.S
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * A user program took an exception (bus/address error, illegal instruction,
++ * divide by zero, ...): lisa_exc_common (ints.c) has left the plain
++ * SR + PC frame. Save the registers like an interrupt, let the C side post
++ * the signal, and leave through ret_from_exception, which delivers it.
++ */
++#include <linux/linkage.h>
++#include <asm/asm-offsets.h>
++#include <asm/entry.h>
++
++.text
++ENTRY(lisa_user_fault)
++	SAVE_ALL_INT
++	movel	%sp,%sp@-
++	jbsr	lisa_user_fault_c
++	addql	#4,%sp
++	jra	ret_from_exception
+diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
+new file mode 100644
+index 000000000..c28f4c1d7
+--- /dev/null
++++ b/arch/m68k/68000/lisa/ints.c
+@@ -0,0 +1,218 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Lisa interrupt and exception setup.
++ *
++ * Autovectors only: level 1 = VIA 2 (the tick), the floppy controller and
++ * the vertical retrace; level 2 = VIA 1 (the COPS: keyboard, mouse, clock,
++ * the power button); level 6 = the SCC; level 7 = NMI (parity, the
++ * keyboard's reset). The exception handling is the Plus's (macplus/ints.c).
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/sched/debug.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/mm_types.h>
++#include <linux/ratelimit.h>
++#include <linux/uaccess.h>
++#include <asm/traps.h>
++#include <asm/irq_regs.h>
++#include <asm/machdep.h>
++#include <asm/lisa.h>
++
++asmlinkage void system_call(void);
++asmlinkage irqreturn_t bad_interrupt(int, void *);
++asmlinkage irqreturn_t inthandler1(void);
++asmlinkage irqreturn_t inthandler2(void);
++asmlinkage irqreturn_t inthandler3(void);
++asmlinkage irqreturn_t inthandler4(void);
++asmlinkage irqreturn_t inthandler5(void);
++asmlinkage irqreturn_t inthandler6(void);
++asmlinkage irqreturn_t inthandler7(void);
++
++/* entry.S passes 64 + level as the vector number. */
++asmlinkage void process_int(int vec, struct pt_regs *fp)
++{
++	int level = vec - 64;
++
++	if (level == IRQ_LISA_NMI) {
++		pr_emerg("Lisa: NMI, pc=%08lx sr=%04x\n", fp->pc, fp->sr);
++		show_regs(fp);
++		return;
++	}
++	do_IRQ(level, fp);
++}
++
++/*
++ * Exceptions. The 68000 stacks no vector number, so each vector gets a stub
++ * that pushes its number. Group 0 (bus/address error) frame:
++ *   +0 function code (w), +2 access address (l), +6 instruction (w),
++ *   +8 SR (w), +10 PC (l)
++ * Other exceptions: +0 SR (w), +2 PC (l).
++ */
++#define EXC_STUB(n)						\
++	asm(".globl lisa_exc_" #n "\n"			\
++	    "lisa_exc_" #n ":\n"				\
++	    "	move.l	#" #n ",-(%sp)\n"			\
++	    "	bra	lisa_exc_common\n");			\
++	extern void lisa_exc_##n(void)
++
++EXC_STUB(2); EXC_STUB(3); EXC_STUB(4); EXC_STUB(5); EXC_STUB(6);
++EXC_STUB(7); EXC_STUB(8); EXC_STUB(9); EXC_STUB(10); EXC_STUB(11);
++
++/*
++ * From user mode: the process gets a signal (fault.S, lisa_user_fault_c).
++ * Bus and address errors first lose their 8 extra bytes, leaving the plain
++ * SR + PC frame. From the kernel: report and panic.
++ */
++asm(".globl lisa_exc_common\n"
++    "lisa_exc_common:\n"
++    "	move.w	#0x2700,%sr\n"
++    "	move.l	%d0,-(%sp)\n"		/* d0, vector, frame */
++    "	move.l	4(%sp),%d0\n"
++    "	cmp.l	#3,%d0\n"
++    "	bhi.s	1f\n"
++    "	btst	#5,16(%sp)\n"		/* group 0: SR at frame + 8 */
++    "	bne.s	9f\n"
++    "	move.l	10(%sp),lisa_fault_addr\n"
++    "	move.l	(%sp),8(%sp)\n"
++    "	move.l	4(%sp),12(%sp)\n"
++    "	addq.l	#8,%sp\n"
++    "	bra.s	2f\n"
++    "1:	btst	#5,8(%sp)\n"
++    "	bne.s	9f\n"
++    "	clr.l	lisa_fault_addr\n"
++    "2:	move.l	4(%sp),lisa_fault_vec\n"
++    "	move.l	(%sp)+,%d0\n"
++    "	addq.l	#4,%sp\n"			/* just SR + PC left */
++    "	jra	lisa_user_fault\n"
++    "9:	move.l	(%sp)+,%d0\n"
++    "	lea	4(%sp),%a0\n"		/* the exception frame */
++    "	move.l	%a0,-(%sp)\n"
++    "	move.l	4(%sp),-(%sp)\n"	/* vector number */
++    "	jsr	lisa_exception_c\n"
++    "0:	bra.s	0b\n");
++
++static const char * const exc_names[] = {
++	[2] = "Bus error", [3] = "Address error", [4] = "Illegal instruction",
++	[5] = "Divide by zero", [6] = "CHK", [7] = "TRAPV",
++	[8] = "Privilege violation", [9] = "Trace", [10] = "Line A",
++	[11] = "Line F",
++};
++
++asmlinkage void lisa_exception_c(unsigned long vec, u16 *frame)
++{
++	unsigned long pc, addr = 0;
++	u16 sr;
++
++	if (vec <= 3) {
++		addr = ((unsigned long)frame[1] << 16) | frame[2];
++		sr = frame[4];
++		pc = ((unsigned long)frame[5] << 16) | frame[6];
++		pr_emerg("%s: access 0x%08lx fc=%x ir=%04x sr=%04x pc~0x%08lx\n",
++			 exc_names[vec], addr, frame[0] & 0x1f, frame[3], sr, pc);
++	} else {
++		sr = frame[0];
++		pc = ((unsigned long)frame[1] << 16) | frame[2];
++		pr_emerg("%s: sr=%04x pc=0x%08lx\n", exc_names[vec], sr, pc);
++	}
++	if (!(sr & 0x2000) && current->mm)
++		pr_emerg("%s[%d]: code 0x%08lx-0x%08lx data 0x%08lx-0x%08lx brk 0x%08lx\n",
++			 current->comm, task_pid_nr(current),
++			 current->mm->start_code, current->mm->end_code,
++			 current->mm->start_data, current->mm->end_data,
++			 current->mm->brk);
++	if (!(sr & 0x2000)) {
++		u16 *ip = (u16 *)(pc & ~1UL);
++		u32 *usp = (u32 *)rdusp();
++		int k;
++
++		pr_emerg("at pc: %04x %04x %04x %04x %04x %04x %04x %04x\n",
++			 ip[-2], ip[-1], ip[0], ip[1], ip[2], ip[3], ip[4], ip[5]);
++		pr_emerg("usp 0x%08lx:", (unsigned long)usp);
++		for (k = 0; k < 12; k++)
++			pr_cont(" %08x", usp[k]);
++		pr_cont("\n");
++	}
++	panic("%s in %s mode", exc_names[vec], (sr & 0x2000) ? "kernel" : "user");
++}
++
++/* Set by lisa_exc_common for a fault in user mode. */
++unsigned long lisa_fault_vec, lisa_fault_addr;
++
++/* A user program faulted: give it the signal (fault.S returns to it). */
++static DEFINE_RATELIMIT_STATE(fault_rs, DEFAULT_RATELIMIT_INTERVAL, DEFAULT_RATELIMIT_BURST);
++
++asmlinkage void lisa_user_fault_c(struct pt_regs *regs)
++{
++	unsigned long vec = lisa_fault_vec, addr = lisa_fault_addr;
++	int sig = SIGILL, code = ILL_ILLOPC;
++
++	switch (vec) {
++	case 2: sig = SIGBUS; code = BUS_ADRERR; break;
++	case 3: sig = SIGBUS; code = BUS_ADRALN; break;
++	case 5: sig = SIGFPE; code = FPE_INTDIV; break;
++	case 6:
++	case 7: sig = SIGFPE; code = FPE_INTOVF; break;
++	case 8: code = ILL_PRVOPC; break;
++	case 9: sig = SIGTRAP; code = TRAP_TRACE; break;
++	}
++	if (vec != 9 && vec < ARRAY_SIZE(exc_names) && __ratelimit(&fault_rs)) {
++		unsigned long usp = rdusp(), w[6] = { 0 };
++
++		/* the top of the user stack: return addresses, mostly */
++		if (copy_from_user(w, (void __user *)usp, sizeof(w)))
++			w[0] = w[1] = w[2] = w[3] = w[4] = w[5] = 0;
++		pr_info("%s[%d]: %s at pc 0x%08lx (code 0x%08lx-0x%08lx), sp 0x%08lx: %08lx %08lx %08lx %08lx %08lx %08lx\n",
++			current->comm, task_pid_nr(current), exc_names[vec],
++			regs->pc, current->mm ? current->mm->start_code : 0,
++			current->mm ? current->mm->end_code : 0,
++			usp, w[0], w[1], w[2], w[3], w[4], w[5]);
++	}
++	force_sig_fault(sig, code, (void __user *)(addr ? addr : regs->pc));
++}
++
++/* Called from config_BSP so faults before trap_init() still get reported. */
++void __init lisa_early_traps(void)
++{
++	_ramvec[2]  = lisa_exc_2;
++	_ramvec[3]  = lisa_exc_3;
++	_ramvec[4]  = lisa_exc_4;
++	_ramvec[5]  = lisa_exc_5;
++	_ramvec[6]  = lisa_exc_6;
++	_ramvec[7]  = lisa_exc_7;
++	_ramvec[8]  = lisa_exc_8;
++	_ramvec[9]  = lisa_exc_9;
++	_ramvec[10] = lisa_exc_10;
++	_ramvec[11] = lisa_exc_11;
++}
++
++void __init trap_init(void)
++{
++	int i;
++
++	for (i = 0; i < 256; i++)
++		_ramvec[i] = (e_vector)bad_interrupt;
++	lisa_early_traps();
++
++	/* Autovectors 25-31 = levels 1-7 */
++	_ramvec[25] = (e_vector)inthandler1;
++	_ramvec[26] = (e_vector)inthandler2;
++	_ramvec[27] = (e_vector)inthandler3;
++	_ramvec[28] = (e_vector)inthandler4;
++	_ramvec[29] = (e_vector)inthandler5;
++	_ramvec[30] = (e_vector)inthandler6;
++	_ramvec[31] = (e_vector)inthandler7;
++
++	_ramvec[32] = system_call;		/* trap #0 */
++}
++
++void __init init_IRQ(void)
++{
++	int i;
++
++	for (i = 1; i < 8; i++)
++		irq_set_chip_and_handler(i, &dummy_irq_chip, handle_simple_irq);
++}
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
 index 000000000..47d4f25f2
@@ -4178,7 +4649,7 @@ index 000000000..d239981cd
 +}
 +device_initcall(macplus_prof_init);
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
-index 11835eb59..9e39c3f7d 100644
+index 11835eb59..63d4c074e 100644
 --- a/arch/m68k/Kconfig
 +++ b/arch/m68k/Kconfig
 @@ -23,7 +23,7 @@ config M68K
@@ -4196,15 +4667,15 @@ index 11835eb59..9e39c3f7d 100644
  	default 1000 if CLEOPATRA
 +	# Mac Plus: each tick costs ~40k 68000 cycles (timekeeping, PELT), so
 +	# fewer ticks leave more of the 7.8 MHz CPU for real work.
-+	default 25 if MACPLUS
++	default 25 if MACPLUS || LISA
  	default 100
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..4deb7c5f2 100644
+index cff990c31..2015f4a41 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,58 @@ comment "Machine Types"
+@@ -3,6 +3,67 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -4260,6 +4731,15 @@ index cff990c31..4deb7c5f2 100644
 +	  polled (it has no interrupt). Found at boot by its identity in
 +	  block 0; it's eth0.
 +
++config LISA
++	bool "Apple Lisa 2/10 (68000, NOMMU)"
++	depends on M68000 && !MACPLUS
++	help
++	  Support for the Apple Lisa 2/10 with 2 MB of RAM, running without
++	  using its MMU (the boot ROM's mapping is kept: memory one to one,
++	  I/O at 0xFC0000). Loaded by Nugget Linux's Lisa floppy loader
++	  (lisa/ in the Nugget Linux tree).
++
  config AMIGA
  	bool "Amiga support"
  	depends on MMU
@@ -4276,6 +4756,82 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5441x)	= $(call cc-option,-mcpu=54455,-mcfv4e)
  cpuflags-$(CONFIG_M54xx)	= $(call cc-option,-mcpu=5475,-m5200)
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
+diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
+new file mode 100644
+index 000000000..b39868a13
+--- /dev/null
++++ b/arch/m68k/configs/lisa_defconfig
+@@ -0,0 +1,70 @@
++CONFIG_DEFAULT_HOSTNAME="lisa"
++CONFIG_LOG_BUF_SHIFT=12
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++CONFIG_LD_DEAD_CODE_DATA_ELIMINATION=y
++CONFIG_BASE_SMALL=y
++CONFIG_EXPERT=y
++# CONFIG_MULTIUSER is not set
++# CONFIG_FHANDLE is not set
++# CONFIG_EPOLL is not set
++# CONFIG_SIGNALFD is not set
++# CONFIG_TIMERFD is not set
++# CONFIG_EVENTFD is not set
++# CONFIG_AIO is not set
++# CONFIG_IO_URING is not set
++# CONFIG_ADVISE_SYSCALLS is not set
++# CONFIG_MEMBARRIER is not set
++# CONFIG_FUTEX is not set
++# CONFIG_POSIX_TIMERS is not set
++# CONFIG_RSEQ is not set
++# CONFIG_CROSS_MEMORY_ATTACH is not set
++# CONFIG_KALLSYMS is not set
++# CONFIG_MMU is not set
++CONFIG_M68KCLASSIC=y
++CONFIG_LISA=y
++CONFIG_RAMBASE=0x0
++# 2 MB less the screen (the last 32 KB)
++CONFIG_RAMSIZE=0x1F8000
++CONFIG_VECTORBASE=0x0
++CONFIG_KERNELBASE=0x1000
++CONFIG_NOMMU_INITIAL_TRIM_EXCESS=1
++# CONFIG_BLOCK is not set
++# CONFIG_BINFMT_ELF_FDPIC is not set
++CONFIG_BINFMT_FLAT=y
++# CONFIG_COREDUMP is not set
++CONFIG_SLUB_TINY=y
++# CONFIG_VM_EVENT_COUNTERS is not set
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++# CONFIG_FW_LOADER is not set
++CONFIG_MTD=y
++CONFIG_MTD_ROM=y
++CONFIG_MTD_UCLINUX=y
++# CONFIG_INPUT is not set
++# CONFIG_SERIO is not set
++# CONFIG_VT is not set
++# CONFIG_UNIX98_PTYS is not set
++# CONFIG_LEGACY_PTYS is not set
++# CONFIG_HW_RANDOM is not set
++# CONFIG_DEVMEM is not set
++# CONFIG_DNOTIFY is not set
++# CONFIG_INOTIFY_USER is not set
++CONFIG_PROC_FS=y
++# CONFIG_SYSCTL is not set
++# CONFIG_SYSFS is not set
++CONFIG_ROMFS_FS=y
++CONFIG_ROMFS_BACKED_BY_MTD=y
++# CONFIG_SYMBOLIC_ERRNAME is not set
++# CONFIG_DEBUG_MISC is not set
++# CONFIG_MTD_PARTITIONED_MASTER is not set
++# CONFIG_DEBUG_BUGVERBOSE is not set
++CONFIG_PANIC_ON_OOPS=y
++CONFIG_BOOTPARAM=y
++CONFIG_BOOTPARAM_STRING="root=mtd0 rootfstype=romfs slub_max_order=0"
++CONFIG_INIT_STACK_NONE=y
++# CONFIG_SECCOMP is not set
++# CONFIG_HID_SUPPORT is not set
++# CONFIG_USB_SUPPORT is not set
++# CONFIG_HWMON is not set
++# CONFIG_NVMEM is not set
++# CONFIG_DEBUG_KERNEL is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..9e3b330cb
@@ -4523,6 +5079,114 @@ index 3799a2481..72caa8c1f 100644
  #else
  	asm volatile ("oriw  #0x0700,%%sr" : : : "memory");
  #endif
+diff --git a/arch/m68k/include/asm/lisa.h b/arch/m68k/include/asm/lisa.h
+new file mode 100644
+index 000000000..02f792084
+--- /dev/null
++++ b/arch/m68k/include/asm/lisa.h
+@@ -0,0 +1,102 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Apple Lisa 2/10 (68000, its MMU left as the boot ROM set it) hardware.
++ *
++ * With the boot ROM's mapping, RAM is at 0 (2 MB) and the I/O space at
++ * 0xFC0000. From the Lisa Hardware Reference Manual and MAME's lisa.cpp.
++ */
++#ifndef _ASM_M68K_LISA_H
++#define _ASM_M68K_LISA_H
++
++#include <linux/types.h>
++
++#define LISA_REG8(a)		(*(volatile u8 *)(a))
++#define LISA_REG16(a)		(*(volatile u16 *)(a))
++
++#define LISA_ROM_BASE		0xFE0000
++
++/* Screen: 720 x 364, 1 bit per pixel (1 black), 90 bytes a row: the last
++ * 32 KB of the 2 MB, where the boot ROM puts it (video base register 0x3F) */
++#define LISA_SCREEN_ADDR	0x1F8000
++#define LISA_SCREEN_W		720
++#define LISA_SCREEN_H		364
++#define LISA_SCREEN_STRIDE	90
++#define LISA_SCREEN_BYTES	(LISA_SCREEN_STRIDE * LISA_SCREEN_H)
++#define LISA_VIDEO_BASE		LISA_REG8(0xFCE800)	/* screen address >> 15 */
++
++/*
++ * Control latches: any access to the address sets or clears the line.
++ * VTMSK: the vertical retrace interrupt (level 1) off (set) or on (clear).
++ * SEG1/SEG2: the MMU context user mode uses (supervisor mode always uses
++ * context 0, the one the boot ROM set up).
++ */
++#define LISA_VTMSK_SET		LISA_REG16(0xFCE018)
++#define LISA_VTMSK_CLR		LISA_REG16(0xFCE01A)
++#define LISA_SEG1_CLR		LISA_REG16(0xFCE008)
++#define LISA_SEG2_CLR		LISA_REG16(0xFCE00C)
++
++/*
++ * VIA 1 (6522): the keyboard/mouse/clock COPS on port A, the floppy
++ * controller's interrupt on PB4; interrupts on level 2. Registers on odd
++ * bytes, 2 apart.
++ */
++#define VIA0_BASE		0xFCDD81
++#define VIA0_REG(n)		LISA_REG8(VIA0_BASE + ((n) << 1))
++
++/*
++ * VIA 2 (6522): the parallel port (ProFile); its timer 1 is the system
++ * tick. Interrupts on level 1, shared with the floppy controller and the
++ * vertical retrace. Registers 8 apart.
++ */
++#define VIA1_BASE		0xFCD901
++#define VIA1_REG(n)		LISA_REG8(VIA1_BASE + ((n) << 3))
++
++/* 6522 register numbers and interrupt bits */
++#define VIA_ORB		0
++#define VIA_ORA		1
++#define VIA_DDRB	2
++#define VIA_DDRA	3
++#define VIA_T1CL	4
++#define VIA_T1CH	5
++#define VIA_T1LL	6
++#define VIA_T1LH	7
++#define VIA_T2CL	8
++#define VIA_T2CH	9
++#define VIA_SR		10
++#define VIA_ACR		11
++#define VIA_PCR		12
++#define VIA_IFR		13
++#define VIA_IER		14
++#define VIA_ORA_NH	15
++
++#define VIA_INT_CA2	0x01
++#define VIA_INT_CA1	0x02
++#define VIA_INT_SR	0x04
++#define VIA_INT_CB2	0x08
++#define VIA_INT_CB1	0x10
++#define VIA_INT_T2	0x20
++#define VIA_INT_T1	0x40
++#define VIA_IER_SET	0x80
++
++/* The 2/10's VIAs run at 20.37504 MHz / 16 */
++#define LISA_VIA_HZ		1273440UL
++
++/* SCC (Z8530): one address range for reading and writing */
++#define LISA_SCC_B_CTL		LISA_REG8(0xFCD241)
++#define LISA_SCC_A_CTL		LISA_REG8(0xFCD243)
++#define LISA_SCC_B_DATA		LISA_REG8(0xFCD245)
++#define LISA_SCC_A_DATA		LISA_REG8(0xFCD247)
++
++/* Interrupt levels (autovectored) */
++#define IRQ_LISA_IO		1	/* VIA 2 (the tick), floppy, retrace */
++#define IRQ_LISA_KBD		2	/* VIA 1: the COPS */
++#define IRQ_LISA_SCC		6
++#define IRQ_LISA_NMI		7
++
++#ifndef __ASSEMBLY__
++void lisa_screen_console_start(void);
++void lisa_screen_message(const char *msg);
++void lisa_early_traps(void);
++#endif
++
++#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
 index 000000000..7287b3ff7
