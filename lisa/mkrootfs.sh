@@ -17,4 +17,10 @@ cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/echo 'Nugget Linux on the Lisa. Command = Ctrl, Option = Alt, Clear = Esc.'
 tty1::respawn:-/bin/sh
 TAB
+# LISA_TEST=script (under lisa/): run it at startup, before the shell (for
+# testing in MAME, whose keyboard is too slow to type into)
+if [ -n "$LISA_TEST" ]; then
+  cp /lisa/$LISA_TEST $R/etc/test.sh && chmod +x $R/etc/test.sh
+  sed -i 's|^tty1::respawn|::sysinit:/etc/test.sh\n&|' $R/etc/inittab
+fi
 du -sk $R

@@ -60,8 +60,9 @@ if os.getenv("LISA_TRACE") then
 	end)
 end
 
--- screenshots too (LISA_SHOTS)
+-- screenshots too (LISA_SHOTS), and a ProFile (LISA_PROFILE)
 dofile("shot.lua")
+dofile("profile.lua")
 
 -- LISA_TYPE_AT=seconds LISA_TYPE=text: type it on the Lisa's keyboard
 -- (MAME's natural keyboard; \n is Return)
@@ -157,6 +158,22 @@ if flop2 then
 				inserted = true
 				print(string.format("[boot-linux] t=%.1f ejected at %.1f, inserted %s", now, out_at, flop2))
 			end
+		end
+	end)
+end
+
+-- LISA_POKE=seconds:address:word (hex address and word): write a word to RAM
+-- then (tests: e.g. 4afc, ILLEGAL, into a routine)
+local poke = os.getenv("LISA_POKE")
+if poke then
+	local at, addr, word = poke:match("^([%d.]+):(%x+):(%x+)$")
+	at, addr, word = tonumber(at), tonumber(addr, 16), tonumber(word, 16)
+	local poked = false
+	lisa_poke_sub = emu.add_machine_frame_notifier(function()
+		if not poked and manager.machine.time:as_double() >= at then
+			poked = true
+			manager.machine.devices[":mmu"].spaces["ram"]:write_u16(addr, word)
+			print(string.format("[boot-linux] poked %04x at %06x", word, addr))
 		end
 	end)
 end

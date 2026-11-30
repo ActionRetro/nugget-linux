@@ -14,8 +14,18 @@ ${P}gcc -m68000 -c -o /tmp/li/boot.o boot.S
 ${P}ld -Ttext=0x20000 --oformat binary -o $B/boot.bin /tmp/li/boot.o
 echo "boot.bin: $(stat -c %s $B/boot.bin) bytes (max 512)"
 
-${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
-  -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
+CF="-m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
+  -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables"
+${P}gcc -m68000 -c -o /tmp/li/pfboot.o pfboot.S
+${P}ld -Ttext=0x20000 --oformat binary -o $B/pfboot.bin /tmp/li/pfboot.o
+echo "pfboot.bin: $(stat -c %s $B/pfboot.bin) bytes (max 512)"
+[ $(stat -c %s $B/pfboot.bin) -le 512 ] || { echo "the ProFile boot block is too big"; exit 1; }
+for t in hang screen; do
+  ${P}gcc -m68000 $([ $t = screen ] && echo -DSCREEN_TEST) -c -o /tmp/li/pftest.o pftest.S
+  ${P}ld -Ttext=0x20000 --oformat binary -o $B/pftest-$t.bin /tmp/li/pftest.o
+done
+
+${P}gcc $CF \
   -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
   -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
   -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \

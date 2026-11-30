@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Lisa floppy loader, stage 2.
+ * Lisa loader, stage 2.
  *
  * Loaded by the boot block to STAGE2_ADDR. Reads the compressed image from
- * the floppy (after itself) through the I/O board's floppy controller,
+ * the floppy (after itself) through the I/O board's floppy controller, or
+ * from the ProFile if that's what the boot block came from (S2_DRIVE),
  * drawing a progress bar, so that it ends at HEAP_ADDR: what's on disk 1,
  * then (if it didn't fit) the rest from disk 2, asked for once disk 1 is
  * ejected. Then it decompresses it to KERNEL_ADDR with the kernel's own
  * zlib, and jumps.
  *
  * The image is gzip streams one after another (the kernel, then its ROMfs),
- * followed by their total size (4 bytes, big endian), as on the Plus.
+ * followed by their total size (4 bytes, big endian), as on the Plus; or,
+ * on the ProFile (S2_RAW), the kernel and its ROMfs as they are.
  */
 #include "layout.h"
 
@@ -70,8 +72,42 @@ static const u8 header[S2_ENTRY] = "NuggetLisaBoot";	/* the rest filled in */
 __asm__(".section .entry,\"ax\"\n"
 	"	move.w	#0x2700, %sr\n"
 	"	move.l	#" STR(STACK_TOP) ", %sp\n"
+	"	jsr	catch_init\n"
 	"	jmp	stage2_main\n"
 	".text\n");
+
+/*
+ * Every exception (vectors 2-63) to a stub that pushes its number, then
+ * exc_report: whatever booted us (the boot ROM, or the ProFile Selector,
+ * which loads block 0 itself) may have left handlers that restart the
+ * machine, and a fault here should say so and stop instead.
+ */
+void exc_report(u16 *f) __attribute__((noreturn, used));
+__asm__(".text\n"
+	"exc_stubs:\n"
+	"	.set	n, 2\n"
+	"	.rept	62\n"
+	"	move.w	#n, -(%sp)\n"
+	"	bra.w	exc_common\n"
+	"	.set	n, n + 1\n"
+	"	.endr\n"
+	"exc_common:\n"
+	"	move.w	#0x2700, %sr\n"
+	"	move.l	%sp, -(%sp)\n"
+	"	jsr	exc_report\n");
+
+void catch_init(void) __attribute__((used));
+void catch_init(void)
+{
+	extern const u8 exc_stubs[];
+	volatile u32 *vec;
+	int n;
+
+	__asm__("" : "=a"(vec) : "0"(0));	/* (the vectors, at 0) */
+	for (n = 2; n < 64; n++)
+		vec[n] = (u32)exc_stubs + 8 * (n - 2);
+	*(volatile u8 *)0xFCE800 = SCREEN >> 15;	/* the screen: ours */
+}
 
 static u32 hdr32(int off)
 {
@@ -177,6 +213,37 @@ static void __attribute__((noreturn)) fail(const char *s)
 		;
 }
 
+static char *hex(char *p, u32 v, int digits)
+{
+	while (digits--)
+		*p++ = "0123456789ABCDEF"[(v >> (4 * digits)) & 15];
+	return p;
+}
+
+/* f: the vector number, then the 68000's frame (a bus or address error's
+ * has 4 words more, first: function code, address, instruction) */
+void exc_report(u16 *f)
+{
+	static char buf[48];
+	u16 n = f[0], *fr = f + 1;
+	char *p = buf;
+	const char *w = "EXCEPTION ";
+
+	while (*w)
+		*p++ = *w++;
+	p = hex(p, n, 2);
+	*p++ = ' ';
+	if (n == 2 || n == 3) {
+		p = hex(p, (u32)fr[1] << 16 | fr[2], 6);	/* the address */
+		*p++ = ' ';
+		fr += 4;
+	}
+	*p++ = 'P'; *p++ = 'C'; *p++ = ' ';
+	p = hex(p, (u32)fr[1] << 16 | fr[2], 6);
+	*p = 0;
+	fail(buf);
+}
+
 static void unpack_error(const char *x)
 {
 	static char buf[40];
@@ -205,11 +272,15 @@ static void place(u32 l, u8 *track, u8 *sector)
 	*sector = l % n;
 }
 
+#include "pf.h"
+
 static int read_sector(u8 drive, u32 l, u8 *dst)
 {
 	u8 track, sector, err;
 	u32 i;
 
+	if (drive == S2_DEV_PROFILE)
+		return pf_read(l, 0, dst);
 	place(l, &track, &sector);
 	FDC(4) = drive;
 	FDC(6) = 0;
@@ -371,8 +442,17 @@ void stage2_main(void)
 	text_at(120, "NUGGET LINUX");
 	text_at(MSG_Y, "LOADING");
 	bar_frame();
+	if (drive == S2_DEV_PROFILE)
+		pf_init();
 	if (!len || (u32)comp < KERNEL_ADDR + 0x10000)
 		fail("NO IMAGE ON THIS DISK");
+	if (hdr32(S2_FLAGS) & S2_RAW) {
+		/* (from the ProFile: reading it as is beats unpacking it) */
+		if (KERNEL_ADDR + s1 * 512 > STAGE2_ADDR)
+			fail("THE IMAGE IS TOO BIG");
+		read_run(drive, PAYLOAD_SECTOR, s1, (u8 *)KERNEL_ADDR, 0, s1);
+		goto go;
+	}
 	read_run(drive, PAYLOAD_SECTOR, s1, comp, 0, s1 + s2);
 	if (len2) {
 		/* (part2 may start mid-sector: read its sectors whole just
@@ -400,6 +480,7 @@ void stage2_main(void)
 	for (i = BAR_Y; i < BAR_Y + BAR_H; i++)
 		hline_bytes(i, BAR_X0, BAR_X1, 0);
 	gunzip_all(comp, len - 4, (u8 *)KERNEL_ADDR, size);
+go:
 	text_at(MSG_Y, "STARTING LINUX");
 	__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
 	__builtin_unreachable();

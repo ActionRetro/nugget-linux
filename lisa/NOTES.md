@@ -13,8 +13,9 @@ Target: the user's Lisa 2/10, 2 MB of RAM, an ESProFile (ProFile emulator).
    - a 720x364 screen console
    - a COPS keyboard and mouse driver
 3. A boot block and loader: floppy (400K) first, then the ProFile.
-4. A ProFile block driver, with the root filesystem on the disk rather than
-   held in RAM (the block layer costs ~60-100 KB, which this pays back).
+4. Boot from the ProFile; then a ProFile driver for storage (a character
+   device, as the Plus's floppy, not the block layer). Not the root: see
+   "Booting from the ProFile" for why that would cost RAM, not save it.
 5. Shell first. Networking and the desktop only if RAM allows.
 
 Memory: 2 MB, less 32 KB for the screen; aim for a kernel under ~900 KB,
@@ -183,4 +184,112 @@ disk 2 (~70 KB spare).
         mame lisa210 -rompath ../../mame/roms -flop ../build/nugget-lisa.dc42 \
         -video none -sound none -nothrottle -seconds_to_run 301 -autoboot_script boot-linux.lua
 
-  Disk 1 is out at ~150 s; the prompt is up by ~200 s.
+  Disk 1 is out at ~150 s, disk 2 read by ~250 s, unpacked and the
+  kernel started by ~340 s; the prompt is up by ~380 s.
+
+## Booting from the ProFile (2026-11-29: boots to the shell in MAME)
+
+The boot ROM's ProFile code (rev H, $FE1F70) is the reference for the
+Lisa's side; `pf.h` follows it. The port: VIA 2 ($FCD901), port A the data,
+port B PB0 cable (0: a drive), PB1 BSY, PB2 bus enable, PB3 direction (0:
+the Lisa drives), PB4 CMD; CA2 pulses (a strobe) on each ORA access, and
+ORA_NH doesn't. A read: CMD, the drive drops BSY with $01 on the bus, the
+Lisa answers $55 and lets go of CMD, BSY comes back; 6 command bytes (0,
+block, retries 10, spare threshold 3); the same with $02; then 4 status
+bytes, 20 tag bytes and 512 data bytes. (Writes: $03 + the 532 bytes, $06,
+status. Block $FFFFFF: the spare table, "PROFILE", 9728 blocks.) With no
+floppy in, the ROM boots the ProFile: block 0 to $20000, its tags to
+$1FFEC, bytes 4-5 $AAAA.
+
+- `pfboot.S` (482 bytes; it was C, 512 bytes exactly, with no room to say
+  what went wrong): block 0. Reads stage 2 (blocks 1-32), sets S2_DRIVE to
+  S2_DEV_PROFILE, jumps. It takes every exception itself (the ROM's
+  handlers start the machine over: on the real Lisa, from the Selector, a
+  loop of TESTING... screens) and shows what happens: a 16-pixel mark at
+  the top left a block read; any exception, vertical stripes; a block
+  that won't read, grey with 1-7 black bars (pf.h's error -1..-7: 1 BSY
+  never dropped, 2 the wrong handshake byte, 3 BSY never came back, 4 the
+  drive busy at the start, 5/6 (unused here), 7 a status error).
+  `LISA_POKE=secs:addr:word` in boot-linux.lua tested the stripes (ILLEGAL
+  into the loop); an image cut short after block 0 tested the bars.
+- stage 2 reads through pf.h when S2_DRIVE says ProFile. The ProFile image
+  is stored raw (S2_FLAGS S2_RAW: mkimage.sh's image.bin, 1.4 MB, read
+  straight to 0x1000): reading it (24 s in MAME) beats reading half as
+  much and unpacking it (12 s + 60 s).
+- `mklisa.py --profile` (make-lisa.sh runs it): `build/nugget-lisa.image`, 5 MB,
+  ESProFile's format: 9728 blocks of 532 bytes, each tags (20) then data
+  (512). Blocks 0-4095 for booting (2,858 used), the rest free for storage.
+- On the ESProFile: `nugget-lisa.image` on the SD card, chosen in the
+  Selector (which is `profile.image`, what the drive starts with). The
+  Selector doesn't go through the boot ROM: it switches the drive's image
+  (a write to block $FFFFFD, "IMAGE:name"), reads block 0 itself to $20000
+  (tags at $1FFEC) and JSRs to it, the machine as the Selector left it.
+  So stage 2 sets the video base back to its screen, and catches every
+  exception (vectors 2-63: EXCEPTION nn [address] PC xxxxxx, and stops)
+  rather than leave them to handlers that may restart the machine.
+- MAME has no ProFile (the parallel port device is a stub): `mame/profile.lua`
+  is one, on the VIA's registers (read and write taps on I/O space
+  0xD900-0xD97F), with the same image file. `LISA_PROFILE=image`, and
+  `LISA_PFLOG=file` logs each handshake and command. The ROM boots from it,
+  which checks it (and pf.h) against Apple's code:
+
+      cd lisa/mame && LISA_PROFILE=../build/nugget-lisa.image LISA_SHOTS=110 \
+        mame lisa210 -rompath ../../mame/roms -video none -sound none \
+        -nothrottle -seconds_to_run 111 -autoboot_script boot-linux.lua
+
+  The ROM's tests take 41 s, the image is read by 65 s, and the prompt is up
+  by ~110 s (the floppy set: ~380 s). The emulated drive answers at once; a
+  real one takes a little longer for each block.
+
+Why the root stays in RAM: with no MMU, programs from the ROMfs in RAM run
+in place, so every BusyBox process shares one copy of its code (316 KB of
+the 344 KB root). From a disk, each process would get its own copy: init
+and the shell alone would take 632 KB. So the ProFile is for booting, and
+(next) storage: a character device and libhfs, as the Plus does floppies.
+
+## On the real Lisa (2026-11-29: boots to the shell from the ESProFile)
+
+Booted from the ESProFile through the Cameo/Aphid Selector (the drive's
+`profile.image`, so ours is `nugget-lisa.image`). What the real machine
+showed that MAME didn't:
+
+- A loop of the ROM's TESTING... screens: part of the 2 MB was missing.
+  The loaders work near its top (stack 0x1F0000, stage 2 0x1E0000), so the
+  boot block faulted, and the ROM's handlers start over. pfboot.S shows
+  faults since (see above); with the RAM in, it booted.
+- The kernel froze after "clocksource: jiffies", when interrupts first go
+  on: the floppy controller's interrupt (level 1, with the timer; likely
+  the Selector's eject) that nothing cleared. config_BSP now disables and
+  clears the controller's interrupts ($87/$88, $85/$CC, as the ROM at
+  $FE1D46), resets the SCC (WR9 $C0), the level 1 handler clears FDIR if
+  it shows anyway, and ints.c reports a storm (200 interrupts at a level
+  within one tick) instead of freezing quietly.
+- A white line at the bottom: fbcon's margin (33 rows of 11 = 363 of 364
+  lines) in its margin colour, 0, white on this screen: `fbcon=margin:1`,
+  as the Plus has.
+- Space and Backspace did nothing: dirty keyboard contacts (cleaned). The
+  key table was right. cops.c now prints codes it doesn't know, and
+  Command-Option-Clear logs every COPS byte on the screen.
+- The keypad typed escape sequences (the console's keypad digits follow Num
+  Lock, off, and the Lisa has none): it types what's on its keys now.
+
+## /dev/profile (2026-11-29, tested in MAME)
+
+`arch/m68k/68000/lisa/profile.c`: a misc character device, as the Plus's
+floppies (no block layer): the disk after the boot area (from block 4096,
+mklisa.py's BOOT_AREA; 5632 blocks, 2.75 MB on a 5 MB image) as 512-byte
+blocks, tags written as zeros. Its size from the spare table (block
+$FFFFFF, bytes 18-20). Reads and writes with pf.h's protocol plus writes
+($01, command 1, $03, the 532 bytes, $06, status), polled with interrupts
+on; write-through, partial blocks read first.
+
+Tested with `LISA_TEST=test/profile-test.sh lisa/make-lisa.sh` (mkrootfs.sh
+runs that script at startup: MAME's keyboard can't type commands) and
+`test/profile-check.py` on the image after.
+
+Memory is the limit now: ~108 KB available after boot, fragmented, and each
+BusyBox process needs ~28 KB in one piece (a 32 KB block): a pipeline of
+three failed, and the respawned shell with it. So the HFS tools (120 KB)
+can't join the root (in RAM). Next: trim the kernel (1.1 MB: kernel/ 340
+KB, fs/ 310, drivers/ 270 (tty 100), mm/ 160); then tools kept on the
+ProFile, a romfs there (MTD), loaded only to run.

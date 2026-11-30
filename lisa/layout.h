@@ -17,7 +17,8 @@
 #define STACK_TOP	0x1F0000	/* stage 2's stack */
 #define SCREEN		0x1F8000	/* 720 x 364, 90 bytes a row */
 
-/* On the floppy (400K, 512-byte sectors in order): */
+/* On the floppy (400K, 512-byte sectors in order), and the same on the
+ * ProFile (its 532-byte blocks: 20 tag bytes, then 512 of data): */
 #define BOOT_SECTOR	0		/* the boot block, tagged $AAAA */
 #define S2_SECTOR	1		/* stage 2: 32 sectors */
 #define S2_SECTORS	(STAGE2_SIZE / 512)
@@ -26,9 +27,13 @@
 /* Header at the start of stage 2 */
 #define S2_MAGIC	0		/* "NuggetLisaBoot\0\0", 16 bytes */
 #define S2_PAYLOAD_LEN	16		/* filled in by mklisa.py: compressed bytes */
-#define S2_DRIVE	20		/* filled in by boot.S: the boot drive ($00/$80) */
+#define S2_DRIVE	20		/* filled in by the boot block: the floppy drive
+				   ($00/$80), or S2_DEV_PROFILE */
+#define S2_DEV_PROFILE	0x02
 #define S2_PART2_LEN	24		/* by mklisa.py: compressed bytes on disk 2 (0: none) */
 #define S2_BUILD_ID	28		/* ...must match disk 2's */
+#define S2_FLAGS	32		/* by mklisa.py: */
+#define S2_RAW		1		/*   the image as is (not gzip): read it in place */
 
 /* Disk 2: sector 0 a header, then the rest of the image from sector 1 */
 #define D2_MAGIC	"NuggetLisaDisk2"	/* 16 bytes with its 0 */

@@ -1,14 +1,16 @@
 #!/bin/bash
 # Nugget Linux for the Lisa 2/10: the kernel, its root, and the floppy set
 #   lisa/make-lisa.sh   -> lisa/build/nugget-lisa.dc42 (+ nugget-lisa-2.dc42)
+#                          and lisa/build/nugget-lisa.image
 # DiskCopy 4.2 images of 400K disks, for MAME (-flop) and for writing to
-# real disks. Needs the Plus's userland built first (./make-floppy.sh: it
+# real disks; a 5 MB ProFile image for an ESProFile (or MAME, with
+# mame/profile.lua). Needs the Plus's userland built first (./make-floppy.sh: it
 # makes the BusyBox root this one starts from).
 set -e
 cd "$(dirname "$0")/.."
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa"
 python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
-docker run --rm -e LISA=1 -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
+docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
   set -e
   /scripts/kbuild.sh 2>&1 | grep -iE " error|error:" || true
   /lisa/mkrootfs.sh >/dev/null
@@ -17,3 +19,5 @@ docker run --rm -e LISA=1 -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-bu
   /lisa/build.sh 2>&1 | grep -vE "RWX|^test kernel"; test -f /lisa/build/stream-linux.bin'
 python3 -I lisa/mklisa.py lisa/build/boot.bin lisa/build/stage2.bin lisa/build/stream-linux.bin \
   lisa/build/nugget-lisa.dc42
+python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/stage2.bin \
+  lisa/build/image.bin lisa/build/nugget-lisa.image

@@ -9,6 +9,14 @@ header gets the lengths and a build number), then the stream (gzip streams
 and their total size, see stage2.c). If the stream doesn't fit, the rest
 goes on disk 2 (OUT-2.dc42): sector 0 a header ("NuggetLisaDisk2", the
 build number, its length), the rest from sector 1. Layout as in layout.h.
+
+    mklisa.py --profile PFBOOT.bin STAGE2.bin IMAGE.bin OUT.image
+
+A 5 MB ProFile image (for an ESProFile, as nugget-lisa.image: 9728 blocks of 532
+bytes, each its 20 tag bytes then its 512 of data), laid out the same: the
+ProFile boot block in block 0, stage 2 in 1-32, and from 33 the kernel and
+its ROMfs as they are (mkimage.sh's image.bin: S2_RAW, no unpacking). The
+rest of the disk is left empty.
 """
 import os
 import struct
@@ -20,32 +28,62 @@ import mkdc42  # noqa: E402
 
 S2_SECTORS = 32
 PAYLOAD_SECTOR = 1 + S2_SECTORS
-S2_PAYLOAD_LEN, S2_PART2_LEN, S2_BUILD_ID = 16, 24, 28
+S2_PAYLOAD_LEN, S2_PART2_LEN, S2_BUILD_ID, S2_FLAGS = 16, 24, 28, 32
+S2_RAW = 1
 
 
 def disk():
     return bytearray(mkdc42.SECTORS * 512), bytearray(mkdc42.SECTORS * 12)
 
 
-def main():
-    boot, s2, stream = (open(f, 'rb').read() for f in sys.argv[1:4])
-    out = sys.argv[4]
-    if len(boot) > 512:
-        sys.exit('boot block: %d bytes, more than 512' % len(boot))
+PF_BLOCKS = 9728
+BOOT_AREA = 4096  # blocks kept for booting (2 MB); the rest for storage, later
+
+
+def stage2(s2, len1, len2, build, flags=0):
     if len(s2) > S2_SECTORS * 512:
         sys.exit('stage 2: %d bytes, more than %d' % (len(s2), S2_SECTORS * 512))
     if s2[:14] != b'NuggetLisaBoot':
         sys.exit('stage 2: no header')
+    s2 = bytearray(s2)
+    s2[S2_PAYLOAD_LEN:S2_PAYLOAD_LEN + 4] = struct.pack('>I', len1)
+    s2[S2_PART2_LEN:S2_PART2_LEN + 4] = struct.pack('>I', len2)
+    s2[S2_BUILD_ID:S2_BUILD_ID + 4] = struct.pack('>I', build)
+    s2[S2_FLAGS:S2_FLAGS + 4] = struct.pack('>I', flags)
+    return s2
+
+
+def profile(boot, s2, stream, out):
+    if len(boot) > 512:
+        sys.exit('boot block: %d bytes, more than 512' % len(boot))
+    if PAYLOAD_SECTOR + (len(stream) + 511) // 512 > BOOT_AREA:
+        sys.exit('image: %d bytes, more than the boot area holds' % len(stream))
+    s2 = stage2(s2, len(stream), 0, int(time.time()) & 0xffffffff, S2_RAW)
+    payload = bytearray(boot.ljust(512, b'\0')) + s2.ljust(512 * S2_SECTORS, b'\0') + stream
+    with open(out, 'wb') as f:
+        for b in range(PF_BLOCKS):
+            tags = bytearray(20)
+            if b == 0:
+                tags[4:6] = b'\xaa\xaa'
+            f.write(tags + payload[512 * b:512 * (b + 1)].ljust(512, b'\0'))
+    print('wrote %s: %d blocks, the image in %d' % (out, PF_BLOCKS, len(payload) // 512 + 1))
+
+
+def main():
+    if sys.argv[1] == '--profile':
+        boot, s2, stream = (open(f, 'rb').read() for f in sys.argv[2:5])
+        return profile(boot, s2, stream, sys.argv[5])
+    boot, s2, stream = (open(f, 'rb').read() for f in sys.argv[1:4])
+    out = sys.argv[4]
+    if len(boot) > 512:
+        sys.exit('boot block: %d bytes, more than 512' % len(boot))
     room1 = (mkdc42.SECTORS - PAYLOAD_SECTOR) * 512
     room2 = (mkdc42.SECTORS - 1) * 512
     part1, part2 = stream[:room1], stream[room1:]
     if len(part2) > room2:
         sys.exit('image: %d bytes, more than two disks hold (%d)' % (len(stream), room1 + room2))
     build = int(time.time()) & 0xffffffff
-    s2 = bytearray(s2)
-    s2[S2_PAYLOAD_LEN:S2_PAYLOAD_LEN + 4] = struct.pack('>I', len(part1))
-    s2[S2_PART2_LEN:S2_PART2_LEN + 4] = struct.pack('>I', len(part2))
-    s2[S2_BUILD_ID:S2_BUILD_ID + 4] = struct.pack('>I', build)
+    s2 = stage2(s2, len(part1), len(part2), build)
     data, tags = disk()
     data[:len(boot)] = boot
     data[512:512 + len(s2)] = s2

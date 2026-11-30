@@ -18,18 +18,18 @@ index 279560add..a3e6a4f39 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
 new file mode 100644
-index 000000000..db96f3887
+index 000000000..236e67937
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/Makefile
 @@ -0,0 +1,2 @@
-+obj-y += config.o ints.o early.o fault.o
++obj-y += config.o ints.o early.o fault.o profile.o
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..17b09375c
+index 000000000..e02065c60
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,157 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -48,16 +48,39 @@ index 000000000..17b09375c
 +#include <asm/lisa.h>
 +
 +extern void legacy_timer_tick(unsigned long ticks);
++extern void lisa_irq_tick(void);
++
++static bool lisa_fdc_late __initdata;
 +
 +/* VIA 2's timer 1, free running, is the tick (level 1). */
 +#define T1_LATCH	(LISA_VIA_HZ / HZ - 2)
++
++/* a floppy controller command; false if it doesn't take it in time */
++static bool lisa_fdc_cmd(u8 cmd, u8 func)
++{
++	int i;
++
++	LISA_FDC(LISA_FDC_FUNC) = func;
++	LISA_FDC(LISA_FDC_GO) = cmd;
++	for (i = 0; i < 200000; i++)
++		if (!LISA_FDC(LISA_FDC_GO))
++			return true;
++	return false;
++}
 +
 +static irqreturn_t lisa_io_isr(int irq, void *dev_id)
 +{
 +	u8 ifr = VIA1_REG(VIA_IFR) & VIA1_REG(VIA_IER) & 0x7f;
 +
++	/* (the floppy controller's interrupts are off, but if it wants us
++	 * anyway, it would hold level 1 for good) */
++	if (VIA0_REG(VIA_ORB) & LISA_FDIR) {
++		LISA_FDC(LISA_FDC_FUNC) = 0xcc;
++		LISA_FDC(LISA_FDC_GO) = 0x85;
++	}
 +	if (ifr & VIA_INT_T1) {
 +		(void)VIA1_REG(VIA_T1CL);	/* reading T1C-L clears the flag */
++		lisa_irq_tick();
 +		legacy_timer_tick(1);
 +		return IRQ_HANDLED;
 +	}
@@ -110,6 +133,18 @@ index 000000000..17b09375c
 +	VIA1_REG(VIA_IER) = 0x7f;
 +	VIA1_REG(VIA_IFR) = 0x7f;
 +	LISA_VTMSK_SET = 0;		/* no vertical retrace interrupts */
++	/*
++	 * The floppy controller's interrupts off and cleared (the boot ROM's
++	 * $FE1D46; whatever booted us may have ejected a disk, which leaves
++	 * one waiting), and the SCC reset (WR9 $C0: its interrupts off).
++	 */
++	if (!lisa_fdc_cmd(0x87, 0x88) || !lisa_fdc_cmd(0x85, 0xcc))
++		lisa_fdc_late = true;
++	(void)LISA_SCC_A_CTL;
++	__asm__ __volatile__("nop; nop; nop; nop");
++	LISA_SCC_A_CTL = 9;
++	__asm__ __volatile__("nop; nop; nop; nop");
++	LISA_SCC_A_CTL = 0xc0;
 +	/* user mode uses context 0 as well: the same one-to-one map */
 +	LISA_SEG1_CLR = 0;
 +	LISA_SEG2_CLR = 0;
@@ -117,6 +152,8 @@ index 000000000..17b09375c
 +
 +	lisa_screen_console_start();
 +	pr_info("Apple Lisa 2/10, 68000 without MMU\n");
++	if (lisa_fdc_late)
++		pr_warn("Lisa: the floppy controller didn't take its commands\n");
 +
 +	mach_sched_init = lisa_sched_init;
 +	mach_reset = lisa_reset;
@@ -150,6 +187,206 @@ index 000000000..17b09375c
 +{
 +	return mul_u32_u32(jiffies - INITIAL_JIFFIES, NSEC_PER_SEC / HZ);
 +}
+diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
+new file mode 100644
+index 000000000..2dcb2c325
+--- /dev/null
++++ b/arch/m68k/68000/lisa/cops.c
+@@ -0,0 +1,194 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Lisa's keyboard (and, later, mouse) through the COPS: the I/O
++ * board's microcontroller hands the 68000 a byte at a time on VIA 1's
++ * port A, raising CA1 (level 2); reading port A takes it and clears the
++ * flag.
++ *
++ * Its bytes (from LisaEm's cops.c and keyscan.h; MAME runs the real COPS):
++ *   key code | 0x80    a key down, without 0x80 up (codes 0x20-0x7F)
++ *   0x00 dx dy         the mouse moved (signed bytes)
++ *   0x86 / 0x06        the mouse button down / up
++ *   0x87 / 0x07        a mouse plugged in / unplugged
++ *   0x80 c             a "reset" code: 0xFB the power key, 0xFC the
++ *                      clock's timer, 0xFD the keyboard unplugged,
++ *                      0xE0-0xEF the clock (five more bytes follow),
++ *                      else the keyboard's ID
++ *
++ * The Lisa keyboard has no Control or Escape. As on the Plus, Command is
++ * Ctrl and Option is Alt; Clear (on the keypad) is Escape. The rest of the
++ * keypad types what's on its keys: as the main keyboard's keys, since the
++ * console's keypad digits follow Num Lock (off: Home, Up, ...), and the
++ * Lisa has no Num Lock key. (Its + * / , carry arrows too, but the shell
++ * has no line editing to use them.)
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/input.h>
++#include <linux/reboot.h>
++#include <asm/lisa.h>
++
++static const u16 lisa_keys[128] = {
++	[0x20] = KEY_ESC,	/* Clear */
++	[0x21] = KEY_KPMINUS, [0x22] = KEY_KPPLUS,
++	[0x23] = KEY_KPASTERISK,
++	[0x24] = KEY_7, [0x25] = KEY_8, [0x26] = KEY_9,
++	[0x27] = KEY_KPSLASH,
++	[0x28] = KEY_4, [0x29] = KEY_5, [0x2a] = KEY_6,
++	[0x2b] = KEY_COMMA,
++	[0x2c] = KEY_DOT, [0x2d] = KEY_2, [0x2e] = KEY_3,
++	[0x2f] = KEY_KPENTER,
++	[0x40] = KEY_MINUS, [0x41] = KEY_EQUAL, [0x42] = KEY_BACKSLASH,
++	[0x44] = KEY_P, [0x45] = KEY_BACKSPACE,
++	[0x46] = KEY_ENTER,	/* Enter, by the space bar */
++	[0x48] = KEY_ENTER,	/* Return */
++	[0x49] = KEY_0, [0x4c] = KEY_SLASH, [0x4d] = KEY_1,
++	[0x4e] = KEY_RIGHTALT,	/* right Option */
++	[0x50] = KEY_9, [0x51] = KEY_0, [0x52] = KEY_U, [0x53] = KEY_I,
++	[0x54] = KEY_J, [0x55] = KEY_K, [0x56] = KEY_LEFTBRACE,
++	[0x57] = KEY_RIGHTBRACE, [0x58] = KEY_M, [0x59] = KEY_L,
++	[0x5a] = KEY_SEMICOLON, [0x5b] = KEY_APOSTROPHE, [0x5c] = KEY_SPACE,
++	[0x5d] = KEY_COMMA, [0x5e] = KEY_DOT, [0x5f] = KEY_O,
++	[0x60] = KEY_E, [0x61] = KEY_6, [0x62] = KEY_7, [0x63] = KEY_8,
++	[0x64] = KEY_5, [0x65] = KEY_R, [0x66] = KEY_T, [0x67] = KEY_Y,
++	[0x68] = KEY_GRAVE, [0x69] = KEY_F, [0x6a] = KEY_G, [0x6b] = KEY_H,
++	[0x6c] = KEY_V, [0x6d] = KEY_C, [0x6e] = KEY_B, [0x6f] = KEY_N,
++	[0x70] = KEY_A, [0x71] = KEY_2, [0x72] = KEY_3, [0x73] = KEY_4,
++	[0x74] = KEY_1, [0x75] = KEY_Q, [0x76] = KEY_S, [0x77] = KEY_W,
++	[0x78] = KEY_TAB, [0x79] = KEY_Z, [0x7a] = KEY_X, [0x7b] = KEY_D,
++	[0x7c] = KEY_LEFTALT,	/* Option */
++	[0x7d] = KEY_CAPSLOCK,	/* Alpha Lock */
++	[0x7e] = KEY_LEFTSHIFT,
++	[0x7f] = KEY_LEFTCTRL,	/* Command */
++};
++
++static struct input_dev *kbd_dev;
++
++enum { S_IDLE, S_RESET, S_MOUSE_X, S_MOUSE_Y, S_CLOCK };
++static int state, clock_left;
++
++/*
++ * Command-Option-Clear turns a log of every byte from the COPS on or off
++ * (on the screen, past dmesg -n 4): for reading a keyboard's codes.
++ */
++static bool cops_log, cmd_down, opt_down;
++
++static void key(u8 b)
++{
++	unsigned int k = lisa_keys[b & 0x7f];
++	bool down = b & 0x80;
++
++	if (k == KEY_LEFTCTRL)
++		cmd_down = down;
++	else if (k == KEY_LEFTALT || k == KEY_RIGHTALT)
++		opt_down = down;
++	else if (k == KEY_ESC && down && cmd_down && opt_down) {
++		cops_log = !cops_log;
++		pr_err("Lisa: keyboard log %s\n", cops_log ? "on" : "off");
++		return;
++	}
++
++	if (!k) {
++		/* (on the screen, past dmesg -n 4: so a keyboard whose codes
++		 * differ from the table can be read off and added) */
++		if (down)
++			pr_err("Lisa: key code %02x isn't mapped\n", b & 0x7f);
++		return;
++	}
++	if (k == KEY_CAPSLOCK) {
++		/* a locking key: each change of position toggles Caps Lock */
++		input_report_key(kbd_dev, k, 1);
++		input_report_key(kbd_dev, k, 0);
++	} else
++		input_report_key(kbd_dev, k, down);
++	input_sync(kbd_dev);
++}
++
++static void cops_byte(u8 b)
++{
++	if (cops_log)
++		pr_err("Lisa: COPS %02x\n", b);
++	switch (state) {
++	case S_RESET:
++		state = S_IDLE;
++		if (b == 0xfb) {		/* the power key */
++			pr_info("Lisa: power key\n");
++			orderly_poweroff(true);
++		} else if (b >= 0xe0 && b <= 0xef) {
++			state = S_CLOCK;
++			clock_left = 5;
++		}
++		return;
++	case S_CLOCK:
++		if (!--clock_left)
++			state = S_IDLE;
++		return;
++	case S_MOUSE_X:
++		state = S_MOUSE_Y;
++		return;
++	case S_MOUSE_Y:
++		state = S_IDLE;
++		return;
++	}
++	if (b == 0x80)
++		state = S_RESET;
++	else if (b == 0x00)
++		state = S_MOUSE_X;
++	else if ((b & 0x7f) >= 0x20)
++		key(b);
++	else if ((b & 0x7f) != 0x06 && (b & 0x7f) != 0x07)
++		pr_err("Lisa: COPS sent %02x\n", b);
++	/* (0x06/0x86 the mouse button, 0x07/0x87 mouse plugged: not yet) */
++}
++
++static irqreturn_t cops_isr(int irq, void *dev_id)
++{
++	irqreturn_t ret = IRQ_NONE;
++
++	while (VIA0_REG(VIA_IFR) & VIA_INT_CA1) {
++		cops_byte(VIA0_REG(VIA_ORA));	/* reading clears CA1 */
++		ret = IRQ_HANDLED;
++	}
++	return ret;
++}
++
++static int __init lisa_cops_init(void)
++{
++	int i, err;
++
++	kbd_dev = input_allocate_device();
++	if (!kbd_dev)
++		return -ENOMEM;
++	kbd_dev->name = "Lisa keyboard";
++	kbd_dev->phys = "lisa/cops";
++	kbd_dev->id.bustype = BUS_HOST;
++	__set_bit(EV_KEY, kbd_dev->evbit);
++	__set_bit(EV_REP, kbd_dev->evbit);
++	for (i = 0; i < ARRAY_SIZE(lisa_keys); i++)
++		if (lisa_keys[i])
++			__set_bit(lisa_keys[i], kbd_dev->keybit);
++	err = input_register_device(kbd_dev);
++	if (err) {
++		input_free_device(kbd_dev);
++		return err;
++	}
++	err = request_irq(IRQ_LISA_KBD, cops_isr, 0, "cops", NULL);
++	if (err) {
++		pr_err("Lisa: cannot get the COPS interrupt: %d\n", err);
++		return err;
++	}
++	VIA0_REG(VIA_DDRA) = 0;			/* port A in */
++	/*
++	 * Take whatever byte is waiting, flag or not: CA2 (the boot ROM sets
++	 * it to handshake) tells the COPS a byte was read, and it sends
++	 * nothing more until one is. Clearing the flag without reading (as
++	 * config_BSP quieting the VIA does) leaves it waiting for good.
++	 */
++	(void)VIA0_REG(VIA_ORA);
++	while (VIA0_REG(VIA_IFR) & VIA_INT_CA1)
++		(void)VIA0_REG(VIA_ORA);
++	VIA0_REG(VIA_IER) = VIA_IER_SET | VIA_INT_CA1;
++	return 0;
++}
++device_initcall(lisa_cops_init);
 diff --git a/arch/m68k/68000/lisa/early.c b/arch/m68k/68000/lisa/early.c
 new file mode 100644
 index 000000000..773ce50d7
@@ -294,10 +531,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..c28f4c1d7
+index 000000000..6d4e47237
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,239 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -308,6 +545,7 @@ index 000000000..c28f4c1d7
 + * keyboard's reset). The exception handling is the Plus's (macplus/ints.c).
 + */
 +#include <linux/kernel.h>
++#include <linux/string.h>
 +#include <linux/init.h>
 +#include <linux/interrupt.h>
 +#include <linux/irq.h>
@@ -333,9 +571,29 @@ index 000000000..c28f4c1d7
 +asmlinkage irqreturn_t inthandler7(void);
 +
 +/* entry.S passes 64 + level as the vector number. */
++/*
++ * A storm watch: interrupts at each level since the last tick. A source
++ * nothing clears (one the real machine has and the emulator doesn't, say)
++ * would otherwise freeze the machine without a word.
++ */
++static unsigned int lisa_irq_count[8];
++static u8 lisa_irq_told;
++
++void lisa_irq_tick(void)
++{
++	memset(lisa_irq_count, 0, sizeof(lisa_irq_count));
++}
++
 +asmlinkage void process_int(int vec, struct pt_regs *fp)
 +{
 +	int level = vec - 64;
++
++	if (level > 0 && level < 8 && ++lisa_irq_count[level] == 200 &&
++	    !(lisa_irq_told & (1 << level))) {
++		lisa_irq_told |= 1 << level;
++		pr_err("Lisa: an interrupt storm at level %d (pc=%08lx)\n",
++		       level, fp->pc);
++	}
 +
 +	if (level == IRQ_LISA_NMI) {
 +		pr_emerg("Lisa: NMI, pc=%08lx sr=%04x\n", fp->pc, fp->sr);
@@ -516,6 +774,288 @@ index 000000000..c28f4c1d7
 +	for (i = 1; i < 8; i++)
 +		irq_set_chip_and_handler(i, &dummy_irq_chip, handle_simple_irq);
 +}
+diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
+new file mode 100644
+index 000000000..6a0487b71
+--- /dev/null
++++ b/arch/m68k/68000/lisa/profile.c
+@@ -0,0 +1,276 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The ProFile (or a Widget, or an ESProFile) on the Lisa's built-in
++ * parallel port: /dev/profile.
++ *
++ * A character device, as the Plus's floppies are (no block layer: it
++ * doesn't fit in the RAM). /dev/profile is the disk after the boot area
++ * (PF_FIRST blocks: the boot block, the loader and the kernel, see
++ * lisa/mklisa.py), as 512-byte blocks; the 20 tag bytes each ProFile block
++ * also has are written as zeros and not shown. Writes go to the disk at
++ * once (no cache to lose).
++ *
++ * The protocol is the boot ROM's (rev H, $FE1F70; lisa/pf.h has it for the
++ * loaders). The port is VIA 2: port A the data, port B PB0 the cable (1:
++ * no drive), PB1 BSY, PB2 the bus enable, PB3 the direction (0: we drive
++ * the bus), PB4 CMD; CA2 pulses (the strobe) on each access through ORA,
++ * not through ORA_NH. Each phase starts with a handshake: CMD asserted, the
++ * drive drops BSY and puts a byte on the bus ($01 command, $02 read, $03
++ * write data, $06 write it), we answer $55 and release CMD, and the drive
++ * raises BSY when it's done with that phase.
++ *   read:  $01, the command (0, the block (3 bytes), retries, spare
++ *          threshold), $02, then 4 status bytes and the 532 of the block
++ *          (20 tag bytes, then 512 of data)
++ *   write: $01, the command (1, ...), $03, the 532 bytes, $06, then the 4
++ *          status bytes
++ * Block $FFFFFF is the drive's spare table: its name, and at 18-20 its
++ * size in blocks. The byte transfers wait for the strobe, not the clock,
++ * so interrupts can stay on; the drive is polled (BSY) while it works.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/mutex.h>
++#include <linux/jiffies.h>
++#include <linux/delay.h>
++#include <linux/uaccess.h>
++#include <asm/lisa.h>
++
++#define PF_OCD		0x01
++#define PF_BSY		0x02
++#define PF_DEN		0x04
++#define PF_RRW		0x08
++#define PF_CMD		0x10
++
++#define PF_FIRST	4096		/* the boot area: mklisa.py's BOOT_AREA */
++#define PF_SPARE	0xffffff
++#define PF_TAGS		20
++
++static DEFINE_MUTEX(pf_mutex);
++static unsigned int pf_blocks;		/* /dev/profile's */
++static u8 pf_buf[PF_TAGS + 512];
++
++#define PB		VIA1_REG(VIA_ORB)
++
++/* BSY to read 'want' within t jiffies (or a count of tries, in case the
++ * clock isn't running) */
++static bool pf_bsy(u8 want, unsigned long t)
++{
++	unsigned long end = jiffies + t;
++	unsigned long tries = t * 20000;
++
++	while ((PB & PF_BSY) != want) {
++		if (time_after(jiffies, end) || !--tries)
++			return false;
++		cpu_relax();
++	}
++	return true;
++}
++
++static int pf_handshake(u8 want)
++{
++	int err = -ETIMEDOUT;
++	u8 got;
++
++	PB &= ~PF_CMD;
++	VIA1_REG(VIA_DDRA) = 0;
++	if (pf_bsy(0, HZ / 2)) {
++		got = VIA1_REG(VIA_ORA_NH);
++		PB &= ~(PF_RRW | PF_CMD);
++		VIA1_REG(VIA_DDRA) = 0xff;
++		VIA1_REG(VIA_ORA_NH) = got == want ? 0x55 : 0;
++		PB |= PF_CMD;
++		if (got != want)
++			err = -EPROTO;
++		else
++			err = pf_bsy(PF_BSY, 10 * HZ) ? 0 : -ETIMEDOUT;
++	}
++	VIA1_REG(VIA_DDRA) = 0;
++	PB |= PF_RRW | PF_CMD;
++	return err;
++}
++
++static void pf_out(const u8 *p, int n)
++{
++	PB &= ~PF_RRW;
++	VIA1_REG(VIA_DDRA) = 0xff;
++	while (n--)
++		VIA1_REG(VIA_ORA) = *p++;
++	VIA1_REG(VIA_DDRA) = 0;
++	PB |= PF_RRW;
++}
++
++static int pf_command(u8 cmd, u32 block)
++{
++	u8 c[6] = { cmd, block >> 16, block >> 8, block, 10, 3 };
++	int err;
++
++	if (!pf_bsy(PF_BSY, 5 * HZ))
++		return -EBUSY;
++	err = pf_handshake(1);
++	if (!err)
++		pf_out(c, 6);
++	return err;
++}
++
++/* the 4 status bytes: an error the drive's retries didn't fix (the ROM's
++ * test) as -EIO */
++static int pf_status(u32 *st)
++{
++	int i;
++
++	*st = 0;
++	for (i = 0; i < 4; i++)
++		*st = *st << 8 | VIA1_REG(VIA_ORA);
++	return *st & 0xc140c000 ? -EIO : 0;
++}
++
++static int pf_read_once(u32 block, u8 *buf, u32 *st)
++{
++	int err = pf_command(0, block), i;
++
++	if (!err)
++		err = pf_handshake(2);
++	if (err)
++		return err;
++	err = pf_status(st);
++	for (i = 0; i < PF_TAGS + 512; i++)
++		buf[i] = VIA1_REG(VIA_ORA);
++	return err;
++}
++
++static int pf_write_once(u32 block, const u8 *buf, u32 *st)
++{
++	int err = pf_command(1, block);
++
++	if (!err)
++		err = pf_handshake(3);
++	if (!err) {
++		pf_out(buf, PF_TAGS + 512);
++		err = pf_handshake(6);
++	}
++	return err ? err : pf_status(st);
++}
++
++/* a whole block (tags, then data), with up to three tries */
++static int pf_xfer(u32 block, u8 *buf, bool write)
++{
++	int err = 0, i;
++	u32 st = 0;
++
++	for (i = 0; i < 3; i++) {
++		err = write ? pf_write_once(block, buf, &st) : pf_read_once(block, buf, &st);
++		if (!err)
++			return 0;
++		msleep(20);
++	}
++	pr_err("profile: %s block %u failed: %d, status %08x\n",
++	       write ? "writing" : "reading", block, err, st);
++	return err;
++}
++
++static ssize_t pf_rw(struct file *f, char __user *ubuf, size_t count,
++		     loff_t *ppos, bool write)
++{
++	u32 size = pf_blocks * 512;
++	ssize_t done = 0;
++	int err = 0;
++
++	if (*ppos >= size)
++		return write && count ? -ENOSPC : 0;
++	count = min_t(size_t, count, size - *ppos);
++	mutex_lock(&pf_mutex);
++	while (count) {
++		u32 block = PF_FIRST + (*ppos >> 9), off = *ppos & 511;
++		size_t n = min_t(size_t, count, 512 - off);
++		u8 *d = pf_buf + PF_TAGS + off;
++
++		if (write) {
++			/* part of a block: the rest from the disk first */
++			if (n < 512)
++				err = pf_xfer(block, pf_buf, false);
++			else
++				memset(pf_buf, 0, PF_TAGS);
++			if (!err && copy_from_user(d, ubuf, n))
++				err = -EFAULT;
++			if (!err)
++				err = pf_xfer(block, pf_buf, true);
++		} else {
++			err = pf_xfer(block, pf_buf, false);
++			if (!err && copy_to_user(ubuf, d, n))
++				err = -EFAULT;
++		}
++		if (err)
++			break;
++		ubuf += n;
++		*ppos += n;
++		count -= n;
++		done += n;
++	}
++	mutex_unlock(&pf_mutex);
++	return done ? done : err;
++}
++
++static ssize_t pf_read(struct file *f, char __user *buf, size_t count, loff_t *ppos)
++{
++	return pf_rw(f, buf, count, ppos, false);
++}
++
++static ssize_t pf_write(struct file *f, const char __user *buf, size_t count,
++			loff_t *ppos)
++{
++	return pf_rw(f, (char __user *)buf, count, ppos, true);
++}
++
++static loff_t pf_llseek(struct file *f, loff_t off, int whence)
++{
++	return fixed_size_llseek(f, off, whence, (loff_t)pf_blocks * 512);
++}
++
++static const struct file_operations pf_fops = {
++	.owner		= THIS_MODULE,
++	.read		= pf_read,
++	.write		= pf_write,
++	.llseek		= pf_llseek,
++};
++
++static struct miscdevice pf_misc = {
++	.minor	= MISC_DYNAMIC_MINOR,
++	.name	= "profile",
++	.fops	= &pf_fops,
++};
++
++static int __init lisa_profile_init(void)
++{
++	u32 total;
++	int err;
++
++	/* the port as the boot ROM sets it ($FE1FF0): CA2 pulsing, port A in,
++	 * PB2-PB4 out (bus enabled, we read, no command) */
++	VIA1_REG(VIA_PCR) = (VIA1_REG(VIA_PCR) & 0x7b) | 0x6b;
++	VIA1_REG(VIA_DDRA) = 0;
++	PB = (PB | PF_RRW | PF_CMD) & ~PF_DEN;
++	VIA1_REG(VIA_DDRB) = (VIA1_REG(VIA_DDRB) & 0xfc) | PF_DEN | PF_RRW | PF_CMD;
++	if (PB & PF_OCD) {
++		pr_info("profile: none connected\n");
++		return 0;
++	}
++	err = pf_xfer(PF_SPARE, pf_buf, false);
++	if (err)
++		return 0;
++	total = pf_buf[18] << 16 | pf_buf[19] << 8 | pf_buf[20];
++	if (total <= PF_FIRST) {
++		pr_info("profile: %.13s, %u blocks: no room after the boot area\n",
++			pf_buf, total);
++		return 0;
++	}
++	pf_blocks = total - PF_FIRST;
++	err = misc_register(&pf_misc);
++	if (err)
++		return err;
++	pr_info("profile: %.13s, %u blocks; /dev/profile is %u KB (from block %u)\n",
++		pf_buf, total, pf_blocks / 2, PF_FIRST);
++	return 0;
++}
++device_initcall(lisa_profile_init);
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
 index 000000000..47d4f25f2
@@ -4798,7 +5338,7 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
 new file mode 100644
-index 000000000..4f1a4dea6
+index 000000000..0af2b1cbb
 --- /dev/null
 +++ b/arch/m68k/configs/lisa_defconfig
 @@ -0,0 +1,85 @@
@@ -4879,7 +5419,7 @@ index 000000000..4f1a4dea6
 +# CONFIG_DEBUG_BUGVERBOSE is not set
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
-+CONFIG_BOOTPARAM_STRING="console=tty0 root=mtd0 rootfstype=romfs slub_max_order=0"
++CONFIG_BOOTPARAM_STRING="console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
 +CONFIG_INIT_STACK_NONE=y
 +# CONFIG_SECCOMP is not set
 +# CONFIG_HID_SUPPORT is not set
@@ -5136,10 +5676,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/lisa.h b/arch/m68k/include/asm/lisa.h
 new file mode 100644
-index 000000000..269b27596
+index 000000000..1ce6eebcd
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa.h
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,115 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Lisa 2/10 (68000, its MMU left as the boot ROM set it) hardware.
@@ -5228,6 +5768,18 @@ index 000000000..269b27596
 +#define LISA_SCC_A_CTL		LISA_REG8(0xFCD243)
 +#define LISA_SCC_B_DATA		LISA_REG8(0xFCD245)
 +#define LISA_SCC_A_DATA		LISA_REG8(0xFCD247)
++
++/*
++ * The floppy controller (the I/O board's 6504): its shared memory, odd
++ * bytes. Commands go in the "go byte" (0), with a parameter in the
++ * function byte (2); it reads 0 when they're taken. $86/$87 enable/disable
++ * its interrupts (mask $88: both drives), $85 clears them ($CC). Its
++ * interrupt (FDIR) is on level 1, and shows on VIA 1's PB4.
++ */
++#define LISA_FDC(o)		LISA_REG8(0xFCC001 + 2 * (o))
++#define LISA_FDC_GO		0
++#define LISA_FDC_FUNC		1
++#define LISA_FDIR		0x10	/* VIA0 port B */
 +
 +/* Interrupt levels (autovectored) */
 +#define IRQ_LISA_IO		1	/* VIA 2 (the tick), floppy, retrace */
