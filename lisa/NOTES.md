@@ -521,5 +521,50 @@ zeros, ones, random; each read twice), counting the bits wrong on each
 data line, the errors in each 128 KB, the last four, and level 7 (parity)
 interrupts: ~2 minutes a pass.
 
-Next: with programs' memory seen only through windows, the kernel can
-move it -- compaction against fragmentation, swap of whole processes.
+## Swap (2026-11-30: whole processes to the ProFile; the real Lisa too)
+
+Measured first (test/frag.sh, test/bigmap.c): three small programs in the
+background left 56 KB free and the largest mmap 16 KB, and a 28 KB dd
+couldn't start. `arch/m68k/68000/lisa/swap.c` swaps whole processes, as
+Unix did before paging (the 68000 can't restart an instruction after a
+bus error: no faulting a page in, a process is all in or waits):
+
+- out, when do_mmap_private finds no memory (an exec, a malloc): the
+  process least recently switched to whose tasks all sleep (not init, not
+  in exec, not exiting), its private copies written to 4 KB slots of the
+  swap area -- the ProFile's last 1 MB (profile.c; /dev/profile is that
+  much smaller) -- their pages freed (nommu_region_release: out of the
+  region tree, vm_start 0, the slot in vm_region.lisa_slot), its windows
+  out of the MMU, and its tasks given TIF_NOTIFY_RESUME.
+- in, in the process itself: before it returns to user mode
+  (do_notify_resume), or when the kernel first reaches for its memory
+  (access_ok, through lisa_user_room): new pages (another process out for
+  them, if need be; after ~20 s of no room it's killed), the slots read
+  back, its windows set where they were. ps reads a swapped process's
+  /proc/N/cmdline from the ProFile; gup refuses one.
+- locking: nommu_region_sem for writing around regions going and coming;
+  each process's swap_lock, taken by another process only with trylock
+  (and its mmap_lock too); /dev/profile copies to and from user memory
+  outside pf_mutex (a copy may wait for its process to come back, which
+  reads the ProFile).
+- what isn't covered: kernel code that reaches a process's memory without
+  access_ok (binfmt_flat's GOT loop: no process in exec goes out), or an
+  access_ok and a __get_user with a sleep between (none known).
+
+Swapping frees memory in pieces, and alloc_pages_exact wants an aligned
+power of two: with 160 KB free after swapping the largest block was 16 KB.
+The windows don't care where a mapping starts, so on the Lisa it's
+alloc_pages_run (mm/page_alloc.c): the shortest run of free blocks side by
+side that holds the pages, wherever it is (blocks the buddy allocator
+can't join, neighbours of different parents, still make one), the
+watermark checked for the pages wanted (__isolate_free_page's check of a
+whole block refused a 128 KB block for 28 KB).
+
+`test/swap.sh` (test/swapcheck.c: 28 KB of a pattern, a sleep, a check):
+three asleep, a 64 KB mmap -- three processes out (32, 40, 40 KB), the
+mmap fine, the three back with their data the same, ps fine meanwhile. The
+same on the real Lisa. 224 KB available at the prompt (the normal image).
+
+Next: the kernel's own allocations (the page cache, slab) can't call
+swap yet (a shrinker could); compaction (moving regions, windows with
+them) for what swap can't free.

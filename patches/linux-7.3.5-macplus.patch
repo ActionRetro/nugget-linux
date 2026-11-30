@@ -18,11 +18,11 @@ index 279560add..a3e6a4f39 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
 new file mode 100644
-index 000000000..0f1984eae
+index 000000000..841cc30aa
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/Makefile
 @@ -0,0 +1,2 @@
-+obj-y += config.o ints.o early.o fault.o profile.o mmu.o
++obj-y += config.o ints.o early.o fault.o profile.o mmu.o swap.o
 +obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
@@ -861,10 +861,10 @@ index 000000000..a44cc5fef
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..5184f5d84
+index 000000000..27ee477c6
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,677 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1231,13 +1231,7 @@ index 000000000..5184f5d84
 + * romfs, and nothing else; and its memory could be moved (its windows
 + * moved with it) without it knowing.
 + */
-+#define WIN_FIRST	0x10		/* logical 0x200000: past the RAM */
-+#define WIN_SEGS	(0x7e - WIN_FIRST)	/* to the I/O space */
-+
-+struct lisa_windows {
-+	u32 seg[WIN_SEGS];		/* 0: free */
-+	int hi;				/* the segments in use are below */
-+};
++#include "windows.h"
 +
 +static bool windows_on;
 +static struct mm_struct *installed;	/* whose windows are in the MMU */
@@ -1298,6 +1292,7 @@ index 000000000..5184f5d84
 +		w = kzalloc(sizeof(*w), GFP_KERNEL);
 +		if (!w)
 +			return 0;
++		mutex_init(&w->swap_lock);
 +		mm->context.lisa = w;
 +	}
 +	for (i = 0; i + n <= WIN_SEGS && !win_free(w, i, n); i++)
@@ -1309,10 +1304,49 @@ index 000000000..5184f5d84
 +	}
 +	local_irq_save(flags);
 +	win_set(w, i, phys, len, write);
-+	if (mm == installed)
++	if (mm == installed && !w->swapped)
 +		hw_load(i, &w->seg[i], n);
 +	local_irq_restore(flags);
 +	return (WIN_FIRST + i) << 17;
++}
++
++void lisa_window_set(struct mm_struct *mm, unsigned long addr, unsigned long phys,
++		     unsigned long len, bool write)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	int i = (addr >> 17) - WIN_FIRST;
++	unsigned long flags;
++
++	if (!w || i < 0 || i + DIV_ROUND_UP(len, SZ_128K) > WIN_SEGS)
++		return;
++	local_irq_save(flags);
++	win_set(w, i, phys, len, write);
++	if (mm == installed && !w->swapped)
++		hw_load(i, &w->seg[i], DIV_ROUND_UP(len, SZ_128K));
++	local_irq_restore(flags);
++}
++
++void lisa_windows_hide(struct mm_struct *mm)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	if (mm == installed && hw_hi) {
++		hw_load(0, NULL, hw_hi);
++		hw_hi = 0;
++	}
++	local_irq_restore(flags);
++}
++
++void lisa_windows_show(struct mm_struct *mm)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	unsigned long flags;
++
++	local_irq_save(flags);
++	if (mm == installed && w && !w->swapped && w->hi)
++		hw_load(0, w->seg, w->hi);
++	local_irq_restore(flags);
 +}
 +
 +void lisa_window_unmap(struct mm_struct *mm, unsigned long addr, unsigned long len)
@@ -1382,6 +1416,9 @@ index 000000000..5184f5d84
 +	w = mm->context.lisa;
 +	if (!w || a >= (WIN_FIRST + WIN_SEGS) << 17 || i < 0)
 +		return 0;
++	/* on the ProFile: back first (swap.c), or not now */
++	if (w->swapped && !lisa_swap_in_here())
++		return 0;
 +	for (; i < WIN_SEGS && w->seg[i]; i++) {
 +		unsigned long len = ((0x100 - ((w->seg[i] >> 16) & 0xff)) & 0xff) * 512;
 +
@@ -1408,7 +1445,9 @@ index 000000000..5184f5d84
 +		return;
 +	local_irq_save(flags);
 +	w = next ? next->context.lisa : NULL;
-+	hi = w ? w->hi : 0;
++	hi = w && !w->swapped ? w->hi : 0;	/* (swapped: none, swap.c) */
++	if (w)
++		w->last_run = jiffies;
 +	old_hi = hw_hi;
 +	if (hi)
 +		hw_load(0, w->seg, hi);
@@ -1505,10 +1544,10 @@ index 000000000..5184f5d84
 +late_initcall(lisa_mmu_init);
 diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
 new file mode 100644
-index 000000000..6707c6b43
+index 000000000..337cf1619
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/profile.c
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,349 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The ProFile (or a Widget, or an ESProFile) on the Lisa's built-in
@@ -1534,6 +1573,7 @@ index 000000000..6707c6b43
 + *          (20 tag bytes, then 512 of data)
 + *   write: $01, the command (1, ...), $03, the 532 bytes, $06, then the 4
 + *          status bytes
++ * The last 1 MB of the disk is the swap area (swap.c), not /dev/profile's.
 + * Block $FFFFFF is the drive's spare table: its name, and at 18-20 its
 + * size in blocks. The byte transfers wait for the strobe, not the clock,
 + * so interrupts can stay on; the drive is polled (BSY) while it works.
@@ -1546,7 +1586,10 @@ index 000000000..6707c6b43
 +#include <linux/jiffies.h>
 +#include <linux/delay.h>
 +#include <linux/uaccess.h>
++#include <linux/slab.h>
 +#include <asm/lisa.h>
++
++void lisa_swap_init(unsigned int slots);	/* swap.c */
 +
 +#define PF_OCD		0x01
 +#define PF_BSY		0x02
@@ -1557,9 +1600,11 @@ index 000000000..6707c6b43
 +#define PF_FIRST	4096		/* the boot area: mklisa.py's BOOT_AREA */
 +#define PF_SPARE	0xffffff
 +#define PF_TAGS		20
++#define PF_SWAP		2048		/* the swap area (swap.c): the disk's last 1 MB */
 +
 +static DEFINE_MUTEX(pf_mutex);
 +static unsigned int pf_blocks;		/* /dev/profile's */
++static unsigned int pf_swap_first;	/* the swap area's first block */
 +static u8 pf_buf[PF_TAGS + 512];
 +
 +#define PB		VIA1_REG(VIA_ORB)
@@ -1681,37 +1726,52 @@ index 000000000..6707c6b43
 +	return err;
 +}
 +
++/*
++ * The user's buffer is copied to and from outside pf_mutex (through b):
++ * a copy may wait for its process to come back from swap (swap.c), which
++ * reads the ProFile.
++ */
 +static ssize_t pf_rw(struct file *f, char __user *ubuf, size_t count,
 +		     loff_t *ppos, bool write)
 +{
 +	u32 size = pf_blocks * 512;
 +	ssize_t done = 0;
 +	int err = 0;
++	u8 *b;
 +
 +	if (*ppos >= size)
 +		return write && count ? -ENOSPC : 0;
 +	count = min_t(size_t, count, size - *ppos);
-+	mutex_lock(&pf_mutex);
++	b = kmalloc(512, GFP_KERNEL);
++	if (!b)
++		return -ENOMEM;
 +	while (count) {
 +		u32 block = PF_FIRST + (*ppos >> 9), off = *ppos & 511;
 +		size_t n = min_t(size_t, count, 512 - off);
-+		u8 *d = pf_buf + PF_TAGS + off;
 +
++		if (write && copy_from_user(b, ubuf, n)) {
++			err = -EFAULT;
++			break;
++		}
++		mutex_lock(&pf_mutex);
 +		if (write) {
 +			/* part of a block: the rest from the disk first */
 +			if (n < 512)
 +				err = pf_xfer(block, pf_buf, false);
 +			else
 +				memset(pf_buf, 0, PF_TAGS);
-+			if (!err && copy_from_user(d, ubuf, n))
-+				err = -EFAULT;
-+			if (!err)
++			if (!err) {
++				memcpy(pf_buf + PF_TAGS + off, b, n);
 +				err = pf_xfer(block, pf_buf, true);
++			}
 +		} else {
 +			err = pf_xfer(block, pf_buf, false);
-+			if (!err && copy_to_user(ubuf, d, n))
-+				err = -EFAULT;
++			if (!err)
++				memcpy(b, pf_buf + PF_TAGS + off, n);
 +		}
++		mutex_unlock(&pf_mutex);
++		if (!err && !write && copy_to_user(ubuf, b, n))
++			err = -EFAULT;
 +		if (err)
 +			break;
 +		ubuf += n;
@@ -1719,8 +1779,51 @@ index 000000000..6707c6b43
 +		count -= n;
 +		done += n;
 +	}
-+	mutex_unlock(&pf_mutex);
++	kfree(b);
 +	return done ? done : err;
++}
++
++/* swap.c: a 4 KB slot of the swap area, read or written whole */
++int lisa_pf_swap_io(unsigned int slot, void *page, bool write)
++{
++	int i, err = 0;
++
++	mutex_lock(&pf_mutex);
++	for (i = 0; i < 8 && !err; i++) {
++		u32 block = pf_swap_first + slot * 8 + i;
++
++		if (write) {
++			memset(pf_buf, 0, PF_TAGS);
++			memcpy(pf_buf + PF_TAGS, page + i * 512, 512);
++			err = pf_xfer(block, pf_buf, true);
++		} else {
++			err = pf_xfer(block, pf_buf, false);
++			if (!err)
++				memcpy(page + i * 512, pf_buf + PF_TAGS, 512);
++		}
++	}
++	mutex_unlock(&pf_mutex);
++	return err;
++}
++
++/* ...or len bytes of it from off (within the slot) */
++int lisa_pf_swap_read(unsigned int slot, unsigned int off, void *buf, unsigned int len)
++{
++	int err = 0;
++
++	mutex_lock(&pf_mutex);
++	while (len && !err) {
++		unsigned int n = min(len, 512 - (off & 511));
++
++		err = pf_xfer(pf_swap_first + slot * 8 + off / 512, pf_buf, false);
++		if (!err)
++			memcpy(buf, pf_buf + PF_TAGS + (off & 511), n);
++		buf += n;
++		off += n;
++		len -= n;
++	}
++	mutex_unlock(&pf_mutex);
++	return err;
 +}
 +
 +static ssize_t pf_read(struct file *f, char __user *buf, size_t count, loff_t *ppos)
@@ -1780,14 +1883,387 @@ index 000000000..6707c6b43
 +		return 0;
 +	}
 +	pf_blocks = total - PF_FIRST;
++	if (pf_blocks >= 2 * PF_SWAP) {
++		pf_blocks -= PF_SWAP;
++		pf_swap_first = PF_FIRST + pf_blocks;
++	}
 +	err = misc_register(&pf_misc);
 +	if (err)
 +		return err;
 +	pr_info("profile: %.13s, %u blocks; /dev/profile is %u KB (from block %u)\n",
 +		pf_buf, total, pf_blocks / 2, PF_FIRST);
++	if (pf_swap_first)
++		lisa_swap_init(PF_SWAP / 8);
 +	return 0;
 +}
 +device_initcall(lisa_profile_init);
+diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
+new file mode 100644
+index 000000000..ad69e50b6
+--- /dev/null
++++ b/arch/m68k/68000/lisa/swap.c
+@@ -0,0 +1,324 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Swap on the Lisa: whole processes to the ProFile, as Unix did before
++ * paging (the 68000 can't restart an instruction after a bus error, so
++ * there's no faulting a page in: a process is all in, or waits).
++ *
++ * The MMU's windows (mmu.c) make it possible: a process sees its memory only
++ * at its windows' addresses, so its memory can go, and come back somewhere
++ * else in RAM, without its knowing.
++ *
++ *  - out (lisa_swap_out_one), when do_mmap_private finds no memory (an exec,
++ *    a malloc): the process least recently run whose tasks all sleep (not
++ *    init, not one in exec), its private copies written to slots of the
++ *    swap area (profile.c: the end of the ProFile, 4 KB slots) and their
++ *    pages freed; its windows taken out of the MMU, and its tasks told
++ *    (TIF_NOTIFY_RESUME) to come back before they return to user mode.
++ *  - in (swap_in), in the process itself: before it returns to user mode
++ *    (lisa_swap_in_return, from do_notify_resume), or when the kernel first
++ *    reaches for its memory (access_ok: lisa_user_room in mmu.c): new pages
++ *    (another process out for them, if need be), the slots read back, the
++ *    windows set where they were.
++ *
++ * Every access to a process's memory by the kernel goes through access_ok,
++ * which waits for the process to be back -- except code that reaches it
++ * without (binfmt_flat's GOT loop: no process in exec goes out) or with the
++ * __get_user/__put_user that follow an access_ok (a process doesn't sleep
++ * in between, so it doesn't go out in between). ps reads a swapped
++ * process's command line from the ProFile (lisa_swap_read).
++ *
++ * Locking: nommu_region_sem (for writing) around the regions' going and
++ * coming; each process's swap_lock around its own, taken only with
++ * trylock by another process (out), so no two wait on each other.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/mm.h>
++#include <linux/sched.h>
++#include <linux/sched/signal.h>
++#include <linux/sched/mm.h>
++#include <linux/sched/task.h>
++#include <linux/delay.h>
++#include <linux/uaccess.h>
++#include <asm/lisa_mmu.h>
++#include "windows.h"
++
++int lisa_pf_swap_io(unsigned int slot, void *page, bool write);
++int lisa_pf_swap_read(unsigned int slot, unsigned int off, void *buf, unsigned int len);
++extern struct rw_semaphore nommu_region_sem;
++
++#define SWAP_MAX	256		/* 1 MB */
++static DECLARE_BITMAP(slot_map, SWAP_MAX);
++static unsigned int nslots;
++static unsigned long outs, ins;
++
++/* profile.c, once it knows the disk */
++void lisa_swap_init(unsigned int slots)
++{
++	nslots = min(slots, (unsigned int)SWAP_MAX);
++	pr_info("swap: %u KB on the ProFile\n", nslots * 4);
++}
++
++static int slots_get(int n)
++{
++	unsigned long first = bitmap_find_next_zero_area(slot_map, nslots, 0, n, 0);
++
++	if (first >= nslots)
++		return -1;
++	bitmap_set(slot_map, first, n);
++	return first;
++}
++
++static void slots_put(int first, int n)
++{
++	bitmap_clear(slot_map, first, n);
++}
++
++static int region_pages(struct vm_region *r)
++{
++	return (r->vm_top - r->vm_start) >> PAGE_SHIFT;
++}
++
++void lisa_swap_drop(struct vm_region *r)
++{
++	slots_put(r->lisa_slot - 1, r->vm_top >> PAGE_SHIFT);	/* (from 0) */
++	r->lisa_slot = 0;
++}
++
++int lisa_swap_read(struct vm_region *r, unsigned long off, void *buf, int len)
++{
++	while (len > 0) {
++		unsigned int n = min_t(unsigned int, len, PAGE_SIZE - (off & ~PAGE_MASK));
++		int err = lisa_pf_swap_read(r->lisa_slot - 1 + (off >> PAGE_SHIFT),
++					    off & ~PAGE_MASK, buf, n);
++
++		if (err)
++			return err;
++		buf += n;
++		off += n;
++		len -= n;
++	}
++	return 0;
++}
++
++static bool is_windowed(struct vm_area_struct *vma)
++{
++	return vma->vm_flags & VM_MAPPED_COPY && vma->vm_region;
++}
++
++/* where the region's memory is now, as the vma's window shows it */
++static unsigned long vma_phys(struct vm_area_struct *vma)
++{
++	struct vm_region *r = vma->vm_region;
++
++	return r->vm_start + ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT);
++}
++
++/* no task of mm running or about to (nor in exec, nor exiting) */
++static bool all_asleep(struct mm_struct *mm)
++{
++	struct task_struct *g, *t;
++
++	for_each_process_thread(g, t) {
++		if (t->mm != mm)
++			continue;
++		if (task_is_running(t) || t->on_rq || t->in_execve ||
++		    (t->flags & PF_EXITING) || t->pid == 1)
++			return false;
++	}
++	return true;
++}
++
++static void tell_tasks(struct mm_struct *mm)
++{
++	struct task_struct *g, *t;
++
++	rcu_read_lock();
++	for_each_process_thread(g, t)
++		if (t->mm == mm)
++			set_tsk_thread_flag(t, TIF_NOTIFY_RESUME);
++	rcu_read_unlock();
++}
++
++/* mm's private copies to the ProFile; nommu_region_sem held for writing */
++static unsigned long swap_out_mm(struct mm_struct *mm)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	struct vm_area_struct *vma;
++	unsigned long freed = 0;
++	VMA_ITERATOR(vmi, mm, 0);
++
++	if (!mutex_trylock(&w->swap_lock))
++		return 0;
++	if (!down_write_trylock(&mm->mmap_lock)) {	/* (no one in mmap) */
++		mutex_unlock(&w->swap_lock);
++		return 0;
++	}
++	for_each_vma(vmi, vma)
++		if (is_windowed(vma) && vma->vm_region->vm_usage != 1)
++			goto out;	/* (shared with another: not this one) */
++
++	/* from now its memory isn't to be touched: its windows out of the MMU,
++	 * its accesses wait for swap_lock */
++	w->swapped = true;
++	lisa_windows_hide(mm);
++	tell_tasks(mm);
++
++	vma_iter_set(&vmi, 0);
++	for_each_vma(vmi, vma) {
++		struct vm_region *r = vma->vm_region;
++		int n, first, i;
++
++		if (!is_windowed(vma) || r->lisa_slot)
++			continue;
++		n = region_pages(r);
++		first = slots_get(n);
++		if (first < 0)
++			break;		/* the swap area is full: the rest stays */
++		for (i = 0; i < n; i++)
++			if (lisa_pf_swap_io(first + i, (void *)(r->vm_start + i * PAGE_SIZE), true))
++				break;
++		if (i < n) {
++			slots_put(first, n);
++			break;
++		}
++		nommu_region_release(r);
++		r->lisa_slot = first + 1;
++		freed += n;
++	}
++	if (freed) {
++		outs++;
++		pr_info("swap: out %lu KB of a process (%lu out, %lu in so far)\n",
++			freed * 4, outs, ins);
++	} else {
++		w->swapped = false;	/* nothing went: as it was */
++		lisa_windows_show(mm);
++	}
++out:
++	up_write(&mm->mmap_lock);
++	mutex_unlock(&w->swap_lock);
++	return freed;
++}
++
++bool lisa_swap_out_one(struct mm_struct *except)
++{
++	struct task_struct *p;
++	struct mm_struct *best = NULL;
++	unsigned long freed;
++
++	if (!nslots)
++		return false;
++	rcu_read_lock();
++	for_each_process(p) {
++		struct mm_struct *mm = p->mm;
++		struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++
++		if (!w || w->swapped || mm == except || mm == current->mm ||
++		    (p->flags & PF_KTHREAD))
++			continue;
++		if (!all_asleep(mm))
++			continue;
++		if (!best || time_before(w->last_run, best->context.lisa->last_run))
++			best = mm;
++	}
++	if (best)
++		mmgrab(best);
++	rcu_read_unlock();
++	if (!best)
++		return false;
++	freed = swap_out_mm(best);
++	mmdrop(best);
++	return freed > 0;
++}
++
++/* current's memory back: from its own context, which may sleep */
++static bool swap_in(void)
++{
++	struct mm_struct *mm = current->mm;
++	struct lisa_windows *w = mm->context.lisa;
++	struct vm_area_struct *vma;
++	int tries = 0;
++	VMA_ITERATOR(vmi, mm, 0);
++
++	mutex_lock(&w->swap_lock);
++again:
++	if (!w->swapped) {
++		mutex_unlock(&w->swap_lock);
++		return true;
++	}
++	down_write(&nommu_region_sem);
++	vma_iter_set(&vmi, 0);
++	for_each_vma(vmi, vma) {
++		struct vm_region *r = vma->vm_region;
++		unsigned long size, base;
++		int n, i;
++
++		if (!is_windowed(vma) || !r->lisa_slot)
++			continue;
++		size = r->vm_top;		/* (from 0, while out) */
++		n = size >> PAGE_SHIFT;
++		base = (unsigned long)alloc_pages_run(n);
++		while (!base && lisa_swap_out_one(mm))
++			base = (unsigned long)alloc_pages_run(n);
++		if (!base)
++			goto wait;
++		for (i = 0; i < n; i++)
++			if (lisa_pf_swap_io(r->lisa_slot - 1 + i, (void *)(base + i * PAGE_SIZE), false))
++				break;
++		if (i < n) {
++			for (i = 0; i < n; i++)
++				__free_page(virt_to_page((void *)(base + i * PAGE_SIZE)));
++			goto wait;
++		}
++		slots_put(r->lisa_slot - 1, n);
++		r->lisa_slot = 0;
++		nommu_region_place(r, base);
++	}
++	up_write(&nommu_region_sem);
++
++	/* the windows where they were, onto where it is now */
++	vma_iter_set(&vmi, 0);
++	for_each_vma(vmi, vma)
++		if (is_windowed(vma))
++			lisa_window_set(mm, vma->vm_start, vma_phys(vma),
++					vma->vm_end - vma->vm_start,
++					vma->vm_flags & VM_WRITE);
++	w->swapped = false;
++	lisa_windows_show(mm);
++	ins++;
++	mutex_unlock(&w->swap_lock);
++	return true;
++
++wait:
++	/* no room, nor anyone to make it: wait a little, then (some 20 s
++	 * later) give up -- the process can't run without its memory */
++	up_write(&nommu_region_sem);
++	if (++tries < 40 && !fatal_signal_pending(current)) {
++		mutex_unlock(&w->swap_lock);
++		msleep(500);
++		mutex_lock(&w->swap_lock);
++		goto again;
++	}
++	mutex_unlock(&w->swap_lock);
++	pr_err("swap: no room to bring %s[%d] back: killed\n",
++	       current->comm, task_pid_nr(current));
++	force_sig(SIGKILL);
++	return false;
++}
++
++/* access_ok's: can the caller wait for the ProFile? */
++bool lisa_swap_in_here(void)
++{
++	if (irqs_disabled() || pagefault_disabled() || fatal_signal_pending(current))
++		return false;
++	return swap_in();
++}
++
++void lisa_swap_in_return(void)
++{
++	struct mm_struct *mm = current->mm;
++	struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++
++	if (w && w->swapped && !fatal_signal_pending(current))
++		swap_in();
++}
+diff --git a/arch/m68k/68000/lisa/windows.h b/arch/m68k/68000/lisa/windows.h
+new file mode 100644
+index 000000000..265b080b4
+--- /dev/null
++++ b/arch/m68k/68000/lisa/windows.h
+@@ -0,0 +1,31 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The windows of a process (mmu.c), for swap.c too.
++ */
++#ifndef _LISA_WINDOWS_H
++#define _LISA_WINDOWS_H
++
++#include <linux/mutex.h>
++
++#define WIN_FIRST	0x10		/* logical 0x200000: past the RAM */
++#define WIN_SEGS	(0x7e - WIN_FIRST)	/* to the I/O space */
++
++struct lisa_windows {
++	u32 seg[WIN_SEGS];		/* SLR << 16 | SOR; 0: free */
++	int hi;				/* the segments in use are below */
++	bool swapped;			/* its memory (some of it) on the ProFile:
++					 * its windows out of the MMU (swap.c) */
++	unsigned long last_run;		/* jiffies, when it was last switched to */
++	struct mutex swap_lock;		/* swapping it out or in */
++};
++
++/* a window set again where it was (after swap-in), and the MMU told */
++void lisa_window_set(struct mm_struct *mm, unsigned long addr, unsigned long phys,
++		     unsigned long len, bool write);
++void lisa_windows_hide(struct mm_struct *mm);	/* swapped out: none in the MMU */
++void lisa_windows_show(struct mm_struct *mm);	/* back */
++
++/* swap.c */
++bool lisa_swap_in_here(void);	/* current's memory back, if it can wait for it */
++
++#endif
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
 index 000000000..47d4f25f2
@@ -6544,10 +7020,10 @@ index 000000000..1ce6eebcd
 +#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
 new file mode 100644
-index 000000000..945185acb
+index 000000000..b00908b30
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa_mmu.h
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,41 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
@@ -6570,6 +7046,22 @@ index 000000000..945185acb
 +int lisa_window_resize(struct mm_struct *mm, unsigned long addr,
 +		       unsigned long old_len, unsigned long len);
 +void lisa_switch_mm(struct mm_struct *next);
++
++/*
++ * Swap (arch/m68k/68000/lisa/swap.c): whole processes to the ProFile.
++ * lisa_swap_out_one: a sleeping one out, with nommu_region_sem held for
++ * writing (do_mmap_private, when there's no memory); false if none could
++ * go. lisa_swap_drop: a swapped region's slots freed. lisa_swap_read: from
++ * a swapped region, at off (from 0) of it. lisa_swap_in_return: before a
++ * process returns to user mode.
++ */
++struct vm_region;
++bool lisa_swap_out_one(struct mm_struct *except);
++void lisa_swap_drop(struct vm_region *r);
++int lisa_swap_read(struct vm_region *r, unsigned long off, void *buf, int len);
++void lisa_swap_in_return(void);
++void nommu_region_release(struct vm_region *r);
++void nommu_region_place(struct vm_region *r, unsigned long base);
 +void lisa_destroy_context(struct mm_struct *mm);
 +
 +#endif
@@ -7113,10 +7605,20 @@ index f724875b1..e0c44fdcb 100644
  
  #ifdef CONFIG_UCDIMM
 diff --git a/arch/m68k/kernel/signal.c b/arch/m68k/kernel/signal.c
-index e628b859e..400cf32eb 100644
+index e628b859e..66a757d42 100644
 --- a/arch/m68k/kernel/signal.c
 +++ b/arch/m68k/kernel/signal.c
-@@ -905,8 +905,9 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
+@@ -50,6 +50,9 @@
+ #include <asm/traps.h>
+ #include <asm/ucontext.h>
+ #include <asm/cacheflush.h>
++#ifdef CONFIG_LISA
++#include <asm/lisa_mmu.h>
++#endif
+ 
+ #include "signal.h"
+ 
+@@ -905,8 +908,9 @@ static int setup_frame(struct ksignal *ksig, sigset_t *set,
  	setup_sigcontext(&context, regs, set->sig[0]);
  	err |= copy_to_user (&frame->sc, &context, sizeof(context));
  
@@ -7128,7 +7630,7 @@ index e628b859e..400cf32eb 100644
  	err |= __put_user(frame->retcode, &frame->pretcode);
  	/* moveq #,d0; trap #0 */
  	err |= __put_user(0x70004e40 + (__NR_sigreturn << 16),
-@@ -977,8 +978,9 @@ static int setup_rt_frame(struct ksignal *ksig, sigset_t *set,
+@@ -977,8 +981,9 @@ static int setup_rt_frame(struct ksignal *ksig, sigset_t *set,
  	err |= rt_setup_ucontext(&frame->uc, regs);
  	err |= copy_to_user (&frame->uc.uc_sigmask, set, sizeof(*set));
  
@@ -7140,6 +7642,18 @@ index e628b859e..400cf32eb 100644
  	err |= __put_user(frame->retcode, &frame->pretcode);
  #ifdef __mcoldfire__
  	/* movel #__NR_rt_sigreturn,d0; trap #0 */
+@@ -1113,6 +1118,11 @@ static void do_signal(struct pt_regs *regs)
+ 
+ asmlinkage void do_notify_resume(struct pt_regs *regs)
+ {
++#ifdef CONFIG_LISA
++	/* swapped out (arch/m68k/68000/lisa/swap.c): its memory back first */
++	if (test_thread_flag(TIF_NOTIFY_RESUME))
++		lisa_swap_in_return();
++#endif
+ 	if (test_thread_flag(TIF_NOTIFY_SIGNAL) ||
+ 	    test_thread_flag(TIF_SIGPENDING))
+ 		do_signal(regs);
 diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
 index 15278a952..1697b0961 100644
 --- a/arch/m68k/lib/Makefile
@@ -8945,6 +9459,35 @@ index 4569045e7..295b332bf 100644
  	memset((void __force *)to, 0, n);
  	return 0;
  }
+diff --git a/include/linux/gfp.h b/include/linux/gfp.h
+index 872bc53f3..33df9e507 100644
+--- a/include/linux/gfp.h
++++ b/include/linux/gfp.h
+@@ -325,6 +325,9 @@ extern unsigned long get_zeroed_page_noprof(gfp_t gfp_mask);
+ #define get_zeroed_page(...)			alloc_hooks(get_zeroed_page_noprof(__VA_ARGS__))
+ 
+ void *alloc_pages_exact_noprof(size_t size, gfp_t gfp_mask) __alloc_size(1);
++#ifdef CONFIG_LISA
++void *alloc_pages_run(unsigned long nr);	/* nr pages in a row, not aligned */
++#endif
+ #define alloc_pages_exact(...)			alloc_hooks(alloc_pages_exact_noprof(__VA_ARGS__))
+ 
+ void free_pages_exact(void *virt, size_t size);
+diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
+index f3e5a2fad..07f1ee1f8 100644
+--- a/include/linux/mm_types.h
++++ b/include/linux/mm_types.h
+@@ -717,6 +717,10 @@ struct vm_region {
+ 	int		vm_usage;	/* region usage count (access under nommu_region_sem) */
+ 	bool		vm_icache_flushed : 1; /* true if the icache has been flushed for
+ 						* this region */
++#ifdef CONFIG_LISA
++	unsigned int	lisa_slot;	/* swapped out (arch/m68k/68000/lisa/swap.c):
++					 * its first slot + 1; vm_start is 0 */
++#endif
+ };
+ 
+ #ifdef CONFIG_USERFAULTFD
 diff --git a/include/linux/percpu.h b/include/linux/percpu.h
 index 4f36b8585..a4dba02e9 100644
 --- a/include/linux/percpu.h
@@ -9466,12 +10009,17 @@ index 73a26cd5b..fe6cc0516 100644
  static wait_queue_head_t folio_wait_table[PAGE_WAIT_TABLE_SIZE] __cacheline_aligned;
  
 diff --git a/mm/gup.c b/mm/gup.c
-index 4f58ad22a..2ff95fbcd 100644
+index 4f58ad22a..85d7779eb 100644
 --- a/mm/gup.c
 +++ b/mm/gup.c
-@@ -2022,7 +2022,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
+@@ -2021,8 +2021,12 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
+ 		    !(vm_flags & vma->vm_flags))
  			break;
  
++#ifdef CONFIG_LISA
++		if (vma->vm_region && vma->vm_region->lisa_slot)
++			break;		/* on the ProFile */
++#endif
  		if (pages) {
 -			pages[i] = virt_to_page((void *)start);
 +			pages[i] = virt_to_page((void *)nommu_vma_phys(vma, start));
@@ -9513,7 +10061,7 @@ index 526ad50e3..ede4e0f6d 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..cb722bd04 100644
+index 6e0f9c7da..7dc17a206 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -9526,7 +10074,58 @@ index 6e0f9c7da..cb722bd04 100644
  
  unsigned long highest_memmap_pfn;
  int heap_stack_gap = 0;
-@@ -618,6 +621,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
+@@ -533,6 +536,17 @@ static void __put_nommu_region(struct vm_region *region)
+ 	BUG_ON(!nommu_region_tree.rb_node);
+ 
+ 	if (--region->vm_usage == 0) {
++#ifdef CONFIG_LISA
++		/* swapped out: its slots, not pages, and not in the tree */
++		if (region->lisa_slot) {
++			up_write(&nommu_region_sem);
++			if (region->vm_file)
++				fput(region->vm_file);
++			lisa_swap_drop(region);
++			kmem_cache_free(vm_region_jar, region);
++			return;
++		}
++#endif
+ 		if (region->vm_top > region->vm_start)
+ 			delete_nommu_region(region);
+ 		up_write(&nommu_region_sem);
+@@ -550,6 +564,32 @@ static void __put_nommu_region(struct vm_region *region)
+ 	}
+ }
+ 
++#ifdef CONFIG_LISA
++/*
++ * The Lisa's swap (arch/m68k/68000/lisa/swap.c), with nommu_region_sem held
++ * for writing: a private copy's pages given back (what was in them is on
++ * the ProFile), and new ones for it (filled before it's placed). Its sizes
++ * are kept from 0 in between.
++ */
++void nommu_region_release(struct vm_region *r)
++{
++	delete_nommu_region(r);
++	free_page_series(r->vm_start, r->vm_top);
++	r->vm_end -= r->vm_start;
++	r->vm_top -= r->vm_start;
++	r->vm_start = 0;
++}
++
++void nommu_region_place(struct vm_region *r, unsigned long base)
++{
++	r->vm_start = base;
++	r->vm_end += base;
++	r->vm_top += base;
++	atomic_long_add((r->vm_top - base) >> PAGE_SHIFT, &mmap_pages_allocated);
++	add_nommu_region(r);
++}
++#endif
++
+ /*
+  * release a reference to a region
+  */
+@@ -618,6 +658,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
  	vma_close(vma);
  	if (vma->vm_file)
  		fput(vma->vm_file);
@@ -9537,7 +10136,7 @@ index 6e0f9c7da..cb722bd04 100644
  	put_nommu_region(vma->vm_region);
  	vm_area_free(vma);
  }
-@@ -956,7 +963,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -956,7 +1000,31 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
@@ -9549,15 +10148,27 @@ index 6e0f9c7da..cb722bd04 100644
 +	 * program starting as memory ran out, and everything behind it).
 +	 * Fail instead: the program, or its exec, gets ENOMEM.
 +	 */
++#ifdef CONFIG_LISA
++	/*
++	 * The Lisa: the pages needn't be an aligned power of two (its windows
++	 * start anywhere: alloc_pages_run), and if there's no run of them, a
++	 * sleeping process goes to the ProFile (swap.c) and we look again.
++	 */
++	total = point;
++	base = alloc_pages_run(total);
++	while (!base && lisa_swap_out_one(current->mm))
++		base = alloc_pages_run(total);
++#else
 +	base = alloc_pages_exact(total << PAGE_SHIFT,
 +				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
++#endif
 +#else
  	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
 +#endif
  	if (!base)
  		goto enomem;
  
-@@ -990,6 +1009,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -990,6 +1058,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
  		vma_set_anonymous(vma);
  	}
  
@@ -9574,7 +10185,7 @@ index 6e0f9c7da..cb722bd04 100644
  	return 0;
  
  error_free:
-@@ -1124,9 +1153,22 @@ unsigned long do_mmap(struct file *file,
+@@ -1124,9 +1202,22 @@ unsigned long do_mmap(struct file *file,
  			vma->vm_start = start;
  			vma->vm_end = start + len;
  
@@ -9599,7 +10210,7 @@ index 6e0f9c7da..cb722bd04 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1250,6 +1292,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1250,6 +1341,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -9610,7 +10221,7 @@ index 6e0f9c7da..cb722bd04 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1541,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1590,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -9619,7 +10230,7 @@ index 6e0f9c7da..cb722bd04 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1648,11 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1697,11 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
@@ -9631,8 +10242,19 @@ index 6e0f9c7da..cb722bd04 100644
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1690,10 +1743,10 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1688,12 +1790,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+ 			len = vma->vm_end - addr;
+ 
  		/* only read or write mappings where it is permitted */
++#ifdef CONFIG_LISA
++		if (vma->vm_region && vma->vm_region->lisa_slot) {
++			/* swapped out (ps's /proc/N/cmdline): read there */
++			if (write || !(vma->vm_flags & VM_MAYREAD) ||
++			    lisa_swap_read(vma->vm_region,
++					   nommu_vma_phys(vma, addr), buf, len))
++				len = 0;
++		} else
++#endif
  		if (write && vma->vm_flags & VM_MAYWRITE)
  			copy_to_user_page(vma, NULL, addr,
 -					 (void *) addr, buf, len);
@@ -9644,7 +10266,7 @@ index 6e0f9c7da..cb722bd04 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +1825,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +1883,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
@@ -9731,10 +10353,95 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..541f35c53 100644
+index 8714425ff..7691bea63 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
-@@ -6773,6 +6773,15 @@ void calculate_min_free_kbytes(void)
+@@ -3183,6 +3183,84 @@ int __isolate_free_page(struct page *page, unsigned int order)
+ 	return 1UL << order;
+ }
+ 
++#ifdef CONFIG_LISA
++/*
++ * The Lisa (its MMU's windows, arch/m68k/68000/lisa/mmu.c): nr pages in a
++ * row, anywhere -- not the aligned power of two alloc_pages_exact needs, so
++ * free blocks side by side that the buddy allocator can't join (neighbours
++ * of different parents) still make room. Of the runs of free blocks long
++ * enough, the shortest (to leave the long ones). NULL if none.
++ */
++#define RUN_MAX		64		/* pages: 256 KB */
++
++void *alloc_pages_run(unsigned long nr)
++{
++	struct { struct page *page; unsigned int order; } got[RUN_MAX];
++	unsigned long flags, pfn, end, s = 0, len = 0, best = 0, best_len = ULONG_MAX;
++	struct zone *zone = NULL, *z;
++	int n = 0, i;
++
++	if (!nr || nr > RUN_MAX)
++		return NULL;
++	for_each_populated_zone(z) {
++		zone = z;
++		break;
++	}
++	if (!zone)
++		return NULL;
++	drain_local_pages(zone);	/* (pages freed lately aren't PageBuddy yet) */
++	spin_lock_irqsave(&zone->lock, flags);
++	end = zone_end_pfn(zone);
++	for (pfn = zone->zone_start_pfn; pfn <= end; ) {
++		struct page *page = pfn < end ? pfn_to_page(pfn) : NULL;
++
++		if (page && PageBuddy(page)) {
++			if (!len)
++				s = pfn;
++			len += 1UL << buddy_order(page);
++			pfn += 1UL << buddy_order(page);
++			continue;
++		}
++		if (len >= nr && len < best_len) {
++			best = s;
++			best_len = len;
++		}
++		len = 0;
++		pfn++;
++	}
++	/* the watermark as for nr pages (__isolate_free_page would check each
++	 * whole block, though only part of the last may be wanted) */
++	if (best_len == ULONG_MAX ||
++	    !zone_watermark_ok(zone, 0, zone->_watermark[WMARK_MIN] + nr, 0, ALLOC_CMA))
++		goto none;
++	for (pfn = best; pfn < best + nr; ) {
++		struct page *page = pfn_to_page(pfn);
++		unsigned int order = buddy_order(page);
++
++		del_page_from_free_list(page, zone, order, get_pageblock_migratetype(page));
++		got[n].page = page;
++		got[n++].order = order;
++		pfn += 1UL << order;
++	}
++	spin_unlock_irqrestore(&zone->lock, flags);
++
++	for (i = 0; i < n; i++) {
++		post_alloc_hook(got[i].page, got[i].order, GFP_KERNEL, ALLOC_DEFAULT);
++		set_page_refcounted(got[i].page);
++		if (got[i].order)
++			split_page(got[i].page, got[i].order);
++	}
++	/* the last block's pages past nr back */
++	for (pfn = best + nr; pfn < page_to_pfn(got[n - 1].page) + (1UL << got[n - 1].order); pfn++)
++		__free_page(pfn_to_page(pfn));
++	return page_address(pfn_to_page(best));
++
++none:
++	spin_unlock_irqrestore(&zone->lock, flags);
++	return NULL;
++}
++#endif
++
+ /**
+  * __putback_isolated_page - Return a now-isolated page back where we got it
+  * @page: Page that was isolated
+@@ -6773,6 +6851,15 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  

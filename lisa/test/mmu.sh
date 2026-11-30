@@ -48,6 +48,8 @@ ls / | wc -l >>/tmp/r 2>&1
 ps >>/tmp/r 2>&1
 sed -n 1,3p /proc/meminfo >>/tmp/r
 dmesg >>/tmp/r
+cat /proc/buddyinfo >>/tmp/r
 echo END >>/tmp/r
-dd if=/tmp/r of=/dev/profile 2>/dev/null
+# (with the shell's own echo: there may be no room to start dd)
+while IFS= read -r l; do echo "$l"; done </tmp/r >/dev/profile
 echo "mmu test written"
