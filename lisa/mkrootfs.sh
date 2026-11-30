@@ -1,0 +1,20 @@
+#!/bin/bash
+# Runs in the macplus-build container: the Lisa's root filesystem, from the
+# Plus's base one (userland/build-userland.sh) less what the Lisa can't use
+# yet (the Plus's floppy and network tools, the serial-port login).
+set -e
+W=/home/build/work
+R=$W/rootfs-lisa
+rm -rf $R && cp -a $W/rootfs $R
+cd $R/bin
+for f in fdcopy nuggetinstall fetch askfirst evtest; do rm -f $f; done
+cat > $R/etc/inittab <<'TAB'
+::sysinit:/bin/dmesg -n 4
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t ramfs tmp /tmp
+::sysinit:/bin/cat /etc/banner
+::sysinit:/bin/sed -n 1,3p /proc/meminfo
+::sysinit:/bin/echo 'Nugget Linux on the Lisa. Command = Ctrl, Option = Alt, Clear = Esc.'
+tty1::respawn:-/bin/sh
+TAB
+du -sk $R

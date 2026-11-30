@@ -128,3 +128,34 @@ Booting takes ~3 minutes of emulated time to reach init (5 MHz).
 
 Next: a tty on the screen console (and later a framebuffer + fbcon), the
 COPS keyboard, then the two-disk floppy set and the ProFile.
+
+## Terminal and keyboard (2026-11-29: a shell prompt in MAME)
+
+- The screen: macplusfb now builds for either machine (SCR_W/H/STRIDE),
+  with VT + fbcon (6x11, 120x33) as on the Plus; the screen console hands
+  over to it (lisa_screen_console_stop).
+- `CONFIG_NUGGET` (selected by MACPLUS and LISA) now carries the Plus's
+  small-machine tweaks in shared code (scheduler, workqueues, the 48 KB
+  memory reserve instead of 128, slub, pipes, romfs, rhashtable, tty
+  buffers, OOM). Plus-only hardware stays on CONFIG_MACPLUS.
+- cops.c: the keyboard through the COPS (VIA 1 port A, CA1, level 2). Its
+  key codes are LisaEm's keyscan.h: bit 7 down, Shift 7E, Command 7F
+  (= Ctrl), Option 7C/4E (= Alt), Alpha Lock 7D, Clear 20 (= Esc), the
+  keypad's + * / , as arrows. $80 then a code: FB the power key
+  (orderly_poweroff), E0-EF the clock (5 bytes), FD keyboard unplugged.
+  00 dx dy is the mouse (read, not used yet).
+  The boot ROM sets CA2 to handshake: a byte must be read (port A) before
+  the COPS sends another, so the driver reads one at start, flag or not.
+- `mkrootfs.sh`: the Lisa's root (the Plus base, less the floppy/network
+  tools and the serial login); it shows /proc/meminfo at boot.
+- Memory with the shell up: 548 KB managed, 164 KB free, 108 KB available
+  (kernel 1.1 MB + root 344 KB, all in RAM). Tight: the ProFile root (not
+  in RAM) is the way out, and a smaller BusyBox.
+
+MAME's keyboard isn't good enough to test typing: its keyboard COPS
+delivers one event every 1.5 s, each followed by $80 $FD (unplugged) --
+the boot ROM sees the same, so it's the emulation -- and its key labels
+don't match the real codes (its "c" gives O's code). Typing needs the real
+Lisa (or LisaEm). `mame/boot-linux.lua` can type anyway: LISA_KEYS (key by
+key on the matrix) or LISA_TYPE (the natural keyboard); LISA_VIALOG logs
+the keyboard VIA.

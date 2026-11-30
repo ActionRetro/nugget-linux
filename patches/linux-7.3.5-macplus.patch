@@ -18,17 +18,18 @@ index 279560add..a3e6a4f39 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
 new file mode 100644
-index 000000000..0b318509d
+index 000000000..db96f3887
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/Makefile
-@@ -0,0 +1 @@
+@@ -0,0 +1,2 @@
 +obj-y += config.o ints.o early.o fault.o
++obj-$(CONFIG_INPUT) += cops.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..780e337e4
+index 000000000..17b09375c
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,120 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -42,6 +43,7 @@ index 000000000..780e337e4
 +#include <linux/jiffies.h>
 +#include <linux/math64.h>
 +#include <linux/sched/clock.h>
++#include <linux/platform_device.h>
 +#include <asm/machdep.h>
 +#include <asm/lisa.h>
 +
@@ -121,6 +123,28 @@ index 000000000..780e337e4
 +	mach_halt = lisa_halt;
 +}
 +
++/* The screen, for the framebuffer driver (macplusfb, built for the Lisa) */
++static struct resource lisa_fb_res[] = {
++	{
++		.start	= LISA_SCREEN_ADDR,
++		.end	= LISA_SCREEN_ADDR + LISA_SCREEN_BYTES - 1,
++		.flags	= IORESOURCE_MEM,
++	},
++};
++
++static struct platform_device lisa_fb_device = {
++	.name		= "macplusfb",
++	.id		= -1,
++	.num_resources	= ARRAY_SIZE(lisa_fb_res),
++	.resource	= lisa_fb_res,
++};
++
++static int __init lisa_platform_init(void)
++{
++	return platform_device_register(&lisa_fb_device);
++}
++arch_initcall(lisa_platform_init);
++
 +/* The scheduler's clock: jiffies in nanoseconds, a 32x32 multiply. */
 +unsigned long long notrace sched_clock(void)
 +{
@@ -128,15 +152,15 @@ index 000000000..780e337e4
 +}
 diff --git a/arch/m68k/68000/lisa/early.c b/arch/m68k/68000/lisa/early.c
 new file mode 100644
-index 000000000..64a8bbec6
+index 000000000..773ce50d7
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/early.c
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,112 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa screen console: kernel messages on the Lisa's screen, in the Mac's
-+ * 6x11 font (120 columns, 33 rows), from the first printk. For now it's
-+ * the only console (no serial port yet: MAME doesn't connect the Lisa's).
++ * 6x11 font (120 columns, 33 rows), from the first printk until the
++ * framebuffer console takes over (macplusfb calls lisa_screen_console_stop).
 + */
 +#include <linux/kernel.h>
 +#include <linux/init.h>
@@ -224,6 +248,13 @@ index 000000000..64a8bbec6
 +	scr_write(NULL, nugget_logo, sizeof(nugget_logo) - 1);
 +	scr_newline();
 +	register_console(&lisa_screen_console);
++}
++
++/* Called by the framebuffer driver just before fbcon takes the screen. */
++void lisa_screen_console_stop(void)
++{
++	if (console_is_registered(&lisa_screen_console))
++		unregister_console(&lisa_screen_console);
 +}
 +
 +/* A message alone in the middle of a white screen (halted). */
@@ -4672,16 +4703,24 @@ index 11835eb59..63d4c074e 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..2015f4a41 100644
+index cff990c31..4d55c6e2c 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,67 @@ comment "Machine Types"
+@@ -3,6 +3,76 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
++config NUGGET
++	bool
++	help
++	  Nugget Linux's small, slow machines (the Mac Plus, the Lisa): the
++	  tweaks to shared kernel code for a 68000 with a few MB (scheduler,
++	  workqueues, memory reserves, pipes, romfs). Selected by them.
++
 +config MACPLUS
 +	bool "Apple Macintosh Plus (68000, NOMMU)"
 +	depends on M68000
++	select NUGGET
 +	help
 +	  Support for the Apple Macintosh Plus (and 512Ke) running without an
 +	  MMU. The kernel is loaded by a Mac OS application, takes over the
@@ -4734,6 +4773,7 @@ index cff990c31..2015f4a41 100644
 +config LISA
 +	bool "Apple Lisa 2/10 (68000, NOMMU)"
 +	depends on M68000 && !MACPLUS
++	select NUGGET
 +	help
 +	  Support for the Apple Lisa 2/10 with 2 MB of RAM, running without
 +	  using its MMU (the boot ROM's mapping is kept: memory one to one,
@@ -4758,10 +4798,10 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
 diff --git a/arch/m68k/configs/lisa_defconfig b/arch/m68k/configs/lisa_defconfig
 new file mode 100644
-index 000000000..b39868a13
+index 000000000..4f1a4dea6
 --- /dev/null
 +++ b/arch/m68k/configs/lisa_defconfig
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,85 @@
 +CONFIG_DEFAULT_HOSTNAME="lisa"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -4804,9 +4844,24 @@ index 000000000..b39868a13
 +CONFIG_MTD=y
 +CONFIG_MTD_ROM=y
 +CONFIG_MTD_UCLINUX=y
-+# CONFIG_INPUT is not set
++CONFIG_INPUT=y
++# CONFIG_INPUT_MOUSE is not set
++# CONFIG_INPUT_KEYBOARD is not set
 +# CONFIG_SERIO is not set
-+# CONFIG_VT is not set
++CONFIG_VT=y
++CONFIG_VT_CONSOLE=y
++# CONFIG_CONSOLE_TRANSLATIONS is not set
++# CONFIG_VT_HW_CONSOLE_BINDING is not set
++CONFIG_FB=y
++CONFIG_FB_MACPLUS=y
++# CONFIG_FB_DEVICE is not set
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
++CONFIG_FONTS=y
++CONFIG_FONT_6x11=y
++# CONFIG_FONT_8x8 is not set
++# CONFIG_FONT_8x16 is not set
++# CONFIG_LOGO is not set
 +# CONFIG_UNIX98_PTYS is not set
 +# CONFIG_LEGACY_PTYS is not set
 +# CONFIG_HW_RANDOM is not set
@@ -4824,7 +4879,7 @@ index 000000000..b39868a13
 +# CONFIG_DEBUG_BUGVERBOSE is not set
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
-+CONFIG_BOOTPARAM_STRING="root=mtd0 rootfstype=romfs slub_max_order=0"
++CONFIG_BOOTPARAM_STRING="console=tty0 root=mtd0 rootfstype=romfs slub_max_order=0"
 +CONFIG_INIT_STACK_NONE=y
 +# CONFIG_SECCOMP is not set
 +# CONFIG_HID_SUPPORT is not set
@@ -5081,10 +5136,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/lisa.h b/arch/m68k/include/asm/lisa.h
 new file mode 100644
-index 000000000..02f792084
+index 000000000..269b27596
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa.h
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,103 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Lisa 2/10 (68000, its MMU left as the boot ROM set it) hardware.
@@ -5182,6 +5237,7 @@ index 000000000..02f792084
 +
 +#ifndef __ASSEMBLY__
 +void lisa_screen_console_start(void);
++void lisa_screen_console_stop(void);
 +void lisa_screen_message(const char *msg);
 +void lisa_early_traps(void);
 +#endif
@@ -5803,14 +5859,14 @@ index 000000000..1a86053ca
 +}
 +EXPORT_SYMBOL(__muldi3);
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
-index e6a0f5b40..f0723ea86 100644
+index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c
 +++ b/drivers/tty/n_tty.c
 @@ -56,7 +56,15 @@
   */
  #define WAKEUP_CHARS 256
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * Mac Plus: 1 KB lines are plenty, and they keep each open tty's buffers
 + * (struct n_tty_data, about 3 KB instead of 8.6 KB) in 4 KB, not 16 KB.
@@ -6511,14 +6567,14 @@ index 000000000..916e43375
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
-index 1a6c8a1bc..68b04dc89 100644
+index 1a6c8a1bc..7177413a8 100644
 --- a/drivers/tty/tty_io.c
 +++ b/drivers/tty/tty_io.c
 @@ -936,6 +936,25 @@ void tty_write_unlock(struct tty_struct *tty)
  	wake_up_interruptible_poll(&tty->write_wait, EPOLLOUT);
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * A message from the kernel on a terminal (the Mac Plus: "Out of memory"
 + * on a stopped program's terminal, mm/oom_kill.c). Upstream had this once;
@@ -6541,7 +6597,7 @@ index 1a6c8a1bc..68b04dc89 100644
  {
  	if (!mutex_trylock(&tty->atomic_write_lock)) {
 diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
-index 49a140b49..51149a6c1 100644
+index 49a140b49..7b4020bc8 100644
 --- a/drivers/tty/vt/vt.c
 +++ b/drivers/tty/vt/vt.c
 @@ -3965,7 +3965,11 @@ int __init vty_init(const struct file_operations *console_fops)
@@ -6550,7 +6606,7 @@ index 49a140b49..51149a6c1 100644
  	console_driver = tty_alloc_driver(MAX_NR_CONSOLES, TTY_DRIVER_REAL_RAW |
 -			TTY_DRIVER_RESET_TERMIOS);
 +			TTY_DRIVER_RESET_TERMIOS
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +			| TTY_DRIVER_DYNAMIC_DEV	/* (devices: below) */
 +#endif
 +			);
@@ -6561,7 +6617,7 @@ index 49a140b49..51149a6c1 100644
  	tty_set_operations(console_driver, &con_ops);
  	if (tty_register_driver(console_driver))
  		panic("Couldn't register console driver\n");
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/*
 +	 * Mac Plus: /dev/tty1 and tty2, not all 63 -- each a device, its
 +	 * name and a devtmpfs inode and dentry, ~1 KB of ~1 MB, for consoles
@@ -6578,7 +6634,7 @@ index 49a140b49..51149a6c1 100644
  	console_map_init();
  	return 0;
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
-index e8cd8cb76..8d9e43c6e 100644
+index e8cd8cb76..28aa39d32 100644
 --- a/drivers/video/fbdev/Kconfig
 +++ b/drivers/video/fbdev/Kconfig
 @@ -1655,6 +1655,14 @@ config FB_SH7760
@@ -6586,8 +6642,8 @@ index e8cd8cb76..8d9e43c6e 100644
  	  panels <= 320 pixel horizontal resolution.
  
 +config FB_MACPLUS
-+	bool "Macintosh Plus built-in screen"
-+	depends on FB=y && MACPLUS
++	bool "Macintosh Plus (or Lisa) built-in screen"
++	depends on FB=y && (MACPLUS || LISA)
 +	select FB_SYSMEM_HELPERS
 +	select FB_PROVIDE_GET_FB_UNMAPPED_AREA
 +	help
@@ -6726,21 +6782,36 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..2217f53d9
+index 000000000..56d18bc51
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,261 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
 + * 512 x 342, 1 bit per pixel (1 = black), 64 bytes per row, in main RAM
 + * just below the top of memory. The video hardware scans it continuously,
-+ * so all we do is describe it.
++ * so all we do is describe it. The Lisa's (CONFIG_LISA) is the same kind:
++ * 720 x 364, 90 bytes a row.
 + */
 +#include <linux/kernel.h>
 +#include <linux/module.h>
 +#include <linux/platform_device.h>
++#ifdef CONFIG_LISA
++#include <asm/lisa.h>
++#define SCR_W		LISA_SCREEN_W
++#define SCR_H		LISA_SCREEN_H
++#define SCR_STRIDE	LISA_SCREEN_STRIDE
++#define SCR_NAME	"Lisa"
++#define screen_console_stop	lisa_screen_console_stop
++#else
 +#include <asm/macplus.h>
++#define SCR_W		512
++#define SCR_H		342
++#define SCR_STRIDE	64
++#define SCR_NAME	"Mac Plus"
++#define screen_console_stop	macplus_screen_console_stop
++#endif
 +#include <linux/fb.h>
 +#include <linux/init.h>
 +#include <linux/string.h>
@@ -6749,15 +6820,15 @@ index 000000000..2217f53d9
 +	.id		= "macplus",
 +	.type		= FB_TYPE_PACKED_PIXELS,
 +	.visual		= FB_VISUAL_MONO01,
-+	.line_length	= 64,
++	.line_length	= SCR_STRIDE,
 +	.accel		= FB_ACCEL_NONE,
 +};
 +
 +static const struct fb_var_screeninfo macplusfb_var = {
-+	.xres		= 512,
-+	.yres		= 342,
-+	.xres_virtual	= 512,
-+	.yres_virtual	= 342,
++	.xres		= SCR_W,
++	.yres		= SCR_H,
++	.xres_virtual	= SCR_W,
++	.yres_virtual	= SCR_H,
 +	.bits_per_pixel	= 1,
 +	.red		= { 0, 1, 0 },
 +	.green		= { 0, 1, 0 },
@@ -6770,7 +6841,7 @@ index 000000000..2217f53d9
 +static int macplusfb_check_var(struct fb_var_screeninfo *var,
 +			       struct fb_info *info)
 +{
-+	if (var->xres != 512 || var->yres != 342 || var->bits_per_pixel != 1)
++	if (var->xres != SCR_W || var->yres != SCR_H || var->bits_per_pixel != 1)
 +		return -EINVAL;
 +	*var = info->var;
 +	return 0;
@@ -6838,15 +6909,15 @@ index 000000000..2217f53d9
 +{
 +	unsigned int y, pitch = (image->width + 7) / 8, bit = image->dx & 7;
 +	u8 fgm = (image->fg_color & 1) ? 0xff : 0, bgm = (image->bg_color & 1) ? 0xff : 0;
-+	u8 *d = (u8 *)info->screen_buffer + image->dy * 64 + image->dx / 8;
++	u8 *d = (u8 *)info->screen_buffer + image->dy * SCR_STRIDE + image->dx / 8;
 +	const u8 *s = (const u8 *)image->data;
 +
-+	if (image->depth != 1 || image->dx + image->width > 512 ||
-+	    image->dy + image->height > 342) {
++	if (image->depth != 1 || image->dx + image->width > SCR_W ||
++	    image->dy + image->height > SCR_H) {
 +		sys_imageblit(info, image);
 +		return;
 +	}
-+	for (y = 0; y < image->height; y++, d += 64, s += pitch)
++	for (y = 0; y < image->height; y++, d += SCR_STRIDE, s += pitch)
 +		mono_bits(d, bit, s, image->width, fgm, bgm);
 +}
 +
@@ -6875,8 +6946,8 @@ index 000000000..2217f53d9
 +	unsigned int x0 = a->dx / 8, xe = (a->dx + a->width) / 8, y;
 +	u8 lm = 0xff >> (a->dx & 7), rm = (u8)(0xff << (8 - ((a->dx + a->width) & 7)));
 +
-+	if (a->dx != a->sx || !a->width || a->dx + a->width > 512 ||
-+	    a->sy + a->height > 342 || a->dy + a->height > 342) {
++	if (a->dx != a->sx || !a->width || a->dx + a->width > SCR_W ||
++	    a->sy + a->height > SCR_H || a->dy + a->height > SCR_H) {
 +		sys_copyarea(info, a);	/* (moving sideways: not the console's) */
 +		return;
 +	}
@@ -6885,17 +6956,19 @@ index 000000000..2217f53d9
 +	 * pixels short of the right edge, on a strip it never draws in (black
 +	 * from the start), so its rows count as whole too.
 +	 */
-+	if (a->dx == 0 && a->width >= 510) {
-+		if (a->dy < a->sy)
-+			rows_up(base + a->dy * 64, base + a->sy * 64, a->height * 64);
++	if (a->dx == 0 && a->width >= SCR_W - 2) {
++		unsigned int n = a->height * SCR_STRIDE;
++
++		if (a->dy < a->sy && !(n % 32))
++			rows_up(base + a->dy * SCR_STRIDE, base + a->sy * SCR_STRIDE, n);
 +		else
-+			memmove(base + a->dy * 64, base + a->sy * 64, a->height * 64);
++			memmove(base + a->dy * SCR_STRIDE, base + a->sy * SCR_STRIDE, n);
 +		return;
 +	}
 +	for (y = 0; y < a->height; y++) {
 +		/* top down when moving up, else bottom up (they may overlap) */
 +		unsigned int r = a->dy <= a->sy ? y : a->height - 1 - y, i = x0;
-+		u8 *d = base + (a->dy + r) * 64, *s = base + (a->sy + r) * 64, m;
++		u8 *d = base + (a->dy + r) * SCR_STRIDE, *s = base + (a->sy + r) * SCR_STRIDE, m;
 +
 +		if (x0 == xe) {		/* all within one byte */
 +			m = lm & rm;
@@ -6949,21 +7022,21 @@ index 000000000..2217f53d9
 +	info->flags = FBINFO_VIRTFB | FBINFO_READS_FAST;
 +	info->screen_buffer = (void *)res->start;	/* no MMU: physical = virtual */
 +
-+	macplus_screen_console_stop();	/* fbcon takes the screen from here */
++	screen_console_stop();	/* fbcon takes the screen from here */
 +	/*
 +	 * Start from all black: fbcon's text grid (85x31 of 6x11) leaves a
 +	 * 2-pixel strip on the right and a row at the bottom that it never
 +	 * draws over, which would otherwise keep the early console's white.
 +	 */
-+	memset(info->screen_buffer, 0xff, 342 * 64);
++	memset(info->screen_buffer, 0xff, SCR_H * SCR_STRIDE);
 +	ret = register_framebuffer(info);
 +	if (ret) {
 +		framebuffer_release(info);
 +		return ret;
 +	}
 +	platform_set_drvdata(pdev, info);
-+	fb_info(info, "Mac Plus screen, 512x342 mono at 0x%lx\n",
-+		info->fix.smem_start);
++	fb_info(info, SCR_NAME " screen, %dx%d mono at 0x%lx\n",
++		SCR_W, SCR_H, info->fix.smem_start);
 +	return 0;
 +}
 +
@@ -7046,14 +7119,14 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
 diff --git a/fs/pipe.c b/fs/pipe.c
-index 61806a013..217aae04b 100644
+index 61806a013..fa0e51749 100644
 --- a/fs/pipe.c
 +++ b/fs/pipe.c
 @@ -111,6 +111,34 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
  	pipe_lock(pipe2);
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * The Mac Plus keeps no pages in each pipe (PIPE_PREALLOC_KEEP 0: memory),
 + * but one spare page for all of them: with one CPU, a message is mostly
@@ -7133,7 +7206,7 @@ index 61806a013..217aae04b 100644
  fifo_pipe_read(struct kiocb *iocb, struct iov_iter *to)
  {
  	int ret = anon_pipe_read(iocb, to);
-+#ifndef CONFIG_MACPLUS
++#ifndef CONFIG_NUGGET
 +	/*
 +	 * (Mac Plus: a FIFO's times aren't kept. Nano-X talks over FIFOs, two
 +	 * reads and writes a key typed, and each stamp is 64-bit time math
@@ -7150,7 +7223,7 @@ index 61806a013..217aae04b 100644
  {
  	int ret = anon_pipe_write(iocb, from);
 -	if (ret > 0) {
-+	if (!IS_ENABLED(CONFIG_MACPLUS) && ret > 0) {	/* (see fifo_pipe_read) */
++	if (!IS_ENABLED(CONFIG_NUGGET) && ret > 0) {	/* (see fifo_pipe_read) */
  		struct file *filp = iocb->ki_filp;
  		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
  			int err = file_update_time(filp);
@@ -7168,14 +7241,14 @@ index e90df22bd..f6bfa75ee 100644
  				 unsigned long pos, size_t maxlen);
  extern int romfs_dev_strcmp(struct super_block *sb, unsigned long pos,
 diff --git a/fs/romfs/storage.c b/fs/romfs/storage.c
-index b57b3ffcb..c7bd81aed 100644
+index b57b3ffcb..652932ca6 100644
 --- a/fs/romfs/storage.c
 +++ b/fs/romfs/storage.c
 @@ -17,15 +17,47 @@
  #ifdef CONFIG_ROMFS_ON_MTD
  #define ROMFS_MTD_READ(sb, ...) mtd_read((sb)->s_mtd, ##__VA_ARGS__)
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * The Mac Plus: the root romfs is in RAM (the uclinux MTD map), so where
 + * the MTD lets it be pointed at, read it there -- not a header, a name's
@@ -7304,14 +7377,14 @@ index 7f783d617..274b4e585 100644
  		/* depending on MBZ for sock/fifos */
  		nextfh = be32_to_cpu(ri.spec);
 diff --git a/include/linux/pipe_fs_i.h b/include/linux/pipe_fs_i.h
-index 640293028..50a79406a 100644
+index 640293028..7e48f7e10 100644
 --- a/include/linux/pipe_fs_i.h
 +++ b/include/linux/pipe_fs_i.h
 @@ -14,8 +14,19 @@
  #define PIPE_BUF_FLAG_LOSS	0x40	/* Message loss happened after this buffer */
  #endif
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * The Mac Plus (4 MB): pipes carry the desktop's requests, two to each
 + * program, and an idle pipe holding pages it isn't using costs memory the
@@ -7387,7 +7460,7 @@ index 9076483c9..83f23e609 100644
  
  #endif /* __VDSO_UNALIGNED_H */
 diff --git a/kernel/sched/deadline.c b/kernel/sched/deadline.c
-index 0663c00c4..39ab91e04 100644
+index 0663c00c4..9ec7cdd0f 100644
 --- a/kernel/sched/deadline.c
 +++ b/kernel/sched/deadline.c
 @@ -1845,6 +1845,15 @@ void sched_init_dl_servers(void)
@@ -7400,21 +7473,21 @@ index 0663c00c4..39ab91e04 100644
 +	 * (64-bit division and all), ~30% of a tick, 15% of the CPU even
 +	 * when idle. Unset (not a dl_server), it never starts.
 +	 */
-+	if (IS_ENABLED(CONFIG_MACPLUS))
++	if (IS_ENABLED(CONFIG_NUGGET))
 +		return;
 +
  	for_each_online_cpu(cpu) {
  		u64 runtime =  50 * NSEC_PER_MSEC;
  		u64 period = 1000 * NSEC_PER_MSEC;
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 913630c0b..a0da5b728 100644
+index 913630c0b..81b1dd798 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
 @@ -82,8 +82,20 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
   *
   * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
   */
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * Mac Plus (7.8 MHz 68000, HZ=50): a context switch plus the tick it
 + * delays takes longer than one 20 ms tick. With a sub-tick slice every
@@ -7444,7 +7517,7 @@ index 913630c0b..a0da5b728 100644
 + */
 +static __always_inline s64 mul_s64_ul(s64 key, unsigned long w)
 +{
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/* nice 0 is 1024, and one to three of them the usual sums: shifts */
 +	if (w == 1024)
 +		return (s64)((u64)key << 10);
@@ -7526,7 +7599,7 @@ index 913630c0b..a0da5b728 100644
 +	u64 now;
  	int decayed;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/*
 +	 * Mac Plus: one CPU, no cpufreq, no group scheduling: nothing here
 +	 * uses the load averages (EEVDF itself goes by weight), and keeping
@@ -7546,7 +7619,7 @@ index 913630c0b..a0da5b728 100644
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
 diff --git a/kernel/time/timekeeping.c b/kernel/time/timekeeping.c
-index cae3e51ea..be916cfed 100644
+index cae3e51ea..496585058 100644
 --- a/kernel/time/timekeeping.c
 +++ b/kernel/time/timekeeping.c
 @@ -843,8 +843,15 @@ static void timekeeping_update_from_shadow(struct tk_data *tkd, unsigned int act
@@ -7560,7 +7633,7 @@ index cae3e51ea..be916cfed 100644
 +		 * are dropped as unused -- and the four copies a tick were a
 +		 * tenth of it. Something that reads them would need this back.)
 +		 */
-+		if (!IS_ENABLED(CONFIG_MACPLUS)) {
++		if (!IS_ENABLED(CONFIG_NUGGET)) {
 +			update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
 +			update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
 +		}
@@ -7568,14 +7641,14 @@ index cae3e51ea..be916cfed 100644
  		vdso_time_update_aux(tk);
  	}
 diff --git a/kernel/workqueue.c b/kernel/workqueue.c
-index c1cb328bc..3e0659b9b 100644
+index c1cb328bc..f76c1852a 100644
 --- a/kernel/workqueue.c
 +++ b/kernel/workqueue.c
 @@ -110,7 +110,11 @@ enum wq_internal_consts {
  	BUSY_WORKER_HASH_ORDER	= 6,		/* 64 pointers */
  
  	MAX_IDLE_WORKERS_RATIO	= 4,		/* 1/4 of busy can be idle */
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	IDLE_WORKER_TIMEOUT	= 30 * HZ,	/* (Mac Plus: their memory back sooner) */
 +#else
  	IDLE_WORKER_TIMEOUT	= 300 * HZ,	/* keep idle ones for 5 mins */
@@ -7587,7 +7660,7 @@ index c1cb328bc..3e0659b9b 100644
  	int nr_idle = pool->nr_idle + managing; /* manager is considered idle */
  	int nr_busy = pool->nr_workers - nr_idle;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/* Mac Plus: an idle worker is a thread, ~11 KB of ~1 MB: keep one */
 +	return nr_idle > 1 && (nr_idle - 1) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
 +#else
@@ -7600,7 +7673,7 @@ index c1cb328bc..3e0659b9b 100644
  
  	if (!(wq->flags & WQ_MEM_RECLAIM))
  		return 0;
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/*
 +	 * Mac Plus: no rescuers. Each is a thread (an 8 KB stack and more) of
 +	 * the 1 MB or so programs get, idle for good: nothing is written back
@@ -7616,7 +7689,7 @@ index c1cb328bc..3e0659b9b 100644
  			return NULL;
  	}
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/* Mac Plus: one CPU, no latency to win: high priority work goes to
 +	 * the normal pool, and the high priority pool needs no thread */
 +	if (!(flags & WQ_BH))
@@ -7630,7 +7703,7 @@ index c1cb328bc..3e0659b9b 100644
  	for_each_online_cpu(cpu) {
  		for_each_cpu_worker_pool(pool, cpu) {
  			pool->flags &= ~POOL_DISASSOCIATED;
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +			if (pool->attrs->nice < 0)	/* unused: see __alloc_workqueue */
 +				continue;
 +#endif
@@ -7638,14 +7711,14 @@ index c1cb328bc..3e0659b9b 100644
  		}
  	}
 diff --git a/lib/rhashtable.c b/lib/rhashtable.c
-index 6362896e4..dd472ebdb 100644
+index 6362896e4..0040b82e5 100644
 --- a/lib/rhashtable.c
 +++ b/lib/rhashtable.c
 @@ -28,7 +28,13 @@
  #include <linux/export.h>
  #include <linux/workqueue.h>
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/* Mac Plus: tables start at 4 buckets and grow -- netlink's 32 (one a
 + * protocol, nearly all unused) were 17 KB of the ~1 MB at 64 */
 +#define HASH_DEFAULT_SIZE	4UL
@@ -7656,14 +7729,14 @@ index 6362896e4..dd472ebdb 100644
  
  union nested_table {
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..842cf5a1a 100644
+index 6e0f9c7da..f1c9e4c48 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -956,7 +956,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/*
 +	 * The Mac Plus: do_mmap holds nommu_region_sem here, and a process
 +	 * the out-of-memory killer stops needs it to exit (delete_vma): an
@@ -7680,14 +7753,14 @@ index 6e0f9c7da..842cf5a1a 100644
  		goto enomem;
  
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
-index 5f372f6e2..1521883e6 100644
+index 5f372f6e2..f227d8faa 100644
 --- a/mm/oom_kill.c
 +++ b/mm/oom_kill.c
 @@ -909,6 +909,64 @@ static bool task_will_free_mem(struct task_struct *task)
  	return ret;
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +/*
 + * The Mac Plus: say so on the stopped program's terminal (nxterm's, a
 + * serial line), where its user is looking -- otherwise a command just
@@ -7757,14 +7830,14 @@ index 5f372f6e2..1521883e6 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..e99ae402b 100644
+index 8714425ff..541f35c53 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -6773,6 +6773,15 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_NUGGET
 +	/*
 +	 * Mac Plus: about 1.3 MB to share. The usual floor of 128 KB kept a
 +	 * tenth of it in reserve and had kswapd reclaiming (to no end, with
@@ -7777,14 +7850,14 @@ index 8714425ff..e99ae402b 100644
  		min_free_kbytes = clamp(new_min_free_kbytes, 128, 262144);
  	else
 diff --git a/mm/slub.c b/mm/slub.c
-index 544cff397..83a52101c 100644
+index 544cff397..946373d3f 100644
 --- a/mm/slub.c
 +++ b/mm/slub.c
 @@ -283,6 +283,15 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
   * sort the partial list by the number of objects in use.
   */
  #define MAX_PARTIAL 10
-+#elif defined(CONFIG_MACPLUS)
++#elif defined(CONFIG_NUGGET)
 +/*
 + * Mac Plus: keep a cache's last slab when it empties (the free path counts
 + * the slab itself among the partial ones, hence 2). With none kept, steady
@@ -7797,14 +7870,14 @@ index 544cff397..83a52101c 100644
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
 diff --git a/net/ipv4/tcp_metrics.c b/net/ipv4/tcp_metrics.c
-index dc0c081fc..c1f2bb92d 100644
+index dc0c081fc..b0f221a4f 100644
 --- a/net/ipv4/tcp_metrics.c
 +++ b/net/ipv4/tcp_metrics.c
 @@ -1022,6 +1022,8 @@ static void __init tcp_metrics_hash_alloc(void)
  	if (!slots) {
  		if (totalram_pages() >= 128 * 1024)
  			slots = 16 * 1024;
-+		else if (IS_ENABLED(CONFIG_MACPLUS))
++		else if (IS_ENABLED(CONFIG_NUGGET))
 +			slots = 16;	/* Mac Plus: 64 bytes, not 32 KB */
  		else
  			slots = 8 * 1024;

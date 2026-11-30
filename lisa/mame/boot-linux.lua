@@ -62,3 +62,77 @@ end
 
 -- screenshots too (LISA_SHOTS)
 dofile("shot.lua")
+
+-- LISA_TYPE_AT=seconds LISA_TYPE=text: type it on the Lisa's keyboard
+-- (MAME's natural keyboard; \n is Return)
+local type_at = tonumber(os.getenv("LISA_TYPE_AT") or "0")
+local type_text = os.getenv("LISA_TYPE")
+if type_text and type_at > 0 then
+	local typed = false
+	lisa_type_sub = emu.add_machine_frame_notifier(function()
+		if not typed and manager.machine.time.seconds >= type_at then
+			typed = true
+			manager.machine.natkeyboard:post(type_text:gsub("\\n", "\n"))
+			print("[boot-linux] typed")
+		end
+	end)
+end
+
+-- LISA_VIALOG=file (from LISA_VIALOG_AT seconds): every access to the
+-- keyboard VIA (I/O space 0xDD80-0xDD9F), with the time
+local vialog = os.getenv("LISA_VIALOG")
+if vialog then
+	local out = assert(io.open(vialog, "w"))
+	out:setvbuf("line")
+	local from = tonumber(os.getenv("LISA_VIALOG_AT") or "0")
+	local io_space = manager.machine.devices[":mmu"].spaces["io"]
+	local function t() return manager.machine.time:as_double() end
+	lisa_via_rtap = io_space:install_read_tap(0xdd80, 0xdd9f, "via0-r", function(off, data, mask)
+		if t() >= from then out:write(string.format("%.4f R %02x %04x\n", t(), (off - 0xdd80) // 2, data)) end
+	end)
+	lisa_via_wtap = io_space:install_write_tap(0xdd80, 0xdd9f, "via0-w", function(off, data, mask)
+		if t() >= from then out:write(string.format("%.4f W %02x %04x\n", t(), (off - 0xdd80) // 2, data)) end
+	end)
+end
+
+-- LISA_KEYS_AT=seconds LISA_KEYS=text: type it key by key on the emulated
+-- keyboard matrix (each key held ~0.15 s, ~0.3 s apart; \n is Return),
+-- slower and surer than the natural keyboard
+local keys_at = tonumber(os.getenv("LISA_KEYS_AT") or "0")
+local keys_text = os.getenv("LISA_KEYS")
+if keys_text and keys_at > 0 then
+	keys_text = keys_text:gsub("\\n", "\n")
+	local fields, shifted = {}, {}
+	for _, port in pairs(manager.machine.ioport.ports) do
+		for name, f in pairs(port.fields) do
+			local a, b = name:match("^(.)  (.)$")
+			if a then
+				fields[a] = f
+				fields[b] = f
+				shifted[b] = (a ~= b)
+			elseif name == "Space" then fields[" "] = f
+			elseif name == "Return" then fields["\n"] = f
+			elseif name == "Shift" then fields.shift = f
+			end
+		end
+	end
+	-- (MAME's labels for L and M are swapped)
+	fields["l"], fields["m"], fields["L"], fields["M"] = fields["m"], fields["l"], fields["M"], fields["L"]
+	local i, phase, next_t, held = 1, 0, keys_at, nil
+	lisa_keys_sub = emu.add_machine_frame_notifier(function()
+		local now = manager.machine.time:as_double()
+		if i > #keys_text or now < next_t then return end
+		local c = keys_text:sub(i, i)
+		local f = fields[c]
+		if not f then i = i + 1 return end
+		if phase == 0 then
+			if shifted[c] then fields.shift:set_value(1) end
+			f:set_value(1)
+			phase, next_t = 1, now + 0.15
+		else
+			f:set_value(0)
+			if shifted[c] then fields.shift:set_value(0) end
+			phase, next_t, i = 0, now + 0.3, i + 1
+		end
+	end)
+end
