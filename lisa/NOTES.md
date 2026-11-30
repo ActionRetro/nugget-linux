@@ -430,7 +430,49 @@ MAME: its fdc_ram (nvram/lisa210) is saved at exit, and one saved with the
 floppy controller mid-command ($87/$88 rather than $85/$CC) stopped the
 ROM finding the ProFile on the next run ("Startup from" menu). Delete it.
 
-Next: each process its own context map (the others' memory out of reach).
+### Windows (2026-11-30): each process sees only its own memory (the real Lisa too)
+
 Memory a program gets is scattered among the kernel's in the 128 KB
-segments, so that needs programs' memory gathered into segments of its
-own (or windows: their memory mapped where the kernel decides).
+segments (uClibc's malloc grows its heap by small mmaps), so with RAM where
+it is, a segment can't show one process's memory without its neighbours'.
+So each private mapping (do_mmap_private in mm/nommu.c: a program's data
+and stack, each heap block, a copy of a file) is shown to its process
+through a window: logical segments from $200000 (past the RAM) to the I/O
+space, one per 128 KB of the mapping, onto where it is in RAM. The vma has
+the window's address (what the process sees), the region the memory's.
+Context 1 is then only the romfs (read-only, where it is: XIP code, whose
+addresses are in the programs) and the current process's windows; the
+kernel's context 0 has the same windows (copy_to_user and the rest work
+on the process's addresses), and all of RAM as before.
+
+- mmu.c: the windows of each mm (mm->context.lisa: a table of its 110
+  segments, 440 bytes), lisa_window_map/unmap/resize, and lisa_switch_mm
+  (switch_mm and activate_mm, asm/mmu_context.h) loading the next
+  process's into both contexts and clearing what's left of the last's
+  (lisa_mmu_load: a run of segments, from the setup-mode code at $4000).
+  destroy_context frees the table.
+- mm/nommu.c: the window made in do_mmap_private (and for a shared copy),
+  dropped in delete_vma; access_remote_vm (ps's /proc/N/cmdline) and gup
+  find the memory through nommu_vma_phys (mm/internal.h); a window can't
+  be partly unmapped (uClibc unmaps whole blocks; it'd be EINVAL), and
+  mremap resizes it in place.
+- Direct mappings (the romfs's XIP code) stay where they are. A shared
+  mapping of a ramfs file would be too, and out of reach (nothing does).
+- `lisa_mmu=off` on the kernel's command line leaves user programs in
+  context 0, with everything, as without an MMU.
+
+`test/mmu.sh` in MAME: the vectors, the kernel, RAM ($180000, $1C0000:
+other programs' memory), the screen, the I/O space, a window it doesn't
+have, and writes to the romfs (its own code too) are killed; its own stack
+($201F32: a window) and romfs reads aren't; ps and pipelines work. Against
+lisa_mmu=off: the same memory free after 20 programs (both 8 KB down: the
+kernel's caches), and a pipeline of 400 64-byte blocks (a switch each) as
+fast (10.5 s, 10.7 s off): reloading windows doesn't show. 216 KB
+available at the prompt (220 without windows). The real Lisa gave the same
+table.
+
+Not yet: a system call given a pointer outside the caller's windows (into
+the kernel) is still followed (access_ok is always true without an MMU):
+next, access_ok checking the windows (and the romfs, for reading). Then,
+as programs' memory is only seen through windows, the kernel can move it:
+compaction against fragmentation, and swap of whole processes.

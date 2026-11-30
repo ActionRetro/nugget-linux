@@ -854,14 +854,15 @@ index 000000000..a44cc5fef
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..29de91451
+index 000000000..a63983874
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,541 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
-+ * for user programs (context 1), which keeps them out of the kernel.
++ * for user programs (context 1), where each process sees only its own
++ * memory (through windows, below) and the romfs.
 + *
 + * Four contexts, each 128 segments of 128 KB (the 68000's 16 MB).
 + * Supervisor mode always uses context 0; user mode the one the SEG1/SEG2
@@ -886,6 +887,9 @@ index 000000000..29de91451
 +#include <linux/init.h>
 +#include <linux/gfp.h>
 +#include <linux/mm.h>
++#include <linux/slab.h>
++#include <linux/sizes.h>
++#include <asm/lisa_mmu.h>
 +#include <asm/sections.h>
 +#include <asm/lisa.h>
 +
@@ -973,6 +977,39 @@ index 000000000..29de91451
 +	"	move.w	(%sp)+, %sr\n"
 +	"	rts\n"
 +
++	/* void lisa_mmu_load(int ctx, int seg, const u32 *v, int n): n
++	 * segments from seg, from v (SLR << 16 | SOR; 0, or v NULL: invalid) */
++	"	.globl	lisa_mmu_load\n"
++	"lisa_mmu_load:\n"
++	"	movem.l	%d2-%d3, -(%sp)\n"
++	"	move.w	%sr, -(%sp)\n"		/* the arguments from 14(%sp) */
++	"	ori.w	#0x0700, %sr\n"
++	"	move.l	14(%sp), %d0\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	move.l	18(%sp), %d1\n"
++	"	bsr.w	lisa_mmu_reg\n"
++	"	move.l	22(%sp), %a1\n"
++	"	move.l	26(%sp), %d2\n"
++	"	move.l	#0x20000, %d3\n"
++	"	bra.s	4f\n"
++	"1:	move.l	%a1, %d0\n"
++	"	beq.s	2f\n"
++	"	move.l	(%a1)+, %d0\n"		/* (outside setup mode) */
++	"	bne.s	3f\n"
++	"2:	move.l	#0x0c000000, %d0\n"	/* invalid */
++	"3:	tst.b	0xfce010\n"		/* setup on: no stack */
++	"	move.w	%d0, 8(%a0)\n"
++	"	swap	%d0\n"
++	"	move.w	%d0, (%a0)\n"
++	"	tst.b	0xfce012\n"		/* setup off */
++	"	add.l	%d3, %a0\n"
++	"4:	dbra	%d2, 1b\n"
++	"	move.l	lisa_mmu_uctx, %d0\n"
++	"	bsr.w	lisa_mmu_ctx\n"
++	"	move.w	(%sp)+, %sr\n"
++	"	movem.l	(%sp)+, %d2-%d3\n"
++	"	rts\n"
++
 +	"	.globl	lisa_mmu_use\n"
 +	"lisa_mmu_use:\n"
 +	"	move.l	4(%sp), %d0\n"
@@ -985,6 +1022,7 @@ index 000000000..29de91451
 +u32 lisa_mmu_get(int ctx, int seg);
 +void lisa_mmu_set(int ctx, int seg, u32 slr_sor);
 +void lisa_mmu_use(int ctx);
++void lisa_mmu_load(int ctx, int seg, const u32 *v, int n);
 +
 +#define SEG(slr, sor)	((u32)(slr) << 16 | (sor))
 +
@@ -1093,28 +1131,16 @@ index 000000000..29de91451
 +}
 +
 +/*
-+ * Context 1, where user programs run: RAM where it is (as everywhere
-+ * without an MMU), but only what's theirs to touch --
-+ *   - not the vectors, the kernel's code or its data (up to __init_begin:
-+ *     the init pages after are freed, and may be a program's)
-+ *   - the romfs (BusyBox runs in place there) read-only
-+ *   - not the screen
-+ *   - nothing else (the I/O space, the ROM)
++ * Context 1, where user programs run: only what's theirs to touch -- the
++ * romfs, read-only (BusyBox runs in place there), where it is, and the
++ * current process's windows (below). Not the vectors, the kernel, the rest
++ * of RAM, the screen, the I/O space or the ROM.
 + * A segment can only reach its start (an ordinary segment) or its end (a
-+ * stack segment), with one mode: a segment with two kinds of page in it
-+ * (where the kernel's data meets the freed init pages, or the romfs the
-+ * RAM) is read-write, for what programs have there. So the BSS, and the
-+ * ends of the romfs, are still in their reach.
++ * stack segment): the romfs's first and last fit, as it's one run.
 + */
-+static int __init page_level(unsigned long a)	/* 0 none, 1 RO, 2 RW */
++static int __init page_level(unsigned long a)	/* 0 none, 1 RO */
 +{
-+	unsigned long top = min_t(unsigned long, _ramend, LISA_SCREEN_ADDR);
-+
-+	if (a < (unsigned long)__init_begin || a + 512 > top)
-+		return 0;
-+	if (a >= (unsigned long)__bss_stop && a + 512 <= _ramstart)
-+		return 1;
-+	return 2;
++	return a < _ramstart && a + 512 > (unsigned long)__bss_stop;
 +}
 +
 +static u32 __init user_seg(int seg)
@@ -1122,7 +1148,7 @@ index 000000000..29de91451
 +	int pg, lo = -1, hi = 0, level = 0;
 +
 +	for (pg = 0; seg < RAM_SEGS && pg < SEG_PAGES; pg++) {
-+		int l = page_level((seg << 17) + pg * 512);
++		int l = page_level((seg << 17) + pg * 512);	/* (no RW yet) */
 +
 +		if (l) {
 +			if (lo < 0)
@@ -1136,6 +1162,173 @@ index 000000000..29de91451
 +	if (lo == 0)
 +		return SEG(slr_ordinary(level == 2 ? MODE_RW : MODE_RO, hi), seg << 8);
 +	return SEG(slr_stack(level == 2 ? MODE_RW_STACK : MODE_RO_STACK, lo), seg << 8);
++}
++
++/*
++ * The windows: each private mapping of a process (do_mmap_private in
++ * mm/nommu.c: its data and stack, its heap, a copy of a file) is shown to
++ * it at a logical address of its own, from segment WIN_FIRST: one segment
++ * per 128 KB of it, onto where it is in RAM. Only the current process's
++ * are there, in context 1 (its own) and 0 (the kernel's: copy_to_user and
++ * the rest use the same addresses). So a process reaches its memory, the
++ * romfs, and nothing else; and its memory could be moved (its windows
++ * moved with it) without it knowing.
++ */
++#define WIN_FIRST	0x10		/* logical 0x200000: past the RAM */
++#define WIN_SEGS	(0x7e - WIN_FIRST)	/* to the I/O space */
++
++struct lisa_windows {
++	u32 seg[WIN_SEGS];		/* 0: free */
++	int hi;				/* the segments in use are below */
++};
++
++static bool windows_on;
++static struct mm_struct *installed;	/* whose windows are in the MMU */
++static int hw_hi;			/* what may be valid there is below */
++
++/* segments i.. of the windows, in both contexts (v NULL: invalid) */
++static void hw_load(int i, const u32 *v, int n)
++{
++	lisa_mmu_load(0, WIN_FIRST + i, v, n);
++	lisa_mmu_load(1, WIN_FIRST + i, v, n);
++	if (v && i + n > hw_hi)
++		hw_hi = i + n;
++}
++
++static void win_set(struct lisa_windows *w, int i, unsigned long phys,
++		    unsigned long len, bool write)
++{
++	int k;
++
++	for (k = 0; len; k++) {
++		unsigned long part = min_t(unsigned long, len, SZ_128K);
++
++		w->seg[i + k] = SEG((write ? MODE_RW : MODE_RO) << 8 |
++				    ((0x100 - part / 512) & 0xff),
++				    (phys + k * SZ_128K) >> 9);
++		len -= part;
++	}
++	w->hi = max(w->hi, i + k);
++}
++
++static void win_clear(struct lisa_windows *w, int i, int n)
++{
++	memset(&w->seg[i], 0, n * sizeof(u32));
++	while (w->hi && !w->seg[w->hi - 1])
++		w->hi--;
++}
++
++static bool win_free(struct lisa_windows *w, int i, int n)
++{
++	if (i < 0 || i + n > WIN_SEGS)
++		return false;
++	while (n--)
++		if (w->seg[i++])
++			return false;
++	return true;
++}
++
++unsigned long lisa_window_map(struct mm_struct *mm, unsigned long phys,
++			      unsigned long len, bool write)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	int n = DIV_ROUND_UP(len, SZ_128K), i;
++	unsigned long flags;
++
++	if (!windows_on)
++		return phys;
++	if (!w) {
++		w = kzalloc(sizeof(*w), GFP_KERNEL);
++		if (!w)
++			return 0;
++		mm->context.lisa = w;
++	}
++	for (i = 0; i + n <= WIN_SEGS && !win_free(w, i, n); i++)
++		;
++	if (i + n > WIN_SEGS) {
++		pr_warn_ratelimited("Lisa MMU: %s[%d]: no window free for %lu bytes\n",
++				    current->comm, task_pid_nr(current), len);
++		return 0;
++	}
++	local_irq_save(flags);
++	win_set(w, i, phys, len, write);
++	if (mm == installed)
++		hw_load(i, &w->seg[i], n);
++	local_irq_restore(flags);
++	return (WIN_FIRST + i) << 17;
++}
++
++void lisa_window_unmap(struct mm_struct *mm, unsigned long addr, unsigned long len)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	int i = (addr >> 17) - WIN_FIRST, n = DIV_ROUND_UP(len, SZ_128K);
++	unsigned long flags;
++
++	if (!w || i < 0 || i + n > WIN_SEGS)
++		return;
++	local_irq_save(flags);
++	win_clear(w, i, n);
++	if (mm == installed)
++		hw_load(i, NULL, n);
++	local_irq_restore(flags);
++}
++
++int lisa_window_resize(struct mm_struct *mm, unsigned long addr,
++		       unsigned long old_len, unsigned long len)
++{
++	struct lisa_windows *w = mm->context.lisa;
++	int i = (addr >> 17) - WIN_FIRST;
++	int n_old = DIV_ROUND_UP(old_len, SZ_128K), n = DIV_ROUND_UP(len, SZ_128K);
++	unsigned long flags, phys;
++	bool write;
++
++	if (!w || i < 0 || i + n_old > WIN_SEGS || !w->seg[i])
++		return -EINVAL;
++	if (n > n_old && !win_free(w, i + n_old, n - n_old))
++		return -ENOMEM;
++	phys = (w->seg[i] & 0xfff) << 9;
++	write = SLR_MODE(w->seg[i] >> 16) == MODE_RW;
++	local_irq_save(flags);
++	win_clear(w, i, n_old);
++	win_set(w, i, phys, len, write);
++	if (mm == installed) {
++		hw_load(i, &w->seg[i], n);
++		if (n_old > n)
++			hw_load(i + n, NULL, n_old - n);
++	}
++	local_irq_restore(flags);
++	return 0;
++}
++
++/* (the scheduler's switch_mm, and exec's activate_mm) */
++void lisa_switch_mm(struct mm_struct *next)
++{
++	struct lisa_windows *w;
++	unsigned long flags;
++	int hi, old_hi;
++
++	if (!windows_on || next == installed)
++		return;
++	local_irq_save(flags);
++	w = next ? next->context.lisa : NULL;
++	hi = w ? w->hi : 0;
++	old_hi = hw_hi;
++	if (hi)
++		hw_load(0, w->seg, hi);
++	if (old_hi > hi)
++		hw_load(hi, NULL, old_hi - hi);
++	hw_hi = hi;
++	installed = next;
++	local_irq_restore(flags);
++}
++
++/* an mm freed (its mappings, and their windows, went first) */
++void lisa_destroy_context(struct mm_struct *mm)
++{
++	if (mm == installed)
++		installed = NULL;	/* (hw_hi still says what's there) */
++	kfree(mm->context.lisa);
++	mm->context.lisa = NULL;
 +}
 +
 +static void __init lisa_mmu_print(int ctx)
@@ -1158,6 +1351,16 @@ index 000000000..29de91451
 +		pr_info("%s\n", line);
 +}
 +
++/* lisa_mmu=off: user programs as without an MMU (context 0, everything) */
++static bool lisa_mmu_off __initdata;
++
++static int __init lisa_mmu_param(char *s)
++{
++	lisa_mmu_off = !strcmp(s, "off");
++	return 1;
++}
++__setup("lisa_mmu=", lisa_mmu_param);
++
 +static int __init lisa_mmu_init(void)
 +{
 +	int seg;
@@ -1169,6 +1372,10 @@ index 000000000..29de91451
 +	}
 +	pr_info("Lisa MMU: context 0, the kernel's (segment: SLR SOR):\n");
 +	lisa_mmu_print(0);
++	if (lisa_mmu_off) {
++		pr_info("Lisa MMU: off (lisa_mmu=off): user programs in context 0\n");
++		return 0;
++	}
 +	if (!lisa_mmu_limits()) {
 +		pr_err("Lisa MMU: its limits aren't as expected; user programs stay in context 0\n");
 +		return 0;
@@ -1186,8 +1393,9 @@ index 000000000..29de91451
 +	pr_info("Lisa MMU: context 1, user programs':\n");
 +	lisa_mmu_print(1);
 +	lisa_mmu_use(1);
-+	pr_info("Lisa MMU: user programs run in context 1: the kernel below %px out of their reach, the romfs %px-%08lx read-only\n",
-+		__init_begin, __bss_stop, _ramstart);
++	windows_on = true;
++	pr_info("Lisa MMU: user programs run in context 1: their memory through windows from %08x, the romfs %px-%08lx read-only, nothing else\n",
++		WIN_FIRST << 17, __bss_stop, _ramstart);
 +	return 0;
 +}
 +late_initcall(lisa_mmu_init);
@@ -6230,6 +6438,37 @@ index 000000000..1ce6eebcd
 +#endif
 +
 +#endif /* _ASM_M68K_LISA_H */
+diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
+new file mode 100644
+index 000000000..945185acb
+--- /dev/null
++++ b/arch/m68k/include/asm/lisa_mmu.h
+@@ -0,0 +1,25 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
++ * each private mapping of a process (its data and stack, its heap, ...) is
++ * shown to it through a window, segments of logical addresses from
++ * 0x200000 up that the MMU maps onto where the mapping is in RAM. Only the
++ * current process's windows are there, in the kernel's context too.
++ */
++#ifndef _ASM_M68K_LISA_MMU_H
++#define _ASM_M68K_LISA_MMU_H
++
++struct mm_struct;
++
++/* the address the mapping is to have: a window's, or phys if the MMU isn't
++ * in use; 0 if no window is free */
++unsigned long lisa_window_map(struct mm_struct *mm, unsigned long phys,
++			      unsigned long len, bool write);
++void lisa_window_unmap(struct mm_struct *mm, unsigned long addr, unsigned long len);
++/* the window at addr, to len: 0, or -ENOMEM if it can't grow there */
++int lisa_window_resize(struct mm_struct *mm, unsigned long addr,
++		       unsigned long old_len, unsigned long len);
++void lisa_switch_mm(struct mm_struct *next);
++void lisa_destroy_context(struct mm_struct *mm);
++
++#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
 index 000000000..7287b3ff7
@@ -6643,6 +6882,63 @@ index 000000000..c718f476c
 +}
 +
 +#endif
+diff --git a/arch/m68k/include/asm/mmu.h b/arch/m68k/include/asm/mmu.h
+index e00672425..e3559c40f 100644
+--- a/arch/m68k/include/asm/mmu.h
++++ b/arch/m68k/include/asm/mmu.h
+@@ -5,6 +5,16 @@
+ #ifdef CONFIG_MMU
+ /* Default "unsigned long" context */
+ typedef unsigned long mm_context_t;
++#elif defined(CONFIG_LISA)
++/* asm-generic/mmu.h's, and the windows the Lisa's MMU shows a process
++ * (arch/m68k/68000/lisa/mmu.c) */
++#ifndef __ASSEMBLER__
++struct lisa_windows;
++typedef struct {
++	unsigned long		end_brk;
++	struct lisa_windows	*lisa;
++} mm_context_t;
++#endif
+ #else
+ #include <asm-generic/mmu.h>
+ #endif
+diff --git a/arch/m68k/include/asm/mmu_context.h b/arch/m68k/include/asm/mmu_context.h
+index 141bbdfad..08cfd7e64 100644
+--- a/arch/m68k/include/asm/mmu_context.h
++++ b/arch/m68k/include/asm/mmu_context.h
+@@ -314,6 +314,31 @@ static inline void activate_mm(struct mm_struct *prev_mm,
+ 
+ #include <asm-generic/mmu_context.h>
+ 
++#elif defined(CONFIG_LISA) /* !CONFIG_MMU, the Lisa: its MMU's windows */
++
++#include <asm-generic/mm_hooks.h>
++#include <asm/lisa_mmu.h>
++
++static inline void switch_mm(struct mm_struct *prev, struct mm_struct *next,
++			     struct task_struct *tsk)
++{
++	lisa_switch_mm(next);
++}
++
++#define activate_mm activate_mm
++static inline void activate_mm(struct mm_struct *prev, struct mm_struct *next)
++{
++	lisa_switch_mm(next);
++}
++
++#define destroy_context destroy_context
++static inline void destroy_context(struct mm_struct *mm)
++{
++	lisa_destroy_context(mm);
++}
++
++#include <asm-generic/mmu_context.h>
++
+ #else /* !CONFIG_MMU */
+ 
+ #include <asm-generic/nommu_context.h>
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
 index f5a07a70e..ad7e6e678 100644
 --- a/arch/m68k/kernel/process.c
@@ -8939,11 +9235,79 @@ index 73a26cd5b..fe6cc0516 100644
  #define PAGE_WAIT_TABLE_SIZE (1 << PAGE_WAIT_TABLE_BITS)
  static wait_queue_head_t folio_wait_table[PAGE_WAIT_TABLE_SIZE] __cacheline_aligned;
  
+diff --git a/mm/gup.c b/mm/gup.c
+index 4f58ad22a..2ff95fbcd 100644
+--- a/mm/gup.c
++++ b/mm/gup.c
+@@ -2022,7 +2022,7 @@ static long __get_user_pages_locked(struct mm_struct *mm, unsigned long start,
+ 			break;
+ 
+ 		if (pages) {
+-			pages[i] = virt_to_page((void *)start);
++			pages[i] = virt_to_page((void *)nommu_vma_phys(vma, start));
+ 			if (pages[i])
+ 				get_page(pages[i]);
+ 		}
+diff --git a/mm/internal.h b/mm/internal.h
+index 526ad50e3..ede4e0f6d 100644
+--- a/mm/internal.h
++++ b/mm/internal.h
+@@ -1169,6 +1169,29 @@ static inline void mlock_new_folio(struct folio *folio) { }
+ static inline bool need_mlock_drain(int cpu) { return false; }
+ static inline void mlock_drain_local(void) { }
+ static inline void mlock_drain_remote(int cpu) { }
++
++/*
++ * Where an address in a mapping is in memory: the address itself, but on
++ * the Lisa a private copy is shown to its process through a window of the
++ * MMU (arch/m68k/68000/lisa/mmu.c), and its memory is the region's.
++ */
++static inline unsigned long nommu_vma_phys(struct vm_area_struct *vma,
++					   unsigned long addr)
++{
++#ifdef CONFIG_LISA
++	struct vm_region *r = vma->vm_region;
++
++	if (r && (vma->vm_flags & VM_MAPPED_COPY))
++		return r->vm_start + ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT) +
++		       (addr - vma->vm_start);
++#endif
++	return addr;
++}
++
++static inline bool nommu_vma_windowed(struct vm_area_struct *vma)
++{
++	return nommu_vma_phys(vma, vma->vm_start) != vma->vm_start;
++}
+ #endif /* !CONFIG_MMU */
+ 
+ #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..f1c9e4c48 100644
+index 6e0f9c7da..cb722bd04 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
-@@ -956,7 +956,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -41,6 +41,9 @@
+ #include <asm/tlbflush.h>
+ #include <asm/mmu_context.h>
+ #include "internal.h"
++#ifdef CONFIG_LISA
++#include <asm/lisa_mmu.h>
++#endif
+ 
+ unsigned long highest_memmap_pfn;
+ int heap_stack_gap = 0;
+@@ -618,6 +621,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
+ 	vma_close(vma);
+ 	if (vma->vm_file)
+ 		fput(vma->vm_file);
++#ifdef CONFIG_LISA
++	if (nommu_vma_windowed(vma))
++		lisa_window_unmap(mm, vma->vm_start, vma->vm_end - vma->vm_start);
++#endif
+ 	put_nommu_region(vma->vm_region);
+ 	vm_area_free(vma);
+ }
+@@ -956,7 +963,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
@@ -8963,6 +9327,102 @@ index 6e0f9c7da..f1c9e4c48 100644
  	if (!base)
  		goto enomem;
  
+@@ -990,6 +1009,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 		vma_set_anonymous(vma);
+ 	}
+ 
++#ifdef CONFIG_LISA
++	/* its window: where the process sees it */
++	vma->vm_start = lisa_window_map(current->mm, region->vm_start, len,
++					vma->vm_flags & VM_WRITE);
++	if (!vma->vm_start) {
++		ret = -ENOMEM;
++		goto error_free;
++	}
++	vma->vm_end = vma->vm_start + len;
++#endif
+ 	return 0;
+ 
+ error_free:
+@@ -1124,9 +1153,22 @@ unsigned long do_mmap(struct file *file,
+ 			vma->vm_start = start;
+ 			vma->vm_end = start + len;
+ 
+-			if (pregion->vm_flags & VM_MAPPED_COPY)
++			if (pregion->vm_flags & VM_MAPPED_COPY) {
+ 				vm_flags_set(vma, VM_MAPPED_COPY);
+-			else {
++#ifdef CONFIG_LISA
++				start = lisa_window_map(current->mm, start, len,
++							vma->vm_flags & VM_WRITE);
++				if (!start) {
++					ret = -ENOMEM;
++					vma->vm_region = NULL;
++					pregion->vm_usage--;
++					pregion = NULL;
++					goto error_just_free;
++				}
++				vma->vm_start = start;
++				vma->vm_end = start + len;
++#endif
++			} else {
+ 				ret = do_mmap_shared_file(vma);
+ 				if (ret < 0) {
+ 					vma->vm_region = NULL;
+@@ -1250,6 +1292,10 @@ unsigned long do_mmap(struct file *file,
+ 	show_mem();
+ 	ret = -ENOMEM;
+ 
++#ifdef CONFIG_LISA
++	if (nommu_vma_windowed(vma))
++		lisa_window_unmap(current->mm, vma->vm_start, vma->vm_end - vma->vm_start);
++#endif
+ 	/* in case that the region is allocated via do_mmap_private() */
+ 	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
+ 		free_page_series(region->vm_start, region->vm_top);
+@@ -1495,6 +1541,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+ 			goto erase_whole_vma;
+ 		if (start < vma->vm_start || end > vma->vm_end)
+ 			return -EINVAL;
++		if (nommu_vma_windowed(vma))
++			return -EINVAL;	/* (uClibc unmaps whole ones) */
+ 		if (offset_in_page(start))
+ 			return -EINVAL;
+ 		if (end != vma->vm_end && offset_in_page(end))
+@@ -1600,6 +1648,11 @@ static unsigned long do_mremap(unsigned long addr,
+ 	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
+ 		return (unsigned long) -ENOMEM;
+ 
++#ifdef CONFIG_LISA
++	if (nommu_vma_windowed(vma) &&
++	    lisa_window_resize(current->mm, vma->vm_start, old_len, new_len))
++		return (unsigned long) -ENOMEM;
++#endif
+ 	/* all checks complete - do it */
+ 	vma->vm_end = vma->vm_start + new_len;
+ 	return vma->vm_start;
+@@ -1690,10 +1743,10 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+ 		/* only read or write mappings where it is permitted */
+ 		if (write && vma->vm_flags & VM_MAYWRITE)
+ 			copy_to_user_page(vma, NULL, addr,
+-					 (void *) addr, buf, len);
++					 (void *) nommu_vma_phys(vma, addr), buf, len);
+ 		else if (!write && vma->vm_flags & VM_MAYREAD)
+ 			copy_from_user_page(vma, NULL, addr,
+-					    buf, (void *) addr, len);
++					    buf, (void *) nommu_vma_phys(vma, addr), len);
+ 		else
+ 			len = 0;
+ 	} else {
+@@ -1772,7 +1825,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+ 
+ 	/* only read mappings where it is permitted */
+ 	if (vma->vm_flags & VM_MAYREAD) {
+-		ret = strscpy(buf, (char *)addr, len);
++		ret = strscpy(buf, (char *)nommu_vma_phys(vma, addr), len);
+ 		if (ret < 0)
+ 			ret = len - 1;
+ 	}
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
 index 5f372f6e2..f227d8faa 100644
 --- a/mm/oom_kill.c

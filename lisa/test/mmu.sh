@@ -20,10 +20,23 @@ t w main
 t w stack          # its own data
 t r 0x120000       # the romfs
 t w 0x120000
+t r 0x180000       # RAM: other programs' memory, the kernel's
+t w 0x1c0000
+t r 0x7c0000       # a window it doesn't have
 echo "the MMU against user programs (killed: stopped by it):"
 cat /tmp/r
 dmesg | grep "Lisa MMU"
-ls / >>/tmp/r 2>&1
+# leaks: memory free before and after 20 programs; and a pipeline's time
+# (each block a switch between the two: their windows reloaded)
+grep MemFree /proc/meminfo >>/tmp/r
+i=0; while [ $i -lt 20 ]; do mmutouch r stack >/dev/null; i=$((i+1)); done
+grep MemFree /proc/meminfo >>/tmp/r
+cut -d' ' -f1 /proc/uptime >>/tmp/r
+dd if=/dev/zero bs=64 count=400 2>/dev/null | cat >/dev/null
+cut -d' ' -f1 /proc/uptime >>/tmp/r
+ls / | wc -l >>/tmp/r 2>&1
+ps >>/tmp/r 2>&1
+sed -n 1,3p /proc/meminfo >>/tmp/r
 dmesg >>/tmp/r
 echo END >>/tmp/r
 dd if=/tmp/r of=/dev/profile 2>/dev/null
