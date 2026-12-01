@@ -110,6 +110,12 @@ static char *put_num(char *p, unsigned long n, int width)
 	return p;
 }
 
+static int hexnum_c(int c)
+{
+	return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 :
+	       c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
 static char *put_str(char *p, const char *s)
 {
 	while (*s)
@@ -187,7 +193,8 @@ struct rect {
 
 static struct rect clip = { 0, 0, SW, SH };
 
-enum { WHITE, BLACK, GRAY, INVERT, DIM };	/* DIM: half the pixels white */
+enum { WHITE, BLACK, GRAY, INVERT, DIM, DESK, PAT };	/* DIM: half the pixels white;
+						 * DESK the desktop's pattern; PAT fill_pat's */
 
 static int max(int a, int b) { return a > b ? a : b; }
 static int min(int a, int b) { return a < b ? a : b; }
@@ -213,8 +220,11 @@ static int r_in(struct rect r, int x, int y)
 	return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
 }
 
-/* the desktop's pattern, lined up with the screen: the Mac's 50% grey */
+/* the desktop's pattern, lined up with the screen: the Mac's 50% grey,
+ * unless Wallpaper's changed it */
 static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+static const u8 *fill_pat;		/* PAT's, its top left at fill_ox, fill_oy */
+static int fill_ox, fill_oy;
 
 static void fill(int x0, int y0, int x1, int y1, int pat)
 {
@@ -228,8 +238,10 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, b;
 		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 
-		v = pat == BLACK ? 0xff : pat == GRAY ? desk_pat[y & 7] :
-		    pat == DIM ? ((y & 1) ? 0xAA : 0x55) : 0;
+		v = pat == BLACK ? 0xff : pat == GRAY ? ((y & 1) ? 0x55 : 0xAA) :
+		    pat == DIM ? ((y & 1) ? 0xAA : 0x55) : pat == DESK ? desk_pat[y & 7] :
+		    pat == PAT ? (u8)(fill_pat[(y - fill_oy) & 7] >> (fill_ox & 7) |
+				      fill_pat[(y - fill_oy) & 7] << (8 - (fill_ox & 7))) : 0;
 		if (b0 == b1)
 			m0 &= m1;
 		if (pat == INVERT || pat == DIM) {
@@ -1126,6 +1138,8 @@ static void fit(char *out, const char *name, int w)
 }
 
 static int mac_ready(void);
+static int has_settings(void);
+static void settings_open(void);
 static int front_editor(int *sel);
 static void editor_edit(int copy);
 static void close_editors(void (*k)(void));
@@ -1166,6 +1180,7 @@ static void floppysaver(void);
 static void nugedit(void);
 static void doubles(void);
 static void calculator(void);
+static void settings(void);
 #endif
 
 static const struct app {
@@ -1218,7 +1233,7 @@ static void build_menu(int which)
 	menu_n = 0;
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
-		add_mitem("Settings...", A_SETTINGS, 0, 0);
+		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Restart", A_RESTART, 0, 1);
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
@@ -1327,7 +1342,7 @@ static void draw_desktop(void)
 {
 	int i;
 
-	fill(0, MBH, SW, SH, GRAY);
+	fill(0, MBH, SW, SH, DESK);
 	for (i = 0; i < NDICONS; i++)
 		if (shown(i) && !r_empty(r_and(clip, dicon_rect(i))))
 			draw_desk_icon(i);
@@ -3337,6 +3352,10 @@ static void close_vol_wins(int vol)
 			win_close(wins[i]);
 }
 
+#ifdef EDITOR
+static void prefs_look(int d);
+#endif
+
 static void mounted(const char *a, int d)
 {
 	struct dicon *v = &dicons[2 + d];
@@ -3347,6 +3366,9 @@ static void mounted(const char *a, int d)
 		field(a, 2, v->name, sizeof(v->name));
 		v->locked = field(a, 3, t, sizeof(t))[0] == '1';
 		v->icon = I_FLOPPY;
+#ifdef EDITOR
+		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
+#endif
 	} else if (!strncmp(a, "m\tnug", 5)) {
 		v->state = VS_NUGGET;
 		strcpy(v->name, "Nugget disk");
@@ -6709,21 +6731,6 @@ static void save_done(const char *a, int serial)
 	opened(w, ok_);
 }
 
-/* (the one there, deleted first: a Mac file can't be written over) */
-static void save_cleared(const char *a, int serial)
-{
-	struct win *w = ne_by_serial(serial);
-	char loc[170];
-
-	if (!w)
-		return;
-	ne_use(w);
-	loc[0] = '@';
-	loc[1] = '0' + pend_drive;
-	strcpy(loc + 2, pend_path);
-	hfs_ask(save_done, serial, "c", ne_tmp_path(), loc);
-}
-
 static void save_to(int drive, const char *path)
 {
 	const char *f = drive < 0 ? path : ne_tmp_path();
@@ -6763,7 +6770,10 @@ static void save_to(int drive, const char *path)
 	loc[0] = '@';
 	loc[1] = '0' + drive;
 	strcpy(loc + 2, path);
-	hfs_ask(save_cleared, E->serial, "x", loc, NULL);
+	/* (together: nothing asked after comes between) the one there out,
+	 * a Mac file can't be written over; the new one in */
+	hfs_ask(NULL, E->serial, "x", loc, NULL);
+	hfs_ask(save_done, E->serial, "c", ne_tmp_path(), loc);
 }
 
 /* ---- NugEdit's alerts: rounded buttons, up to three ---- */
@@ -8454,7 +8464,11 @@ static void editor_edit(int copy)
 	if (front_editor(&sel))
 		do_cmd(1, copy ? E_COPY : E_PASTE);
 }
+static int has_settings(void) { return 1; }
+static void settings_open(void) { settings(); }
 #else
+static int has_settings(void) { return 0; }
+static void settings_open(void) { }
 static int front_editor(int *sel) { return 0; }
 static void editor_edit(int copy) { }
 static void close_editors(void (*k)(void)) { k(); }
@@ -8569,15 +8583,15 @@ static struct rect db_tile_rect(struct win *w, int i, int j)
 static void db_draw(struct win *w, struct rect r)
 {
 	struct doubles *d = w->data;
-	char s[48], *p;
+	char s[48];
 	int i, j;
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	/* the score, New Game */
 	if (d->over)
-		p = put_num(put_str(s, "No moves left: "), d->score, 0);
+		put_num(put_str(s, "No moves left: "), d->score, 0);
 	else
-		p = put_num(put_str(put_num(put_str(s, "Score "), d->score, 0), "   Best "), d->best, 0);
+		put_num(put_str(put_num(put_str(s, "Score "), d->score, 0), "   Best "), d->best, 0);
 	text(w->x + DB_GAP + 2, w->y + (DB_TOP - font_h) / 2, s, BLACK);
 	rect(w->x + DB_BTNX, w->y + 4, DB_BTNW, DB_TOP - 8, BLACK);
 	text(w->x + DB_BTNX + (DB_BTNW - str_w("New Game")) / 2, w->y + (DB_TOP - font_h) / 2,
@@ -9116,6 +9130,906 @@ static void calculator(void)
 }
 #endif
 
+#ifdef EDITOR
+/* ---- Settings: the date and time (desktop/settings.c's) ---- */
+
+/*
+ * The date and time follow the clock until one of their parts is changed:
+ * click a part (it's inverted), then the arrows beside them, the Up and
+ * Down keys, or digits; Tab (or Left, Right) goes from part to part. Set
+ * Clock sets the system time and the Plus's clock chip (the kernel's
+ * /proc/macplus_rtc). Double-click the date or the time and it can be
+ * typed instead ("11/28/2026", "10:29 PM" or "22:29"). Like Mac OS, the
+ * chip keeps local time, and so does Nugget Linux (no time zones).
+ */
+#define ST_W	340
+#define ST_H	140
+#define ROW1	16
+#define ROW2	42
+#define PX	66
+#define AX	(ST_W - 34)
+#define SBTN_W	96
+#define SBTN_H	20
+#define SBTN_Y	(ST_H - 30)
+
+enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
+enum { B_NET, B_WALL, B_SET, NB, B_UP = NB, B_DOWN };
+static const int st_bx[NB] = { 12, 12 + SBTN_W + 10, ST_W - 12 - SBTN_W };
+static const char *const st_blab[NB] = { "Network...", "Wallpaper...", "Set Clock" };
+static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+struct date { int year, mon, mday, hour, min; };	/* mon 0-11 */
+
+struct settings {
+	struct date t;			/* what's shown */
+	int sel, edited, held, typed, editing;	/* editing: 1 the date, 2 the time */
+	char ebuf[20], msg[64];
+	int px[NP], pw[NP];
+	long long at, last_click;
+	int last_row;
+};
+
+static struct win *st_win;
+
+/* the date and time of the seconds since 1970 (days to the civil date) */
+static void date_of(long s, struct date *d)
+{
+	long z = s / 86400 + 719468, era, doe, yoe, doy, mp;
+
+	era = (z >= 0 ? z : z - 146096) / 146097;
+	doe = z - era * 146097;
+	yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	mp = (5 * doy + 2) / 153;
+	d->mday = doy - (153 * mp + 2) / 5 + 1;
+	d->mon = mp < 10 ? mp + 2 : mp - 10;
+	d->year = yoe + era * 400 + (d->mon <= 1);
+	d->hour = s % 86400 / 3600;
+	d->min = s % 3600 / 60;
+}
+
+static long secs_of(const struct date *c)
+{
+	long y = c->year, m = c->mon + 1, era, yoe, doy, doe;
+
+	y -= m <= 2;
+	era = y / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + c->mday - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return ((era * 146097 + doe - 719468) * 24 + c->hour) * 3600L + c->min * 60L;
+}
+
+static void st_part(struct settings *s, int i, char *o)
+{
+	int h = s->t.hour % 12;
+
+	switch (i) {
+	case P_MON: put_num(o, s->t.mon + 1, 0); break;
+	case P_DAY: put_num(o, s->t.mday, 0); break;
+	case P_YEAR: put_num(o, s->t.year, 0); break;
+	case P_HOUR: put_num(o, h ? h : 12, 0); break;
+	case P_MIN: o[0] = '0' + s->t.min / 10; o[1] = '0' + s->t.min % 10; o[2] = 0; break;
+	default: strcpy(o, s->t.hour < 12 ? "AM" : "PM");
+	}
+}
+
+static void st_row(struct win *w, int y, int first, int last, const char *sep)
+{
+	struct settings *s = w->data;
+	char p[8];
+	int x = PX, i;
+
+	for (i = first; i <= last; i++) {
+		st_part(s, i, p);
+		s->px[i] = x - 2;
+		s->pw[i] = str_w(p) + 4;
+		if (i == s->sel)
+			fill(w->x + s->px[i], w->y + y - 1, w->x + s->px[i] + s->pw[i], w->y + y - 1 + font_h + 2, BLACK);
+		text(w->x + x, w->y + y, p, i == s->sel ? WHITE : BLACK);
+		x += str_w(p) + 2;
+		if (i < last) {
+			const char *q = i == P_MIN ? " " : sep;
+
+			text(w->x + x + 2, w->y + y, q, BLACK);
+			x += str_w(q) + 6;
+		}
+	}
+}
+
+static void st_draw(struct win *w, struct rect r)
+{
+	struct settings *s = w->data;
+	int i, up, x0 = w->x, y0 = w->y;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	text(x0 + 12, y0 + ROW1, "Date:", BLACK);
+	text(x0 + 12, y0 + ROW2, "Time:", BLACK);
+	for (i = 1; i <= 2; i++) {
+		int y = i == 1 ? ROW1 : ROW2;
+
+		if (s->editing == i) {		/* typed into, as a field */
+			rect(x0 + PX - 4, y0 + y - 3, AX - PX - 8, font_h + 6, BLACK);
+			text(x0 + PX, y0 + y, s->ebuf, BLACK);
+			fill(x0 + PX + str_w(s->ebuf), y0 + y - 1, x0 + PX + str_w(s->ebuf) + 1, y0 + y - 1 + font_h,
+			     BLACK);
+		} else if (i == 1)
+			st_row(w, ROW1, P_MON, P_YEAR, "/");
+		else
+			st_row(w, ROW2, P_HOUR, P_AMPM, ":");
+	}
+	for (up = 1; up >= 0; up--) {		/* the arrows: one up, one down */
+		int by = up ? ROW1 - 4 : ROW1 + 19, on = s->held == (up ? B_UP : B_DOWN), k;
+
+		fill(x0 + AX, y0 + by, x0 + AX + 20, y0 + by + 21, on ? BLACK : WHITE);
+		rect(x0 + AX, y0 + by, 20, 21, BLACK);
+		for (k = 0; k < 5; k++) {
+			int y = up ? by + 7 + k : by + 13 - k;
+
+			fill(x0 + AX + 10 - k, y0 + y, x0 + AX + 11 + k, y0 + y + 1, on ? WHITE : BLACK);
+		}
+	}
+	text(x0 + 12, y0 + 74, s->msg, BLACK);
+	for (i = 0; i < NB; i++) {
+		int x = x0 + st_bx[i], y = y0 + SBTN_Y;
+
+		fill(x, y, x + SBTN_W, y + SBTN_H, i == s->held ? BLACK : WHITE);
+		rect(x, y, SBTN_W, SBTN_H, BLACK);
+		if (i == B_SET) {
+			rect(x - 2, y - 2, SBTN_W + 4, SBTN_H + 4, BLACK);
+			rect(x - 3, y - 3, SBTN_W + 6, SBTN_H + 6, BLACK);
+		}
+		text(x + (SBTN_W - str_w(st_blab[i])) / 2, y + (SBTN_H - font_h) / 2, st_blab[i],
+		     i == s->held ? WHITE : BLACK);
+	}
+}
+
+static void st_step(struct settings *s, int d)
+{
+	struct date *t = &s->t;
+
+	if (s->sel < 0)
+		s->sel = P_HOUR;
+	switch (s->sel) {
+	case P_MON: t->mon = (t->mon + 12 + d) % 12; break;
+	case P_DAY: t->mday = (t->mday - 1 + mdays[t->mon] + d) % mdays[t->mon] + 1; break;
+	case P_YEAR: t->year += d; if (t->year < 1970) t->year = 1970; break;
+	case P_HOUR: t->hour = (t->hour / 12) * 12 + (t->hour % 12 + 12 + d) % 12; break;
+	case P_MIN: t->min = (t->min + 60 + d) % 60; break;
+	default: t->hour = (t->hour + 12) % 24;
+	}
+	if (t->mday > mdays[t->mon])
+		t->mday = mdays[t->mon];
+	s->edited = 1;
+	s->typed = 0;
+	s->msg[0] = 0;
+}
+
+static void st_digit(struct settings *s, int c)
+{
+	struct date *t = &s->t;
+	int v, lo, hi;
+
+	if (s->sel < 0 || s->sel == P_AMPM)
+		return;
+	switch (s->sel) {
+	case P_MON: v = t->mon + 1; lo = 1; hi = 12; break;
+	case P_DAY: v = t->mday; lo = 1; hi = 31; break;
+	case P_YEAR: v = t->year; lo = 1970; hi = 2100; break;
+	case P_HOUR: v = t->hour % 12 ? t->hour % 12 : 12; lo = 1; hi = 12; break;
+	default: v = t->min; lo = 0; hi = 59;
+	}
+	v = s->typed ? (s->sel == P_YEAR ? (v * 10 + c) % 10000 : (v % 10) * 10 + c) : c;
+	s->typed = 1;
+	if (!(s->sel == P_YEAR && v < 1000) && (v < lo || v > hi))
+		v = c >= lo ? c : lo;
+	switch (s->sel) {
+	case P_MON: t->mon = v - 1; break;
+	case P_DAY: t->mday = v; break;
+	case P_YEAR: if (v >= lo) t->year = v; break;
+	case P_HOUR: t->hour = (t->hour >= 12 ? 12 : 0) + v % 12; break;
+	default: t->min = v;
+	}
+	s->edited = 1;
+	s->msg[0] = 0;
+}
+
+static void st_set_clock(struct settings *s)
+{
+	char b[16], *p = put_num(b, secs_of(&s->t), 0);
+	int fd = open("/proc/macplus_rtc", O_WRONLY);
+
+	*p++ = '\n';
+	if (fd < 0 || write(fd, b, p - b) != p - b)
+		strcpy(s->msg, "The clock couldn't be set.");
+	else {
+		strcpy(s->msg, "The clock is set.");
+		s->edited = 0;
+		s->sel = -1;
+		clock_text[0] = 0;	/* (the menu bar's, again) */
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
+static int st_num(const char **p)
+{
+	int v = -1;
+
+	while (**p == ' ')
+		(*p)++;
+	while (**p >= '0' && **p <= '9')
+		v = (v < 0 ? 0 : v * 10) + *(*p)++ - '0';
+	return v;
+}
+
+static int st_commit(struct settings *s)
+{
+	const char *p = s->ebuf;
+	int a, b, c;
+
+	if (s->editing == 1) {
+		a = st_num(&p);
+		if (*p == '/' || *p == '-' || *p == '.')
+			p++;
+		b = st_num(&p);
+		if (*p == '/' || *p == '-' || *p == '.')
+			p++;
+		c = st_num(&p);
+		if (c >= 0 && c < 100)
+			c += 2000;
+		if (a < 1 || a > 12 || b < 1 || b > mdays[a - 1] || c < 1970 || c > 2100) {
+			strcpy(s->msg, "A date as 11/28/2026, please.");
+			return 0;
+		}
+		s->t.mon = a - 1;
+		s->t.mday = b;
+		s->t.year = c;
+	} else {
+		a = st_num(&p);
+		if (*p == ':' || *p == '.')
+			p++;
+		b = st_num(&p);
+		while (*p == ' ')
+			p++;
+		c = (*p | 0x20) == 'a' ? 1 : (*p | 0x20) == 'p' ? 2 : 0;
+		if (b < 0)
+			b = 0;
+		if (a < 0 || b > 59 || (c && (a < 1 || a > 12)) || (!c && a > 23)) {
+			strcpy(s->msg, "A time as 10:29 PM, or 22:29, please.");
+			return 0;
+		}
+		s->t.hour = c ? a % 12 + (c == 2 ? 12 : 0) : a;
+		s->t.min = b;
+	}
+	s->edited = 1;
+	s->msg[0] = 0;
+	return 1;
+}
+
+static void st_begin_edit(struct settings *s, int row)
+{
+	char p[8], *q;
+
+	s->editing = row;
+	s->sel = -1;
+	if (row == 1) {
+		q = put_num(s->ebuf, s->t.mon + 1, 0);
+		*q++ = '/';
+		q = put_num(q, s->t.mday, 0);
+		*q++ = '/';
+		put_num(q, s->t.year, 0);
+	} else {
+		st_part(s, P_HOUR, p);
+		q = put_str(s->ebuf, p);
+		*q++ = ':';
+		*q++ = '0' + s->t.min / 10;
+		*q++ = '0' + s->t.min % 10;
+		put_str(q, s->t.hour < 12 ? " AM" : " PM");
+	}
+	s->edited = 1;
+	s->msg[0] = 0;
+}
+
+static int st_in(int x, int y, int bx, int by, int bw, int bh)
+{
+	return x >= bx && x < bx + bw && y >= by && y < by + bh;
+}
+
+static void wallpaper(void);
+static void network(void);
+
+static void st_click(struct win *w, int x, int y, int dbl)
+{
+	struct settings *s = w->data;
+	int i, row = st_in(x, y, PX - 4, ROW1 - 3, AX - PX - 8, font_h + 6) ? 1 :
+		     st_in(x, y, PX - 4, ROW2 - 3, AX - PX - 8, font_h + 6) ? 2 : 0;
+
+	/* a double-click on the date or the time: typed */
+	if (row && !s->editing && row == s->last_row && now_ms() - s->last_click < 500) {
+		st_begin_edit(s, row);
+		s->last_row = 0;
+		win_redraw(w);
+		return;
+	}
+	s->last_row = row;
+	s->last_click = now_ms();
+	for (i = 0; i < NB; i++)
+		if (st_in(x, y, st_bx[i], SBTN_Y, SBTN_W, SBTN_H))
+			s->held = i;
+	if (st_in(x, y, AX, ROW1 - 4, 20, 21))
+		s->held = B_UP;
+	else if (st_in(x, y, AX, ROW1 + 19, 20, 21))
+		s->held = B_DOWN;
+	if (s->editing && !(s->held < 0 && row == s->editing)) {
+		if (st_commit(s))	/* (a click elsewhere: what's typed is taken) */
+			s->editing = 0;
+		else {
+			win_redraw(w);
+			return;
+		}
+	}
+	if (s->held < 0)
+		for (i = 0; i < NP; i++)
+			if (st_in(x, y, s->px[i], (i < P_HOUR ? ROW1 : ROW2) - 1, s->pw[i], font_h + 2)) {
+				s->sel = i;
+				s->typed = 0;
+				s->edited = 1;
+			}
+	win_redraw(w);
+}
+
+static void st_up(struct win *w, int x, int y)
+{
+	struct settings *s = w->data;
+	int b = s->held;
+
+	if (b < 0)
+		return;
+	s->held = -1;
+	x -= w->x;
+	y -= w->y;
+	if (b == B_UP && st_in(x, y, AX, ROW1 - 4, 20, 21))
+		st_step(s, 1);
+	else if (b == B_DOWN && st_in(x, y, AX, ROW1 + 19, 20, 21))
+		st_step(s, -1);
+	else if (b < NB && st_in(x, y, st_bx[b], SBTN_Y, SBTN_W, SBTN_H)) {
+		if (b == B_SET)
+			st_set_clock(s);
+		else if (b == B_WALL)
+			wallpaper();
+		else
+			network();
+	}
+	if (st_win)
+		win_redraw(w);
+}
+
+static void st_key(struct win *w, const char *k, int n)
+{
+	struct settings *s = w->data;
+	int ch = (u8)k[0];
+
+	if (n == 3 && k[0] == 033 && k[1] == '[')
+		ch = k[2] == 'A' ? 1001 : k[2] == 'B' ? 1002 : k[2] == 'C' ? 1003 : k[2] == 'D' ? 1004 : 0;
+	else if (n != 1)
+		return;
+	if (s->editing && !(ch > 0 && ch < 32 && ch != '\r' && ch != '\n' && ch != '\t' && ch != 8 &&
+			    ch != 27)) {
+		int l = strlen(s->ebuf);
+
+		if (ch == '\r' || ch == '\n') {
+			if (st_commit(s))
+				s->editing = 0;
+		} else if (ch == '\t') {
+			if (st_commit(s))
+				st_begin_edit(s, 3 - s->editing);
+		} else if (ch == 033) {
+			s->editing = 0;
+			s->msg[0] = 0;
+		} else if ((ch == 8 || ch == 127) && l)
+			s->ebuf[l - 1] = 0;
+		else if (ch >= ' ' && ch < 127 && l < (int)sizeof(s->ebuf) - 1) {
+			s->ebuf[l] = ch;
+			s->ebuf[l + 1] = 0;
+		}
+		win_redraw(w);
+		return;
+	}
+	if (ch == 'W' - '@' || ch == 'Q' - '@') {
+		win_close(w);
+		return;
+	}
+	if (ch == '\r' || ch == '\n')
+		st_set_clock(s);
+	else if (ch == '\t' || ch == 1003)
+		s->sel = (s->sel + 1) % NP, s->typed = 0;
+	else if (ch == 1004)
+		s->sel = (s->sel + NP - 1) % NP, s->typed = 0;
+	else if (ch == 1001)
+		st_step(s, 1);
+	else if (ch == 1002)
+		st_step(s, -1);
+	else if (ch == 'a' || ch == 'A' || ch == 'p' || ch == 'P') {
+		if ((ch | 0x20) == 'a' ? s->t.hour >= 12 : s->t.hour < 12)
+			s->t.hour = (s->t.hour + 12) % 24;
+		s->edited = 1;
+	} else if (ch >= '0' && ch <= '9')
+		st_digit(s, ch - '0');
+	else
+		return;
+	win_redraw(w);
+}
+
+/* following the clock, till something's changed */
+static void st_tick(struct win *w)
+{
+	struct settings *s = w->data;
+
+	if (s->edited || now_ms() - s->at < 5000)
+		return;
+	s->at = now_ms();
+	{
+		int m = s->t.min;
+
+		date_of(time(NULL), &s->t);
+		if (s->t.min != m)
+			win_redraw(w);
+	}
+}
+
+static void st_close(struct win *w)
+{
+	free(w->data);
+	st_win = NULL;
+}
+
+static const struct win_ops st_ops = { st_draw, st_key, st_close, st_click, st_tick, NULL, st_up };
+
+static void settings(void)
+{
+	struct settings *s;
+	struct win *w;
+
+	if (st_win) {
+		if (st_win->tile)
+			restore_tile(st_win);
+		else
+			win_raise(st_win);
+		return;
+	}
+	s = calloc(1, sizeof(*s));
+	w = new_win(ST_W, ST_H, "Settings", &st_ops);
+	if (!s || !w) {
+		free(s);
+		free(w);
+		return;
+	}
+	s->sel = -1;
+	s->held = -1;
+	date_of(time(NULL), &s->t);
+	s->at = now_ms();
+	w->data = s;
+	st_win = w;
+	place(w);
+	win_add(w);
+}
+
+/* ---- Wallpaper: the desktop's pattern (desktop/wallpaper.c's) ---- */
+
+/*
+ * A palette of patterns to pick from, the chosen one in fat bits to draw
+ * in (a click turns a pixel over, a drag paints), and a preview; Set
+ * Desktop puts it on the desktop now, Save keeps it on a Mac disk
+ * ("NugPrefs:Desktop"), and it comes back whenever that disk is put in.
+ */
+#define WP_W	392
+#define WP_H	262
+#define WFX	16
+#define WFY	34
+#define WC	11
+#define WPVX	(WFX + 8 * WC + 16)
+#define WPVY	WFY
+#define WPVW	(WP_W - 16 - WPVX)
+#define WPVH	(8 * WC + 1)
+#define WSY	(WFY + WPVH + 14)
+#define WSW	20
+#define WSG	3
+#define WSN	16
+#define WSX	((WP_W - WSN * (WSW + WSG) + WSG) / 2)
+#define WMY	(WSY + 2 * (WSW + WSG) + 6)
+#define WBW_SAVE	96
+#define WBW_SET	112
+#define WBTN_H	20
+#define WBTN_Y	(WP_H - 32)
+
+static const u8 pats[][8] = {
+	{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 },
+	{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 },
+	{ 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD },
+	{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 },
+	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+	{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
+	{ 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 },
+	{ 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 },
+	{ 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 },
+	{ 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 },
+	{ 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x81 },
+	{ 0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81 },
+	{ 0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80 },
+	{ 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+	{ 0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F },
+	{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 },
+	{ 0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08 },
+	{ 0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00 },
+	{ 0x3C, 0x42, 0x81, 0x81, 0x81, 0x81, 0x42, 0x3C },
+	{ 0x00, 0x00, 0x18, 0x3C, 0x3C, 0x18, 0x00, 0x00 },
+	{ 0x00, 0x81, 0x42, 0x24, 0x18, 0x00, 0x00, 0x00 },
+	{ 0x00, 0x30, 0x48, 0x84, 0x03, 0x00, 0x00, 0x00 },
+	{ 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00 },
+	{ 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC },
+	{ 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0x00 },
+	{ 0x22, 0x00, 0x88, 0x00, 0x22, 0x00, 0x88, 0x00 },
+	{ 0x66, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x00, 0x00 },
+	{ 0x10, 0x10, 0xFE, 0x38, 0x6C, 0x00, 0x00, 0x00 },
+	{ 0x00, 0x1C, 0x3E, 0x7F, 0x3E, 0x1C, 0x00, 0x00 },
+	{ 0x18, 0x18, 0xFF, 0x18, 0x18, 0x18, 0x00, 0x00 },
+	{ 0xF0, 0x88, 0x88, 0xF0, 0x0F, 0x11, 0x11, 0x0F },
+	{ 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00 },
+};
+#define NPAT	(int)(sizeof(pats) / sizeof(pats[0]))
+
+struct wallp {
+	int held, sel, paint;
+	u8 pat[8];
+	char msg[96];
+	char drive;			/* (saving: to which floppy) */
+};
+
+static struct win *wp_win;
+
+static int wp_bx(int i) { return i ? WP_W - 16 - WBW_SET : 16; }
+static int wp_bw(int i) { return i ? WBW_SET : WBW_SAVE; }
+
+static void wp_draw(struct win *w, struct rect r)
+{
+	struct wallp *p = w->data;
+	int x0 = w->x, y0 = w->y, i, rr, c;
+	static const char *const lab[2] = { "Save", "Set Desktop" };
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	text(x0 + 16, y0 + 10, "Pick a pattern, or click in the big one to draw.", BLACK);
+	/* the fat bits */
+	rect(x0 + WFX, y0 + WFY, 8 * WC + 1, 8 * WC + 1, BLACK);
+	for (rr = 1; rr < 8; rr++) {
+		fill(x0 + WFX, y0 + WFY + rr * WC, x0 + WFX + 8 * WC, y0 + WFY + rr * WC + 1, BLACK);
+		fill(x0 + WFX + rr * WC, y0 + WFY, x0 + WFX + rr * WC + 1, y0 + WFY + 8 * WC, BLACK);
+	}
+	for (rr = 0; rr < 8; rr++)
+		for (c = 0; c < 8; c++)
+			if (p->pat[rr] >> (7 - c) & 1)
+				fill(x0 + WFX + 1 + c * WC, y0 + WFY + 1 + rr * WC,
+				     x0 + WFX + c * WC + WC, y0 + WFY + rr * WC + WC, BLACK);
+	/* the preview */
+	rect(x0 + WPVX, y0 + WPVY, WPVW, WPVH, BLACK);
+	fill_pat = p->pat;
+	fill_ox = x0 + WPVX + 1;
+	fill_oy = y0 + WPVY + 1;
+	fill(fill_ox, fill_oy, x0 + WPVX + WPVW - 1, y0 + WPVY + WPVH - 1, PAT);
+	/* the palette: the chosen one in a heavier frame */
+	for (i = 0; i < NPAT; i++) {
+		int x = x0 + WSX + i % WSN * (WSW + WSG), y = y0 + WSY + i / WSN * (WSW + WSG);
+
+		fill_pat = pats[i];
+		fill_ox = x + 1;
+		fill_oy = y + 1;
+		fill(x + 1, y + 1, x + WSW - 1, y + WSW - 1, PAT);
+		rect(x, y, WSW, WSW, BLACK);
+		if (i == p->sel) {
+			rect(x - 1, y - 1, WSW + 2, WSW + 2, BLACK);
+			rect(x - 2, y - 2, WSW + 4, WSW + 4, BLACK);
+		}
+	}
+	text(x0 + 16, y0 + WMY, p->msg, BLACK);
+	for (i = 0; i < 2; i++) {
+		int x = x0 + wp_bx(i), y = y0 + WBTN_Y, bw = wp_bw(i);
+
+		fill(x, y, x + bw, y + WBTN_H, i == p->held ? BLACK : WHITE);
+		rect(x, y, bw, WBTN_H, BLACK);
+		if (i) {
+			rect(x - 2, y - 2, bw + 4, WBTN_H + 4, BLACK);
+			rect(x - 3, y - 3, bw + 6, WBTN_H + 6, BLACK);
+		}
+		text(x + (bw - str_w(lab[i])) / 2, y + (WBTN_H - font_h) / 2, lab[i],
+		     i == p->held ? WHITE : BLACK);
+	}
+}
+
+/* the desktop's pattern, now: all of the desktop drawn again */
+static void set_desk_pattern(const u8 *p)
+{
+	memcpy(desk_pat, p, 8);
+	repaint(R(0, MBH, SW, SH));
+}
+
+static void wp_msg(const char *m)
+{
+	strncpy(((struct wallp *)wp_win->data)->msg, m, 95);
+	win_redraw(wp_win);
+}
+
+static void wp_pat_msg(struct wallp *p)
+{
+	strcpy(p->msg, memcmp(p->pat, desk_pat, 8) ? "Apply new desktop pattern." :
+	       "This is the current desktop pattern.");
+}
+
+static void hex8(const u8 *p, char *h)
+{
+	static const char x[] = "0123456789ABCDEF";
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		h[2 * i] = x[p[i] >> 4];
+		h[2 * i + 1] = x[p[i] & 15];
+	}
+	h[16] = 0;
+}
+
+/* Save: on a Mac disk, as NugPrefs:Desktop (made, if it isn't there) */
+static void wp_saved(const char *a, int d)
+{
+	char m[96];
+
+	unlink("/tmp/.wallpaper");
+	if (!wp_win)
+		return;
+	m[0] = 0;
+	if (ok(a)) {
+		char n[2] = { '0' + d, 0 };
+
+		hfs_ask(NULL, 0, "f", n, NULL);
+		cat(m, sizeof(m), "Saved on the disk \"", dicons[2 + d].name, "\": it comes back with it.",
+		    (char *)0);
+	} else {
+		char wy[60];
+
+		cat(m, sizeof(m), "Not saved: ", field(a, 2, wy, sizeof(wy)), (char *)0);
+	}
+	wp_msg(m);
+}
+
+static void wp_save(struct wallp *p)
+{
+	char loc[80] = "@0", h[17], line[32], *q;
+	int d, fd;
+
+	set_desk_pattern(p->pat);
+	for (d = 0; d < 2 && !(dicons[2 + d].state == VS_HFS && !dicons[2 + d].locked); d++)
+		;
+	if (d == 2) {
+		wp_msg("To save it, insert a Mac disk.");
+		return;
+	}
+	hex8(p->pat, h);
+	q = put_str(put_str(line, "pattern="), h);
+	*q++ = '\n';
+	fd = open("/tmp/.wallpaper", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, line, q - line) != q - line) {
+		if (fd >= 0)
+			close(fd);
+		wp_msg("The RAM disk is full.");
+		return;
+	}
+	close(fd);
+	wp_msg("Saving...");
+	/* (all at once: hfsd does them in order, before anything asked after,
+	 * an eject say) the folder (there already: no matter), the old one
+	 * out, the new one in */
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs", (char *)0);
+	hfs_ask(NULL, d, "k", loc, NULL);
+	strcat(loc, ":Desktop");
+	hfs_ask(NULL, d, "x", loc, NULL);
+	hfs_ask(wp_saved, d, "c", "/tmp/.wallpaper", loc);
+}
+
+static int wp_fat_at(int x, int y, int *r, int *c)
+{
+	if (x < WFX + 1 || y < WFY + 1 || x >= WFX + 8 * WC || y >= WFY + 8 * WC)
+		return 0;
+	*c = (x - WFX - 1) / WC;
+	*r = (y - WFY - 1) / WC;
+	return 1;
+}
+
+static int wp_swatch_at(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < NPAT; i++) {
+		int sx = WSX + i % WSN * (WSW + WSG), sy = WSY + i / WSN * (WSW + WSG);
+
+		if (x >= sx && x < sx + WSW && y >= sy && y < sy + WSW)
+			return i;
+	}
+	return -1;
+}
+
+static int wp_btn_at(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < 2; i++)
+		if (x >= wp_bx(i) && x < wp_bx(i) + wp_bw(i) && y >= WBTN_Y && y < WBTN_Y + WBTN_H)
+			return i;
+	return -1;
+}
+
+static void wp_set_bit(struct win *w, int r, int c, int v)
+{
+	struct wallp *p = w->data;
+	u8 m = 0x80 >> c;
+
+	if (((p->pat[r] & m) != 0) == v)
+		return;
+	p->pat[r] ^= m;
+	p->sel = -1;
+	wp_pat_msg(p);
+	win_redraw(w);
+}
+
+static void wp_click(struct win *w, int x, int y, int dbl)
+{
+	struct wallp *p = w->data;
+	int r, c, i;
+
+	if (wp_fat_at(x, y, &r, &c)) {
+		p->paint = !(p->pat[r] >> (7 - c) & 1);
+		wp_set_bit(w, r, c, p->paint);
+	} else if ((i = wp_swatch_at(x, y)) >= 0) {
+		p->sel = i;
+		memcpy(p->pat, pats[i], 8);
+		wp_pat_msg(p);
+		win_redraw(w);
+	} else if ((p->held = wp_btn_at(x, y)) >= 0)
+		win_redraw(w);
+}
+
+/* the button held: a drag in the fat bits paints */
+static void wp_tick(struct win *w)
+{
+	struct wallp *p = w->data;
+	int r, c;
+
+	if (p->paint < 0)
+		return;
+	if (!button) {
+		p->paint = -1;
+		return;
+	}
+	if (wp_fat_at(mx - w->x, my - w->y, &r, &c))
+		wp_set_bit(w, r, c, p->paint);
+}
+
+static void wp_up(struct win *w, int x, int y)
+{
+	struct wallp *p = w->data;
+	int b = p->held;
+
+	p->paint = -1;
+	if (b < 0)
+		return;
+	p->held = -1;
+	win_redraw(w);
+	if (wp_btn_at(x - w->x, y - w->y) != b)
+		return;
+	if (b == 1) {
+		set_desk_pattern(p->pat);
+		wp_msg("Desktop pattern applied.");
+	} else
+		wp_save(p);
+}
+
+static void wp_key(struct win *w, const char *k, int n)
+{
+	struct wallp *p = w->data;
+
+	if (n != 1)
+		return;
+	if (k[0] == '\r' || k[0] == '\n') {
+		set_desk_pattern(p->pat);
+		wp_msg("Desktop pattern applied.");
+	} else if (k[0] == 033 || k[0] == 'W' - '@' || k[0] == 'Q' - '@')
+		win_close(w);
+}
+
+static void wp_close(struct win *w)
+{
+	free(w->data);
+	wp_win = NULL;
+}
+
+static const struct win_ops wp_ops = { wp_draw, wp_key, wp_close, wp_click, wp_tick, NULL, wp_up };
+
+static void wallpaper(void)
+{
+	struct wallp *p;
+	struct win *w;
+	int i;
+
+	if (wp_win) {
+		if (wp_win->tile)
+			restore_tile(wp_win);
+		else
+			win_raise(wp_win);
+		return;
+	}
+	p = calloc(1, sizeof(*p));
+	w = new_win(WP_W, WP_H, "Wallpaper", &wp_ops);
+	if (!p || !w) {
+		free(p);
+		free(w);
+		return;
+	}
+	p->held = p->paint = -1;
+	memcpy(p->pat, desk_pat, 8);
+	p->sel = -1;
+	for (i = 0; i < NPAT; i++)
+		if (!memcmp(p->pat, pats[i], 8))
+			p->sel = i;
+	strcpy(p->msg, "This is the current desktop pattern.");
+	w->data = p;
+	wp_win = w;
+	place(w);
+	win_add(w);
+}
+
+/* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
+static void prefs_read(const char *a, int d)
+{
+	char b[64], *p;
+	int fd, n = 0, i;
+	u8 pat[8];
+
+	if (!ok(a))
+		return;
+	fd = open("/tmp/.prefs", O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	unlink("/tmp/.prefs");
+	b[n > 0 ? n : 0] = 0;
+	if (!(p = strstr(b, "pattern=")))
+		return;
+	p += 8;
+	for (i = 0; i < 8; i++) {
+		int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
+
+		if (hi < 0 || lo < 0)
+			return;
+		pat[i] = hi << 4 | lo;
+	}
+	set_desk_pattern(pat);
+}
+
+static void prefs_look(int d)
+{
+	char loc[80] = "@0";
+
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Desktop", (char *)0);
+	unlink("/tmp/.prefs");
+	hfs_ask(prefs_read, d, "c", loc, "/tmp/.prefs");
+}
+
+static void network(void)
+{
+	alert("Network isn't in this desktop yet.", "OK", NULL, NULL);
+}
+#endif
+
 /* ---- the desktop's icons: a click, a double click ---- */
 
 static void desk_click(int dbl)
@@ -9379,6 +10293,9 @@ static void do_mitem(int i)
 	switch (m.action) {
 	case A_ABOUT:
 		about();
+		break;
+	case A_SETTINGS:
+		settings_open();
 		break;
 	case A_RESTART:
 		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);
