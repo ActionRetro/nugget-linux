@@ -138,7 +138,7 @@ if [ -n "$NET" ]; then
     # (Floppy Saver is floppysaver's work)
     echo desktop > $D/etc/disk2
     echo "echo 'Type desktop for the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
-    build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"
+    build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"
   else
     # the root is held in RAM: the file manager has HFS built in, so the
     # desktop disk goes without the command-line HFS tools (111 KB)

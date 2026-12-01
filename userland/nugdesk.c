@@ -1164,12 +1164,18 @@ static void floppysaver(void);
 #endif
 #ifdef EDITOR
 static void nugedit(void);
+static void doubles(void);
+static void calculator(void);
 #endif
 
 static const struct app {
 	const char *name;
 	void (*run)(void);
 } apps[] = {
+#ifdef EDITOR
+	{ "Calculator", calculator },
+	{ "Doubles", doubles },
+#endif
 	{ "Eyes", eyes },
 #ifdef MACDISK
 	{ "FloppySaver", floppysaver },
@@ -2977,6 +2983,10 @@ static const struct app *builtin(const char *name)
 			return &apps[i];
 	if (!strcasecmp(name, "nugmon"))
 		return builtin("NugMon");
+	if (!strcasecmp(name, "nxcalc"))
+		return builtin("Calculator");
+	if (!strcasecmp(name, "nxdoubles"))
+		return builtin("Doubles");
 	if (!strcasecmp(name, "xeyes"))
 		return builtin("Eyes");
 	if (!strcasecmp(name, "nuginstall"))
@@ -8448,6 +8458,662 @@ static void editor_edit(int copy)
 static int front_editor(int *sel) { return 0; }
 static void editor_edit(int copy) { }
 static void close_editors(void (*k)(void)) { k(); }
+#endif
+
+#ifdef EDITOR
+/* ---- Doubles: the sliding-tile game (desktop/nxdoubles.c's) ---- */
+
+#define DB_N	4
+#define DB_CELL	52
+#define DB_GAP	4
+#define DB_TOP	28
+#define DB_W	(DB_N * DB_CELL + (DB_N + 1) * DB_GAP)
+#define DB_BTNW	72
+#define DB_BTNX	(DB_W - DB_BTNW - DB_GAP)
+
+struct doubles {
+	int board[DB_N][DB_N];
+	long score, best;
+	int over, held, down, dx0, dy0;
+};
+
+static void db_add(struct doubles *d)
+{
+	int free_[DB_N * DB_N], n = 0, i, j;
+
+	for (i = 0; i < DB_N; i++)
+		for (j = 0; j < DB_N; j++)
+			if (!d->board[i][j])
+				free_[n++] = i * DB_N + j;
+	if (!n)
+		return;
+	i = free_[rand() % n];
+	d->board[i / DB_N][i % DB_N] = (rand() % 10) ? 1 : 2;
+}
+
+static int db_slide(struct doubles *d, int *line[DB_N])
+{
+	int v[DB_N], out[DB_N] = { 0 }, n = 0, k = 0, i, changed = 0;
+
+	for (i = 0; i < DB_N; i++)
+		if (*line[i])
+			v[n++] = *line[i];
+	for (i = 0; i < n; i++) {
+		if (i + 1 < n && v[i] == v[i + 1]) {
+			out[k++] = v[i] * 2;
+			d->score += v[i] * 2;
+			i++;
+		} else
+			out[k++] = v[i];
+	}
+	for (i = 0; i < DB_N; i++) {
+		if (*line[i] != out[i])
+			changed = 1;
+		*line[i] = out[i];
+	}
+	return changed;
+}
+
+/* dir: 0 left, 1 right, 2 up, 3 down */
+static int db_move(struct doubles *d, int dir)
+{
+	int i, j, changed = 0;
+
+	for (i = 0; i < DB_N; i++) {
+		int *line[DB_N];
+
+		for (j = 0; j < DB_N; j++)
+			switch (dir) {
+			case 0: line[j] = &d->board[i][j]; break;
+			case 1: line[j] = &d->board[i][DB_N - 1 - j]; break;
+			case 2: line[j] = &d->board[j][i]; break;
+			default: line[j] = &d->board[DB_N - 1 - j][i]; break;
+			}
+		changed |= db_slide(d, line);
+	}
+	return changed;
+}
+
+static int db_can_move(struct doubles *d)
+{
+	int i, j;
+
+	for (i = 0; i < DB_N; i++)
+		for (j = 0; j < DB_N; j++) {
+			if (!d->board[i][j])
+				return 1;
+			if (j + 1 < DB_N && d->board[i][j] == d->board[i][j + 1])
+				return 1;
+			if (i + 1 < DB_N && d->board[i][j] == d->board[i + 1][j])
+				return 1;
+		}
+	return 0;
+}
+
+static void db_new(struct doubles *d)
+{
+	memset(d->board, 0, sizeof(d->board));
+	d->score = 0;
+	d->over = 0;
+	db_add(d);
+	db_add(d);
+}
+
+static struct rect db_tile_rect(struct win *w, int i, int j)
+{
+	int x = w->x + DB_GAP + j * (DB_CELL + DB_GAP), y = w->y + DB_TOP + DB_GAP + i * (DB_CELL + DB_GAP);
+
+	return R(x, y, x + DB_CELL, y + DB_CELL);
+}
+
+static void db_draw(struct win *w, struct rect r)
+{
+	struct doubles *d = w->data;
+	char s[48], *p;
+	int i, j;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	/* the score, New Game */
+	if (d->over)
+		p = put_num(put_str(s, "No moves left: "), d->score, 0);
+	else
+		p = put_num(put_str(put_num(put_str(s, "Score "), d->score, 0), "   Best "), d->best, 0);
+	text(w->x + DB_GAP + 2, w->y + (DB_TOP - font_h) / 2, s, BLACK);
+	rect(w->x + DB_BTNX, w->y + 4, DB_BTNW, DB_TOP - 8, BLACK);
+	text(w->x + DB_BTNX + (DB_BTNW - str_w("New Game")) / 2, w->y + (DB_TOP - font_h) / 2,
+	     "New Game", BLACK);
+	if (d->held)
+		fill(w->x + DB_BTNX, w->y + 4, w->x + DB_BTNX + DB_BTNW, w->y + DB_TOP - 4, INVERT);
+	/* the board: grey between its squares */
+	fill(w->x, w->y + DB_TOP, w->x + DB_W, w->y + DB_TOP + DB_W, GRAY);
+	for (i = 0; i < DB_N; i++)
+		for (j = 0; j < DB_N; j++) {
+			struct rect t = db_tile_rect(w, i, j);
+			int v = d->board[i][j], tw;
+
+			if (r_empty(r_and(t, r)))
+				continue;
+			fill(t.x0, t.y0, t.x1, t.y1, WHITE);
+			if (!v) {
+				rect(t.x0, t.y0, DB_CELL, DB_CELL, BLACK);
+				continue;
+			}
+			put_num(s, v, 0);
+			tw = str_w(s);
+			if (v >= 128)
+				fill(t.x0, t.y0, t.x1, t.y1, BLACK);
+			else if (v >= 16) {
+				fill(t.x0, t.y0, t.x1, t.y1, GRAY);
+				fill(t.x0 + (DB_CELL - tw - 8) / 2, t.y0 + (DB_CELL - font_h - 6) / 2,
+				     t.x0 + (DB_CELL - tw - 8) / 2 + tw + 8,
+				     t.y0 + (DB_CELL - font_h - 6) / 2 + font_h + 6, WHITE);
+			}
+			rect(t.x0, t.y0, DB_CELL, DB_CELL, BLACK);
+			if (v < 128)
+				rect(t.x0 + 1, t.y0 + 1, DB_CELL - 2, DB_CELL - 2, BLACK);
+			text(t.x0 + (DB_CELL - tw) / 2, t.y0 + (DB_CELL - font_h) / 2, s,
+			     v >= 128 ? WHITE : BLACK);
+		}
+}
+
+static void db_play(struct win *w, int dir)
+{
+	struct doubles *d = w->data;
+	int before[DB_N][DB_N], i, j;
+
+	if (d->over)
+		return;
+	memcpy(before, d->board, sizeof(before));
+	if (!db_move(d, dir))
+		return;
+	db_add(d);
+	if (d->score > d->best)
+		d->best = d->score;
+	if (!db_can_move(d))
+		d->over = 1;
+	if (quiet())
+		return;
+	for (i = 0; i < DB_N; i++)		/* only the squares that changed */
+		for (j = 0; j < DB_N; j++)
+			if (d->board[i][j] != before[i][j])
+				repaint(db_tile_rect(w, i, j));
+	repaint(R(w->x, w->y, w->x + DB_W, w->y + DB_TOP));
+}
+
+static void db_key(struct win *w, const char *s, int n)
+{
+	struct doubles *d = w->data;
+
+	if (n == 3 && s[0] == 033 && s[1] == '[') {
+		if (s[2] >= 'A' && s[2] <= 'D')
+			db_play(w, s[2] == 'D' ? 0 : s[2] == 'C' ? 1 : s[2] == 'A' ? 2 : 3);
+		return;
+	}
+	if (n != 1)
+		return;
+	if (s[0] == 'n' || s[0] == 'N') {
+		db_new(d);
+		win_redraw(w);
+	} else if (s[0] == 'Q' - '@' || s[0] == 'W' - '@')
+		win_close(w);
+}
+
+static int db_on_button(int x, int y)
+{
+	return y >= 4 && y < DB_TOP - 4 && x >= DB_BTNX && x < DB_BTNX + DB_BTNW;
+}
+
+static void db_click(struct win *w, int x, int y, int dbl)
+{
+	struct doubles *d = w->data;
+
+	if (y < DB_TOP) {
+		if (x >= DB_BTNX && x < DB_BTNX + DB_BTNW) {
+			d->held = 1;
+			win_redraw(w);
+		}
+		return;
+	}
+	d->down = 1;
+	d->dx0 = x;
+	d->dy0 = y;
+}
+
+static void db_up(struct win *w, int x, int y)
+{
+	struct doubles *d = w->data;
+	int dx, dy;
+
+	x -= w->x;
+	y -= w->y;
+	if (d->held) {
+		d->held = 0;
+		if (db_on_button(x, y))
+			db_new(d);
+		win_redraw(w);
+		return;
+	}
+	if (!d->down)
+		return;
+	d->down = 0;
+	dx = x - d->dx0;
+	dy = y - d->dy0;
+	if (dx < 12 && dx > -12 && dy < 12 && dy > -12)
+		return;
+	if ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy))
+		db_play(w, dx < 0 ? 0 : 1);
+	else
+		db_play(w, dy < 0 ? 2 : 3);
+}
+
+static const struct win_ops db_ops = { db_draw, db_key, plain_close, db_click, NULL, NULL, db_up };
+
+static void doubles(void)
+{
+	struct win *w = new_win(DB_W, DB_TOP + DB_W, "Doubles", &db_ops);
+	struct doubles *d = calloc(1, sizeof(*d));
+
+	if (!w || !d) {
+		free(w);
+		free(d);
+		return;
+	}
+	srand(time(NULL) ^ getpid());
+	db_new(d);
+	w->data = d;
+	place(w);
+	win_add(w);
+}
+
+/* ---- Calculator (nxcalc's) ---- */
+
+#define CA_W	160
+#define CA_H	200
+#define CA_DISP	35
+#define CA_COLS	4
+#define CA_ROWS	5
+
+static const char *const ca_labels[CA_ROWS * CA_COLS] = {
+	"C", "<-", "+/-", "/",
+	"7", "8", "9", "*",
+	"4", "5", "6", "-",
+	"1", "2", "3", "+",
+	"0", ".", "=", NULL
+};
+
+struct calc {
+	char display[40];
+	double acc;
+	char pending;
+	int entering, dot, held;	/* held: the button down + 1 */
+};
+
+/* a number shown as printf's %.10g would (no stdio's floats: they're big) */
+static void ca_format(double v, char *out)
+{
+	char dig[12], *p = out;
+	int e = 0, i, n, neg = v < 0;
+
+	if (neg)
+		v = -v;
+	if (v < 1e-12) {
+		strcpy(out, "0");
+		return;
+	}
+	if (neg)
+		*p++ = '-';
+	if (v < 1e15 && v == (double)(long long)v) {	/* a whole number */
+		unsigned long long u = (unsigned long long)v;
+
+		if (u < 1000000000ULL)
+			put_num(p, (unsigned long)u, 0);
+		else {			/* (more than a long: in two) */
+			char *q;
+
+			p = put_num(p, (unsigned long)(u / 1000000000ULL), 0);
+			put_num(p, (unsigned long)(u % 1000000000ULL), 9);
+			for (q = p; *q == ' '; q++)
+				*q = '0';
+		}
+		return;
+	}
+	while (v >= 10) {
+		v /= 10;
+		e++;
+	}
+	while (v < 1) {
+		v *= 10;
+		e--;
+	}
+	/* ten digits, rounded */
+	for (i = 0; i < 10; i++) {
+		int d = (int)v;
+
+		dig[i] = '0' + d;
+		v = (v - d) * 10;
+	}
+	if (v >= 5) {
+		for (i = 9; i >= 0; i--) {
+			if (dig[i] < '9') {
+				dig[i]++;
+				break;
+			}
+			dig[i] = '0';
+		}
+		if (i < 0) {			/* 9.99.. up to 10 */
+			memmove(dig + 1, dig, 9);
+			dig[0] = '1';
+			e++;
+		}
+	}
+	for (n = 10; n > 1 && dig[n - 1] == '0'; n--)
+		;
+	if (e >= -4 && e < 10) {
+		if (e < 0) {
+			*p++ = '0';
+			*p++ = '.';
+			for (i = -1; i > e; i--)
+				*p++ = '0';
+			for (i = 0; i < n; i++)
+				*p++ = dig[i];
+		} else {
+			for (i = 0; i <= e; i++)
+				*p++ = i < n ? dig[i] : '0';
+			if (n > e + 1) {
+				*p++ = '.';
+				for (; i < n; i++)
+					*p++ = dig[i];
+			}
+		}
+		*p = 0;
+		return;
+	}
+	*p++ = dig[0];
+	if (n > 1) {
+		*p++ = '.';
+		for (i = 1; i < n; i++)
+			*p++ = dig[i];
+	}
+	*p++ = 'e';
+	*p++ = e < 0 ? '-' : '+';
+	if (e < 0)
+		e = -e;
+	if (e < 10)
+		*p++ = '0';
+	put_num(p, e, 0);
+}
+
+/* a number from text (the display's, a paste's): its end in *end */
+static double ca_parse(const char *s, const char **end)
+{
+	double v = 0, f = 1;
+	int neg = 0, digits = 0, e = 0, eneg = 0;
+
+	if (*s == '-')
+		neg = 1, s++;
+	else if (*s == '+')
+		s++;
+	for (; *s >= '0' && *s <= '9'; s++, digits++)
+		v = v * 10 + (*s - '0');
+	if (*s == '.')
+		for (s++; *s >= '0' && *s <= '9'; s++, digits++)
+			v += (*s - '0') * (f /= 10);
+	if (digits && (*s == 'e' || *s == 'E')) {
+		const char *t = s + 1;
+
+		if (*t == '-' || *t == '+')
+			eneg = *t++ == '-';
+		if (*t >= '0' && *t <= '9') {
+			for (; *t >= '0' && *t <= '9'; t++)
+				e = e * 10 + (*t - '0');
+			s = t;
+			while (e--)
+				v = eneg ? v / 10 : v * 10;
+		}
+	}
+	if (end)
+		*end = digits ? s : NULL;
+	return neg ? -v : v;
+}
+
+static void ca_apply(struct calc *c, double val)
+{
+	if (c->pending == '+')
+		c->acc += val;
+	else if (c->pending == '-')
+		c->acc -= val;
+	else if (c->pending == '*')
+		c->acc *= val;
+	else if (c->pending == '/') {
+		if (val == 0.0) {
+			strcpy(c->display, "Error");
+			c->pending = 0;
+			c->entering = c->dot = 0;
+			return;
+		}
+		c->acc /= val;
+	}
+}
+
+static void ca_press(struct calc *c, const char *label)
+{
+	int l = strlen(c->display);
+	double val;
+
+	if (!strcmp(label, "C")) {
+		c->acc = 0;
+		c->pending = 0;
+		c->entering = c->dot = 0;
+		strcpy(c->display, "0");
+	} else if (!strcmp(label, "<-")) {
+		if (l > 0) {
+			if (c->display[l - 1] == '.')
+				c->dot = 0;
+			c->display[l - 1] = 0;
+			if (!c->display[0])
+				strcpy(c->display, "0");
+		}
+		c->entering = c->display[0] != 0;
+	} else if (!strcmp(label, "+/-")) {
+		if (c->display[0] == '-')
+			memmove(c->display, c->display + 1, l);
+		else if (l && strcmp(c->display, "0") && l < (int)sizeof(c->display) - 1) {
+			memmove(c->display + 1, c->display, l + 1);
+			c->display[0] = '-';
+		}
+	} else if (strchr("+-*/", label[0]) && !label[1]) {
+		val = ca_parse(c->display, NULL);
+		if (!c->pending)
+			c->acc = val;
+		else
+			ca_apply(c, val);
+		c->pending = label[0];
+		c->entering = c->dot = 0;
+		if (strcmp(c->display, "Error"))
+			ca_format(c->acc, c->display);
+	} else if (!strcmp(label, "=")) {
+		val = ca_parse(c->display, NULL);
+		if (c->pending) {
+			ca_apply(c, val);
+			c->pending = 0;
+			if (strcmp(c->display, "Error"))
+				ca_format(c->acc, c->display);
+			c->entering = c->dot = 0;
+		} else
+			ca_format(val, c->display);
+	} else if (!strcmp(label, ".")) {
+		if (!c->dot) {
+			if (!c->entering) {
+				strcpy(c->display, "0.");
+				c->entering = 1;
+			} else if (l < (int)sizeof(c->display) - 1)
+				strcat(c->display, ".");
+			c->dot = 1;
+		}
+	} else if (label[0] >= '0' && label[0] <= '9' && !label[1]) {
+		if (!c->entering) {
+			c->display[0] = label[0];
+			c->display[1] = 0;
+			c->entering = 1;
+		} else if (!strcmp(c->display, "0") && label[0] != '0' && !c->dot) {
+			c->display[0] = label[0];
+		} else if (l < 24) {
+			c->display[l] = label[0];
+			c->display[l + 1] = 0;
+		}
+	}
+}
+
+static struct rect ca_button(struct win *w, int i)
+{
+	int x = w->x + 12 + (i % CA_COLS) * 35, y = w->y + CA_DISP + 10 + (i / CA_COLS) * 29;
+
+	return R(x, y, x + 29, y + 23);
+}
+
+static void ca_draw(struct win *w, struct rect r)
+{
+	struct calc *c = w->data;
+	int i, tw = str_w(c->display), x = CA_W - 12 - tw;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	rect(w->x + 5, w->y + 5, CA_W - 11, CA_DISP - 10, BLACK);
+	text(w->x + (x < 10 ? 10 : x), w->y + 5 + CA_DISP / 2 - 10, c->display, BLACK);
+	for (i = 0; i < CA_ROWS * CA_COLS; i++) {
+		struct rect b = ca_button(w, i);
+
+		rect(b.x0, b.y0, 29, 23, BLACK);
+		if (ca_labels[i])
+			text(b.x0 + 29 / 2 - str_w(ca_labels[i]) / 2, b.y0 + (23 - font_h) / 2,
+			     ca_labels[i], BLACK);
+		if (c->held == i + 1)
+			fill(b.x0, b.y0, b.x1, b.y1, INVERT);
+	}
+}
+
+static int ca_hit(struct win *w, int x, int y)
+{
+	int i;
+
+	for (i = 0; i < CA_ROWS * CA_COLS; i++) {
+		struct rect b = ca_button(w, i);
+
+		if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)
+			return i + 1;
+	}
+	return 0;
+}
+
+static void ca_show(struct win *w)
+{
+	if (!quiet() && !w->tile)
+		repaint(R(w->x + 5, w->y + 5, w->x + CA_W - 5, w->y + CA_DISP - 5));
+}
+
+static void ca_click(struct win *w, int x, int y, int dbl)
+{
+	struct calc *c = w->data;
+
+	if ((c->held = ca_hit(w, w->x + x, w->y + y)))
+		win_redraw(w);
+}
+
+static void ca_up(struct win *w, int x, int y)
+{
+	struct calc *c = w->data;
+	int h = c->held;
+
+	if (!h)
+		return;
+	c->held = 0;
+	if (ca_hit(w, x, y) == h && ca_labels[h - 1]) {
+		ca_press(c, ca_labels[h - 1]);
+		ca_show(w);
+	}
+	if (!quiet())
+		repaint(ca_button(w, h - 1));
+}
+
+/*
+ * The keyboard: digits and . + - * / as their buttons, Return or = for =,
+ * Delete for <-, Esc for C; Command-C copies the number, Command-V puts
+ * the clipboard's in, Command-Q and -W close
+ */
+static void ca_key(struct win *w, const char *s, int n)
+{
+	struct calc *c = w->data;
+	int ch = (u8)s[0];
+	char k[2] = { 0, 0 };
+
+	if (n != 1)
+		return;
+	if (ch == 'C' - '@') {
+		int fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (fd >= 0) {
+			write(fd, c->display, strlen(c->display));
+			close(fd);
+		}
+		return;
+	}
+	if (ch == 'V' - '@') {
+		char b[64], *p = b;
+		int fd = open("/tmp/.clipboard", O_RDONLY), l = 0;
+		const char *e;
+		double v;
+
+		if (fd >= 0) {
+			l = read(fd, b, sizeof(b) - 1);
+			close(fd);
+		}
+		b[l > 0 ? l : 0] = 0;
+		while (*p == ' ' || *p == '\t' || *p == '\n')
+			p++;
+		v = ca_parse(p, &e);
+		if (e) {
+			ca_format(v, c->display);
+			c->entering = 1;
+			c->dot = strchr(c->display, '.') != NULL;
+			ca_show(w);
+		}
+		return;
+	}
+	if (ch == 'Q' - '@' || ch == 'W' - '@') {
+		win_close(w);
+		return;
+	}
+	if ((ch >= '0' && ch <= '9') || (ch && strchr("+-*/.=", ch)))
+		k[0] = ch;
+	else if (ch == '\r' || ch == '\n')
+		k[0] = '=';
+	if (k[0])
+		ca_press(c, k);
+	else if (ch == 8 || ch == 127)
+		ca_press(c, "<-");
+	else if (ch == 033)
+		ca_press(c, "C");
+	else
+		return;
+	ca_show(w);
+}
+
+static const struct win_ops ca_ops = { ca_draw, ca_key, plain_close, ca_click, NULL, NULL, ca_up };
+
+static void calculator(void)
+{
+	struct win *w = new_win(CA_W, CA_H, "Calculator", &ca_ops);
+	struct calc *c = calloc(1, sizeof(*c));
+
+	if (!w || !c) {
+		free(w);
+		free(c);
+		return;
+	}
+	strcpy(c->display, "0");
+	w->data = c;
+	place(w);
+	win_add(w);
+}
 #endif
 
 /* ---- the desktop's icons: a click, a double click ---- */
