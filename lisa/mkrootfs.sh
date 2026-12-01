@@ -50,6 +50,14 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/pfs /lisa/pfs.c
 rm -f $R/bin/pfs.gdb
 $FLTHDR -s 4096 $R/bin/pfs >/dev/null
+# modem (userland/modem.c): the WiFi modem on a serial port, the Lisa's
+# way to the network (nugapp/nugmodem.c: the modem makes the connections)
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/modem \
+  /userland/modem.c /userland/nugapp/nugmodem.c
+rm -f $R/bin/modem.gdb
+$FLTHDR -s 4096 $R/bin/modem >/dev/null
 # the apps that live on the ProFile (mklisa.py writes them to its files):
 # the SDK's example, Scribble
 rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
@@ -57,9 +65,27 @@ rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
 # nugdesk (userland/nugdesk.c): the desktop, as the Plus's (the kernel's
 # 6x11 for its system font: the Lisa's ROM has no Chicago)
 /userland/nugdesk-fonts.sh /tmp
-${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
+# FrogSurf in it, where its source is (it isn't public: desktop/frogsurf):
+# its own process when opened (nugdesk.c's FROGSURF), on the SDK's part of
+# Nano-X (nugapp/nugnx.c) and through the WiFi modem (nugapp/nugmodem.c).
+# Only with LISA_FROGSURF=1 for now: it makes nugdesk 65 KB bigger, RAM for
+# good in the root, and the desktop then runs out (lisa/NOTES.md).
+FROG=; FROGO=
+if [ -n "$LISA_FROGSURF" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
+  FROG=-DFROGSURF
+  rm -rf /tmp/frog && mkdir -p /tmp/frog
+  for f in /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
+           /desktop/frogsurf/doc.c /desktop/fmclient.c /userland/nugapp/nugnx.c \
+           /userland/nugapp/nugmodem.c /userland/nugapp/nugapp.c; do
+    ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Dmain=frogsurf_main -I/userland/nugapp \
+      -I/userland/nugapp/nx -I/desktop/frogsurf -I/desktop -Os -m68000 -msep-data -fno-common \
+      -ffunction-sections -fdata-sections -c -o /tmp/frog/$(basename $f .c).o $f 2>&1 | grep -E "error" || true
+  done
+  FROGO=$(ls /tmp/frog/*.o)
+fi
+${CROSS}gcc --sysroot=$W/sysroot-bb $FROG -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c $FROGO
 rm -f $R/bin/nugdesk.gdb
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 # (its data, bss and stack: one block, under 32 KB, or a shell won't start)

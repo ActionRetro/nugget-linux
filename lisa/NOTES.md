@@ -815,3 +815,101 @@ gitignored (1.1 GB of source; ~20 minutes, an 85 MB binary):
 rates). `lisa/mame/dbg.lua` runs MAME debugger commands from
 LISA_DBG_SCRIPT, as mame/dbg.lua does for the Plus (with -debug -debugger
 none): how the cycles were counted.
+
+## The WiFi modem: TCP without a network stack (2026-12-01, tested in MAME)
+
+The Lisa has no room for Linux's networking (~650 KB of kernel). A WiFi
+modem (TheOldNet's ESP8266 one, a Hayes modem that dials host:port) makes
+the TCP connections itself, over the serial port:
+
+- `userland/nugapp/nugmodem.c` (nugmodem.h, part of the SDK): open the
+  port and wake the modem (+++ and ATH if it's still in a call), ATE0,
+  ATV1, ATNET0 (no telnet handling: binary passes); dial (ATDThost:port,
+  up to CONNECT); read, with the modem's "\r\nNO CARRIER (hh:mm:ss)\r\n"
+  (the far end closed) taken out of the data: the whole line, so data with
+  "NO CARRIER" in it isn't cut; hang up (+++ with a second's quiet either
+  side, ATH).
+- `modem` (userland/modem.c, 10.7 KB in the root): `modem at I`, `modem get
+  http://host/path` (-i: with the headers), `modem -s 300 speed 9600` (the
+  modem starts at 300: AT$SB, then AT&W). $MODEM, $MODEM_BAUD (/dev/ttyS0,
+  9600).
+- `test/fakemodem.py`: the firmware's behaviour as its source has it
+  (echo, CRLF results, CONNECT 9600, NO CARRIER (time), +++, NO ANSWER),
+  making real TCP connections. `LISA_TEST=test/modem.sh`, then
+  `test/modem-run.sh` (a web server of its own on 127.0.0.1:8080): ATI, a
+  20 KB download byte for byte (decoy NO CARRIERs in it) in 26 s at 9600,
+  a refused connection, a 404.
+
+FrogSurf (not public: desktop/frogsurf): `nugnx.c` (nugnx.h, nx/nano-X.h)
+is the part of Nano-X it uses, on the SDK; built with -DLISA its fetch()
+goes through the modem. It builds (`LISA_FROGSURF=1 lisa/make-lisa.sh`
+puts it on the ProFile), but doesn't fit yet: 82 KB of code (FrogSurf 34,
+the C library 28: stdio, printf's floats, strerror's table; libgcc 6), a
+32 KB block of data and stack, its 24 KB page, and its window's picture in
+nugdesk (16 KB): ~170 KB, with ~110 KB free. The copy to the RAM disk
+needs 128 KB in one piece and never gets it ("Opening FrogSurf..." for
+good).
+
+### Where the RAM goes, with the desktop up (2026-12-01, measured in MAME)
+
+`test/memdesk.sh`: MemFree 64-72 KB; slab 220 KB, kernel stacks 52 (13
+threads), percpu 24; programs ~88 KB in a session (nuginit 4, the login
+shell 28, nugdesk 48: its 28 KB block and 20 KB of heap, pfs 8). The
+largest free block: 32 KB (buddyinfo: 4 x 4 KB, 2 x 8, 1 x 32). So the
+trouble for a big program isn't only the total but the pieces.
+
+- A reserved block (128 KB taken at boot, its pages handed back to it when
+  freed, a fallback for the RAM disk and programs' memory): tried, and
+  taken out. Held for good, it left 64 KB free at the prompt (was 180),
+  and the desktop alone ran out.
+- The MMU can't join pieces: a segment maps one run of RAM (an origin and
+  a length, no pages), so a window could be two runs only where it
+  crosses a 128 KB boundary.
+- Kept: the RAM disk's copies fall back as programs' memory does (a run of
+  pages anywhere, else sleeping processes to the ProFile for one:
+  lisa_alloc_run, mm/nommu.c; fs/ramfs/file-nommu.c).
+
+### A panic after an out-of-memory kill (2026-12-01, fixed)
+
+"Bus error ... in kernel mode" in load_flat_binary, at $207000: just past
+a new program's 28 KB of data. The out-of-memory killer had chosen the
+process in exec; with its SIGKILL pending, the page cache stopped reading
+(read_code returned short, which binfmt_flat took as success), so the
+data was left zero, its GOT without its -1 end, and our tight GOT loop
+(no get_user) walked off the window. Now a short read is an error (EINTR,
+or EIO), and the loop stops at the region's end. `test/oom.sh` (memhog
+taking what it can, 6 rounds of programs started over and over): every
+round through, the exec failures reported, the shell back after. A bus
+error in the kernel at a window's address now says what the MMU had
+there (lisa_mmu_explain: whose windows, the table, both contexts), which
+is how this one was found.
+
+### A second panic: select() into a swapped-out process (2026-12-01, fixed)
+
+Found with a console on Serial B (`LISA_SERCON=1 lisa/make-lisa.sh`:
+console=ttyS1 first on the command line; scc.c's polled console;
+test/modem-run.sh keeps what comes in build/modem/console.log), the
+desktop covering the screen's: "Bus error ... in kernel mode" in memcpy,
+nugdesk's, at $207d1c on its stack, its windows out (swapped). It slept in
+select() and was swapped out for a new process's memory; select() had
+read the fd sets with copy_from_user (access_ok: swapped in), then wrote
+them back after its sleep with __copy_to_user, which doesn't check. Now
+the Lisa's raw copies and __get_user/__put_user (asm-generic/uaccess.h)
+bring the process back first (lisa_user_back, mmu.c), or fail where it
+can't wait; TIF_NOTIFY_RESUME, which a swapped process's tasks have, keeps
+it to a flag test otherwise.
+
+### FrogSurf in nugdesk (2026-12-01: built, but too big for now)
+
+`LISA_FROGSURF=1 lisa/make-lisa.sh`: FrogSurf linked into nugdesk
+(mkrootfs.sh: its files with -DLISA -Dmain=frogsurf_main), opened from
+the Apps menu as nugdesk started again by the name FrogSurf (main): its
+own process, an SDK app, its code in place in the root (no copy, no big
+block). nugdesk's per-process block stays under 31 KB (23.2 KB of data
+and bss with the 8 KB stack: the SDK's buffers are a page of their own
+now, nugnx's queue malloc'd). But nugdesk grows from 86 to 150 KB (FrogSurf
+29, the C library 30: stdio, printf; libgcc 9), and the root by 80 KB in
+all with modem's 11: RAM for good. The kernel and root then miss the two
+floppies (make-lisa.sh writes the ProFile image only), and with the desktop
+up, programs can't start (28 KB for BusyBox), and nugdesk was swapped out
+for good when FrogSurf asked for its 32 KB. So it's off by default.

@@ -640,10 +640,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..10a374d51
+index 000000000..f414109d9
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,377 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -910,6 +910,11 @@ index 000000000..10a374d51
 +		pc = ((unsigned long)frame[5] << 16) | frame[6];
 +		pr_emerg("%s: access 0x%08lx fc=%x ir=%04x sr=%04x pc~0x%08lx\n",
 +			 exc_names[vec], addr, frame[0] & 0x1f, frame[3], sr, pc);
++		if (vec == 2 && addr >= 0x200000 && addr < 0xfc0000) {	/* a window's */
++			extern void lisa_mmu_explain(unsigned long addr);
++
++			lisa_mmu_explain(addr);
++		}
 +	} else {
 +		sr = frame[0];
 +		pc = ((unsigned long)frame[1] << 16) | frame[2];
@@ -1018,10 +1023,10 @@ index 000000000..10a374d51
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..d9fcfcf17
+index 000000000..612d2f1c5
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,690 @@
+@@ -0,0 +1,721 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1053,6 +1058,7 @@ index 000000000..d9fcfcf17
 +#include <linux/mm.h>
 +#include <linux/slab.h>
 +#include <linux/sizes.h>
++#include <linux/sched/signal.h>
 +#include <asm/lisa_mmu.h>
 +#include <asm/sections.h>
 +#include <asm/lisa.h>
@@ -1712,6 +1718,36 @@ index 000000000..d9fcfcf17
 +	return 0;
 +}
 +late_initcall(lisa_mmu_init);
++
++/* a bus error in the kernel at a window's address: what's there (ints.c) */
++void lisa_mmu_explain(unsigned long addr)
++{
++	struct mm_struct *mm = current->mm;
++	struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++	int seg = addr >> 17, i = seg - WIN_FIRST;
++
++	pr_emerg("MMU: %s[%d] flags %x in_execve %d sig %d: mm %p active %p installed %p, on %d hw_hi %d\n",
++		 current->comm, task_pid_nr(current), current->flags, current->in_execve,
++		 fatal_signal_pending(current), mm, current->active_mm, installed,
++		 windows_on, hw_hi);
++	if (w && i >= 0 && i < WIN_SEGS)
++		pr_emerg("MMU: its window %d: %08x, hi %d, swapped %d\n", i, w->seg[i], w->hi, w->swapped);
++	if (seg < 0x80)
++		pr_emerg("MMU: segment %x: ctx0 %08lx ctx1 %08lx\n", seg,
++			 (unsigned long)lisa_mmu_get(0, seg), (unsigned long)lisa_mmu_get(1, seg));
++}
++
++/* asm-generic/uaccess.h's: current's memory in RAM (back from the ProFile
++ * now if it was swapped out and can wait for it), or false */
++bool lisa_user_back(void)
++{
++	struct mm_struct *mm = current->mm;
++	struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++
++	if (!w || !w->swapped)
++		return true;
++	return lisa_swap_in_here();
++}
 diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
 new file mode 100644
 index 000000000..337cf1619
@@ -2069,10 +2105,10 @@ index 000000000..337cf1619
 +device_initcall(lisa_profile_init);
 diff --git a/arch/m68k/68000/lisa/scc.c b/arch/m68k/68000/lisa/scc.c
 new file mode 100644
-index 000000000..c420ed027
+index 000000000..c0a1bb1f8
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/scc.c
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,489 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's serial ports, its Z8530 SCC: ttyS0 is Serial A (channel A),
@@ -2103,6 +2139,7 @@ index 000000000..c420ed027
 + * and an access, which the handler mustn't split.
 + */
 +#include <linux/kernel.h>
++#include <linux/console.h>
 +#include <linux/init.h>
 +#include <linux/jiffies.h>
 +#include <linux/kfifo.h>
@@ -2452,6 +2489,69 @@ index 000000000..c420ed027
 +	.set_termios	= scc_set_termios,
 +};
 +
++/*
++ * A console on Serial B (console=ttyS1 on the command line: for testing,
++ * in MAME with lisa/mame-serial.patch -- the desktop covers the screen's),
++ * 9600 8N1, polled; it sets the channel up itself.
++ */
++static void scc_console_putc(struct scc_chan *c, char ch)
++{
++	unsigned short sr;
++
++	for (;;) {
++		sr = lisa_hard_irq_save();
++		if (scc_rr(c, 0) & 0x04)
++			break;
++		lisa_hard_irq_restore(sr);
++	}
++	*c->data = ch;
++	scc_nop();
++	lisa_hard_irq_restore(sr);
++}
++
++static void scc_console_write(struct console *co, const char *s, unsigned int n)
++{
++	struct scc_chan *c = &scc_chans[co->index];
++
++	while (n--) {
++		if (*s == '\n')
++			scc_console_putc(c, '\r');
++		scc_console_putc(c, *s++);
++	}
++}
++
++static int __init scc_console_setup(struct console *co, char *options)
++{
++	struct scc_chan *c;
++
++	if (co->index < 0 || co->index >= SCC_NR)
++		co->index = 1;
++	c = &scc_chans[co->index];
++	scc_wr(c, 4, 0x44);
++	scc_wr(c, 3, 0xC0);
++	scc_wr(c, 10, 0x00);
++	scc_wr(c, 11, 0x50);
++	scc_set_baud(c, 9600);
++	scc_wr(c, 3, 0xC1);
++	scc_wr(c, 5, 0xEA);
++	return 0;
++}
++
++static struct tty_driver *scc_console_device(struct console *co, int *index)
++{
++	*index = co->index;
++	return scc_driver;
++}
++
++static struct console scc_console = {
++	.name	= "ttyS",
++	.write	= scc_console_write,
++	.device	= scc_console_device,
++	.setup	= scc_console_setup,
++	.flags	= CON_PRINTBUFFER,
++	.index	= -1,
++};
++
 +static int __init scc_init(void)
 +{
 +	struct tty_driver *d;
@@ -2494,6 +2594,7 @@ index 000000000..c420ed027
 +	lisa_scc_kick = scc_kick;
 +	lisa_scc_fast_irq = scc_fast_irq;	/* bypasses genirq: ints.c */
 +	pr_info("ttyS0, ttyS1: the Lisa's Serial A and B (Z8530)\n");
++	register_console(&scc_console);		/* (only if console=ttyS asks) */
 +	return 0;
 +}
 +device_initcall(scc_init);
@@ -7688,10 +7789,10 @@ index 000000000..5912f12e2
 +#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
 new file mode 100644
-index 000000000..d229c80bd
+index 000000000..cb0111d38
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa_mmu.h
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,45 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
@@ -7728,6 +7829,7 @@ index 000000000..d229c80bd
 + */
 +struct vm_region;
 +bool lisa_swap_out_one(struct mm_struct *except);
++void *lisa_alloc_run(unsigned long nr);	/* for the RAM disk (mm/nommu.c) */
 +void lisa_swap_drop(struct vm_region *r);
 +int lisa_swap_read(struct vm_region *r, unsigned long off, void *buf, int len);
 +void lisa_swap_in_return(void);
@@ -9743,10 +9845,35 @@ index 000000000..9cfc8cc82
 +};
 +builtin_platform_driver(macplusfb_driver);
 diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
-index b5b5ca1a4..c66b9aa9d 100644
+index b5b5ca1a4..82d4fef42 100644
 --- a/fs/binfmt_flat.c
 +++ b/fs/binfmt_flat.c
-@@ -410,6 +410,7 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -21,6 +21,7 @@
+ #include <linux/kernel.h>
+ #include <linux/sched.h>
+ #include <linux/sched/task_stack.h>
++#include <linux/sched/signal.h>
+ #include <linux/mm.h>
+ #include <linux/mman.h>
+ #include <linux/errno.h>
+@@ -379,6 +380,16 @@ static void old_reloc(unsigned long rl)
+ 
+ /****************************************************************************/
+ 
++/*
++ * read_code() read less than it was asked to: the page cache stops reading
++ * for a fatal signal (an out-of-memory kill), leaving the rest zero -- a
++ * GOT without its end, where the walk below would go past the data.
++ */
++static long short_read(void)
++{
++	return fatal_signal_pending(current) ? -EINTR : -EIO;
++}
++
+ static inline u32 __user *skip_got_header(u32 __user *rp)
+ {
+ 	if (IS_ENABLED(CONFIG_RISCV)) {
+@@ -410,6 +421,7 @@ static int load_flat_file(struct linux_binprm *bprm,
  	unsigned long textpos, datapos, realdatastart;
  	u32 text_len, data_len, bss_len, stack_len, full_data, flags;
  	unsigned long len, memp, memp_size, extra, rlim;
@@ -9754,7 +9881,16 @@ index b5b5ca1a4..c66b9aa9d 100644
  	__be32 __user *reloc;
  	u32 __user *rp;
  	int i, rev, relocs;
-@@ -587,6 +588,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -575,6 +587,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 			result = read_code(bprm->file, datapos, fpos,
+ 					full_data);
+ 		}
++		if (!IS_ERR_VALUE(result) && result != full_data)
++			result = short_read();
+ 		if (IS_ERR_VALUE(result)) {
+ 			ret = result;
+ 			pr_err("Unable to read data+bss, errno %d\n", ret);
+@@ -587,6 +601,8 @@ static int load_flat_file(struct linux_binprm *bprm,
  			(datapos + (ntohl(hdr->reloc_start) - text_len));
  		memp = realdatastart;
  		memp_size = len;
@@ -9763,7 +9899,24 @@ index b5b5ca1a4..c66b9aa9d 100644
  	} else {
  
  		len = text_len + data_len + extra +
-@@ -739,7 +742,48 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -673,10 +689,15 @@ static int load_flat_file(struct linux_binprm *bprm,
+ #endif /* CONFIG_BINFMT_ZFLAT */
+ 		{
+ 			result = read_code(bprm->file, textpos, 0, text_len);
+-			if (!IS_ERR_VALUE(result))
++			if (!IS_ERR_VALUE(result) && result != text_len)
++				result = short_read();
++			if (!IS_ERR_VALUE(result)) {
+ 				result = read_code(bprm->file, datapos,
+ 						   ntohl(hdr->data_start),
+ 						   full_data);
++				if (!IS_ERR_VALUE(result) && result != full_data)
++					result = short_read();
++			}
+ 		}
+ 		if (IS_ERR_VALUE(result)) {
+ 			ret = result;
+@@ -739,7 +760,53 @@ static int load_flat_file(struct linux_binprm *bprm,
  	 * really an offset into the image which contains an offset into the
  	 * image.
  	 */
@@ -9776,14 +9929,14 @@ index b5b5ca1a4..c66b9aa9d 100644
 +		 * entries (a call and two user accesses each cost more than
 +		 * the rest of exec on a 68000).
 +		 */
-+		u32 *gp = (u32 *)datapos;
++		u32 *gp = (u32 *)datapos, *gend = (u32 *)(memp + memp_size);
 +		u32 tlen = libinfo->lib_list[0].text_len;
 +		u32 limit = libinfo->lib_list[0].start_brk -
 +			    libinfo->lib_list[0].start_data + tlen;
 +		u32 scode = libinfo->lib_list[0].start_code;
 +		u32 sdata = libinfo->lib_list[0].start_data - tlen;
 +
-+		for (; *gp != 0xffffffff; gp++) {
++		for (; gp < gend && *gp != 0xffffffff; gp++) {
 +			u32 r = *gp;
 +
 +			if (!r)
@@ -9809,11 +9962,16 @@ index b5b5ca1a4..c66b9aa9d 100644
 +			}
 +			*gp = r < tlen ? r + scode : r + sdata;
 +		}
++		if (gp >= gend) {	/* (no end in the data: not a whole file) */
++			pr_err("binfmt_flat: the GOT has no end\n");
++			ret = -ENOEXEC;
++			goto err;
++		}
 +	} else if (flags & FLAT_FLAG_GOTPIC) {
  		rp = skip_got_header((u32 __user *) datapos);
  		for (; ; rp++) {
  			u32 addr, rp_val;
-@@ -833,7 +877,12 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -833,7 +900,12 @@ static int load_flat_file(struct linux_binprm *bprm,
  	flush_icache_user_range(start_code, end_code);
  
  	/* zero the BSS,  BRK and stack areas */
@@ -9952,6 +10110,62 @@ index 61806a013..fa0e51749 100644
  		struct file *filp = iocb->ki_filp;
  		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
  			int err = file_update_time(filp);
+diff --git a/fs/ramfs/file-nommu.c b/fs/ramfs/file-nommu.c
+index fb471bf88..806aa52e8 100644
+--- a/fs/ramfs/file-nommu.c
++++ b/fs/ramfs/file-nommu.c
+@@ -15,6 +15,9 @@
+ #include <linux/backing-dev.h>
+ #include <linux/ramfs.h>
+ #include <linux/folio_batch.h>
++#ifdef CONFIG_LISA
++#include <asm/lisa_mmu.h>
++#endif
+ #include <linux/mman.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+@@ -84,19 +87,40 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
+ 
+ 	/* allocate enough contiguous pages to be able to satisfy the
+ 	 * request */
++	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
++#ifdef CONFIG_LISA
++	/*
++	 * The Lisa: a big program's copy (one run from the ProFile) can't
++	 * often have an aligned power of two once memory is in pieces: then
++	 * any run of pages, swapping sleeping processes out for one
++	 * (mm/nommu.c's lisa_alloc_run). Its pages come split.
++	 */
++	pages = alloc_pages(gfp | __GFP_NORETRY | __GFP_NOWARN, order);
++	if (!pages) {
++		void *run = lisa_alloc_run(npages);
++
++		if (!run)
++			return -ENOMEM;
++		pages = virt_to_page(run);
++		goto split;
++	}
++#else
+ 	pages = alloc_pages(gfp, order);
+ 	if (!pages)
+ 		return -ENOMEM;
++#endif
+ 
+ 	/* split the high-order page into an array of single pages */
+ 	xpages = 1UL << order;
+-	npages = (newsize + PAGE_SIZE - 1) >> PAGE_SHIFT;
+ 
+ 	split_page(pages, order);
+ 
+ 	/* trim off any pages we don't actually require */
+ 	for (loop = npages; loop < xpages; loop++)
+ 		__free_page(pages + loop);
++#ifdef CONFIG_LISA
++split:
++#endif
+ 
+ 	/* clear the memory we allocated */
+ 	newsize = PAGE_SIZE * npages;
 diff --git a/fs/romfs/internal.h b/fs/romfs/internal.h
 index e90df22bd..f6bfa75ee 100644
 --- a/fs/romfs/internal.h
@@ -10102,10 +10316,10 @@ index 7f783d617..274b4e585 100644
  		/* depending on MBZ for sock/fifos */
  		nextfh = be32_to_cpu(ri.spec);
 diff --git a/include/asm-generic/uaccess.h b/include/asm-generic/uaccess.h
-index 4569045e7..295b332bf 100644
+index 4569045e7..db2fc746c 100644
 --- a/include/asm-generic/uaccess.h
 +++ b/include/asm-generic/uaccess.h
-@@ -10,6 +10,18 @@
+@@ -10,6 +10,30 @@
  #include <linux/string.h>
  #include <asm-generic/access_ok.h>
  
@@ -10117,32 +10331,62 @@ index 4569045e7..295b332bf 100644
 +#ifdef CONFIG_LISA
 +extern unsigned long lisa_user_wbase;
 +#define __user_writable(p)	((unsigned long)(p) >= lisa_user_wbase)
++/*
++ * And the process's memory there: swapped out while it slept in a system
++ * call (arch/m68k/68000/lisa/swap.c), it's back before the copy, or the
++ * copy fails (where it can't wait). access_ok() brings it back too, but
++ * not everything copies right after one: select() checks the fd sets,
++ * sleeps, then writes them with __copy_to_user. A swapped process's tasks
++ * have TIF_NOTIFY_RESUME, so the usual case costs a test.
++ */
++#include <linux/thread_info.h>
++bool lisa_user_back(void);
++#define __user_present()	(!test_thread_flag(TIF_NOTIFY_RESUME) || lisa_user_back())
 +#else
 +#define __user_writable(p)	1
++#define __user_present()	1
 +#endif
 +
  #ifdef CONFIG_UACCESS_MEMCPY
  #include <linux/unaligned.h>
  
-@@ -44,6 +56,8 @@ __put_user_fn(size_t size, void __user *to, void *from)
+@@ -18,6 +42,8 @@ __get_user_fn(size_t size, const void __user *from, void *to)
  {
  	BUILD_BUG_ON(!__builtin_constant_p(size));
  
-+	if (!__user_writable(to))
++	if (!__user_present())
++		return -EFAULT;
+ 	switch (size) {
+ 	case 1:
+ 		*(u8 *)to = *((u8 __force *)from);
+@@ -44,6 +70,8 @@ __put_user_fn(size_t size, void __user *to, void *from)
+ {
+ 	BUILD_BUG_ON(!__builtin_constant_p(size));
+ 
++	if (!__user_writable(to) || !__user_present())
 +		return -EFAULT;
  	switch (size) {
  	case 1:
  		*(u8 __force *)to = *(u8 *)from;
-@@ -88,6 +102,8 @@ raw_copy_from_user(void *to, const void __user * from, unsigned long n)
+@@ -81,6 +109,8 @@ do {									\
+ static inline __must_check unsigned long
+ raw_copy_from_user(void *to, const void __user * from, unsigned long n)
+ {
++	if (!__user_present())
++		return n;
+ 	memcpy(to, (const void __force *)from, n);
+ 	return 0;
+ }
+@@ -88,6 +118,8 @@ raw_copy_from_user(void *to, const void __user * from, unsigned long n)
  static inline __must_check unsigned long
  raw_copy_to_user(void __user *to, const void *from, unsigned long n)
  {
-+	if (!__user_writable(to))
++	if (!__user_writable(to) || !__user_present())
 +		return n;
  	memcpy((void __force *)to, from, n);
  	return 0;
  }
-@@ -210,6 +226,8 @@ extern int __get_user_bad(void) __attribute__((noreturn));
+@@ -210,6 +242,8 @@ extern int __get_user_bad(void) __attribute__((noreturn));
  static inline __must_check unsigned long
  __clear_user(void __user *to, unsigned long n)
  {
@@ -10754,7 +10998,7 @@ index 526ad50e3..49b1cd82f 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..6c8655799 100644
+index 6e0f9c7da..77bc8e141 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -11000,6 +11244,31 @@ index 6e0f9c7da..6c8655799 100644
  		if (ret < 0)
  			ret = len - 1;
  	}
+@@ -1931,3 +2067,24 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+ 	mmap_write_unlock(oldmm);
+ 	return 0;
+ }
++
++#ifdef CONFIG_LISA
++/*
++ * nr pages in a row for the RAM disk (fs/ramfs/file-nommu.c: a file a
++ * program runs from), as do_mmap_private finds them for a program's
++ * memory: a run of free pages, else sleeping processes to the ProFile
++ * until there is one. NULL if none.
++ */
++void *lisa_alloc_run(unsigned long nr)
++{
++	void *p = alloc_pages_run(nr);
++
++	if (p)
++		return p;
++	down_write(&nommu_region_sem);
++	while (!(p = alloc_pages_run(nr)) && lisa_swap_out_one(current->mm))
++		;
++	up_write(&nommu_region_sem);
++	return p;
++}
++#endif
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
 index 5f372f6e2..f227d8faa 100644
 --- a/mm/oom_kill.c
@@ -11078,10 +11347,10 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..819553c46 100644
+index 8714425ff..672ba85c0 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
-@@ -3183,6 +3183,89 @@ int __isolate_free_page(struct page *page, unsigned int order)
+@@ -3183,6 +3183,90 @@ int __isolate_free_page(struct page *page, unsigned int order)
  	return 1UL << order;
  }
  
@@ -11168,10 +11437,11 @@ index 8714425ff..819553c46 100644
 +}
 +#endif
 +
++
  /**
   * __putback_isolated_page - Return a now-isolated page back where we got it
   * @page: Page that was isolated
-@@ -6773,6 +6856,15 @@ void calculate_min_free_kbytes(void)
+@@ -6773,6 +6857,15 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  

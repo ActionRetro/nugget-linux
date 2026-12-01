@@ -26,6 +26,16 @@ if [ -n "$MACPLUS_SCC_TC" ]; then
   scripts/config --file $O/.config --set-val MACPLUS_SCC_TC $MACPLUS_SCC_TC
   make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
 fi
+# LISA_SERCON=1 (the Lisa): its kernel messages on Serial B too (console=ttyS1,
+# for testing in a MAME with serial ports: lisa/NOTES.md); else as defconfig has it
+if [ -n "$LISA" ]; then
+  want=$(sed -n 's/^CONFIG_BOOTPARAM_STRING="\(.*\)"$/\1/p' arch/m68k/configs/lisa_defconfig)
+  [ -n "$LISA_SERCON" ] && want="console=ttyS1 $want"
+  if ! grep -qF "CONFIG_BOOTPARAM_STRING=\"$want\"" $O/.config; then
+    scripts/config --file $O/.config --set-str BOOTPARAM_STRING "$want"
+    make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
+  fi
+fi
 # PROF=1: the sampling profiler (/proc/pcprof), for measuring only
 want=$([ -n "$PROF" ] && echo y || echo n)
 if ! grep -q "^CONFIG_MACPLUS_PROF=$want" $O/.config && { [ $want = y ] || grep -q "^CONFIG_MACPLUS_PROF=y" $O/.config; }; then

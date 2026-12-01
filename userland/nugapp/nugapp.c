@@ -7,12 +7,16 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/select.h>
+#include <sys/mman.h>
 #include "nugapp.h"
 #include "nugproto.h"
 
 int nug_screen_w, nug_screen_h;
 
-static unsigned char out[1024], in[NP_MAX];
+/* (a page of their own, taken by nug_init, not bss: the desktop's own
+ * binary has FrogSurf in it, whose bss every desktop process would carry) */
+#define OUTSZ	1024
+static unsigned char *out, *in;
 static int nout, nin, gone;
 static int sys_h = 11, sys_asc = 9, mono_w = 6, mono_h = 13, first = 32, count;
 static unsigned char widths[224];
@@ -50,9 +54,9 @@ static void msg(int op, int win, const short *f, int nf, const void *data, int l
 
 	if (total > NP_MAX)
 		return;
-	if (nout + total > (int)sizeof(out))
+	if (nout + total > OUTSZ)
 		nug_show();
-	if (total > (int)sizeof(out)) {	/* (a big bitmap: straight out) */
+	if (total > OUTSZ) {		/* (a big bitmap: straight out) */
 		p = out;
 		*p++ = total >> 8;
 		*p++ = total;
@@ -169,7 +173,7 @@ int nug_event(struct nug_event *e, int timeout_ms)
 			e->type = NUG_NONE;
 			return 0;
 		}
-		n = read(NP_FROM, in + nin, sizeof(in) - nin);
+		n = read(NP_FROM, in + nin, NP_MAX - nin);
 		if (n <= 0 && !(n < 0 && errno == EINTR)) {
 			gone = 1;
 			return -1;
@@ -185,13 +189,22 @@ int nug_init(void)
 
 	if (fcntl(NP_FROM, F_GETFD) < 0 || fcntl(NP_TO, F_GETFD) < 0)
 		return -1;
+	if (!in) {
+		void *p = mmap(NULL, NP_MAX + OUTSZ, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		if (p == MAP_FAILED)
+			return -1;
+		in = p;
+		out = in + NP_MAX;
+	}
 	/* the hello first (nugdesk sends it as it starts us) */
 	while (!count) {
 		int n;
 
 		if (parse(&e))
 			continue;
-		n = read(NP_FROM, in + nin, sizeof(in) - nin);
+		n = read(NP_FROM, in + nin, NP_MAX - nin);
 		if (n <= 0)
 			return -1;
 		nin += n;

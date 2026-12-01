@@ -1271,13 +1271,26 @@ static int drag_hl(void);
 #define MITEM_H		16
 #define NMENUS		4
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK };
+       A_COPY, A_PASTE, A_SDK, A_FROGSURF };
+
+/*
+ * FROGSURF: FrogSurf (desktop/frogsurf, not public: built in only where
+ * its source is) is in this program too. It runs as an app of the
+ * desktop's own (the SDK's), in a process of its own: /bin/nugdesk started
+ * as "FrogSurf" (main), on nugapp/nugnx.c's Nano-X and through the WiFi
+ * modem (nugapp/nugmodem.c). Its code is the desktop's, in place in the
+ * root: no copy of it in the RAM disk.
+ */
+#ifdef FROGSURF
+int frogsurf_main(int argc, char **argv);
+#endif
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
 static void sdk_run(int i);
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
+static int app_launch_as(const char *path, const char *argv0, const char *run);
 static char sdk_names[8][32];
 static int nsdk;
 
@@ -1378,6 +1391,9 @@ static void build_menu(int which)
 		for (i = 0; i < NAPPS; i++)
 			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
 				add_mitem(apps[i].name, A_APP, i, 1);
+#ifdef FROGSURF
+		add_mitem("FrogSurf", A_FROGSURF, 0, 1);
+#endif
 		sdk_scan();
 		for (i = 0; i < nsdk; i++)
 			add_mitem(sdk_names[i], A_SDK, i, 1);
@@ -11592,6 +11608,12 @@ static void app_read2(void) { app_read(&appcs[2]); }
 /* path started as an app (run: a copy to delete when it ends) */
 static int app_launch(const char *path, const char *run)
 {
+	return app_launch_as(path, path, run);
+}
+
+/* (argv[0] argv0: FrogSurf, in this program) */
+static int app_launch_as(const char *path, const char *argv0, const char *run)
+{
 	static void (*const rd[NAPPC])(void) = { app_read0, app_read1, app_read2 };
 	struct appc *c = NULL;
 	int to[2], from[2], i;
@@ -11635,7 +11657,7 @@ static int app_launch(const char *path, const char *run)
 			dup2(nul, 1);
 			dup2(nul, 2);
 		}
-		execl(path, path, (char *)0);
+		execl(path, argv0, (char *)0);
 		_exit(127);
 	}
 	close(to[0]);
@@ -12004,6 +12026,9 @@ static void do_mitem(int i)
 		break;
 	case A_SDK:
 		sdk_run(m.arg);
+		break;
+	case A_FROGSURF:
+		app_launch_as("/bin/nugdesk", "FrogSurf", NULL);
 		break;
 #ifdef MACDISK
 	case A_EJECT:
@@ -12468,7 +12493,7 @@ static void keys_to_front(const char *s, int n)
 	}
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
 	struct termios raw;
@@ -12477,6 +12502,12 @@ int main(void)
 	int mn = 0;
 	char *sc = getenv("NUGDESK_SCRIPT");
 
+#ifdef FROGSURF
+	if (argc > 0 && !strcmp(argv[0], "FrogSurf"))
+		return frogsurf_main(argc, argv);
+#endif
+	(void)argc;
+	(void)argv;
 	/* one desktop at a time (a second would draw over the first, its
 	 * own pointer too) */
 	{
