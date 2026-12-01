@@ -27,6 +27,9 @@ case ${2:-} in
   *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
 esac
 NAME=linux-$TARGET${NET:+-set}
+# NUGDESK=1 with set: nugdesk (userland/nugdesk.c) as the set's desktop, in
+# Nano-X's place: linux-plus-set-nugdesk.dsk and -2.dsk
+[ -n "$NET" ] && [ -n "${NUGDESK:-}" ] && NAME=$NAME-nugdesk
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
@@ -37,7 +40,7 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e NUGDESK=${NUGDESK:-} -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING"

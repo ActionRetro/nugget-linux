@@ -63,6 +63,24 @@ index a8943cb..e127555 100644
  # define HFS_BLOCKBUFSZ		16
  
  typedef struct {
+diff --git a/libhfs/os/unix.c b/libhfs/os/unix.c
+index 736243d..9882202 100644
+--- a/libhfs/os/unix.c
++++ b/libhfs/os/unix.c
+@@ -74,6 +74,13 @@ int os_open(void **priv, const char *path, int mode)
+ 
+   /* lock descriptor against concurrent access */
+ 
++#if NUGGET
++  /* Nugget Linux: no file locking in the kernel (it refuses every lock,
++   * EACCES); the desktop hands a drive over to whoever's using it */
++  (void) lock;
++  *priv = (void *) fd;
++  return 0;
++#endif
+   lock.l_type   = (mode == O_RDONLY) ? F_RDLCK : F_WRLCK;
+   lock.l_start  = 0;
+   lock.l_whence = SEEK_SET;
 diff --git a/libhfs/volume.c b/libhfs/volume.c
 index 37c41d7..f059b79 100644
 --- a/libhfs/volume.c

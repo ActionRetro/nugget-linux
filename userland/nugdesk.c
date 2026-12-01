@@ -128,6 +128,31 @@ static long long now_ms(void)
 
 static int quit;
 
+/* pipes from helpers, watched in the main loop: fd and what reads it */
+#define NWATCH	4
+static struct { int fd; void (*read)(void); } watch[NWATCH];
+
+static void fd_watch(int fd, void (*rd)(void))
+{
+	int i;
+
+	for (i = 0; i < NWATCH; i++)
+		if (!watch[i].read) {
+			watch[i].fd = fd;
+			watch[i].read = rd;
+			return;
+		}
+}
+
+static void fd_unwatch(int fd)
+{
+	int i;
+
+	for (i = 0; i < NWATCH; i++)
+		if (watch[i].read && watch[i].fd == fd)
+			watch[i].read = NULL;
+}
+
 /* ---- drawing, within clip ---- */
 
 struct rect {
@@ -414,6 +439,45 @@ static int str_w(const char *s) { return text_w(s, strlen(s)); }
  * glyphs' own pixels: the ground's what's there) */
 static void text_n(int x, int y, const char *s, int n, int color)
 {
+	int w = text_w(s, n);
+
+	/* all of it showing (nearly always): a row of the whole string at a
+	 * time, the glyphs' bits gathered and put a byte at a time */
+	if (x >= clip.x0 && x >= 0 && x + w + 16 <= SW && x + w <= clip.x1 &&
+	    y >= clip.y0 && y + font_h <= clip.y1) {
+		int r;
+
+		for (r = 0; r < font_h; r++) {
+			u8 *row = fb + (y + r) * STRIDE + (x >> 3);
+			unsigned long acc = 0;
+			int nb = x & 7, k;
+			const char *p = s;
+
+			for (k = n; k-- > 0 && *p; p++) {
+				int c = ch_index(*p);
+
+				acc |= ((unsigned long)sf_bits[c * 16 + r] << 16) >> nb;
+				nb += sf_w[c];
+				while (nb >= 8) {
+					if (color == WHITE)
+						*row++ &= ~(u8)(acc >> 24);
+					else
+						*row++ |= (u8)(acc >> 24);
+					acc <<= 8;
+					nb -= 8;
+				}
+			}
+			/* (what's left: the last glyph's, past its advance too) */
+			for (k = 0; k < 3 && acc; k++) {
+				if (color == WHITE)
+					*row++ &= ~(u8)(acc >> 24);
+				else
+					*row++ |= (u8)(acc >> 24);
+				acc <<= 8;
+			}
+		}
+		return;
+	}
 	for (; n-- > 0 && *s; s++) {
 		int c = ch_index(*s), r;
 
@@ -966,6 +1030,7 @@ static void eyes(void);
 static void about(void);
 #ifdef MACPLUS
 static void nuginstall(void);
+static void floppysaver(void);
 #endif
 
 static const struct app {
@@ -974,6 +1039,7 @@ static const struct app {
 } apps[] = {
 	{ "Eyes", eyes },
 #ifdef MACPLUS
+	{ "FloppySaver", floppysaver },
 	{ "NuggetInstall", nuginstall },
 #endif
 	{ "NugMon", nugmon },
@@ -1015,7 +1081,8 @@ static void build_menu(int which)
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
 	} else if (which == 1) {
 		for (i = 0; i < NAPPS; i++)
-			add_mitem(apps[i].name, A_APP, i, 1);
+			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
+				add_mitem(apps[i].name, A_APP, i, 1);
 	} else if (which == 2) {
 		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
 		static const char *const where[2] = { "Eject Internal Disk", "Eject External Disk" };
@@ -3300,6 +3367,7 @@ static void ni_helper_read(void)
 	int n = read(N->hout, b, sizeof(b)), i;
 
 	if (n <= 0) {			/* gone (killed?): nothing more from it */
+		fd_unwatch(N->hout);
 		close(N->hout);
 		N->hout = -1;
 		return;
@@ -4032,8 +4100,10 @@ static void ni_close(struct win *w)
 	}
 	if (N->hin >= 0)
 		close(N->hin);
-	if (N->hout >= 0)
+	if (N->hout >= 0) {
+		fd_unwatch(N->hout);
 		close(N->hout);
+	}
 	for (i = 0; i < N->ndrv; i++)
 		close(N->dr[i].fd);
 	free(N);
@@ -4096,6 +4166,7 @@ static void nuginstall(void)
 			close(pout[1]);
 			N->hout = pout[0];
 			fcntl(N->hout, F_SETFD, FD_CLOEXEC);
+			fd_watch(N->hout, ni_helper_read);
 		}
 		close(pin[0]);
 		N->hin = pin[1];
@@ -4113,6 +4184,400 @@ static void nuginstall(void)
 	ni_full_was = -1;
 	w->x = ((SW - NI_W - 2) / 2 + 1 + 4) & ~7;
 	w->y = MBH + (SH - MBH - NI_H - 22) / 2 + TOP;
+	win_add(w);
+}
+
+#endif
+
+#ifdef MACPLUS
+/* ---- Floppy Saver: format a floppy as a Mac disk, bad sectors set aside ---- */
+
+/*
+ * As the Plus desktop's FloppySaver (nxfiles.c, saver_app): the drive,
+ * the disk's name and size, then Format (after an alert). The work is the
+ * floppysaver command's (hfs/floppysaver.c, libhfs: on the set, not the
+ * single disk), run as a helper with -m: it says how far it's got, a line
+ * at a time, and we draw the bar for the 80 tracks.
+ */
+#define SV_W	330
+#define SV_H	218
+#define SV_X	84
+#define SV_DRIVE_Y 52
+#define SV_NAME_Y 76
+#define SV_SIZE_Y 108
+#define SV_STAT_Y 134
+#define SV_BAR_Y 154
+#define SV_BTN_Y (SV_H - 34)
+#define SV_FMT_X (SV_W - 16 - 84)
+#define SV_QUIT_X (SV_FMT_X - 14 - 84)
+
+struct saver {
+	int drive, sides, have[2], track, held;
+	char name[28], msg[120], how[80];
+	pid_t pid;			/* the helper, while it formats */
+	int fd, rn, quit_after;
+	char rbuf[128];
+};
+
+static struct win *sv_win;
+static struct saver *SV;
+
+static const u16 ring_bits[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
+	0x8010, 0x8010, 0x4020, 0x4020, 0x30C0, 0x0F00 };
+static const u16 dot_bits[12] = { 0, 0, 0, 0x0F00, 0x1F80, 0x1F80, 0x1F80, 0x1F80,
+	0x0F00, 0, 0, 0 };
+
+/* a radio button: a ring, a dot in it when on (greyed: no such drive) */
+static void radio(int x, int y, int on, const char *label, int en)
+{
+	fill(x, y, x + 90, y + 14, WHITE);
+	blit(x, y + 1, 12, 12, ring_bits, P_SET);
+	if (on)
+		blit(x, y + 1, 12, 12, dot_bits, P_SET);
+	text(x + 18, y + (14 - font_h) / 2, label, BLACK);
+	if (!en)
+		fill(x, y, x + 90, y + 14, DIM);
+}
+
+static void sv_button(int x0, int y0, int x, const char *t, int def)
+{
+	int held = SV->held == x;
+
+	fill(x0 + x, y0 + SV_BTN_Y, x0 + x + 84, y0 + SV_BTN_Y + 20, held ? BLACK : WHITE);
+	rect(x0 + x, y0 + SV_BTN_Y, 84, 20, BLACK);
+	if (def) {
+		rect(x0 + x - 2, y0 + SV_BTN_Y - 2, 88, 24, BLACK);
+		rect(x0 + x - 3, y0 + SV_BTN_Y - 3, 90, 26, BLACK);
+	}
+	text(x0 + x + (84 - str_w(t)) / 2, y0 + SV_BTN_Y + (20 - font_h) / 2, t, held ? WHITE : BLACK);
+}
+
+static void sv_draw(struct win *w, struct rect r)
+{
+	int x0 = w->x, y0 = w->y, tw = str_w(SV->name), busy = SV->pid > 0, y, k, n;
+	const char *m = SV->msg;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	text(x0 + 16, y0 + 10, "Formats a floppy, sets any bad sectors aside,", BLACK);
+	text(x0 + 16, y0 + 10 + font_h + 2, "and makes it a Mac disk.", BLACK);
+	text(x0 + 16, y0 + SV_DRIVE_Y + (14 - font_h) / 2, "Drive:", BLACK);
+	text(x0 + 16, y0 + SV_NAME_Y + 3, "Name:", BLACK);
+	text(x0 + 16, y0 + SV_SIZE_Y + (14 - font_h) / 2, "Size:", BLACK);
+	radio(x0 + SV_X, y0 + SV_DRIVE_Y, SV->drive == 0, "Internal", SV->have[0]);
+	radio(x0 + SV_X + 110, y0 + SV_DRIVE_Y, SV->drive == 1, "External", SV->have[1]);
+	rect(x0 + SV_X, y0 + SV_NAME_Y, SV_W - SV_X - 16, 20, BLACK);
+	text(x0 + SV_X + 4, y0 + SV_NAME_Y + 3, SV->name, BLACK);
+	if (!busy)			/* the caret */
+		fill(x0 + SV_X + 4 + tw, y0 + SV_NAME_Y + 3, x0 + SV_X + 5 + tw,
+		     y0 + SV_NAME_Y + 3 + font_h, BLACK);
+	radio(x0 + SV_X, y0 + SV_SIZE_Y, SV->sides == 2, "800K", 1);
+	radio(x0 + SV_X + 110, y0 + SV_SIZE_Y, SV->sides == 1, "400K", 1);
+	/* the message (two lines at most), then the bar or how it went */
+	y = y0 + SV_STAT_Y;
+	n = strlen(m);
+	if (text_w(m, n) > SV_W - 32) {
+		for (k = n; k > 0 && (m[k] != ' ' || text_w(m, k) > SV_W - 32); k--)
+			;
+		if (k > 0) {
+			text_n(x0 + 16, y, m, k, BLACK);
+			m += k + 1;
+			y += font_h + 3;
+		}
+	}
+	text(x0 + 16, y, m, BLACK);
+	y += font_h + 3;
+	if (SV->track >= 0) {
+		rect(x0 + 16, y0 + SV_BAR_Y, SV_W - 32, 12, BLACK);
+		fill(x0 + 18, y0 + SV_BAR_Y + 2, x0 + 18 + (SV_W - 36) * (SV->track + 1) / 80,
+		     y0 + SV_BAR_Y + 10, BLACK);
+	} else if (SV->how[0])
+		text(x0 + 16, max(y, y0 + SV_BAR_Y), SV->how, BLACK);
+	sv_button(x0, y0, SV_QUIT_X, "Quit", 0);
+	sv_button(x0, y0, SV_FMT_X, "Format", 1);
+}
+
+/* the message and the bar only (each track: all of it was too slow) */
+static void sv_status_area(void)
+{
+	if (quiet() || sv_win->tile)
+		return;
+	repaint(r_and(R(sv_win->x + 16, sv_win->y + SV_STAT_Y, sv_win->x + SV_W - 16,
+			sv_win->y + SV_BTN_Y - 4), w_content(sv_win)));
+}
+
+static void sv_status(const char *m)
+{
+	strncpy(SV->msg, m, sizeof(SV->msg) - 1);
+	SV->msg[sizeof(SV->msg) - 1] = 0;
+	win_redraw(sv_win);
+}
+
+static void sv_done(void)
+{
+	close(SV->fd);
+	fd_unwatch(SV->fd);
+	SV->fd = -1;
+	waitpid(SV->pid, NULL, 0);
+	SV->pid = 0;
+	SV->track = -1;
+	if (SV->quit_after)
+		win_close(sv_win);
+	else
+		win_redraw(sv_win);
+}
+
+/* a line from floppysaver -m */
+static void sv_line(const char *l)
+{
+	char *p = (char *)l + 2, n[8];
+	int v;
+
+	switch (l[0]) {
+	case 't':
+		SV->track = pnum(&p);
+		v = pnum(&p);
+		put_num(n, SV->track + 1, 0);
+		SET(SV->msg, "Formatting: track ", n, " of 80", v ? " (bad sectors found)" : "");
+		sv_status_area();
+		break;
+	case 'm':
+		SV->track = -1;
+		sv_status("Making the Mac disk...");
+		break;
+	case 'h':
+		strncpy(SV->how, p, sizeof(SV->how) - 1);
+		break;
+	case 'd':
+		v = pnum(&p);
+		put_num(n, v, 0);
+		SET(SV->msg, "\"", SV->name, "\" is ready: ", SV->sides == 1 ? "400K" : "800K", ", ");
+		if (v)
+			ADD(SV->msg, n, v == 1 ? " bad sector set aside." : " bad sectors set aside.");
+		else
+			ADD(SV->msg, "no bad sectors.");
+		break;
+	case 'e':
+		SET(SV->msg, p);
+		break;
+	}
+}
+
+static void sv_read(void)
+{
+	char b[64];
+	int n = read(SV->fd, b, sizeof(b)), i;
+
+	if (n <= 0) {			/* it's finished */
+		sv_done();
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		if (b[i] != '\n') {
+			if (SV->rn < (int)sizeof(SV->rbuf) - 1)
+				SV->rbuf[SV->rn++] = b[i];
+			continue;
+		}
+		SV->rbuf[SV->rn] = 0;
+		SV->rn = 0;
+		sv_line(SV->rbuf);
+	}
+}
+
+static int sv_disk_in(void)
+{
+	char dev[] = "/dev/fd0";
+	int fd, st = 0;
+
+	dev[7] = '0' + SV->drive;
+	fd = open(dev, O_RDONLY | O_NONBLOCK);
+	if (fd >= 0) {
+		ioctl(fd, MACFD_STATUS, &st);
+		close(fd);
+	}
+	return st & 1;
+}
+
+static void sv_erase_ok(int yes)
+{
+	int p[2];
+	char d[2] = { '0', 0 };
+
+	if (!SV)
+		return;
+	if (!yes) {
+		sv_status("");
+		return;
+	}
+	if (pipe(p) < 0)
+		return;
+	d[0] = '0' + SV->drive;
+	SV->how[0] = 0;
+	SV->rn = 0;
+	SV->pid = vfork();
+	if (SV->pid == 0) {
+		dup2(p[1], 1);
+		dup2(p[1], 2);
+		close(p[0]);
+		close(p[1]);
+		execl("/bin/floppysaver", "floppysaver", "-m", SV->sides == 1 ? "-4" : "-8", "-n",
+		      SV->name, d, (char *)0);
+		_exit(127);
+	}
+	close(p[1]);
+	if (SV->pid < 0) {
+		close(p[0]);
+		SV->pid = 0;
+		return;
+	}
+	SV->fd = p[0];
+	fcntl(SV->fd, F_SETFD, FD_CLOEXEC);
+	fd_watch(SV->fd, sv_read);
+	SV->track = 0;
+	sv_status("Formatting...");
+}
+
+static void sv_format(void)
+{
+	int n = strlen(SV->name);
+
+	if (SV->pid > 0)
+		return;
+	if (!n || n > 27 || strchr(SV->name, ':')) {
+		sv_status("Give the disk a name (at most 27 characters).");
+		return;
+	}
+	if (!sv_disk_in()) {
+		sv_status(SV->drive ? "Insert a disk in the external drive." :
+			  "Insert a disk in the internal drive.");
+		return;
+	}
+	alert(SV->drive ? "Erase the disk in the external drive, and everything on it?" :
+	      "Erase the disk in the internal drive, and everything on it?", "Cancel", "Erase",
+	      sv_erase_ok);
+}
+
+static void sv_quit(struct win *w)
+{
+	if (SV->pid > 0) {		/* (when the disk's done) */
+		SV->quit_after = 1;
+		sv_status("Floppy Saver quits when the disk is done.");
+		return;
+	}
+	win_close(w);
+}
+
+static void sv_click(struct win *w, int x, int y, int dbl)
+{
+	int k;
+
+	if (SV->pid > 0) {
+		if (y >= SV_BTN_Y && y < SV_BTN_Y + 20 && x >= SV_QUIT_X && x < SV_QUIT_X + 84)
+			SV->held = SV_QUIT_X;
+		win_redraw(w);
+		return;
+	}
+	for (k = 0; k < 2; k++) {
+		int rx = SV_X + 110 * k;
+
+		if (x < rx || x >= rx + 90)
+			continue;
+		if (y >= SV_DRIVE_Y && y < SV_DRIVE_Y + 14 && SV->have[k])
+			SV->drive = k;
+		if (y >= SV_SIZE_Y && y < SV_SIZE_Y + 14)
+			SV->sides = 2 - k;
+	}
+	if (y >= SV_BTN_Y && y < SV_BTN_Y + 20) {
+		if (x >= SV_FMT_X && x < SV_FMT_X + 84)
+			SV->held = SV_FMT_X;
+		else if (x >= SV_QUIT_X && x < SV_QUIT_X + 84)
+			SV->held = SV_QUIT_X;
+	}
+	win_redraw(w);
+}
+
+static void sv_up(struct win *w, int x, int y)
+{
+	int b = SV->held;
+
+	if (!b)
+		return;
+	SV->held = 0;
+	win_redraw(w);
+	x -= w->x;
+	y -= w->y;
+	if (y >= SV_BTN_Y && y < SV_BTN_Y + 20 && x >= b && x < b + 84) {
+		if (b == SV_FMT_X)
+			sv_format();
+		else
+			sv_quit(w);
+	}
+}
+
+static void sv_key(struct win *w, const char *s, int n)
+{
+	int k = strlen(SV->name);
+
+	if (n != 1)
+		return;
+	if (s[0] == '\r' || s[0] == '\n')
+		sv_format();
+	else if (s[0] == 'Q' - '@' || s[0] == 'W' - '@')
+		sv_quit(w);
+	else if (SV->pid > 0)
+		return;
+	else if (s[0] == 8 || s[0] == 127) {
+		if (k)
+			SV->name[k - 1] = 0;
+	} else if ((u8)s[0] >= 32 && s[0] < 127 && s[0] != ':' && k < 27) {
+		SV->name[k] = s[0];
+		SV->name[k + 1] = 0;
+	}
+	win_redraw(w);
+}
+
+static void sv_close(struct win *w)
+{
+	if (SV->pid > 0) {		/* (closed from the menu: let it finish) */
+		fd_unwatch(SV->fd);
+		close(SV->fd);
+	}
+	free(SV);
+	SV = NULL;
+	sv_win = NULL;
+}
+
+static const struct win_ops sv_ops = { sv_draw, sv_key, sv_close, sv_click, NULL, NULL, sv_up };
+
+static void floppysaver(void)
+{
+	struct win *w;
+	int i;
+
+	if (sv_win) {
+		if (sv_win->tile)
+			restore_tile(sv_win);
+		else
+			win_raise(sv_win);
+		return;
+	}
+	SV = calloc(1, sizeof(*SV));
+	w = new_win(SV_W, SV_H, "FloppySaver", &sv_ops);
+	if (!SV || !w) {
+		free(SV);
+		free(w);
+		SV = NULL;
+		return;
+	}
+	for (i = 0; i < 2; i++)
+		SV->have[i] = !access(i ? "/dev/fd1" : "/dev/fd0", F_OK);
+	SV->drive = SV->have[0] ? 0 : 1;
+	SV->sides = 2;
+	SV->track = -1;
+	SV->fd = -1;
+	strcpy(SV->name, "Untitled");
+	w->data = SV;
+	sv_win = w;
+	place(w);
 	win_add(w);
 }
 
@@ -4797,12 +5262,11 @@ int main(void)
 				FD_SET(t->fd, &rd);
 				maxfd = max(maxfd, t->fd);
 			}
-#ifdef MACPLUS
-		if (N && N->hout >= 0) {
-			FD_SET(N->hout, &rd);
-			maxfd = max(maxfd, N->hout);
-		}
-#endif
+		for (i = 0; i < NWATCH; i++)
+			if (watch[i].read) {
+				FD_SET(watch[i].fd, &rd);
+				maxfd = max(maxfd, watch[i].fd);
+			}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick) {
 				tv.tv_sec = 0;
@@ -4843,10 +5307,9 @@ int main(void)
 				}
 			}
 		}
-#ifdef MACPLUS
-		if (n > 0 && N && N->hout >= 0 && FD_ISSET(N->hout, &rd))
-			ni_helper_read();
-#endif
+		for (i = 0; n > 0 && i < NWATCH; i++)
+			if (watch[i].read && FD_ISSET(watch[i].fd, &rd))
+				watch[i].read();
 		if (n > 0 && keys && FD_ISSET(0, &rd)) {
 			int k = read(0, buf, sizeof(buf));
 
