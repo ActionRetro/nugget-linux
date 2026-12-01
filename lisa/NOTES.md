@@ -937,3 +937,41 @@ FrogSurf from the Apps menu, the modem woken and dialled, and FrogFind's
 home page in its window (the search field, the links). Its picture
 didn't come ("Pictures: 1 to come"), and the desktop and FrogSurf take
 turns in swap (68 and 72 KB each way), which is slow.
+
+### FrogSurf on the ProFile again, and windows without pictures (2026-12-01)
+
+In nugdesk, FrogSurf took the desktop's memory away from everything else
+for good (programs couldn't start with the desktop up, and on the real
+Lisa it was slow to open). On its own now, it's 70 KB (was 98: the SDK's
+nugstdio.c for its printf and files), 64 KB of code and a 16 KB block of
+data and stack, on the ProFile: nothing in RAM until it's opened, run from
+a copy (any run of pages now, or sleeping processes swapped out for one).
+
+- nugdesk: its three big buffers (the request queue, the system font's
+  bits, the test script's: 8.8 KB) malloc'd when the desktop runs, not
+  bss; the desktop asks to stay in RAM (oom_score_adj -500: swap takes it
+  only when nothing else can go, the out-of-memory killer passes it over),
+  and every program it starts gives that up (execl).
+- NUG_REDRAWS (the SDK): the desktop keeps no picture of the window (16 KB
+  for FrogSurf's): its drawing goes onto the screen, into the parts that
+  show (the windows in front, an open menu, cut out), and when a part is
+  uncovered the app gets NUG_EXPOSE and draws it again. While a menu is
+  open or a window is moving, its drawing waits (an exposure after). A
+  scroll that isn't all on the screen is an exposure too.
+- NUG_OWN_GROW: the app draws its size box (FrogSurf did: there were two);
+  a drag in the content's bottom right 16 x 16 resizes, no grow strip.
+  nugnx.c's windows use both (GROWINSIDE: OWN_GROW).
+- FrogSurf (-DLISA): its page buffer mmap'd (malloc made 24 KB a 28 KB
+  mapping), pictures 16 KB at once (48 on the Plus), and three headers to
+  FrogFind (X-FrogSurf-Part-Max: 8000, -Pic-Max: 192x96, -Pixel-Aspect:
+  2:3; desktop/frogsurf/FROGFIND-LISA.md, for whoever changes FrogFind).
+- The serial port waits half a second for what's unsent on close, not 30
+  (with nothing answering, FrogSurf sat at "Waking the modem"), and
+  nugmodem.c flushes before it closes.
+
+`LISA_SERCON=1 LISA_TEST=test/frogsurf.sh lisa/make-lisa.sh` and
+`test/modem-run.sh 350`: FrogSurf from the ProFile, FrogFind's home page
+through the (fake) modem, the window resized by its own box and moved,
+each drawn again right. Its picture still doesn't come (FrogFind's side,
+see the note). With the desktop idle (test/memserial.sh): ~44 KB free and
+64 KB of page cache beside the test's shell.

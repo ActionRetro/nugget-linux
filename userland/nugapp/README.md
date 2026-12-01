@@ -52,7 +52,7 @@ The library has no stdio or malloc, so Scribble is 7 KB in all.
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |
-| `nug_window(w, h, flags, title)` | a window (`NUG_GROW`: a size box); returns its number |
+| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below) |
 | `nug_title(win, title)`, `nug_close(win)` | |
 | `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`; x1, y1 just past the edge |
 | `nug_frame(win, x0, y0, x1, y1)` | a black outline |
@@ -79,10 +79,31 @@ Events, in `struct nug_event`:
 | `NUG_KEY` | `key[0..n-1]`: arrows come as ESC [ A..D, as in a terminal |
 | `NUG_SIZE` | `x` by `y`: the new size |
 | `NUG_CLOSED` | its close box was clicked, and the window is gone |
+| `NUG_EXPOSE` | (`NUG_REDRAWS` windows) draw `x`, `y` to `x1`, `y1` again |
 
 Coordinates are the window's own, with 0, 0 at the content's top left.
 `win` says which window an event is for. An app may have up to 4 windows,
 and up to 3 apps can run at a time.
+
+## Windows without a picture
+
+A window's picture costs the desktop 1 bit a pixel: 16 KB for a large
+window, on a machine with ~100 KB free. With `NUG_REDRAWS` the desktop
+keeps none: your drawing goes straight to the screen (into the parts of
+the window that show), and when part of it is uncovered you get
+`NUG_EXPOSE` for it, and draw it again. Draw from your own state, as a
+Nano-X or X program does.
+
+## More in the SDK
+
+- `nugmodem.h` (`nugmodem.c`): TCP through a Hayes WiFi modem on a serial
+  port, for the Lisa, which has no network stack: open, dial host:port,
+  read (the modem's NO CARRIER taken out), hang up.
+- `nugnx.h` (`nugnx.c`, `nx/nano-X.h`): the part of Nano-X that FrogSurf
+  uses, on the SDK, for porting a Nano-X program (`-I nugapp/nx`).
+- `nugstdio.h` (`nugstdio.c`): printf for the usual formats and files on
+  fds, without the C library's stdio (~15 KB less): build with
+  `-include nugstdio.h`.
 
 ## Not yet
 

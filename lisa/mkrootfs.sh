@@ -62,35 +62,23 @@ $FLTHDR -s 4096 $R/bin/modem >/dev/null
 # the SDK's example, Scribble
 rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
 /userland/nugapp/build-app.sh /lisa/build/pfs/Scribble /userland/nugapp/scribble.c
+# and FrogSurf, where its source is (it isn't public: desktop/frogsurf): an
+# app of its own on the ProFile, run from a copy in the RAM disk when opened
+# (nothing in RAM till then), on the SDK's part of Nano-X (nugnx.c),
+# through the WiFi modem (nugmodem.c), with the SDK's small printf and
+# files (nugstdio.c) in place of the C library's stdio
+if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
+  CFLAGS="-I/userland/nugapp/nx -I/desktop/frogsurf -I/desktop -DLISA -include /userland/nugapp/nugstdio.h" \
+    STACK=8192 /userland/nugapp/build-app.sh /lisa/build/pfs/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
+    /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c /desktop/frogsurf/doc.c /desktop/fmclient.c \
+    /userland/nugapp/nugnx.c /userland/nugapp/nugmodem.c /userland/nugapp/nugstdio.c
+fi
 # nugdesk (userland/nugdesk.c): the desktop, as the Plus's (the kernel's
 # 6x11 for its system font: the Lisa's ROM has no Chicago)
 /userland/nugdesk-fonts.sh /tmp
-# FrogSurf in it, where its source is (it isn't public: desktop/frogsurf):
-# its own process when opened (nugdesk.c's FROGSURF), on the SDK's part of
-# Nano-X (nugapp/nugnx.c) and through the WiFi modem (nugapp/nugmodem.c);
-# nugstdio.c's printf and files in place of the C library's (~30 KB less).
-# nugdesk grows ~48 KB (RAM for good, in the root): LISA_NO_FROGSURF=1
-# leaves it out.
-FROG=; FROGO=
-if [ -z "$LISA_NO_FROGSURF" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
-  FROG=-DFROGSURF
-  rm -rf /tmp/frog && mkdir -p /tmp/frog
-  for f in /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
-           /desktop/frogsurf/doc.c /desktop/fmclient.c /userland/nugapp/nugnx.c \
-           /userland/nugapp/nugmodem.c /userland/nugapp/nugapp.c /userland/nugapp/nugstdio.c; do
-    ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Dmain=frogsurf_main -I/userland/nugapp \
-      -include /userland/nugapp/nugstdio.h \
-      -I/userland/nugapp/nx -I/desktop/frogsurf -I/desktop -Os -m68000 -msep-data -fno-common \
-      -ffunction-sections -fdata-sections -c -o /tmp/frog/$(basename $f .c).o $f 2>&1 | grep -E "error" || true
-  done
-  # (and modem, which has the same modem code: /bin/modem, a link)
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -Dmain=modem_main -I/userland -Os -m68000 -msep-data \
-    -fno-common -ffunction-sections -fdata-sections -c -o /tmp/frog/modem.o /userland/modem.c
-  FROGO=$(ls /tmp/frog/*.o)
-fi
-${CROSS}gcc --sysroot=$W/sysroot-bb $FROG -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
+${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c $FROGO
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
 rm -f $R/bin/nugdesk.gdb
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 # (its data, bss and stack: one block, under 32 KB, or a shell won't start)
@@ -98,7 +86,6 @@ per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=s
 [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
 for a in Doubles Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
-[ -n "$FROG" ] && ln -sf nugdesk $R/bin/modem	# (modem in it: see above)
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev

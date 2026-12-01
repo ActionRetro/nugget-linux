@@ -48,6 +48,15 @@ enum {
 	NE_KEY,		/* the keys typed (as the terminal gets them) */
 	NE_SIZE,	/* w h: the window's new size: its picture is white */
 	NE_CLOSED,	/* its close box clicked: the window's gone */
+	NE_EXPOSE,	/* x0 y0 x1 y1: draw that again (NPF_REDRAWS windows) */
 };
+
+/* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
+#define NPF_GROW	1	/* it can be resized */
+#define NPF_REDRAWS	2	/* no picture kept here: drawn on the screen, and
+				 * the app asked (NE_EXPOSE) to draw what's
+				 * uncovered again */
+#define NPF_OWN_GROW	4	/* (with NPF_GROW) it draws its size box itself,
+				 * in its content's bottom right corner */
 
 #endif

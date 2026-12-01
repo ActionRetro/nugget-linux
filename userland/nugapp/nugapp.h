@@ -13,6 +13,11 @@
 
 /* nug_window()'s flags */
 #define NUG_GROW	1		/* a size box: the user may resize it */
+#define NUG_REDRAWS	2		/* the desktop keeps no picture of it (saves
+					 * its 1 bit a pixel): you get NUG_EXPOSE,
+					 * and draw that part again */
+#define NUG_OWN_GROW	4		/* (with NUG_GROW) you draw the size box,
+					 * in the bottom right 16 x 16 */
 
 /* fills */
 enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT };
@@ -38,11 +43,13 @@ enum {
 	NUG_KEY,	/* typed: key[0..n-1] (an arrow: ESC [ A, as in a terminal) */
 	NUG_SIZE,	/* resized to x by y: its picture is white, draw it all */
 	NUG_CLOSED,	/* its close box: the window is gone */
+	NUG_EXPOSE,	/* (NUG_REDRAWS) draw x, y to x1, y1 again */
 };
 
 struct nug_event {
 	int type, win;
 	int x, y, clicks;
+	int x1, y1;	/* (NUG_EXPOSE: the corner past x, y) */
 	int n;
 	char key[32];
 };

@@ -53,24 +53,19 @@ GR_WINDOW_ID GrNewWindowEx(GR_WM_PROPS props, const char *title, GR_WINDOW_ID pa
 	(void)parent; (void)x; (void)y; (void)b;
 	if (props & GR_WM_PROPS_NODECORATE)
 		return 0;
-	n = nug_window(w, h, props & GR_WM_PROPS_NORESIZE ? 0 : NUG_GROW, title ? title : "");
+	/* (no picture kept by the desktop: it asks for exposures, as Nano-X
+	 * does; GROWINSIDE: the program draws its size box) */
+	n = nug_window(w, h, NUG_REDRAWS | (props & GR_WM_PROPS_NORESIZE ? 0 : NUG_GROW) |
+		       (props & GR_WM_PROPS_GROWINSIDE ? NUG_OWN_GROW : 0), title ? title : "");
 	if (n < 0)
 		return 0;
 	wins[n].mask = 0;
 	return WID0 + n;
 }
 
-void GrMapWindow(GR_WINDOW_ID wid)
-{
-	GR_EVENT e;
-
-	if (!sdk(wid))
-		return;
-	memset(&e, 0, sizeof(e));
-	e.exposure.type = GR_EVENT_TYPE_EXPOSURE;
-	e.exposure.wid = wid;
-	push(&e);
-}
+/* (the desktop shows it as it's opened, and asks for its first drawing
+ * itself: NUG_EXPOSE) */
+void GrMapWindow(GR_WINDOW_ID wid) { (void)wid; }
 
 void GrDestroyWindow(GR_WINDOW_ID wid)
 {
@@ -336,6 +331,14 @@ static void take(const struct nug_event *ne)
 		break;
 	case NUG_CLOSED:
 		e.type = GR_EVENT_TYPE_CLOSE_REQ;
+		break;
+	case NUG_EXPOSE:
+		e.exposure.type = GR_EVENT_TYPE_EXPOSURE;
+		e.exposure.wid = wid;
+		e.exposure.x = ne->x;
+		e.exposure.y = ne->y;
+		e.exposure.width = ne->x1 - ne->x;
+		e.exposure.height = ne->y1 - ne->y;
 		break;
 	default:
 		return;

@@ -1,7 +1,21 @@
-wait 3000
-move 50 10
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 75 85
+dbl
+wait 90000
+move 477 343
 down
-move 60 95
-wait 400
+move 450 320
+move 430 300
+wait 300
 up
-wait 250000
+wait 30000
+move 300 49
+down
+move 320 60
+move 340 70
+wait 300
+up
+wait 60000

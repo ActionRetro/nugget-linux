@@ -136,6 +136,13 @@ static int parse(struct nug_event *e)
 		memcpy(e->key, in + 4, n);
 		e->n = n;
 		break;
+	case NE_EXPOSE:
+		e->type = NUG_EXPOSE;
+		e->x = field(in, 0);
+		e->y = field(in, 1);
+		e->x1 = field(in, 2);
+		e->y1 = field(in, 3);
+		break;
 	case NE_CLOSED:
 		e->type = NUG_CLOSED;
 		if (e->win <= NP_MAXWIN)

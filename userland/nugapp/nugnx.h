@@ -12,9 +12,10 @@
  * windows (GrNewWindowEx gives 0, which draws nothing), cursors, focus,
  * the mouse's moves with no button held, other fonts.
  *
- * The desktop keeps each window's picture, so there are no exposures but
- * the first (as a window is mapped) and after a resize (an UPDATE, its
- * picture white).
+ * The desktop keeps no picture of these windows (NUG_REDRAWS): an exposure
+ * comes as part of one is uncovered, as in Nano-X, and after a resize (an
+ * UPDATE first). A window that can be resized has the program's own size
+ * box (GROWINSIDE: NUG_OWN_GROW), in its content's bottom right corner.
  */
 #ifndef NUGNX_H
 #define NUGNX_H

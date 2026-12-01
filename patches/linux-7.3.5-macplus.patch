@@ -2105,10 +2105,10 @@ index 000000000..337cf1619
 +device_initcall(lisa_profile_init);
 diff --git a/arch/m68k/68000/lisa/scc.c b/arch/m68k/68000/lisa/scc.c
 new file mode 100644
-index 000000000..c0a1bb1f8
+index 000000000..ff21ce9e0
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/scc.c
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,493 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's serial ports, its Z8530 SCC: ttyS0 is Serial A (channel A),
@@ -2577,6 +2577,10 @@ index 000000000..c0a1bb1f8
 +
 +		tty_port_init(&c->port);
 +		c->port.ops = &scc_port_ops;
++		/* (closing waits for what's unsent at most half a second, not
++		 * 30: with nothing on the port, or its transmitter stuck, a
++		 * program closing it hung there) */
++		c->port.closing_wait = HZ / 2;
 +		tty_port_link_device(&c->port, d, i);
 +		q[0] = (unsigned long)&c->rx_head;
 +		q[1] = (unsigned long)&c->rx_tail;
@@ -2600,10 +2604,10 @@ index 000000000..c0a1bb1f8
 +device_initcall(scc_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
-index 000000000..9230ade7c
+index 000000000..60a1eea8a
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/swap.c
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,359 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Swap on the Lisa: whole processes to the ProFile, as Unix did before
@@ -2824,8 +2828,14 @@ index 000000000..9230ade7c
 +
 +	if (!nslots)
 +		return false;
-+	/* the least recently run that can go; if it can't (a lock taken, a
-+	 * region shared), the next */
++	/*
++	 * The least recently run that can go; if it can't (a lock taken, a
++	 * region shared), the next. A process that asked to stay in (its
++	 * oom_score_adj below 0: the desktop, which every app talks to) goes
++	 * only when nothing else can.
++	 */
++	int keep = 1;
++
 +	while (ntried < (int)ARRAY_SIZE(tried)) {
 +		struct task_struct *p;
 +		struct mm_struct *best = NULL;
@@ -2841,7 +2851,8 @@ index 000000000..9230ade7c
 +				continue;
 +			for (i = 0; i < ntried && tried[i] != mm; i++)
 +				;
-+			if (i < ntried || !all_asleep(mm))
++			if (i < ntried || !all_asleep(mm) ||
++			    (keep && p->signal->oom_score_adj < 0))
 +				continue;
 +			if (!best || time_before(w->last_run, best->context.lisa->last_run))
 +				best = mm;
@@ -2849,6 +2860,10 @@ index 000000000..9230ade7c
 +		if (best)
 +			mmgrab(best);
 +		rcu_read_unlock();
++		if (!best && keep) {
++			keep = 0;	/* (then those too) */
++			continue;
++		}
 +		if (!best)
 +			break;
 +		freed = swap_out_mm(best);

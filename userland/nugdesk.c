@@ -56,6 +56,11 @@
 #include <sys/select.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+
+/* every program the desktop starts gives up its asking to stay in RAM
+ * (keep_in, at main), which a child would have from the fork */
+static void keep_in(int on);
+#define execl(...)	(keep_in(0), execl(__VA_ARGS__))
 #include <sys/stat.h>
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
@@ -241,6 +246,10 @@ static struct rect r_and(struct rect a, struct rect b)
 }
 
 static int r_empty(struct rect r) { return r.x0 >= r.x1 || r.y0 >= r.y1; }
+static int r_eq(struct rect a, struct rect b)
+{
+	return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1;
+}
 
 static struct rect R(int x0, int y0, int x1, int y1)
 {
@@ -394,13 +403,25 @@ static unsigned int isqrt(unsigned int v)
  */
 #define CH_FIRST	32
 #define CH_COUNT	95
-static u16 sf_bits[CH_COUNT * 16];
+/* (these three: malloc'd, by the desktop only -- FrogSurf and modem are
+ * this program too, and every process of it would carry them in bss) */
+static u16 *sf_bits;		/* [CH_COUNT * 16] */
 static u8 sf_w[CH_COUNT];
 static int font_h = 11, font_asc = 9;
+
+static int sf_alloc(void)
+{
+	if (!sf_bits)
+		sf_bits = calloc(CH_COUNT * 16, sizeof(*sf_bits));
+	return sf_bits != NULL;
+}
 
 static void sysfont_6x11(void)
 {
 	int c, r;
+
+	if (!sf_alloc())
+		return;
 
 	for (c = 0; c < CH_COUNT; c++) {
 		sf_w[c] = 6;
@@ -467,7 +488,7 @@ static int sysfont_chicago(void)
 	bits = f + 26;
 	loc = bits + rw * 2 * h;
 	ow = loc + 2 * (lc - fc + 3);
-	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE)
+	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE || !sf_alloc())
 		return 0;
 	for (c = 0; c < CH_COUNT; c++) {
 		int i = CH_FIRST + c - fc, owv, x0, x1, off, wid;
@@ -1037,7 +1058,10 @@ static int app_icon(const char *name)
 #define MAXWIN		10
 
 enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
-       WF_LIVEALL = 64 };	/* LIVEALL: its live tile's all its own (no label) */
+       WF_LIVEALL = 64, WF_OWNGROW = 128 };
+/* LIVEALL: its live tile's all its own (no label); OWNGROW: it can be
+ * resized, but draws its size box itself, in its content's bottom right
+ * corner (an app's: NUG_OWN_GROW), so there's no grow strip */
 
 struct win;
 struct win_ops {
@@ -1271,27 +1295,13 @@ static int drag_hl(void);
 #define MITEM_H		16
 #define NMENUS		4
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK, A_FROGSURF };
-
-/*
- * FROGSURF: FrogSurf (desktop/frogsurf, not public: built in only where
- * its source is) is in this program too. It runs as an app of the
- * desktop's own (the SDK's), in a process of its own: /bin/nugdesk started
- * as "FrogSurf" (main), on nugapp/nugnx.c's Nano-X and through the WiFi
- * modem (nugapp/nugmodem.c). Its code is the desktop's, in place in the
- * root: no copy of it in the RAM disk.
- */
-#ifdef FROGSURF
-int frogsurf_main(int argc, char **argv);
-int modem_main(int argc, char **argv);	/* (modem.c, /bin/modem: the same code) */
-#endif
+       A_COPY, A_PASTE, A_SDK };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
 static void sdk_run(int i);
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
-static int app_launch_as(const char *path, const char *argv0, const char *run);
 static char sdk_names[8][32];
 static int nsdk;
 
@@ -1392,9 +1402,6 @@ static void build_menu(int which)
 		for (i = 0; i < NAPPS; i++)
 			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
 				add_mitem(apps[i].name, A_APP, i, 1);
-#ifdef FROGSURF
-		add_mitem("FrogSurf", A_FROGSURF, 0, 1);
-#endif
 		sdk_scan();
 		for (i = 0; i < nsdk; i++)
 			add_mitem(sdk_names[i], A_SDK, i, 1);
@@ -3544,7 +3551,8 @@ struct hreq {
 static pid_t hd_pid;
 static int hd_in = -1, hd_out = -1, hd_rn, hq_n, hq_sent, drives_held, have_drive[2];
 static char hd_rbuf[320];
-static struct hreq hq[12];
+#define HQ_N	12
+static struct hreq *hq;		/* [HQ_N] */
 static long long floppy_at;
 
 static void hd_send(void)
@@ -3562,7 +3570,9 @@ static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const 
 {
 	struct hreq *r;
 
-	if (hd_in < 0 || hq_n == (int)(sizeof(hq) / sizeof(hq[0]))) {
+	if (!hq)
+		hq = calloc(HQ_N, sizeof(*hq));
+	if (hd_in < 0 || !hq || hq_n == HQ_N) {
 		if (k)
 			k("? err no Mac disk helper", ctx);
 		return;
@@ -11239,8 +11249,10 @@ struct appc {
 struct awin {
 	struct appc *c;
 	int id, pstride, down, lx, ly;
-	u8 *pic;
+	u8 *pic;			/* NULL: drawn on the screen (NUG_REDRAWS) */
 	struct rect dirty;		/* changed: to be shown */
+	struct rect expose;		/* NUG_REDRAWS: to be drawn again by the app */
+	int sized;			/* (just resized: it draws it all anyway) */
 };
 
 static struct appc appcs[NAPPC];
@@ -11277,7 +11289,14 @@ static void app_send(struct appc *c, int op, int id, const short *f, int nf, con
 	write(c->out, m, total);	/* (non-blocking: a full pipe drops it) */
 }
 
-/* its picture, onto the screen (r: within its content) */
+static void aw_expose(struct awin *a, struct rect r)
+{
+	a->expose = r_empty(a->expose) ? r : R(min(a->expose.x0, r.x0), min(a->expose.y0, r.y0),
+					       max(a->expose.x1, r.x1), max(a->expose.y1, r.y1));
+}
+
+/* its picture, onto the screen (r: within its content); with none
+ * (NUG_REDRAWS), white, and the app asked to draw it again */
 static void aw_draw(struct win *w, struct rect r)
 {
 	struct awin *a = w->data;
@@ -11286,6 +11305,11 @@ static void aw_draw(struct win *w, struct rect r)
 
 	if (r_empty(r))
 		return;
+	if (!a->pic) {
+		fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+		aw_expose(a, R(r.x0 - w->x, r.y0 - w->y, r.x1 - w->x, r.y1 - w->y));
+		return;
+	}
 	if (b0 == b1)
 		m0 &= m1;
 	for (y = r.y0; y < r.y1; y++) {
@@ -11316,7 +11340,10 @@ static void aw_resized(struct win *w)
 	struct awin *a = w->data;
 	short f[2] = { w->w, w->h };
 
-	aw_pic(w);
+	if (a->pic)
+		aw_pic(w);
+	else
+		a->sized = 1;		/* (NE_SIZE: it draws everything) */
 	app_send(a->c, NE_SIZE, a->id, f, 2, NULL, 0);
 }
 
@@ -11355,6 +11382,15 @@ static void aw_tick(struct win *w)
 {
 	struct awin *a = w->data;
 	short f[2] = { mx - w->x, my - w->y };
+
+	if (!a->pic && !r_empty(a->expose) && !quiet()) {
+		short e[4] = { a->expose.x0, a->expose.y0, a->expose.x1, a->expose.y1 };
+
+		if (!a->sized)
+			app_send(a->c, NE_EXPOSE, a->id, e, 4, NULL, 0);
+		a->expose = R(0, 0, 0, 0);
+	}
+	a->sized = 0;
 
 	if (!a->down || (f[0] == a->lx && f[1] == a->ly))
 		return;
@@ -11418,10 +11454,10 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	a->id = id;
 	a->dirty = R(0, 0, 0, 0);
 	w->data = a;
-	w->flags = WF_KEYS | (fld(m, 2) & 1 ? WF_GROW : 0);
+	w->flags = WF_KEYS | (fld(m, 2) & NPF_GROW ? (fld(m, 2) & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0);
 	w->minw = 60;
 	w->minh = 30;
-	if (aw_pic(w) < 0) {
+	if (!(fld(m, 2) & NPF_REDRAWS) && aw_pic(w) < 0) {
 		free(a);
 		free(w);
 		return;
@@ -11430,24 +11466,21 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	win_add(w);
 }
 
-/* one command, drawn into the window's picture */
-static void aw_cmd(struct win *w, int op, const u8 *m, int len)
+/*
+ * One command, drawn where fb, stride, surf_w and clip say, its coordinates
+ * (the window's) moved by ox, oy; what it changed, in the window's terms.
+ */
+static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, int oy)
 {
-	struct awin *a = w->data;
-	u8 *ofb = fb;
-	int ost = stride, osw = surf_w;
-	struct rect oc = clip, ch = R(0, 0, 0, 0);
+	struct rect ch = R(0, 0, 0, 0);
 
-	fb = a->pic;
-	stride = a->pstride;
-	surf_w = w->w;
-	clip = R(0, 0, w->w, w->h);
 	switch (op) {
 	case NP_FILL: {
 		int p = fld(m, 4);
 
 		ch = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
-		fill(ch.x0, ch.y0, ch.x1, ch.y1, p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : WHITE);
+		fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy,
+		     p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : WHITE);
 		break;
 	}
 	case NP_TEXT: {
@@ -11457,20 +11490,21 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 		if (n <= 0)
 			break;
 		if (font == 1) {
+			ch = R(x, y, x + FW * n, y + FH);
+			x += ox;
 			if (col >= 2)
-				frow(x, y, s, n, col == 3);
+				frow(x, y + oy, s, n, col == 3);
 			else
 				for (; n-- > 0; s++, x += FW) {
 					u8 c = *s < 32 || *s > 126 ? ' ' : *s;
 					int r;
 
 					for (r = 0; r < FH; r++)
-						put_bits(x, y + r, (u16)font6x13[FH * (c - 32) + r] << 8, FW,
+						put_bits(x, y + oy + r, (u16)font6x13[FH * (c - 32) + r] << 8, FW,
 							 col ? P_SET : P_CLR);
 				}
-			ch = R(fld(m, 0), y, fld(m, 0) + FW * (len - 12), y + FH);
 		} else {
-			text_n(x, y, s, n, col ? BLACK : WHITE);
+			text_n(x + ox, y + oy, s, n, col ? BLACK : WHITE);
 			ch = R(x, y, x + text_w(s, n) + 16, y + font_h);
 		}
 		break;
@@ -11481,16 +11515,17 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 		if (bw <= 0 || bh <= 0 || 14 + bh * words * 2 > len)
 			break;
 		ch = R(fld(m, 0), fld(m, 1), fld(m, 0) + bw, fld(m, 1) + bh);
-		blit(ch.x0, ch.y0, bw, bh, (const u16 *)(m + 14), fld(m, 4) & 3);
+		blit(ch.x0 + ox, ch.y0 + oy, bw, bh, (const u16 *)(m + 14), fld(m, 4) & 3);
 		break;
 	}
 	case NP_SCROLL: {
-		struct rect r = r_and(R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3)), clip);
+		struct rect r = r_and(R(fld(m, 0) + ox, fld(m, 1) + oy, fld(m, 2) + ox, fld(m, 3) + oy), clip);
 		int dx = fld(m, 4) & ~7, dy = fld(m, 5), y, bx0, bx1;
 
 		/* the part of r that stays in r, moved */
 		struct rect s = r_and(R(r.x0 - dx, r.y0 - dy, r.x1 - dx, r.y1 - dy), r);
 
+		ch = R(r.x0 - ox, r.y0 - oy, r.x1 - ox, r.y1 - oy);
 		if (r_empty(s))
 			break;
 		bx0 = s.x0 >> 3;
@@ -11501,15 +11536,104 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 		else
 			for (y = s.y1 - 1; y >= s.y0; y--)
 				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, bx1 - bx0);
-		ch = r;
 		break;
 	}
 	}
+	return r_and(ch, R(0, 0, w->w, w->h));
+}
+
+/* the parts of w's content nothing covers (the windows in front, an open
+ * menu), on the screen: how many (at most lim; -1: too many) */
+static struct rect menu_rect(void);
+
+static int aw_visible(struct win *w, struct rect *out, int lim)
+{
+	int i, j, k, n = 1, me = -1;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i] == w)
+			me = i;
+	if (me < 0 || w->tile)
+		return 0;
+	out[0] = r_and(w_content(w), R(0, MBH, SW, SH));
+	for (i = me + 1; i <= nwins && n; i++) {
+		struct rect o, next[16];
+		int m = 0;
+
+		if (i < nwins) {
+			if (wins[i]->tile)
+				continue;
+			o = w_outer(wins[i]);
+		} else if (open_menu >= 0)
+			o = menu_rect();
+		else
+			break;
+		for (j = 0; j < n; j++) {
+			struct rect L = out[j], c = r_and(L, o);
+			int y0, y1;
+
+			if (r_empty(c)) {
+				if (m < 16)
+					next[m++] = L;
+				continue;
+			}
+			if (m + 4 > 16)
+				return -1;	/* (too many pieces: ask for it again) */
+			y0 = max(L.y0, o.y0);
+			y1 = min(L.y1, o.y1);
+			if (L.y0 < o.y0)
+				next[m++] = R(L.x0, L.y0, L.x1, o.y0);
+			if (L.y1 > o.y1)
+				next[m++] = R(L.x0, o.y1, L.x1, L.y1);
+			if (L.x0 < o.x0)
+				next[m++] = R(L.x0, y0, o.x0, y1);
+			if (L.x1 > o.x1)
+				next[m++] = R(o.x1, y0, L.x1, y1);
+		}
+		for (k = 0; k < m && k < lim; k++)
+			out[k] = next[k];
+		n = min(m, lim);
+	}
+	return n;
+}
+
+/* one command: into the window's picture (shown later, dirty), or (no
+ * picture: NUG_REDRAWS) onto the screen, into each part that shows */
+static void aw_cmd(struct win *w, int op, const u8 *m, int len)
+{
+	struct awin *a = w->data;
+	u8 *ofb = fb;
+	int ost = stride, osw = surf_w;
+	struct rect oc = clip, ch, part[16];
+	int n, i;
+
+	if (!a->pic) {
+		n = quiet() ? -1 : aw_visible(w, part, 16);
+		if (n < 0 || (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w))))) {
+			/* (a menu, a window being moved, or a scroll that would bring
+			 * in what's covered: drawn again later, by the app) */
+			aw_expose(a, R(0, 0, w->w, w->h));
+			return;
+		}
+		for (i = 0; i < n; i++) {
+			clip = part[i];
+			ptr_hide_r(part[i]);
+			aw_do(w, op, m, len, w->x, w->y);
+		}
+		clip = oc;
+		if (n)
+			ptr_show();
+		return;
+	}
+	fb = a->pic;
+	stride = a->pstride;
+	surf_w = w->w;
+	clip = R(0, 0, w->w, w->h);
+	ch = aw_do(w, op, m, len, 0, 0);
 	fb = ofb;
 	stride = ost;
 	surf_w = osw;
 	clip = oc;
-	ch = r_and(ch, R(0, 0, w->w, w->h));
 	if (r_empty(ch))
 		return;
 	a->dirty = r_empty(a->dirty) ? ch : R(min(a->dirty.x0, ch.x0), min(a->dirty.y0, ch.y0),
@@ -11609,12 +11733,6 @@ static void app_read2(void) { app_read(&appcs[2]); }
 /* path started as an app (run: a copy to delete when it ends) */
 static int app_launch(const char *path, const char *run)
 {
-	return app_launch_as(path, path, run);
-}
-
-/* (argv[0] argv0: FrogSurf, in this program) */
-static int app_launch_as(const char *path, const char *argv0, const char *run)
-{
 	static void (*const rd[NAPPC])(void) = { app_read0, app_read1, app_read2 };
 	struct appc *c = NULL;
 	int to[2], from[2], i;
@@ -11658,7 +11776,7 @@ static int app_launch_as(const char *path, const char *argv0, const char *run)
 			dup2(nul, 1);
 			dup2(nul, 2);
 		}
-		execl(path, argv0, (char *)0);
+		execl(path, path, (char *)0);
 		_exit(127);
 	}
 	close(to[0]);
@@ -12028,9 +12146,6 @@ static void do_mitem(int i)
 	case A_SDK:
 		sdk_run(m.arg);
 		break;
-	case A_FROGSURF:
-		app_launch_as("/bin/nugdesk", "FrogSurf", NULL);
-		break;
 #ifdef MACDISK
 	case A_EJECT:
 		eject(m.arg);
@@ -12136,6 +12251,18 @@ static void mouse_down(void)
 		win_raise(w);
 		if (w->flags & WF_PLAIN)
 			return;
+		if ((w->flags & WF_OWNGROW) &&
+		    r_in(R(w->x + w->w - CXGROW, w->y + w->h - CYGROW, w->x + w->w, w->y + w->h), mx, my)) {
+			sizing = w;		/* (its own box: as the grow box) */
+			drag_x = o.x0;
+			drag_y = o.y0;
+			size_w = o.x1 - o.x0;
+			size_h = o.y1 - o.y0;
+			drag_dx = mx;
+			drag_dy = my;
+			outline(drag_x, drag_y, size_w, size_h);
+			return;
+		}
 		if (r_in(w_content(w), mx, my)) {
 			click_dbl = double_click(w, DBL_MS + 100);
 			if (w->ops->click)
@@ -12326,7 +12453,8 @@ static void pointer_to(int x, int y, int b)
 
 /* ---- the test script ---- */
 
-static char script_buf[2048], *script;	/* the next line, NULL: none */
+#define SCRIPT_MAX	2048
+static char *script_buf, *script;	/* the next line, NULL: none */
 static long long script_at;	/* ms: when its next line is due */
 
 static int num(char **p)
@@ -12344,9 +12472,12 @@ static void script_load(const char *file)
 {
 	int fd = open(file, O_RDONLY), n;
 
-	if (fd < 0)
+	if (fd < 0 || (!script_buf && !(script_buf = malloc(SCRIPT_MAX)))) {
+		if (fd >= 0)
+			close(fd);
 		return;
-	n = read(fd, script_buf, sizeof(script_buf) - 1);
+	}
+	n = read(fd, script_buf, SCRIPT_MAX - 1);
 	close(fd);
 	if (n > 0) {
 		script_buf[n] = 0;
@@ -12494,6 +12625,22 @@ static void keys_to_front(const char *s, int n)
 	}
 }
 
+/*
+ * The desktop asks to stay in RAM (on): the Lisa's swap takes a process
+ * with an oom_score_adj below 0 only when nothing else can go
+ * (arch/m68k/68000/lisa/swap.c), and every app waits on the desktop; the
+ * out-of-memory killer passes it over too.
+ */
+static void keep_in(int on)
+{
+	int fd = open("/proc/self/oom_score_adj", O_WRONLY);
+
+	if (fd >= 0) {
+		write(fd, on ? "-500\n" : "0\n", on ? 5 : 2);
+		close(fd);
+	}
+}
+
 int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
@@ -12503,14 +12650,9 @@ int main(int argc, char **argv)
 	int mn = 0;
 	char *sc = getenv("NUGDESK_SCRIPT");
 
-#ifdef FROGSURF
-	if (argc > 0 && !strcmp(argv[0], "FrogSurf"))
-		return frogsurf_main(argc, argv);
-	if (argc > 0 && (!strcmp(argv[0], "modem") || !strcmp(argv[0], "/bin/modem")))
-		return modem_main(argc, argv);
-#endif
 	(void)argc;
 	(void)argv;
+	keep_in(1);
 	/* one desktop at a time (a second would draw over the first, its
 	 * own pointer too) */
 	{

@@ -214,6 +214,7 @@ void nug_modem_close(void)
 	if (mfd >= 0) {
 		if (connected)
 			nug_modem_hangup();
+		tcflush(mfd, TCOFLUSH);	/* (what didn't go: not waited for) */
 		close(mfd);
 	}
 	mfd = -1;
