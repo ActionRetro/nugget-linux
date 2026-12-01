@@ -19,14 +19,16 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch /userland/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null
-# nugdesk (userland/nugdesk.c): the desktop, with the kernel's 6x11 font
-awk 'BEGIN{print "static const unsigned char font6x11[] = {"} /^\t0x[0-9a-f][0-9a-f],/{print $1} END{print "};"}' \
-  /src/linux/lib/fonts/font_6x11.c > /tmp/font6x11.h
+# nugdesk (userland/nugdesk.c): the desktop, as the Plus's (the kernel's
+# 6x11 for its system font: the Lisa's ROM has no Chicago)
+/userland/nugdesk-fonts.sh /tmp
 ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
 rm -f $R/bin/nugdesk.gdb
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
+mkdir -p $R/apps
+for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev

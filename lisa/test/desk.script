@@ -1,13 +1,13 @@
 wait 3000
-move 70 5
+move 50 10
 down
-move 80 35
+move 60 62
 wait 400
 up
 wait 2500
-move 70 5
+move 50 10
 down
-move 80 49
+move 60 45
 wait 400
 up
 wait 2500
@@ -16,24 +16,22 @@ wait 1500
 move 680 40
 dbl
 wait 5000
-move 80 67
+move 148 81
 dbl
 wait 6000
-move 471 287
+move 20 10
 down
-up
-wait 3000
-move 20 5
-down
-move 30 21
+move 40 28
 wait 400
 up
 wait 4000
-move 500 200
-wait 1000
-move 20 5
+move 500 260
 down
-move 30 63
+up
+wait 2000
+move 20 10
+down
+move 40 108
 wait 400
 up
 wait 2000

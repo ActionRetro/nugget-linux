@@ -1,7 +1,7 @@
 wait 2000
-move 70 5
+move 50 10
 down
-move 80 21
+move 60 62
 wait 400
 up
 wait 5000

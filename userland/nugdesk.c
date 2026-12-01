@@ -1,19 +1,36 @@
 /*
- * nugdesk: a small desktop for Nugget Linux on the Lisa, and on the Mac
- * Plus's single disk (-DMACPLUS: its screen, its words).
+ * nugdesk: the Nugget Linux desktop in one program, on the Mac Plus
+ * (-DMACPLUS) and on the Lisa. It looks and works as the Plus's Nano-X
+ * desktop (NADS: desktop/, nxfiles and nanowm), drawn straight to the
+ * screen with no window server:
  *
- * One program, drawing straight to the screen (/dev/fb0; on the Lisa
- * through a window of its MMU): a menu bar, windows that move, come to the
- * front and close, and terminals (the shell on a pty) in them. There's no
- * window server and no copy of what's under a window: what's uncovered is
- * drawn again (the desktop, then each window from the back), which keeps it
- * in a few KB of RAM -- the Lisa has ~200 KB for programs, and the Plus's
- * single disk no room for a window server.
+ *   - the menu bar: the triangle (About, Settings, Restart, Shut Down,
+ *     Quit Desktop), Apps, Disk, Edit, and the time
+ *   - windows framed as on the Lisa: a white caption, the front window's
+ *     title white in a black box between bars, a close box at the left, a
+ *     grow strip under the ones that resize; an outline while one's
+ *     dragged or sized, through the desktop's grey; double-click a title
+ *     bar and the window's a tile at the bottom left (NeXTSTEP's
+ *     miniwindows) until the tile's clicked
+ *   - the desktop's icons down the right (Nugget, the RAM disk, the
+ *     Trash) and folder windows of icons, with a scroll bar
+ *   - alerts, and the Lisa's Wait box
+ *   - apps: Terminal (the shell on a pty), NugMon, Eyes, About
  *
- * The mouse is /dev/input/mice, the keys the console's (put in raw mode:
- * they go to the terminal in front; Option-N a new terminal, Option-W
- * closes the front window, Option-Q quits), and the console is in graphics
- * mode while it runs (its text isn't drawn over ours).
+ * The system font is the Plus ROM's Chicago, read from the ROM (the Lisa
+ * has none: the kernel's 6x11 there); the terminal's and NugMon's is
+ * X's 6x13 (public domain), as the Plus desktop's. On the Plus the kernel
+ * draws the pointer (/dev/kcursor, asm/macplus_cursor.h), as for Nano-X:
+ * it moves while we're busy. On the Lisa, we draw it.
+ *
+ * There's no copy of what's under a window: what's uncovered is drawn
+ * again (the desktop, then each window from the back). An open menu keeps
+ * what's under it, and puts it back.
+ *
+ * The mouse is /dev/input/mice, the keys the console's (raw: they go to
+ * the window in front; Option-N a new terminal, Option-W closes the front
+ * window, Option-Q quits), and the console is in graphics mode while we
+ * run.
  *
  * NUGDESK_SCRIPT=file: mouse and keys from a file instead, a line each,
  * for testing in MAME (whose mouse a script can't move):
@@ -28,6 +45,7 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -43,12 +61,17 @@
 #include <sys/utsname.h>
 #include <dirent.h>
 
-#include "font6x11.h"		/* (mkrootfs.sh: the kernel's 6x11 font) */
-
 typedef unsigned char u8;
 typedef unsigned short u16;
+typedef unsigned short GR_BITMAP;
+
+#include "font6x11.h"		/* (the build makes these: the kernel's 6x11, */
+#include "font6x13.h"		/*  X's 6x13 from Microwindows) */
+#include "aboutlogo.h"		/* (desktop/: the About box's logo, 64x64) */
+#include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 
 #ifdef MACPLUS
+#include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
 #define SW	512
 #define SH	342
 #define STRIDE	64
@@ -59,16 +82,14 @@ typedef unsigned short u16;
 #define STRIDE	90
 #define MACHINE	"Lisa"
 #endif
-#define FW	6
-#define FH	11
 
 static u8 *fb;
 
 /* (no stdio: uClibc's printf and time zones are a good part of a program
  * here, and every KB of the root is RAM) */
-static char *put_num(char *p, unsigned int n, int width)
+static char *put_num(char *p, unsigned long n, int width)
 {
-	char t[10];
+	char t[12];
 	int k = 0;
 
 	do
@@ -82,9 +103,25 @@ static char *put_num(char *p, unsigned int n, int width)
 	return p;
 }
 
+static char *put_str(char *p, const char *s)
+{
+	while (*s)
+		*p++ = *s++;
+	*p = 0;
+	return p;
+}
+
 static void say(const char *s)
 {
 	write(2, s, strlen(s));
+}
+
+static long long now_ms(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
 /* ---- drawing, within clip ---- */
@@ -95,7 +132,7 @@ struct rect {
 
 static struct rect clip = { 0, 0, SW, SH };
 
-enum { WHITE, BLACK, GRAY, INVERT };
+enum { WHITE, BLACK, GRAY, INVERT, DIM };	/* DIM: half the pixels white */
 
 static int max(int a, int b) { return a > b ? a : b; }
 static int min(int a, int b) { return a < b ? a : b; }
@@ -116,6 +153,14 @@ static struct rect R(int x0, int y0, int x1, int y1)
 	return r;
 }
 
+static int r_in(struct rect r, int x, int y)
+{
+	return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
+}
+
+/* the desktop's pattern, lined up with the screen: the Mac's 50% grey */
+static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+
 static void fill(int x0, int y0, int x1, int y1, int pat)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
@@ -128,15 +173,23 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, b;
 		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 
-		v = pat == BLACK ? 0xff : pat == GRAY ? ((y & 1) ? 0xaa : 0x55) : 0;
+		v = pat == BLACK ? 0xff : pat == GRAY ? desk_pat[y & 7] :
+		    pat == DIM ? ((y & 1) ? 0xAA : 0x55) : 0;
 		if (b0 == b1)
 			m0 &= m1;
-		if (pat == INVERT) {
-			row[b0] ^= m0;
-			if (b0 != b1) {
+		if (pat == INVERT || pat == DIM) {
+			if (pat == INVERT) {
+				row[b0] ^= m0;
 				for (b = b0 + 1; b < b1; b++)
 					row[b] ^= 0xff;
-				row[b1] ^= m1;
+				if (b0 != b1)
+					row[b1] ^= m1;
+			} else {
+				row[b0] &= ~(v & m0);
+				for (b = b0 + 1; b < b1; b++)
+					row[b] &= ~v;
+				if (b0 != b1)
+					row[b1] &= ~(v & m1);
 			}
 			continue;
 		}
@@ -148,55 +201,24 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 	}
 }
 
-static void frame(int x0, int y0, int x1, int y1, int pat)
+/* a rectangle's outline, w by h at x, y (as GrRect) */
+static void rect(int x, int y, int w, int h, int pat)
 {
-	fill(x0, y0, x1, y0 + 1, pat);
-	fill(x0, y1 - 1, x1, y1, pat);
-	fill(x0, y0 + 1, x0 + 1, y1 - 1, pat);
-	fill(x1 - 1, y0 + 1, x1, y1 - 1, pat);
+	fill(x, y, x + w, y + 1, pat);
+	fill(x, y + h - 1, x + w, y + h, pat);
+	fill(x, y + 1, x + 1, y + h - 1, pat);
+	fill(x + w - 1, y + 1, x + w, y + h - 1, pat);
 }
 
-/* one character, its cell (6x11) painted: black on white, or inverted */
-static void glyph(int x, int y, u8 c, int inv)
-{
-	const u8 *g = font6x11 + FH * c;
-	u16 cell = 0xfc00 >> (x & 7), allow = 0xffff;
-	int r, i;
+/* the n first bits of v at x, y: how they're put */
+enum { P_COPY, P_SET, P_CLR, P_XOR };
 
-	if (x >= clip.x1 || x + FW <= clip.x0 || y >= clip.y1 || y + FH <= clip.y0)
-		return;
-	if (x < clip.x0 || x + FW > clip.x1) {		/* partly: pixel by pixel */
-		allow = 0;
-		for (i = 0; i < FW; i++)
-			if (x + i >= clip.x0 && x + i < clip.x1)
-				allow |= 0x8000 >> ((x & 7) + i);
-	}
-	cell &= allow;
-	for (r = 0; r < FH; r++) {
-		u8 *p = fb + (y + r) * STRIDE + (x >> 3);
-		u16 v = (u16)(inv ? ~g[r] : g[r]) << 8 >> (x & 7);
-
-		if (y + r < clip.y0 || y + r >= clip.y1)
-			continue;
-		p[0] = (p[0] & ~(cell >> 8)) | (v >> 8 & cell >> 8);
-		if (cell & 0xff)
-			p[1] = (p[1] & ~cell) | (v & cell);
-	}
-}
-
-static void text(int x, int y, const char *s, int inv)
-{
-	for (; *s; s++, x += FW)
-		glyph(x, y, *s, inv);
-}
-
-/* the n first bits of v at x, y: 1 black, 0 white */
-static void bits16(int x, int y, u16 v, int n)
+static void put_bits(int x, int y, u16 v, int n, int how)
 {
 	unsigned int vv, mm, allow = ~0u;
 	int b, i;
 
-	if (y < clip.y0 || y >= clip.y1 || x >= clip.x1 || x + n <= clip.x0)
+	if (n <= 0 || y < clip.y0 || y >= clip.y1 || x >= clip.x1 || x + n <= clip.x0)
 		return;
 	if (x < clip.x0 || x + n > clip.x1) {
 		allow = 0;
@@ -207,23 +229,32 @@ static void bits16(int x, int y, u16 v, int n)
 	/* 24 bits: the first pixel at bit 23 - (x & 7) */
 	vv = ((unsigned int)v << 8) >> (x & 7);
 	mm = ((((0xffffu << (16 - n)) & 0xffff) << 8) >> (x & 7)) & allow;
-	for (b = 0; b < 3 && (x >> 3) + b < STRIDE; b++) {
-		u8 *p = fb + y * STRIDE + (x >> 3) + b;
-		u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b);
+	if (how != P_COPY)
+		mm &= vv;
+	for (b = 0; b < 3; b++) {
+		int bx = (x >> 3) + b;
+		u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b), *p;
 
-		if (bm)
-			*p = (*p & ~bm) | (bv & bm);
+		if (!bm || bx < 0 || bx >= STRIDE)
+			continue;
+		p = fb + y * STRIDE + bx;
+		switch (how) {
+		case P_COPY: *p = (*p & ~bm) | (bv & bm); break;
+		case P_SET: *p |= bm; break;
+		case P_CLR: *p &= ~bm; break;
+		case P_XOR: *p ^= bm; break;
+		}
 	}
 }
 
-/* a bitmap of w (a multiple of 16) by h, a row of words at a time */
-static void blit(int x, int y, int w, int h, const u16 *bits)
+/* a bitmap of w by h, rows of (w + 15) / 16 words */
+static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 {
-	int r, c;
+	int r, c, words = (w + 15) / 16;
 
 	for (r = 0; r < h; r++)
-		for (c = 0; c < w / 16; c++)
-			bits16(x + 16 * c, y + r, bits[r * (w / 16) + c], 16);
+		for (c = 0; c < words; c++)
+			put_bits(x + 16 * c, y + r, bits[r * words + c], min(16, w - 16 * c), how);
 }
 
 static unsigned int isqrt(unsigned int v)
@@ -243,60 +274,509 @@ static unsigned int isqrt(unsigned int v)
 	return r;
 }
 
-/* ---- the pointer: drawn over the screen, what was under it kept ---- */
+/* ---- fonts ---- */
 
-static const u16 arrow_bits[16] = {
+/*
+ * The system font (menus, titles, labels, dialogs): Chicago 12, the Plus
+ * ROM's own (FONT 12 in its resources), its printable ASCII copied out as
+ * the Plus desktop's server does (genfont.c); the kernel's 6x11 where
+ * there's no such ROM (the Lisa).
+ */
+#define CH_FIRST	32
+#define CH_COUNT	95
+static u16 sf_bits[CH_COUNT * 16];
+static u8 sf_w[CH_COUNT];
+static int font_h = 11, font_asc = 9;
+
+static void sysfont_6x11(void)
+{
+	int c, r;
+
+	for (c = 0; c < CH_COUNT; c++) {
+		sf_w[c] = 6;
+		for (r = 0; r < 11; r++)
+			sf_bits[c * 16 + r] = font6x11[(CH_FIRST + c) * 11 + r] << 8;
+	}
+	font_h = 11;
+	font_asc = 9;
+}
+
+#ifdef MACPLUS
+#define ROM_BASE	((const u8 *)0x400000)
+#define ROM_SIZE	0x20000
+
+static unsigned rd16(const u8 *p) { return p[0] << 8 | p[1]; }
+static unsigned long rd32(const u8 *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
+
+/* FONT 12 in the ROM: its data, or NULL */
+static const u8 *rom_font(void)
+{
+	const u8 *r = ROM_BASE, *map, *tl, *e;
+	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
+	int nt, i, j;
+
+	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
+		return NULL;
+	map = r + m + 4;
+	tl = map + rd16(map + 24);		/* the type list */
+	if (tl < r || tl + 2 > r + ROM_SIZE)
+		return NULL;
+	nt = rd16(tl) + 1;
+	for (i = 0; i < nt && i < 64; i++) {
+		const u8 *t = tl + 2 + 8 * i;
+
+		if (t + 8 > r + ROM_SIZE || memcmp(t, "FONT", 4))
+			continue;
+		for (j = 0; j <= (int)rd16(t + 4); j++) {
+			unsigned long d;
+
+			e = tl + rd16(t + 6) + 12 * j;
+			if (e + 8 > r + ROM_SIZE || rd16(e) != 12)
+				continue;
+			d = rd32(e + 4) & 0xffffff;
+			return d + 26 < ROM_SIZE ? r + d : NULL;
+		}
+	}
+	return NULL;
+}
+
+static int sysfont_chicago(void)
+{
+	const u8 *f = rom_font(), *bits, *loc, *ow;
+	int fc, lc, h, rw, kern, c, y, x;
+
+	if (!f)
+		return 0;
+	fc = rd16(f + 2);
+	lc = rd16(f + 4);
+	kern = (short)rd16(f + 8);
+	h = rd16(f + 14);
+	rw = rd16(f + 24);
+	if (fc > CH_FIRST || lc < CH_FIRST + CH_COUNT - 1 || h > 16 || h < 8 || rw < 1)
+		return 0;
+	bits = f + 26;
+	loc = bits + rw * 2 * h;
+	ow = loc + 2 * (lc - fc + 3);
+	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE)
+		return 0;
+	for (c = 0; c < CH_COUNT; c++) {
+		int i = CH_FIRST + c - fc, owv, x0, x1, off, wid;
+
+		if (rd16(ow + 2 * i) == 0xffff)
+			i = lc - fc + 1;
+		owv = rd16(ow + 2 * i);
+		x0 = rd16(loc + 2 * i);
+		x1 = rd16(loc + 2 * i + 2);
+		off = (owv >> 8) + kern;
+		wid = owv & 0xff;
+		if (wid > 16)
+			wid = 16;
+		sf_w[c] = wid;
+		for (y = 0; y < h; y++) {
+			u16 v = 0;
+
+			for (x = x0; x < x1; x++) {
+				int px = off + x - x0;
+
+				if (px >= 0 && px < 16 && (bits[y * rw * 2 + x / 8] >> (7 - x % 8) & 1))
+					v |= 0x8000 >> px;
+			}
+			sf_bits[c * 16 + y] = v;
+		}
+	}
+	font_h = h;
+	font_asc = rd16(f + 18);
+	return 1;
+}
+#endif
+
+static int ch_index(u8 c)
+{
+	return c >= CH_FIRST && c < CH_FIRST + CH_COUNT ? c - CH_FIRST : '?' - CH_FIRST;
+}
+
+static int text_w(const char *s, int n)
+{
+	int w = 0;
+
+	while (n-- > 0 && *s)
+		w += sf_w[ch_index(*s++)];
+	return w;
+}
+
+static int str_w(const char *s) { return text_w(s, strlen(s)); }
+
+/* n characters of s at x, its top at y, in BLACK or WHITE (only the
+ * glyphs' own pixels: the ground's what's there) */
+static void text_n(int x, int y, const char *s, int n, int color)
+{
+	for (; n-- > 0 && *s; s++) {
+		int c = ch_index(*s), r;
+
+		if (x < clip.x1 && x + sf_w[c] > clip.x0 && y < clip.y1 && y + font_h > clip.y0)
+			for (r = 0; r < font_h; r++)
+				put_bits(x, y + r, sf_bits[c * 16 + r], 16, color == WHITE ? P_CLR : P_SET);
+		x += sf_w[c];
+	}
+}
+
+static void text(int x, int y, const char *s, int color)
+{
+	text_n(x, y, s, strlen(s), color);
+}
+
+/* the fixed font (the terminal's, NugMon's, the tiles'): 6x13, a cell
+ * painted (black on white, or inverted) */
+#define FW	6
+#define FH	13
+
+static void glyph(int x, int y, u8 c, int inv)
+{
+	const u8 *g;
+	int r;
+
+	if (x >= clip.x1 || x + FW <= clip.x0 || y >= clip.y1 || y + FH <= clip.y0)
+		return;
+	if (c < 32 || c > 126)
+		c = ' ';
+	g = font6x13 + FH * (c - 32);
+	for (r = 0; r < FH; r++)
+		put_bits(x, y + r, (u16)(inv ? ~g[r] : g[r]) << 8, FW, P_COPY);
+}
+
+static void ftext(int x, int y, const char *s, int n)
+{
+	for (; n-- > 0 && *s; s++, x += FW)
+		glyph(x, y, *s, 0);
+}
+
+/* ---- the pointer: a black arrow with a white halo (the Plus desktop's) ---- */
+
+static const u16 arrow_ink[16] = {
 	0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7c00, 0x7e00, 0x7f00,
-	0x7f80, 0x7c00, 0x6c00, 0x4600, 0x0600, 0x0300, 0x0300, 0x0000,
+	0x7f80, 0x7fc0, 0x7c00, 0x6c00, 0x4600, 0x0600, 0x0300, 0x0000,
 };
 static const u16 arrow_mask[16] = {
-	0xc000, 0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00, 0xff00, 0xff80,
-	0xffc0, 0xffe0, 0xfe00, 0xef00, 0xcf00, 0x0780, 0x0780, 0x0380,
+	0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00, 0xff00, 0xff80, 0xffc0,
+	0xffe0, 0xffe0, 0xffe0, 0xff00, 0xff00, 0xef80, 0x0f80, 0x0780,
 };
-static int mx = SW / 2, my = SH / 2, ptr_on;
+#define HOTX	1
+#define HOTY	1
+
+static int mx = SW / 2, my = SH / 2;
+
+#ifdef MACPLUS
+/*
+ * The kernel draws it, at each vertical blank, unless we're drawing (busy):
+ * we set busy before drawing, and take it off the screen first if we'll
+ * draw where it is; clear busy when done, and it's back within 16 ms.
+ */
+static struct macplus_cursor *kc;
+
+static void kc_open(void)
+{
+	struct macplus_cursor *c;
+	int fd = open("/dev/kcursor", O_RDONLY);
+
+	if (fd < 0)
+		return;
+	if (read(fd, &c, sizeof(c)) != sizeof(c)) {
+		close(fd);
+		return;
+	}
+	fcntl(fd, F_SETFD, FD_CLOEXEC);		/* kept open: closed, it goes */
+	mpc_busy(c);
+	c->on = 0;
+	c->drawn = 0;
+	c->x = mx;
+	c->y = my;
+	c->minx = 0;
+	c->miny = 0;
+	c->maxx = SW - 1;
+	c->maxy = SH - 1;
+	c->thresh = 5;			/* (Nano-X's acceleration) */
+	c->scale = 3;
+	c->pitch = STRIDE;
+	c->rows = SH;
+	c->screen = fb;
+	c->h = 16;
+	c->hotx = HOTX;
+	c->hoty = HOTY;
+	memcpy(c->mask, arrow_mask, sizeof(c->mask));
+	memcpy(c->ink, arrow_ink, sizeof(c->ink));
+	mpc_preshift(c);
+	c->on = 1;
+	kc = c;
+	mpc_done(c);
+}
+#endif
+
+/* ours (no kernel cursor): drawn over the screen, what was under it kept */
+static int ptr_on;
 static u8 under[16][3];
 static int under_x, under_y;
 
+static void ptr_hide_r(struct rect r)
+{
+	int row, b;
+
+#ifdef MACPLUS
+	if (kc) {
+		mpc_busy(kc);
+		if (kc->drawn && !r_empty(r_and(r, R(kc->dx, kc->dy, kc->dx + 16, kc->dy + 16))))
+			mpc_erase(kc);
+		return;
+	}
+#endif
+	if (!ptr_on || r_empty(r_and(r, R(under_x, under_y, under_x + 24, under_y + 16))))
+		return;
+	for (row = 0; row < 16 && under_y + row < SH; row++)
+		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
+			if (under_y + row >= 0 && (under_x >> 3) + b >= 0)
+				fb[(under_y + row) * STRIDE + (under_x >> 3) + b] = under[row][b];
+	ptr_on = 0;
+}
+
 static void ptr_hide(void)
 {
-	int r, b;
-
-	if (!ptr_on)
-		return;
-	for (r = 0; r < 16 && under_y + r < SH; r++)
-		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
-			fb[(under_y + r) * STRIDE + (under_x >> 3) + b] = under[r][b];
-	ptr_on = 0;
+	ptr_hide_r(R(0, 0, SW, SH));
 }
 
 static void ptr_show(void)
 {
-	int r, b;
+	int row, b, x = mx - HOTX, y = my - HOTY;
 
+#ifdef MACPLUS
+	if (kc) {
+		mpc_done(kc);		/* (the kernel puts it back) */
+		return;
+	}
+#endif
+	if (ptr_on && (under_x != (x & ~7) || under_y != y))
+		ptr_hide();
 	if (ptr_on)
 		return;
-	under_x = mx;
-	under_y = my;
-	for (r = 0; r < 16 && my + r < SH; r++) {
-		unsigned int m = (unsigned int)arrow_mask[r] << 8 >> (mx & 7);
-		unsigned int v = (unsigned int)arrow_bits[r] << 8 >> (mx & 7);
+	under_x = x & ~7;
+	under_y = y;
+	for (row = 0; row < 16; row++) {
+		unsigned int m = (unsigned int)arrow_mask[row] << 8 >> (x & 7);
+		unsigned int v = (unsigned int)arrow_ink[row] << 8 >> (x & 7);
 
-		for (b = 0; b < 3 && (mx >> 3) + b < STRIDE; b++) {
-			u8 *p = fb + (my + r) * STRIDE + (mx >> 3) + b;
-			u8 bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
+		for (b = 0; b < 3; b++) {
+			int yy = y + row, bx = (x >> 3) + b;
+			u8 *p, bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
 
-			under[r][b] = *p;
+			if (yy < 0 || yy >= SH || bx < 0 || bx >= STRIDE)
+				continue;
+			p = fb + yy * STRIDE + bx;
+			under[row][b] = *p;
 			*p = (*p & ~bm) | (bv & bm);
 		}
 	}
 	ptr_on = 1;
 }
 
+/* the pointer's moved to x, y (by a script, or our own reckoning) */
+static void ptr_set(int x, int y)
+{
+	mx = min(SW - 1, max(0, x));
+	my = min(SH - 1, max(0, y));
+#ifdef MACPLUS
+	if (kc) {
+		kc->x = mx;
+		kc->y = my;
+	}
+#endif
+}
+
+/* ---- icons: 32x32, a bitmap and its mask (nxfiles' shapes) ---- */
+
+enum { I_FOLDER, I_DOC, I_TEXT, I_APP, I_FLOPPY, I_BADDISK, I_HD, I_RAM, I_TRASH, I_COUNT };
+
+typedef struct {
+	u16 bits[64];
+	u16 mask[64];
+} Icon;
+
+static Icon *icons;		/* [I_COUNT], allocated */
+
+static void ipx(u16 *b, int x, int y)
+{
+	if (x >= 0 && x < 32 && y >= 0 && y < 32)
+		b[y * 2 + (x >> 4)] |= 0x8000 >> (x & 15);
+}
+
+static void ihline(u16 *b, int x1, int x2, int y)
+{
+	for (; x1 <= x2; x1++)
+		ipx(b, x1, y);
+}
+
+static void ivline(u16 *b, int x, int y1, int y2)
+{
+	for (; y1 <= y2; y1++)
+		ipx(b, x, y1);
+}
+
+static void ibox(u16 *b, int x1, int y1, int x2, int y2)
+{
+	ihline(b, x1, x2, y1);
+	ihline(b, x1, x2, y2);
+	ivline(b, x1, y1, y2);
+	ivline(b, x2, y1, y2);
+}
+
+static void ifill(u16 *b, int x1, int y1, int x2, int y2)
+{
+	for (; y1 <= y2; y1++)
+		ihline(b, x1, x2, y1);
+}
+
+static void page(Icon *ic)
+{
+	int i;
+
+	ibox(ic->bits, 6, 1, 25, 30);
+	for (i = 0; i < 6; i++) {
+		ic->bits[(1 + i) * 2 + 1] &= ~(0xffff >> (4 + i));
+		ipx(ic->bits, 20 + i, 1 + i);
+	}
+	ivline(ic->bits, 19, 1, 7);
+	ihline(ic->bits, 19, 25, 7);
+	ivline(ic->bits, 25, 7, 30);
+	ifill(ic->mask, 6, 1, 25, 30);
+	for (i = 0; i < 6; i++)
+		ic->mask[(1 + i) * 2 + 1] &= ~(0xffff >> (5 + i));
+}
+
+static void make_icons(void)
+{
+	Icon *ic;
+	int i, x, y;
+
+	ic = &icons[I_FOLDER];
+	ibox(ic->bits, 0, 9, 31, 27);
+	ihline(ic->bits, 4, 11, 6);
+	ihline(ic->bits, 2, 3, 7);
+	ihline(ic->bits, 12, 13, 7);
+	ihline(ic->bits, 1, 2, 8);
+	ihline(ic->bits, 13, 14, 8);
+	ifill(ic->mask, 0, 9, 31, 27);
+	ifill(ic->mask, 4, 6, 11, 6);
+	ifill(ic->mask, 2, 7, 13, 7);
+	ifill(ic->mask, 1, 8, 14, 8);
+
+	page(&icons[I_DOC]);
+	page(&icons[I_TEXT]);
+	for (i = 11; i <= 26; i += 3)
+		ihline(icons[I_TEXT].bits, 9, i == 26 ? 16 : 22, i);
+
+	ic = &icons[I_APP];
+	ibox(ic->bits, 2, 4, 29, 27);
+	ifill(ic->bits, 2, 4, 29, 9);
+	ihline(ic->bits, 6, 18, 14);
+	ihline(ic->bits, 6, 24, 17);
+	ihline(ic->bits, 6, 14, 20);
+	ifill(ic->bits, 6, 23, 8, 24);
+	ifill(ic->mask, 2, 4, 29, 27);
+
+	ic = &icons[I_FLOPPY];
+	ibox(ic->bits, 2, 2, 29, 29);
+	ibox(ic->bits, 9, 2, 23, 12);
+	ifill(ic->bits, 18, 4, 20, 10);
+	ibox(ic->bits, 6, 16, 25, 29);
+	ihline(ic->bits, 9, 22, 20);
+	ihline(ic->bits, 9, 19, 23);
+	ifill(ic->mask, 2, 2, 29, 29);
+
+	icons[I_BADDISK] = icons[I_FLOPPY];
+	ic = &icons[I_BADDISK];
+	for (y = 17; y <= 28; y++)
+		for (x = 7; x <= 24; x++)
+			ic->bits[y * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
+	ihline(ic->bits, 14, 17, 18);
+	ipx(ic->bits, 13, 19); ipx(ic->bits, 18, 19);
+	ipx(ic->bits, 18, 20); ipx(ic->bits, 17, 21);
+	ipx(ic->bits, 16, 22); ivline(ic->bits, 15, 23, 24);
+	ipx(ic->bits, 15, 27);
+
+	ic = &icons[I_HD];
+	ibox(ic->bits, 1, 10, 30, 23);
+	ihline(ic->bits, 4, 20, 14);
+	ifill(ic->bits, 24, 18, 26, 19);
+	ihline(ic->bits, 2, 29, 24);
+	ifill(ic->mask, 1, 10, 30, 24);
+
+	ic = &icons[I_RAM];
+	ifill(ic->bits, 7, 7, 24, 24);
+	for (i = 9; i <= 23; i += 3) {
+		ihline(ic->bits, 2, 6, i);
+		ihline(ic->bits, 25, 29, i);
+	}
+	ifill(ic->mask, 7, 7, 24, 24);
+	for (i = 9; i <= 23; i += 3) {
+		ihline(ic->mask, 2, 6, i);
+		ihline(ic->mask, 25, 29, i);
+	}
+	for (y = 10; y <= 21; y++)		/* its label: white, a square */
+		for (x = 10; x <= 21; x++)
+			ic->bits[y * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
+	ibox(ic->bits, 12, 12, 19, 19);
+
+	ic = &icons[I_TRASH];
+	ibox(ic->bits, 13, 2, 18, 5);
+	ibox(ic->bits, 6, 5, 25, 8);
+	ibox(ic->bits, 8, 8, 23, 30);
+	for (i = 12; i <= 20; i += 4)
+		ivline(ic->bits, i, 11, 27);
+	ifill(ic->mask, 13, 2, 18, 5);
+	ifill(ic->mask, 6, 5, 25, 8);
+	ifill(ic->mask, 8, 8, 23, 30);
+}
+
+/* an icon (from I_COUNT on, an app's own: wm_icons[icon - I_COUNT]): on
+ * white, its mask needn't be drawn unless it's selected */
+static void draw_icon(int x, int y, int icon, int sel, int on_white)
+{
+	const u16 *bits = icon < I_COUNT ? icons[icon].bits : wm_icons[icon - I_COUNT];
+	const u16 *mask = icon < I_COUNT ? icons[icon].mask : wm_masks[icon - I_COUNT];
+
+	if (sel || !on_white)
+		blit(x, y, 32, 32, mask, sel ? P_SET : P_CLR);
+	blit(x, y, 32, 32, bits, sel ? P_CLR : P_SET);
+}
+
+/* a label centred at cx, its top at y: a white box (black, selected) */
+static void draw_label(int cx, int y, const char *s, int sel)
+{
+	int w = str_w(s);
+
+	fill(cx - w / 2 - 2, y, cx - w / 2 + w + 2, y + font_h + 1, sel ? BLACK : WHITE);
+	text(cx - w / 2, y, s, sel ? WHITE : BLACK);
+}
+
+/* the app's icon for a name ("Terminal", "nugmon"), or -1 */
+static int app_icon(const char *name)
+{
+	unsigned i;
+
+	for (i = 0; i < sizeof(wm_icon_names) / sizeof(wm_icon_names[0]); i++)
+		if (!strcasecmp(name, wm_icon_names[i].name))
+			return I_COUNT + wm_icon_names[i].icon;
+	return -1;
+}
+
 /* ---- windows ---- */
 
-#define MENU_H	14		/* the menu bar */
-#define TITLE_H	14
-#define MAXWIN	6
+#define MBH		20	/* the menu bar */
+#define CYCAPTION	19
+#define CYTEXTBASE	13
+#define TOP		(1 + CYCAPTION + 1)	/* the frame above the content */
+#define CYGROW		11	/* the grow strip */
+#define CXGROW		16
+#define MAXWIN		10
+
+enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8 };
 
 struct win;
 struct win_ops {
@@ -305,13 +785,20 @@ struct win_ops {
 	void (*close)(struct win *w);
 	void (*click)(struct win *w, int x, int y, int dbl);	/* in the content */
 	void (*tick)(struct win *w);		/* now and then (timers, the pointer) */
+	void (*resized)(struct win *w);
+	void (*up)(struct win *w, int x, int y);	/* the button let go */
+	void (*tile)(struct win *w, int x, int y);	/* a live tile's inside */
 };
 
 struct win {
 	int x, y, w, h;			/* the content */
-	char title[40];
+	int minw, minh;
+	char title[32];
 	const struct win_ops *ops;
 	void *data;
+	int flags;
+	int icon;			/* its tile's (I_ or an app's) */
+	int tile;			/* minimized: its place + 1, else 0 */
 };
 
 static struct win *wins[MAXWIN];	/* from the back; the last is in front */
@@ -319,66 +806,309 @@ static int nwins;
 
 static struct rect w_content(struct win *w) { return R(w->x, w->y, w->x + w->w, w->y + w->h); }
 
-/* all of it: the frame, the title bar above, the shadow */
+static int grow_h(struct win *w) { return (w->flags & WF_GROW) ? CYGROW + 1 : 0; }
+
+/* all of it: the border, the caption, the grow strip */
 static struct rect w_outer(struct win *w)
 {
-	return R(w->x - 1, w->y - TITLE_H - 1, w->x + w->w + 2, w->y + w->h + 2);
+	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y + w->h + grow_h(w) + 1);
 }
 
-static struct win *front(void) { return nwins ? wins[nwins - 1] : NULL; }
+static struct win *front(void)
+{
+	int i;
 
+	for (i = nwins - 1; i >= 0; i--)
+		if (!wins[i]->tile)
+			return wins[i];
+	return NULL;
+}
+
+static struct win *modal(void)
+{
+	struct win *f = front();
+
+	return f && (f->flags & WF_MODAL) ? f : NULL;
+}
+
+/* the bars beside a front window's title, as on the Lisa */
+#define LISA_BARS_W	24
+
+static void lisa_bars(int edge, int dir, int y)
+{
+	static const u8 width[] = { 4, 3, 2, 1, 1, 1 };
+	int i, d = 1;
+
+	for (i = 0; i < (int)sizeof(width); i++) {
+		int x = dir > 0 ? edge + d : edge - d - width[i] + 1;
+
+		fill(x, y, x + width[i], y + CYCAPTION, BLACK);
+		d += width[i] + 1;
+	}
+}
+
+/* the frame: as nanowm's (nxpaintnc.c, SCHEME_MAC) */
 static void draw_frame(struct win *w)
 {
-	int x0 = w->x - 1, y0 = w->y - TITLE_H - 1, x1 = w->x + w->w + 1, y1 = w->y + w->h + 1;
-	int tw = strlen(w->title) * FW + 12, tx = w->x + (w->w - tw) / 2, y;
+	struct rect o = w_outer(w);
+	int x = w->x, y = o.y0 + 1, cw = w->w, active = w == front();
+	int left = x + 13 + 8, right = x + cw - 4;
+	int tw = 0, tx = 0, box = 0, bars = 0, solid = 0, has = w->title[0] != 0;
+	int n = 11, bx = o.x0 + 8, by = y + (CYCAPTION - n) / 2;
 
-	frame(x0, y0, x1, y1, BLACK);
-	fill(x1, y0 + 2, x1 + 1, y1 + 1, BLACK);		/* the shadow */
-	fill(x0 + 2, y1, x1 + 1, y1 + 1, BLACK);
-	fill(x1, y0, x1 + 1, y0 + 2, GRAY);		/* (its corners: desktop) */
-	fill(x0, y1, x0 + 2, y1 + 1, GRAY);
-	fill(x0 + 1, w->y - 1, x1 - 1, w->y, BLACK);		/* under the title bar */
-	fill(x0 + 1, y0 + 1, x1 - 1, w->y - 1, WHITE);
-	if (w == front())					/* stripes: it's in front */
-		for (y = y0 + 3; y < w->y - 2; y += 2)
-			fill(x0 + 2, y, x1 - 2, y + 1, BLACK);
-	fill(tx, y0 + 1, tx + tw, w->y - 1, WHITE);
-	text(tx + 6, y0 + 2, w->title, 0);
-	fill(x0 + 7, y0 + 3, x0 + 17, y0 + 12, WHITE);	/* the close box */
-	frame(x0 + 8, y0 + 3, x0 + 17, y0 + 12, BLACK);
+	rect(o.x0, o.y0, o.x1 - o.x0, o.y1 - o.y0, BLACK);
+	if (has) {
+		tw = str_w(w->title);
+		box = tw + 12;
+		bars = LISA_BARS_W;
+		if (right - left < box + 2 * bars)
+			bars = 0, solid = active;
+		tx = x + (cw - box) / 2;
+		if (tx - bars < left)
+			tx = left + bars;
+		if (tx + box + bars > right)
+			tx = max(left + bars, right - bars - box);
+	}
+	if (active && has && !solid) {
+		fill(x, y, x + cw, y + CYCAPTION, WHITE);
+		fill(tx, y, tx + box, y + CYCAPTION, BLACK);
+		if (bars) {
+			lisa_bars(tx - 1, -1, y);
+			lisa_bars(tx + box, 1, y);
+		}
+	} else
+		fill(x, y, x + cw, y + CYCAPTION, solid ? BLACK : WHITE);
+	/* the close box: a plain square; on black, an opening */
+	if (solid)
+		fill(bx + 1, by + 1, bx + n - 1, by + n - 1, WHITE);
+	else
+		rect(bx, by, n, n, BLACK);
+	if (has)
+		text(tx + 6, y + CYTEXTBASE - font_asc, w->title, active ? WHITE : BLACK);
+	fill(x, y + CYCAPTION, x + cw, y + CYCAPTION + 1, BLACK);
+	if (w->flags & WF_GROW) {
+		/* the grow strip: a line, white, the grow box at the right */
+		int sy = w->y + w->h + 1, gx = x + cw - CXGROW;
+
+		fill(x, sy - 1, x + cw, sy, BLACK);
+		fill(x, sy, x + cw, sy + CYGROW, WHITE);
+		fill(gx, sy, gx + 1, sy + CYGROW, BLACK);
+		rect(gx + 6, sy + 3, 7, 6, BLACK);
+		rect(gx + 4, sy + 1, 5, 5, BLACK);
+	}
+}
+
+/* ---- tiles: minimized windows, at the bottom left ---- */
+
+#define TILE		52
+#define TILE_GAP	4
+#define NSLOTS		18
+
+static int tile_held;			/* the tile held down: its place + 1 */
+
+static struct rect tile_rect(int slot)
+{
+	int x = TILE_GAP + (slot % 9) * (TILE + TILE_GAP), y = SH - (TILE + TILE_GAP) * (1 + slot / 9);
+
+	return R(x, y, x + TILE, y + TILE);
+}
+
+static void draw_tile(struct win *w)
+{
+	struct rect t = tile_rect(w->tile - 1);
+	int n = strlen(w->title), lw;
+	char lab[12];
+
+	fill(t.x0, t.y0, t.x1, t.y1, WHITE);
+	rect(t.x0, t.y0, TILE, TILE, BLACK);
+	fill(t.x0 + TILE - 2, t.y0 + 1, t.x0 + TILE - 1, t.y0 + TILE - 1, BLACK);
+	fill(t.x0 + 1, t.y0 + TILE - 2, t.x0 + TILE - 1, t.y0 + TILE - 1, BLACK);
+	draw_icon(t.x0 + (TILE - 32) / 2, t.y0 + 3, w->icon, 0, 1);
+	if (n > (TILE - 6) / FW)
+		n = (TILE - 6) / FW;
+	memcpy(lab, w->title, n);
+	lw = n * FW;
+	ftext(t.x0 + (TILE - 1 - lw) / 2, t.y0 + 36, lab, n);
+	if ((w->flags & WF_LIVE) && w->ops->tile)
+		w->ops->tile(w, t.x0, t.y0);
+	if (tile_held == w->tile)
+		fill(t.x0 + 1, t.y0 + 1, t.x0 + TILE - 2, t.y0 + TILE - 2, INVERT);
 }
 
 /* ---- the menu bar ---- */
 
-struct menu {
-	const char *title;
-	const char *items[6];
-	int x, w;			/* where its title is, its items' width */
+#define MITEM_H		16
+#define NMENUS		4
+enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
+       A_COPY, A_PASTE };
+
+struct mitem {
+	char label[32];
+	u8 action, arg, enabled;
 };
 
-static struct menu menus[] = {
-	{ "Nugget", { "About Nugget Linux", "Restart", "Shut Down", "Quit Desktop" } },
-	{ "New", { "Terminal", "NugMon", "Eyes" } },
-};
-#define NMENUS	(int)(sizeof(menus) / sizeof(menus[0]))
+static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 0: the triangle */
+static int mtitle_x[NMENUS], mtitle_w[NMENUS];
+static struct mitem mitems[12];
+static int menu_n, menu_x, menu_w, menu_h;
+static int open_menu = -1, menu_hot = -1, menu_tracking, menu_sticky;
+static u8 *menu_under;		/* what's under the open menu */
+static int under_bx, under_bw;	/* its bytes: from, how many */
 
-static char clock_text[8];
+/* the apps (built in), as the Apps menu lists them, in order */
+static void new_terminal(void);
+static void nugmon(void);
+static void eyes(void);
+static void about(void);
+
+static const struct app {
+	const char *name;
+	void (*run)(void);
+} apps[] = {
+	{ "Eyes", eyes },
+	{ "NugMon", nugmon },
+	{ "Terminal", new_terminal },
+};
+#define NAPPS	(int)(sizeof(apps) / sizeof(apps[0]))
+
+static int mitem_h(const struct mitem *m)
+{
+	return m->label[0] ? MITEM_H : 8;	/* "" is a separator */
+}
+
+static void add_mitem(const char *label, int action, int arg, int enabled)
+{
+	struct mitem *m;
+
+	if (menu_n >= (int)(sizeof(mitems) / sizeof(mitems[0])))
+		return;
+	m = &mitems[menu_n++];
+	strncpy(m->label, label, sizeof(m->label) - 1);
+	m->label[sizeof(m->label) - 1] = 0;
+	m->action = action;
+	m->arg = arg;
+	m->enabled = enabled;
+}
+
+static void build_menu(int which)
+{
+	int i;
+
+	menu_n = 0;
+	if (which == 0) {
+		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
+		add_mitem("Settings...", A_SETTINGS, 0, 0);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("Restart", A_RESTART, 0, 1);
+		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("Quit Desktop", A_QUIT, 0, 1);
+	} else if (which == 1) {
+		for (i = 0; i < NAPPS; i++)
+			add_mitem(apps[i].name, A_APP, i, 1);
+	} else if (which == 2) {
+		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
+		static const char *const where[2] = { "Eject Internal Disk", "Eject External Disk" };
+		static const char *const init[2] = { "Initialize Internal Disk...", "Initialize External Disk..." };
+		int d, sep = 0;
+
+		for (d = 0; d < 2; d++) {
+			if (access(dev[d], F_OK))
+				continue;
+			if (sep++)
+				add_mitem("", A_NONE, 0, 0);
+			add_mitem(where[d], A_EJECT, d, 0);
+			add_mitem(init[d], A_INIT, d, 0);
+		}
+		if (!menu_n)
+			add_mitem("No Disk Drives", A_NONE, 0, 0);
+	} else {
+		add_mitem("Copy", A_COPY, 0, 0);
+		add_mitem("Paste", A_PASTE, 0, 0);
+	}
+}
+
+static void layout_bar(void)
+{
+	int i, x = 8;
+
+	for (i = 0; i < NMENUS; i++) {
+		mtitle_x[i] = x;
+		mtitle_w[i] = i ? str_w(mtitles[i]) + 16 : 28;
+		x += mtitle_w[i];
+	}
+}
+
+/* where the Mac has its apple: a triangle, point down */
+static const u16 tri_bits[12] = {
+	0xFFF8, 0x7FF0, 0x7FF0, 0x3FE0, 0x3FE0, 0x1FC0,
+	0x1FC0, 0x0F80, 0x0F80, 0x0700, 0x0700, 0x0200
+};
+
+static void draw_title(int i, int inv)
+{
+	int x = mtitle_x[i], w = mtitle_w[i];
+
+	fill(x, 1, x + w, MBH - 1, inv ? BLACK : WHITE);
+	if (i == 0)
+		blit(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? P_CLR : P_SET);
+	else
+		text(x + 8, (MBH - font_h) / 2, mtitles[i], inv ? WHITE : BLACK);
+}
+
+static char clock_text[12];
 
 static void draw_menubar(void)
 {
-	int i, x = 12;
+	int i;
 
-	fill(0, 0, SW, MENU_H - 1, WHITE);
-	fill(0, MENU_H - 1, SW, MENU_H, BLACK);
-	for (i = 0; i < NMENUS; i++) {
-		menus[i].x = x;
-		text(x, 1, menus[i].title, 0);
-		x += (strlen(menus[i].title) + 3) * FW;
-	}
-	text(SW - 12 - FW * (int)strlen(clock_text), 1, clock_text, 0);
+	fill(0, 0, SW, MBH - 1, WHITE);
+	fill(0, MBH - 1, SW, MBH, BLACK);
+	for (i = 0; i < NMENUS; i++)
+		draw_title(i, i == open_menu);
+	text(SW - 14 - str_w(clock_text), (MBH - font_h) / 2, clock_text, BLACK);
 }
 
-static void draw_desk_icons(void);
+/* ---- the desktop: its grey, its icons, the tiles ---- */
+
+#define DIW	72
+#define DIH	50
+#define DIX	(SW - DIW - 2)
+#define NDICONS	3
+#define TRASH	2
+
+static const struct {
+	const char *name, *path;
+	int icon;
+} dicons[NDICONS] = {
+	{ "Nugget", "/", I_HD },
+	{ "RAM Disk", "/tmp", I_RAM },
+	{ "Trash", NULL, I_TRASH },
+};
+static int dsel = -1;
+
+static int desk_y(int i) { return i == TRASH ? SH - DIH - 4 : 26 + i * 58; }
+
+static struct rect dicon_rect(int i) { return R(DIX, desk_y(i), DIX + DIW, desk_y(i) + DIH); }
+
+static void draw_desk_icon(int i)
+{
+	draw_icon(DIX + (DIW - 32) / 2, desk_y(i), dicons[i].icon, i == dsel, 0);
+	draw_label(DIX + DIW / 2, desk_y(i) + 34, dicons[i].name, i == dsel);
+}
+
+static void draw_desktop(void)
+{
+	int i;
+
+	fill(0, MBH, SW, SH, GRAY);
+	for (i = 0; i < NDICONS; i++)
+		if (!r_empty(r_and(clip, dicon_rect(i))))
+			draw_desk_icon(i);
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->tile && !r_empty(r_and(clip, tile_rect(wins[i]->tile - 1))))
+			draw_tile(wins[i]);
+}
 
 /* a window's part in r: its frame, and its content */
 static void draw_win_part(struct win *w, struct rect r)
@@ -394,10 +1124,9 @@ static void draw_win_part(struct win *w, struct rect r)
 }
 
 /*
- * Everything in r drawn again, each pixel once (nothing drawn to be drawn
- * over): from the front window back, each into what's left of r that the
- * ones in front don't cover, then the desktop and the menu bar into the
- * rest.
+ * Everything in r drawn again, each pixel once: from the front window
+ * back, each into what's left of r that the ones in front don't cover,
+ * then the desktop and the menu bar into the rest.
  */
 #define MAXR	64
 
@@ -409,12 +1138,14 @@ static void repaint(struct rect r)
 	r = r_and(r, R(0, 0, SW, SH));
 	if (r_empty(r))
 		return;
-	ptr_hide();
+	ptr_hide_r(r);
 	left[0] = r;
 	for (i = nwins - 1; i >= 0 && n; i--) {
 		struct win *w = wins[i];
 		struct rect o = w_outer(w);
 
+		if (w->tile)
+			continue;
 		for (j = m = 0; j < n; j++) {
 			struct rect L = left[j], a = r_and(L, o);
 			int y0, y1;
@@ -423,7 +1154,7 @@ static void repaint(struct rect r)
 				next[m++] = L;
 				continue;
 			}
-			if (m + 4 > MAXR)	/* (never, with a few windows) */
+			if (m + 4 > MAXR)
 				break;
 			draw_win_part(w, a);
 			y0 = max(L.y0, o.y0);
@@ -442,121 +1173,462 @@ static void repaint(struct rect r)
 	}
 	for (j = 0; j < n; j++) {
 		clip = left[j];
-		if (clip.y1 > MENU_H) {
-			fill(0, MENU_H, SW, SH, GRAY);
-			draw_desk_icons();
-		}
-		if (clip.y0 < MENU_H)
+		if (clip.y1 > MBH)
+			draw_desktop();
+		if (clip.y0 < MBH)
 			draw_menubar();
 	}
 	clip = old;
 }
 
-/* the title bar (its stripes say which window is in front) */
+/* the title bar (an activation changes it) */
 static struct rect w_title(struct win *w)
 {
-	return R(w->x - 1, w->y - TITLE_H - 1, w->x + w->w + 2, w->y);
+	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y);
+}
+
+/* where a new window goes: as nanowm's, a step down and right from the
+ * last, its content's left on a byte (copies and text are whole bytes) */
+static void place(struct win *w)
+{
+	static int lastx, lasty;
+	int width = w->w + 2, height = w->h + TOP + grow_h(w) + 1, x, y;
+
+	x = lastx + 20;
+	if (x + width > SW)
+		x = 0;
+	lastx = x;
+	y = lasty + 20;
+	if (y + height > SH)
+		y = 0;
+	if (y < MBH)
+		y = MBH;
+	lasty = y;
+	w->x = ((x + 1 + 4) & ~7);
+	w->y = y + TOP;
+}
+
+/* centred, as the desktop's dialogs */
+static void centre(struct win *w)
+{
+	w->x = ((SW - w->w - 2) / 2 + 1 + 4) & ~7;
+	w->y = (SH - w->h - 22) / 2 + TOP;
 }
 
 static void win_add(struct win *w)
 {
 	struct win *was = front();
 
-	if (nwins == MAXWIN)
+	if (nwins == MAXWIN) {
+		if (w->ops->close)
+			w->ops->close(w);
+		free(w);
 		return;
+	}
+	if (!w->minw)
+		w->minw = 80, w->minh = 40;
 	wins[nwins++] = w;
 	if (was)
-		repaint(w_title(was));		/* (its stripes off) */
+		repaint(w_title(was));
 	repaint(w_outer(w));
+}
+
+static int win_index(struct win *w)
+{
+	int i;
+
+	for (i = 0; i < nwins && wins[i] != w; i++)
+		;
+	return i;
 }
 
 static void win_raise(struct win *w)
 {
 	struct win *was = front();
-	int i;
+	int i = win_index(w);
 
-	if (w == was)
+	if (w == was || i == nwins)
 		return;
-	for (i = 0; wins[i] != w; i++)
-		;
 	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
 	wins[nwins - 1] = w;
-	repaint(w_outer(w));		/* (in front now: all of it, once) */
-	repaint(w_title(was));
+	repaint(w_outer(w));
+	if (was)
+		repaint(w_title(was));
 }
+
+static void close_gaps(void);
 
 static void win_close(struct win *w)
 {
-	struct rect r = w_outer(w);
-	int i;
+	struct rect r = w->tile ? tile_rect(w->tile - 1) : w_outer(w);
+	int i = win_index(w);
 
-	for (i = 0; i < nwins && wins[i] != w; i++)
-		;
 	if (i == nwins)
 		return;
 	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
 	nwins--;
 	if (w->ops->close)
 		w->ops->close(w);
+	if (w->tile)
+		close_gaps();
 	repaint(r);
 	if (front())
 		repaint(w_title(front()));
 	free(w);
 }
 
-/* is all of the window's content showing (none in front of it)? */
-static int w_clear(struct win *w)
+/* minimized: a tile in the first free place */
+static void minimize(struct win *w)
 {
-	return w == front();
+	int used[NSLOTS], i;
+	struct rect r = w_outer(w);
+
+	if (w->flags & (WF_NOMOVE | WF_MODAL))
+		return;
+	memset(used, 0, sizeof(used));
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->tile)
+			used[wins[i]->tile - 1] = 1;
+	for (i = 0; i < NSLOTS && used[i]; i++)
+		;
+	if (i == NSLOTS)
+		return;
+	w->tile = i + 1;
+	/* (behind the others: the desktop's) */
+	repaint(r);
+	repaint(tile_rect(i));
+	if (front())
+		repaint(w_title(front()));
 }
 
-/* a menu open, or a window's outline being dragged: drawing waits */
-static int open_menu = -1, menu_item = -1;
-static struct win *dragging;
+/* the tiles after a gap move up into it */
+static void close_gaps(void)
+{
+	int i, k, slot = 0;
+
+	for (k = 0; k < NSLOTS; k++)
+		for (i = 0; i < nwins; i++)
+			if (wins[i]->tile == k + 1) {
+				if (k != slot) {
+					struct rect was = tile_rect(k);
+
+					wins[i]->tile = slot + 1;
+					repaint(was);
+					repaint(tile_rect(slot));
+				}
+				slot++;
+			}
+}
+
+static void restore_tile(struct win *w)
+{
+	struct rect t = tile_rect(w->tile - 1);
+	int i = win_index(w);
+
+	w->tile = 0;
+	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
+	wins[nwins - 1] = w;
+	repaint(t);
+	close_gaps();
+	repaint(w_outer(w));
+	for (i = 0; i < nwins - 1; i++)
+		if (!wins[i]->tile)
+			repaint(w_title(wins[i]));
+}
+
+/* a menu open, or an outline up: drawing waits */
+static struct win *dragging, *sizing;
+
+static int quiet(void)
+{
+	return open_menu >= 0 || dragging || sizing;
+}
+
+/* a window's content again (an app's, as it changes) */
+static void win_redraw(struct win *w)
+{
+	if (quiet())
+		return;
+	if (w->tile) {
+		if (w->flags & WF_LIVE)
+			repaint(tile_rect(w->tile - 1));
+		return;
+	}
+	repaint(w_content(w));
+}
+
+static struct win *new_win(int w, int h, const char *title, const struct win_ops *ops)
+{
+	struct win *n = calloc(1, sizeof(*n));
+
+	if (!n)
+		return NULL;
+	n->w = w;
+	n->h = h;
+	strncpy(n->title, title, sizeof(n->title) - 1);
+	n->ops = ops;
+	n->icon = app_icon(title);
+	if (n->icon < 0)
+		n->icon = I_COUNT + WMI_GENERIC;
+	return n;
+}
+
+static void plain_close(struct win *w)
+{
+	free(w->data);
+}
+
+/* ---- the outline: dragging and sizing, as the Mac's ---- */
+
+/*
+ * A 1-pixel rectangle inverted through the desktop's grey: solid over the
+ * desktop, dotted over a window. Drawn twice, it's gone.
+ */
+static void outline(int x, int y, int w, int h)
+{
+	int x2 = x + w - 1, y2 = y + h - 1, yy;
+	struct rect old = clip;
+
+	if (w <= 0 || h <= 0)
+		return;
+	ptr_hide_r(R(x, y, x + w, y + h));
+	clip = R(0, 0, SW, SH);
+	for (yy = max(y, 0); yy <= y2 && yy < SH; yy++) {
+		u8 pat = (yy & 1) ? 0x55 : 0xAA;
+
+		if (yy == y || yy == y2) {
+			int xx;
+
+			for (xx = max(x, 0); xx <= x2 && xx < SW; xx++)
+				if (pat & (0x80 >> (xx & 7)))
+					fb[yy * STRIDE + (xx >> 3)] ^= 0x80 >> (xx & 7);
+		} else {
+			if (x >= 0 && x < SW)
+				fb[yy * STRIDE + (x >> 3)] ^= pat & (0x80 >> (x & 7));
+			if (x2 != x && x2 >= 0 && x2 < SW)
+				fb[yy * STRIDE + (x2 >> 3)] ^= pat & (0x80 >> (x2 & 7));
+		}
+	}
+	clip = old;
+}
+
+/* ---- the Wait box (the Lisa's): a black triangle, point down ---- */
+
+#define WAIT_W	300
+#define WAIT_H	72
+
+static void wait_box(const char *msg)
+{
+	int bx = (SW - WAIT_W) / 2, by = (SH - WAIT_H) / 2, y, tw = 60, th = 50;
+	int tx = bx + 16, ty = by + (WAIT_H - th) / 2;
+	struct rect old = clip;
+
+	ptr_hide();
+	clip = R(0, 0, SW, SH);
+	fill(bx, by, bx + WAIT_W, by + WAIT_H, WHITE);
+	rect(bx, by, WAIT_W, WAIT_H, BLACK);
+	rect(bx + 3, by + 3, WAIT_W - 6, WAIT_H - 6, BLACK);
+	rect(bx + 4, by + 4, WAIT_W - 8, WAIT_H - 8, BLACK);
+	for (y = 0; y < th; y++) {
+		int half = (tw / 2) * (th - 1 - y) / (th - 1);
+
+		fill(tx + tw / 2 - half, ty + y, min(tx + tw / 2 + half + 1, tx + tw), ty + y + 1, BLACK);
+	}
+	text(tx + (tw - str_w("Wait")) / 2, ty + 3, "Wait", WHITE);
+	text(tx + tw + 20, by + (WAIT_H - font_h) / 2, msg, BLACK);
+	clip = old;
+}
+
+/* ---- alerts: a message, and a button or two ---- */
+
+#define BW	76
+#define BH	20
+#define ALERT_LINES	4
+
+struct alert {
+	char msg[ALERT_LINES][48];
+	int lines;
+	const char *b0, *b1;	/* b1: the action (the default), b0 Cancel */
+	int held;		/* the button held down + 1 */
+	void (*done)(int yes);
+};
+
+static int alert_bx(struct win *w, int i)
+{
+	return w->x + (i == 0 ? w->w - 16 - BW : w->w - 16 - 2 * BW - 12);
+}
+
+static void alert_draw(struct win *w, struct rect r)
+{
+	struct alert *a = w->data;
+	int i, nb = a->b1 ? 2 : 1, by = w->y + w->h - 30;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	for (i = 0; i < a->lines; i++)
+		text(w->x + 16, w->y + 14 + i * (font_h + 2), a->msg[i], BLACK);
+	for (i = 0; i < nb; i++) {
+		const char *t = i ? a->b0 : (a->b1 ? a->b1 : a->b0);
+		int bx = alert_bx(w, i);
+
+		rect(bx, by, BW, BH, BLACK);
+		if (i == 0)
+			rect(bx - 2, by - 2, BW + 4, BH + 4, BLACK);
+		text(bx + (BW - str_w(t)) / 2, by + (BH - font_h) / 2, t, BLACK);
+		if (a->held == i + 1)
+			fill(bx, by, bx + BW, by + BH, INVERT);
+	}
+}
+
+static int alert_hit(struct win *w, int x, int y)
+{
+	struct alert *a = w->data;
+	int i, nb = a->b1 ? 2 : 1, by = w->h - 30;
+
+	for (i = 0; i < nb; i++) {
+		int bx = alert_bx(w, i) - w->x;
+
+		if (x >= bx && x < bx + BW && y >= by && y < by + BH)
+			return i + 1;
+	}
+	return 0;
+}
+
+static void alert_finish(struct win *w, int chosen)
+{
+	struct alert *a = w->data;
+	void (*done)(int) = a->done;
+	int yes = a->b1 && chosen == 0;
+
+	win_close(w);
+	if (done)
+		done(yes);
+}
+
+static void alert_click(struct win *w, int x, int y, int dbl)
+{
+	struct alert *a = w->data;
+
+	a->held = alert_hit(w, x, y);
+	if (a->held)
+		win_redraw(w);
+}
+
+static void alert_up(struct win *w, int x, int y)
+{
+	struct alert *a = w->data;
+	int h = a->held;
+
+	if (!h)
+		return;
+	a->held = 0;
+	if (alert_hit(w, x - w->x, y - w->y) == h)
+		alert_finish(w, h - 1);
+	else
+		win_redraw(w);
+}
+
+static void alert_key(struct win *w, const char *s, int n)
+{
+	struct alert *a = w->data;
+
+	if (n == 1 && (s[0] == '\r' || s[0] == '\n'))
+		alert_finish(w, 0);
+	else if (n == 1 && s[0] == 033)
+		alert_finish(w, a->b1 ? 1 : 0);
+}
+
+static void alert_close(struct win *w)
+{
+	free(w->data);
+}
+
+static const struct win_ops alert_ops = { alert_draw, alert_key, alert_close, alert_click,
+					  NULL, NULL, alert_up };
+
+/* msg: lines at '\n'; b1 NULL: only b0 (OK) */
+static void alert(const char *msg, const char *b0, const char *b1, void (*done)(int yes))
+{
+	struct alert *a = calloc(1, sizeof(*a));
+	struct win *w;
+	int W = 360, H = 110, i;
+
+	if (!a)
+		return;
+	while (*msg && a->lines < ALERT_LINES) {
+		int n = strcspn(msg, "\n");
+
+		if (n > 47)
+			n = 47;
+		memcpy(a->msg[a->lines], msg, n);
+		if (str_w(a->msg[a->lines]) + 32 > W)
+			W = str_w(a->msg[a->lines]) + 32;
+		a->lines++;
+		msg += n;
+		if (*msg == '\n')
+			msg++;
+	}
+	if (W > SW - 12)
+		W = SW - 12;
+	i = 14 + a->lines * (font_h + 2) + 46;
+	if (i > H)
+		H = i;
+	a->b0 = b0;
+	a->b1 = b1;
+	a->done = done;
+	w = new_win(W, H, "", &alert_ops);
+	if (!w) {
+		free(a);
+		return;
+	}
+	w->data = a;
+	w->flags = WF_NOMOVE | WF_MODAL;
+	centre(w);
+	win_add(w);
+}
 
 /* ---- terminals: the shell on a pty, a few VT100 codes ---- */
 
-#define COLS	80
-#define ROWS	24
+#define TCOLS	110
+#define TROWS	28
 
 struct term {
 	int fd;				/* the pty's master */
 	pid_t pid;
+	int cols, rows;
 	int cx, cy;			/* the cursor */
 	int esc, par[4], npar;		/* in an escape sequence */
 	int dirty0, dirty1;		/* rows to draw again */
-	char cell[ROWS][COLS];
+	char cell[TROWS][TCOLS];
 };
 
 static void term_draw(struct win *w, struct rect r)
 {
 	struct term *t = w->data;
-	int row0 = max(0, (r.y0 - w->y) / FH), row1 = min(ROWS, (r.y1 - w->y + FH - 1) / FH);
-	int col0 = max(0, (r.x0 - w->x) / FW), col1 = min(COLS, (r.x1 - w->x + FW - 1) / FW);
+	int row0 = max(0, (r.y0 - w->y) / FH), row1 = min(t->rows, (r.y1 - w->y + FH - 1) / FH);
+	int col0 = max(0, (r.x0 - w->x) / FW), col1 = min(t->cols, (r.x1 - w->x + FW - 1) / FW);
 	int row, col;
 
 	for (row = row0; row < row1; row++) {
 		int y = w->y + row * FH;
 
 		for (col = col0; col < col1; ) {
-			int cur = row == t->cy && col == t->cx && w == front(), end;
+			int cur = row == t->cy && col == t->cx, end;
 
 			if (t->cell[row][col] != ' ' || cur) {
 				glyph(w->x + col * FW, y, t->cell[row][col], cur);
 				col++;
 				continue;
 			}
-			/* a run of blanks: one fill (most of a terminal) */
 			for (end = col; end < col1 && t->cell[row][end] == ' ' &&
-			     !(row == t->cy && end == t->cx && w == front()); end++)
+			     !(row == t->cy && end == t->cx); end++)
 				;
 			fill(w->x + col * FW, y, w->x + end * FW, y + FH, WHITE);
 			col = end;
 		}
 	}
-	/* what's past the cells (the content is a little wider) */
-	fill(w->x + COLS * FW, w->y, w->x + w->w, w->y + w->h, WHITE);
-	fill(w->x, w->y + ROWS * FH, w->x + w->w, w->y + w->h, WHITE);
+	/* what's past the cells */
+	fill(w->x + t->cols * FW, r.y0, r.x1, r.y1, WHITE);
+	fill(r.x0, w->y + t->rows * FH, r.x1, r.y1, WHITE);
 }
 
 static void term_dirty(struct term *t, int row)
@@ -567,6 +1639,20 @@ static void term_dirty(struct term *t, int row)
 		t->dirty1 = row + 1;
 }
 
+/* is all of the window's content showing (none in front of it)? */
+static int w_clear(struct win *w)
+{
+	struct rect c = w_content(w);
+	int i;
+
+	if (w->tile || c.x0 < 0 || c.y0 < MBH || c.x1 > SW || c.y1 > SH)
+		return 0;
+	for (i = win_index(w) + 1; i < nwins; i++)
+		if (!wins[i]->tile && !r_empty(r_and(c, w_outer(wins[i]))))
+			return 0;
+	return 1;
+}
+
 /* the rows that changed, drawn: straight onto the screen if nothing's in
  * front of the window, else through repaint */
 static void term_flush(struct win *w)
@@ -574,16 +1660,16 @@ static void term_flush(struct win *w)
 	struct term *t = w->data;
 	struct rect r;
 
-	if (t->dirty0 >= t->dirty1 || open_menu >= 0 || dragging)
+	if (t->dirty0 >= t->dirty1 || quiet() || w->tile)
 		return;
-	r = R(w->x, w->y + t->dirty0 * FH, w->x + w->w, w->y + t->dirty1 * FH);
-	t->dirty0 = ROWS;
+	r = R(w->x, w->y + t->dirty0 * FH, w->x + w->w, w->y + min(t->dirty1 * FH, w->h));
+	t->dirty0 = TROWS;
 	t->dirty1 = 0;
 	if (w_clear(w)) {
 		struct rect old = clip;
 
-		ptr_hide();
-		clip = r_and(r, R(0, MENU_H, SW, SH));
+		ptr_hide_r(r);
+		clip = r;
 		term_draw(w, clip);
 		clip = old;
 	} else
@@ -593,24 +1679,23 @@ static void term_flush(struct win *w)
 static void term_scroll(struct win *w)
 {
 	struct term *t = w->data;
-	int y;
+	int y, r;
 
-	memmove(t->cell[0], t->cell[1], (ROWS - 1) * COLS);
-	memset(t->cell[ROWS - 1], ' ', COLS);
-	/* in front, and on the screen whole: move the pixels up */
-	if (w_clear(w) && open_menu < 0 && !dragging && w->y >= MENU_H && w->y + w->h <= SH && w->x >= 0 &&
-	    w->x + w->w <= SW && !(w->x & 7)) {
-		int bytes = (COLS * FW + 7) / 8;
+	for (r = 0; r < t->rows - 1; r++)
+		memcpy(t->cell[r], t->cell[r + 1], TCOLS);
+	memset(t->cell[t->rows - 1], ' ', TCOLS);
+	/* showing whole: move the pixels up */
+	if (!quiet() && w_clear(w) && t->rows * FH <= w->h) {
+		int bytes = (t->cols * FW + 7) / 8;
 
-		ptr_hide();
-		for (y = w->y; y < w->y + (ROWS - 1) * FH; y++)
-			memcpy(fb + y * STRIDE + (w->x >> 3),
-			       fb + (y + FH) * STRIDE + (w->x >> 3), bytes);
-		term_dirty(t, ROWS - 1);
-		term_dirty(t, ROWS - 2);	/* (the cursor was there) */
+		ptr_hide_r(w_content(w));
+		for (y = w->y; y < w->y + (t->rows - 1) * FH; y++)
+			memcpy(fb + y * STRIDE + (w->x >> 3), fb + (y + FH) * STRIDE + (w->x >> 3), bytes);
+		term_dirty(t, t->rows - 1);
+		term_dirty(t, t->rows - 2);	/* (the cursor was there) */
 	} else {
 		t->dirty0 = 0;
-		t->dirty1 = ROWS;
+		t->dirty1 = t->rows;
 	}
 }
 
@@ -619,8 +1704,8 @@ static void term_newline(struct win *w)
 	struct term *t = w->data;
 
 	term_dirty(t, t->cy);
-	if (++t->cy == ROWS) {
-		t->cy = ROWS - 1;
+	if (++t->cy == t->rows) {
+		t->cy = t->rows - 1;
 		term_scroll(w);
 	}
 	term_dirty(t, t->cy);
@@ -634,35 +1719,35 @@ static void term_csi(struct win *w, char c)
 	term_dirty(t, t->cy);
 	switch (c) {
 	case 'A': t->cy = max(0, t->cy - n1); break;
-	case 'B': t->cy = min(ROWS - 1, t->cy + n1); break;
-	case 'C': t->cx = min(COLS - 1, t->cx + n1); break;
+	case 'B': t->cy = min(t->rows - 1, t->cy + n1); break;
+	case 'C': t->cx = min(t->cols - 1, t->cx + n1); break;
 	case 'D': t->cx = max(0, t->cx - n1); break;
 	case 'H':
 	case 'f':
-		t->cy = min(ROWS - 1, max(0, n1 - 1));
-		t->cx = min(COLS - 1, max(0, (t->npar > 1 && t->par[1] ? t->par[1] : 1) - 1));
+		t->cy = min(t->rows - 1, max(0, n1 - 1));
+		t->cx = min(t->cols - 1, max(0, (t->npar > 1 && t->par[1] ? t->par[1] : 1) - 1));
 		break;
 	case 'J':
 		if (n == 2) {
 			memset(t->cell, ' ', sizeof(t->cell));
 			t->dirty0 = 0;
-			t->dirty1 = ROWS;
-		} else {			/* from the cursor on */
-			memset(&t->cell[t->cy][t->cx], ' ', COLS - t->cx);
-			for (i = t->cy + 1; i < ROWS; i++)
-				memset(t->cell[i], ' ', COLS);
-			t->dirty1 = ROWS;
+			t->dirty1 = t->rows;
+		} else {
+			memset(&t->cell[t->cy][t->cx], ' ', TCOLS - t->cx);
+			for (i = t->cy + 1; i < t->rows; i++)
+				memset(t->cell[i], ' ', TCOLS);
+			t->dirty1 = t->rows;
 		}
 		break;
 	case 'K':
 		if (n == 0)
-			memset(&t->cell[t->cy][t->cx], ' ', COLS - t->cx);
+			memset(&t->cell[t->cy][t->cx], ' ', TCOLS - t->cx);
 		else if (n == 1)
 			memset(t->cell[t->cy], ' ', t->cx + 1);
 		else
-			memset(t->cell[t->cy], ' ', COLS);
+			memset(t->cell[t->cy], ' ', TCOLS);
 		break;
-	case 'n':			/* where's the cursor? */
+	case 'n':
 		if (n == 6) {
 			char buf[16], *p = buf;
 
@@ -710,19 +1795,19 @@ static void term_put(struct win *w, u8 c)
 	case '\r': term_dirty(t, t->cy); t->cx = 0; return;
 	case '\n': term_newline(w); return;
 	case '\b': if (t->cx) t->cx--; term_dirty(t, t->cy); return;
-	case '\t': t->cx = min(COLS - 1, (t->cx + 8) & ~7); term_dirty(t, t->cy); return;
+	case '\t': t->cx = min(t->cols - 1, (t->cx + 8) & ~7); term_dirty(t, t->cy); return;
 	case 7: return;
 	}
 	if (c < ' ')
 		return;
-	if (t->cx == COLS) {
+	if (t->cx >= t->cols) {
 		t->cx = 0;
 		term_newline(w);
 	}
 	t->cell[t->cy][t->cx++] = c;
 	term_dirty(t, t->cy);
-	if (t->cx == COLS)
-		t->cx = COLS - 1;	/* (stays on the last column) */
+	if (t->cx == t->cols)
+		t->cx = t->cols - 1;
 }
 
 static void term_key(struct win *w, const char *s, int n)
@@ -742,31 +1827,46 @@ static void term_close(struct win *w)
 	free(t);
 }
 
-static const struct win_ops term_ops = { term_draw, term_key, term_close };
+/* sized: as many cells as fit, the pty told (and so the shell) */
+static void term_resized(struct win *w)
+{
+	struct term *t = w->data;
+	struct winsize ws;
 
-static int nterms;
+	t->cols = min(TCOLS, w->w / FW);
+	t->rows = min(TROWS, w->h / FH);
+	if (t->cx >= t->cols)
+		t->cx = t->cols - 1;
+	if (t->cy >= t->rows)
+		t->cy = t->rows - 1;
+	ws.ws_row = t->rows;
+	ws.ws_col = t->cols;
+	ws.ws_xpixel = ws.ws_ypixel = 0;
+	ioctl(t->fd, TIOCSWINSZ, &ws);
+}
 
-/*
- * A terminal: the shell, or (cmd) a command and then "press Return" (a
- * program or a file opened from a folder), under title.
- */
+static const struct win_ops term_ops = { term_draw, term_key, term_close, NULL, NULL, term_resized };
+
 #define NPTY	4
 
+/* a terminal: the shell, or (cmd) a command, under title */
 static void new_terminal_cmd(const char *cmd, const char *title)
 {
 	static const char *const pty[NPTY] = { "/dev/ptyp0", "/dev/ptyp1", "/dev/ptyp2", "/dev/ptyp3" };
 	static const char *const tty[NPTY] = { "/dev/ttyp0", "/dev/ttyp1", "/dev/ttyp2", "/dev/ttyp3" };
 	struct win *w;
 	struct term *t;
-	struct winsize ws = { ROWS, COLS, 0, 0 };
 	int i, fd = -1;
 
 	for (i = 0; i < NPTY && fd < 0; i++)
 		fd = open(pty[i], O_RDWR | O_NONBLOCK);
-	if (fd < 0)
+	if (fd < 0) {
+		alert("No more terminals can be opened.\nClose one first.", "OK", NULL, NULL);
 		return;
+	}
 	i--;
-	w = calloc(1, sizeof(*w));
+	/* 64 by 20 to start, as the Plus desktop's */
+	w = new_win(64 * FW, 20 * FH, title ? title : "Terminal", &term_ops);
 	t = calloc(1, sizeof(*t));
 	if (!w || !t) {
 		close(fd);
@@ -774,10 +1874,15 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 		free(t);
 		return;
 	}
+	w->icon = I_COUNT + WMI_TERMINAL;
 	memset(t->cell, ' ', sizeof(t->cell));
 	t->fd = fd;
-	t->dirty0 = ROWS;
-	ioctl(fd, TIOCSWINSZ, &ws);
+	t->dirty0 = TROWS;
+	w->data = t;
+	w->flags = WF_GROW;
+	w->minw = 20 * FW;
+	w->minh = 4 * FH;
+	term_resized(w);
 	t->pid = vfork();
 	if (t->pid == 0) {
 		int s;
@@ -798,26 +1903,7 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 			execl("/bin/sh", "-sh", (char *)0);
 		_exit(127);
 	}
-	/* byte aligned (scrolling moves whole bytes), the two apart (the
-	 * Plus's screen is little wider than a terminal: all of it on it) */
-#ifdef MACPLUS
-	w->x = 8 + 8 * nterms;
-	w->y = MENU_H + TITLE_H + 6 + 20 * nterms;
-#else
-	w->x = 64 + 96 * nterms;
-	w->y = MENU_H + TITLE_H + 12 + 24 * nterms;
-#endif
-	w->w = COLS * FW + 4;
-	w->h = ROWS * FH;
-	if (title) {
-		strncpy(w->title, title, sizeof(w->title) - 1);
-	} else {
-		strcpy(w->title, "Terminal ");
-		put_num(w->title + 9, i + 1, 0);
-	}
-	w->ops = &term_ops;
-	w->data = t;
-	nterms = (nterms + 1) % 3;
+	place(w);
 	win_add(w);
 }
 
@@ -829,38 +1915,12 @@ static void new_terminal(void)
 /* a command run in a terminal, which waits for Return before it closes */
 static void run_in_terminal(const char *what, const char *path, const char *title)
 {
-	char cmd[160];
+	char cmd[180];
 
 	strcpy(cmd, what);
 	strncat(cmd, path, 100);
 	strcat(cmd, "; echo; echo '(press Return)'; read x");
 	new_terminal_cmd(cmd, title);
-}
-
-/* ---- a window's content again (an app's, as it changes) ---- */
-
-static void win_redraw(struct win *w)
-{
-	if (open_menu < 0 && !dragging)
-		repaint(w_content(w));
-}
-
-static struct win *new_win(int w, int h, const char *title, const struct win_ops *ops)
-{
-	struct win *n = calloc(1, sizeof(*n));
-
-	if (!n)
-		return NULL;
-	n->w = w;
-	n->h = h;
-	strncpy(n->title, title, sizeof(n->title) - 1);
-	n->ops = ops;
-	return n;
-}
-
-static void plain_close(struct win *w)
-{
-	free(w->data);
 }
 
 /* a /proc file, into a buffer of its own */
@@ -889,6 +1949,21 @@ static unsigned long pnum(char **p)
 	return n;
 }
 
+#ifdef MACPLUS
+static unsigned long hexnum(const char *p)
+{
+	unsigned long n = 0;
+
+	for (;; p++) {
+		int d = *p >= '0' && *p <= '9' ? *p - '0' : *p >= 'a' && *p <= 'f' ? *p - 'a' + 10 : -1;
+
+		if (d < 0)
+			return n;
+		n = n * 16 + d;
+	}
+}
+#endif
+
 /* "123.45" as hundredths */
 static unsigned long hundredths(char **p)
 {
@@ -904,63 +1979,84 @@ static unsigned long hundredths(char **p)
 	return n;
 }
 
-/* "Free 120K" and the like */
-static void kb_line(char *s, const char *label, unsigned long kb)
-{
-	char *p;
-
-	strcpy(s, label);
-	p = put_num(s + strlen(s), kb, 0);
-	strcpy(p, "K");
-}
-
 /* ---- About Nugget Linux ---- */
 
-typedef unsigned short GR_BITMAP;
-#include "aboutlogo.h"		/* (desktop/: the Plus desktop's, 64x64) */
-
-#define ABOUT_LINES	8
+#define ABOUT_LINES	9
+#define ABOUT_TX	(16 + 64 + 18)
 
 struct about {
-	char lines[ABOUT_LINES][64];
+	char lines[ABOUT_LINES][60];
+	int held;
 };
 
 static void about_draw(struct win *w, struct rect r)
 {
 	struct about *a = w->data;
-	int i, bx = w->x + w->w - 16 - 60, by = w->y + w->h - 26;
+	int i, bx = w->x + w->w - 16 - BW, by = w->y + w->h - 30;
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	blit(w->x + 16, w->y + 14, 64, 64, about_logo);
+	blit(w->x + 16, w->y + 14, 64, 64, about_logo, P_SET);
 	for (i = 0; i < ABOUT_LINES; i++)
-		text(w->x + 96, w->y + 12 + 14 * i, a->lines[i], 0);
-	frame(bx, by, bx + 60, by + 18, BLACK);		/* OK, the default */
-	frame(bx - 2, by - 2, bx + 62, by + 20, BLACK);
-	text(bx + 24, by + 4, "OK", 0);
+		text(w->x + ABOUT_TX, w->y + 14 + i * (font_h + 2), a->lines[i], BLACK);
+	if (a->held)
+		fill(bx, by, bx + BW, by + BH, BLACK);
+	else
+		rect(bx, by, BW, BH, BLACK);
+	rect(bx - 2, by - 2, BW + 4, BH + 4, BLACK);
+	text(bx + (BW - str_w("OK")) / 2, by + (BH - font_h) / 2, "OK", a->held ? WHITE : BLACK);
+}
+
+static int about_on_ok(struct win *w, int x, int y)
+{
+	return x >= w->w - 16 - BW && x < w->w - 16 && y >= w->h - 30 && y < w->h - 30 + BH;
 }
 
 static void about_click(struct win *w, int x, int y, int dbl)
 {
-	if (x >= w->w - 78 && x < w->w - 14 && y >= w->h - 28)
+	struct about *a = w->data;
+
+	if (about_on_ok(w, x, y)) {
+		a->held = 1;
+		win_redraw(w);
+	}
+}
+
+static void about_up(struct win *w, int x, int y)
+{
+	struct about *a = w->data;
+
+	if (!a->held)
+		return;
+	a->held = 0;
+	if (about_on_ok(w, x - w->x, y - w->y))
+		win_close(w);
+	else
+		win_redraw(w);
+}
+
+static void about_key(struct win *w, const char *s, int n)
+{
+	/* Return, Esc, Command-W, -Q */
+	if (n == 1 && (s[0] == '\r' || s[0] == '\n' || s[0] == 033 || s[0] == 'W' - '@' ||
+		       s[0] == 'Q' - '@'))
 		win_close(w);
 }
 
-static const struct win_ops about_ops = { about_draw, NULL, plain_close, about_click, NULL };
+static const struct win_ops about_ops = { about_draw, about_key, plain_close, about_click,
+					  NULL, NULL, about_up };
 
 static void about(void)
 {
-	struct win *w = new_win(432, 140, "About Nugget Linux", &about_ops);
 	struct about *a = calloc(1, sizeof(*a));
 	struct utsname u;
 	struct sysinfo si;
-	unsigned long total = 0, avail = 0, up;
-	char *p;
+	unsigned long total = 0, avail = 0, ram = 0, secs;
+	struct win *w;
+	char *p, *q;
+	int i, W = 360;
 
-	if (!w || !a) {
-		free(w);
-		free(a);
+	if (!a)
 		return;
-	}
 	p = slurp("/proc/meminfo");
 	for (; *p; p++) {
 		if (!strncmp(p, "MemTotal:", 9)) {
@@ -972,50 +2068,80 @@ static void about(void)
 		}
 	}
 #ifdef MACPLUS
+	/* the RAM fitted: the screen is 0x5900 below its top on the Plus */
+	p = strstr(slurp("/proc/iomem"), "macplusfb");
+	if (p) {
+		while (p > pbuf && p[-1] != '\n')
+			p--;
+		while (*p == ' ')
+			p++;
+		ram = (hexnum(p) + 0x5900) / 1024;
+	}
 	strcpy(a->lines[0], "Nugget Linux on the Macintosh Plus");
-	strcpy(a->lines[3], "Computer: Macintosh Plus, 68000 at 7.8 MHz");
-	strcpy(a->lines[4], "Memory: 4 MB, ");
+	strcpy(a->lines[3], "Computer: Macintosh Plus, Motorola 68000 at 7.83 MHz");
+	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
 #else
+	ram = 2048;
 	strcpy(a->lines[0], "Nugget Linux on the Apple Lisa");
-	strcpy(a->lines[3], "Computer: Apple Lisa 2/10, 68000 at 5 MHz");
-	strcpy(a->lines[4], "Memory: 2 MB, ");
+	strcpy(a->lines[3], "Computer: Apple Lisa 2/10, Motorola 68000 at 5 MHz");
+	strcpy(a->lines[4], "Screen: 720 x 364, black and white");
 #endif
 	strcpy(a->lines[1], "Developed by Sean Malseed (Action Retro)");
-	p = put_num(a->lines[4] + 14, total, 0);
-	strcpy(p, " KB for programs, ");
-	p = put_num(p + 18, avail, 0);
-	strcpy(p, " KB free");
-	strcpy(a->lines[5], "System: Linux ");
+	p = put_str(a->lines[5], "Memory: ");
+	if (ram >= 1024) {
+		p = put_num(p, ram / 1024, 0);
+		p = put_str(p, ram % 1024 >= 512 ? ".5 MB, " : " MB, ");
+	}
+	p = put_num(p, total, 0);
+	p = put_str(p, " KB for programs, ");
+	p = put_num(p, avail, 0);
+	put_str(p, " KB free");
+	p = put_str(a->lines[6], "System: Linux ");
 	if (!uname(&u)) {
-		u.release[strcspn(u.release, "-")] = 0;
-		strncat(a->lines[5], u.release, 12);
+		q = u.release;
+		while (*q && *q != '-')
+			*p++ = *q++;
+		*p = 0;
 	}
 #ifdef MACPLUS
-	strcat(a->lines[5], ", BusyBox");
+	put_str(p, " without an MMU, BusyBox");
 #else
-	strcat(a->lines[5], " with the Lisa's MMU, BusyBox");
+	put_str(p, " with the Lisa's MMU, BusyBox");
 #endif
-	strcpy(a->lines[6], "Desktop: nugdesk");
+	strcpy(a->lines[7], "Desktop: Nugget Advanced Desktop System (NADS)");
 	sysinfo(&si);
-	up = si.uptime;
-	strcpy(a->lines[7], "Running for ");
-	p = a->lines[7] + 12;
-	if (up >= 3600) {
-		p = put_num(p, up / 3600, 0);
-		strcpy(p, " h ");
-		p += 3;
+	secs = si.uptime;
+	p = put_str(a->lines[8], "Running for ");
+	if (secs < 60) {
+		p = put_num(p, secs, 0);
+		put_str(p, " seconds");
+	} else if (secs < 3600) {
+		p = put_num(p, secs / 60, 0);
+		put_str(p, secs < 120 ? " minute" : " minutes");
+	} else {
+		p = put_num(p, secs / 3600, 0);
+		p = put_str(p, secs < 7200 ? " hour, " : " hours, ");
+		p = put_num(p, secs / 60 % 60, 0);
+		put_str(p, secs / 60 % 60 == 1 ? " minute" : " minutes");
 	}
-	p = put_num(p, up / 60 % 60, 0);
-	strcpy(p, " min");
+	for (i = 0; i < ABOUT_LINES; i++)
+		if (ABOUT_TX + str_w(a->lines[i]) + 16 > W)
+			W = ABOUT_TX + str_w(a->lines[i]) + 16;
+	if (W > 500)
+		W = 500;
+	w = new_win(W, 14 + ABOUT_LINES * (font_h + 2) + 46, "About", &about_ops);
+	if (!w) {
+		free(a);
+		return;
+	}
 	w->data = a;
-	w->x = (SW - w->w) / 2 & ~7;
-	w->y = 90;
+	centre(w);
 	win_add(w);
 }
 
-/* ---- NugMon: the CPU, memory, the largest free piece, swap ---- */
+/* ---- NugMon: the CPU, memory, the largest free piece ---- */
 
-#define MON_W	112
+#define MON_W	80
 #define GW	(MON_W - 8)
 #define GH	24
 #define MON_MS	2000
@@ -1028,8 +2154,6 @@ struct mon {
 	long long at;
 };
 
-static long long now_ms(void);
-
 static void mon_sample(struct mon *m)
 {
 	struct sysinfo si;
@@ -1041,16 +2165,15 @@ static void mon_sample(struct mon *m)
 		unsigned long du = up - m->last_up, di = idle - m->last_idle;
 
 		m->cpu = di >= du ? 0 : 100 - (int)(di * 100 / du);
-		memmove(m->hist, m->hist + 1, GW - 1);
-		m->hist[GW - 1] = m->cpu;
 	}
+	memmove(m->hist, m->hist + 1, GW - 1);
+	m->hist[GW - 1] = m->cpu;
 	m->last_up = up;
 	m->last_idle = idle;
 	if (!sysinfo(&si)) {
 		m->free_k = si.freeram * si.mem_unit / 1024;
 		m->total_k = si.totalram * si.mem_unit / 1024;
 	}
-	/* the largest free block: the highest order with one (buddyinfo) */
 	m->block_k = 0;
 	p = strstr(slurp("/proc/buddyinfo"), "DMA");
 	if (p) {
@@ -1060,45 +2183,73 @@ static void mon_sample(struct mon *m)
 				m->block_k = 4UL << k;
 	}
 #ifndef MACPLUS
-	p = slurp("/proc/lisaswap");	/* (KB out on the ProFile, KB there) */
+	p = slurp("/proc/lisaswap");	/* (KB out on the ProFile) */
 	m->swap_k = pnum(&p);
 #endif
+}
+
+/* the last w samples, h high, at x, y */
+static void mon_graph(struct mon *m, int x, int y, int w, int h)
+{
+	int i;
+
+	fill(x, y, x + w, y + h, WHITE);
+	for (i = 0; i < w; i++) {
+		int n = (m->hist[GW - w + i] * h + 50) / 100;
+
+		if (n)
+			fill(x + i, y + h - n, x + i + 1, y + h, BLACK);
+	}
+}
+
+static void mon_line(int x, int y, const char *label, unsigned long v, const char *unit)
+{
+	char s[24], *p = put_str(s, label);
+
+	p = put_num(p, v, 0);
+	put_str(p, unit);
+	fill(x, y, x + MON_W - 8, y + FH, WHITE);
+	ftext(x, y, s, strlen(s));
 }
 
 static void mon_draw(struct win *w, struct rect r)
 {
 	struct mon *m = w->data;
-	int x = w->x + 4, y = w->y + 3, i, bw;
-	char s[24], *p;
+	int x = w->x, y = w->y + 3, bw;
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	strcpy(s, "CPU ");
-	p = put_num(s + 4, m->cpu, 3);
-	strcpy(p, "%");
-	text(x, y, s, 0);
-	y += FH + 2;
-	frame(x - 1, y - 1, x + GW + 1, y + GH + 1, BLACK);
-	for (i = 0; i < GW; i++) {
-		int h = m->hist[i] * GH / 100;
-
-		if (h)
-			fill(x + i, y + GH - h, x + i + 1, y + GH, BLACK);
-	}
+	mon_line(x + 4, y, "CPU ", m->cpu, "%");
+	y += FH;
+	rect(x + 3, y - 1, GW + 2, GH + 2, BLACK);
+	mon_graph(m, x + 4, y, GW, GH);
 	y += GH + 4;
-	kb_line(s, "Free ", m->free_k);
-	text(x, y, s, 0);
-	y += FH + 2;
-	frame(x - 1, y - 1, x + GW + 1, y + 7, BLACK);
-	bw = m->total_k ? (int)((m->total_k - m->free_k) * GW / m->total_k) : 0;
-	fill(x, y, x + bw, y + 6, GRAY);		/* (in use) */
+	mon_line(x + 4, y, "Free ", m->free_k, "K");
+	y += FH;
+	bw = m->total_k ? (int)((long)(MON_W - 10) * (m->total_k - m->free_k) / m->total_k) : 0;
+	rect(x + 4, y, MON_W - 8, 8, BLACK);
+	fill(x + 5, y + 1, x + 5 + bw, y + 7, BLACK);
 	y += 11;
-	kb_line(s, "Block ", m->block_k);
-	text(x, y, s, 0);
+	mon_line(x + 4, y, "Block ", m->block_k, "K");
 #ifndef MACPLUS
-	y += FH + 2;
-	kb_line(s, "Swap ", m->swap_k);
-	text(x, y, s, 0);
+	y += FH;
+	mon_line(x + 4, y, "Swap ", m->swap_k, "K");
 #endif
+}
+
+/* minimized: its tile's live, the graph and the CPU's share */
+static void mon_tile(struct win *w, int x, int y)
+{
+	struct mon *m = w->data;
+	char s[12], *p = put_num(put_str(s, "CPU "), m->cpu > 100 ? 100 : m->cpu, 0);
+	int tw;
+
+	*p++ = '%';
+	*p = 0;
+	fill(x + 1, y + 1, x + 50, y + 50, WHITE);
+	rect(x + 5, y + 4, 42, 27, BLACK);
+	mon_graph(m, x + 6, y + 5, 40, 25);
+	tw = strlen(s) * FW;
+	ftext(x + (51 - tw) / 2, y + 35, s, strlen(s));
 }
 
 static void mon_tick(struct win *w)
@@ -1112,14 +2263,15 @@ static void mon_tick(struct win *w)
 	win_redraw(w);
 }
 
-static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_tick };
+static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_tick,
+					NULL, NULL, mon_tile };
 
 static void nugmon(void)
 {
 #ifdef MACPLUS
-	struct win *w = new_win(MON_W, 3 + 2 * (FH + 2) + GH + 4 + 11 + (FH + 2) + 2, "NugMon", &mon_ops);
+	struct win *w = new_win(MON_W, 3 + FH + GH + 4 + FH + 11 + FH + 3, "NugMon", &mon_ops);
 #else
-	struct win *w = new_win(MON_W, 3 + 2 * (FH + 2) + GH + 4 + 11 + 2 * (FH + 2) + 2, "NugMon", &mon_ops);
+	struct win *w = new_win(MON_W, 3 + FH + GH + 4 + FH + 11 + 2 * FH + 3, "NugMon", &mon_ops);
 #endif
 	struct mon *m = calloc(1, sizeof(*m));
 
@@ -1131,415 +2283,557 @@ static void nugmon(void)
 	mon_sample(m);
 	m->at = now_ms();
 	w->data = m;
-	w->x = SW - MON_W - 96;
-	w->y = SH - w->h - 12;
+	w->flags = WF_LIVE;
+	/* the top left, a little in from the corner */
+	w->x = 8;
+	w->y = MBH + 6 + TOP;
 	win_add(w);
 }
 
 /* ---- Eyes: two eyes that follow the pointer ---- */
 
-#define EA	15		/* an eye's radii */
-#define EB	20
-#define PR	5		/* its pupil's */
 #define EYES_MS	150
+#define EGAP	4
+#define MAXEH	40
 
-#define EYES_W	(4 * EA + 12)
-#define EYES_H	(2 * EB + 8)
-#define EYES_WORDS	((EYES_W + 15) / 16)
-
-struct eyes {
+struct eyepair {
+	int ew, eh, ring, pr;		/* an eye's size, its outline, the pupil */
+	int x0, y0, gap;		/* the first eye from the corner, the gap */
 	int px[2], py[2];		/* the pupils, from the eyes' centres */
-	int lmx, lmy;
-	long long at;
-	u16 img[EYES_H][EYES_WORDS];	/* the picture, made off the screen and
-					 * then copied: no flicker */
+	u16 white[MAXEH * 2];		/* an eye without its pupil */
 };
 
-static int eye_cx(struct win *w, int i) { return w->x + 4 + EA + i * (2 * EA + 4); }
-static int eye_cy(struct win *w) { return w->y + 4 + EB; }
+struct eyes {
+	struct eyepair big, small;
+	int lmx, lmy;
+	long long at;
+};
 
-/* pixels x0..x1 of a row of the picture: 1 black, 0 white */
-static void img_span(u16 *row, int x0, int x1, int black)
+static void eye_dot(u16 *b, int x, int y)
 {
-	int x;
-
-	for (x = x0 < 0 ? 0 : x0; x <= x1 && x < EYES_WORDS * 16; x++)
-		if (black)
-			row[x >> 4] |= 0x8000 >> (x & 15);
-		else
-			row[x >> 4] &= ~(0x8000 >> (x & 15));
+	b[y * 2 + (x >> 4)] |= 0x8000 >> (x & 15);
 }
 
-static int half_width(int a, int b, int dy)
+static int inside(long x2, long y2, long a2, long b2)
 {
-	return a * (int)isqrt((unsigned int)(b * b - dy * dy) * 256) / (b * 16);
+	return x2 * x2 * b2 * b2 + y2 * y2 * a2 * a2 <= a2 * a2 * b2 * b2;
 }
 
-/* each eye: its black ring, its white, its pupil */
-static void eyes_render(struct eyes *e)
+static void make_eye(struct eyepair *e)
 {
-	int y, i;
+	int x, y;
 
-	memset(e->img, 0, sizeof(e->img));
-	for (y = 0; y < EYES_H; y++) {
-		u16 *row = e->img[y];
+	memset(e->white, 0, sizeof(e->white));
+	for (y = 0; y < e->eh; y++)
+		for (x = 0; x < e->ew; x++) {
+			int x2 = 2 * x + 1 - e->ew, y2 = 2 * y + 1 - e->eh;
 
-		for (i = 0; i < 2; i++) {
-			int cx = 4 + EA + i * (2 * EA + 4), dy = y - (4 + EB), pdy = dy - e->py[i];
+			if (inside(x2, y2, e->ew, e->eh) &&
+			    !inside(x2, y2, e->ew - 2 * e->ring, e->eh - 2 * e->ring))
+				eye_dot(e->white, x, y);
+		}
+	e->px[0] = e->px[1] = 99;
+}
 
-			if (dy < -EB || dy > EB)
-				continue;
-			img_span(row, cx - half_width(EA, EB, dy), cx + half_width(EA, EB, dy), 1);
-			if (dy >= -(EB - 2) && dy <= EB - 2)
-				img_span(row, cx - half_width(EA - 2, EB - 2, dy),
-					 cx + half_width(EA - 2, EB - 2, dy), 0);
-			if (pdy >= -PR && pdy <= PR)
-				img_span(row, cx + e->px[i] - half_width(PR, PR, pdy),
-					 cx + e->px[i] + half_width(PR, PR, pdy), 1);
+/* where eye i's pupil goes, the pair at sx, sy: toward the pointer */
+static void aim(struct eyepair *e, int sx, int sy, int i, int *ox, int *oy)
+{
+	int cx = sx + e->x0 + i * (e->ew + e->gap) + e->ew / 2, cy = sy + e->y0 + e->eh / 2;
+	long dx = mx - cx, dy = my - cy;
+	long ra = e->ew / 2 - e->ring - e->pr - 1, rb = e->eh / 2 - e->ring - e->pr - 1;
+	long k = dx * dx * rb * rb + dy * dy * ra * ra;
+
+	if (k <= ra * ra * rb * rb) {
+		*ox = dx;
+		*oy = dy;
+	} else {
+		k = isqrt(k);
+		*ox = dx * ra * rb / k;
+		*oy = dy * ra * rb / k;
+	}
+}
+
+static void draw_eyes(struct eyepair *e, int sx, int sy)
+{
+	u16 bits[MAXEH * 2];
+	int i, x, y;
+
+	for (i = 0; i < 2; i++) {
+		int cx = e->ew / 2 + e->px[i], cy = e->eh / 2 + e->py[i];
+
+		memcpy(bits, e->white, sizeof(bits));
+		for (y = -e->pr; y <= e->pr; y++)
+			for (x = -e->pr; x <= e->pr; x++)
+				if (x * x + y * y <= e->pr * e->pr + 1 && cx + x >= 0 && cx + x < 32 &&
+				    cy + y >= 0 && cy + y < e->eh)
+					eye_dot(bits, cx + x, cy + y);
+		blit(sx + e->x0 + i * (e->ew + e->gap), sy + e->y0, e->ew, e->eh, bits, P_COPY);
+	}
+}
+
+/* the pupils aimed again: did they move? */
+static int eyes_aim(struct eyepair *e, int sx, int sy)
+{
+	int i, nx, ny, moved = 0;
+
+	for (i = 0; i < 2; i++) {
+		aim(e, sx, sy, i, &nx, &ny);
+		if (nx != e->px[i] || ny != e->py[i]) {
+			e->px[i] = nx;
+			e->py[i] = ny;
+			moved = 1;
 		}
 	}
+	return moved;
 }
 
 static void eyes_draw(struct win *w, struct rect r)
 {
 	struct eyes *e = w->data;
 
-	(void)r;			/* (clip is r already) */
-	blit(w->x, w->y, EYES_WORDS * 16, EYES_H, &e->img[0][0]);
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	eyes_aim(&e->big, w->x, w->y);
+	draw_eyes(&e->big, w->x, w->y);
 }
 
-/* where a pupil goes: towards the pointer, kept inside its eye */
-static void aim(struct win *w, int i, int *px, int *py)
+static void eyes_tile(struct win *w, int x, int y)
 {
-	int dx = mx - eye_cx(w, i), dy = my - eye_cy(w);
-	unsigned int A = EA - PR - 3, B = EB - PR - 3;
-	unsigned int q = (unsigned int)(dx * dx) * B * B + (unsigned int)(dy * dy) * A * A;
-	unsigned int lim = A * A * B * B;
+	struct eyes *e = w->data;
 
-	if (q > lim) {
-		unsigned int sq = isqrt(q), sl = isqrt(lim);
-
-		dx = dx * (int)sl / (int)sq;
-		dy = dy * (int)sl / (int)sq;
-	}
-	*px = dx;
-	*py = dy;
+	fill(x + 1, y + 1, x + 50, y + 34, WHITE);
+	eyes_aim(&e->small, x, y);
+	draw_eyes(&e->small, x, y);
 }
 
 static void eyes_tick(struct win *w)
 {
 	struct eyes *e = w->data;
-	int i, moved = 0;
+	struct rect t;
 
 	if ((mx == e->lmx && my == e->lmy) || now_ms() - e->at < EYES_MS)
 		return;
 	e->lmx = mx;
 	e->lmy = my;
 	e->at = now_ms();
-	for (i = 0; i < 2; i++) {
-		int px, py;
-
-		aim(w, i, &px, &py);
-		if (px != e->px[i] || py != e->py[i]) {
-			e->px[i] = px;
-			e->py[i] = py;
-			moved = 1;
-		}
-	}
-	if (moved) {
-		eyes_render(e);
-		win_redraw(w);		/* (a copy, through what shows of it) */
-	}
+	if (w->tile) {
+		t = tile_rect(w->tile - 1);
+		if (eyes_aim(&e->small, t.x0, t.y0))
+			win_redraw(w);
+	} else if (eyes_aim(&e->big, w->x, w->y))
+		win_redraw(w);
 }
 
-static const struct win_ops eyes_ops = { eyes_draw, NULL, plain_close, NULL, eyes_tick };
+static const struct win_ops eyes_ops = { eyes_draw, NULL, plain_close, NULL, eyes_tick,
+					 NULL, NULL, eyes_tile };
 
 static void eyes(void)
 {
-	struct win *w = new_win(EYES_W, EYES_H, "Eyes", &eyes_ops);
+	struct win *w = new_win(2 * 30 + 3 * EGAP, 40 + 2 * EGAP, "Eyes", &eyes_ops);
 	struct eyes *e = calloc(1, sizeof(*e));
+	static const struct eyepair big = { 30, 40, 2, 5, EGAP, EGAP, EGAP };
+	static const struct eyepair small = { 15, 22, 1, 2, 10, 5, 2 };
 
 	if (!w || !e) {
 		free(w);
 		free(e);
 		return;
 	}
+	e->big = big;
+	e->small = small;
+	make_eye(&e->big);
+	make_eye(&e->small);
 	e->lmx = -1;
-	eyes_render(e);
 	w->data = e;
-	w->x = SW - w->w - 96;
-	w->y = MENU_H + TITLE_H + 12;
+	w->flags = WF_LIVE;
+	place(w);
 	win_add(w);
-}
-
-/* ---- icons, 32 by 26, drawn from shapes ---- */
-
-enum { K_DIR, K_APP, K_DOC, K_DEV, K_DISK, K_RAM };
-#define IW	32
-#define IH	26
-
-static void icon(int kind, int x, int y)
-{
-	int i;
-
-	switch (kind) {
-	case K_DIR:				/* a folder: its tab, its body */
-		fill(x + 2, y + 4, x + 14, y + 8, WHITE);
-		frame(x + 2, y + 4, x + 14, y + 9, BLACK);
-		fill(x + 2, y + 8, x + 30, y + 24, WHITE);
-		frame(x + 2, y + 8, x + 30, y + 24, BLACK);
-		break;
-	case K_DOC:				/* a page, its corner folded */
-		fill(x + 8, y + 1, x + 24, y + 25, WHITE);
-		frame(x + 8, y + 1, x + 24, y + 25, BLACK);
-		for (i = 0; i < 5; i++)
-			fill(x + 19 + i, y + 1 + i, x + 24, y + 2 + i, i == 0 ? WHITE : WHITE);
-		for (i = 0; i < 6; i++)
-			fill(x + 18 + i, y + 1 + i, x + 19 + i, y + 2 + i, BLACK);
-		fill(x + 18, y + 1, x + 19, y + 7, BLACK);
-		fill(x + 18, y + 6, x + 24, y + 7, BLACK);
-		for (i = 0; i < 4; i++)
-			fill(x + 11, y + 11 + 4 * i, x + 21, y + 12 + 4 * i, GRAY);
-		break;
-	case K_APP:				/* a little Lisa: its screen */
-		fill(x + 3, y + 2, x + 29, y + 22, WHITE);
-		frame(x + 3, y + 2, x + 29, y + 22, BLACK);
-		fill(x + 6, y + 5, x + 22, y + 17, BLACK);
-		fill(x + 24, y + 6, x + 27, y + 16, GRAY);
-		fill(x + 1, y + 22, x + 31, y + 25, BLACK);
-		break;
-	case K_DEV:				/* a plug */
-		fill(x + 8, y + 6, x + 24, y + 20, BLACK);
-		fill(x + 11, y + 1, x + 14, y + 6, BLACK);
-		fill(x + 18, y + 1, x + 21, y + 6, BLACK);
-		fill(x + 14, y + 20, x + 18, y + 25, BLACK);
-		break;
-	case K_DISK:				/* a ProFile */
-		fill(x, y + 6, x + 32, y + 22, WHITE);
-		frame(x, y + 6, x + 32, y + 22, BLACK);
-		fill(x + 4, y + 10, x + 22, y + 12, BLACK);
-		fill(x + 25, y + 15, x + 29, y + 18, BLACK);
-		fill(x + 2, y + 22, x + 30, y + 24, BLACK);
-		break;
-	case K_RAM:				/* a chip, its legs */
-		fill(x + 4, y + 6, x + 28, y + 20, BLACK);
-		fill(x + 8, y + 10, x + 24, y + 16, WHITE);
-		for (i = 0; i < 6; i++) {
-			fill(x + 6 + 4 * i, y + 2, x + 8 + 4 * i, y + 6, BLACK);
-			fill(x + 6 + 4 * i, y + 20, x + 8 + 4 * i, y + 24, BLACK);
-		}
-		break;
-	}
-}
-
-/* an icon and its name under it, centred in a cell cw wide; selected:
- * both inverted */
-static void icon_cell(int kind, const char *name, int x, int y, int cw, int sel)
-{
-	char lab[14];
-	int n = strlen(name), lx;
-
-	if (n > 12) {
-		memcpy(lab, name, 11);
-		lab[11] = '.';
-		lab[12] = 0;
-		n = 12;
-	} else
-		strcpy(lab, name);
-	icon(kind, x + (cw - IW) / 2, y);
-	lx = x + (cw - n * FW) / 2;
-	fill(lx - 2, y + IH + 1, lx + n * FW + 2, y + IH + 2 + FH, sel ? BLACK : WHITE);
-	text(lx, y + IH + 1, lab, sel);
-	if (sel)
-		fill(x + (cw - IW) / 2, y, x + (cw - IW) / 2 + IW, y + IH, INVERT);
 }
 
 /* ---- folders: a directory's files, as icons ---- */
 
-#define MAXENT	160
-#define FCW	80		/* a cell */
-#define FCH	44
-#ifdef MACPLUS
-#define FCOLS	4		/* (clear of the desktop's icons, on 512) */
-#else
-#define FCOLS	5
-#endif
-#define FROWS	5
-#define SBW	15		/* the scroll bar */
+#define CELLW	72
+#define CELLH	54
+#define SBW	16
 
-struct ent {
-	char name[24];
+enum { K_FOLDER, K_APP, K_TEXT, K_FILE };
+
+struct item {
+	char name[28];
+	char label[16];			/* as shown: cut to fit its cell */
 	u8 kind;
 };
 
 struct folder {
-	char path[96];
-	struct ent *e;
-	int n, top, sel;	/* top: the first shown (a row's first) */
+	char path[100];
+	struct item *items;
+	int n, cap, scroll, sel;	/* scroll: in pixels */
 };
+
+static int is_text(const char *path, const struct stat *st)
+{
+	char buf[256];
+	int fd, n, i;
+	const char *dot = strrchr(path, '.');
+
+	if (dot && (!strcmp(dot, ".txt") || !strcmp(dot, ".c") || !strcmp(dot, ".h") ||
+		    !strcmp(dot, ".sh") || !strcmp(dot, ".md")))
+		return 1;
+	if (st->st_size == 0)
+		return 1;
+	if ((fd = open(path, O_RDONLY | O_NONBLOCK)) < 0)
+		return 0;
+	n = read(fd, buf, sizeof(buf));
+	close(fd);
+	for (i = 0; i < n; i++)
+		if (!buf[i])
+			return 0;
+	return n >= 0;
+}
+
+static void make_label(struct item *it)
+{
+	int n = strlen(it->name);
+
+	if (n > (int)sizeof(it->label) - 1)
+		n = sizeof(it->label) - 1;
+	while (n > 1 && text_w(it->name, n) > CELLW - 6)
+		n--;
+	memcpy(it->label, it->name, n);
+	it->label[n] = 0;
+	if (n < (int)strlen(it->name) && n > 2) {
+		it->label[n - 1] = '.';
+		it->label[n - 2] = '.';
+	}
+}
+
+static void child(char *out, const char *dir, const char *name)
+{
+	strcpy(out, dir);
+	if (strcmp(dir, "/"))
+		strcat(out, "/");
+	strncat(out, name, 60);
+}
 
 static void folder_load(struct folder *f)
 {
 	DIR *d = opendir(f->path);
 	struct dirent *de;
 	struct stat st;
-	char full[128];
-	int i, j;
+	char full[170];
+	int i, j, bindir = !strcmp(f->path, "/bin") || !strcmp(f->path, "/sbin") ||
+			   !strcmp(f->path, "/usr/bin") || !strcmp(f->path, "/usr/sbin") ||
+			   !strcmp(f->path, "/apps");
 
 	f->n = 0;
 	if (!d)
 		return;
-	while ((de = readdir(d)) && f->n < MAXENT) {
-		struct ent *e = &f->e[f->n];
+	while ((de = readdir(d))) {
+		struct item *it;
+		int kind;
 
 		if (de->d_name[0] == '.')
 			continue;
-		strncpy(e->name, de->d_name, sizeof(e->name) - 1);
-		e->name[sizeof(e->name) - 1] = 0;
-		strcpy(full, f->path);
-		if (full[strlen(full) - 1] != '/')
-			strcat(full, "/");
-		strncat(full, de->d_name, 60);
-		if (stat(full, &st))
-			e->kind = K_DOC;
-		else if (S_ISDIR(st.st_mode))
-			e->kind = K_DIR;
-		else if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode))
-			e->kind = K_DEV;
-		else if (S_ISREG(st.st_mode) && (st.st_mode & 0111))
-			e->kind = K_APP;
-		else
-			e->kind = K_DOC;
-		f->n++;
+		if (de->d_type == DT_DIR)
+			kind = K_FOLDER;
+		else if (de->d_type == DT_LNK && bindir)
+			kind = K_APP;
+		else {
+			child(full, f->path, de->d_name);
+			if (stat(full, &st) < 0)
+				continue;
+			if (S_ISDIR(st.st_mode))
+				kind = K_FOLDER;
+			else if (!S_ISREG(st.st_mode))
+				kind = K_FILE;
+			else if (st.st_mode & 0111)
+				kind = K_APP;
+			else
+				kind = is_text(full, &st) ? K_TEXT : K_FILE;
+		}
+		if (f->n == f->cap) {
+			int nc = f->cap ? f->cap * 2 : 32;
+			struct item *ni = realloc(f->items, nc * sizeof(*ni));
+
+			if (!ni)
+				break;
+			f->items = ni;
+			f->cap = nc;
+		}
+		it = &f->items[f->n++];
+		memset(it, 0, sizeof(*it));
+		strncpy(it->name, de->d_name, sizeof(it->name) - 1);
+		it->kind = kind;
+		make_label(it);
 	}
 	closedir(d);
-	for (i = 1; i < f->n; i++)		/* by name */
-		for (j = i; j > 0 && strcmp(f->e[j - 1].name, f->e[j].name) > 0; j--) {
-			struct ent t = f->e[j];
+	for (i = 1; i < f->n; i++)		/* by name, as the Mac's */
+		for (j = i; j > 0 && strcasecmp(f->items[j - 1].name, f->items[j].name) > 0; j--) {
+			struct item t = f->items[j];
 
-			f->e[j] = f->e[j - 1];
-			f->e[j - 1] = t;
+			f->items[j] = f->items[j - 1];
+			f->items[j - 1] = t;
 		}
+}
+
+static int cols_of(struct win *w)
+{
+	int c = (w->w - SBW) / CELLW;
+
+	return c < 1 ? 1 : c;
+}
+
+static int content_h(struct win *w)
+{
+	struct folder *f = w->data;
+	int c = cols_of(w);
+
+	return ((f->n + c - 1) / c) * CELLH + 4;
+}
+
+static void clamp_scroll(struct win *w)
+{
+	struct folder *f = w->data;
+	int m = content_h(w) - w->h;
+
+	if (f->scroll > m)
+		f->scroll = m;
+	if (f->scroll < 0)
+		f->scroll = 0;
+}
+
+static int item_icon(const struct item *it)
+{
+	int i;
+
+	switch (it->kind) {
+	case K_FOLDER: return I_FOLDER;
+	case K_APP: return (i = app_icon(it->name)) >= 0 ? i : I_APP;
+	case K_TEXT: return I_TEXT;
+	default: return I_DOC;
+	}
+}
+
+static void item_pos(struct win *w, int i, int *x, int *y)
+{
+	struct folder *f = w->data;
+	int c = cols_of(w);
+
+	*x = w->x + (i % c) * CELLW;
+	*y = w->y + (i / c) * CELLH + 4 - f->scroll;
+}
+
+static void draw_scrollbar(struct win *w)
+{
+	struct folder *f = w->data;
+	int x = w->x + w->w - SBW, y = w->y, ch = content_h(w), track = w->h - 2 * SBW, i;
+
+	fill(x, y, x + SBW, y + w->h, WHITE);
+	fill(x, y, x + 1, y + w->h, BLACK);
+	fill(x, y + SBW - 1, x + SBW, y + SBW, BLACK);
+	fill(x, y + w->h - SBW, x + SBW, y + w->h - SBW + 1, BLACK);
+	for (i = 0; i < 5; i++) {		/* the arrows */
+		fill(x + 8 - i, y + 4 + i, x + 9 + i, y + 5 + i, BLACK);
+		fill(x + 8 - i, y + w->h - 5 - i, x + 9 + i, y + w->h - 4 - i, BLACK);
+	}
+	if (ch > w->h && track > SBW) {		/* scrollable: grey, the thumb */
+		int ty = y + SBW + (track - SBW) * f->scroll / (ch - w->h);
+
+		fill(x + 1, y + SBW, x + SBW, y + SBW + track, GRAY);
+		fill(x + 1, ty, x + SBW, ty + SBW, WHITE);
+		rect(x, ty, SBW, SBW, BLACK);
+	}
 }
 
 static void folder_draw(struct win *w, struct rect r)
 {
 	struct folder *f = w->data;
-	int i, sx = w->x + FCOLS * FCW, rows = (f->n + FCOLS - 1) / FCOLS, th, ty;
+	int i;
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	for (i = 0; i < FCOLS * FROWS && f->top + i < f->n; i++) {
-		struct ent *e = &f->e[f->top + i];
+	for (i = 0; i < f->n; i++) {
+		int x, y, sel = i == f->sel;
 
-		icon_cell(e->kind, e->name, w->x + i % FCOLS * FCW, w->y + 4 + i / FCOLS * FCH,
-			  FCW, f->top + i == f->sel);
+		item_pos(w, i, &x, &y);
+		if (x >= r.x1 || x + CELLW <= r.x0 || y >= r.y1 || y + CELLH <= r.y0)
+			continue;
+		draw_icon(x + (CELLW - 32) / 2, y, item_icon(&f->items[i]), sel, 1);
+		draw_label(x + CELLW / 2, y + 34, f->items[i].label, sel);
 	}
-	/* the scroll bar: arrows at its ends, and where we are in between */
-	fill(sx, w->y, sx + 1, w->y + w->h, BLACK);
-	fill(sx + 1, w->y + SBW, sx + SBW, w->y + w->h - SBW, GRAY);
-	fill(sx + 1, w->y + SBW - 1, sx + SBW, w->y + SBW, BLACK);
-	fill(sx + 1, w->y + w->h - SBW, sx + SBW, w->y + w->h - SBW + 1, BLACK);
-	for (i = 0; i < 5; i++) {
-		fill(sx + 7 - i, w->y + 4 + i, sx + 9 + i, w->y + 5 + i, BLACK);
-		fill(sx + 7 - i, w->y + w->h - 5 - i, sx + 9 + i, w->y + w->h - 4 - i, BLACK);
-	}
-	if (rows > FROWS) {
-		int track = w->h - 2 * SBW;
-
-		th = track * FROWS / rows;
-		ty = w->y + SBW + track * (f->top / FCOLS) / rows;
-		fill(sx + 2, ty, sx + SBW - 1, ty + th, WHITE);
-		frame(sx + 2, ty, sx + SBW - 1, ty + th, BLACK);
-	}
+	if (r.x1 > w->x + w->w - SBW)
+		draw_scrollbar(w);
 }
-
-static void folder_open(struct win *from, const char *path, const char *name);
 
 static void folder_cell_redraw(struct win *w, int i)
 {
-	struct folder *f = w->data;
-	int k = i - f->top;
+	int x, y;
 
-	if (i < 0 || k < 0 || k >= FCOLS * FROWS || open_menu >= 0 || dragging)
+	if (i < 0 || quiet())
 		return;
-	repaint(R(w->x + k % FCOLS * FCW, w->y + 4 + k / FCOLS * FCH,
-		  w->x + k % FCOLS * FCW + FCW, w->y + 4 + k / FCOLS * FCH + FCH));
+	item_pos(w, i, &x, &y);
+	repaint(r_and(R(x, y, x + CELLW, y + CELLH), w_content(w)));
+}
+
+/* the selection: item i of w (or desktop icon d), nothing else */
+static void select_only(struct win *keep, int idx, int d)
+{
+	int i, was;
+
+	for (i = 0; i < nwins; i++) {
+		struct folder *f = wins[i]->data;
+
+		if (wins[i]->ops->draw == folder_draw) {
+			int want = wins[i] == keep ? idx : -1;
+
+			if (f->sel != want) {
+				was = f->sel;
+				f->sel = want;
+				folder_cell_redraw(wins[i], was);
+				folder_cell_redraw(wins[i], want);
+			}
+		}
+	}
+	if (dsel != d) {
+		was = dsel;
+		dsel = d;
+		if (was >= 0)
+			repaint(dicon_rect(was));
+		if (d >= 0)
+			repaint(dicon_rect(d));
+	}
+}
+
+static void folder_open(const char *path, const char *name);
+
+static const struct app *builtin(const char *name)
+{
+	int i;
+
+	for (i = 0; i < NAPPS; i++)
+		if (!strcasecmp(name, apps[i].name))
+			return &apps[i];
+	if (!strcasecmp(name, "nugmon"))
+		return &apps[1];
+	if (!strcasecmp(name, "eyes") || !strcasecmp(name, "xeyes"))
+		return &apps[0];
+	return NULL;
+}
+
+static void open_item(struct win *w, int i)
+{
+	struct folder *f = w->data;
+	struct item *it = &f->items[i];
+	const struct app *a;
+	char full[170];
+
+	child(full, f->path, it->name);
+	if (it->kind == K_FOLDER)
+		folder_open(full, it->name);
+	else if (it->kind == K_APP) {
+		if ((a = builtin(it->name)))
+			a->run();
+		else if (strcmp(it->name, "nugdesk") && strcmp(it->name, "desktop"))
+			run_in_terminal("", full, it->name);
+	} else if (it->kind == K_TEXT)
+		run_in_terminal("more ", full, it->name);
+}
+
+static int hit_item(struct win *w, int x, int y)
+{
+	struct folder *f = w->data;
+	int c = cols_of(w), col = x / CELLW, row, i, ix, iy;
+
+	if (x >= w->w - SBW || col >= c)
+		return -1;
+	row = (y + f->scroll - 4) / CELLH;
+	i = row * c + col;
+	if (i < 0 || i >= f->n || y + f->scroll - 4 < 0)
+		return -1;
+	item_pos(w, i, &ix, &iy);
+	ix -= w->x;
+	iy -= w->y;
+	if ((y - iy < 33 && x - ix >= (CELLW - 32) / 2 && x - ix < (CELLW + 32) / 2) ||
+	    (y - iy >= 33 && y - iy < 34 + font_h + 1))
+		return i;
+	return -1;
 }
 
 static void folder_click(struct win *w, int x, int y, int dbl)
 {
 	struct folder *f = w->data;
-	int rows = (f->n + FCOLS - 1) / FCOLS, top = f->top, i;
-	char full[128];
+	int i;
 
-	if (x >= FCOLS * FCW) {			/* the scroll bar */
+	if (x >= w->w - SBW) {			/* the scroll bar */
+		int page = w->h - CELLH, was = f->scroll;
+
 		if (y < SBW)
-			top -= FCOLS;
+			f->scroll -= CELLH;
 		else if (y >= w->h - SBW)
-			top += FCOLS;
-		else if (y < w->h / 2)
-			top -= FCOLS * FROWS;
-		else
-			top += FCOLS * FROWS;
-		if (top > (rows - FROWS) * FCOLS)
-			top = (rows - FROWS) * FCOLS;
-		if (top < 0)
-			top = 0;
-		if (top != f->top) {
-			f->top = top;
-			win_redraw(w);
+			f->scroll += CELLH;
+		else {
+			int track = w->h - 2 * SBW, ch = content_h(w);
+			int ty = ch > w->h ? SBW + (track - SBW) * f->scroll / (ch - w->h) : SBW;
+
+			f->scroll += y < ty ? -page : page;
 		}
+		clamp_scroll(w);
+		if (f->scroll != was)
+			win_redraw(w);
 		return;
 	}
-	i = f->top + (y - 4) / FCH * FCOLS + x / FCW;
-	if (y < 4 || (y - 4) / FCH >= FROWS || i >= f->n)
-		i = -1;
+	i = hit_item(w, x, y);
 	if (dbl && i >= 0 && i == f->sel) {
-		struct ent *e = &f->e[i];
-
-		strcpy(full, f->path);
-		if (full[strlen(full) - 1] != '/')
-			strcat(full, "/");
-		strncat(full, e->name, 60);
-		if (e->kind == K_DIR)
-			folder_open(w, full, e->name);
-		else if (e->kind == K_APP && strcmp(e->name, "nugdesk"))
-			run_in_terminal("", full, e->name);
-		else if (e->kind == K_DOC)
-			run_in_terminal("more ", full, e->name);
+		open_item(w, i);
 		return;
 	}
-	if (i != f->sel) {		/* just the two cells (quick: a double
-					 * click's second is read soon) */
-		int was = f->sel;
+	select_only(w, i, -1);
+}
 
-		f->sel = i;
-		folder_cell_redraw(w, was);
-		folder_cell_redraw(w, i);
-	}
+static void folder_key(struct win *w, const char *s, int n)
+{
+	struct folder *f = w->data;
+
+	if (n != 1)
+		return;
+	if (s[0] == 'W' - '@')			/* Command-W */
+		win_close(w);
+	else if (s[0] == 'O' - '@' && f->sel >= 0)	/* Command-O */
+		open_item(w, f->sel);
 }
 
 static void folder_close(struct win *w)
 {
 	struct folder *f = w->data;
 
-	free(f->e);
+	free(f->items);
 	free(f);
 }
 
-static const struct win_ops folder_ops = { folder_draw, NULL, folder_close, folder_click, NULL };
-
-static int nfolders;
-
-static void folder_open(struct win *from, const char *path, const char *name)
+static void folder_resized(struct win *w)
 {
-	struct win *w = new_win(FCOLS * FCW + SBW, FROWS * FCH + 6, name, &folder_ops);
-	struct folder *f = calloc(1, sizeof(*f));
+	clamp_scroll(w);
+}
 
-	if (!w || !f || !(f->e = malloc(MAXENT * sizeof(struct ent)))) {
+static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
+					   NULL, folder_resized };
+
+static void folder_open(const char *path, const char *name)
+{
+	struct win *w;
+	struct folder *f;
+	int i;
+
+	for (i = 0; i < nwins; i++)		/* already open: to the front */
+		if (wins[i]->ops == &folder_ops && !strcmp(((struct folder *)wins[i]->data)->path, path)) {
+			if (wins[i]->tile)
+				restore_tile(wins[i]);
+			else
+				win_raise(wins[i]);
+			return;
+		}
+	w = new_win(5 * CELLW + SBW, 3 * CELLH + 4, name, &folder_ops);
+	f = calloc(1, sizeof(*f));
+	if (!w || !f) {
 		free(w);
-		if (f)
-			free(f->e);
 		free(f);
 		return;
 	}
@@ -1547,273 +2841,480 @@ static void folder_open(struct win *from, const char *path, const char *name)
 	f->sel = -1;
 	folder_load(f);
 	w->data = f;
-	w->x = (from ? from->x + 24 : 40 + 24 * nfolders) & ~7;
-	w->y = (from ? from->y + 20 : MENU_H + TITLE_H + 20 + 20 * nfolders);
-	if (w->x + w->w + 2 > SW - 72)
-		w->x = 40;
-	if (w->y + w->h + 2 > SH)
-		w->y = MENU_H + TITLE_H + 20;
-	nfolders = (nfolders + 1) % 4;
+	w->flags = WF_GROW;
+	w->icon = I_COUNT + WMI_FOLDER;
+	w->minw = CELLW + SBW;
+	w->minh = 3 * SBW + 8;
+	place(w);
 	win_add(w);
 }
 
-/* ---- the desktop's icons, down its right edge ---- */
-
-static const struct {
-	const char *name, *path;
-	int kind;
-} dicons[] = {
-	{ "Nugget", "/", K_DISK },
-	{ "RAM Disk", "/tmp", K_RAM },
-};
-#define NDICONS	(int)(sizeof(dicons) / sizeof(dicons[0]))
-#define DIX	(SW - 76)
-static int dsel = -1;
-
-static int dicon_y(int i) { return MENU_H + 14 + 56 * i; }
-
-static void draw_desk_icons(void)
-{
-	int i;
-
-	for (i = 0; i < NDICONS; i++)
-		icon_cell(dicons[i].kind, dicons[i].name, DIX, dicon_y(i), 72, i == dsel);
-}
+/* ---- the desktop's icons: a click, a double click ---- */
 
 static void desk_click(int dbl)
 {
-	int i, was = dsel;
-
-	for (i = 0; i < NDICONS; i++)
-		if (mx >= DIX && mx < DIX + 72 && my >= dicon_y(i) && my < dicon_y(i) + IH + FH + 2)
-			break;
-	if (i == NDICONS)
-		i = -1;
-	if (dbl && i >= 0 && i == was) {
-		folder_open(NULL, dicons[i].path, dicons[i].name);
-		return;
-	}
-	dsel = i;
-	if (was >= 0)
-		repaint(R(DIX, dicon_y(was), DIX + 72, dicon_y(was) + IH + FH + 3));
-	if (i >= 0)
-		repaint(R(DIX, dicon_y(i), DIX + 72, dicon_y(i) + IH + FH + 3));
-}
-
-/* ---- the mouse: menus, dragging, the front window ---- */
-
-static int quit;
-static int drag_dx, drag_dy, drag_x, drag_y;	/* where its outline is */
-
-static struct rect menu_box(int m)
-{
-	int n = 0, i, wid = 0;
-
-	while (n < 6 && menus[m].items[n])
-		n++;
-	for (i = 0; i < n; i++)
-		wid = max(wid, strlen(menus[m].items[i]));
-	return R(menus[m].x - 6, MENU_H - 1, menus[m].x - 6 + (wid + 4) * FW, MENU_H + n * 14 + 1);
-}
-
-static void draw_menu(int m)
-{
-	struct rect b = menu_box(m), old = clip;
 	int i;
 
-	ptr_hide();
-	clip = R(0, 0, SW, SH);
-	fill(b.x0, b.y0, b.x1, b.y1, WHITE);
-	frame(b.x0, b.y0, b.x1, b.y1, BLACK);
-	fill(b.x1, b.y0 + 2, b.x1 + 1, b.y1 + 1, BLACK);
-	fill(b.x0 + 2, b.y1, b.x1 + 1, b.y1 + 1, BLACK);
-	for (i = 0; i < 6 && menus[m].items[i]; i++) {
-		int y = MENU_H + i * 14;
+	for (i = 0; i < NDICONS; i++) {
+		struct rect r = dicon_rect(i);
+		int ix = DIX + (DIW - 32) / 2, cx = DIX + DIW / 2, lw = str_w(dicons[i].name);
 
-		if (i == menu_item)
-			fill(b.x0 + 1, y, b.x1 - 1, y + 14, BLACK);
-		text(b.x0 + 2 * FW, y + 2, menus[m].items[i], i == menu_item);
+		/* the icon, or its label */
+		if ((r_in(R(ix, r.y0, ix + 32, r.y0 + 33), mx, my)) ||
+		    r_in(R(cx - lw / 2 - 2, r.y0 + 34, cx - lw / 2 + lw + 2, r.y0 + 35 + font_h), mx, my))
+			break;
 	}
-	fill(menus[m].x - 6, 0, menus[m].x + (int)strlen(menus[m].title) * FW + 6, MENU_H - 1, INVERT);
+	if (i == NDICONS)
+		i = -1;
+	if (dbl && i >= 0 && i == dsel) {
+		if (dicons[i].path)
+			folder_open(dicons[i].path, dicons[i].name);
+		return;
+	}
+	select_only(NULL, -1, i);
+}
+
+/* ---- the menus ---- */
+
+static struct rect menu_rect(void)
+{
+	return R(menu_x, MBH - 1, menu_x + menu_w, MBH - 1 + menu_h);
+}
+
+static int mitem_y(int i)
+{
+	int y = MBH - 1 + 2, k;
+
+	for (k = 0; k < i; k++)
+		y += mitem_h(&mitems[k]);
+	return y;
+}
+
+static void draw_mitem(int i, int hot)
+{
+	struct mitem *m = &mitems[i];
+	int y = mitem_y(i), x;
+
+	if (!m->label[0]) {			/* a dotted separator */
+		for (x = 1; x < menu_w - 3; x += 2)
+			fill(menu_x + x, y + 3, menu_x + x + 1, y + 4, BLACK);
+		return;
+	}
+	fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, hot ? BLACK : WHITE);
+	text(menu_x + 14, y + (MITEM_H - font_h) / 2, m->label, hot ? WHITE : BLACK);
+	if (!m->enabled)			/* greyed: half its pixels out */
+		fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, DIM);
+}
+
+static void draw_menu(void)
+{
+	int i, x = menu_x, y = MBH - 1, w = menu_w, h = menu_h;
+	struct rect old = clip;
+
+	clip = R(0, 0, SW, SH);
+	fill(x, y, x + w, y + h, WHITE);
+	rect(x, y, w - 2, h - 2, BLACK);
+	fill(x + w - 2, y + 2, x + w, y + h, BLACK);	/* the shadow */
+	fill(x + 2, y + h - 2, x + w, y + h, BLACK);
+	for (i = 0; i < menu_n; i++)
+		draw_mitem(i, i == menu_hot);
 	clip = old;
 }
 
 static void close_menu(void)
 {
-	struct rect b = menu_box(open_menu);
+	struct rect b;
+	int y;
 
-	open_menu = -1;
-	repaint(R(b.x0, 0, b.x1 + 1, b.y1 + 1));
-}
-
-static void menu_choose(int m, int item)
-{
-	if (m == 0 && item == 0)
-		about();
-	else if (m == 0 && item == 1)
-		kill(1, SIGTERM);	/* (as reboot: init's) */
-	else if (m == 0 && item == 2)
-		kill(1, SIGUSR2);	/* (as poweroff) */
-	else if (m == 0 && item == 3)
-		quit = 1;
-	else if (m == 1 && item == 0)
-		new_terminal();
-	else if (m == 1 && item == 1)
-		nugmon();
-	else if (m == 1 && item == 2)
-		eyes();
-}
-
-static void outline(int x, int y, struct win *w)
-{
-	struct rect old = clip;
-
-	ptr_hide();
+	if (open_menu < 0)
+		return;
+	b = menu_rect();
+	ptr_hide_r(R(0, 0, SW, b.y1));
+	if (menu_under) {			/* put back what was under it */
+		for (y = b.y0; y < b.y1 && y < SH; y++)
+			memcpy(fb + y * STRIDE + under_bx, menu_under + (y - b.y0) * under_bw, under_bw);
+		free(menu_under);
+		menu_under = NULL;
+	}
 	clip = R(0, 0, SW, SH);
-	frame(x - 1, y - TITLE_H - 1, x + w->w + 1, y + w->h + 1, INVERT);
+	draw_title(open_menu, 0);
+	open_menu = menu_hot = -1;
+	menu_tracking = menu_sticky = 0;
+	if (!under_bw)
+		repaint(b);
+	under_bw = 0;
+}
+
+static void open_menu_n(int which)
+{
+	struct rect b;
+	int i, w = 0, y;
+
+	close_menu();
+	build_menu(which);
+	for (i = 0; i < menu_n; i++)
+		w = max(w, str_w(mitems[i].label));
+	menu_w = w + 28 + 2;
+	menu_h = 2 + 2 + 2;
+	for (i = 0; i < menu_n; i++)
+		menu_h += mitem_h(&mitems[i]);
+	menu_x = mtitle_x[which];
+	if (menu_x + menu_w > SW)
+		menu_x = SW - menu_w;
+	open_menu = which;
+	menu_hot = -1;
+	b = menu_rect();
+	ptr_hide_r(R(0, 0, SW, b.y1));
+	/* what's under it kept (none: it's drawn again when it closes) */
+	under_bx = b.x0 >> 3;
+	under_bw = ((b.x1 + 7) >> 3) - under_bx;
+	menu_under = malloc(under_bw * (b.y1 - b.y0));
+	if (menu_under)
+		for (y = b.y0; y < b.y1; y++)
+			memcpy(menu_under + (y - b.y0) * under_bw, fb + y * STRIDE + under_bx, under_bw);
+	else
+		under_bw = 0;
+	clip = R(0, 0, SW, SH);
+	draw_title(which, 1);
+	draw_menu();
+}
+
+static int mitem_at(int x, int y)
+{
+	int i;
+
+	if (open_menu < 0 || x < menu_x + 1 || x >= menu_x + menu_w - 3)
+		return -1;
+	for (i = 0; i < menu_n; i++) {
+		int iy = mitem_y(i);
+
+		if (y >= iy && y < iy + mitem_h(&mitems[i]))
+			return mitems[i].label[0] && mitems[i].enabled ? i : -1;
+	}
+	return -1;
+}
+
+static int mtitle_at(int x, int y)
+{
+	int i;
+
+	if (y < 0 || y >= MBH)
+		return -1;
+	for (i = 0; i < NMENUS; i++)
+		if (x >= mtitle_x[i] && x < mtitle_x[i] + mtitle_w[i])
+			return i;
+	return -1;
+}
+
+static int quit;
+
+static void restart_ok(int yes)
+{
+	if (yes)
+		kill(1, SIGTERM);	/* (as reboot: init's) */
+}
+
+static void shutdown_ok(int yes)
+{
+	if (yes)
+		kill(1, SIGUSR2);	/* (as poweroff) */
+}
+
+static void do_mitem(int i)
+{
+	struct mitem m = mitems[i];
+
+	close_menu();
+	switch (m.action) {
+	case A_ABOUT:
+		about();
+		break;
+	case A_RESTART:
+		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);
+		break;
+	case A_SHUTDOWN:
+		alert("Shut down the " MACHINE "?", "Cancel", "Shut Down", shutdown_ok);
+		break;
+	case A_QUIT:
+		quit = 1;
+		break;
+	case A_APP:
+		apps[m.arg].run();
+		break;
+	}
+}
+
+/* ---- the mouse ---- */
+
+static int drag_dx, drag_dy, drag_x, drag_y;	/* the outline: where */
+static int size_w, size_h;			/* sizing: the outline's size */
+static struct win *closing;			/* its close box held */
+static int click_dbl;
+
+static struct rect closebox(struct win *w)
+{
+	struct rect o = w_outer(w);
+
+	return R(o.x0 + 7, o.y0 + 3, o.x0 + 7 + 13, o.y0 + 3 + 13);
+}
+
+static void invert_closebox(struct win *w)
+{
+	struct rect o = w_outer(w), old = clip;
+
+	ptr_hide_r(o);
+	clip = R(0, 0, SW, SH);
+	fill(o.x0 + 8, o.y0 + 6, o.x0 + 8 + 9, o.y0 + 6 + 9, INVERT);
 	clip = old;
 }
 
-/* a second click soon after one, at the same place in the same window */
-static int double_click(struct win *w)
+static struct rect grow_box(struct win *w)
+{
+	struct rect o = w_outer(w);
+
+	return R(o.x1 - 1 - CXGROW, o.y1 - 1 - CYGROW, o.x1 - 1, o.y1 - 1);
+}
+
+/* a second click soon after one, at the same place, on the same thing */
+static int double_click(void *on, int ms)
 {
 	static long long at;
 	static int x, y;
-	static struct win *in;
+	static void *in;
 	long long t = now_ms();
-	int dbl = t - at < 600 && in == w && mx - x < 5 && x - mx < 5 && my - y < 5 && y - my < 5;
+	int dbl = t - at < ms && in == on && mx - x < 5 && x - mx < 5 && my - y < 5 && y - my < 5;
 
 	at = dbl ? 0 : t;
 	x = mx;
 	y = my;
-	in = w;
+	in = on;
 	return dbl;
 }
 
 static void mouse_down(void)
 {
-	int i;
+	struct win *m = modal();
+	int i, t;
 
-	if (my < MENU_H) {
-		for (i = NMENUS - 1; i >= 0; i--)
-			if (mx >= menus[i].x - 6 &&
-			    mx < menus[i].x + (int)strlen(menus[i].title) * FW + 6)
-				break;
-		if (i >= 0) {
-			open_menu = i;
-			menu_item = -1;
-			draw_menu(i);
-		}
+	t = mtitle_at(mx, my);
+	if (!m && t >= 0) {
+		if (open_menu == t && menu_sticky)
+			close_menu();
+		else
+			open_menu_n(t);
+		menu_tracking = 1;
+		return;
+	}
+	if (open_menu >= 0) {
+		if (r_in(menu_rect(), mx, my))
+			menu_tracking = 1;
+		else
+			close_menu();		/* a click elsewhere: only that */
 		return;
 	}
 	for (i = nwins - 1; i >= 0; i--) {
 		struct win *w = wins[i];
 		struct rect o = w_outer(w);
 
-		if (mx < o.x0 || mx >= o.x1 || my < o.y0 || my >= o.y1)
+		if (w->tile || !r_in(o, mx, my))
 			continue;
+		if (m && w != m)
+			return;			/* an alert waits */
 		win_raise(w);
-		if (my >= w->y && my < w->y + w->h && mx >= w->x && mx < w->x + w->w) {
+		if (r_in(w_content(w), mx, my)) {
+			click_dbl = double_click(w, 600);
 			if (w->ops->click)
-				w->ops->click(w, mx - w->x, my - w->y, double_click(w));
+				w->ops->click(w, mx - w->x, my - w->y, click_dbl);
 			return;
 		}
-		if (my < w->y) {			/* the title bar */
-			if (mx >= w->x + 6 && mx < w->x + 18 && my < w->y - 2) {
-				win_close(w);
+		if (r_in(closebox(w), mx, my)) {
+			closing = w;
+			invert_closebox(w);
+			return;
+		}
+		if ((w->flags & WF_GROW) && r_in(grow_box(w), mx, my)) {
+			sizing = w;
+			drag_x = o.x0;
+			drag_y = o.y0;
+			size_w = o.x1 - o.x0;
+			size_h = o.y1 - o.y0;
+			drag_dx = mx;
+			drag_dy = my;
+			outline(drag_x, drag_y, size_w, size_h);
+			return;
+		}
+		if (my < w->y) {			/* the caption */
+			if (double_click(&w->title, 500)) {
+				minimize(w);
 				return;
 			}
+			if (w->flags & WF_NOMOVE)
+				return;
 			dragging = w;
-			drag_dx = mx - w->x;
-			drag_dy = my - w->y;
-			drag_x = w->x;
-			drag_y = w->y;
-			outline(drag_x, drag_y, w);
+			drag_dx = mx - o.x0;
+			drag_dy = my - o.y0;
+			drag_x = o.x0;
+			drag_y = o.y0;
+			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
 		}
 		return;
 	}
-	desk_click(double_click(NULL));		/* the desktop */
+	if (m)
+		return;
+	for (i = 0; i < nwins; i++)		/* a tile: held, inverted */
+		if (wins[i]->tile && r_in(tile_rect(wins[i]->tile - 1), mx, my)) {
+			tile_held = wins[i]->tile;
+			repaint(tile_rect(tile_held - 1));
+			return;
+		}
+	desk_click(double_click(NULL, 700));
 }
 
 static void mouse_moved(void)
 {
 	if (open_menu >= 0) {
-		struct rect b = menu_box(open_menu);
-		int item = -1;
+		int t = mtitle_at(mx, my), it;
 
-		if (mx >= b.x0 && mx < b.x1 && my >= MENU_H && my < b.y1 - 1)
-			item = (my - MENU_H) / 14;
-		if (item != menu_item) {
-			menu_item = item;
-			draw_menu(open_menu);
+		if (t >= 0 && t != open_menu && menu_tracking) {
+			open_menu_n(t);
+			menu_tracking = 1;
+			return;
+		}
+		if (!menu_tracking && !menu_sticky)
+			return;
+		it = mitem_at(mx, my);
+		if (it != menu_hot) {
+			struct rect old = clip;
+
+			ptr_hide_r(menu_rect());
+			clip = R(0, 0, SW, SH);
+			if (menu_hot >= 0)
+				draw_mitem(menu_hot, 0);
+			menu_hot = it;
+			if (it >= 0)
+				draw_mitem(it, 1);
+			clip = old;
 		}
 	} else if (dragging) {
-		int x = (mx - drag_dx) & ~7, y = max(MENU_H + TITLE_H + 1, my - drag_dy);
+		struct rect o = w_outer(dragging);
+		int x = mx - drag_dx, y = max(MBH, my - drag_dy);
 
 		if (x != drag_x || y != drag_y) {
-			outline(drag_x, drag_y, dragging);
+			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
 			drag_x = x;
 			drag_y = y;
-			outline(drag_x, drag_y, dragging);
+			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
+		}
+	} else if (sizing) {
+		struct rect o = w_outer(sizing);
+		int w = max(mx - o.x0, 1), h = max(my - o.y0, 1);
+
+		if (w != size_w || h != size_h) {
+			outline(drag_x, drag_y, size_w, size_h);
+			size_w = w;
+			size_h = h;
+			outline(drag_x, drag_y, size_w, size_h);
 		}
 	}
 }
 
 static void mouse_up(void)
 {
-	if (open_menu >= 0) {
-		int m = open_menu, item = menu_item;
+	int i;
 
-		close_menu();
-		if (item >= 0)
-			menu_choose(m, item);
+	if (open_menu >= 0) {
+		int it = mitem_at(mx, my);
+
+		menu_tracking = 0;
+		if (it >= 0)
+			do_mitem(it);
+		else if (mtitle_at(mx, my) == open_menu && !menu_sticky)
+			menu_sticky = 1;	/* clicked: stays open for a click */
+		else
+			close_menu();
 	} else if (dragging) {
 		struct win *w = dragging;
 		struct rect was = w_outer(w);
 
-
-		outline(drag_x, drag_y, w);
+		outline(drag_x, drag_y, was.x1 - was.x0, was.y1 - was.y0);
 		dragging = NULL;
-		if (drag_x != w->x || drag_y != w->y) {
-			w->x = drag_x;
-			w->y = drag_y;
+		/* its content's left on a byte */
+		drag_x = ((drag_x + 1 + 4) & ~7) - 1;
+		if (drag_x != was.x0 || drag_y != was.y0) {
+			w->x = drag_x + 1;
+			w->y = drag_y + TOP;
 			repaint(was);
 			repaint(w_outer(w));
+		} else
+			repaint(was);
+	} else if (sizing) {
+		struct win *w = sizing;
+		struct rect was = w_outer(w);
+		int nw = w->w + (mx - drag_dx), nh = w->h + (my - drag_dy);
+
+		outline(drag_x, drag_y, size_w, size_h);
+		sizing = NULL;
+		nw = max(nw, w->minw);
+		nh = max(nh, w->minh);
+		if (nw != w->w || nh != w->h) {
+			w->w = nw;
+			w->h = nh;
+			if (w->ops->resized)
+				w->ops->resized(w);
+			repaint(was);
+			repaint(w_outer(w));
+		} else
+			repaint(was);
+	} else if (closing) {
+		struct win *w = closing;
+
+		closing = NULL;
+		invert_closebox(w);
+		if (r_in(closebox(w), mx, my)) {
+			if (w->ops == &alert_ops)
+				alert_finish(w, ((struct alert *)w->data)->b1 ? 1 : 0);
+			else
+				win_close(w);
 		}
-	}
+	} else if (tile_held) {
+		for (i = 0; i < nwins && wins[i]->tile != tile_held; i++)
+			;
+		tile_held = 0;
+		if (i < nwins) {
+			struct rect t = tile_rect(wins[i]->tile - 1);
+
+			if (r_in(t, mx, my))
+				restore_tile(wins[i]);
+			else
+				repaint(t);
+		}
+	} else if (front() && front()->ops->up && r_in(w_outer(front()), mx, my))
+		front()->ops->up(front(), mx, my);
+	else if (front() && front()->ops->up)
+		front()->ops->up(front(), -1, -1);
 }
 
 static int button;
 
 static void pointer_to(int x, int y, int b)
 {
-	x = min(SW - 1, max(0, x));
-	y = min(SH - 1, max(0, y));
 	if (x != mx || y != my) {
-		ptr_hide();
-		mx = x;
-		my = y;
+		ptr_set(x, y);
 		mouse_moved();
 	}
-	if (b && !button)
+	if (b && !button) {
+		button = b;
 		mouse_down();
-	else if (!b && button)
+	} else if (!b && button) {
+		button = b;
 		mouse_up();
-	button = b;
+	}
 }
 
 /* ---- the test script ---- */
 
 static char script_buf[2048], *script;	/* the next line, NULL: none */
 static long long script_at;	/* ms: when its next line is due */
-
-static long long now_ms(void)
-{
-	struct timeval tv;
-
-	gettimeofday(&tv, NULL);
-	return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-}
 
 static int num(char **p)
 {
@@ -1840,13 +3341,15 @@ static void script_load(const char *file)
 	}
 }
 
+static void keys_to_front(const char *s, int n);
+
 static void script_step(void)
 {
 	char out[128], *line, *p;
 	int n = 0, x;
 
 	if (script && !*script)
-		script = NULL;			/* (done: no more waking for it) */
+		script = NULL;
 	while (script && *script && now_ms() >= script_at) {
 		line = script;
 		script += strcspn(script, "\n");
@@ -1860,15 +3363,14 @@ static void script_step(void)
 			pointer_to(mx, my, 1);
 		else if (!strcmp(line, "up"))
 			pointer_to(mx, my, 0);
-		else if (!strcmp(line, "dbl")) {	/* a double click, at once */
+		else if (!strcmp(line, "dbl")) {
 			pointer_to(mx, my, 1);
 			pointer_to(mx, my, 0);
 			pointer_to(mx, my, 1);
 			pointer_to(mx, my, 0);
-		}
-		else if (!strncmp(line, "wait ", 5))
+		} else if (!strncmp(line, "wait ", 5))
 			script_at = now_ms() + num(&p);
-		else if (!strncmp(line, "key ", 4) && front() && front()->ops->key) {
+		else if (!strncmp(line, "key ", 4)) {
 			for (p = line + 4, n = 0; *p && n < (int)sizeof(out); p++) {
 				if (*p == '\\' && p[1]) {
 					p++;
@@ -1876,33 +3378,30 @@ static void script_step(void)
 				} else
 					out[n++] = *p;
 			}
-			front()->ops->key(front(), out, n);
+			keys_to_front(out, n);
 		}
-		ptr_show();
 	}
 }
 
-/* ---- the clock in the menu bar ---- */
+/* ---- the clock in the menu bar: 12-hour, as the Mac's ---- */
 
 static void clock_tick(void)
 {
-	unsigned int m = (unsigned int)(time(NULL) % 86400) / 60;	/* (UTC) */
-	char s[8], *p;
+	unsigned int m = (unsigned int)(time(NULL) % 86400) / 60, h = m / 60 % 12;
+	char s[12], *p;
 
-	p = put_num(s, m / 60, 2);
+	p = put_num(s, h ? h : 12, 0);
 	*p++ = ':';
 	*p++ = '0' + m % 60 / 10;
 	*p++ = '0' + m % 10;
-	*p = 0;
+	put_str(p, m / 60 < 12 ? " AM" : " PM");
 	if (strcmp(s, clock_text)) {
 		strcpy(clock_text, s);
-		repaint(R(SW - 80, 0, SW, MENU_H));
+		repaint(R(SW - 90, 0, SW, MBH - 1));
 	}
 }
 
-/* ---- the loop ---- */
-
-/* ---- going down (the power key: init's TERM) ---- */
+/* ---- going down (init's TERM: a restart or shutdown) ---- */
 
 static volatile sig_atomic_t going_down;
 
@@ -1911,35 +3410,12 @@ static void on_term(int sig)
 	going_down = 1;
 }
 
-/* a notice in the middle of the screen, until the power goes (or init's
- * KILL, for a restart) */
 static void shutdown_notice(void)
 {
 	char *what = slurp("/tmp/.shutdown");
-#ifdef MACPLUS
-	const char *l1 = "The Macintosh is shutting down.", *l2 = "";
-#else
-	const char *l1 = "The Lisa is shutting down.", *l2 = "It will switch itself off.";
-#endif
-	int bw = 300, bh = 64, bx = (SW - bw) / 2, by = (SH - bh) / 2, i;
 
-	if (!strncmp(what, "reboot", 6)) {
-		l1 = "The " MACHINE " is restarting.";
-		l2 = "";
-	} else if (!strncmp(what, "halt", 4)) {
-		l1 = "The " MACHINE " is stopping.";
-		l2 = "";
-	}
-	ptr_hide();
-	clip = R(0, 0, SW, SH);
-	fill(bx, by, bx + bw, by + bh, WHITE);
-	frame(bx, by, bx + bw, by + bh, BLACK);
-	frame(bx + 3, by + 3, bx + bw - 3, by + bh - 3, BLACK);
-	/* the Lisa's Wait: a black triangle, its point down */
-	for (i = 0; i < 12; i++)
-		fill(bx + 20 + i, by + 18 + i, bx + 44 - i, by + 19 + i, BLACK);
-	text(bx + 60, by + 18, l1, 0);
-	text(bx + 60, by + 34, l2, 0);
+	wait_box(!strncmp(what, "reboot", 6) ? "Restarting..." :
+		 !strncmp(what, "halt", 4) ? "Stopping..." : "Shutting down...");
 	for (;;)
 		pause();
 }
@@ -1949,9 +3425,34 @@ static int vt = -1;		/* the console in front (graphics mode while we run) */
 
 static void restore(void)
 {
+#ifdef MACPLUS
+	if (kc) {
+		mpc_busy(kc);
+		mpc_erase(kc);
+		kc->on = 0;
+	}
+#endif
 	ioctl(vt, KDSETMODE, KD_TEXT);
 	tcsetattr(0, TCSANOW, &saved);
 	write(1, "\033[H\033[J", 6);
+}
+
+static void keys_to_front(const char *s, int n)
+{
+	struct win *f = front();
+
+	if (open_menu >= 0)
+		return;
+	/* Option-N, -W, -Q (the console's Escape and the key) */
+	if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'n' || s[1] == 'N'))
+		new_terminal();
+	else if (n == 2 && s[0] == 033 && (s[1] == 'w' || s[1] == 'W')) {
+		if (f && !(f->flags & WF_MODAL))
+			win_close(f);
+	} else if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'q' || s[1] == 'Q'))
+		quit = 1;
+	else if (f && f->ops->key)
+		f->ops->key(f, s, n);
 }
 
 int main(void)
@@ -1973,6 +3474,17 @@ int main(void)
 		say("nugdesk: can't map the screen\n");
 		return 1;
 	}
+	icons = calloc(I_COUNT, sizeof(*icons));
+	if (!icons) {
+		say("nugdesk: no memory\n");
+		return 1;
+	}
+	make_icons();
+#ifdef MACPLUS
+	if (!sysfont_chicago())
+#endif
+		sysfont_6x11();
+	layout_bar();
 	mice = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
 	if (sc)
 		script_load(sc);
@@ -1980,8 +3492,6 @@ int main(void)
 	raw = saved;
 	cfmakeraw(&raw);
 	tcsetattr(0, TCSANOW, &raw);
-	/* the console in front, not ours alone: its text and the kernel's
-	 * messages not drawn while the desktop is there */
 	vt = open("/dev/tty0", O_RDWR);
 	ioctl(vt, KDSETMODE, KD_GRAPHICS);
 	signal(SIGPIPE, SIG_IGN);
@@ -1992,7 +3502,9 @@ int main(void)
 		sa.sa_handler = on_term;	/* (no SA_RESTART: select returns) */
 		sigaction(SIGTERM, &sa, NULL);
 	}
-
+#ifdef MACPLUS
+	kc_open();
+#endif
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
 	ptr_show();
@@ -2019,7 +3531,7 @@ int main(void)
 				maxfd = max(maxfd, t->fd);
 			}
 		for (i = 0; i < nwins; i++)
-			if (wins[i]->ops->tick) {	/* (NugMon, Eyes) */
+			if (wins[i]->ops->tick) {
 				tv.tv_sec = 0;
 				tv.tv_usec = EYES_MS * 1000;
 			}
@@ -2044,12 +3556,17 @@ int main(void)
 			/* PS/2 packets: buttons, dx, dy (up) */
 			while (read(mice, &c, 1) == 1) {
 				if (mn == 0 && !(c & 8))
-					continue;		/* (not a first byte) */
+					continue;
 				mbuf[mn++] = c;
 				if (mn == 3) {
+					int x = mx + (signed char)mbuf[1], y = my - (signed char)mbuf[2];
+
 					mn = 0;
-					pointer_to(mx + (signed char)mbuf[1],
-						   my - (signed char)mbuf[2], mbuf[0] & 1);
+#ifdef MACPLUS
+					if (kc)		/* (the kernel's moved it already) */
+						x = kc->x, y = kc->y;
+#endif
+					pointer_to(x, y, mbuf[0] & 1);
 				}
 			}
 		}
@@ -2058,18 +3575,8 @@ int main(void)
 
 			if (k == 0)
 				keys = 0;	/* (no keyboard: /dev/null, a test) */
-
-			/* Option-N, -W, -Q (the console's Escape and the key):
-			 * a terminal, close, quit -- without the mouse too */
-			if (k == 2 && buf[0] == 033 && (buf[1] == 'n' || buf[1] == 'N'))
-				new_terminal();
-			else if (k == 2 && buf[0] == 033 && (buf[1] == 'w' || buf[1] == 'W')) {
-				if (front())
-					win_close(front());
-			} else if (k == 2 && buf[0] == 033 && (buf[1] == 'q' || buf[1] == 'Q'))
-				quit = 1;
-			else if (k > 0 && front() && front()->ops->key)
-				front()->ops->key(front(), buf, k);
+			else if (k > 0)
+				keys_to_front(buf, k);
 		}
 		for (i = 0; n > 0 && i < nwins; i++) {
 			struct win *w = wins[i];
@@ -2087,7 +3594,7 @@ int main(void)
 			for (j = 0; j < k; j++)
 				term_put(w, buf[j]);
 		}
-		for (i = 0; i < nwins; i++)		/* (what waited, too) */
+		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops == &term_ops)
 				term_flush(wins[i]);
 		while (waitpid(-1, NULL, WNOHANG) > 0)

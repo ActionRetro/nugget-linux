@@ -73,18 +73,21 @@ ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nost
 rm -f $R/bin/evtest.gdb
 $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # The single disk's desktop: nugdesk (nugdesk.c, -DMACPLUS), one program
-# that draws straight to the screen, with the kernel's 6x11 font and the
-# desktop's About logo. (The set has the Nano-X desktop instead.) "desktop"
-# is its other name, as the set's command.
+# that draws straight to the screen, as the set's desktop looks: Chicago
+# from the ROM, X's 6x13 for the terminal (Microwindows'), the apps' icons
+# and the About logo from desktop/, the pointer the kernel's. "desktop" is
+# its other name, as the set's command; /apps, its apps.
 if [ -z "$NET" ]; then
-  awk 'BEGIN{print "static const unsigned char font6x11[] = {"} /^\t0x[0-9a-f][0-9a-f],/{print $1} END{print "};"}' \
-    /src/linux/lib/fonts/font_6x11.c > /tmp/font6x11.h
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
+  /userland/nugdesk-fonts.sh /tmp
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
+    -Os -m68000 -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk $U/nugdesk.c
   rm -f $R/bin/nugdesk.gdb
   $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
   ln -sf nugdesk $R/bin/desktop
+  mkdir -p $R/apps
+  for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
 fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
