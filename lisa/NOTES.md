@@ -899,9 +899,10 @@ bring the process back first (lisa_user_back, mmu.c), or fail where it
 can't wait; TIF_NOTIFY_RESUME, which a swapped process's tasks have, keeps
 it to a flag test otherwise.
 
-### FrogSurf in nugdesk (2026-12-01: built, but too big for now)
+### FrogSurf in nugdesk (2026-12-01)
 
-`LISA_FROGSURF=1 lisa/make-lisa.sh`: FrogSurf linked into nugdesk
+FrogSurf linked into nugdesk (where its source is; LISA_NO_FROGSURF=1
+leaves it out)
 (mkrootfs.sh: its files with -DLISA -Dmain=frogsurf_main), opened from
 the Apps menu as nugdesk started again by the name FrogSurf (main): its
 own process, an SDK app, its code in place in the root (no copy, no big
@@ -913,3 +914,26 @@ all with modem's 11: RAM for good. The kernel and root then miss the two
 floppies (make-lisa.sh writes the ProFile image only), and with the desktop
 up, programs can't start (28 KB for BusyBox), and nugdesk was swapped out
 for good when FrogSurf asked for its 32 KB. So it's off by default.
+
+Then (the same day), to make it fit:
+- nugstdio.c (the SDK's: printf for %s %.Ns %d %ld %u %x %c, files on
+  fds), FrogSurf built with -include nugstdio.h: the C library's stdio and
+  printf's floats out. nugdesk 150 -> 135 KB; what FrogSurf brings of the C
+  library now is 1.4 KB. The rest (~45 KB) is its own code.
+- modem in nugdesk too (/bin/modem a link; argv[0] says which): the root
+  474 KB, 56 KB more than without FrogSurf (was 80). Still past the two
+  floppies: the ProFile image only.
+- swap: lisa_swap_out_one tries the next process when the least recently
+  run one can't go (a lock, a shared region), and says when none can.
+- min_free_kbytes 16 on the Lisa (48, the Plus's, was a tenth of its RAM:
+  alloc_pages_run checks it, and a program failed for a 4 KB page with
+  that much free).
+- tests: /etc/rc execs the test script (its shell isn't left behind,
+  taking RAM); test/frogsurf.sh execs nugdesk.
+
+`LISA_SERCON=1 LISA_TEST=test/frogsurf.sh lisa/make-lisa.sh`, then
+`test/modem-run.sh 380` (the fake modem dials frogfind.com itself):
+FrogSurf from the Apps menu, the modem woken and dialled, and FrogFind's
+home page in its window (the search field, the links). Its picture
+didn't come ("Pictures: 1 to come"), and the desktop and FrogSurf take
+turns in swap (68 and 72 KB each way), which is slow.

@@ -67,20 +67,25 @@ rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
 /userland/nugdesk-fonts.sh /tmp
 # FrogSurf in it, where its source is (it isn't public: desktop/frogsurf):
 # its own process when opened (nugdesk.c's FROGSURF), on the SDK's part of
-# Nano-X (nugapp/nugnx.c) and through the WiFi modem (nugapp/nugmodem.c).
-# Only with LISA_FROGSURF=1 for now: it makes nugdesk 65 KB bigger, RAM for
-# good in the root, and the desktop then runs out (lisa/NOTES.md).
+# Nano-X (nugapp/nugnx.c) and through the WiFi modem (nugapp/nugmodem.c);
+# nugstdio.c's printf and files in place of the C library's (~30 KB less).
+# nugdesk grows ~48 KB (RAM for good, in the root): LISA_NO_FROGSURF=1
+# leaves it out.
 FROG=; FROGO=
-if [ -n "$LISA_FROGSURF" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
+if [ -z "$LISA_NO_FROGSURF" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
   FROG=-DFROGSURF
   rm -rf /tmp/frog && mkdir -p /tmp/frog
   for f in /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
            /desktop/frogsurf/doc.c /desktop/fmclient.c /userland/nugapp/nugnx.c \
-           /userland/nugapp/nugmodem.c /userland/nugapp/nugapp.c; do
+           /userland/nugapp/nugmodem.c /userland/nugapp/nugapp.c /userland/nugapp/nugstdio.c; do
     ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Dmain=frogsurf_main -I/userland/nugapp \
+      -include /userland/nugapp/nugstdio.h \
       -I/userland/nugapp/nx -I/desktop/frogsurf -I/desktop -Os -m68000 -msep-data -fno-common \
       -ffunction-sections -fdata-sections -c -o /tmp/frog/$(basename $f .c).o $f 2>&1 | grep -E "error" || true
   done
+  # (and modem, which has the same modem code: /bin/modem, a link)
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -Dmain=modem_main -I/userland -Os -m68000 -msep-data \
+    -fno-common -ffunction-sections -fdata-sections -c -o /tmp/frog/modem.o /userland/modem.c
   FROGO=$(ls /tmp/frog/*.o)
 fi
 ${CROSS}gcc --sysroot=$W/sysroot-bb $FROG -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
@@ -93,6 +98,7 @@ per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=s
 [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
 for a in Doubles Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
+[ -n "$FROG" ] && ln -sf nugdesk $R/bin/modem	# (modem in it: see above)
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev
@@ -125,7 +131,7 @@ if [ -n "$LISA_TEST" ]; then
   cp /lisa/$LISA_TEST $R/etc/test.sh && chmod +x $R/etc/test.sh
   # (and its script, if it has one: test/NAME.script)
   [ -f /lisa/${LISA_TEST%.sh}.script ] && cp /lisa/${LISA_TEST%.sh}.script $R/etc/desk.script
-  echo /etc/test.sh >> $R/etc/rc
+  echo 'exec /etc/test.sh' >> $R/etc/rc	# (no shell left behind it: RAM)
   # (the SDK's example app, when its script names it)
   if grep -qw Scribble /lisa/$LISA_TEST /lisa/${LISA_TEST%.sh}.script 2>/dev/null; then
     /userland/nugapp/build-app.sh $R/apps/Scribble /userland/nugapp/scribble.c

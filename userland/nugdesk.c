@@ -1283,6 +1283,7 @@ enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJEC
  */
 #ifdef FROGSURF
 int frogsurf_main(int argc, char **argv);
+int modem_main(int argc, char **argv);	/* (modem.c, /bin/modem: the same code) */
 #endif
 
 /* apps of their own (the SDK's, in /apps) */
@@ -12505,6 +12506,8 @@ int main(int argc, char **argv)
 #ifdef FROGSURF
 	if (argc > 0 && !strcmp(argv[0], "FrogSurf"))
 		return frogsurf_main(argc, argv);
+	if (argc > 0 && (!strcmp(argv[0], "modem") || !strcmp(argv[0], "/bin/modem")))
+		return modem_main(argc, argv);
 #endif
 	(void)argc;
 	(void)argv;

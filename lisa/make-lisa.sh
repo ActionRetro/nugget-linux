@@ -12,7 +12,7 @@ set -e
 cd "$(dirname "$0")/.."
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa -v $PWD/userland:/userland -v $PWD/desktop:/desktop"
 python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
-docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e LISA_SERCON=$LISA_SERCON -e LISA_FROGSURF=$LISA_FROGSURF -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
+docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e LISA_SERCON=$LISA_SERCON -e LISA_NO_FROGSURF=$LISA_NO_FROGSURF -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
   set -e
   /scripts/kbuild.sh 2>&1 | grep -iE " error|error:" || true
   /lisa/mkrootfs.sh >/dev/null

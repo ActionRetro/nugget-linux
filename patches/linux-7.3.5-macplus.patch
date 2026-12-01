@@ -2600,10 +2600,10 @@ index 000000000..c0a1bb1f8
 +device_initcall(scc_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
-index 000000000..6f1eb025f
+index 000000000..9230ade7c
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/swap.c
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,348 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Swap on the Lisa: whole processes to the ProFile, as Unix did before
@@ -2819,33 +2819,46 @@ index 000000000..6f1eb025f
 +
 +bool lisa_swap_out_one(struct mm_struct *except)
 +{
-+	struct task_struct *p;
-+	struct mm_struct *best = NULL;
-+	unsigned long freed;
++	struct mm_struct *tried[8];
++	int ntried = 0, i;
 +
 +	if (!nslots)
 +		return false;
-+	rcu_read_lock();
-+	for_each_process(p) {
-+		struct mm_struct *mm = p->mm;
-+		struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++	/* the least recently run that can go; if it can't (a lock taken, a
++	 * region shared), the next */
++	while (ntried < (int)ARRAY_SIZE(tried)) {
++		struct task_struct *p;
++		struct mm_struct *best = NULL;
++		unsigned long freed;
 +
-+		if (!w || w->swapped || mm == except || mm == current->mm ||
-+		    (p->flags & PF_KTHREAD))
-+			continue;
-+		if (!all_asleep(mm))
-+			continue;
-+		if (!best || time_before(w->last_run, best->context.lisa->last_run))
-+			best = mm;
++		rcu_read_lock();
++		for_each_process(p) {
++			struct mm_struct *mm = p->mm;
++			struct lisa_windows *w = mm ? mm->context.lisa : NULL;
++
++			if (!w || w->swapped || mm == except || mm == current->mm ||
++			    (p->flags & PF_KTHREAD))
++				continue;
++			for (i = 0; i < ntried && tried[i] != mm; i++)
++				;
++			if (i < ntried || !all_asleep(mm))
++				continue;
++			if (!best || time_before(w->last_run, best->context.lisa->last_run))
++				best = mm;
++		}
++		if (best)
++			mmgrab(best);
++		rcu_read_unlock();
++		if (!best)
++			break;
++		freed = swap_out_mm(best);
++		mmdrop(best);
++		if (freed)
++			return true;
++		tried[ntried++] = best;	/* (compared, not used: no reference) */
 +	}
-+	if (best)
-+		mmgrab(best);
-+	rcu_read_unlock();
-+	if (!best)
-+		return false;
-+	freed = swap_out_mm(best);
-+	mmdrop(best);
-+	return freed > 0;
++	pr_warn_ratelimited("swap: nothing could go out (%d tried)\n", ntried);
++	return false;
 +}
 +
 +/* current's memory back: from its own context, which may sleep */
@@ -11347,7 +11360,7 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..672ba85c0 100644
+index 8714425ff..5563e24a8 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -3183,6 +3183,90 @@ int __isolate_free_page(struct page *page, unsigned int order)
@@ -11441,7 +11454,7 @@ index 8714425ff..672ba85c0 100644
  /**
   * __putback_isolated_page - Return a now-isolated page back where we got it
   * @page: Page that was isolated
-@@ -6773,6 +6857,15 @@ void calculate_min_free_kbytes(void)
+@@ -6773,6 +6857,24 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  
@@ -11451,7 +11464,16 @@ index 8714425ff..672ba85c0 100644
 +	 * tenth of it in reserve and had kswapd reclaiming (to no end, with
 +	 * no swap) whenever less than ~200 KB was free.
 +	 */
++#ifdef CONFIG_LISA
++	/*
++	 * The Lisa: ~550 KB to share. 48 KB kept back was a tenth of it, and
++	 * a program asking for its memory (alloc_pages_run checks the
++	 * minimum) failed with that much free.
++	 */
++	min_free_kbytes = 16;
++#else
 +	min_free_kbytes = 48;
++#endif
 +	return;
 +#endif
  	if (new_min_free_kbytes > user_min_free_kbytes)
