@@ -337,6 +337,15 @@ static void put_bits(int x, int y, u16 v, int n, int how)
 }
 
 /* a bitmap of w by h, rows of (w + 15) / 16 words */
+static void blit_s(int x, int y, int w, int h, const u16 *bits, int words, int how)
+{
+	int r, c;
+
+	for (r = 0; r < h; r++)
+		for (c = 0; c < (w + 15) / 16; c++)
+			put_bits(x + 16 * c, y + r, bits[r * words + c], min(16, w - 16 * c), how);
+}
+
 static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 {
 	int r, c, words = (w + 15) / 16;
@@ -947,7 +956,8 @@ static int app_icon(const char *name)
 #define CXGROW		16
 #define MAXWIN		10
 
-enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32 };
+enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
+       WF_LIVEALL = 64 };	/* LIVEALL: its live tile's all its own (no label) */
 
 struct win;
 struct win_ops {
@@ -1106,12 +1116,15 @@ static void draw_tile(struct win *w)
 	rect(t.x0, t.y0, TILE, TILE, BLACK);
 	fill(t.x0 + TILE - 2, t.y0 + 1, t.x0 + TILE - 1, t.y0 + TILE - 1, BLACK);
 	fill(t.x0 + 1, t.y0 + TILE - 2, t.x0 + TILE - 1, t.y0 + TILE - 1, BLACK);
-	draw_icon(t.x0 + (TILE - 32) / 2, t.y0 + 3, w->icon, 0, 1);
+	/* (a live tile: its program's picture, not the icon under it) */
+	if (!(w->flags & WF_LIVE))
+		draw_icon(t.x0 + (TILE - 32) / 2, t.y0 + 3, w->icon, 0, 1);
 	if (n > (TILE - 6) / FW)
 		n = (TILE - 6) / FW;
 	memcpy(lab, w->title, n);
 	lw = n * FW;
-	ftext(t.x0 + (TILE - 1 - lw) / 2, t.y0 + 36, lab, n);
+	if (!(w->flags & WF_LIVEALL))
+		ftext(t.x0 + (TILE - 1 - lw) / 2, t.y0 + 36, lab, n);
 	if ((w->flags & WF_LIVE) && w->ops->tile)
 		w->ops->tile(w, t.x0, t.y0);
 	if (tile_held == w->tile)
@@ -1553,6 +1566,20 @@ static void win_raise(struct win *w)
 
 static void close_gaps(void);
 
+/* a window gone, nothing drawn (the caller draws what it uncovered) */
+static void win_remove(struct win *w)
+{
+	int i = win_index(w);
+
+	if (i == nwins)
+		return;
+	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
+	nwins--;
+	if (w->ops->close)
+		w->ops->close(w);
+	free(w);
+}
+
 static void win_close(struct win *w)
 {
 	struct rect r = w->tile ? tile_rect(w->tile - 1) : w_outer(w);
@@ -1631,6 +1658,65 @@ static void restore_tile(struct win *w)
 			repaint(w_title(wins[i]));
 }
 
+/* r, less what's in n: drawn again (up to four pieces) */
+static void repaint_minus(struct rect r, struct rect n)
+{
+	struct rect a = r_and(r, n);
+
+	if (r_empty(a)) {
+		repaint(r);
+		return;
+	}
+	if (r.y0 < a.y0)
+		repaint(R(r.x0, r.y0, r.x1, a.y0));
+	if (a.y1 < r.y1)
+		repaint(R(r.x0, a.y1, r.x1, r.y1));
+	if (r.x0 < a.x0)
+		repaint(R(r.x0, a.y0, a.x0, a.y1));
+	if (a.x1 < r.x1)
+		repaint(R(a.x1, a.y0, r.x1, a.y1));
+}
+
+static int w_clear(struct win *w);
+
+/*
+ * A window to x, y (its content's corner; x on a byte, as it was). In
+ * front and showing whole, before and after, its pixels are copied there
+ * (whole bytes: x moves by 8s) and only what it uncovered is drawn again,
+ * and the bits of bytes beside it the copy brought along. Drawing all of
+ * it again took the Lisa a long time.
+ */
+static void move_window(struct win *w, int x, int y)
+{
+	struct rect was = w_outer(w), now;
+	int dx = x - w->x, dy = y - w->y, row, b0, b1, ok_;
+
+	ok_ = w == front() && w_clear(w) && was.x0 >= 0 && was.x1 <= SW && was.y0 >= MBH &&
+	      was.y1 <= SH && !(dx & 7);
+	w->x = x;
+	w->y = y;
+	now = w_outer(w);
+	if (!ok_ || now.x0 < 0 || now.x1 > SW || now.y0 < MBH || now.y1 > SH) {
+		repaint(was);
+		repaint(now);
+		return;
+	}
+	ptr_hide_r(R(min(was.x0, now.x0), min(was.y0, now.y0), max(was.x1, now.x1),
+		     max(was.y1, now.y1)));
+	b0 = was.x0 >> 3;
+	b1 = (was.x1 + 7) >> 3;
+	if (dy > 0)
+		for (row = was.y1 - 1; row >= was.y0; row--)
+			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
+	else
+		for (row = was.y0; row < was.y1; row++)
+			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
+	repaint_minus(was, now);
+	/* (the bytes either side: what was beside it came too) */
+	repaint(R(now.x0 & ~7, now.y0, now.x0, now.y1));
+	repaint(R(now.x1, now.y0, (now.x1 + 7) & ~7, now.y1));
+}
+
 /* a menu open, or an outline up: drawing waits */
 static struct win *dragging, *sizing;
 
@@ -1650,6 +1736,50 @@ static void win_redraw(struct win *w)
 		return;
 	}
 	repaint(w_content(w));
+}
+
+/*
+ * A live window's (or tile's) picture, as it changes (NugMon's, Eyes'):
+ * drawn straight over what's there, only the parts that change, when
+ * nothing's in front of it (live_update tells its drawing so); else
+ * through repaint. Each change was the desktop under it, the window's
+ * white, then its picture: on the Lisa, all of them seen in turn.
+ */
+static int live_update;
+
+static int tile_clear(struct win *w)
+{
+	struct rect t = tile_rect(w->tile - 1);
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (!wins[i]->tile && !r_empty(r_and(t, w_outer(wins[i]))))
+			return 0;
+	return 1;
+}
+
+static int w_clear(struct win *w);
+
+static void live_redraw(struct win *w)
+{
+	struct rect r, old = clip;
+
+	if (quiet())
+		return;
+	if (w->tile ? !(w->flags & WF_LIVE) || !tile_clear(w) : !w_clear(w)) {
+		win_redraw(w);
+		return;
+	}
+	r = w->tile ? tile_rect(w->tile - 1) : w_content(w);
+	ptr_hide_r(r);
+	clip = r;
+	live_update = 1;
+	if (w->tile)
+		w->ops->tile(w, r.x0, r.y0);
+	else
+		w->ops->draw(w, r);
+	live_update = 0;
+	clip = old;
 }
 
 static struct win *new_win(int w, int h, const char *title, const struct win_ops *ops)
@@ -2481,10 +2611,11 @@ static void mon_graph(struct mon *m, int x, int y, int w, int h)
 {
 	int i;
 
-	fill(x, y, x + w, y + h, WHITE);
+	/* each column: its white, then its black (no white over it all first) */
 	for (i = 0; i < w; i++) {
 		int n = (m->hist[GW - w + i] * h + 50) / 100;
 
+		fill(x + i, y, x + i + 1, y + h - n, WHITE);
 		if (n)
 			fill(x + i, y + h - n, x + i + 1, y + h, BLACK);
 	}
@@ -2496,8 +2627,8 @@ static void mon_line(int x, int y, const char *label, unsigned long v, const cha
 
 	p = put_num(p, v, 0);
 	put_str(p, unit);
-	fill(x, y, x + MON_W - 8, y + FH, WHITE);
-	ftext(x, y, s, strlen(s));
+	ftext(x, y, s, strlen(s));		/* (its cells white behind it) */
+	fill(x + strlen(s) * FW, y, x + MON_W - 8, y + FH, WHITE);
 }
 
 static void mon_draw(struct win *w, struct rect r)
@@ -2505,7 +2636,8 @@ static void mon_draw(struct win *w, struct rect r)
 	struct mon *m = w->data;
 	int x = w->x, y = w->y + 3, bw;
 
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	if (!live_update)
+		fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	mon_line(x + 4, y, "CPU ", m->cpu, "%");
 	y += FH;
 	rect(x + 3, y - 1, GW + 2, GH + 2, BLACK);
@@ -2516,6 +2648,7 @@ static void mon_draw(struct win *w, struct rect r)
 	bw = m->total_k ? (int)((long)(MON_W - 10) * (m->total_k - m->free_k) / m->total_k) : 0;
 	rect(x + 4, y, MON_W - 8, 8, BLACK);
 	fill(x + 5, y + 1, x + 5 + bw, y + 7, BLACK);
+	fill(x + 5 + bw, y + 1, x + MON_W - 5, y + 7, WHITE);
 	y += 11;
 	mon_line(x + 4, y, "Block ", m->block_k, "K");
 #ifndef MACPLUS
@@ -2533,11 +2666,16 @@ static void mon_tile(struct win *w, int x, int y)
 
 	*p++ = '%';
 	*p = 0;
-	fill(x + 1, y + 1, x + 50, y + 50, WHITE);
-	rect(x + 5, y + 4, 42, 27, BLACK);
+	if (!live_update) {
+		fill(x + 1, y + 1, x + 50, y + 50, WHITE);
+		rect(x + 5, y + 4, 42, 27, BLACK);
+	}
 	mon_graph(m, x + 6, y + 5, 40, 25);
 	tw = strlen(s) * FW;
+	/* the label, and white either side of it (it may be shorter now) */
+	fill(x + 1, y + 35, x + (51 - tw) / 2, y + 35 + FH, WHITE);
 	ftext(x + (51 - tw) / 2, y + 35, s, strlen(s));
+	fill(x + (51 - tw) / 2 + tw, y + 35, x + 50, y + 35 + FH, WHITE);
 }
 
 static void mon_tick(struct win *w)
@@ -2548,7 +2686,7 @@ static void mon_tick(struct win *w)
 		return;
 	m->at = now_ms();
 	mon_sample(m);
-	win_redraw(w);
+	live_redraw(w);
 }
 
 static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_tick,
@@ -2571,7 +2709,7 @@ static void nugmon(void)
 	mon_sample(m);
 	m->at = now_ms();
 	w->data = m;
-	w->flags = WF_LIVE;
+	w->flags = WF_LIVE | WF_LIVEALL;
 	/* the top left, a little in from the corner */
 	w->x = 8;
 	w->y = MBH + 6 + TOP;
@@ -2655,7 +2793,8 @@ static void draw_eyes(struct eyepair *e, int sx, int sy)
 				if (x * x + y * y <= e->pr * e->pr + 1 && cx + x >= 0 && cx + x < 32 &&
 				    cy + y >= 0 && cy + y < e->eh)
 					eye_dot(bits, cx + x, cy + y);
-		blit(sx + e->x0 + i * (e->ew + e->gap), sy + e->y0, e->ew, e->eh, bits, P_COPY);
+		/* (its rows two words, whatever its width) */
+		blit_s(sx + e->x0 + i * (e->ew + e->gap), sy + e->y0, e->ew, e->eh, bits, 2, P_COPY);
 	}
 }
 
@@ -2679,7 +2818,8 @@ static void eyes_draw(struct win *w, struct rect r)
 {
 	struct eyes *e = w->data;
 
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	if (!live_update)
+		fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	eyes_aim(&e->big, w->x, w->y);
 	draw_eyes(&e->big, w->x, w->y);
 }
@@ -2688,7 +2828,8 @@ static void eyes_tile(struct win *w, int x, int y)
 {
 	struct eyes *e = w->data;
 
-	fill(x + 1, y + 1, x + 50, y + 34, WHITE);
+	if (!live_update)
+		fill(x + 1, y + 1, x + 50, y + 34, WHITE);
 	eyes_aim(&e->small, x, y);
 	draw_eyes(&e->small, x, y);
 }
@@ -2706,9 +2847,9 @@ static void eyes_tick(struct win *w)
 	if (w->tile) {
 		t = tile_rect(w->tile - 1);
 		if (eyes_aim(&e->small, t.x0, t.y0))
-			win_redraw(w);
+			live_redraw(w);
 	} else if (eyes_aim(&e->big, w->x, w->y))
-		win_redraw(w);
+		live_redraw(w);
 }
 
 static const struct win_ops eyes_ops = { eyes_draw, NULL, plain_close, NULL, eyes_tick,
@@ -3060,6 +3201,15 @@ static const struct app *builtin(const char *name)
 	return NULL;
 }
 
+/* is it us, by a link or under another name? (run, it'd take the screen) */
+static int is_nugdesk(const char *path)
+{
+	struct stat a, b;
+
+	return stat(path, &a) == 0 && stat("/bin/nugdesk", &b) == 0 && a.st_ino == b.st_ino &&
+	       a.st_dev == b.st_dev;
+}
+
 static void open_item(struct win *w, int i)
 {
 	struct folder *f = w->data;
@@ -3075,7 +3225,13 @@ static void open_item(struct win *w, int i)
 	else if (it->kind == K_APP) {
 		if ((a = builtin(it->name)))
 			a->run();
-		else if (strcmp(it->name, "nugdesk") && strcmp(it->name, "desktop"))
+		else if (is_nugdesk(full)) {	/* (another of us: never) */
+			char m[80];
+
+			m[0] = 0;
+			cat(m, sizeof(m), "\"", it->name, "\" isn't part of this desktop.", (char *)0);
+			alert(m, "OK", NULL, NULL);
+		} else
 			run_in_terminal("", full, it->name);
 	} else if (it->kind == K_TEXT)
 #ifdef EDITOR
@@ -3892,21 +4048,55 @@ static void drag_moved(void)
 }
 
 /* the steps of a drop, as the answers come */
+/*
+ * After a copy, move or delete: the folders it changed read again, then
+ * the Wait box gone and they drawn, once (the box going drew what was
+ * under it, then each folder drew itself again, and the folder copied
+ * from, which a copy doesn't change)
+ */
+static void after_change(int vol, int vol2)
+{
+	struct rect bb = R(SW, SH, 0, 0);
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &folder_ops) {
+			struct folder *f = wins[i]->data;
+
+			if (f->vol != vol && f->vol != vol2)
+				continue;
+			f->n = 0;
+			f->sel = -1;
+			folder_load(f);
+			clamp_scroll(wins[i]);
+			if (!wins[i]->tile) {
+				struct rect c = w_content(wins[i]);
+
+				bb = R(min(bb.x0, c.x0), min(bb.y0, c.y0), max(bb.x1, c.x1), max(bb.y1, c.y1));
+			}
+		}
+	if (dp.wait) {
+		struct rect o = w_outer(dp.wait);
+
+		win_remove(dp.wait);
+		dp.wait = NULL;
+		bb = R(min(bb.x0, o.x0), min(bb.y0, o.y0), max(bb.x1, o.x1), max(bb.y1, o.y1));
+	}
+	if (!r_empty(bb))
+		repaint(bb);
+}
+
 static void drop_end(int ok_, const char *verb)
 {
 	char m[80];
 
-	if (dp.wait)
-		win_close(dp.wait);
-	dp.wait = NULL;
+	/* (a copy changes only where it went) */
+	after_change(dp.tvol, !strcmp(verb, "copied") ? dp.tvol : dp.fvol);
 	if (!ok_) {
 		m[0] = 0;
 		cat(m, sizeof(m), "It couldn't be ", verb, ".\nIs the disk full or locked?", (char *)0);
 		alert(m, "OK", NULL, NULL);
 	}
-	refresh_vol(dp.tvol);
-	if (dp.fvol != dp.tvol)
-		refresh_vol(dp.fvol);
 }
 
 static void copied_job(int ok_) { drop_end(ok_, "copied"); }
@@ -3954,12 +4144,9 @@ static void do_op(void)
 
 static void deleted_end(int ok_)
 {
-	if (dp.wait)
-		win_close(dp.wait);
-	dp.wait = NULL;
+	after_change(dp.fvol, dp.fvol);
 	if (!ok_)
 		alert("It couldn't all be deleted.", "OK", NULL, NULL);
-	refresh_vol(dp.fvol);
 }
 
 static void deleted_job(int ok_) { deleted_end(ok_); }
@@ -4082,10 +4269,17 @@ static void do_drop(void)
 			      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
 			return;
 		}
-		if (dp.kind == K_FOLDER)
-			alert("Delete this folder and everything in it?", "Cancel", "Delete", trash_ok);
-		else
-			trash_ok(1);
+		{
+			char q[120];
+
+			q[0] = 0;
+			if (dp.kind == K_FOLDER)
+				cat(q, sizeof(q), "Permanently delete the folder \"", dp.name,
+				    "\"\nand everything in it?", (char *)0);
+			else
+				cat(q, sizeof(q), "Permanently delete \"", dp.name, "\"?", (char *)0);
+			alert(q, "Cancel", "Delete", trash_ok);
+		}
 		return;
 	}
 	/* the folder it goes in: one in a window, the window's, or a disk's */
@@ -11050,6 +11244,13 @@ static struct rect grow_box(struct win *w)
 	return R(o.x1 - 1 - CXGROW, o.y1 - 1 - CYGROW, o.x1 - 1, o.y1 - 1);
 }
 
+/* a double click's time: the Lisa, slower, may come to the second late */
+#ifdef MACPLUS
+#define DBL_MS	500
+#else
+#define DBL_MS	800
+#endif
+
 /* a second click soon after one, at the same place, on the same thing */
 static int double_click(void *on, int ms)
 {
@@ -11107,7 +11308,7 @@ static void mouse_down(void)
 		if (w->flags & WF_PLAIN)
 			return;
 		if (r_in(w_content(w), mx, my)) {
-			click_dbl = double_click(w, 600);
+			click_dbl = double_click(w, DBL_MS + 100);
 			if (w->ops->click)
 				w->ops->click(w, mx - w->x, my - w->y, click_dbl);
 			return;
@@ -11129,7 +11330,7 @@ static void mouse_down(void)
 			return;
 		}
 		if (my < w->y) {			/* the caption */
-			if (double_click(&w->title, 500)) {
+			if (double_click(&w->title, DBL_MS)) {
 				minimize(w);
 				return;
 			}
@@ -11152,7 +11353,7 @@ static void mouse_down(void)
 			repaint(tile_rect(tile_held - 1));
 			return;
 		}
-	desk_click(double_click(NULL, 700));
+	desk_click(double_click(NULL, DBL_MS + 200));
 }
 
 static void mouse_moved(void)
@@ -11227,13 +11428,8 @@ static void mouse_up(void)
 		dragging = NULL;
 		/* its content's left on a byte */
 		drag_x = ((drag_x + 1 + 4) & ~7) - 1;
-		if (drag_x != was.x0 || drag_y != was.y0) {
-			w->x = drag_x + 1;
-			w->y = drag_y + TOP;
-			repaint(was);
-			repaint(w_outer(w));
-		} else
-			repaint(was);
+		if (drag_x != was.x0 || drag_y != was.y0)
+			move_window(w, drag_x + 1, drag_y + TOP);
 	} else if (sizing) {
 		struct win *w = sizing;
 		struct rect was = w_outer(w);
@@ -11477,6 +11673,24 @@ int main(void)
 	int mn = 0;
 	char *sc = getenv("NUGDESK_SCRIPT");
 
+	/* one desktop at a time (a second would draw over the first, its
+	 * own pointer too) */
+	{
+		char *p = slurp("/tmp/.nugdesk"), b[16];
+		int fd;
+
+		if (*p && kill((pid_t)pnum(&p), 0) == 0) {
+			say("nugdesk: the desktop is running already\n");
+			return 1;
+		}
+		p = put_num(b, getpid(), 0);
+		*p++ = '\n';
+		fd = open("/tmp/.nugdesk", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) {
+			write(fd, b, p - b);
+			close(fd);
+		}
+	}
 	fbfd = open("/dev/fb0", O_RDWR);
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix)) {
 		say("nugdesk: no screen (/dev/fb0)\n");
@@ -11647,6 +11861,7 @@ int main(void)
 	hfsd_stop();		/* (the floppies' changes out) */
 #endif
 	restore();
+	unlink("/tmp/.nugdesk");
 #ifdef MACPLUS
 	if (after_quit)		/* (Close Desktop, in NuggetInstall) */
 		execl("/bin/sh", "sh", "-c", after_quit, (char *)0);
