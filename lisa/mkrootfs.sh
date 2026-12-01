@@ -8,12 +8,35 @@ R=$W/rootfs-lisa
 rm -rf $R && cp -a $W/rootfs $R
 cd $R/bin
 for f in fdcopy nuggetinstall askfirst evtest; do rm -f $f; done
+# BusyBox: the Lisa's own (busybox-lisa.frag: the Plus's, less the network
+# code mount's CIFS brought, mount's labels, and eject), built from the
+# Plus's tree (build-userland.sh's: patched), kept between builds
+CROSS=m68k-macplus-uclinux-uclibc-
+FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
+B=$W/busybox-lisa
+FRAGS="/userland/busybox-nommu-base.config /userland/macplus.frag /lisa/busybox-lisa.frag"
+sum=$(cat $FRAGS $W/busybox/busybox-*/busybox_unstripped | md5sum)
+if [ "$(cat $B/stamp 2>/dev/null)" != "$sum" ] || [ ! -f $B/busybox_unstripped ]; then
+  rm -rf $B && cp -a $W/busybox/busybox-* $B && cd $B
+  make ARCH=m68k CROSS_COMPILE=$CROSS clean >/dev/null
+  /src/linux/scripts/kconfig/merge_config.sh -m -Q -O . $FRAGS >/dev/null
+  yes "" | make ARCH=m68k CROSS_COMPILE=$CROSS oldconfig >/dev/null
+  make ARCH=m68k CROSS_COMPILE=$CROSS -j$(nproc) busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
+  $FLTHDR -s 10240 busybox_unstripped >/dev/null
+  echo "$sum" > stamp
+fi
+cd $R
+find . -type l -lname /bin/busybox -delete	# (the Plus's applets' links)
+cp $B/busybox_unstripped bin/busybox
+while read -r p; do
+  case "$p" in ""|/bin/busybox) continue;; esac
+  mkdir -p ".${p%/*}"; ln -sf /bin/busybox ".$p"
+done < $B/busybox.links
+cd $R/bin
 # (and the Plus's test tools, if its last build had them: TOOLS=1)
 for t in /userland/tools/*.c; do rm -f "$(basename "$t" .c)"; done
 # fetch: the Lisa's (-DLISA: its picture, screen, clock and ProFile), built
 # as build-userland.sh builds the Plus's
-CROSS=m68k-macplus-uclinux-uclibc-
-FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
 ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch /userland/fetch.c

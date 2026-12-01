@@ -671,3 +671,23 @@ program.
   `test/pfs-check.py IMAGE` shows the tree and the log from the image.
 - mklisa.py writes every block of nugget-lisa.image: a new image put on
   the ESProFile replaces the files on it (`pfs get` them out first).
+
+## The Lisa's own BusyBox (2026-12-01)
+
+mkrootfs.sh builds it (in $W/busybox-lisa, from build-userland.sh's
+patched tree, again only when a config or the Plus's BusyBox changes):
+the Plus's config plus `busybox-lisa.frag`. 329640 -> 291044 bytes, ~39
+KB of the root (RAM, for good):
+
+- mount went: its NFS fallback (mount host:/dir, built in even with NFS
+  and CIFS off) called libbb's xconnect, which brought the C library's
+  getaddrinfo, DNS, getifaddrs and sockets. With no block devices mount had
+  only /proc and ramfs to mount, which nuginit does itself.
+- mount's labels (volume_id's FAT, NTFS, UDF, HFS readers), CIFS, eject.
+
+Measured from busybox_unstripped.map (each object's sections): of 333 KB,
+the C library 129 (regex alone 33: sed, grep, expr, vi's search), libbb
+60, hush 34; the applets themselves ~105. Moving applets to the ProFile
+(as programs of their own) would free their code and regex (~50-65 KB),
+but such a program needs its code in RAM in one piece while it runs, and
+the largest free piece with the desktop up was 32 KB.
