@@ -79,6 +79,7 @@ typedef unsigned short GR_BITMAP;
 #include "font6x13.h"		/*  X's 6x13 from Microwindows) */
 #include "aboutlogo.h"		/* (desktop/: the About box's logo, 64x64) */
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
+#include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
 #if !defined(MACPLUS) || !defined(SINGLE)
 #define DOUBLES	1		/* Doubles (the set's and the Lisa's) */
@@ -106,6 +107,9 @@ typedef unsigned short GR_BITMAP;
 #endif
 
 static u8 *fb;
+/* what's drawn on: the screen, or an app's window's picture (fb pointed
+ * at it; apps of their own) */
+static int stride = STRIDE, surf_w = SW;
 
 /* (no stdio: uClibc's printf and time zones are a good part of a program
  * here, and every KB of the root is RAM) */
@@ -191,7 +195,7 @@ struct win;
 static void open_menu_at(struct win *owner, int which);
 
 /* pipes from helpers, watched in the main loop: fd and what reads it */
-#define NWATCH	4
+#define NWATCH	8
 static struct { int fd; void (*read)(void); } watch[NWATCH];
 
 static void fd_watch(int fd, void (*rd)(void))
@@ -264,7 +268,7 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 	if (r_empty(r))
 		return;
 	for (y = r.y0; y < r.y1; y++) {
-		u8 *row = fb + y * STRIDE, v;
+		u8 *row = fb + y * stride, v;
 		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, b;
 		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 
@@ -332,9 +336,9 @@ static void put_bits(int x, int y, u16 v, int n, int how)
 		int bx = (x >> 3) + b;
 		u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b), *p;
 
-		if (!bm || bx < 0 || bx >= STRIDE)
+		if (!bm || bx < 0 || bx >= stride)
 			continue;
-		p = fb + y * STRIDE + bx;
+		p = fb + y * stride + bx;
 		switch (how) {
 		case P_COPY: *p = (*p & ~bm) | (bv & bm); break;
 		case P_SET: *p |= bm; break;
@@ -516,16 +520,35 @@ static int str_w(const char *s) { return text_w(s, strlen(s)); }
  * glyphs' own pixels: the ground's what's there) */
 static void text_n(int x, int y, const char *s, int n, int color)
 {
-	int w = text_w(s, n);
+	int w = text_w(s, n), r0, r1;
 
+	/* (cut by the clip's side: the glyphs wholly showing through the fast
+	 * way below, the one or two cut, slowly) */
+	r0 = max(0, clip.y0 - y);
+	r1 = min(font_h, clip.y1 - y);
+	if (r0 >= r1 || x >= clip.x1 || x + w + 16 <= clip.x0)
+		return;
+	if ((x < clip.x0 || x < 0 || x + w > clip.x1) && n > 1) {
+		int k = 0, gx = x;
+		const char *p = s;
+
+		/* (one glyph at a time: each as the whole string would be) */
+		for (; k < n && *p; k++, p++) {
+			int cw = sf_w[ch_index(*p)];
+
+			if (gx + cw > clip.x0 - 16 && gx < clip.x1)
+				text_n(gx, y, p, 1, color);
+			gx += cw;
+		}
+		return;
+	}
 	/* all of it showing (nearly always): a row of the whole string at a
 	 * time, the glyphs' bits gathered and put a byte at a time */
-	if (x >= clip.x0 && x >= 0 && x + w + 16 <= SW && x + w <= clip.x1 &&
-	    y >= clip.y0 && y + font_h <= clip.y1) {
+	if (x >= clip.x0 && x >= 0 && x + w + 16 <= surf_w && x + w <= clip.x1) {
 		int r;
 
-		for (r = 0; r < font_h; r++) {
-			u8 *row = fb + (y + r) * STRIDE + (x >> 3);
+		for (r = r0; r < r1; r++) {
+			u8 *row = fb + (y + r) * stride + (x >> 3);
 			unsigned long acc = 0;
 			int nb = x & 7, k;
 			const char *p = s;
@@ -594,20 +617,69 @@ static void glyph(int x, int y, u8 c, int inv)
  * all of it shows, each scanline of the row gathered and put a byte at a
  * time (a glyph at a time was most of a terminal's or NugEdit's drawing)
  */
+/* a cell's glyph in font6x13 (a space for what it hasn't) */
+static int cell_glyph(char ch)
+{
+	u8 c = ch;
+
+	return c < 32 || c > 126 ? 0 : c - 32;
+}
+
 static void frow(int x, int y, const char *t, int n, int inv)
 {
-	int r, k;
+	int r, k, r0, r1, k0, k1, cx0, cx1;
 
 	if (n <= 0)
 		return;
-	if (x < clip.x0 || x < 0 || x + n * FW > clip.x1 || x + n * FW > SW ||
-	    y < clip.y0 || y + FH > clip.y1) {
-		for (k = 0; k < n; k++)
-			glyph(x + k * FW, y, t[k], inv);
+	/* (clipped: the scanlines showing, and the cells wholly showing
+	 * gathered as below; only a cell cut by the clip's side, slowly) */
+	r0 = max(0, clip.y0 - y);
+	r1 = min(FH, clip.y1 - y);
+	cx0 = max(clip.x0, 0);
+	cx1 = min(clip.x1, surf_w);
+	if (r0 >= r1 || x >= cx1 || x + n * FW <= cx0)
 		return;
+	k0 = x >= cx0 ? 0 : (cx0 - x + FW - 1) / FW;
+	k1 = x + n * FW <= cx1 ? n : (cx1 - x) / FW;
+	if (k0 > 0)
+		glyph(x + (k0 - 1) * FW, y, t[k0 - 1], inv);
+	if (k1 < n && k1 >= k0)
+		glyph(x + k1 * FW, y, t[k1], inv);
+	if (k1 <= k0)
+		return;
+	x += k0 * FW;
+	t += k0;
+	n = k1 - k0;
+	/* on a byte (a terminal's rows are): four cells are three bytes, put
+	 * as they are, a group of four at a time down its scanlines */
+	if (!(x & 7) && n >= 4) {
+		u8 im = inv ? 0xff : 0, *col = fb + (y + r0) * stride + (x >> 3);
+		int m = n & ~3;
+
+		for (k = 0; k < m; k += 4, col += 3) {
+			const u8 *a = font6x13 + FH * cell_glyph(t[k]) + r0;
+			const u8 *b = font6x13 + FH * cell_glyph(t[k + 1]) + r0;
+			const u8 *c = font6x13 + FH * cell_glyph(t[k + 2]) + r0;
+			const u8 *d = font6x13 + FH * cell_glyph(t[k + 3]) + r0;
+			u8 *p = col;
+
+			for (r = r0; r < r1; r++, p += stride) {
+				u8 g0 = (*a++ ^ im) & 0xfc, g1 = (*b++ ^ im) & 0xfc;
+				u8 g2 = (*c++ ^ im) & 0xfc, g3 = (*d++ ^ im) & 0xfc;
+
+				p[0] = g0 | g1 >> 6;
+				p[1] = g1 << 2 | g2 >> 4;
+				p[2] = g2 << 4 | g3 >> 2;
+			}
+		}
+		x += m * FW;
+		t += m;
+		n -= m;
 	}
-	for (r = 0; r < FH; r++) {
-		u8 *p = fb + (y + r) * STRIDE + (x >> 3);
+	if (n <= 0)
+		return;
+	for (r = r0; r < r1; r++) {
+		u8 *p = fb + (y + r) * stride + (x >> 3);
 		int nb = x & 7;
 		unsigned long acc = nb ? (unsigned long)(*p & (0xff << (8 - nb))) << 24 : 0;
 
@@ -1199,7 +1271,15 @@ static int drag_hl(void);
 #define MITEM_H		16
 #define NMENUS		4
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE };
+       A_COPY, A_PASTE, A_SDK };
+
+/* apps of their own (the SDK's, in /apps) */
+static void sdk_scan(void);
+static void sdk_run(int i);
+static int is_app_file(const char *path);
+static int app_launch(const char *path, const char *run);
+static char sdk_names[8][32];
+static int nsdk;
 
 struct mitem {
 	char label[32];
@@ -1298,6 +1378,9 @@ static void build_menu(int which)
 		for (i = 0; i < NAPPS; i++)
 			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
 				add_mitem(apps[i].name, A_APP, i, 1);
+		sdk_scan();
+		for (i = 0; i < nsdk; i++)
+			add_mitem(sdk_names[i], A_SDK, i, 1);
 	} else if (which == 2) {
 		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
 		static const char *const where[2] = { "Internal", "External" };
@@ -1723,19 +1806,21 @@ static void move_window(struct win *w, int x, int y)
 	w->x = x;
 	w->y = y;
 	now = w_outer(w);
-	if (!ok_ || now.x0 < 0 || now.x1 > SW || now.y0 < MBH || now.y1 > SH) {
-		repaint(was);
+	/* (moved down past the screen's bottom: the rows that land on it) */
+	if (!ok_ || now.x0 < 0 || now.x1 > SW || now.y0 < MBH) {
+		/* (the window once, then what it uncovered: each drawn once) */
 		repaint(now);
+		repaint_minus(was, now);
 		return;
 	}
 	ptr_hide_r(R(min(was.x0, now.x0), min(was.y0, now.y0), max(was.x1, now.x1),
-		     max(was.y1, now.y1)));
+		     min(SH, max(was.y1, now.y1))));
 	b0 = was.x0 >> 3;
 	b1 = (was.x1 + 7) >> 3;
-	if (dy > 0)
-		for (row = was.y1 - 1; row >= was.y0; row--)
+	if (dy > 0) {
+		for (row = min(was.y1, SH - dy) - 1; row >= was.y0; row--)
 			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
-	else
+	} else
 		for (row = was.y0; row < was.y1; row++)
 			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
 	repaint_minus(was, now);
@@ -3275,7 +3360,9 @@ static void open_item(struct win *w, int i)
 			m[0] = 0;
 			cat(m, sizeof(m), "\"", it->name, "\" isn't part of this desktop.", (char *)0);
 			alert(m, "OK", NULL, NULL);
-		} else
+		} else if (is_app_file(full))	/* (one of the SDK's) */
+			app_launch(full, NULL);
+		else
 			run_in_terminal("", full, it->name);
 	} else if (it->kind == K_TEXT)
 #ifdef EDITOR
@@ -3922,6 +4009,11 @@ static void ran(const char *a, int ctx)
 		return;
 	}
 	m[0] = 0;
+	if (is_app_file(run_path)) {	/* (one of the SDK's: its copy deleted as it ends) */
+		if (app_launch(run_path, run_path) < 0)
+			unlink(run_path);
+		return;
+	}
 	/* (deleted when its window closes: an rm here may find no room to start) */
 	cat(m, sizeof(m), run_path, "; echo; echo '(press Return)'; read x", (char *)0);
 	term_run = run_path;
@@ -11104,6 +11196,529 @@ static void network(void)
 }
 #endif
 
+/* ---- apps of their own: the SDK's (nugapp/, its wire nugapp/nugproto.h) ---- */
+
+/*
+ * A program built with the SDK runs as an app of the desktop's: started
+ * here with two pipes (fds 3 and 4), it asks for windows and sends drawing
+ * commands; each window keeps its picture here (1 bit a pixel, the
+ * window's size), the commands drawn into it with the desktop's own
+ * drawing (fb pointed at the picture), and what changed shown through
+ * repaint. So a window uncovered is drawn at once, without the app, and
+ * nothing here waits for it. The mouse and keys in its windows go to it.
+ */
+#define NAPPC	3
+
+struct appc {
+	pid_t pid;
+	int in, out;			/* its messages; ours to it */
+	int n;
+	char run[64];			/* a ProFile app's copy: deleted after */
+	u16 *buf;			/* NP_MAX bytes, while it runs (not in our
+					 * bss: nugdesk's data, bss and stack are
+					 * one block, kept under 32 KB) */
+};
+
+struct awin {
+	struct appc *c;
+	int id, pstride, down, lx, ly;
+	u8 *pic;
+	struct rect dirty;		/* changed: to be shown */
+};
+
+static struct appc appcs[NAPPC];
+
+static int is_app_file(const char *path)
+{
+	char t[8];
+	int fd = open(path, O_RDONLY), ok_ = 0;
+
+	if (fd < 0)
+		return 0;
+	if (lseek(fd, -8, SEEK_END) >= 0 && read(fd, t, 8) == 8)
+		ok_ = !memcmp(t, NP_TRAILER, 8);
+	close(fd);
+	return ok_;
+}
+
+static void app_send(struct appc *c, int op, int id, const short *f, int nf, const void *d, int len)
+{
+	u8 m[4 + 2 * 8 + 256];
+	int total = 4 + 2 * nf + len, i;
+
+	if (!c || c->out < 0 || total > (int)sizeof(m))
+		return;
+	m[0] = total >> 8;
+	m[1] = total;
+	m[2] = op;
+	m[3] = id;
+	for (i = 0; i < nf; i++) {
+		m[4 + 2 * i] = f[i] >> 8;
+		m[5 + 2 * i] = f[i];
+	}
+	memcpy(m + 4 + 2 * nf, d, len);
+	write(c->out, m, total);	/* (non-blocking: a full pipe drops it) */
+}
+
+/* its picture, onto the screen (r: within its content) */
+static void aw_draw(struct win *w, struct rect r)
+{
+	struct awin *a = w->data;
+	int y, b0 = (r.x0 - w->x) >> 3, b1 = (r.x1 - 1 - w->x) >> 3, b;
+	u8 m0 = 0xff >> ((r.x0 - w->x) & 7), m1 = 0xff << (7 - ((r.x1 - 1 - w->x) & 7));
+
+	if (r_empty(r))
+		return;
+	if (b0 == b1)
+		m0 &= m1;
+	for (y = r.y0; y < r.y1; y++) {
+		const u8 *s = a->pic + (y - w->y) * a->pstride;
+		u8 *d = fb + y * STRIDE + (w->x >> 3);
+
+		d[b0] = (d[b0] & ~m0) | (s[b0] & m0);
+		if (b0 != b1) {
+			for (b = b0 + 1; b < b1; b++)
+				d[b] = s[b];
+			d[b1] = (d[b1] & ~m1) | (s[b1] & m1);
+		}
+	}
+}
+
+static int aw_pic(struct win *w)
+{
+	struct awin *a = w->data;
+
+	free(a->pic);
+	a->pstride = (w->w + 7) >> 3;
+	a->pic = calloc(1, a->pstride * w->h);	/* (white) */
+	return a->pic ? 0 : -1;
+}
+
+static void aw_resized(struct win *w)
+{
+	struct awin *a = w->data;
+	short f[2] = { w->w, w->h };
+
+	aw_pic(w);
+	app_send(a->c, NE_SIZE, a->id, f, 2, NULL, 0);
+}
+
+static void aw_close(struct win *w)
+{
+	struct awin *a = w->data;
+
+	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
+	free(a->pic);
+	free(a);
+}
+
+static void aw_click(struct win *w, int x, int y, int dbl)
+{
+	struct awin *a = w->data;
+	short f[3] = { x, y, dbl ? 2 : 1 };
+
+	a->down = 1;
+	a->lx = x;
+	a->ly = y;
+	app_send(a->c, NE_DOWN, a->id, f, 3, NULL, 0);
+}
+
+static void aw_up(struct win *w, int x, int y)
+{
+	struct awin *a = w->data;
+	short f[2] = { mx - w->x, my - w->y };
+
+	if (!a->down)
+		return;
+	a->down = 0;
+	app_send(a->c, NE_UP, a->id, f, 2, NULL, 0);
+}
+
+static void aw_tick(struct win *w)
+{
+	struct awin *a = w->data;
+	short f[2] = { mx - w->x, my - w->y };
+
+	if (!a->down || (f[0] == a->lx && f[1] == a->ly))
+		return;
+	a->lx = f[0];
+	a->ly = f[1];
+	app_send(a->c, NE_DRAG, a->id, f, 2, NULL, 0);
+}
+
+static void aw_key(struct win *w, const char *s, int n)
+{
+	struct awin *a = w->data;
+
+	while (n > 0) {
+		int k = n > 32 ? 32 : n;
+
+		app_send(a->c, NE_KEY, a->id, NULL, 0, s, k);
+		s += k;
+		n -= k;
+	}
+}
+
+static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
+				       aw_up };
+
+static struct win *aw_find(struct appc *c, int id)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c &&
+		    ((struct awin *)wins[i]->data)->id == id)
+			return wins[i];
+	return NULL;
+}
+
+static int fld(const u8 *m, int i) { return (short)(m[4 + 2 * i] << 8 | m[5 + 2 * i]); }
+
+static void aw_open(struct appc *c, int id, const u8 *m, int len)
+{
+	struct win *w;
+	struct awin *a;
+	char t[32];
+	int n = len - 10, ww = fld(m, 0), hh = fld(m, 1);
+
+	if (id < 1 || id > NP_MAXWIN || aw_find(c, id) || nwins >= MAXWIN)
+		return;
+	if (n > 31)
+		n = 31;
+	memcpy(t, m + 10, n > 0 ? n : 0);
+	t[n > 0 ? n : 0] = 0;
+	ww = max(40, min(ww, SW - 4));
+	hh = max(20, min(hh, SH - MBH - TOP - 4));
+	w = new_win(ww, hh, t, &aw_ops);
+	a = calloc(1, sizeof(*a));
+	if (!w || !a) {
+		free(w);
+		free(a);
+		return;
+	}
+	a->c = c;
+	a->id = id;
+	a->dirty = R(0, 0, 0, 0);
+	w->data = a;
+	w->flags = WF_KEYS | (fld(m, 2) & 1 ? WF_GROW : 0);
+	w->minw = 60;
+	w->minh = 30;
+	if (aw_pic(w) < 0) {
+		free(a);
+		free(w);
+		return;
+	}
+	place(w);
+	win_add(w);
+}
+
+/* one command, drawn into the window's picture */
+static void aw_cmd(struct win *w, int op, const u8 *m, int len)
+{
+	struct awin *a = w->data;
+	u8 *ofb = fb;
+	int ost = stride, osw = surf_w;
+	struct rect oc = clip, ch = R(0, 0, 0, 0);
+
+	fb = a->pic;
+	stride = a->pstride;
+	surf_w = w->w;
+	clip = R(0, 0, w->w, w->h);
+	switch (op) {
+	case NP_FILL: {
+		int p = fld(m, 4);
+
+		ch = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
+		fill(ch.x0, ch.y0, ch.x1, ch.y1, p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : WHITE);
+		break;
+	}
+	case NP_TEXT: {
+		int x = fld(m, 0), y = fld(m, 1), font = fld(m, 2), col = fld(m, 3), n = len - 12;
+		const char *s = (const char *)m + 12;
+
+		if (n <= 0)
+			break;
+		if (font == 1) {
+			if (col >= 2)
+				frow(x, y, s, n, col == 3);
+			else
+				for (; n-- > 0; s++, x += FW) {
+					u8 c = *s < 32 || *s > 126 ? ' ' : *s;
+					int r;
+
+					for (r = 0; r < FH; r++)
+						put_bits(x, y + r, (u16)font6x13[FH * (c - 32) + r] << 8, FW,
+							 col ? P_SET : P_CLR);
+				}
+			ch = R(fld(m, 0), y, fld(m, 0) + FW * (len - 12), y + FH);
+		} else {
+			text_n(x, y, s, n, col ? BLACK : WHITE);
+			ch = R(x, y, x + text_w(s, n) + 16, y + font_h);
+		}
+		break;
+	}
+	case NP_BITS: {
+		int bw = fld(m, 2), bh = fld(m, 3), words = (bw + 15) / 16;
+
+		if (bw <= 0 || bh <= 0 || 14 + bh * words * 2 > len)
+			break;
+		ch = R(fld(m, 0), fld(m, 1), fld(m, 0) + bw, fld(m, 1) + bh);
+		blit(ch.x0, ch.y0, bw, bh, (const u16 *)(m + 14), fld(m, 4) & 3);
+		break;
+	}
+	case NP_SCROLL: {
+		struct rect r = r_and(R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3)), clip);
+		int dx = fld(m, 4) & ~7, dy = fld(m, 5), y, bx0, bx1;
+
+		/* the part of r that stays in r, moved */
+		struct rect s = r_and(R(r.x0 - dx, r.y0 - dy, r.x1 - dx, r.y1 - dy), r);
+
+		if (r_empty(s))
+			break;
+		bx0 = s.x0 >> 3;
+		bx1 = (s.x1 + 7) >> 3;
+		if (dy <= 0)
+			for (y = s.y0; y < s.y1; y++)
+				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, bx1 - bx0);
+		else
+			for (y = s.y1 - 1; y >= s.y0; y--)
+				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, bx1 - bx0);
+		ch = r;
+		break;
+	}
+	}
+	fb = ofb;
+	stride = ost;
+	surf_w = osw;
+	clip = oc;
+	ch = r_and(ch, R(0, 0, w->w, w->h));
+	if (r_empty(ch))
+		return;
+	a->dirty = r_empty(a->dirty) ? ch : R(min(a->dirty.x0, ch.x0), min(a->dirty.y0, ch.y0),
+					       max(a->dirty.x1, ch.x1), max(a->dirty.y1, ch.y1));
+}
+
+static void app_gone(struct appc *c)
+{
+	int i;
+
+	fd_unwatch(c->in);
+	close(c->in);
+	close(c->out);
+	c->in = c->out = -1;
+	for (i = nwins - 1; i >= 0; i--)
+		if (i < nwins && wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
+			((struct awin *)wins[i]->data)->c = NULL;
+			win_close(wins[i]);
+		}
+	if (c->run[0])
+		unlink(c->run);
+	c->run[0] = 0;
+	c->pid = 0;
+	free(c->buf);
+	c->buf = NULL;
+}
+
+static void app_read(struct appc *c)
+{
+	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i;
+	u8 *m = (u8 *)c->buf;
+
+	if (n <= 0) {
+		if (n < 0 && errno == EAGAIN)
+			return;
+		app_gone(c);
+		return;
+	}
+	c->n += n;
+	for (;;) {
+		int len = c->n >= 4 ? m[0] << 8 | m[1] : 0;
+		struct win *w;
+
+		if (c->n >= 4 && (len < 4 || len > NP_MAX)) {
+			c->n = 0;		/* (lost its place) */
+			break;
+		}
+		if (c->n < 4 || c->n < len)
+			break;
+		w = aw_find(c, m[3]);
+		switch (m[2]) {
+		case NP_OPEN:
+			aw_open(c, m[3], m, len);
+			break;
+		case NP_TITLE:
+			if (w) {
+				int k = min(len - 4, (int)sizeof(w->title) - 1);
+
+				memcpy(w->title, m + 4, k);
+				w->title[k] = 0;
+				if (!w->tile)
+					repaint(w_title(w));
+			}
+			break;
+		case NP_CLOSE:
+			if (w) {
+				((struct awin *)w->data)->c = NULL;	/* (not told) */
+				win_close(w);
+			}
+			break;
+		case NP_BEEP:
+			break;
+		default:
+			if (w)
+				aw_cmd(w, m[2], m, len);
+		}
+		/* (the next message to the buffer's start: its u16s aligned) */
+		memmove(m, m + len, c->n - len);
+		c->n -= len;
+	}
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
+			struct win *w = wins[i];
+			struct awin *a = w->data;
+
+			if (!r_empty(a->dirty) && !w->tile)
+				repaint(R(w->x + a->dirty.x0, w->y + a->dirty.y0, w->x + a->dirty.x1,
+					  w->y + a->dirty.y1));
+			a->dirty = R(0, 0, 0, 0);
+		}
+}
+
+static void app_read0(void) { app_read(&appcs[0]); }
+static void app_read1(void) { app_read(&appcs[1]); }
+static void app_read2(void) { app_read(&appcs[2]); }
+
+/* path started as an app (run: a copy to delete when it ends) */
+static int app_launch(const char *path, const char *run)
+{
+	static void (*const rd[NAPPC])(void) = { app_read0, app_read1, app_read2 };
+	struct appc *c = NULL;
+	int to[2], from[2], i;
+	short f[8];
+	u8 hello[16 + CH_COUNT];
+
+	for (i = 0; i < NAPPC && !c; i++)
+		if (!appcs[i].pid)
+			c = &appcs[i];
+	if (!c) {
+		alert("No more apps can be open.\nQuit one first.", "OK", NULL, NULL);
+		return -1;
+	}
+	i = c - appcs;
+	if (!c->buf && !(c->buf = malloc(NP_MAX)))
+		return -1;
+	if (pipe(to) < 0)
+		return -1;
+	if (pipe(from) < 0) {
+		close(to[0]);
+		close(to[1]);
+		return -1;
+	}
+	fcntl(to[0], F_SETFD, FD_CLOEXEC);
+	fcntl(to[1], F_SETFD, FD_CLOEXEC);
+	fcntl(from[0], F_SETFD, FD_CLOEXEC);
+	fcntl(from[1], F_SETFD, FD_CLOEXEC);
+	c->pid = vfork();
+	if (c->pid == 0) {
+		int nul = open("/dev/null", O_RDWR);
+
+		/* (out of the way of 3 and 4 first) */
+		int a = fcntl(to[0], F_DUPFD, 10), b = fcntl(from[1], F_DUPFD, 10);
+
+		dup2(a, NP_FROM);		/* (dup2: open across the exec) */
+		dup2(b, NP_TO);
+		close(a);
+		close(b);
+		if (nul >= 0) {
+			dup2(nul, 0);
+			dup2(nul, 1);
+			dup2(nul, 2);
+		}
+		execl(path, path, (char *)0);
+		_exit(127);
+	}
+	close(to[0]);
+	close(from[1]);
+	if (c->pid < 0) {
+		close(to[1]);
+		close(from[0]);
+		c->pid = 0;
+		return -1;
+	}
+	c->out = to[1];
+	c->in = from[0];
+	c->n = 0;
+	c->run[0] = 0;
+	if (run)
+		strncpy(c->run, run, sizeof(c->run) - 1);
+	fcntl(c->out, F_SETFD, FD_CLOEXEC);
+	fcntl(c->in, F_SETFD, FD_CLOEXEC);
+	fcntl(c->out, F_SETFL, O_NONBLOCK);
+	fcntl(c->in, F_SETFL, O_NONBLOCK);
+	fd_watch(c->in, rd[i]);
+	f[0] = SW;
+	f[1] = SH;
+	f[2] = font_h;
+	f[3] = font_asc;
+	f[4] = FW;
+	f[5] = FH;
+	f[6] = CH_FIRST;
+	f[7] = CH_COUNT;
+	memcpy(hello, sf_w, CH_COUNT);
+	app_send(c, NE_HELLO, 0, f, 8, hello, CH_COUNT);
+	return 0;
+}
+
+/* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
+#define NSDK	8
+
+static void sdk_scan(void)
+{
+	DIR *d = opendir("/apps");
+	struct dirent *de;
+	char p[80];
+	struct stat st;
+
+	nsdk = 0;
+	if (!d)
+		return;
+	while ((de = readdir(d)) && nsdk < NSDK) {
+		if (de->d_name[0] == '.' || strlen(de->d_name) > 31)
+			continue;
+		strcpy(p, "/apps/");
+		strcat(p, de->d_name);
+		if (lstat(p, &st) < 0 || !S_ISREG(st.st_mode) || !is_app_file(p))
+			continue;
+		strcpy(sdk_names[nsdk++], de->d_name);
+	}
+	closedir(d);
+}
+
+static void sdk_run(int i)
+{
+	char p[80];
+
+	if (i < 0 || i >= nsdk)
+		return;
+	strcpy(p, "/apps/");
+	strcat(p, sdk_names[i]);
+	app_launch(p, NULL);
+}
+
+/* at the end: the apps told (their pipes closed), and waited for a little */
+static void apps_stop(void)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if (appcs[i].pid > 0) {
+			kill(appcs[i].pid, SIGTERM);
+			if (appcs[i].run[0])
+				unlink(appcs[i].run);
+		}
+}
+
 /* ---- the desktop's icons: a click, a double click ---- */
 
 static void desk_click(int dbl)
@@ -11387,6 +12002,9 @@ static void do_mitem(int i)
 	case A_APP:
 		apps[m.arg].run();
 		break;
+	case A_SDK:
+		sdk_run(m.arg);
+		break;
 #ifdef MACDISK
 	case A_EJECT:
 		eject(m.arg);
@@ -11629,8 +12247,9 @@ static void mouse_up(void)
 			w->h = nh;
 			if (w->ops->resized)
 				w->ops->resized(w);
-			repaint(was);
+			/* (the window once, then only what it uncovered) */
 			repaint(w_outer(w));
+			repaint_minus(was, w_outer(w));
 		} else
 			repaint(was);
 	} else if (closing) {
@@ -12048,6 +12667,7 @@ int main(void)
 	}
 	while (nwins)
 		win_close(wins[nwins - 1]);
+	apps_stop();
 #ifdef MACDISK
 	hfsd_stop();		/* (the floppies' changes out) */
 #endif

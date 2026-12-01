@@ -22,7 +22,7 @@ docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e CROSS=m68k-macplus-uclinux-
 python3 -I lisa/mklisa.py lisa/build/boot.bin lisa/build/stage2.bin lisa/build/stream-linux.bin \
   lisa/build/nugget-lisa.dc42
 python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/stage2.bin \
-  lisa/build/image.bin lisa/build/nugget-lisa.image
+  lisa/build/image.bin lisa/build/nugget-lisa.image lisa/build/pfs/*
 head -c 512 /dev/zero > lisa/build/memtest-payload.bin
 python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/memtest.bin \
   lisa/build/memtest-payload.bin lisa/build/nugget-memtest.image

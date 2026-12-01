@@ -15,8 +15,14 @@ build number, its length), the rest from sector 1. Layout as in layout.h.
 A 5 MB ProFile image (for an ESProFile, as nugget-lisa.image: 9728 blocks of 532
 bytes, each its 20 tag bytes then its 512 of data), laid out the same: the
 ProFile boot block in block 0, stage 2 in 1-32, and from 33 the kernel and
-its ROMfs as they are (mkimage.sh's image.bin: S2_RAW, no unpacking). The
-rest of the disk is left empty.
+its ROMfs as they are (mkimage.sh's image.bin: S2_RAW, no unpacking).
+
+    mklisa.py --profile PFBOOT.bin STAGE2.bin IMAGE.bin OUT.image [FILE...]
+
+After the boot area, /dev/profile's: pfs's filesystem (pfs.c), named
+"ProFile", with the FILEs in its top folder (the desktop's apps that live
+there: Scribble...). The swap area, the disk's last 2048 blocks, is left
+empty.
 """
 import os
 import struct
@@ -53,26 +59,73 @@ def stage2(s2, len1, len2, build, flags=0):
     return s2
 
 
-def profile(boot, s2, stream, out):
+PF_SWAP = 2048   # the swap area (profile.c): the disk's last 1 MB
+PFS_END, PFS_RSV = 0xffff, 0xfffe
+
+
+def pfs(files):
+    """/dev/profile's blocks (profile.c: after the boot area, before the swap
+    area), as pfs.c's format would have them, files in the top folder."""
+    nb = PF_BLOCKS - BOOT_AREA
+    if nb >= 2 * PF_SWAP:
+        nb -= PF_SWAP
+    mb = (nb * 2 + 511) // 512
+    root = 1 + mb
+    fat = [0] * nb
+    for b in range(root):
+        fat[b] = PFS_RSV
+    fat[root] = PFS_END
+    area = bytearray(nb * 512)
+    nxt = root + 1
+    ents = b''
+    if len(files) > 8:
+        sys.exit('pfs: at most 8 files in the top folder')
+    for path in files:
+        data = open(path, 'rb').read()
+        name = os.path.basename(path).encode()
+        if len(name) > 31:
+            sys.exit('pfs: %s: the name is too long' % path)
+        mode = os.stat(path).st_mode & 0o777
+        kind = b'a' if mode & 0o111 else b't' if b'\0' not in data[:512] else b'f'
+        n = (len(data) + 511) // 512
+        if nxt + n > nb:
+            sys.exit('pfs: no room for %s' % path)
+        first = nxt if n else 0
+        for i in range(n):
+            fat[nxt + i] = nxt + i + 1 if i < n - 1 else PFS_END
+        area[nxt * 512:nxt * 512 + len(data)] = data
+        nxt += n
+        ents += name.ljust(48, b'\0') + struct.pack('>IHH', len(data), first, mode) + kind + bytes(7)
+    area[root * 512:root * 512 + len(ents)] = ents
+    sb = b'NUGPFS1\0' + struct.pack('>IIHH', nb, 1, mb, root) + b'ProFile'.ljust(32, b'\0')
+    area[0:len(sb)] = sb
+    area[512:512 + nb * 2] = struct.pack('>%dH' % nb, *fat)
+    return area
+
+
+def profile(boot, s2, stream, out, files=()):
     if len(boot) > 512:
         sys.exit('boot block: %d bytes, more than 512' % len(boot))
     if PAYLOAD_SECTOR + (len(stream) + 511) // 512 > BOOT_AREA:
         sys.exit('image: %d bytes, more than the boot area holds' % len(stream))
     s2 = stage2(s2, len(stream), 0, int(time.time()) & 0xffffffff, S2_RAW)
     payload = bytearray(boot.ljust(512, b'\0')) + s2.ljust(512 * S2_SECTORS, b'\0') + stream
+    payload = payload.ljust(BOOT_AREA * 512, b'\0') + pfs(files)
     with open(out, 'wb') as f:
         for b in range(PF_BLOCKS):
             tags = bytearray(20)
             if b == 0:
                 tags[4:6] = b'\xaa\xaa'
             f.write(tags + payload[512 * b:512 * (b + 1)].ljust(512, b'\0'))
-    print('wrote %s: %d blocks, the image in %d' % (out, PF_BLOCKS, len(payload) // 512 + 1))
+    print('wrote %s: %d blocks, the image in %d, the ProFile\'s files: %s' %
+          (out, PF_BLOCKS, PAYLOAD_SECTOR + (len(stream) + 511) // 512,
+           ' '.join(os.path.basename(f) for f in files) or 'none'))
 
 
 def main():
     if sys.argv[1] == '--profile':
         boot, s2, stream = (open(f, 'rb').read() for f in sys.argv[2:5])
-        return profile(boot, s2, stream, sys.argv[5])
+        return profile(boot, s2, stream, sys.argv[5], sys.argv[6:])
     boot, s2, stream = (open(f, 'rb').read() for f in sys.argv[1:4])
     out = sys.argv[4]
     if len(boot) > 512:

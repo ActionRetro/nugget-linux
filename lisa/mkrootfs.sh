@@ -50,6 +50,10 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/pfs /lisa/pfs.c
 rm -f $R/bin/pfs.gdb
 $FLTHDR -s 4096 $R/bin/pfs >/dev/null
+# the apps that live on the ProFile (mklisa.py writes them to its files):
+# the SDK's example, Scribble
+rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
+/userland/nugapp/build-app.sh /lisa/build/pfs/Scribble /userland/nugapp/scribble.c
 # nugdesk (userland/nugdesk.c): the desktop, as the Plus's (the kernel's
 # 6x11 for its system font: the Lisa's ROM has no Chicago)
 /userland/nugdesk-fonts.sh /tmp
@@ -58,6 +62,9 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fn
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
 rm -f $R/bin/nugdesk.gdb
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
+# (its data, bss and stack: one block, under 32 KB, or a shell won't start)
+per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
+[ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
 for a in Doubles Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
@@ -92,6 +99,10 @@ if [ -n "$LISA_TEST" ]; then
   # (and its script, if it has one: test/NAME.script)
   [ -f /lisa/${LISA_TEST%.sh}.script ] && cp /lisa/${LISA_TEST%.sh}.script $R/etc/desk.script
   echo /etc/test.sh >> $R/etc/rc
+  # (the SDK's example app, when its script names it)
+  if grep -qw Scribble /lisa/$LISA_TEST /lisa/${LISA_TEST%.sh}.script 2>/dev/null; then
+    /userland/nugapp/build-app.sh $R/apps/Scribble /userland/nugapp/scribble.c
+  fi
   # and the test programs (test/*.c) it names, as fetch is built (each
   # one in the root is RAM)
   for c in /lisa/test/*.c; do

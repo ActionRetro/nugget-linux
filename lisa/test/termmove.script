@@ -1,0 +1,20 @@
+wait 3000
+key \en
+wait 8000
+key ls /bin\r
+wait 10000
+move 399 306
+down
+move 450 320
+move 480 330
+wait 300
+up
+wait 10000
+move 200 30
+down
+move 260 70
+move 300 100
+wait 300
+up
+wait 10000
+key \eq

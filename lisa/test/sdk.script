@@ -1,0 +1,47 @@
+wait 3000
+move 50 10
+down
+move 60 95
+wait 400
+up
+wait 9000
+move 60 90
+down
+move 100 120
+move 160 100
+move 220 160
+move 280 110
+wait 300
+up
+wait 2000
+key Hi Lisa
+wait 3000
+move 300 190
+dbl
+wait 3000
+move 200 30
+down
+move 300 80
+move 400 120
+wait 400
+up
+wait 4000
+move 316 228
+down
+move 400 280
+move 470 310
+wait 400
+up
+wait 4000
+move 236 120
+down
+up
+wait 4000
+move 682 160
+dbl
+wait 8000
+move 75 85
+dbl
+wait 12000
+key \eq
+wait 2000

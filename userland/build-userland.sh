@@ -86,6 +86,8 @@ build_nugdesk() {
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c
   rm -f $1/bin/nugdesk.gdb
   $FLTHDR -s 8192 $1/bin/nugdesk >/dev/null
+  per=$($FLTHDR $1/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
+  [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
   ln -sf nugdesk $1/bin/desktop
   rm -rf $1/apps && mkdir -p $1/apps
   for a in $2; do ln -sf /bin/nugdesk "$1/apps/$a"; done

@@ -669,8 +669,12 @@ program.
   its copy of Terminal opened); what the shell saw goes onto the ProFile
   as log.txt.
   `test/pfs-check.py IMAGE` shows the tree and the log from the image.
-- mklisa.py writes every block of nugget-lisa.image: a new image put on
-  the ESProFile replaces the files on it (`pfs get` them out first).
+- mklisa.py writes every block of nugget-lisa.image, /dev/profile's too:
+  pfs's filesystem with the apps that live on the ProFile (mkrootfs.sh
+  builds them into lisa/build/pfs: Scribble, the SDK's example). A new
+  image put on the ESProFile replaces the files on it (`pfs get` them out
+  first). `LISA_TEST=test/pfsapp.sh`: Scribble run from the image's own
+  ProFile files.
 
 ## The Lisa's own BusyBox (2026-12-01)
 
@@ -691,3 +695,53 @@ the C library 129 (regex alone 33: sed, grep, expr, vi's search), libbb
 (as programs of their own) would free their code and regex (~50-65 KB),
 but such a program needs its code in RAM in one piece while it runs, and
 the largest free piece with the desktop up was 32 KB.
+
+## Apps of their own: the SDK (2026-12-01, tested in MAME)
+
+`userland/nugapp/` (its README): a program built with it is an app of
+nugdesk's, on the Plus and the Lisa alike. nugdesk starts it with two
+pipes (fds 3 and 4); it asks for windows and sends drawing commands
+(nugproto.h, binary, buffered: no round trips). nugdesk keeps each
+window's picture, 1 bit a pixel, and draws the commands into it with its
+own drawing (fill, put_bits, text_n and frow take a surface now: fb,
+stride, surf_w), then shows what changed through repaint. A window
+uncovered or moved is drawn from its picture, the app not asked. Apps are
+marked by their last 8 bytes ("NUGAPP1\n", build-app.sh appends it): in
+/apps they're in the Apps menu, and double-clicked on any disk (the
+ProFile too: run from its copy in /tmp) they start as apps, not in a
+terminal. nugdesk +6 KB; Scribble (the example) 7 KB.
+
+`LISA_TEST=test/sdk.sh` (test/sdk.script): Scribble from the Apps menu,
+drawn in, typed in, double-clicked (inverted), moved, closed by its close
+box (the app ends); then its copy on the ProFile double-clicked. Scribble
+is in /apps only in that test's image; every image has it on the ProFile.
+
+## The terminal's redrawing (2026-12-01, measured in MAME)
+
+"Extremely slow to redraw on move and especially resize" (on the real
+Lisa). `LISA_TEST=test/termmove.sh`: a terminal of ls /bin, resized, then
+moved partly off the screen, shots a second apart. Old: the resize ~9
+seconds' frames, the move ~8. Now: ~2, and the move within one. Same
+final pictures (the shots' checksums). Why it was slow:
+
+- frow (the 6x13 font's rows) took its fast way only with the whole row
+  inside the clip; repaint draws in pieces, and a piece cutting the rows
+  sent every cell, scanline by scanline, through put_bits (~16,000 calls
+  for a 64x20 terminal). Now: the scanlines showing, the cells wholly
+  inside the fast way, only the one or two cut by the clip's side slowly.
+  text_n (the system font) the same.
+- on a byte (a terminal's rows are), four 6-pixel cells are three bytes:
+  put whole, each group's four glyphs walked down their scanlines (was
+  ~10 text rows a second on the Lisa).
+- a resize repainted the old outline, then the new: the window twice.
+  Now the window, then only what it uncovered. A move partly off the
+  screen did the same; now the window once, and the pixel copy (the fast
+  way) is used when it goes down past the screen's bottom too.
+
+Checked on the host against put_bits glyph by glyph (frow and text_n,
+20,000 random strings and clips each: the same bytes).
+
+Found on the way: the SDK's buffers (3 x 2 KB in bss) took nugdesk's data,
+bss and stack from 25.6 to 32.4 KB: one 64 KB block, and no room left for
+a terminal's shell (Option-N opened nothing). The buffers are malloc'd per
+app now (26.3 KB), and the builds warn past 31 KB.

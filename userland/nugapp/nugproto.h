@@ -1,0 +1,53 @@
+/*
+ * nugproto.h: the wire between nugdesk (the desktop) and an app of its own
+ * (nugapp.c, the SDK's library). Apps use nugapp.h, not this.
+ *
+ * nugdesk starts the app with two pipes: it reads nugdesk's messages on fd
+ * 3 and writes its own on fd 4. A message is a u16 length (all of it,
+ * these 4 bytes too), a u8 op and a u8 window (the app's number for it,
+ * 1-NP_MAXWIN), then fields of s16 each, then (some ops) bytes: text, or a
+ * bitmap. Big-endian, the 68000's own order.
+ *
+ * nugdesk keeps each window's picture and draws the app's commands into
+ * it, then shows the parts that changed: the app never draws on the
+ * screen, and nugdesk never waits for it (a window uncovered is drawn
+ * from its picture at once).
+ *
+ * An app is marked as one by its last 8 bytes: NP_TRAILER (the SDK's
+ * build appends it), so nugdesk knows to start it as an app, not in a
+ * terminal.
+ */
+#ifndef NUGPROTO_H
+#define NUGPROTO_H
+
+#define NP_TRAILER	"NUGAPP1\n"
+#define NP_MAX		2048		/* the longest message */
+#define NP_MAXWIN	4		/* windows an app may have */
+#define NP_FROM		3		/* the app's fd: nugdesk's messages */
+#define NP_TO		4		/* the app's fd: its own */
+
+/* the app's */
+enum {
+	NP_OPEN = 1,	/* w h flags, title: a window (flags NUG_GROW...) */
+	NP_TITLE,	/* title */
+	NP_CLOSE,	/* the window closed */
+	NP_FILL,	/* x0 y0 x1 y1 pat */
+	NP_TEXT,	/* x y font color, text */
+	NP_BITS,	/* x y w h how, h rows of (w + 15) / 16 u16s */
+	NP_SCROLL,	/* x0 y0 x1 y1 dx dy (dx a multiple of 8) */
+	NP_BEEP,
+};
+
+/* nugdesk's */
+enum {
+	NE_HELLO = 64,	/* screen w h, font h ascent, mono w h, first count,
+			 * then count bytes: the system font's widths */
+	NE_DOWN,	/* x y clicks: the button pressed in the window */
+	NE_UP,		/* x y: let go (where, in the window's terms) */
+	NE_DRAG,	/* x y: moved, the button held */
+	NE_KEY,		/* the keys typed (as the terminal gets them) */
+	NE_SIZE,	/* w h: the window's new size: its picture is white */
+	NE_CLOSED,	/* its close box clicked: the window's gone */
+};
+
+#endif

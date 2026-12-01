@@ -1,0 +1,75 @@
+/*
+ * nugapp.h: the Nugget Linux desktop's SDK. A program built with it
+ * (nugapp.c; see README.md) is an app of the desktop's own: it opens
+ * windows, draws in them with the desktop's fonts and patterns, and gets
+ * the mouse and keys there. The same app runs on the Macintosh Plus and on
+ * the Lisa (nug_screen_w and nug_screen_h say which screen).
+ *
+ * Coordinates are a window's own: 0, 0 its content's top left. Drawing is
+ * buffered: nug_show() sends it (nug_event() does too, before it waits).
+ */
+#ifndef NUGAPP_H
+#define NUGAPP_H
+
+/* nug_window()'s flags */
+#define NUG_GROW	1		/* a size box: the user may resize it */
+
+/* fills */
+enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT };
+
+/* fonts: the system font (Chicago on the Plus, 6x11 on the Lisa), and
+ * the terminal's fixed 6x13 */
+enum { NUG_SYSTEM, NUG_MONO };
+
+/* text colours: the system font's draws only its glyphs' pixels (white or
+ * black); the fixed font's paints whole cells (black on white, or white
+ * on black) */
+enum { NUG_TEXT_WHITE, NUG_TEXT_BLACK, NUG_CELLS, NUG_CELLS_INVERSE };
+
+/* nug_bits()'s ways: copied, black bits set, black bits cleared, inverted */
+enum { NUG_COPY, NUG_OR, NUG_CLEAR, NUG_XOR };
+
+/* events */
+enum {
+	NUG_NONE,	/* (nug_event's timeout) */
+	NUG_DOWN,	/* the button pressed: x, y, clicks (2: a double click) */
+	NUG_UP,		/* let go: x, y */
+	NUG_DRAG,	/* moved with the button held: x, y */
+	NUG_KEY,	/* typed: key[0..n-1] (an arrow: ESC [ A, as in a terminal) */
+	NUG_SIZE,	/* resized to x by y: its picture is white, draw it all */
+	NUG_CLOSED,	/* its close box: the window is gone */
+};
+
+struct nug_event {
+	int type, win;
+	int x, y, clicks;
+	int n;
+	char key[32];
+};
+
+extern int nug_screen_w, nug_screen_h;
+
+int nug_init(void);		/* 0, or -1: not started by the desktop */
+int nug_fd(void);		/* readable when an event's waiting (select) */
+
+int nug_window(int w, int h, int flags, const char *title);	/* its number, or -1 */
+void nug_title(int win, const char *title);
+void nug_close(int win);
+
+void nug_fill(int win, int x0, int y0, int x1, int y1, int pat);	/* x1, y1 past */
+void nug_frame(int win, int x0, int y0, int x1, int y1);	/* a black outline */
+void nug_text(int win, int x, int y, int font, int color, const char *s, int n);
+void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how);
+void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
+void nug_beep(void);
+void nug_show(void);
+
+int nug_font_h(int font);
+int nug_font_ascent(int font);
+int nug_text_w(int font, const char *s, int n);
+
+/* the next event: 1, or 0 when timeout_ms (-1: forever) passed first, or
+ * -1 when the desktop's gone (quit then) */
+int nug_event(struct nug_event *e, int timeout_ms);
+
+#endif
