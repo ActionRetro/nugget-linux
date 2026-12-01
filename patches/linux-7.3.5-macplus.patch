@@ -18,18 +18,19 @@ index 279560add..a3e6a4f39 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/lisa/Makefile b/arch/m68k/68000/lisa/Makefile
 new file mode 100644
-index 000000000..841cc30aa
+index 000000000..0ddacf42d
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/Makefile
-@@ -0,0 +1,2 @@
+@@ -0,0 +1,3 @@
 +obj-y += config.o ints.o early.o fault.o profile.o mmu.o swap.o
 +obj-$(CONFIG_INPUT) += cops.o
++obj-$(CONFIG_LISA_SCC) += scc.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..7cef4c21d
+index 000000000..7c7780e2d
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,231 @@
+@@ -0,0 +1,233 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -84,6 +85,8 @@ index 000000000..7cef4c21d
 +	if (ifr & VIA_INT_T1) {
 +		(void)VIA1_REG(VIA_T1CL);	/* reading T1C-L clears the flag */
 +		lisa_irq_tick();
++		if (lisa_scc_kick)
++			lisa_scc_kick();	/* serial work the SCC deferred */
 +		legacy_timer_tick(1);
 +		return IRQ_HANDLED;
 +	}
@@ -637,10 +640,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..759e35589
+index 000000000..10a374d51
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,372 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -690,6 +693,122 @@ index 000000000..759e35589
 +	memset(lisa_irq_count, 0, sizeof(lisa_irq_count));
 +}
 +
++bool (*lisa_scc_fast_irq)(void);
++void (*lisa_scc_kick)(void);
++
++/*
++ * The level 6 vector: received bytes straight into the serial driver's ring
++ * (scc.c; lisa_scc_rxq, which it fills in: see asm/lisa.h), in a few
++ * instructions a byte. The C path (inthandler6, process_int, scc.c) cost
++ * ~3500 cycles an interrupt, most of the CPU at 9600 baud, and it couldn't
++ * keep up at 19200. Anything else goes on to it, as it did: a channel not
++ * open with a byte for it, a receive error, a full ring, a transmit or status interrupt, and
++ * SCC_RX_BATCH bytes waiting when the interrupted code had interrupts on
++ * (the driver's kick hands them on).
++ *
++ * Each channel's entry: &head, &tail, buf, flags, &count, on.
++ */
++unsigned long lisa_scc_rxq[2][LISA_SCC_RXQ_LONGS];
++
++asm(".globl lisa_scc_entry\n"
++    "lisa_scc_entry:\n"
++    "	movem.l	%d0-%d2/%a0-%a3,-(%sp)\n"	/* 28 bytes: SR at 28(%sp) */
++    "	moveq	#0,%d2\n"			/* the C path wanted? */
++    "	lea	lisa_scc_rxq,%a2\n"		/* channel A */
++    "	move.l	#0xfcd243,%a0\n"
++    "	bsr.s	9f\n"
++    "	lea	lisa_scc_rxq+24,%a2\n"		/* channel B */
++    "	move.l	#0xfcd241,%a0\n"
++    "	bsr.s	9f\n"
++    "	tst.b	%d2\n"
++    "	bne.s	8f\n"
++    "	move.b	#3,0xfcd243\n"			/* RR3: anything else? */
++    "	move.b	0xfcd243,%d0\n"
++    "	and.b	#0x3f,%d0\n"
++    "	bne.s	8f\n"
++    "	move.b	#0x38,0xfcd243\n"		/* reset highest IUS */
++    "	movem.l	(%sp)+,%d0-%d2/%a0-%a3\n"
++    "	rte\n"
++    "8:	movem.l	(%sp)+,%d0-%d2/%a0-%a3\n"
++    "	jra	inthandler6\n"
++    /* one channel: a0 its control register (data at a0 + 4), a2 its
++     * entry; sets d2 for the C path */
++    "9:	btst	#0,(%a0)\n"			/* RR0: a byte? */
++    "	beq.s	4f\n"
++    "	tst.l	20(%a2)\n"			/* open? */
++    "	beq.s	7f\n"
++    "	move.l	(%a2),%a3\n"			/* &head */
++    "	move.l	(%a3),%d1\n"
++    "1:	btst	#0,(%a0)\n"			/* RR0: a byte? */
++    "	beq.s	3f\n"
++    "	move.b	#1,(%a0)\n"
++    "	move.b	(%a0),%d0\n"			/* RR1: its errors */
++    "	and.b	#0x70,%d0\n"
++    "	bne.s	7f\n"
++    "	move.l	4(%a2),%a1\n"
++    "	move.l	%d1,%d0\n"
++    "	sub.l	(%a1),%d0\n"			/* head - tail */
++    "	cmp.l	#" __stringify(LISA_SCC_RXQ_RING) ",%d0\n"
++    "	bcc.s	7f\n"				/* full */
++    "	move.l	%d1,%d0\n"
++    "	and.l	#" __stringify(LISA_SCC_RXQ_RING - 1) ",%d0\n"
++    "	move.l	12(%a2),%a1\n"
++    "	clr.b	(%a1,%d0.l)\n"			/* TTY_NORMAL */
++    "	move.l	8(%a2),%a1\n"
++    "	move.b	4(%a0),(%a1,%d0.l)\n"		/* the byte */
++    "	addq.l	#1,%d1\n"
++    "	move.l	%d1,(%a3)\n"			/* head, at once */
++    "	move.l	16(%a2),%a1\n"
++    "	addq.l	#1,(%a1)\n"			/* icount.rx */
++    "	bra.s	1b\n"
++    "3:	move.l	4(%a2),%a1\n"
++    "	sub.l	(%a1),%d1\n"
++    "	cmp.l	#" __stringify(LISA_SCC_RXQ_BATCH) ",%d1\n"
++    "	bcs.s	4f\n"				/* (few waiting) */
++    "	move.w	28+4(%sp),%d0\n"		/* the interrupted SR (past our rts) */
++    "	and.w	#0x0700,%d0\n"
++    "	beq.s	7f\n"				/* interrupts were on: kick */
++    "4:	rts\n"
++    "7:	moveq	#1,%d2\n"
++    "	rts\n");
++extern void lisa_scc_entry(void);
++
++/* Interrupted code had interrupts on (IPL 0)? */
++static inline bool lisa_irqs_were_on(struct pt_regs *fp)
++{
++	return !(fp->sr & 0x0700);
++}
++
++/* The SCC (level 6): as the Plus's macplus_scc_irq() */
++static void lisa_scc_irq(struct pt_regs *fp)
++{
++	struct pt_regs *old_regs;
++	unsigned short sr;
++	bool kick;
++
++	if (!lisa_scc_fast_irq) {
++		if (lisa_irqs_were_on(fp))
++			do_IRQ(IRQ_LISA_SCC, fp);
++		return;
++	}
++	sr = lisa_hard_irq_save();
++	kick = lisa_scc_fast_irq();
++	lisa_hard_irq_restore(sr);
++
++	/* (only when there's enough to do: irq_enter and irq_exit cost the
++	 * 68000 more than the byte itself; the tick kicks as well) */
++	if (kick && lisa_irqs_were_on(fp) && lisa_scc_kick) {
++		/* IPL 5 (Linux's "off"), so the SCC gets in while the kick
++		 * hands the bytes on: at 6 it would overrun */
++		asm volatile ("andiw #0xf8ff,%%sr\n\toriw #0x0500,%%sr" : : : "memory");
++		old_regs = set_irq_regs(fp);
++		irq_enter();
++		lisa_scc_kick();
++		irq_exit();
++		set_irq_regs(old_regs);
++	}
++}
++
 +asmlinkage void process_int(int vec, struct pt_regs *fp)
 +{
 +	int level = vec - 64;
@@ -701,6 +820,10 @@ index 000000000..759e35589
 +		       level, fp->pc);
 +	}
 +
++	if (level == IRQ_LISA_SCC) {
++		lisa_scc_irq(fp);
++		return;
++	}
 +	if (level == IRQ_LISA_NMI) {
 +		pr_emerg("Lisa: NMI, pc=%08lx sr=%04x\n", fp->pc, fp->sr);
 +		show_regs(fp);
@@ -880,7 +1003,7 @@ index 000000000..759e35589
 +	_ramvec[27] = (e_vector)inthandler3;
 +	_ramvec[28] = (e_vector)inthandler4;
 +	_ramvec[29] = (e_vector)inthandler5;
-+	_ramvec[30] = (e_vector)inthandler6;
++	_ramvec[30] = (e_vector)lisa_scc_entry;	/* the SCC: see above */
 +	_ramvec[31] = (e_vector)inthandler7;
 +
 +	_ramvec[32] = system_call;		/* trap #0 */
@@ -1944,6 +2067,436 @@ index 000000000..337cf1619
 +	return 0;
 +}
 +device_initcall(lisa_profile_init);
+diff --git a/arch/m68k/68000/lisa/scc.c b/arch/m68k/68000/lisa/scc.c
+new file mode 100644
+index 000000000..c420ed027
+--- /dev/null
++++ b/arch/m68k/68000/lisa/scc.c
+@@ -0,0 +1,424 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Lisa's serial ports, its Z8530 SCC: ttyS0 is Serial A (channel A),
++ * ttyS1 Serial B. 8N1, no flow control; the baud rate from termios.
++ *
++ * A plain tty driver rather than serial_core's (the Plus's macplus_scc.c):
++ * that layer is 16 KB more of the kernel, and on a 2 MB Lisa the kernel is
++ * RAM for good (the desktop swapped with it).
++ *
++ * The clocks (Lisa Hardware Manual 6.4): PCLK is 4 MHz, and channel B's
++ * RTxC a 3.6864 MHz oscillator; nothing drives channel A's RTxC. So A's
++ * baud rate generator runs from PCLK, which divides well only up to 9600;
++ * B's from its RTxC: up to 57600 exactly (19200 is what keeps up).
++ * x16 clock mode: baud = clk / (32 * (tc + 2)).
++ *
++ * The interrupt (level 6) works like an FIQ, as the Plus's: Linux's "off"
++ * is IPL 5 (irqflags.h), so the SCC gets in anywhere. Received bytes go
++ * into a ring, most of them by the vector's fast path (lisa_scc_entry in
++ * ints.c); the rest of the interrupts come to lisa_scc_fast_irq() here,
++ * at IPL 7, which must not call into the kernel. scc_kick() hands the
++ * ring to the tty layer, and wakes writers, from a context where it may:
++ * the tick, or the interrupt when the interrupted code had interrupts on
++ * and SCC_RX_BATCH bytes wait (not a timer: on a 68000 softirqs often go
++ * to ksoftirqd, an ordinary thread, which can wait a second).
++ *
++ * Everything else that touches the SCC masks it (lisa_hard_irq_save) for
++ * the few instructions a register takes: a register is a pointer write
++ * and an access, which the handler mustn't split.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/jiffies.h>
++#include <linux/kfifo.h>
++#include <linux/serial.h>
++#include <linux/tty.h>
++#include <linux/tty_driver.h>
++#include <linux/tty_flip.h>
++#include <asm/lisa.h>
++
++#define SCC_NR		2
++#define SCC_RX_RING	LISA_SCC_RXQ_RING	/* power of 2 */
++#define SCC_RX_BATCH	LISA_SCC_RXQ_BATCH
++#define SCC_BAUD_MIN	300
++#define WAKEUP_CHARS	256		/* (serial_core.h's) */
++
++struct scc_chan {
++	struct tty_port port;
++	volatile u8 *ctl, *data;
++	u8 ip_rx, ip_tx, ip_ext;	/* this channel's RR3 bits */
++	u8 wr14;			/* the BRG's clock: PCLK or RTxC */
++	unsigned long clk;
++	bool on;			/* open */
++	bool tx_wake;			/* set by the handler */
++	u8 wr5;				/* DTR, RTS */
++	unsigned int rx_head, rx_tail;	/* head: the handlers, tail: scc_kick */
++	unsigned long rx_jiffies;	/* the last hand-on */
++	u32 rx_count, rx_lost;
++	u8 rx_buf[SCC_RX_RING];
++	u8 rx_flag[SCC_RX_RING];
++};
++
++static struct scc_chan scc_chans[SCC_NR] = {
++	{ .ctl = &LISA_SCC_A_CTL, .data = &LISA_SCC_A_DATA,
++	  .ip_rx = 0x20, .ip_tx = 0x10, .ip_ext = 0x08,
++	  .wr14 = 0x03, .clk = 4000000 },
++	{ .ctl = &LISA_SCC_B_CTL, .data = &LISA_SCC_B_DATA,
++	  .ip_rx = 0x04, .ip_tx = 0x02, .ip_ext = 0x01,
++	  .wr14 = 0x01, .clk = 3686400 },
++};
++static unsigned int scc_users;		/* ports open; MIE is on while > 0 */
++static struct tty_driver *scc_driver;
++
++static inline void scc_nop(void)
++{
++	__asm__ __volatile__("nop");
++}
++
++static void scc_wr(struct scc_chan *c, u8 reg, u8 val)
++{
++	unsigned short sr = lisa_hard_irq_save();
++
++	if (reg) {
++		*c->ctl = reg;
++		scc_nop();
++	}
++	*c->ctl = val;
++	scc_nop();
++	lisa_hard_irq_restore(sr);
++}
++
++static u8 scc_rr(struct scc_chan *c, u8 reg)
++{
++	unsigned short sr = lisa_hard_irq_save();
++	u8 v;
++
++	if (reg) {
++		*c->ctl = reg;
++		scc_nop();
++	}
++	v = *c->ctl;
++	scc_nop();
++	lisa_hard_irq_restore(sr);
++	return v;
++}
++
++/* the handler: what's come in, into the ring (with its errors) */
++static void scc_rx_chars(struct scc_chan *c)
++{
++	unsigned int head = c->rx_head;
++
++	while (scc_rr(c, 0) & 0x01) {
++		u8 err = scc_rr(c, 1);
++		u8 ch = *c->data;
++		u8 flag = TTY_NORMAL;
++
++		if (err & 0x70) {		/* framing, overrun, parity */
++			scc_wr(c, 0, 0x30);	/* error reset */
++			flag = err & 0x40 ? TTY_FRAME : err & 0x20 ? TTY_OVERRUN : TTY_PARITY;
++		}
++		if (!c->on)
++			continue;
++		c->rx_count++;
++		if (head - READ_ONCE(c->rx_tail) >= SCC_RX_RING) {
++			c->rx_lost++;
++			continue;
++		}
++		c->rx_buf[head % SCC_RX_RING] = ch;
++		c->rx_flag[head % SCC_RX_RING] = flag;
++		head++;
++	}
++	smp_store_release(&c->rx_head, head);
++}
++
++/* the handler, or with the SCC masked: the xmit FIFO to the chip */
++static void scc_tx_chars(struct scc_chan *c)
++{
++	unsigned int before = kfifo_len(&c->port.xmit_fifo), after;
++	u8 ch;
++
++	while ((scc_rr(c, 0) & 0x04) && kfifo_get(&c->port.xmit_fifo, &ch)) {
++		*c->data = ch;
++		scc_nop();
++	}
++	after = kfifo_len(&c->port.xmit_fifo);
++	if (after != before &&
++	    (after == 0 || (after < WAKEUP_CHARS && before >= WAKEUP_CHARS)))
++		c->tx_wake = true;
++}
++
++static void scc_tx_int(struct scc_chan *c)
++{
++	if (c->on && c->port.xmit_buf && !kfifo_is_empty(&c->port.xmit_fifo))
++		scc_tx_chars(c);
++	else
++		scc_wr(c, 0, 0x28);		/* reset Tx int pending */
++}
++
++/* ints.c's level 6, at IPL 7: true when scc_kick() has work */
++static bool scc_fast_irq(void)
++{
++	struct scc_chan *a = &scc_chans[0];
++	int i;
++	u8 ip;
++
++	while ((ip = scc_rr(a, 3)) & 0x3f) {	/* RR3 only reads on channel A */
++		for (i = 0; i < SCC_NR; i++) {
++			struct scc_chan *c = &scc_chans[i];
++
++			if (ip & c->ip_rx)
++				scc_rx_chars(c);
++			if (ip & c->ip_tx)
++				scc_tx_int(c);
++			if (ip & c->ip_ext)
++				scc_wr(c, 0, 0x10);	/* reset ext/status */
++		}
++		scc_wr(a, 0, 0x38);		/* reset highest IUS */
++	}
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++
++		if (c->tx_wake || c->rx_head - c->rx_tail >= SCC_RX_BATCH)
++			return true;
++	}
++	return false;
++}
++
++/* irq context (the tick, or the interrupt at IPL 5): what the handler left */
++static void scc_kick(void)
++{
++	int i;
++
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++		unsigned int head = smp_load_acquire(&c->rx_head);
++		unsigned int tail = c->rx_tail;
++
++		if (head != tail && c->on &&
++		    (head - tail >= SCC_RX_BATCH || jiffies != c->rx_jiffies)) {
++			c->rx_jiffies = jiffies;
++			while (tail != head) {
++				tty_insert_flip_char(&c->port, c->rx_buf[tail % SCC_RX_RING],
++						     c->rx_flag[tail % SCC_RX_RING]);
++				tail++;
++			}
++			smp_store_release(&c->rx_tail, tail);
++			tty_flip_buffer_push(&c->port);
++		}
++		if (READ_ONCE(c->tx_wake)) {
++			WRITE_ONCE(c->tx_wake, false);
++			tty_port_tty_wakeup(&c->port);
++		}
++	}
++}
++
++static void scc_set_baud(struct scc_chan *c, unsigned int baud)
++{
++	unsigned int tc = (c->clk + 16 * baud) / (32 * baud) - 2;
++
++	scc_wr(c, 14, 0x00);			/* BRG off */
++	scc_wr(c, 12, tc & 0xff);
++	scc_wr(c, 13, (tc >> 8) & 0xff);
++	scc_wr(c, 14, c->wr14);			/* BRG on */
++}
++
++static void scc_dtr_rts(struct tty_port *port, bool active)
++{
++	struct scc_chan *c = container_of(port, struct scc_chan, port);
++
++	c->wr5 = active ? 0xEA : 0x68;		/* Tx 8 bits and on; DTR, RTS */
++	scc_wr(c, 5, c->wr5);
++}
++
++static bool scc_carrier_raised(struct tty_port *port)
++{
++	return true;				/* (DCD isn't watched) */
++}
++
++static int scc_activate(struct tty_port *port, struct tty_struct *tty)
++{
++	struct scc_chan *c = container_of(port, struct scc_chan, port);
++	unsigned int baud = tty_get_baud_rate(tty);
++	unsigned long *q = lisa_scc_rxq[c - scc_chans];
++
++	if (tty_port_alloc_xmit_buf(port) < 0)
++		return -ENOMEM;
++	scc_wr(c, 4, 0x44);			/* x16 clock, 1 stop bit, no parity */
++	scc_wr(c, 3, 0xC0);			/* Rx 8 bits, off */
++	scc_wr(c, 5, 0x68);			/* Tx 8 bits and on */
++	scc_wr(c, 10, 0x00);			/* NRZ */
++	scc_wr(c, 11, 0x50);			/* Rx and Tx clocks from the BRG */
++	scc_set_baud(c, clamp(baud, SCC_BAUD_MIN, (unsigned int)(c->clk / 64)));
++	scc_wr(c, 3, 0xC1);			/* Rx on */
++	scc_wr(c, 15, 0x00);			/* no status interrupts */
++	scc_wr(c, 0, 0x10);
++	scc_wr(c, 0, 0x10);
++	while (scc_rr(c, 0) & 0x01)		/* stale input */
++		(void)*c->data;
++	c->rx_tail = c->rx_head;
++	c->tx_wake = false;
++	c->on = true;
++	q[5] = 1;				/* the fast path's on */
++	scc_wr(c, 1, 0x12);			/* Rx int on all chars, Tx int */
++	if (scc_users++ == 0)
++		scc_wr(c, 9, 0x0A);		/* master interrupt enable, no vector */
++	return 0;
++}
++
++static void scc_shutdown(struct tty_port *port)
++{
++	struct scc_chan *c = container_of(port, struct scc_chan, port);
++
++	lisa_scc_rxq[c - scc_chans][5] = 0;
++	c->on = false;
++	scc_wr(c, 1, 0x00);
++	if (--scc_users == 0)
++		scc_wr(c, 9, 0x00);
++	tty_port_free_xmit_buf(port);
++}
++
++static const struct tty_port_operations scc_port_ops = {
++	.carrier_raised	= scc_carrier_raised,
++	.dtr_rts	= scc_dtr_rts,
++	.activate	= scc_activate,
++	.shutdown	= scc_shutdown,
++};
++
++static int scc_open(struct tty_struct *tty, struct file *filp)
++{
++	return tty_port_open(&scc_chans[tty->index].port, tty, filp);
++}
++
++static void scc_close(struct tty_struct *tty, struct file *filp)
++{
++	tty_port_close(&scc_chans[tty->index].port, tty, filp);
++}
++
++static void scc_hangup(struct tty_struct *tty)
++{
++	tty_port_hangup(&scc_chans[tty->index].port);
++}
++
++static void scc_start_tx(struct scc_chan *c)
++{
++	unsigned short sr = lisa_hard_irq_save();
++
++	if (scc_rr(c, 0) & 0x04)
++		scc_tx_chars(c);
++	c->tx_wake = false;			/* (we're the writer) */
++	lisa_hard_irq_restore(sr);
++}
++
++static ssize_t scc_write(struct tty_struct *tty, const u8 *buf, size_t count)
++{
++	struct scc_chan *c = &scc_chans[tty->index];
++	unsigned int n;
++
++	if (!c->port.xmit_buf)
++		return 0;
++	n = kfifo_in(&c->port.xmit_fifo, buf, count);
++	if (!tty->flow.stopped)
++		scc_start_tx(c);
++	return n;
++}
++
++static unsigned int scc_write_room(struct tty_struct *tty)
++{
++	struct scc_chan *c = &scc_chans[tty->index];
++
++	return c->port.xmit_buf ? kfifo_avail(&c->port.xmit_fifo) : 0;
++}
++
++static unsigned int scc_chars_in_buffer(struct tty_struct *tty)
++{
++	struct scc_chan *c = &scc_chans[tty->index];
++
++	return c->port.xmit_buf ? kfifo_len(&c->port.xmit_fifo) : 0;
++}
++
++static void scc_flush_buffer(struct tty_struct *tty)
++{
++	struct scc_chan *c = &scc_chans[tty->index];
++	unsigned short sr = lisa_hard_irq_save();	/* (the handler takes from it) */
++
++	if (c->port.xmit_buf)
++		kfifo_reset(&c->port.xmit_fifo);
++	lisa_hard_irq_restore(sr);
++	tty_wakeup(tty);
++}
++
++static void scc_start(struct tty_struct *tty)
++{
++	scc_start_tx(&scc_chans[tty->index]);
++}
++
++static void scc_set_termios(struct tty_struct *tty, const struct ktermios *old)
++{
++	struct scc_chan *c = &scc_chans[tty->index];
++	unsigned int baud = tty_get_baud_rate(tty);
++
++	tty->termios.c_cflag &= ~(CSIZE | CSTOPB | PARENB | CRTSCTS | CMSPAR);
++	tty->termios.c_cflag |= CS8;
++	baud = clamp(baud ? baud : 9600, SCC_BAUD_MIN, (unsigned int)(c->clk / 64));
++	tty_encode_baud_rate(tty, baud, baud);
++	if (c->on)
++		scc_set_baud(c, baud);
++}
++
++static const struct tty_operations scc_ops = {
++	.open		= scc_open,
++	.close		= scc_close,
++	.hangup		= scc_hangup,
++	.write		= scc_write,
++	.write_room	= scc_write_room,
++	.chars_in_buffer = scc_chars_in_buffer,
++	.flush_buffer	= scc_flush_buffer,
++	.start		= scc_start,
++	.set_termios	= scc_set_termios,
++};
++
++static int __init scc_init(void)
++{
++	struct tty_driver *d;
++	int i, ret;
++
++	d = tty_alloc_driver(SCC_NR, TTY_DRIVER_REAL_RAW);
++	if (IS_ERR(d))
++		return PTR_ERR(d);
++	d->driver_name = "lisa-scc";
++	d->name = "ttyS";
++	d->major = TTY_MAJOR;
++	d->minor_start = 64;
++	d->type = TTY_DRIVER_TYPE_SERIAL;
++	d->subtype = SERIAL_TYPE_NORMAL;
++	d->init_termios = tty_std_termios;
++	d->init_termios.c_cflag = B9600 | CS8 | CREAD | HUPCL | CLOCAL;
++	d->init_termios.c_ispeed = d->init_termios.c_ospeed = 9600;
++	tty_set_operations(d, &scc_ops);
++
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++		unsigned long *q = lisa_scc_rxq[i];
++
++		tty_port_init(&c->port);
++		c->port.ops = &scc_port_ops;
++		tty_port_link_device(&c->port, d, i);
++		q[0] = (unsigned long)&c->rx_head;
++		q[1] = (unsigned long)&c->rx_tail;
++		q[2] = (unsigned long)c->rx_buf;
++		q[3] = (unsigned long)c->rx_flag;
++		q[4] = (unsigned long)&c->rx_count;
++		q[5] = 0;
++	}
++	ret = tty_register_driver(d);
++	if (ret) {
++		tty_driver_kref_put(d);
++		return ret;
++	}
++	scc_driver = d;
++	lisa_scc_kick = scc_kick;
++	lisa_scc_fast_irq = scc_fast_irq;	/* bypasses genirq: ints.c */
++	pr_info("ttyS0, ttyS1: the Lisa's Serial A and B (Z8530)\n");
++	return 0;
++}
++device_initcall(scc_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
 index 000000000..6f1eb025f
@@ -5129,10 +5682,10 @@ index 000000000..9ec9efbf9
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..764d24a5e
+index 000000000..f4c12a616
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,288 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -5174,7 +5727,7 @@ index 000000000..764d24a5e
 + * code had interrupts on, otherwise from the next VIA interrupt.
 + * Skipping do_IRQ() also saves ~600 instructions per byte.
 + */
-+void (*macplus_scc_fast_irq)(void);
++bool (*macplus_scc_fast_irq)(void);
 +void (*macplus_scc_kick)(void);
 +
 +/* Interrupted code had interrupts on (IPL 0)? */
@@ -5187,6 +5740,7 @@ index 000000000..764d24a5e
 +{
 +	struct pt_regs *old_regs;
 +	unsigned short sr;
++	bool kick;
 +
 +	if (!macplus_scc_fast_irq) {
 +		if (macplus_irqs_were_on(fp))
@@ -5194,10 +5748,15 @@ index 000000000..764d24a5e
 +		return;
 +	}
 +	sr = macplus_hard_irq_save();		/* no nesting via level 3 */
-+	macplus_scc_fast_irq();
++	kick = macplus_scc_fast_irq();
 +	macplus_hard_irq_restore(sr);
 +
-+	if (macplus_irqs_were_on(fp) && macplus_scc_kick) {
++	/* (only when there's enough to do: irq_enter and irq_exit cost the
++	 * 68000 more than the byte itself; the tick kicks as well) */
++	if (kick && macplus_irqs_were_on(fp) && macplus_scc_kick) {
++		/* IPL 1 (Linux's "off"), so the SCC gets in while the kick
++		 * hands the bytes on */
++		asm volatile ("andiw #0xf8ff,%%sr\n\toriw #0x0100,%%sr" : : : "memory");
 +		old_regs = set_irq_regs(fp);
 +		irq_enter();
 +		macplus_scc_kick();
@@ -6509,10 +7068,10 @@ index 11835eb59..63d4c074e 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..4d55c6e2c 100644
+index cff990c31..549450bde 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,76 @@ comment "Machine Types"
+@@ -3,6 +3,84 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -6585,6 +7144,14 @@ index cff990c31..4d55c6e2c 100644
 +	  using its MMU (the boot ROM's mapping is kept: memory one to one,
 +	  I/O at 0xFC0000). Loaded by Nugget Linux's Lisa floppy loader
 +	  (lisa/ in the Nugget Linux tree).
++
++config LISA_SCC
++	bool "Lisa serial ports"
++	depends on LISA && TTY
++	default y
++	help
++	  Serial A (ttyS0) and Serial B (ttyS1), the Lisa's Z8530: a plain
++	  tty driver (arch/m68k/68000/lisa/scc.c), not serial_core's.
 +
  config AMIGA
  	bool "Amiga support"
@@ -6944,10 +7511,10 @@ index 2263e92d4..ab6d9512b 100644
  #define NR_IRQS	32
  #elif defined(CONFIG_APOLLO)
 diff --git a/arch/m68k/include/asm/irqflags.h b/arch/m68k/include/asm/irqflags.h
-index 3799a2481..72caa8c1f 100644
+index 3799a2481..9f9f4b76a 100644
 --- a/arch/m68k/include/asm/irqflags.h
 +++ b/arch/m68k/include/asm/irqflags.h
-@@ -24,6 +24,16 @@ static inline void arch_local_irq_disable(void)
+@@ -24,6 +24,19 @@ static inline void arch_local_irq_disable(void)
  		: /* no outputs */
  		:
  		: "cc", "%d0", "memory");
@@ -6961,15 +7528,18 @@ index 3799a2481..72caa8c1f 100644
 +	 * ori never lowers the level, so this is safe at any IPL.
 +	 */
 +	asm volatile ("oriw  #0x0100,%%sr" : : : "memory");
++#elif defined(CONFIG_LISA)
++	/* Lisa: the same, with the SCC on level 6 (asm/lisa.h) */
++	asm volatile ("oriw  #0x0500,%%sr" : : : "memory");
  #else
  	asm volatile ("oriw  #0x0700,%%sr" : : : "memory");
  #endif
 diff --git a/arch/m68k/include/asm/lisa.h b/arch/m68k/include/asm/lisa.h
 new file mode 100644
-index 000000000..1ce6eebcd
+index 000000000..5912f12e2
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,146 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Lisa 2/10 (68000, its MMU left as the boot ROM set it) hardware.
@@ -7053,7 +7623,7 @@ index 000000000..1ce6eebcd
 +/* The 2/10's VIAs run at 20.37504 MHz / 16 */
 +#define LISA_VIA_HZ		1273440UL
 +
-+/* SCC (Z8530): one address range for reading and writing */
++/* SCC (Z8530): one address range for reading and writing (scc.c) */
 +#define LISA_SCC_B_CTL		LISA_REG8(0xFCD241)
 +#define LISA_SCC_A_CTL		LISA_REG8(0xFCD243)
 +#define LISA_SCC_B_DATA		LISA_REG8(0xFCD245)
@@ -7082,6 +7652,37 @@ index 000000000..1ce6eebcd
 +void lisa_screen_console_stop(void);
 +void lisa_screen_message(const char *msg);
 +void lisa_early_traps(void);
++
++/*
++ * The serial driver's handler (scc.c) runs like
++ * an FIQ, as on the Plus: local_irq_disable() goes only to IPL 5
++ * (irqflags.h), so the SCC's level 6 gets in. It must not call into the
++ * kernel; what it leaves (tty pushes, wakeups) is done by lisa_scc_kick().
++ */
++extern bool (*lisa_scc_fast_irq)(void);	/* level 6, at IPL 7: true for a kick */
++extern void (*lisa_scc_kick)(void);	/* deferred work, irq context */
++
++/* The level 6 vector's fast path (ints.c): each channel's receive ring, as
++ * scc.c keeps it: &head, &tail, the bytes, their flags, &(its count of
++ * bytes), and whether the channel's open. [0] channel A. */
++#define LISA_SCC_RXQ_LONGS	6
++#define LISA_SCC_RXQ_RING	512
++#define LISA_SCC_RXQ_BATCH	64
++extern unsigned long lisa_scc_rxq[2][LISA_SCC_RXQ_LONGS];
++
++/* Really mask everything, the SCC included. */
++static inline unsigned short lisa_hard_irq_save(void)
++{
++	unsigned short sr;
++
++	asm volatile ("movew %%sr,%0\n\toriw #0x0700,%%sr" : "=d" (sr) : : "memory");
++	return sr;
++}
++
++static inline void lisa_hard_irq_restore(unsigned short sr)
++{
++	asm volatile ("movew %0,%%sr" : : "d" (sr) : "memory");
++}
 +#endif
 +
 +#endif /* _ASM_M68K_LISA_H */
@@ -7137,7 +7738,7 @@ index 000000000..d229c80bd
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..7287b3ff7
+index 000000000..12482f18b
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
 @@ -0,0 +1,131 @@
@@ -7251,7 +7852,7 @@ index 000000000..7287b3ff7
 +unsigned int macplus_tick_mark(void);
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
 +void macplus_kbd_interrupt(void);
-+extern void (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7 */
++extern bool (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7: true for a kick */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
 +/* at each vertical blank (while the mouse is open: the desktop), irq context */
 +extern void (*macplus_vbl_hook)(void);
@@ -7977,14 +8578,15 @@ index bba7b21a4..79b9fb47a 100644
  obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
 diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
 new file mode 100644
-index 000000000..916e43375
+index 000000000..4c33b11d8
 --- /dev/null
 +++ b/drivers/tty/serial/macplus_scc.c
-@@ -0,0 +1,645 @@
+@@ -0,0 +1,666 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Serial driver for the Macintosh Plus Z8530 SCC: ttyS0 is the modem port
-+ * (channel A), ttyS1 the printer port (channel B).
++ * (channel A), ttyS1 the printer port (channel B). (The Lisa's is its own:
++ * arch/m68k/68000/lisa/scc.c, without serial_core.)
 + *
 + * The Plus maps the SCC at separate read (0x9FFFF8) and write (0xBFFFF9)
 + * addresses, which is why pmac_zilog cannot drive it. 8N1 only, no hardware
@@ -8013,6 +8615,8 @@ index 000000000..916e43375
 +#define SCC_BRG_CLK	(9600UL * 32 * (CONFIG_MACPLUS_SCC_TC + 2))
 +#define SCC_BAUD_MAX	(SCC_BRG_CLK / 64)	/* tc = 0 */
 +#define SCC_BAUD_MIN	300
++#define scc_hard_save		macplus_hard_irq_save
++#define scc_hard_restore	macplus_hard_irq_restore
 +
 +/*
 + * A 68000 has about a millisecond per byte at 9600 baud, and the SCC only
@@ -8020,25 +8624,31 @@ index 000000000..916e43375
 + * for several milliseconds at a time. So the interrupt handler works like an
 + * FIQ (see macplus_scc_fast_irq in arch/m68k/68000/macplus/ints.c): Linux's
 + * local_irq_disable() doesn't mask it, and in return it never calls into the
-+ * kernel. Received bytes go into a ring that a timer hands to the tty layer;
-+ * transmit wakeups set a flag. scc_kick() starts both from a context where
-+ * the kernel may be called.
++ * kernel. Received bytes go into a ring, and transmit wakeups set a flag.
++ * scc_kick() hands both on from a context where the kernel may be called:
++ * the ring to the tty layer once a tick, or when SCC_RX_BATCH bytes are
++ * waiting. (It used to arm a timer for that, but on a 68000 softirqs often
++ * overrun their 2 ms and go to ksoftirqd, an ordinary thread, which can
++ * wait a second behind a busy shell: the Lisa (with this driver, then)
++ * lost half of 3000 bytes at 9600. The tty layer's own buffer is big, so its later delays lose
++ * nothing.)
 + *
-+ * Everything else that touches the SCC masks it (macplus_hard_irq_save) for
++ * Everything else that touches the SCC masks it (scc_hard_save) for
 + * the few instructions it takes, since the handler can now interrupt code
 + * holding the port lock.
 + */
 +#define SCC_RX_RING	512		/* power of 2 */
++#define SCC_RX_BATCH	64
 +
 +struct scc_chan {
 +	struct uart_port port;
 +	u8 ctl, data;			/* offsets from SCC_RD_BASE/SCC_WR_BASE */
 +	u8 ip_rx, ip_tx, ip_ext;	/* this channel's RR3 bits */
 +	bool running;
-+	unsigned int rx_head, rx_tail;	/* head: irq handler, tail: rx_timer */
++	unsigned int rx_head, rx_tail;	/* head: irq handler, tail: scc_kick */
++	unsigned long rx_jiffies;	/* the last hand-on */
 +	u8 rx_buf[SCC_RX_RING];
 +	u8 rx_flag[SCC_RX_RING];
-+	struct timer_list rx_timer;
 +	struct tasklet_struct tx_tasklet;	/* write wakeups */
 +	bool tx_wake;				/* set by the handler */
 +};
@@ -8071,7 +8681,7 @@ index 000000000..916e43375
 +/* Register pointer write + access must not be split by the handler. */
 +static void scc_wr(struct scc_chan *c, u8 reg, u8 val)
 +{
-+	unsigned short sr = macplus_hard_irq_save();
++	unsigned short sr = scc_hard_save();
 +
 +	if (reg) {
 +		SCC_WR(c->ctl) = reg;
@@ -8079,12 +8689,12 @@ index 000000000..916e43375
 +	}
 +	SCC_WR(c->ctl) = val;
 +	scc_nop();
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +}
 +
 +static u8 scc_rr(struct scc_chan *c, u8 reg)
 +{
-+	unsigned short sr = macplus_hard_irq_save();
++	unsigned short sr = scc_hard_save();
 +	u8 v;
 +
 +	if (reg) {
@@ -8093,7 +8703,7 @@ index 000000000..916e43375
 +	}
 +	v = SCC_RD(c->ctl);
 +	scc_nop();
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +	return v;
 +}
 +
@@ -8139,10 +8749,9 @@ index 000000000..916e43375
 +		smp_store_release(&c->rx_head, head);
 +}
 +
-+/* Timer, interrupts on: hand the ring's contents to the tty layer. */
-+static void scc_rx_timer(struct timer_list *t)
++/* From scc_kick (irq context): hand the ring's contents to the tty layer. */
++static void scc_rx_drain(struct scc_chan *c)
 +{
-+	struct scc_chan *c = timer_container_of(c, t, rx_timer);
 +	struct uart_port *port = &c->port;
 +	unsigned int head = smp_load_acquire(&c->rx_head);
 +	unsigned int tail = c->rx_tail;
@@ -8235,13 +8844,13 @@ index 000000000..916e43375
 + */
 +void macplus_scc_mouse_poll(void)
 +{
-+	unsigned short sr = macplus_hard_irq_save();
++	unsigned short sr = scc_hard_save();
 +	int i;
 +
 +	if (scc_mouse_on)
 +		for (i = 0; i < SCC_NR; i++)
 +			scc_mouse_chan(i);
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +}
 +
 +static irqreturn_t scc_interrupt(int irq, void *dev_id)
@@ -8300,9 +8909,19 @@ index 000000000..916e43375
 +	return ret;
 +}
 +
-+static void scc_fast_irq(void)
++/* true: scc_kick() has work (SCC_RX_BATCH bytes waiting, a writer to wake) */
++static bool scc_fast_irq(void)
 +{
++	int i;
++
 +	scc_interrupt(IRQ_MACPLUS_SCC, NULL);
++	for (i = 0; i < SCC_NR; i++) {
++		struct scc_chan *c = &scc_chans[i];
++
++		if (c->tx_wake || c->rx_head - c->rx_tail >= SCC_RX_BATCH)
++			return true;
++	}
++	return false;
 +}
 +
 +/* Interrupt context: start what the handler couldn't. */
@@ -8312,12 +8931,17 @@ index 000000000..916e43375
 +
 +	for (i = 0; i < SCC_NR; i++) {
 +		struct scc_chan *c = &scc_chans[i];
++		unsigned int n = READ_ONCE(c->rx_head) - c->rx_tail;
 +
-+		if (READ_ONCE(c->rx_head) != c->rx_tail && !timer_pending(&c->rx_timer))
-+			mod_timer(&c->rx_timer, jiffies + 1);
++		if (n && c->running && (n >= SCC_RX_BATCH || jiffies != c->rx_jiffies)) {
++			c->rx_jiffies = jiffies;
++			scc_rx_drain(c);
++		}
++		/* (straight away: a tasklet can wait in ksoftirqd too) */
 +		if (READ_ONCE(c->tx_wake)) {
 +			WRITE_ONCE(c->tx_wake, false);
-+			tasklet_schedule(&c->tx_tasklet);
++			if (c->port.state)
++				tty_port_tty_wakeup(&c->port.state->port);
 +		}
 +	}
 +}
@@ -8342,11 +8966,11 @@ index 000000000..916e43375
 +static void scc_start_tx(struct uart_port *port)
 +{
 +	struct scc_chan *c = to_chan(port);
-+	unsigned short sr = macplus_hard_irq_save();
++	unsigned short sr = scc_hard_save();
 +
 +	if (scc_rr(c, 0) & 0x04)
 +		scc_tx_chars(c);
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +	if (c->tx_wake) {
 +		c->tx_wake = false;
 +		tasklet_schedule(&c->tx_tasklet);
@@ -8392,7 +9016,7 @@ index 000000000..916e43375
 + */
 +void macplus_scc_mouse(bool on, bool *dcd_a, bool *dcd_b)
 +{
-+	unsigned short sr = macplus_hard_irq_save();
++	unsigned short sr = scc_hard_save();
 +	int i;
 +
 +	if (on == scc_mouse_on)
@@ -8413,7 +9037,7 @@ index 000000000..916e43375
 +	if (on ? scc_users++ == 0 : --scc_users == 0)
 +		scc_wr(&scc_chans[0], 9, on ? 0x0A : 0x00);	/* MIE */
 +out:
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +}
 +
 +static int scc_startup(struct uart_port *port)
@@ -8446,7 +9070,6 @@ index 000000000..916e43375
 +	if (--scc_users == 0)
 +		scc_wr(c, 9, 0x00);
 +	uart_port_unlock_irqrestore(port, flags);
-+	timer_delete_sync(&c->rx_timer);
 +	tasklet_kill(&c->tx_tasklet);
 +}
 +
@@ -8510,13 +9133,13 @@ index 000000000..916e43375
 +	unsigned short sr;
 +
 +	for (;;) {
-+		sr = macplus_hard_irq_save();	/* the handler may send too */
++		sr = scc_hard_save();	/* the handler may send too */
 +		if (scc_rr(c, 0) & 0x04)
 +			break;
-+		macplus_hard_irq_restore(sr);
++		scc_hard_restore(sr);
 +	}
 +	scc_put(c, ch);
-+	macplus_hard_irq_restore(sr);
++	scc_hard_restore(sr);
 +}
 +
 +static void scc_console_write(struct console *co, const char *s,
@@ -8595,7 +9218,6 @@ index 000000000..916e43375
 +		port->type	= PORT_ZS;
 +		port->line	= i;
 +		port->has_sysrq	= i == 0 && IS_ENABLED(CONFIG_SERIAL_MACPLUS_SCC_CONSOLE);
-+		timer_setup(&scc_chans[i].rx_timer, scc_rx_timer, 0);
 +		tasklet_setup(&scc_chans[i].tx_tasklet, scc_tx_tasklet);
 +		ret = uart_add_one_port(&scc_uart_driver, port);
 +		if (ret)

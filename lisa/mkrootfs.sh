@@ -73,7 +73,8 @@ cd $R/dev
 for d in console,c,5,1 tty,c,5,0 tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
          null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 profile,c,10,245 \
          fb0,c,29,0 ptyp0,c,2,0 ptyp1,c,2,1 ttyp0,c,3,0 ttyp1,c,3,1 \
-         ptyp2,c,2,2 ptyp3,c,2,3 ttyp2,c,3,2 ttyp3,c,3,3; do
+         ptyp2,c,2,2 ptyp3,c,2,3 ttyp2,c,3,2 ttyp3,c,3,3 \
+         ttyS0,c,4,64 ttyS1,c,4,65; do
   touch "@$d"
 done
 mkdir -p input && touch input/@mice,c,13,63	# (the desktop: the screen, the mouse, ptys)

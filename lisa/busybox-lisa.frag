@@ -12,3 +12,6 @@
 # the DNS code; with no block devices, mount had only /proc and ramfs to
 # mount, and nuginit mounts those itself (umount and mountpoint stay)
 # CONFIG_MOUNT is not set
+# microcom: a terminal on a serial port (microcom -s 9600 /dev/ttyS0), for
+# a modem; Ctrl-X quits
+CONFIG_MICROCOM=y

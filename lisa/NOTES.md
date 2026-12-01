@@ -745,3 +745,73 @@ Found on the way: the SDK's buffers (3 x 2 KB in bss) took nugdesk's data,
 bss and stack from 25.6 to 32.4 KB: one 64 KB block, and no room left for
 a terminal's shell (Option-N opened nothing). The buffers are malloc'd per
 app now (26.3 KB), and the builds warn past 31 KB.
+
+## The serial ports (2026-12-01, tested in a patched MAME)
+
+`arch/m68k/68000/lisa/scc.c` (CONFIG_LISA_SCC): ttyS0 is Serial A (the
+Z8530's channel A), ttyS1 Serial B. 8N1, no flow control. A plain tty
+driver: the Plus's (drivers/tty/serial/macplus_scc.c) is serial_core's,
+and that layer is 16 KB more of the kernel. With it the kernel grew 24 KB,
+and the desktop swapped (MemTotal 544 KB, against 568 without a serial
+driver); scc.c's is 4 KB (564), with its two 1 KB rings.
+
+The hardware (the Lisa Hardware Manual 6.4, as quoted by the granny-smith
+emulator's notes; MAME had it wrong):
+
+- the registers at $FCD241 (B control), 43 (A control), 45, 47 (data),
+  read and written at the same address.
+- the clocks: PCLK is 4 MHz (from the floppy controller's 16 MHz), and
+  channel B's RTxC a 3.6864 MHz oscillator; nothing drives channel A's
+  RTxC. So A's baud rate generator runs from PCLK (WR14 $03), exact
+  enough up to 9600 (19200 would be 7% off); B's from its RTxC (WR14
+  $01): exact from 300 to 57600.
+- level 6, autovectored. local_irq_disable() goes to IPL 5 (irqflags.h),
+  so the SCC still gets in, as the Plus's does at IPL 1: the handler is
+  FIQ-like (it doesn't call into the kernel).
+- the drivers: Serial A RS-232 (1488/1489), Serial B RS-422 (26LS30/32,
+  like the Mac's, which RS-232 devices generally take). A is the safer
+  guess for a modem.
+
+/dev/ttyS0 and ttyS1 are in the root, and BusyBox has microcom (1.3 KB):
+`microcom -s 9600 /dev/ttyS0`, Ctrl-X quits. Closing a port drops DTR
+(and RTS); opening raises them.
+
+What testing showed (a 3000-byte burst in, /etc/rc out, each port):
+
+- The ring was handed to the tty layer by a timer (as the Plus's driver
+  did). On a 68000 softirqs often run past their 2 ms, and the kernel then
+  leaves them all to ksoftirqd, an ordinary thread, which waited up to a
+  second behind the shell: 3306 kicks, 8 timers armed, half the burst
+  dropped at 9600. Now the kick hands the ring on itself, from the tick
+  (each jiffy) or from the interrupt when 64 bytes wait, and wakes
+  writers; the tty layer's own buffer is big, so its later delays lose
+  nothing. The kick runs at IPL 5, so the SCC interrupts it (at 6 the chip
+  overran). The Plus's driver has the same fix.
+- The C path cost ~3500 cycles an interrupt (690 us at 5 MHz): ~65% of the
+  CPU receiving at 9600, and too slow for 19200. The level 6 vector goes
+  to an assembly fast path now (lisa_scc_entry, ints.c), which moves
+  received bytes into scc.c's ring itself (lisa_scc_rxq: scc.c gives it
+  the ring's addresses): 792 cycles (155 us), ~15% of the CPU at 9600.
+  The rest goes on to the C path as before: transmit and status
+  interrupts, errors, a full ring, a closed channel with a byte, and 64
+  bytes waiting while interrupts were on (for the kick).
+- 9600 on A and 19200 on B: every byte, both ways; microcom too. 38400 on
+  B: the chip gets every byte, but the tty layer can't take 3.8 KB/s
+  (the ring overflows): that would need flow control.
+- The boot ROM sends ~25 bytes of noise out of Serial B as it tests the
+  SCC, before Linux runs.
+
+MAME: its Lisa leaves the SCC's interrupt unconnected, has no serial ports,
+and gives the SCC the Mac's 7.8336 MHz. `lisa/mame-serial.patch` (on MAME
+0.289's src/mame/apple/lisa.cpp) fixes all three. Built in the project,
+gitignored (1.1 GB of source; ~20 minutes, an 85 MB binary):
+
+    git clone --depth 1 --branch mame0289 https://github.com/mamedev/mame.git mame-src
+    cd mame-src && git apply ../lisa/mame-serial.patch
+    make SUBTARGET=lisa SOURCES=src/mame/apple/lisa.cpp -j10 NOWERROR=1
+
+`LISA_TEST=test/serial.sh lisa/make-lisa.sh`, then `lisa/test/serial-run.sh`
+(the ports in null modems to test/serial-host.py, at test/serial-cfg's
+rates). `lisa/mame/dbg.lua` runs MAME debugger commands from
+LISA_DBG_SCRIPT, as mame/dbg.lua does for the Plus (with -debug -debugger
+none): how the cycles were counted.

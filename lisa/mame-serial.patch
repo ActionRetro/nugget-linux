@@ -1,0 +1,38 @@
+diff --git a/src/mame/apple/lisa.cpp b/src/mame/apple/lisa.cpp
+index 701368c1..da98ab2f 100644
+--- a/src/mame/apple/lisa.cpp
++++ b/src/mame/apple/lisa.cpp
+@@ -18,6 +18,7 @@
+ #include "lisavideo.h"
+ 
+ #include "bus/applepp/applepp.h"
++#include "bus/rs232/rs232.h"
+ #include "cpu/cop400/cop400.h"
+ #include "cpu/m68000/m68000.h"
+ #include "machine/6522via.h"
+@@ -237,7 +238,24 @@ void lisa_state::lisa(machine_config &config)
+ 	MOS6522(config, m_via1, 20.37504_MHz_XTAL / 40); // CPU E clock (nominally 500 kHz)
+ 	m_via1->irq_handler().set(m_ioir, FUNC(input_merger_device::in_w<2>));
+ 
+-	SCC8530(config, m_scc, 7833600);
++	// Nugget Linux: the SCC's PCLK is 4 MHz (from the floppy controller's
++	// 16 MHz), channel B's RTxC a 3.6864 MHz oscillator; it interrupts on
++	// level 6; Serial A and Serial B as RS-232 ports
++	SCC8530(config, m_scc, 4'000'000);
++	m_scc->configure_channels(0, 0, 3'686'400, 0);
++	m_scc->out_int_callback().set_inputline(m_maincpu, 6);
++	m_scc->out_txda_callback().set("serial_a", FUNC(rs232_port_device::write_txd));
++	m_scc->out_txdb_callback().set("serial_b", FUNC(rs232_port_device::write_txd));
++
++	rs232_port_device &rs232a(RS232_PORT(config, "serial_a", default_rs232_devices, nullptr));
++	rs232a.rxd_handler().set(m_scc, FUNC(z80scc_device::rxa_w));
++	rs232a.dcd_handler().set(m_scc, FUNC(z80scc_device::dcda_w));
++	rs232a.cts_handler().set(m_scc, FUNC(z80scc_device::ctsa_w));
++
++	rs232_port_device &rs232b(RS232_PORT(config, "serial_b", default_rs232_devices, nullptr));
++	rs232b.rxd_handler().set(m_scc, FUNC(z80scc_device::rxb_w));
++	rs232b.dcd_handler().set(m_scc, FUNC(z80scc_device::dcdb_w));
++	rs232b.cts_handler().set(m_scc, FUNC(z80scc_device::ctsb_w));
+ 
+ 	QUADMOUSE(config, m_mouse);
+ 
