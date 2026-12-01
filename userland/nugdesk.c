@@ -63,6 +63,13 @@
 #include <stdarg.h>
 #include <stdio.h>		/* (rename only) */
 #include <linux/fd.h>
+#if defined(MACPLUS) && !defined(SINGLE)	/* (the set's: networking) */
+#include <sys/socket.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <net/route.h>
+#endif
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -114,6 +121,21 @@ static int hexnum_c(int c)
 {
 	return c >= '0' && c <= '9' ? c - '0' : c >= 'A' && c <= 'F' ? c - 'A' + 10 :
 	       c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+}
+
+/* a hex number from *p on (spaces first), *p left after it */
+static unsigned long hexnum_s(char **p)
+{
+	unsigned long n = 0;
+	int d;
+
+	while (**p == ' ' || **p == '\t')
+		(*p)++;
+	while ((d = hexnum_c(**p)) >= 0) {
+		n = n * 16 + d;
+		(*p)++;
+	}
+	return n;
 }
 
 static char *put_str(char *p, const char *s)
@@ -1096,6 +1118,12 @@ static void draw_tile(struct win *w)
 		fill(t.x0 + 1, t.y0 + 1, t.x0 + TILE - 2, t.y0 + TILE - 2, INVERT);
 }
 
+#ifdef EDITOR
+static int net_up(void);
+static void network(void);
+static void tray_check(void);
+#endif
+
 /* ---- the desktop's icons: the volumes, the Trash ---- */
 
 #define DIW	72
@@ -1312,6 +1340,28 @@ static void draw_title(int i, int inv)
 
 static char clock_text[12];
 
+/* the network: an Ethernet socket left of the clock, grey when nothing's
+ * connected (the set's: it has networking); a click opens Network */
+#define TRAY_X	(SW - 90 - 22)
+#define TRAY_W	16
+#ifdef EDITOR
+static int tray_shown = -1;
+#endif
+
+static void draw_tray(void)
+{
+#ifdef EDITOR
+	static const u16 jack[12] = {
+		0x0000, 0x0000, 0x0838, 0x1C38, 0x3E38, 0x7F38, 0x1CFE, 0x1C7C, 0x1C38, 0x1C10, 0x0000, 0x0000 };
+	u16 b[12];
+	int i;
+
+	for (i = 0; i < 12; i++)
+		b[i] = tray_shown ? jack[i] : jack[i] & (i & 1 ? 0x5555 : 0xAAAA);
+	blit(TRAY_X, (MBH - 12) / 2, 16, 12, b, P_SET);
+#endif
+}
+
 static void draw_menubar(void)
 {
 	int i;
@@ -1321,6 +1371,7 @@ static void draw_menubar(void)
 	for (i = 0; i < NMENUS; i++)
 		draw_title(i, i == open_menu);
 	text(SW - 14 - str_w(clock_text), (MBH - font_h) / 2, clock_text, BLACK);
+	draw_tray();
 }
 
 /* ---- the desktop: its grey, its icons, the tiles ---- */
@@ -3354,6 +3405,8 @@ static void close_vol_wins(int vol)
 
 #ifdef EDITOR
 static void prefs_look(int d);
+static void nw_load(int d, int win);
+static int net_up(void);
 #endif
 
 static void mounted(const char *a, int d)
@@ -3368,6 +3421,8 @@ static void mounted(const char *a, int d)
 		v->icon = I_FLOPPY;
 #ifdef EDITOR
 		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
+		if (!net_up())		/* (its network settings: connected so) */
+			nw_load(d, 0);
 #endif
 	} else if (!strncmp(a, "m\tnug", 5)) {
 		v->state = VS_NUGGET;
@@ -10024,9 +10079,649 @@ static void prefs_look(int d)
 	hfs_ask(prefs_read, d, "c", loc, "/tmp/.prefs");
 }
 
+#endif
+
+#ifdef EDITOR
+/* ---- Network: the network settings (desktop/network.c's) ---- */
+
+/*
+ * Ethernet (the EN/SC) or the serial port (SLIP: net-up): an address, the
+ * router (SLIP: the other end) and a name server, and for SLIP its speed.
+ * Connect, Disconnect, and Save: onto a Mac floppy, "NugPrefs:Network".
+ * A floppy with them, put in while nothing's connected, connects as they
+ * say (once a session). What's connected is read from the interfaces
+ * themselves (eth0, sl0), the routing table and /tmp/resolv.conf.
+ */
+#define NW_W	300
+#define NW_H	206
+#define NFX	112		/* the fields' left */
+#define NFW	150
+#define NFLD_H	18
+#define NBTN_W	84
+#define NBTN_H	20
+#define NBTN_Y	(NW_H - 30)
+
+enum { ETH, SLIP };
+enum { F_ADDR, F_ROUTER, F_DNS, NF };
+static const int nw_fy[NF] = { 42, 66, 90 };
+enum { NB_SAVE, NB_DISC, NB_CONN, NNB };
+static const int nw_bx[NNB] = { 12, NW_W - 12 - 2 * NBTN_W - 12, NW_W - 12 - NBTN_W };
+static const char *const nw_blab[NNB] = { "Save", "Disconnect", "Connect" };
+
+static struct {
+	int type, speed, focus, held, tried, busy;
+	char fld[2][NF][16];
+	char msg[96];
+} NW = { ETH, 9600, F_ADDR, -1 };
+
+static struct win *nw_win;
+static int nw_sock = -1;
+
+static void nw_show(void)
+{
+	if (nw_win)
+		win_redraw(nw_win);
+}
+
+static int if_up(const char *name, char *addr, char *peer)
+{
+	struct ifreq r;
+
+	if (nw_sock < 0 && (nw_sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return 0;
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, name, IFNAMSIZ - 1);
+	if (ioctl(nw_sock, SIOCGIFFLAGS, &r) < 0 || !(r.ifr_flags & IFF_UP))
+		return 0;
+	if (addr && ioctl(nw_sock, SIOCGIFADDR, &r) == 0)
+		strcpy(addr, inet_ntoa(((struct sockaddr_in *)&r.ifr_addr)->sin_addr));
+	if (peer && ioctl(nw_sock, SIOCGIFDSTADDR, &r) == 0)
+		strcpy(peer, inet_ntoa(((struct sockaddr_in *)&r.ifr_dstaddr)->sin_addr));
+	return 1;
+}
+
+static int net_up(void)
+{
+	return if_up("eth0", NULL, NULL) || if_up("sl0", NULL, NULL);
+}
+
+/* the default route's gateway, from /proc/net/route (in hex) */
+static void router(char *out)
+{
+	char *p = slurp("/proc/net/route"), *l;
+
+	for (l = p; l && *l; l = strchr(l, '\n') ? strchr(l, '\n') + 1 : NULL) {
+		unsigned long dst, gw;
+		char *t = strchr(l, '\t');
+
+		if (!t)
+			continue;
+		dst = hexnum_s(&t);
+		gw = hexnum_s(&t);
+		if (!dst && gw) {
+			struct in_addr a;
+
+			a.s_addr = gw;
+			strcpy(out, inet_ntoa(a));
+			return;
+		}
+	}
+}
+
+static void name_server(char *out)
+{
+	char *p = strstr(slurp("/tmp/resolv.conf"), "nameserver ");
+	int n;
+
+	if (!p)
+		return;
+	p += 11;
+	n = strcspn(p, " \t\r\n");
+	if (n > 15)
+		n = 15;
+	memcpy(out, p, n);
+	out[n] = 0;
+}
+
+/* which is connected (ETH, SLIP), -1 none; its settings into the fields */
+static int live(int fill_)
+{
+	char a[16] = "", p[16] = "", r[16] = "", d[16] = "";
+	int t = if_up("eth0", a, NULL) ? ETH : if_up("sl0", a, p) ? SLIP : -1;
+
+	if (t < 0 || !fill_)
+		return t;
+	router(r);
+	name_server(d);
+	strcpy(NW.fld[t][F_ADDR], a);
+	strcpy(NW.fld[t][F_ROUTER], t == SLIP && p[0] ? p : r);
+	strcpy(NW.fld[t][F_DNS], d);
+	NW.type = t;
+	return t;
+}
+
+static void say_live(void)
+{
+	char a[16] = "";
+	int t = if_up("eth0", a, NULL) ? ETH : if_up("sl0", a, NULL) ? SLIP : -1;
+
+	NW.msg[0] = 0;
+	if (t < 0)
+		cat(NW.msg, sizeof(NW.msg), "Not connected.", (char *)0);
+	else
+		cat(NW.msg, sizeof(NW.msg), "Connected by ", t == ETH ? "Ethernet" : "the serial port",
+		    ", as ", a, ".", (char *)0);
+}
+
+/* the saved settings, a line each ("eth.address=...") */
+static void nw_lines(char *b)
+{
+	static const char *const key[2][NF] = {
+		{ "eth.address=", "eth.router=", "eth.dns=" },
+		{ "slip.address=", "slip.peer=", "slip.dns=" } };
+	char *l, *e;
+	int t, i;
+
+	for (l = b; *l; l = e) {
+		e = l + strcspn(l, "\r\n");
+		if (*e)
+			*e++ = 0;
+		if (!strcmp(l, "type=slip"))
+			NW.type = SLIP;
+		else if (!strcmp(l, "type=ethernet"))
+			NW.type = ETH;
+		else if (!strncmp(l, "slip.speed=", 11))
+			NW.speed = !strcmp(l + 11, "19200") ? 19200 : 9600;
+		for (t = 0; t < 2; t++)
+			for (i = 0; i < NF; i++)
+				if (!strncmp(l, key[t][i], strlen(key[t][i]))) {
+					strncpy(NW.fld[t][i], l + strlen(key[t][i]), 15);
+					NW.fld[t][i][15] = 0;
+				}
+	}
+}
+
+/* ---- connecting ---- */
+
+static int set_flags(const char *ifn, int up)
+{
+	struct ifreq r;
+
+	if (nw_sock < 0 && (nw_sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return -1;
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, ifn, IFNAMSIZ - 1);
+	if (ioctl(nw_sock, SIOCGIFFLAGS, &r) < 0)
+		return -1;
+	if (up)
+		r.ifr_flags |= IFF_UP | IFF_RUNNING;
+	else
+		r.ifr_flags &= ~IFF_UP;
+	return ioctl(nw_sock, SIOCSIFFLAGS, &r);
+}
+
+static int set_addr(const char *ifn, int req, const char *a)
+{
+	struct ifreq r;
+	struct sockaddr_in *sin = (struct sockaddr_in *)&r.ifr_addr;
+
+	memset(&r, 0, sizeof(r));
+	strncpy(r.ifr_name, ifn, IFNAMSIZ - 1);
+	sin->sin_family = AF_INET;
+	inet_aton(a, &sin->sin_addr);
+	return ioctl(nw_sock, req, &r);
+}
+
+static int default_route(const char *gw)
+{
+	struct rtentry rt;
+	struct sockaddr_in *sin;
+
+	memset(&rt, 0, sizeof(rt));
+	sin = (struct sockaddr_in *)&rt.rt_dst;
+	sin->sin_family = AF_INET;
+	sin = (struct sockaddr_in *)&rt.rt_genmask;
+	sin->sin_family = AF_INET;
+	ioctl(nw_sock, SIOCDELRT, &rt);
+	if (!gw)
+		return 0;
+	sin = (struct sockaddr_in *)&rt.rt_gateway;
+	sin->sin_family = AF_INET;
+	inet_aton(gw, &sin->sin_addr);
+	rt.rt_flags = RTF_UP | RTF_GATEWAY;
+	return ioctl(nw_sock, SIOCADDRT, &rt);
+}
+
+/* slattach (SLIP's: net-up's) stopped, which takes sl0 away */
+static void stop_slattach(void)
+{
+	DIR *d = opendir("/proc");
+	struct dirent *de;
+
+	if (!d)
+		return;
+	while ((de = readdir(d))) {
+		char path[32], *p;
+
+		if (de->d_name[0] < '1' || de->d_name[0] > '9')
+			continue;
+		p = put_str(path, "/proc/");
+		p = put_str(p, de->d_name);
+		put_str(p, "/comm");
+		if (!strncmp(slurp(path), "slattach", 8)) {
+			p = de->d_name;
+			kill((pid_t)pnum(&p), SIGTERM);
+		}
+	}
+	closedir(d);
+}
+
+static void disconnect(void)
+{
+	if (if_up("eth0", NULL, NULL)) {
+		default_route(NULL);
+		set_flags("eth0", 0);
+	}
+	if (if_up("sl0", NULL, NULL)) {
+		stop_slattach();
+		set_flags("sl0", 0);
+	}
+}
+
+static void write_resolv(const char *d)
+{
+	char l[40], *p = put_str(put_str(l, "nameserver "), d);
+	int fd = open("/tmp/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	*p++ = '\n';
+	if (fd >= 0) {
+		write(fd, l, p - l);
+		close(fd);
+	}
+}
+
+static int eth_up(const char *a, const char *r, const char *d)
+{
+	char gw[16], *dot;
+
+	set_addr("lo", SIOCSIFADDR, "127.0.0.1");
+	set_flags("lo", 1);
+	if (set_addr("eth0", SIOCSIFADDR, a) < 0) {
+		strcpy(NW.msg, "No Ethernet: is the EN/SC on and connected?");
+		return -1;
+	}
+	set_addr("eth0", SIOCSIFNETMASK, "255.255.255.0");
+	set_flags("eth0", 1);
+	strcpy(gw, r[0] ? r : a);
+	if (!r[0] && (dot = strrchr(gw, '.')))
+		strcpy(dot, ".1");
+	if (default_route(gw) < 0) {
+		NW.msg[0] = 0;
+		cat(NW.msg, sizeof(NW.msg), "The router ", gw, " couldn't be set.", (char *)0);
+		return -1;
+	}
+	write_resolv(d[0] ? d : gw);
+	return 0;
+}
+
+static int valid(const char *s)
+{
+	struct in_addr a;
+
+	return inet_aton(s, &a);
+}
+
+/* net-up done (SLIP): its last line said */
+static void slip_done(int ok_)
+{
+	char *p = slurp("/tmp/.network"), *l = NULL;
+
+	NW.busy = 0;
+	for (; *p; p += strcspn(p, "\n"), p += *p == '\n')
+		if (*p > ' ')
+			l = p;
+	if (l) {
+		int n = strcspn(l, "\n");
+
+		if (n > 95)
+			n = 95;
+		memcpy(NW.msg, l, n);
+		NW.msg[n] = 0;
+	}
+	unlink("/tmp/.network");
+	if (ok_) {
+		if (NW.fld[SLIP][F_DNS][0])
+			write_resolv(NW.fld[SLIP][F_DNS]);
+		say_live();
+	}
+	nw_show();
+}
+
+static void connect_(void)
+{
+	char cmd[120], k[8], *a = NW.fld[NW.type][F_ADDR], *r = NW.fld[NW.type][F_ROUTER],
+	     *d = NW.fld[NW.type][F_DNS];
+
+	if (!valid(a) || (r[0] && !valid(r)) || (d[0] && !valid(d)) ||
+	    (NW.type == SLIP && r[0] == 0)) {
+		strcpy(NW.msg, NW.type == SLIP ? "Give an address and the other end's, as 10.0.2.15." :
+		       "Give an address, as 192.168.1.250.");
+		return;
+	}
+	disconnect();
+	if (NW.type == ETH) {
+		if (eth_up(a, r, d) == 0)
+			say_live();
+		return;
+	}
+	/* SLIP: net-up (slattach stays running), a job */
+	put_num(k, NW.speed, 0);
+	cmd[0] = 0;
+	cat(cmd, sizeof(cmd), "net-up ", k, " ", a, " ", r, " >/tmp/.network 2>&1", (char *)0);
+	strcpy(NW.msg, "Connecting...");
+	NW.busy = 1;
+	if (job_run(slip_done, "/bin/sh", "-c", cmd, NULL) < 0) {
+		NW.busy = 0;
+		strcpy(NW.msg, "It couldn't be started.");
+	}
+}
+
+/* ---- the saved settings, on a Mac floppy ---- */
+
+static int nw_floppy(void)
+{
+	int d;
+
+	for (d = 0; d < 2; d++)
+		if (dicons[2 + d].state == VS_HFS)
+			return d;
+	return -1;
+}
+
+static void nw_loaded(const char *a, int win)
+{
+	char *b;
+
+	if (ok(a) && (b = strdup(slurp("/tmp/.netprefs")))) {
+		nw_lines(b);
+		free(b);
+		if (win)
+			say_live();
+		else if (!net_up() && !NW.tried) {	/* put in: connected as they say */
+			NW.tried = 1;
+			connect_();
+		}
+	} else if (win)
+		strcpy(NW.msg, live(0) < 0 ? "No network settings saved on the disk." : NW.msg);
+	unlink("/tmp/.netprefs");
+	nw_show();
+}
+
+static void nw_load(int d, int win)
+{
+	char loc[80] = "@0";
+
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Network", (char *)0);
+	unlink("/tmp/.netprefs");
+	hfs_ask(nw_loaded, win, "c", loc, "/tmp/.netprefs");
+}
+
+static void nw_saved(const char *a, int d)
+{
+	char wy[60];
+
+	unlink("/tmp/.netsave");
+	NW.msg[0] = 0;
+	if (ok(a)) {
+		char n[2] = { '0' + d, 0 };
+
+		hfs_ask(NULL, 0, "f", n, NULL);
+		cat(NW.msg, sizeof(NW.msg), "Saved on the disk \"", dicons[2 + d].name, "\".", (char *)0);
+	} else
+		cat(NW.msg, sizeof(NW.msg), "Not saved: ", field(a, 2, wy, sizeof(wy)), (char *)0);
+	nw_show();
+}
+
+static void nw_save(void)
+{
+	char b[300], k[8], loc[80] = "@0";
+	int d = nw_floppy(), fd, n;
+
+	if (d < 0 || dicons[2 + d].locked) {
+		strcpy(NW.msg, "To save, insert a Mac disk.");
+		return;
+	}
+	put_num(k, NW.speed, 0);
+	b[0] = 0;
+	cat(b, sizeof(b), "type=", NW.type == ETH ? "ethernet" : "slip",
+	    "\neth.address=", NW.fld[ETH][0], "\neth.router=", NW.fld[ETH][1], "\neth.dns=", NW.fld[ETH][2],
+	    "\nslip.address=", NW.fld[SLIP][0], "\nslip.peer=", NW.fld[SLIP][1],
+	    "\nslip.dns=", NW.fld[SLIP][2], "\nslip.speed=", k, "\n", (char *)0);
+	n = strlen(b);
+	fd = open("/tmp/.netsave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, b, n) != n) {
+		if (fd >= 0)
+			close(fd);
+		strcpy(NW.msg, "The RAM disk is full.");
+		return;
+	}
+	close(fd);
+	strcpy(NW.msg, "Saving on the disk...");
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs", (char *)0);
+	hfs_ask(NULL, d, "k", loc, NULL);
+	strcat(loc, ":Network");
+	hfs_ask(NULL, d, "x", loc, NULL);
+	hfs_ask(nw_saved, d, "c", "/tmp/.netsave", loc);
+}
+
+/* ---- the window ---- */
+
+static const u16 nw_ring[11] = { 0x1F00, 0x6080, 0x4040, 0x8020, 0x8020, 0x8020, 0x8020, 0x8020,
+				 0x4040, 0x6080, 0x1F00 };
+static const u16 nw_dot[11] = { 0, 0, 0x0E00, 0x1F00, 0x3F80, 0x3F80, 0x3F80, 0x1F00, 0x0E00, 0, 0 };
+
+static void nw_radio(int x, int y, int on, const char *label)
+{
+	blit(x, y + 1, 11, 11, nw_ring, P_SET);
+	if (on)
+		blit(x, y + 1, 11, 11, nw_dot, P_SET);
+	text(x + 16, y, label, BLACK);
+}
+
+static void nw_draw(struct win *w, struct rect r)
+{
+	static const char *const lab[2][NF] = {
+		{ "Address:", "Router:", "Name server:" },
+		{ "Address:", "Other end:", "Name server:" } };
+	int i, x0 = w->x, y0 = w->y;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	text(x0 + 12, y0 + 12, "Connect by:", BLACK);
+	nw_radio(x0 + NFX, y0 + 12, NW.type == ETH, "Ethernet");
+	nw_radio(x0 + NFX + 84, y0 + 12, NW.type == SLIP, "Serial (SLIP)");
+	for (i = 0; i < NF; i++) {
+		int y = y0 + nw_fy[i], tw = str_w(NW.fld[NW.type][i]);
+
+		text(x0 + 12, y + 2, lab[NW.type][i], BLACK);
+		rect(x0 + NFX, y, NFW, NFLD_H, BLACK);
+		text(x0 + NFX + 4, y + 2, NW.fld[NW.type][i], BLACK);
+		if (i == NW.focus)
+			fill(x0 + NFX + 4 + tw, y + 3, x0 + NFX + 5 + tw, y + NFLD_H - 3, BLACK);
+	}
+	if (NW.type == SLIP) {
+		text(x0 + 12, y0 + 116, "Speed:", BLACK);
+		nw_radio(x0 + NFX, y0 + 116, NW.speed == 9600, "9600");
+		nw_radio(x0 + NFX + 84, y0 + 116, NW.speed == 19200, "19200");
+	}
+	fill(x0 + 12, y0 + 134, x0 + NW_W - 12, y0 + 135, BLACK);
+	text(x0 + 12, y0 + 140, NW.msg, BLACK);
+	for (i = 0; i < NNB; i++) {
+		int x = x0 + nw_bx[i], y = y0 + NBTN_Y;
+
+		fill(x, y, x + NBTN_W, y + NBTN_H, i == NW.held ? BLACK : WHITE);
+		rect(x, y, NBTN_W, NBTN_H, BLACK);
+		if (i == NB_CONN) {
+			rect(x - 2, y - 2, NBTN_W + 4, NBTN_H + 4, BLACK);
+			rect(x - 3, y - 3, NBTN_W + 6, NBTN_H + 6, BLACK);
+		}
+		text(x + (NBTN_W - str_w(nw_blab[i])) / 2, y + (NBTN_H - font_h) / 2, nw_blab[i],
+		     i == NW.held ? WHITE : BLACK);
+	}
+}
+
+static int nw_in(int x, int y, int bx, int by, int bw, int bh)
+{
+	return x >= bx && x < bx + bw && y >= by && y < by + bh;
+}
+
+static void nw_act(int b)
+{
+	if (NW.busy)
+		return;
+	if (b == NB_SAVE)
+		nw_save();
+	else if (b == NB_DISC) {
+		disconnect();
+		say_live();
+	} else
+		connect_();
+	nw_show();
+	tray_check();
+}
+
+static void nw_click(struct win *w, int x, int y, int dbl)
+{
+	int i;
+
+	if (nw_in(x, y, NFX, 10, 80, 16))
+		NW.type = ETH;
+	else if (nw_in(x, y, NFX + 84, 10, 110, 16))
+		NW.type = SLIP;
+	else if (NW.type == SLIP && nw_in(x, y, NFX, 114, 80, 16))
+		NW.speed = 9600;
+	else if (NW.type == SLIP && nw_in(x, y, NFX + 84, 114, 80, 16))
+		NW.speed = 19200;
+	else {
+		for (i = 0; i < NF; i++)
+			if (nw_in(x, y, NFX, nw_fy[i], NFW, NFLD_H))
+				NW.focus = i;
+		for (i = 0; i < NNB; i++)
+			if (nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H))
+				NW.held = i;
+	}
+	win_redraw(w);
+}
+
+static void nw_up(struct win *w, int x, int y)
+{
+	int b = NW.held;
+
+	if (b < 0)
+		return;
+	NW.held = -1;
+	win_redraw(w);
+	if (nw_in(x - w->x, y - w->y, nw_bx[b], NBTN_Y, NBTN_W, NBTN_H))
+		nw_act(b);
+}
+
+static void nw_key(struct win *w, const char *k, int n)
+{
+	char *f = NW.fld[NW.type][NW.focus];
+	int ch = (u8)k[0], l = strlen(f);
+
+	if (n != 1)
+		return;
+	if (ch == 'W' - '@' || ch == 'Q' - '@') {
+		win_close(w);
+		return;
+	}
+	if (ch == 'C' - '@') {			/* the field's address */
+		int fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (fd >= 0) {
+			write(fd, f, l);
+			close(fd);
+		}
+		return;
+	}
+	if (ch == 'V' - '@') {			/* an address in: its digits and dots */
+		char *p = slurp("/tmp/.clipboard");
+		int m = 0;
+
+		for (; *p && m < 15; p++)
+			if ((*p >= '0' && *p <= '9') || *p == '.')
+				f[m++] = *p;
+			else if (m)
+				break;
+		if (m)
+			f[m] = 0;
+	} else if (ch == '\r' || ch == '\n') {
+		nw_act(NB_CONN);
+		return;
+	} else if (ch == '\t')
+		NW.focus = (NW.focus + 1) % NF;
+	else if ((ch == 8 || ch == 127) && l)
+		f[l - 1] = 0;
+	else if (((ch >= '0' && ch <= '9') || ch == '.') && l < 15) {
+		f[l] = ch;
+		f[l + 1] = 0;
+	} else
+		return;
+	win_redraw(w);
+}
+
+static void nw_close(struct win *w)
+{
+	nw_win = NULL;
+}
+
+static const struct win_ops nw_ops = { nw_draw, nw_key, nw_close, nw_click, NULL, NULL, nw_up };
+
+/* the menu bar's network icon, every 2 s: drawn again if it's changed */
+static void tray_check(void)
+{
+	static long long at;
+	int on;
+
+	if (now_ms() - at < 2000 && tray_shown >= 0)
+		return;
+	at = now_ms();
+	on = net_up();
+	if (on != tray_shown) {
+		tray_shown = on;
+		repaint(R(TRAY_X, 0, TRAY_X + TRAY_W, MBH - 1));
+	}
+}
+
 static void network(void)
 {
-	alert("Network isn't in this desktop yet.", "OK", NULL, NULL);
+	struct win *w;
+	int d;
+
+	if (nw_win) {
+		if (nw_win->tile)
+			restore_tile(nw_win);
+		else
+			win_raise(nw_win);
+		return;
+	}
+	w = new_win(NW_W, NW_H, "Network", &nw_ops);
+	if (!w)
+		return;
+	nw_win = w;
+	NW.held = -1;
+	/* what's connected now, else what's saved */
+	if (live(1) >= 0)
+		say_live();
+	else if ((d = nw_floppy()) >= 0) {
+		strcpy(NW.msg, "Reading the settings from the disk...");
+		nw_load(d, 1);
+	} else
+		strcpy(NW.msg, "Not connected.");
+	place(w);
+	win_add(w);
 }
 #endif
 
@@ -10376,6 +11071,12 @@ static void mouse_down(void)
 	struct win *m = modal();
 	int i, t;
 
+#ifdef EDITOR
+	if (!m && my < MBH && mx >= TRAY_X - 2 && mx < TRAY_X + TRAY_W + 2) {
+		network();
+		return;
+	}
+#endif
 	t = mtitle_at(mx, my);
 	if (!m && t >= 0) {
 		if (open_menu == t && menu_sticky)
@@ -10934,6 +11635,9 @@ int main(void)
 		clock_tick();
 #ifdef MACDISK
 		floppy_tick();
+#endif
+#ifdef EDITOR
+		tray_check();
 #endif
 		ptr_show();
 	}
