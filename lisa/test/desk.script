@@ -33,7 +33,7 @@ move 500 200
 wait 1000
 move 20 5
 down
-move 30 35
+move 30 63
 wait 400
 up
 wait 2000

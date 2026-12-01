@@ -1,15 +1,16 @@
 /*
- * nuginit: a small init for Nugget Linux on the Lisa (lisa/mkrootfs.sh puts
- * it at /sbin/init).
+ * nuginit: a small init for Nugget Linux, on the Lisa and the Mac Plus
+ * (lisa/mkrootfs.sh and userland/build-userland.sh put it at /sbin/init).
  *
  * BusyBox's init stays in memory as long as the machine runs, and a BusyBox
  * process holds ~28 KB (its data, bss and stack) -- on a 2 MB Lisa, a good
- * part of what programs have. This does the little the Lisa needs of an
- * init in a few KB:
+ * part of what programs have, and on the Plus as much again as a program
+ * needs to start. This does the little an init needs here in a few KB:
  *   - mounts /proc and /tmp (a ramfs), and quiets the console's log level
  *     (as dmesg -n 4)
  *   - runs /etc/rc (the banner, and whatever else is to run at startup)
- *   - keeps a login shell on tty1, started again when it exits
+ *   - keeps a login shell on tty1, and askfirst on the modem port (ttyS0)
+ *     where there is one (the Plus), each started again when it exits
  *   - reaps the processes it inherits
  *   - shuts down as BusyBox's poweroff, reboot and halt ask (they signal
  *     process 1: USR2, TERM, USR1; the Lisa's power key runs poweroff):
@@ -21,6 +22,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <termios.h>
 #include <linux/kd.h>
 #include <sys/mount.h>
 #include <sys/reboot.h>
@@ -40,20 +42,39 @@ static void say(const char *s)
 	write(2, s, strlen(s));
 }
 
-/* argv[0] the program; on tty1 in a session of its own if tty */
-static pid_t start(const char *path, char *const argv[], int tty)
+/* what's kept running: each on its terminal, in a session of its own */
+static struct {
+	const char *tty, *path;
+	char *const argv[2];
+	pid_t pid;
+	int absent;		/* no such terminal or program here */
+} kept[] = {
+	{ "/dev/tty1", "/bin/sh", { "-sh", 0 } },
+	{ "/dev/ttyS0", "/bin/askfirst", { "askfirst", 0 } },
+};
+#define NKEPT	(sizeof(kept) / sizeof(kept[0]))
+
+/* argv[0] the program; on tty (if one) as its controlling terminal */
+static pid_t start(const char *path, char *const argv[], const char *tty)
 {
 	pid_t pid = vfork();
 
 	if (pid == 0) {
 		if (tty) {
+			struct termios t;
+
 			setsid();
 			close(0);
-			if (open("/dev/tty1", O_RDWR) == 0) {
-				ioctl(0, TIOCSCTTY, 0);
-				dup2(0, 1);
-				dup2(0, 2);
+			if (open(tty, O_RDWR) != 0)
+				_exit(127);
+			ioctl(0, TIOCSCTTY, 0);
+			/* (as BusyBox's init: no waiting on a modem's carrier) */
+			if (tcgetattr(0, &t) == 0) {
+				t.c_cflag |= CLOCAL | CREAD;
+				tcsetattr(0, TCSANOW, &t);
 			}
+			dup2(0, 1);
+			dup2(0, 2);
 		}
 		execv(path, argv);
 		_exit(127);
@@ -64,9 +85,9 @@ static pid_t start(const char *path, char *const argv[], int tty)
 int main(void)
 {
 	static char *const rc[] = { "sh", "/etc/rc", 0 };
-	static char *const shell[] = { "-sh", 0 };
 	struct sigaction sa;
-	pid_t pid, sh = 0;
+	pid_t pid;
+	unsigned i;
 
 	if (getpid() != 1)
 		return 1;
@@ -81,25 +102,43 @@ int main(void)
 	mount("tmp", "/tmp", "ramfs", 0, 0);
 	syscall(SYS_syslog, 8, 0, 4);	/* the console log level: warnings up */
 
+	/* which of them this machine has (the Lisa: no serial port) */
+	for (i = 0; i < NKEPT; i++) {
+		int fd = open(kept[i].tty, O_RDWR | O_NONBLOCK | O_NOCTTY);
+
+		if (fd < 0 || access(kept[i].path, X_OK))
+			kept[i].absent = 1;
+		if (fd >= 0)
+			close(fd);
+	}
+
 	pid = start("/bin/sh", rc, 0);
 	while (pid > 0 && !stop && wait(0) != pid)
 		;
 	while (!stop) {
-		if (!sh) {
-			sh = start("/bin/sh", shell, 1);
-			if (sh < 0) {
-				sh = 0;
-				sleep(1);
+		int waiting = 0;
+
+		for (i = 0; i < NKEPT && !stop; i++) {
+			if (kept[i].absent || kept[i].pid)
 				continue;
-			}
+			kept[i].pid = start(kept[i].path, kept[i].argv, kept[i].tty);
+			if (kept[i].pid < 0)
+				kept[i].pid = 0;
+		}
+		for (i = 0; i < NKEPT; i++)
+			waiting |= kept[i].pid != 0;
+		if (!waiting) {		/* (none could start: try again soon) */
+			sleep(1);
+			continue;
 		}
 		pid = wait(0);
-		if (pid == sh) {
-			sh = 0;
-			sleep(1);	/* (a shell that can't start: not in a loop) */
-		} else if (pid < 0 && errno == ECHILD) {
-			sh = 0;
-		}
+		for (i = 0; i < NKEPT; i++)
+			if (kept[i].pid && (pid == kept[i].pid ||
+					    (pid < 0 && errno == ECHILD))) {
+				kept[i].pid = 0;
+				if (pid > 0)
+					sleep(1);	/* (one that can't start: not in a loop) */
+			}
 	}
 
 	/* which it is, for the desktop's notice (nugdesk reads it at TERM) */

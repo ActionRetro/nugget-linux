@@ -37,7 +37,15 @@ while read -r p; do
   case "$p" in ""|/bin/busybox) continue;; esac
   mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
 done < busybox.links
-ln -sf /bin/busybox $R/sbin/init
+# init: nuginit (nuginit.c: a few KB, where BusyBox's init held ~28 KB for
+# good), which mounts /proc and /tmp, runs /etc/rc, and keeps a shell on
+# tty1 and askfirst on the modem port
+rm -f $R/sbin/init $R/linuxrc
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/sbin/init $U/nuginit.c
+rm -f $R/sbin/init.gdb
+$FLTHDR -s 2048 $R/sbin/init >/dev/null
 # fetch: C (it was a shell script: 17 s in MAME; see fetch.c), built as BusyBox
 # (libgcc's divide and multiply call each other with 16-bit branches: all
 # in at once, as in desktop/Makefile.nugget), with BusyBox's small C library
@@ -64,6 +72,20 @@ $FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
 ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb
 $FLTHDR -s 2048 $R/bin/evtest >/dev/null
+# The single disk's desktop: nugdesk (nugdesk.c, -DMACPLUS), one program
+# that draws straight to the screen, with the kernel's 6x11 font and the
+# desktop's About logo. (The set has the Nano-X desktop instead.) "desktop"
+# is its other name, as the set's command.
+if [ -z "$NET" ]; then
+  awk 'BEGIN{print "static const unsigned char font6x11[] = {"} /^\t0x[0-9a-f][0-9a-f],/{print $1} END{print "};"}' \
+    /src/linux/lib/fonts/font_6x11.c > /tmp/font6x11.h
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk $U/nugdesk.c
+  rm -f $R/bin/nugdesk.gdb
+  $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
+  ln -sf nugdesk $R/bin/desktop
+fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
@@ -87,15 +109,11 @@ fi
 # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
 # in the project root, which the build mounts at /out) and a blank line.
 { printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
-cat > $R/etc/inittab <<'TAB'
-::sysinit:/bin/dmesg -n 4
-::sysinit:/bin/mount -t proc proc /proc
-::sysinit:/bin/mount -t ramfs tmp /tmp
-::sysinit:/bin/cat /etc/banner
-::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
-tty1::respawn:-/bin/sh
-ttyS0::respawn:/bin/askfirst
-TAB
+cat > $R/etc/rc <<'RC'
+cat /etc/banner
+echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
+RC
+[ -z "$NET" ] && echo "echo 'Type desktop for the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
@@ -117,7 +135,7 @@ if [ -n "$NET" ]; then
     rm -f $D/bin/$t
   done
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
+  echo "echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" >> $D/etc/rc
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

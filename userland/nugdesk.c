@@ -1,12 +1,14 @@
 /*
- * nugdesk: a small desktop for Nugget Linux on the Lisa.
+ * nugdesk: a small desktop for Nugget Linux on the Lisa, and on the Mac
+ * Plus's single disk (-DMACPLUS: its screen, its words).
  *
- * One program, drawing straight to the screen (/dev/fb0, through a window
- * of the Lisa's MMU): a menu bar, windows that move, come to the front and
- * close, and terminals (the shell on a pty) in them. There's no window
- * server and no copy of what's under a window: what's uncovered is drawn
- * again (the desktop, then each window from the back), which keeps it in a
- * few KB of RAM -- the Lisa has ~200 KB for programs.
+ * One program, drawing straight to the screen (/dev/fb0; on the Lisa
+ * through a window of its MMU): a menu bar, windows that move, come to the
+ * front and close, and terminals (the shell on a pty) in them. There's no
+ * window server and no copy of what's under a window: what's uncovered is
+ * drawn again (the desktop, then each window from the back), which keeps it
+ * in a few KB of RAM -- the Lisa has ~200 KB for programs, and the Plus's
+ * single disk no room for a window server.
  *
  * The mouse is /dev/input/mice, the keys the console's (put in raw mode:
  * they go to the terminal in front; Option-N a new terminal, Option-W
@@ -46,9 +48,17 @@
 typedef unsigned char u8;
 typedef unsigned short u16;
 
+#ifdef MACPLUS
+#define SW	512
+#define SH	342
+#define STRIDE	64
+#define MACHINE	"Macintosh"
+#else
 #define SW	720
 #define SH	364
 #define STRIDE	90
+#define MACHINE	"Lisa"
+#endif
 #define FW	6
 #define FH	11
 
@@ -347,7 +357,7 @@ struct menu {
 };
 
 static struct menu menus[] = {
-	{ "Nugget", { "About Nugget Linux", "Quit Desktop" } },
+	{ "Nugget", { "About Nugget Linux", "Restart", "Shut Down", "Quit Desktop" } },
 	{ "New", { "Terminal", "NugMon", "Eyes" } },
 };
 #define NMENUS	(int)(sizeof(menus) / sizeof(menus[0]))
@@ -788,9 +798,15 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 			execl("/bin/sh", "-sh", (char *)0);
 		_exit(127);
 	}
-	/* byte aligned (scrolling moves whole bytes), the two apart */
+	/* byte aligned (scrolling moves whole bytes), the two apart (the
+	 * Plus's screen is little wider than a terminal: all of it on it) */
+#ifdef MACPLUS
+	w->x = 8 + 8 * nterms;
+	w->y = MENU_H + TITLE_H + 6 + 20 * nterms;
+#else
 	w->x = 64 + 96 * nterms;
 	w->y = MENU_H + TITLE_H + 12 + 24 * nterms;
+#endif
 	w->w = COLS * FW + 4;
 	w->h = ROWS * FH;
 	if (title) {
@@ -955,10 +971,16 @@ static void about(void)
 			avail = pnum(&p);
 		}
 	}
+#ifdef MACPLUS
+	strcpy(a->lines[0], "Nugget Linux on the Macintosh Plus");
+	strcpy(a->lines[3], "Computer: Macintosh Plus, 68000 at 7.8 MHz");
+	strcpy(a->lines[4], "Memory: 4 MB, ");
+#else
 	strcpy(a->lines[0], "Nugget Linux on the Apple Lisa");
-	strcpy(a->lines[1], "Developed by Sean Malseed (Action Retro)");
 	strcpy(a->lines[3], "Computer: Apple Lisa 2/10, 68000 at 5 MHz");
 	strcpy(a->lines[4], "Memory: 2 MB, ");
+#endif
+	strcpy(a->lines[1], "Developed by Sean Malseed (Action Retro)");
 	p = put_num(a->lines[4] + 14, total, 0);
 	strcpy(p, " KB for programs, ");
 	p = put_num(p + 18, avail, 0);
@@ -968,7 +990,11 @@ static void about(void)
 		u.release[strcspn(u.release, "-")] = 0;
 		strncat(a->lines[5], u.release, 12);
 	}
+#ifdef MACPLUS
+	strcat(a->lines[5], ", BusyBox");
+#else
 	strcat(a->lines[5], " with the Lisa's MMU, BusyBox");
+#endif
 	strcpy(a->lines[6], "Desktop: nugdesk");
 	sysinfo(&si);
 	up = si.uptime;
@@ -1033,8 +1059,10 @@ static void mon_sample(struct mon *m)
 			if (pnum(&p))
 				m->block_k = 4UL << k;
 	}
+#ifndef MACPLUS
 	p = slurp("/proc/lisaswap");	/* (KB out on the ProFile, KB there) */
 	m->swap_k = pnum(&p);
+#endif
 }
 
 static void mon_draw(struct win *w, struct rect r)
@@ -1066,9 +1094,11 @@ static void mon_draw(struct win *w, struct rect r)
 	y += 11;
 	kb_line(s, "Block ", m->block_k);
 	text(x, y, s, 0);
+#ifndef MACPLUS
 	y += FH + 2;
 	kb_line(s, "Swap ", m->swap_k);
 	text(x, y, s, 0);
+#endif
 }
 
 static void mon_tick(struct win *w)
@@ -1086,7 +1116,11 @@ static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_t
 
 static void nugmon(void)
 {
+#ifdef MACPLUS
+	struct win *w = new_win(MON_W, 3 + 2 * (FH + 2) + GH + 4 + 11 + (FH + 2) + 2, "NugMon", &mon_ops);
+#else
 	struct win *w = new_win(MON_W, 3 + 2 * (FH + 2) + GH + 4 + 11 + 2 * (FH + 2) + 2, "NugMon", &mon_ops);
+#endif
 	struct mon *m = calloc(1, sizeof(*m));
 
 	if (!w || !m) {
@@ -1325,7 +1359,11 @@ static void icon_cell(int kind, const char *name, int x, int y, int cw, int sel)
 #define MAXENT	160
 #define FCW	80		/* a cell */
 #define FCH	44
+#ifdef MACPLUS
+#define FCOLS	4		/* (clear of the desktop's icons, on 512) */
+#else
 #define FCOLS	5
+#endif
 #define FROWS	5
 #define SBW	15		/* the scroll bar */
 
@@ -1613,6 +1651,10 @@ static void menu_choose(int m, int item)
 	if (m == 0 && item == 0)
 		about();
 	else if (m == 0 && item == 1)
+		kill(1, SIGTERM);	/* (as reboot: init's) */
+	else if (m == 0 && item == 2)
+		kill(1, SIGUSR2);	/* (as poweroff) */
+	else if (m == 0 && item == 3)
 		quit = 1;
 	else if (m == 1 && item == 0)
 		new_terminal();
@@ -1874,14 +1916,18 @@ static void on_term(int sig)
 static void shutdown_notice(void)
 {
 	char *what = slurp("/tmp/.shutdown");
+#ifdef MACPLUS
+	const char *l1 = "The Macintosh is shutting down.", *l2 = "";
+#else
 	const char *l1 = "The Lisa is shutting down.", *l2 = "It will switch itself off.";
+#endif
 	int bw = 300, bh = 64, bx = (SW - bw) / 2, by = (SH - bh) / 2, i;
 
 	if (!strncmp(what, "reboot", 6)) {
-		l1 = "The Lisa is restarting.";
+		l1 = "The " MACHINE " is restarting.";
 		l2 = "";
 	} else if (!strncmp(what, "halt", 4)) {
-		l1 = "The Lisa is stopping.";
+		l1 = "The " MACHINE " is stopping.";
 		l2 = "";
 	}
 	ptr_hide();

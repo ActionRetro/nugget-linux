@@ -6702,10 +6702,10 @@ index 000000000..59144f209
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
-index 000000000..9e3b330cb
+index 000000000..a0bd800fd
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_defconfig
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,103 @@
 +CONFIG_DEFAULT_HOSTNAME="macplus"
 +CONFIG_LOG_BUF_SHIFT=12
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
@@ -6758,7 +6758,14 @@ index 000000000..9e3b330cb
 +# CONFIG_VT_HW_CONSOLE_BINDING is not set
 +CONFIG_FB=y
 +CONFIG_FB_MACPLUS=y
-+# CONFIG_FB_DEVICE is not set
++# /dev/fb0 and /dev/input/mice: the desktop's screen and mouse (mousedev
++# adds movement up while the reader is busy, where evdev would drop events
++# once its buffer is full)
++CONFIG_FB_DEVICE=y
++CONFIG_INPUT_MOUSEDEV=y
++# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
++CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
++CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
 +CONFIG_FRAMEBUFFER_CONSOLE=y
 +CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
 +CONFIG_FONTS=y
@@ -6767,7 +6774,9 @@ index 000000000..9e3b330cb
 +# CONFIG_FONT_8x16 is not set
 +# CONFIG_LOGO is not set
 +# CONFIG_UNIX98_PTYS is not set
-+# CONFIG_LEGACY_PTYS is not set
++# terminals for the desktop's windows (nugdesk, Nano-X's nxterm)
++CONFIG_LEGACY_PTYS=y
++CONFIG_LEGACY_PTY_COUNT=4
 +CONFIG_SERIAL_MACPLUS_SCC=y
 +CONFIG_SERIAL_MACPLUS_SCC_CONSOLE=y
 +# CONFIG_HW_RANDOM is not set
@@ -6783,6 +6792,10 @@ index 000000000..9e3b330cb
 +# CONFIG_DEBUG_MISC is not set
 +# CONFIG_MTD_PARTITIONED_MASTER is not set
 +# CONFIG_DEBUG_BUGVERBOSE is not set
++# The kernel's own consistency checks (BUG, WARN: 51 KB of RAM) and file
++# locks (15 KB: libhfs asks for one, and goes on without)
++# CONFIG_BUG is not set
++# CONFIG_FILE_LOCKING is not set
 +CONFIG_PANIC_ON_OOPS=y
 +CONFIG_BOOTPARAM=y
 +CONFIG_BOOTPARAM_STRING="console=ttyS0 console=tty0 root=mtd0 rootfstype=romfs fbcon=margin:1 slub_max_order=0"
@@ -6798,16 +6811,15 @@ index 000000000..9e3b330cb
 +# CONFIG_DEBUG_KERNEL is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
-index 000000000..c29c02ebc
+index 000000000..167532e12
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_net.config
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,43 @@
 +# The two-disk set's kernel (./make-floppy.sh plus set): merged over
-+# macplus_defconfig. Unix sockets are for Nano-X (the desktop disk 2).
++# macplus_defconfig (which has the screen and mouse devices and ptys).
++# Unix sockets are for Nano-X (the desktop disk 2).
 +# IPv4 over SLIP on the printer port, ~400 KB more compressed (two floppies).
 +CONFIG_POSIX_TIMERS=y
-+CONFIG_LEGACY_PTYS=y
-+CONFIG_LEGACY_PTY_COUNT=4
 +CONFIG_NET=y
 +CONFIG_UNIX=y
 +# CONFIG_UNIX_DIAG is not set
@@ -6841,14 +6853,6 @@ index 000000000..c29c02ebc
 +CONFIG_SLIP_COMPRESSED=y
 +# CONFIG_SLIP_SMART is not set
 +# CONFIG_SLIP_MODE_SLIP6 is not set
-+# /dev/fb0, for Nano-X
-+CONFIG_FB_DEVICE=y
-+# /dev/input/mice for Nano-X: it adds movement up while the reader is busy,
-+# where evdev would drop events once its buffer is full
-+CONFIG_INPUT_MOUSEDEV=y
-+# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
-+CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
-+CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
 +# the Asante EN/SC SCSI Ethernet adapter (eth0)
 +CONFIG_MACPLUS_ENSC=y
 +# epoll: the desktop server waits with it (Nano-X srvmain.c): a select()
@@ -9526,14 +9530,14 @@ index 4569045e7..295b332bf 100644
  	return 0;
  }
 diff --git a/include/linux/gfp.h b/include/linux/gfp.h
-index 872bc53f3..33df9e507 100644
+index 872bc53f3..d8b2aa22a 100644
 --- a/include/linux/gfp.h
 +++ b/include/linux/gfp.h
 @@ -325,6 +325,9 @@ extern unsigned long get_zeroed_page_noprof(gfp_t gfp_mask);
  #define get_zeroed_page(...)			alloc_hooks(get_zeroed_page_noprof(__VA_ARGS__))
  
  void *alloc_pages_exact_noprof(size_t size, gfp_t gfp_mask) __alloc_size(1);
-+#ifdef CONFIG_LISA
++#ifdef CONFIG_NUGGET
 +void *alloc_pages_run(unsigned long nr);	/* nr pages in a row, not aligned */
 +#endif
  #define alloc_pages_exact(...)			alloc_hooks(alloc_pages_exact_noprof(__VA_ARGS__))
@@ -10128,7 +10132,7 @@ index 526ad50e3..49b1cd82f 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..5367ed61b 100644
+index 6e0f9c7da..6c8655799 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -10203,7 +10207,7 @@ index 6e0f9c7da..5367ed61b 100644
  	put_nommu_region(vma->vm_region);
  	vm_area_free(vma);
  }
-@@ -956,7 +1000,31 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -956,7 +1000,40 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
@@ -10226,8 +10230,17 @@ index 6e0f9c7da..5367ed61b 100644
 +	while (!base && lisa_swap_out_one(current->mm))
 +		base = alloc_pages_run(total);
 +#else
++	/*
++	 * The Plus: if there's no aligned block for it, any run of free pages
++	 * will do (a program's memory can start anywhere) -- what used to fail
++	 * once memory was in pieces, though there was enough of it.
++	 */
 +	base = alloc_pages_exact(total << PAGE_SHIFT,
 +				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
++	if (!base) {
++		total = point;
++		base = alloc_pages_run(total);
++	}
 +#endif
 +#else
  	base = alloc_pages_exact(total << PAGE_SHIFT, GFP_KERNEL);
@@ -10235,7 +10248,7 @@ index 6e0f9c7da..5367ed61b 100644
  	if (!base)
  		goto enomem;
  
-@@ -990,6 +1058,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -990,6 +1067,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
  		vma_set_anonymous(vma);
  	}
  
@@ -10252,7 +10265,7 @@ index 6e0f9c7da..5367ed61b 100644
  	return 0;
  
  error_free:
-@@ -1124,9 +1202,22 @@ unsigned long do_mmap(struct file *file,
+@@ -1124,9 +1211,22 @@ unsigned long do_mmap(struct file *file,
  			vma->vm_start = start;
  			vma->vm_end = start + len;
  
@@ -10277,7 +10290,7 @@ index 6e0f9c7da..5367ed61b 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1197,6 +1288,22 @@ unsigned long do_mmap(struct file *file,
+@@ -1197,6 +1297,22 @@ unsigned long do_mmap(struct file *file,
  
  share:
  	BUG_ON(!vma->vm_region);
@@ -10300,7 +10313,7 @@ index 6e0f9c7da..5367ed61b 100644
  	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
  	if (vma_iter_prealloc(&vmi, vma))
  		goto error_vma_iter_prealloc;
-@@ -1250,6 +1357,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1250,6 +1366,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -10311,7 +10324,7 @@ index 6e0f9c7da..5367ed61b 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1606,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1615,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -10320,7 +10333,7 @@ index 6e0f9c7da..5367ed61b 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1713,11 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1722,11 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
@@ -10332,7 +10345,7 @@ index 6e0f9c7da..5367ed61b 100644
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1688,12 +1806,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1688,12 +1815,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
  			len = vma->vm_end - addr;
  
  		/* only read or write mappings where it is permitted */
@@ -10356,7 +10369,7 @@ index 6e0f9c7da..5367ed61b 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +1899,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +1908,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
@@ -10443,31 +10456,31 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..7691bea63 100644
+index 8714425ff..819553c46 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
-@@ -3183,6 +3183,84 @@ int __isolate_free_page(struct page *page, unsigned int order)
+@@ -3183,6 +3183,89 @@ int __isolate_free_page(struct page *page, unsigned int order)
  	return 1UL << order;
  }
  
-+#ifdef CONFIG_LISA
++#ifdef CONFIG_NUGGET
 +/*
-+ * The Lisa (its MMU's windows, arch/m68k/68000/lisa/mmu.c): nr pages in a
-+ * row, anywhere -- not the aligned power of two alloc_pages_exact needs, so
-+ * free blocks side by side that the buddy allocator can't join (neighbours
-+ * of different parents) still make room. Of the runs of free blocks long
-+ * enough, the shortest (to leave the long ones). NULL if none.
++ * nr pages in a row, anywhere -- not the aligned power of two
++ * alloc_pages_exact needs, so free blocks side by side that the buddy
++ * allocator can't join (neighbours of different parents) still make room.
++ * The Lisa's windows (arch/m68k/68000/lisa/mmu.c) start anywhere, and so
++ * does a nommu program's memory on the Plus. Of the runs of free blocks
++ * long enough, the shortest (to leave the long ones). NULL if none.
++ *
++ * Each block taken keeps its order in page->private until it's split.
 + */
-+#define RUN_MAX		64		/* pages: 256 KB */
-+
 +void *alloc_pages_run(unsigned long nr)
 +{
-+	struct { struct page *page; unsigned int order; } got[RUN_MAX];
 +	unsigned long flags, pfn, end, s = 0, len = 0, best = 0, best_len = ULONG_MAX;
++	unsigned long last_end = 0;
 +	struct zone *zone = NULL, *z;
-+	int n = 0, i;
 +
-+	if (!nr || nr > RUN_MAX)
++	if (!nr)
 +		return NULL;
 +	for_each_populated_zone(z) {
 +		zone = z;
@@ -10505,20 +10518,25 @@ index 8714425ff..7691bea63 100644
 +		unsigned int order = buddy_order(page);
 +
 +		del_page_from_free_list(page, zone, order, get_pageblock_migratetype(page));
-+		got[n].page = page;
-+		got[n++].order = order;
++		set_page_private(page, order);
 +		pfn += 1UL << order;
 +	}
++	last_end = pfn;
 +	spin_unlock_irqrestore(&zone->lock, flags);
 +
-+	for (i = 0; i < n; i++) {
-+		post_alloc_hook(got[i].page, got[i].order, GFP_KERNEL, ALLOC_DEFAULT);
-+		set_page_refcounted(got[i].page);
-+		if (got[i].order)
-+			split_page(got[i].page, got[i].order);
++	for (pfn = best; pfn < last_end; ) {
++		struct page *page = pfn_to_page(pfn);
++		unsigned int order = page_private(page);
++
++		set_page_private(page, 0);
++		post_alloc_hook(page, order, GFP_KERNEL, ALLOC_DEFAULT);
++		set_page_refcounted(page);
++		if (order)
++			split_page(page, order);
++		pfn += 1UL << order;
 +	}
 +	/* the last block's pages past nr back */
-+	for (pfn = best + nr; pfn < page_to_pfn(got[n - 1].page) + (1UL << got[n - 1].order); pfn++)
++	for (pfn = best + nr; pfn < last_end; pfn++)
 +		__free_page(pfn_to_page(pfn));
 +	return page_address(pfn_to_page(best));
 +
@@ -10531,7 +10549,7 @@ index 8714425ff..7691bea63 100644
  /**
   * __putback_isolated_page - Return a now-isolated page back where we got it
   * @page: Page that was isolated
-@@ -6773,6 +6851,15 @@ void calculate_min_free_kbytes(void)
+@@ -6773,6 +6856,15 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  

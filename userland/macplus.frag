@@ -27,6 +27,9 @@ CONFIG_MORE=y
 # CONFIG_PIVOT_ROOT is not set
 # CONFIG_CHROOT is not set
 # CONFIG_FLOCK is not set
+# (init: nuginit, userland/nuginit.c)
+# CONFIG_INIT is not set
+# CONFIG_LINUXRC is not set
 # CONFIG_TIMEOUT is not set
 # CONFIG_MKFIFO is not set
 # CONFIG_MKNOD is not set

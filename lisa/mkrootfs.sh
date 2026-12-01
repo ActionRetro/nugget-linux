@@ -8,6 +8,8 @@ R=$W/rootfs-lisa
 rm -rf $R && cp -a $W/rootfs $R
 cd $R/bin
 for f in fdcopy nuggetinstall askfirst evtest; do rm -f $f; done
+# (and the Plus's test tools, if its last build had them: TOOLS=1)
+for t in /userland/tools/*.c; do rm -f "$(basename "$t" .c)"; done
 # fetch: the Lisa's (-DLISA: its picture, screen, clock and ProFile), built
 # as build-userland.sh builds the Plus's
 CROSS=m68k-macplus-uclinux-uclibc-
