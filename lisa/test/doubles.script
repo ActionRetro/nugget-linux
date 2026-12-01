@@ -1,0 +1,18 @@
+wait 3000
+move 50 10
+down
+move 60 28
+wait 400
+up
+wait 4000
+key \e[D
+wait 1500
+key \e[A
+wait 1500
+key \e[C
+wait 1500
+key \e[B
+wait 1500
+key \e[D
+wait 6000
+wait 60000

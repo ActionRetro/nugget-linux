@@ -1,7 +1,7 @@
 wait 3000
 move 50 10
 down
-move 60 28
+move 60 45
 wait 400
 up
 wait 3000
@@ -10,7 +10,7 @@ dbl
 wait 3000
 move 50 10
 down
-move 60 45
+move 60 62
 wait 400
 up
 wait 3000
@@ -23,7 +23,7 @@ move 100 120
 wait 1500
 move 50 10
 down
-move 60 62
+move 60 78
 wait 400
 up
 wait 4000

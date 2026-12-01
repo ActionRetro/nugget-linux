@@ -80,6 +80,9 @@ typedef unsigned short GR_BITMAP;
 #include "aboutlogo.h"		/* (desktop/: the About box's logo, 64x64) */
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 
+#if !defined(MACPLUS) || !defined(SINGLE)
+#define DOUBLES	1		/* Doubles (the set's and the Lisa's) */
+#endif
 #ifdef MACPLUS
 #ifndef SINGLE
 #define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
@@ -1217,9 +1220,11 @@ static void about(void);
 static void nuginstall(void);
 static void floppysaver(void);
 #endif
+#ifdef DOUBLES
+static void doubles(void);
+#endif
 #ifdef EDITOR
 static void nugedit(void);
-static void doubles(void);
 static void calculator(void);
 static void settings(void);
 #endif
@@ -1230,6 +1235,8 @@ static const struct app {
 } apps[] = {
 #ifdef EDITOR
 	{ "Calculator", calculator },
+#endif
+#ifdef DOUBLES
 	{ "Doubles", doubles },
 #endif
 	{ "Eyes", eyes },
@@ -8723,7 +8730,7 @@ static void editor_edit(int copy) { }
 static void close_editors(void (*k)(void)) { k(); }
 #endif
 
-#ifdef EDITOR
+#ifdef DOUBLES
 /* ---- Doubles: the sliding-tile game (desktop/nxdoubles.c's) ---- */
 
 #define DB_N	4
@@ -8987,7 +8994,9 @@ static void doubles(void)
 	place(w);
 	win_add(w);
 }
+#endif
 
+#ifdef EDITOR
 /* ---- Calculator (nxcalc's) ---- */
 
 #define CA_W	160
@@ -11783,8 +11792,14 @@ int main(void)
 		n = select(maxfd + 1, &rd, NULL, NULL, &tv);
 		if (going_down)
 			shutdown_notice();
-		if (n < 0 && errno != EINTR)
+		if (n < 0 && errno != EINTR) {
+			char e[32];
+
+			put_num(put_str(e, "nugdesk: select failed, errno "), errno, 0);
+			say(e);
+			say("\n");
 			break;
+		}
 		if (n > 0 && mice >= 0 && FD_ISSET(mice, &rd)) {
 			u8 c;
 

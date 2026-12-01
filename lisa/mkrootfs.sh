@@ -28,7 +28,7 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fn
 rm -f $R/bin/nugdesk.gdb
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
-for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
+for a in Doubles Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev
