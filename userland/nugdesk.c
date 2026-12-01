@@ -60,6 +60,8 @@
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <dirent.h>
+#include <stdarg.h>
+#include <linux/fd.h>
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -123,6 +125,8 @@ static long long now_ms(void)
 	gettimeofday(&tv, NULL);
 	return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
+
+static int quit;
 
 /* ---- drawing, within clip ---- */
 
@@ -960,12 +964,18 @@ static void new_terminal(void);
 static void nugmon(void);
 static void eyes(void);
 static void about(void);
+#ifdef MACPLUS
+static void nuginstall(void);
+#endif
 
 static const struct app {
 	const char *name;
 	void (*run)(void);
 } apps[] = {
 	{ "Eyes", eyes },
+#ifdef MACPLUS
+	{ "NuggetInstall", nuginstall },
+#endif
 	{ "NugMon", nugmon },
 	{ "Terminal", new_terminal },
 };
@@ -2712,9 +2722,11 @@ static const struct app *builtin(const char *name)
 		if (!strcasecmp(name, apps[i].name))
 			return &apps[i];
 	if (!strcasecmp(name, "nugmon"))
-		return &apps[1];
-	if (!strcasecmp(name, "eyes") || !strcasecmp(name, "xeyes"))
-		return &apps[0];
+		return builtin("NugMon");
+	if (!strcasecmp(name, "xeyes"))
+		return builtin("Eyes");
+	if (!strcasecmp(name, "nuginstall"))
+		return builtin("NuggetInstall");
 	return NULL;
 }
 
@@ -2848,6 +2860,1263 @@ static void folder_open(const char *path, const char *name)
 	place(w);
 	win_add(w);
 }
+
+#ifdef MACPLUS
+/* ---- NuggetInstall: Nugget Linux onto blank floppies ---- */
+
+/*
+ * As the Plus desktop's NuggetInstall (desktop/nuginstall.c): it looks at
+ * what's in each drive and says what to put where; with two drives a disk
+ * is copied from one to the other, with one a part at a time, the disks
+ * swapped (each swap checked: the disk copied is known by its first 4 KB,
+ * and told from the new copy by its last 4 KB, which is written last).
+ *
+ * The floppy work is a helper's, fdcopy -s (fdcopy.c): looking at a disk,
+ * the sums, and the copy, through its buffers, a dot a piece back to us.
+ * We only ask the drives if there's a disk in (an ioctl: no waiting), so
+ * the desktop goes on while it works. Cancel (or closing it) kills the
+ * helper, which gives its memory back.
+ *
+ * Disks: disk 1 has the loader's header at 0xA00 (floppy/layout.h), disk 2
+ * its own there.
+ */
+#define MACFD_STATUS	_IOR(2, 0x60, int)	/* bit 0: a disk in, bit 1: locked */
+#define NI_W	420
+#define NI_H	296
+#define NBW	104
+#define NBH	22
+#define NBY	(NI_H - 36)
+#define NDY	166			/* the drives' pictures */
+#define NDW	172
+#define NDH	42
+#define NPY	(NDY + NDH + 22)	/* the progress bar */
+#define NCH	200			/* a disk: 800 KB in 4 KB pieces */
+#define MINBUF	8			/* the least to copy with, one drive */
+#define MINBUF2	3			/* ...two drives */
+#define RESERVE	8
+#define FACT_SECS 15
+
+enum { D_EMPTY, D_D1, D_D2, D_BLANK, D_MAC, D_OTHER, D_COPY };
+enum { NS_WELCOME, NS_NEED_SRC, NS_NEED_DST, NS_CONFIRM, NS_COPY, NS_AGAIN_SRC,
+       NS_AGAIN_DST, NS_DONE, NS_FAILED, NS_NODRIVE, NS_LOOK };
+
+static const char *const facts[] = {
+	"The chicken nugget was developed in the 1950s by Robert C. Baker.",
+	"Most nuggets are made of chicken, but this one is made of Linux.",
+	"Chicken nuggets were originally called \"Chicken Crispies\".",
+	"Perdue Farms trademarked dinosaur-shaped nuggets in 1991.",
+	"Chicken nuggets typically contain 40 to 50 calories per piece.",
+	"Chicken nuggets were first developed in a Cornell University lab in 1963.",
+	"McDonald's released their popular nuggets in the US in 1983.",
+};
+#define NFACTS	(int)(sizeof(facts) / sizeof(facts[0]))
+
+struct ni {
+	struct drv {
+		int dev, fd, kind, locked, has2, erase_ok, same;
+		char id[9], name[28];
+	} dr[2];
+	int ndrv, st, held, blink, step, ndisks, want, src, dst;
+	char setid[9];
+	int parts, part, pa, pb, writing, done_ops;
+	long srcsum, dstsum;
+	int fact;
+	long long fact_at, poll_at;
+	char head[64], body[480], note[120];
+	const char *blab[3];
+	int cy;				/* the welcome's choice: its y */
+	/* the helper: its pid, its pipes, the answer it's working on */
+	pid_t hpid;
+	int hin, hout, rn;
+	char rbuf[96];
+	void (*k)(const char *ans);
+	int look;			/* the drive being looked at (i) */
+};
+
+static struct win *ni_win;
+static struct ni *N;
+
+/* strings, one after another, into d (n long): the last NULL */
+static void cat(char *d, int n, ...)
+{
+	va_list ap;
+	const char *s;
+	int k = strlen(d);
+
+	va_start(ap, n);
+	while ((s = va_arg(ap, const char *)))
+		while (*s && k < n - 1)
+			d[k++] = *s++;
+	d[k] = 0;
+	va_end(ap);
+}
+
+#define SET(buf, ...)	((buf)[0] = 0, cat(buf, sizeof(buf), __VA_ARGS__, (char *)0))
+#define ADD(buf, ...)	cat(buf, sizeof(buf), __VA_ARGS__, (char *)0)
+
+static const char *dname(int i)
+{
+	return N->dr[i].dev ? "external drive" : "internal drive";
+}
+
+static const char *what(int k)
+{
+	if ((N->ndisks ? N->ndisks : N->want) == 1)
+		return "the Nugget Linux Single Disk";
+	return k == 1 ? "Nugget Linux Disk 1" : "Nugget Linux Disk 2";
+}
+
+static const char *contents(int i)
+{
+	static char s[34];
+	struct drv *d = &N->dr[i];
+
+	switch (d->kind) {
+	case D_EMPTY:
+		return "empty";
+	case D_D1:
+		return d->has2 ? "Nugget Linux Disk 1" : "Nugget Linux Single Disk";
+	case D_D2:
+		return "Nugget Linux Disk 2";
+	case D_COPY:
+		if ((N->ndisks ? N->ndisks : N->want) == 1)
+			return "Nugget Linux Single Disk";
+		return N->step == 1 ? "Nugget Linux Disk 1" : "Nugget Linux Disk 2";
+	case D_MAC:
+		SET(s, "\"", d->name, "\"");
+		return s;
+	case D_BLANK:
+		return d->locked ? "Locked disk" : "Blank disk";
+	}
+	return d->locked ? "Locked disk" : "A disk";
+}
+
+static int wants_disk(int i)
+{
+	if (N->dr[i].kind != D_EMPTY)
+		return 0;
+	switch (N->st) {
+	case NS_NEED_SRC:
+	case NS_AGAIN_SRC:
+	case NS_AGAIN_DST:
+		return 1;
+	case NS_NEED_DST:
+		return N->ndrv == 1 || i == N->dst;
+	}
+	return 0;
+}
+
+static int box_x(int i)
+{
+	return N->ndrv == 1 ? (NI_W - NDW) / 2 : i == 0 ? NI_W / 2 - NDW - 22 : NI_W / 2 + 22;
+}
+
+static int nbx(int i)
+{
+	return NI_W - 20 - NBW - (i == 1 ? 0 : i == 0 ? NBW + 14 : 2 * (NBW + 14));
+}
+
+/* s, broken into lines at spaces to fit w ('\n' a new line): the y after */
+static int wrap(int x, int y, int w, const char *s, int draw)
+{
+	while (*s) {
+		int n = 0, fit = 0;
+
+		while (s[n] && s[n] != '\n') {
+			while (s[n] && s[n] != ' ' && s[n] != '\n')
+				n++;
+			if (text_w(s, n) > w && fit)
+				break;
+			fit = n;
+			if (s[n] == ' ')
+				n++;
+		}
+		if (!fit || s[fit] == '\n' || !s[fit])
+			fit = n;
+		if (draw)
+			text_n(x, y, s, fit, BLACK);
+		y += font_h + 1;
+		s += fit;
+		while (*s == ' ')
+			s++;
+		if (*s == '\n') {
+			s++;
+			y += 4;
+		}
+	}
+	return y;
+}
+
+/* a circle of radius r at cx, cy: its outline, or filled */
+static void circle(int cx, int cy, int r, int filled)
+{
+	int x, y;
+
+	for (y = -r; y <= r; y++)
+		for (x = -r; x <= r; x++) {
+			int d = x * x + y * y;
+
+			if (filled ? d <= r * r + 1 : d <= r * r + r && d > r * r - r)
+				fill(cx + x, cy + y, cx + x + 1, cy + y + 1, BLACK);
+		}
+}
+
+static const char *const choice[2] = { "Two-disk set (desktop)", "Single disk (shell only)" };
+
+static int choice_x(int c)
+{
+	return c ? 16 + 16 + str_w(choice[0]) + 28 : 16;
+}
+
+static int prog_on(void)
+{
+	return N->st == NS_COPY || N->st == NS_AGAIN_SRC || N->st == NS_AGAIN_DST ||
+	       ((N->st == NS_NEED_DST || N->st == NS_CONFIRM) && N->ndrv == 1 && N->done_ops);
+}
+
+/* the welcome's text, when it's long, where the drives go */
+static int ni_wfull(void)
+{
+	int y;
+
+	if (N->st != NS_WELCOME)
+		return 0;
+	y = wrap(16, 22 + font_h, NI_W - 32, N->body, 0);
+	if (N->note[0])
+		y = wrap(16, y + 4, NI_W - 32, N->note, 0);
+	return y + 6 + font_h + 2 > NDY - 18;
+}
+
+static void ni_draw(struct win *w, struct rect r)
+{
+	int ox = w->x, oy = w->y, y, i, c, full = ni_wfull();
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	/* the heading (bold: twice), a line, what to do, a note */
+	text(ox + 16, oy + 12, N->head, BLACK);
+	text(ox + 17, oy + 12, N->head, BLACK);
+	fill(ox + 16, oy + 14 + font_h, ox + NI_W - 15, oy + 15 + font_h, BLACK);
+	y = wrap(ox + 16, oy + 22 + font_h, NI_W - 32, N->body, 1);
+	if (N->note[0])
+		y = wrap(ox + 16, y + 4, NI_W - 32, N->note, 1);
+	if (N->st == NS_WELCOME) {
+		N->cy = y + 6 - oy;
+		for (c = 0; c < 2; c++) {
+			int x = ox + choice_x(c);
+
+			circle(x + 5, y + 6 + 6, 5, 0);
+			if ((c ? 1 : 2) == N->want)
+				circle(x + 5, y + 6 + 6, 2, 1);
+			text(x + 16, y + 6, choice[c], BLACK);
+		}
+		y += 6 + font_h + 2;
+	}
+	/* a Nugget Fact, if there's room above the drives */
+	if (N->fact >= 0 && !full) {
+		int bh = 3 * (font_h + 1), fy = oy + NDY - 30 - bh;
+
+		if (fy < y + 8)
+			fy = y + 8;
+		if (fy + bh <= oy + NDY - 18) {
+			text(ox + 16, fy, "Nugget Fact:", BLACK);
+			text(ox + 17, fy, "Nugget Fact:", BLACK);
+			wrap(ox + 16, fy + font_h + 1, NI_W - 32, facts[N->fact], 1);
+		}
+	}
+	/* the drives: a box, its slot (a disk's edge in it), what's in it */
+	for (i = 0; i < N->ndrv && !full; i++) {
+		int x = ox + box_x(i), dy = oy + NDY, cx = x + NDW / 2, j;
+		const char *cs = contents(i), *lab = N->dr[i].dev ? "External drive" : "Internal drive";
+
+		rect(x, dy, NDW, NDH, BLACK);
+		if (wants_disk(i)) {
+			rect(x - 1, dy - 1, NDW + 2, NDH + 2, BLACK);
+			rect(x - 2, dy - 2, NDW + 4, NDH + 4, BLACK);
+			if (!N->blink) {	/* an arrow at it, blinking */
+				fill(cx - 2, dy - 16, cx + 3, dy - 11, BLACK);
+				for (j = 0; j < 7; j++)
+					fill(cx - 7 + j, dy - 11 + j, cx + 8 - j, dy - 10 + j, BLACK);
+			}
+		}
+		fill(cx - 40, dy + 9, cx + 41, dy + 14, BLACK);
+		if (N->dr[i].kind != D_EMPTY)
+			fill(cx - 36, dy + 10, cx + 37, dy + 13, WHITE);
+		text(cx - str_w(cs) / 2, dy + 20, cs, BLACK);
+		text(cx - str_w(lab) / 2, dy + NDH + 3, lab, BLACK);
+	}
+	/* from the drive copied to the one copied onto */
+	if (N->ndrv == 2 && !full && N->st == NS_COPY) {
+		int x0 = ox + box_x(0) + NDW + 4, x1 = ox + box_x(1) - 4, fy = oy + NDY + NDH / 2, j;
+
+		fill(x0 + 2, fy - 1, x1 - 1, fy + 1, BLACK);
+		for (j = 0; j < 6; j++)
+			if (N->src == 0)
+				fill(x1 - 2 - j, fy - j, x1 - 1 - j, fy + j, BLACK);
+			else
+				fill(x0 + 2 + j, fy - j, x0 + 3 + j, fy + j, BLACK);
+	}
+	if (prog_on()) {
+		int pw = NI_W - 48;
+
+		rect(ox + 24, oy + NPY, pw, 12, BLACK);
+		fill(ox + 26, oy + NPY + 2, ox + 26 + (pw - 4) * N->done_ops / (2 * NCH), oy + NPY + 10, BLACK);
+	}
+	/* the buttons: [1] the default (heavier), [0] left of it, [2] left of that */
+	for (i = 0; i < 3; i++) {
+		int x = ox + nbx(i), by = oy + NBY;
+
+		if (!N->blab[i])
+			continue;
+		fill(x, by, x + NBW, by + NBH, i == N->held ? BLACK : WHITE);
+		rect(x, by, NBW, NBH, BLACK);
+		if (i == 1) {
+			rect(x - 2, by - 2, NBW + 4, NBH + 4, BLACK);
+			rect(x - 3, by - 3, NBW + 6, NBH + 6, BLACK);
+		}
+		text(x + (NBW - str_w(N->blab[i])) / 2, by + (NBH - font_h) / 2, N->blab[i],
+		     i == N->held ? WHITE : BLACK);
+	}
+}
+
+/*
+ * What was last drawn, a sum of each part: only what's changed is drawn
+ * again (all of it, each time, made the window flash).
+ */
+static unsigned long sum_str(unsigned long h, const char *t)
+{
+	while (t && *t)
+		h = (h ^ (u8)*t++) * 16777619UL;
+	return h * 31 + 7;
+}
+
+static unsigned long ni_sum[8];		/* text, drives 2, flow, progress, buttons 3 */
+static int ni_full_was = -1;
+
+static void ni_part(int k, unsigned long v, struct rect r)
+{
+	if (ni_sum[k] == v)
+		return;
+	ni_sum[k] = v;
+	repaint(r_and(R(ni_win->x + r.x0, ni_win->y + r.y0, ni_win->x + r.x1, ni_win->y + r.y1),
+		      w_content(ni_win)));
+}
+
+static void ni_show(void)
+{
+	int i, full;
+
+	if (quiet() || ni_win->tile)
+		return;
+	full = ni_wfull();
+	if (full != ni_full_was) {		/* (the drives in, or out): all */
+		ni_full_was = full;
+		memset(ni_sum, 0, sizeof(ni_sum));
+		repaint(w_content(ni_win));
+	}
+	ni_part(0, sum_str(sum_str(sum_str(2166136261UL, N->head), N->body), N->note) * 31 +
+		(N->st == NS_WELCOME ? N->want : 0) * 7 + N->fact + 1,
+		R(0, 0, NI_W, full ? NBY - 8 : NDY - 18));
+	for (i = 0; i < N->ndrv && !full; i++)
+		ni_part(1 + i, sum_str(N->dr[i].kind * 3 + wants_disk(i) + 1, contents(i)),
+			R(box_x(i) - 8, NDY - 18, box_x(i) + NDW + 8, NDY + NDH + 5 + font_h));
+	if (N->ndrv == 2 && !full)
+		ni_part(3, (N->st == NS_COPY) * 5 + N->src + 1,
+			R(box_x(0) + NDW + 8, NDY, box_x(1) - 8, NDY + NDH));
+	ni_part(4, prog_on() * 1000 + N->done_ops + 1, R(24, NPY, NI_W - 24, NPY + 12));
+	for (i = 0; i < 3; i++)
+		ni_part(5 + i, sum_str(i == N->held ? 2 : 1, N->blab[i]),
+			R(nbx(i) - 3, NBY - 3, nbx(i) + NBW + 3, NBY + NBH + 3));
+}
+
+static void ni_show(void);
+
+static void ni_show_progress(void)
+{
+	ni_show();
+}
+
+static void buttons(const char *left, const char *right)
+{
+	N->blab[0] = left;
+	N->blab[1] = right;
+	N->blab[2] = NULL;
+	N->held = -1;
+}
+
+static int free_pages(void)
+{
+	char *p = strstr(slurp("/proc/meminfo"), "MemFree:");
+
+	if (!p)
+		return 0;
+	p += 8;
+	return pnum(&p) / 4;
+}
+
+/* --- the helper --- */
+
+static void helper(const char *cmd, void (*k)(const char *ans))
+{
+	N->k = k;
+	N->rn = 0;
+	write(N->hin, cmd, strlen(cmd));
+	write(N->hin, "\n", 1);
+}
+
+/* a command: its letter, a drive, numbers */
+static void hcmd(char c, int d, int a, int b, int l, int nargs, void (*k)(const char *))
+{
+	char s[40], *p = s;
+
+	*p++ = c;
+	*p++ = ' ';
+	p = put_num(p, d, 0);
+	if (nargs > 0)
+		*p++ = ' ', p = put_num(p, a, 0);
+	if (nargs > 1)
+		*p++ = ' ', p = put_num(p, b, 0);
+	if (nargs > 2)
+		*p++ = ' ', p = put_num(p, l, 0);
+	helper(s, k);
+}
+
+static long ans_num(const char *a)
+{
+	long v = 0;
+	int neg = 0;
+
+	a += 2;
+	if (*a == '-')
+		neg = 1, a++;
+	while (*a >= '0' && *a <= '9')
+		v = v * 10 + *a++ - '0';
+	return neg ? -v : v;
+}
+
+/* what the helper's said: dots (a piece each), and an answer line */
+static void ni_helper_read(void)
+{
+	char b[64];
+	int n = read(N->hout, b, sizeof(b)), i;
+
+	if (n <= 0) {			/* gone (killed?): nothing more from it */
+		close(N->hout);
+		N->hout = -1;
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		if (b[i] == '.' && N->rn == 0) {
+			N->done_ops++;
+			if (N->done_ops % 4 == 0)
+				ni_show_progress();
+			continue;
+		}
+		if (b[i] != '\n') {
+			if (N->rn < (int)sizeof(N->rbuf) - 1)
+				N->rbuf[N->rn++] = b[i];
+			continue;
+		}
+		N->rbuf[N->rn] = 0;
+		N->rn = 0;
+		if (N->k) {
+			void (*k)(const char *) = N->k;
+
+			N->k = NULL;
+			k(N->rbuf);
+		}
+	}
+}
+
+/* --- the drives --- */
+
+static int disk_in(int i)
+{
+	int s = 0;
+
+	if (ioctl(N->dr[i].fd, MACFD_STATUS, &s) < 0)
+		return 0;
+	N->dr[i].locked = (s & 2) != 0;
+	return s & 1;
+}
+
+static void ni_eject(int i)
+{
+	ioctl(N->dr[i].fd, FDEJECT, 0);
+	N->dr[i].kind = D_EMPTY;
+	N->dr[i].erase_ok = 0;
+}
+
+static int nempty(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < N->ndrv; i++)
+		n += N->dr[i].kind == D_EMPTY;
+	return n;
+}
+
+static int ours(int i)
+{
+	return (N->dr[i].kind == D_D1 || N->dr[i].kind == D_D2) && N->ndisks &&
+	       !strcmp(N->dr[i].id, N->setid);
+}
+
+static int is_src(int i)
+{
+	if (N->step == 1)
+		return N->dr[i].kind == D_D1 && (N->dr[i].has2 ? 2 : 1) == N->want;
+	return N->dr[i].kind == D_D2 && ours(i);
+}
+
+static int could_target(int i)
+{
+	switch (N->dr[i].kind) {
+	case D_BLANK:
+	case D_MAC:
+	case D_OTHER:
+		return 1;
+	case D_D1:
+	case D_D2:
+		return N->ndisks && !ours(i);
+	}
+	return 0;
+}
+
+static const char *where(void)
+{
+	static char s[32];
+	int i;
+
+	if (N->ndrv == 1)
+		return "the drive";
+	if (nempty() == 2)
+		return "either drive";
+	for (i = 0; i < N->ndrv; i++)
+		if (N->dr[i].kind == D_EMPTY)
+			break;
+	SET(s, "the ", dname(i < N->ndrv ? i : 0));
+	return s;
+}
+
+/* why drive i's disk isn't wanted where it is, into note; then it's ejected */
+static void out(int i, int as_src)
+{
+	struct drv *d = &N->dr[i];
+
+	if (d->kind == D_COPY)
+		SET(N->note, "The new disk is out: label it \"", what(N->step), "\".");
+	else if (as_src && d->kind == D_D1 && N->step == 1 && (d->has2 ? 2 : 1) != N->want)
+		SET(N->note, d->has2 ? "That's Nugget Linux Disk 1 of the two-disk set, but the "
+		    "single disk was chosen." : "That's the single disk, but the two-disk set was chosen.");
+	else if (d->kind == D_D2 && N->step == 1)
+		SET(N->note, "Nugget Linux Disk 2 is out for now: it's copied after Disk 1.");
+	else if (d->kind == D_D1 && N->step == 2 && ours(i))
+		SET(N->note, "That's Nugget Linux Disk 1, which is done. Disk 2 is next.");
+	else if (!as_src && ours(i))
+		SET(N->note, "That's Nugget Linux Disk ", d->kind == D_D1 ? "1" : "2",
+		    " of this set: it can't be written on.");
+	else if (!as_src && d->locked)
+		SET(N->note, "That disk is locked. Slide its tab to unlock it, or use another disk.");
+	else if (d->kind == D_D1 || d->kind == D_D2)
+		SET(N->note, "That disk is from a different Nugget Linux.");
+	else if (as_src && N->ndrv == 2)
+		SET(N->note, "The disk in the ", dname(i), " is out, to make room.");
+	else
+		SET(N->note, "That isn't ", what(N->step), ".");
+	ni_eject(i);
+}
+
+static void fail(const char *h, const char *b);
+static void welcome(void);
+static void start_copy(void);
+static void begin_read(void);
+static void begin_write(void);
+
+/* drive t as the one to write on: 0 it's ready, else waiting */
+static int target_ok(int t)
+{
+	struct drv *d = &N->dr[t];
+
+	if (d->kind == D_EMPTY || (N->ndrv == 1 && is_src(t)) || !could_target(t) || d->locked) {
+		if (d->kind != D_EMPTY) {
+			if (N->ndrv == 1 && is_src(t)) {
+				SET(N->note, "That's the disk being copied. Put in a blank disk now.");
+				ni_eject(t);
+			} else
+				out(t, 0);
+		}
+		N->st = NS_NEED_DST;
+		N->dst = t;
+		SET(N->head, "Insert a blank disk");
+		SET(N->body, "Put a blank 800K disk in the ", N->ndrv == 1 ? "drive" : dname(t), ": ",
+		    what(N->step), " goes onto it. Everything on it will be erased.");
+		buttons(NULL, "Cancel");
+		return 1;
+	}
+	if (d->kind != D_BLANK && !d->erase_ok) {
+		N->st = NS_CONFIRM;
+		N->dst = t;
+		SET(N->head, "Erase this disk?");
+		if (d->kind == D_MAC)
+			SET(N->body, "The disk in the ", dname(t), " is the Mac disk \"", d->name,
+			    "\". Everything on it will be erased, to put ", what(N->step), " on it.");
+		else if (d->kind == D_OTHER)
+			SET(N->body, "The disk in the ", dname(t), " has something on it. It will be "
+			    "erased, to put ", what(N->step), " on it.");
+		else
+			SET(N->body, "The disk in the ", dname(t), " has a different Nugget Linux on "
+			    "it. It will be erased, to put ", what(N->step), " on it.");
+		buttons("Eject", "Install");
+		return 1;
+	}
+	N->dst = t;
+	return 0;
+}
+
+/* what's next, from what's in the drives */
+static void plan(void)
+{
+	int i, s = -1;
+
+	for (i = 0; i < N->ndrv; i++)
+		if (is_src(i))
+			s = i;
+	if (s < 0) {
+		if (!nempty()) {
+			int e = N->ndrv - 1;
+
+			for (i = N->ndrv - 1; i >= 0; i--)
+				if (!could_target(i))
+					e = i;
+			out(e, 1);
+		} else if (N->ndrv == 2)
+			for (i = 0; i < N->ndrv; i++)
+				if (N->dr[i].kind != D_EMPTY && !could_target(i))
+					out(i, 1);
+		N->st = NS_NEED_SRC;
+		SET(N->head, "Insert ", what(N->step));
+		if (N->step == 1 && N->want == 1)
+			SET(N->body, "Put the single Nugget Linux disk (the shell, on one disk) in ",
+			    where(), ".");
+		else if (N->step == 1)
+			SET(N->body, "Put ", what(1), " in ", where(), ". It's the disk that starts "
+			    "Nugget Linux.");
+		else
+			SET(N->body, "Put Nugget Linux Disk 2 in ", where(), ".");
+		buttons(NULL, "Cancel");
+		return;
+	}
+	N->src = s;
+	if (N->step == 1) {
+		strcpy(N->setid, N->dr[s].id);
+		N->ndisks = N->dr[s].has2 ? 2 : 1;
+		SET(N->head, "Insert ", what(N->step));
+	}
+	if (N->ndrv == 1 || !target_ok(1 - s))
+		start_copy();
+}
+
+/* --- the copy --- */
+
+static void copy_text(void)
+{
+	char pt[32] = "", a[8], b[8];
+
+	if (N->parts > 1) {
+		put_num(a, N->part, 0);
+		put_num(b, N->parts, 0);
+		SET(pt, " (part ", a, " of ", b, ")");
+	}
+	SET(N->head, "Copying ", what(N->step));
+	if (N->writing)
+		SET(N->body, "Writing the new disk", pt, "...");
+	else
+		SET(N->body, "Reading ", what(N->step), pt, "...");
+	if (N->ndrv == 1)
+		ADD(N->body, "\nLeave the disk in till NuggetInstall asks for the other one.");
+	buttons(NULL, "Cancel");
+}
+
+static void read_done(const char *a);
+static void write_done(const char *a);
+
+static void begin_read(void)
+{
+	N->pa = NCH * (N->part - 1) / N->parts;
+	N->pb = NCH * N->part / N->parts;
+	N->writing = 0;
+	N->st = NS_COPY;
+	copy_text();
+	ni_show();
+	hcmd('r', N->dr[N->src].dev, N->pa, N->pb, 0, 2, read_done);
+}
+
+static void begin_write(void)
+{
+	N->writing = 1;
+	N->dr[N->dst].kind = D_COPY;
+	N->st = NS_COPY;
+	copy_text();
+	ni_show();
+	hcmd('w', N->dr[N->dst].dev, N->pa, N->pb, N->part == N->parts, 3, write_done);
+}
+
+static void got_srcsum(const char *a)
+{
+	N->srcsum = ans_num(a);
+	N->note[0] = 0;
+	begin_read();
+}
+
+static void got_bufs(const char *a)
+{
+	long n = ans_num(a);
+
+	if (!n) {
+		fail("Not enough memory", "There isn't enough free memory to copy the disk. "
+		     "Close some programs and try again, or close the desktop and copy from the "
+		     "text screen (the desktop starts again afterwards).");
+		N->blab[2] = "Quit";
+		N->blab[0] = "Close Desktop";
+		ni_show();
+		return;
+	}
+	N->parts = (NCH + n - 1) / n;
+	N->part = 1;
+	N->done_ops = 0;
+	if (N->ndrv == 1 && N->parts > 1) {
+		SET(N->note, "Looking at the end of the disk...");
+		ni_show();
+		hcmd('s', N->dr[N->src].dev, NCH - 1, 0, 0, 1, got_srcsum);
+		return;
+	}
+	begin_read();
+}
+
+static void got_first(const char *a)
+{
+	if (ans_num(a) < 0) {
+		fail("The disk can't be read", NULL);
+		return;
+	}
+	hcmd('a', N->ndrv == 2 ? MINBUF2 : MINBUF, 0, 0, 0, 0, got_bufs);
+}
+
+static void start_copy(void)
+{
+	N->note[0] = 0;
+	N->writing = 0;
+	N->st = NS_LOOK;
+	SET(N->head, "Copying ", what(N->step));
+	SET(N->body, "Getting ready...");
+	buttons(NULL, "Cancel");
+	ni_show();
+	hcmd('f', N->dr[N->src].dev, 0, 0, 0, 0, got_first);
+}
+
+static void disk_done(void)
+{
+	if (N->ndrv == 2)
+		ni_eject(N->src);
+	ni_eject(N->dst);
+	if (N->step < N->ndisks) {
+		N->step++;
+		plan();
+		SET(N->note, "Disk 1 is done: label the new disk \"Nugget Linux Disk 1\".");
+		if (N->st == NS_NEED_SRC && N->ndrv == 2 && nempty() == 2)
+			SET(N->body, "Put Nugget Linux Disk 2 in either drive, and another blank "
+			    "disk in the other.");
+		return;
+	}
+	N->st = NS_DONE;
+	SET(N->head, "Nugget Linux is installed");
+	if (N->ndisks == 2)
+		SET(N->body, "The new set is ready. Label the disks \"Nugget Linux Disk 1\" and "
+		    "\"Nugget Linux Disk 2\". To start it, put Disk 1 in the internal drive and "
+		    "turn the Mac on; it asks for Disk 2.");
+	else
+		SET(N->body, "The new disk is ready: label it \"Nugget Linux\". To start it, put "
+		    "it in the internal drive and turn the Mac on.");
+	N->note[0] = 0;
+	buttons("Quit", "Make Another");
+}
+
+static void read_done(const char *a)
+{
+	if (ans_num(a) < 0) {
+		fail("The disk can't be read", NULL);
+		return;
+	}
+	if (N->ndrv == 2) {
+		begin_write();
+		return;
+	}
+	ni_eject(N->src);
+	if (N->part == 1) {
+		target_ok(0);
+		SET(N->head, "Now insert a blank disk");
+	} else {
+		N->st = NS_AGAIN_DST;
+		SET(N->head, "Insert the new disk again");
+		SET(N->body, "Put the disk you're installing on (the new disk) back in the drive.");
+		buttons(NULL, "Cancel");
+	}
+	ni_show();
+}
+
+static void write_done(const char *a)
+{
+	if (ans_num(a) < 0) {
+		fail("The new disk can't be written", NULL);
+		return;
+	}
+	if (N->part < N->parts) {
+		N->part++;
+		if (N->ndrv == 2) {
+			begin_read();
+			return;
+		}
+		ni_eject(N->dst);
+		N->st = NS_AGAIN_SRC;
+		SET(N->head, "Insert ", what(N->step), " again");
+		SET(N->body, "Put ", what(N->step), " (the disk being copied) back in the drive.");
+		buttons(NULL, "Cancel");
+		ni_show();
+		return;
+	}
+	N->dr[N->dst].kind = D_COPY;
+	disk_done();
+	ni_show();
+}
+
+static void got_dstsum(const char *a)
+{
+	N->dstsum = ans_num(a);
+	N->note[0] = 0;
+	begin_write();
+}
+
+/* the target, accepted: with one drive, its last piece first (to know it
+ * from the disk copied when it comes back) */
+static void target_ready(void)
+{
+	if (N->ndrv == 1) {
+		if (N->parts > 1) {
+			SET(N->note, "Looking at the new disk...");
+			ni_show();
+			hcmd('s', N->dr[N->dst].dev, NCH - 1, 0, 0, 1, got_dstsum);
+			return;
+		}
+		begin_write();
+	} else
+		start_copy();
+}
+
+static void fail(const char *h, const char *b)
+{
+	N->st = NS_FAILED;
+	SET(N->head, h);
+	if (b)
+		SET(N->body, b);
+	else if (N->writing)
+		SET(N->body, "Writing the new disk failed. If it's locked, unlock it (slide its "
+		    "tab); otherwise try another disk.");
+	else
+		SET(N->body, what(N->step), " couldn't be read: it may be damaged, or dirty. "
+		    "Try again, or copy it from another set.");
+	N->note[0] = 0;
+	N->done_ops = 0;
+	buttons("Quit", "Try Again");
+	ni_show();
+}
+
+/* --- disks coming in --- */
+
+/* a disk put back (one drive, a swap): is it the one wanted? */
+static void again_checked(int i, int same)
+{
+	if (same && N->st == NS_AGAIN_DST && N->dr[i].locked) {
+		SET(N->note, "That disk is locked now. Unlock it (slide its tab), and put it in again.");
+		same = 0;
+	}
+	if (!same) {
+		ni_eject(i);
+		ni_show();
+		return;
+	}
+	N->note[0] = 0;
+	if (N->st == NS_AGAIN_SRC)
+		begin_read();
+	else
+		begin_write();
+}
+
+static void got_againsum(const char *a)
+{
+	long s = ans_num(a);
+	int i = N->look;
+
+	if (N->st == NS_AGAIN_SRC && s != N->srcsum) {
+		SET(N->note, "That's the new disk. Put in ", what(N->step), ", the disk being copied.");
+		again_checked(i, 0);
+	} else if (N->st == NS_AGAIN_DST && s == N->srcsum) {
+		SET(N->note, "That's ", what(N->step), ", the disk being copied. Put in the new disk.");
+		again_checked(i, 0);
+	} else
+		again_checked(i, 1);
+}
+
+static void inserted(int i)
+{
+	switch (N->st) {
+	case NS_NEED_SRC:
+	case NS_NEED_DST:
+		if (N->st == NS_NEED_DST && N->ndrv == 1) {
+			if (!target_ok(i))
+				target_ready();
+			break;
+		}
+		N->note[0] = 0;
+		plan();
+		break;
+	case NS_AGAIN_SRC:
+	case NS_AGAIN_DST:
+		/* the disk copied and the new one start the same; the new one's
+		 * end isn't copied yet */
+		if (N->dr[i].kind != D_EMPTY && N->dr[i].same && N->srcsum != N->dstsum) {
+			N->look = i;
+			hcmd('s', N->dr[i].dev, NCH - 1, 0, 0, 1, got_againsum);
+			return;
+		}
+		if (!N->dr[i].same)
+			SET(N->note, N->st == NS_AGAIN_SRC ? "That isn't " : "That isn't the disk "
+			    "you're installing on.", N->st == NS_AGAIN_SRC ? what(N->step) : "",
+			    N->st == NS_AGAIN_SRC ? "." : "");
+		again_checked(i, N->dr[i].same);
+		return;
+	}
+	ni_show();
+}
+
+/* the helper's look at a disk: "i K HAS2 ID SAME NAME" */
+static void identified(const char *a)
+{
+	int i = N->look;
+	struct drv *d = &N->dr[i];
+	int st = N->st;
+
+	d->kind = a[2] == '1' ? D_D1 : a[2] == '2' ? D_D2 : a[2] == 'm' ? D_MAC :
+		  a[2] == 'x' ? D_OTHER : D_BLANK;
+	d->erase_ok = 0;
+	d->has2 = a[4] == '1';
+	memcpy(d->id, a + 6, 8);
+	d->id[8] = 0;
+	d->same = a[15] == '1';
+	strncpy(d->name, a + 17, sizeof(d->name) - 1);
+	N->note[0] = 0;
+	if (st == NS_WELCOME || st == NS_DONE || st == NS_FAILED || st == NS_CONFIRM) {
+		if (st == NS_WELCOME && d->kind == D_D1) {
+			N->want = d->has2 ? 2 : 1;
+			welcome();
+		}
+		ni_show();
+	} else
+		inserted(i);
+}
+
+static void identify(int i)
+{
+	N->look = i;
+	SET(N->note, "Looking at the disk in the ", dname(i), "...");
+	ni_show();
+	hcmd('i', N->dr[i].dev, 0, 0, 0, 0, identified);
+}
+
+/* now and then while waiting: disks in or out */
+static void poll_drives(void)
+{
+	int i;
+
+	if (N->k || N->hout < 0 || N->st == NS_NODRIVE)
+		return;
+	for (i = 0; i < N->ndrv; i++) {
+		int in = disk_in(i);
+
+		if (in && N->dr[i].kind == D_EMPTY) {
+			identify(i);
+			return;
+		}
+		if (!in && N->dr[i].kind != D_EMPTY) {
+			N->dr[i].kind = D_EMPTY;
+			N->dr[i].erase_ok = 0;
+			if ((N->st == NS_NEED_SRC || N->st == NS_NEED_DST || N->st == NS_CONFIRM) &&
+			    !(N->ndrv == 1 && N->done_ops))
+				plan();
+			ni_show();
+		}
+	}
+}
+
+static void welcome(void)
+{
+	int n = free_pages() - RESERVE, p;
+	char k[8];
+
+	N->st = NS_WELCOME;
+	N->ndisks = 0;
+	SET(N->head, "Welcome to NuggetInstall");
+	SET(N->body, "NuggetInstall copies Nugget Linux onto blank 800K floppies (everything on "
+	    "them is erased). You can do a single disk shell-only install, or a dual-disk "
+	    "desktop set install.\n");
+	if (N->ndrv == 2)
+		ADD(N->body, "Each disk is copied from one drive to the other.");
+	else {
+		p = n >= MINBUF ? (NCH + n - 1) / n : 0;
+		put_num(k, 2 * p - 1, 0);
+		if (p == 1)
+			ADD(N->body, "With one drive, you'll swap each disk for its new copy once.");
+		else if (p && p <= 3)
+			ADD(N->body, "With one drive, you'll swap disks about ", k, " times for each disk.");
+		else {
+			if (p)
+				ADD(N->body, "With one drive and the desktop open, that's about ", k,
+				    " swaps a disk. ");
+			else
+				ADD(N->body, "With one drive and the desktop open, there isn't memory "
+				    "to copy through. ");
+			ADD(N->body, "Close Desktop copies from the text screen instead, with far fewer.");
+			N->note[0] = 0;
+			buttons(p ? "Copy Here" : NULL, "Close Desktop");
+			N->blab[2] = "Quit";
+			return;
+		}
+	}
+	N->note[0] = 0;
+	buttons("Quit", "Begin");
+}
+
+/* Close Desktop: the shell's installer, then the desktop again */
+static const char *after_quit;
+
+static void ni_button(int b)
+{
+	const char *l = N->blab[b];
+
+	if (!l)
+		return;
+	if (!strcmp(l, "Quit") || !strcmp(l, "Cancel")) {
+		win_close(ni_win);
+		return;
+	}
+	if (!strcmp(l, "Close Desktop")) {
+		after_quit = "echo; nuggetinstall; echo 'Starting the desktop again...'; exec desktop";
+		quit = 1;
+	} else if (!strcmp(l, "Begin") || !strcmp(l, "Copy Here")) {
+		N->step = 1;
+		N->ndisks = 0;
+		plan();
+	} else if (!strcmp(l, "Make Another")) {
+		N->step = 1;
+		welcome();
+	} else if (!strcmp(l, "Try Again")) {
+		N->note[0] = 0;
+		if (N->ndrv == 1)
+			ni_eject(0);
+		else if (N->writing)
+			ni_eject(N->dst);
+		plan();
+	} else if (!strcmp(l, "Install")) {
+		N->dr[N->dst].erase_ok = 1;
+		if (N->ndrv == 1 && N->done_ops)
+			target_ready();
+		else
+			plan();
+	} else if (!strcmp(l, "Eject")) {
+		ni_eject(N->dst);
+		if (N->ndrv == 1 && N->done_ops)
+			target_ok(N->dst);
+		else
+			plan();
+	}
+	ni_show();
+}
+
+static int ni_on_button(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < 3; i++)
+		if (N->blab[i] && x >= nbx(i) && x < nbx(i) + NBW && y >= NBY && y < NBY + NBH)
+			return i;
+	return -1;
+}
+
+static void ni_click(struct win *w, int x, int y, int dbl)
+{
+	int c;
+
+	if (N->st == NS_WELCOME && y >= N->cy - 2 && y <= N->cy + font_h + 2)
+		for (c = 0; c < 2; c++)
+			if (x >= choice_x(c) && x < choice_x(c) + 16 + str_w(choice[c])) {
+				N->want = c ? 1 : 2;
+				welcome();
+				ni_show();
+				return;
+			}
+	N->held = ni_on_button(x, y);
+	if (N->held >= 0)
+		ni_show();
+}
+
+static void ni_up(struct win *w, int x, int y)
+{
+	int b = N->held;
+
+	if (b < 0)
+		return;
+	N->held = -1;
+	ni_show();
+	if (ni_on_button(x - w->x, y - w->y) == b)
+		ni_button(b);
+}
+
+static void ni_key(struct win *w, const char *s, int n)
+{
+	if (n != 1)
+		return;
+	if (s[0] == '\r' || s[0] == '\n')
+		ni_button(1);
+	else if (s[0] == 033 || s[0] == 'Q' - '@' || s[0] == 'W' - '@')
+		win_close(w);
+}
+
+static void ni_tick(struct win *w)
+{
+	long long t = now_ms();
+
+	if (t - N->fact_at >= FACT_SECS * 1000) {
+		int f;
+
+		do
+			f = rand() % NFACTS;
+		while (f == N->fact);
+		N->fact = f;
+		N->fact_at = t;
+		ni_show();
+	}
+	if (t - N->poll_at < 500)
+		return;
+	N->poll_at = t;
+	N->blink = !N->blink;
+	if (!quiet() && !w->tile) {
+		int i;
+
+		for (i = 0; i < N->ndrv; i++)
+			if (wants_disk(i)) {
+				int cx = w->x + box_x(i) + NDW / 2;
+
+				repaint(R(cx - 8, w->y + NDY - 16, cx + 9, w->y + NDY - 4));
+			}
+	}
+	poll_drives();
+	ni_show();		/* (what changed while a menu was open, too) */
+}
+
+static void ni_close(struct win *w)
+{
+	int i;
+
+	if (N->hpid > 0) {		/* (its buffers, its drives: given back) */
+		kill(N->hpid, SIGKILL);
+		waitpid(N->hpid, NULL, 0);
+	}
+	if (N->hin >= 0)
+		close(N->hin);
+	if (N->hout >= 0)
+		close(N->hout);
+	for (i = 0; i < N->ndrv; i++)
+		close(N->dr[i].fd);
+	free(N);
+	N = NULL;
+	ni_win = NULL;
+}
+
+static const struct win_ops ni_ops = { ni_draw, ni_key, ni_close, ni_click, ni_tick, NULL, ni_up };
+
+static void nuginstall(void)
+{
+	static char dev[] = "/dev/fd0";
+	struct win *w;
+	int i, pin[2], pout[2];
+
+	if (ni_win) {
+		if (ni_win->tile)
+			restore_tile(ni_win);
+		else
+			win_raise(ni_win);
+		return;
+	}
+	N = calloc(1, sizeof(*N));
+	w = new_win(NI_W, NI_H, "NuggetInstall", &ni_ops);
+	if (!N || !w) {
+		free(N);
+		free(w);
+		N = NULL;
+		return;
+	}
+	N->hin = N->hout = -1;
+	N->fact = -1;
+	N->held = -1;
+	N->want = 2;
+	N->step = 1;
+	srand(time(NULL) ^ getpid());
+	for (i = 0; i < 2; i++) {
+		dev[7] = '0' + i;
+		if (access(dev, F_OK))
+			continue;
+		N->dr[N->ndrv].dev = i;
+		N->dr[N->ndrv].fd = open(dev, O_RDONLY | O_NONBLOCK);
+		if (N->dr[N->ndrv].fd >= 0)
+			N->ndrv++;
+	}
+	/* the helper, on two pipes */
+	if (N->ndrv && pipe(pin) == 0) {
+		if (pipe(pout) == 0) {
+			N->hpid = vfork();
+			if (N->hpid == 0) {
+				dup2(pin[0], 0);
+				dup2(pout[1], 1);
+				close(pin[0]);
+				close(pin[1]);
+				close(pout[0]);
+				close(pout[1]);
+				execl("/bin/fdcopy", "fdcopy", "-s", (char *)0);
+				_exit(127);
+			}
+			close(pout[1]);
+			N->hout = pout[0];
+			fcntl(N->hout, F_SETFD, FD_CLOEXEC);
+		}
+		close(pin[0]);
+		N->hin = pin[1];
+		fcntl(N->hin, F_SETFD, FD_CLOEXEC);
+	}
+	if (!N->ndrv || N->hout < 0) {
+		N->st = NS_NODRIVE;
+		SET(N->head, "No floppy drives");
+		SET(N->body, "NuggetInstall found no floppy drive to use.");
+		buttons(NULL, "Quit");
+	} else
+		welcome();
+	w->data = N;
+	ni_win = w;
+	ni_full_was = -1;
+	w->x = ((SW - NI_W - 2) / 2 + 1 + 4) & ~7;
+	w->y = MBH + (SH - MBH - NI_H - 22) / 2 + TOP;
+	win_add(w);
+}
+
+#endif
 
 /* ---- the desktop's icons: a click, a double click ---- */
 
@@ -3005,8 +4274,6 @@ static int mtitle_at(int x, int y)
 			return i;
 	return -1;
 }
-
-static int quit;
 
 static void restart_ok(int yes)
 {
@@ -3530,6 +4797,12 @@ int main(void)
 				FD_SET(t->fd, &rd);
 				maxfd = max(maxfd, t->fd);
 			}
+#ifdef MACPLUS
+		if (N && N->hout >= 0) {
+			FD_SET(N->hout, &rd);
+			maxfd = max(maxfd, N->hout);
+		}
+#endif
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick) {
 				tv.tv_sec = 0;
@@ -3570,6 +4843,10 @@ int main(void)
 				}
 			}
 		}
+#ifdef MACPLUS
+		if (n > 0 && N && N->hout >= 0 && FD_ISSET(N->hout, &rd))
+			ni_helper_read();
+#endif
 		if (n > 0 && keys && FD_ISSET(0, &rd)) {
 			int k = read(0, buf, sizeof(buf));
 
@@ -3609,5 +4886,9 @@ int main(void)
 	while (nwins)
 		win_close(wins[nwins - 1]);
 	restore();
+#ifdef MACPLUS
+	if (after_quit)		/* (Close Desktop, in NuggetInstall) */
+		execl("/bin/sh", "sh", "-c", after_quit, (char *)0);
+#endif
 	return 0;
 }

@@ -142,12 +142,248 @@ static int xfer(const char *dev, int a, int b, int out, const char *what,
 	return 0;
 }
 
+/*
+ * fdcopy -s: the desktop's NuggetInstall (nugdesk.c) has us do its floppy
+ * work, so the desktop goes on meanwhile: a command a line on stdin, an
+ * answer a line on stdout (D a drive, 0 or 1; A..B pieces of 4 KB):
+ *
+ *   i D      what's in it: "i K HAS2 ID SAME NAME" -- K 1 (disk 1), 2
+ *            (disk 2), m (a Mac disk: NAME its name), b (blank, or
+ *            unreadable), x (something else); HAS2 1 if disk 1 of a set;
+ *            ID the set's build id (8 hex digits); SAME 1 if its first 4 KB
+ *            are the reference's (f)
+ *   f D      its first 4 KB as the reference: "f 0", or "f -1" unreadable
+ *            (this first read has the driver take its track buffers too)
+ *   s D P    a sum of piece P: "s N" (-1 unreadable)
+ *   a MIN    take buffers, a page each: "a N", or "a 0" (none kept) if
+ *            fewer than MIN could be had
+ *   r D A B  read A..B-1 into the buffers: a "." a piece, then "r 0" or
+ *            "r -1" (the buffers are given back on a failure)
+ *   w D A B L  write them, flushed: dots, "w 0" or "w -1"; L 1: the
+ *            buffers given back after (the last part)
+ *
+ * Both drives are held open meanwhile (their track buffers kept). The
+ * desktop's Cancel kills us, which gives everything back.
+ */
+static char line[64];
+static char ref[CH];
+static int nbuf;
+static char *blk;
+
+static int get_line(void)
+{
+	int n = 0;
+	char c;
+
+	while (read(0, &c, 1) == 1) {
+		if (c == '\n') {
+			line[n] = 0;
+			return 1;
+		}
+		if (n < (int)sizeof(line) - 1)
+			line[n++] = c;
+	}
+	return 0;
+}
+
+static int arg(char **p)
+{
+	int v = 0, neg = 0;
+
+	while (**p == ' ')
+		(*p)++;
+	if (**p == '-')
+		neg = 1, (*p)++;
+	while (**p >= '0' && **p <= '9')
+		v = v * 10 + *(*p)++ - '0';
+	return neg ? -v : v;
+}
+
+static void answer(const char *cmd, long v)
+{
+	char m[24], *e = m;
+
+	*e++ = cmd[0];
+	*e++ = ' ';
+	if (v < 0) {
+		*e++ = '-';
+		v = -v;
+	}
+	e = num(e, v);
+	*e++ = '\n';
+	write(1, m, e - m);
+}
+
+static const char *drive(int d)
+{
+	src[7] = '0' + (d & 1);
+	return src;
+}
+
+static void give_back(void)
+{
+	while (nbuf)
+		munmap(buf[--nbuf], CH);
+}
+
+/* the first 4 KB of drive d into blk: 0, or -1 unreadable */
+static int first_of(int d)
+{
+	int fd = open(drive(d), O_RDONLY), ok;
+
+	memset(blk, 0, CH);
+	ok = fd >= 0 && read(fd, blk, CH) == CH;
+	if (fd >= 0)
+		close(fd);
+	return ok ? 0 : -1;
+}
+
+static void identify(int d)
+{
+	static const char hex[] = "0123456789abcdef";
+	char m[80], *e = m, k = 'b', *id = "\0\0\0\0", nm[28] = "";
+	int has2 = 0, j, n;
+
+	if (first_of(d) == 0) {
+		if (!memcmp(blk + 0xA00, "MacPlusLinuxBoot", 16)) {
+			k = '1';
+			id = blk + 0xA00 + 36;
+			has2 = blk[0xA00 + 32] || blk[0xA00 + 33] || blk[0xA00 + 34] || blk[0xA00 + 35];
+		} else if (!memcmp(blk + 0xA00, "MacPlusLinuxDsk2", 16)) {
+			k = '2';
+			id = blk + 0xA00 + 16;
+		} else if (blk[1024] == 'B' && blk[1025] == 'D') {
+			k = 'm';	/* an HFS disk: its name */
+			n = (unsigned char)blk[1024 + 36];
+			if (n > 27)
+				n = 27;
+			memcpy(nm, blk + 1024 + 37, n);
+			nm[n] = 0;
+		} else {
+			for (j = 0; j < CH && !blk[j]; j++)
+				;
+			k = j < CH ? 'x' : 'b';	/* (all zeros: blank) */
+		}
+	}
+	*e++ = 'i';
+	*e++ = ' ';
+	*e++ = k;
+	*e++ = ' ';
+	*e++ = '0' + has2;
+	*e++ = ' ';
+	for (j = 0; j < 4; j++) {
+		*e++ = hex[(unsigned char)id[j] >> 4];
+		*e++ = hex[id[j] & 15];
+	}
+	*e++ = ' ';
+	*e++ = '0' + !memcmp(blk, ref, CH);
+	*e++ = ' ';
+	for (j = 0; nm[j]; j++)
+		*e++ = nm[j] == '\n' ? ' ' : nm[j];
+	*e++ = '\n';
+	write(1, m, e - m);
+}
+
+static long piece_sum(int d, int p)
+{
+	int fd = open(drive(d), O_RDONLY), ok, j;
+	unsigned long s = 0;
+
+	ok = fd >= 0 && lseek(fd, (long)p * CH, SEEK_SET) >= 0 && read(fd, blk, CH) == CH;
+	if (fd >= 0)
+		close(fd);
+	if (!ok)
+		return -1;
+	for (j = 0; j < CH; j++)
+		s = (s << 3 | s >> 29) + (unsigned char)blk[j];
+	return s & 0x7fffffff;
+}
+
+/* pieces a..b-1, in (out 0) or out (1), a dot each */
+static int move(int d, int a, int b, int out)
+{
+	int fd = open(drive(d), out ? O_WRONLY | O_TRUNC : O_RDONLY), i;
+
+	if (fd < 0 || b - a > nbuf || lseek(fd, (long)a * CH, SEEK_SET) < 0)
+		goto bad;
+	for (i = a; i < b; i++) {
+		if ((out ? write(fd, buf[i - a], CH) : read(fd, buf[i - a], CH)) != CH)
+			goto bad;
+		write(1, ".", 1);
+	}
+	if (out && ioctl(fd, FDFLUSH, 0) < 0)
+		goto bad;
+	close(fd);
+	return 0;
+bad:
+	if (fd >= 0)
+		close(fd);
+	give_back();
+	return -1;
+}
+
+static int serve(void)
+{
+	int d, a, b, want;
+	char *p;
+
+	blk = mmap(NULL, CH, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (blk == MAP_FAILED)
+		return 2;
+	memset(ref, 0xA5, CH);		/* (no reference yet: like no disk) */
+	for (d = 0; d < 2; d++)
+		open(drive(d), O_RDONLY | O_NONBLOCK);	/* (held: none, if no drive) */
+	while (get_line()) {
+		p = line + 1;
+		d = arg(&p);
+		switch (line[0]) {
+		case 'i':
+			identify(d);
+			break;
+		case 'f':
+			if ((a = first_of(d)) == 0)
+				memcpy(ref, blk, CH);
+			answer("f", a);
+			break;
+		case 's':
+			answer("s", piece_sum(d, arg(&p)));
+			break;
+		case 'a':			/* (d: the least wanted) */
+			give_back();
+			want = free_pages() - RESERVE;
+			while (nbuf < NCH && nbuf < want) {
+				buf[nbuf] = mmap(NULL, CH, PROT_READ | PROT_WRITE,
+						 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+				if (buf[nbuf] == MAP_FAILED)
+					break;
+				nbuf++;
+			}
+			if (nbuf < d)
+				give_back();
+			answer("a", nbuf);
+			break;
+		case 'r':
+		case 'w':
+			a = arg(&p);
+			b = arg(&p);
+			want = move(d, a, b, line[0] == 'w');
+			if (!want && line[0] == 'w' && arg(&p))
+				give_back();
+			answer(line, want);
+			break;
+		}
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	char msg[160];
 	const char *lab;
 	int fd, n = 0, want, parts, p, a, b, ok, one;
 
+	if (argc == 2 && !strcmp(argv[1], "-s"))
+		return serve();
 	if (argc != 4 || (argv[1][0] != '0' && argv[1][0] != '1') ||
 	    (argv[2][0] != '0' && argv[2][0] != '1')) {
 		say("usage: fdcopy FROM TO LABEL\n");

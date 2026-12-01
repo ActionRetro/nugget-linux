@@ -87,7 +87,7 @@ if [ -z "$NET" ]; then
   $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
   ln -sf nugdesk $R/bin/desktop
   mkdir -p $R/apps
-  for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
+  for a in Eyes NugMon NuggetInstall Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
 fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
