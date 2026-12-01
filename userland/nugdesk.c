@@ -61,6 +61,7 @@
 #include <sys/utsname.h>
 #include <dirent.h>
 #include <stdarg.h>
+#include <stdio.h>		/* (rename only) */
 #include <linux/fd.h>
 
 typedef unsigned char u8;
@@ -73,6 +74,9 @@ typedef unsigned short GR_BITMAP;
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 
 #ifdef MACPLUS
+#ifndef SINGLE
+#define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
+#endif
 #include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
 #define SW	512
 #define SH	342
@@ -112,6 +116,24 @@ static char *put_str(char *p, const char *s)
 	*p = 0;
 	return p;
 }
+
+/* strings, one after another, into d (n long): the last NULL */
+static void cat(char *d, int n, ...)
+{
+	va_list ap;
+	const char *s;
+	int k = strlen(d);
+
+	va_start(ap, n);
+	while ((s = va_arg(ap, const char *)))
+		while (*s && k < n - 1)
+			d[k++] = *s++;
+	d[k] = 0;
+	va_end(ap);
+}
+
+#define SET(buf, ...)	((buf)[0] = 0, cat(buf, sizeof(buf), __VA_ARGS__, (char *)0))
+#define ADD(buf, ...)	cat(buf, sizeof(buf), __VA_ARGS__, (char *)0)
 
 static void say(const char *s)
 {
@@ -844,7 +866,7 @@ static int app_icon(const char *name)
 #define CXGROW		16
 #define MAXWIN		10
 
-enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8 };
+enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16 };
 
 struct win;
 struct win_ops {
@@ -879,6 +901,8 @@ static int grow_h(struct win *w) { return (w->flags & WF_GROW) ? CYGROW + 1 : 0;
 /* all of it: the border, the caption, the grow strip */
 static struct rect w_outer(struct win *w)
 {
+	if (w->flags & WF_PLAIN)		/* (no frame: the Wait box) */
+		return R(w->x, w->y, w->x + w->w, w->y + w->h);
 	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y + w->h + grow_h(w) + 1);
 }
 
@@ -1003,6 +1027,50 @@ static void draw_tile(struct win *w)
 		fill(t.x0 + 1, t.y0 + 1, t.x0 + TILE - 2, t.y0 + TILE - 2, INVERT);
 }
 
+/* ---- the desktop's icons: the volumes, the Trash ---- */
+
+#define DIW	72
+#define DIH	50
+#define DIX	(SW - DIW - 2)
+#define NDICONS	5
+#define TRASH	4
+
+/* the volumes (a floppy in each drive: 2 internal, 3 external), the Trash */
+enum { VS_EMPTY, VS_LOOK, VS_UNIX, VS_HFS, VS_NUGGET, VS_OTHER };
+
+static struct dicon {
+	char name[32];
+	const char *path;		/* a Unix volume's folder */
+	int icon, state, locked;
+} dicons[NDICONS] = {
+	{ "Nugget", "/", I_HD, VS_UNIX },
+	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
+	{ "", NULL, I_FLOPPY, VS_EMPTY },
+	{ "", NULL, I_FLOPPY, VS_EMPTY },
+	{ "Trash", NULL, I_TRASH, VS_UNIX },
+};
+static int dsel = -1;
+
+static int shown(int i) { return dicons[i].state != VS_EMPTY && dicons[i].state != VS_LOOK; }
+
+static int desk_y(int i) { return i == TRASH ? SH - DIH - 4 : 26 + i * 58; }
+
+/* a name cut to fit w (into out, 16 long) */
+static void fit(char *out, const char *name, int w)
+{
+	int n = strlen(name);
+
+	if (n > 15)
+		n = 15;
+	while (n > 1 && text_w(name, n) > w)
+		n--;
+	memcpy(out, name, n);
+	out[n] = 0;
+}
+
+static int mac_ready(void);
+static int drag_hl(void);
+
 /* ---- the menu bar ---- */
 
 #define MITEM_H		16
@@ -1038,8 +1106,10 @@ static const struct app {
 	void (*run)(void);
 } apps[] = {
 	{ "Eyes", eyes },
-#ifdef MACPLUS
+#ifdef MACDISK
 	{ "FloppySaver", floppysaver },
+#endif
+#ifdef MACPLUS
 	{ "NuggetInstall", nuginstall },
 #endif
 	{ "NugMon", nugmon },
@@ -1085,17 +1155,32 @@ static void build_menu(int which)
 				add_mitem(apps[i].name, A_APP, i, 1);
 	} else if (which == 2) {
 		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
-		static const char *const where[2] = { "Eject Internal Disk", "Eject External Disk" };
-		static const char *const init[2] = { "Initialize Internal Disk...", "Initialize External Disk..." };
+		static const char *const where[2] = { "Internal", "External" };
+		char l[48];
 		int d, sep = 0;
 
+		/* a drive's items together, a separator between the drives */
 		for (d = 0; d < 2; d++) {
+			struct dicon *v = &dicons[2 + d];
+			int in = shown(2 + d), mac = 0;
+
+			mac = mac_ready();
 			if (access(dev[d], F_OK))
 				continue;
 			if (sep++)
 				add_mitem("", A_NONE, 0, 0);
-			add_mitem(where[d], A_EJECT, d, 0);
-			add_mitem(init[d], A_INIT, d, 0);
+			l[0] = 0;
+			if (v->state == VS_HFS)
+				cat(l, sizeof(l), "Eject \"", v->name, "\"", (char *)0);
+			else
+				cat(l, sizeof(l), "Eject ", where[d], " Disk", (char *)0);
+			add_mitem(l, A_EJECT, 2 + d, mac && in);
+			l[0] = 0;
+			if (v->state == VS_HFS)
+				cat(l, sizeof(l), "Erase \"", v->name, "\"...", (char *)0);
+			else
+				cat(l, sizeof(l), "Initialize ", where[d], " Disk...", (char *)0);
+			add_mitem(l, A_INIT, 2 + d, mac && in);
 		}
 		if (!menu_n)
 			add_mitem("No Disk Drives", A_NONE, 0, 0);
@@ -1148,30 +1233,17 @@ static void draw_menubar(void)
 
 /* ---- the desktop: its grey, its icons, the tiles ---- */
 
-#define DIW	72
-#define DIH	50
-#define DIX	(SW - DIW - 2)
-#define NDICONS	3
-#define TRASH	2
-
-static const struct {
-	const char *name, *path;
-	int icon;
-} dicons[NDICONS] = {
-	{ "Nugget", "/", I_HD },
-	{ "RAM Disk", "/tmp", I_RAM },
-	{ "Trash", NULL, I_TRASH },
-};
-static int dsel = -1;
-
-static int desk_y(int i) { return i == TRASH ? SH - DIH - 4 : 26 + i * 58; }
-
 static struct rect dicon_rect(int i) { return R(DIX, desk_y(i), DIX + DIW, desk_y(i) + DIH); }
 
 static void draw_desk_icon(int i)
 {
-	draw_icon(DIX + (DIW - 32) / 2, desk_y(i), dicons[i].icon, i == dsel, 0);
-	draw_label(DIX + DIW / 2, desk_y(i) + 34, dicons[i].name, i == dsel);
+	char l[16];
+
+	fit(l, dicons[i].name, DIW - 6);
+	int sel = i == dsel || i == drag_hl();
+
+	draw_icon(DIX + (DIW - 32) / 2, desk_y(i), dicons[i].icon, sel, 0);
+	draw_label(DIX + DIW / 2, desk_y(i) + 34, l, sel);
 }
 
 static void draw_desktop(void)
@@ -1180,7 +1252,7 @@ static void draw_desktop(void)
 
 	fill(0, MBH, SW, SH, GRAY);
 	for (i = 0; i < NDICONS; i++)
-		if (!r_empty(r_and(clip, dicon_rect(i))))
+		if (shown(i) && !r_empty(r_and(clip, dicon_rect(i))))
 			draw_desk_icon(i);
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->tile && !r_empty(r_and(clip, tile_rect(wins[i]->tile - 1))))
@@ -1193,7 +1265,8 @@ static void draw_win_part(struct win *w, struct rect r)
 	struct rect c = r_and(r, w_content(w));
 
 	clip = r;
-	draw_frame(w);
+	if (!(w->flags & WF_PLAIN))
+		draw_frame(w);
 	if (!r_empty(c)) {
 		clip = c;
 		w->ops->draw(w, c);
@@ -1261,6 +1334,8 @@ static void repaint(struct rect r)
 /* the title bar (an activation changes it) */
 static struct rect w_title(struct win *w)
 {
+	if (w->flags & WF_PLAIN)
+		return R(0, 0, 0, 0);
 	return R(w->x - 1, w->y - TOP, w->x + w->w + 1, w->y);
 }
 
@@ -2532,19 +2607,24 @@ static void eyes(void)
 #define CELLH	54
 #define SBW	16
 
-enum { K_FOLDER, K_APP, K_TEXT, K_FILE };
+enum { K_FOLDER, K_APP, K_TEXT, K_FILE, K_MACAPP };
 
 struct item {
-	char name[28];
+	char name[32];
 	char label[16];			/* as shown: cut to fit its cell */
 	u8 kind;
 };
 
 struct folder {
-	char path[100];
+	int vol;			/* its disk: dicons[vol] */
+	char path[120];			/* Unix "/tmp/x", or Mac "Disk:Folder" */
 	struct item *items;
 	int n, cap, scroll, sel;	/* scroll: in pixels */
+	int serial, loading;		/* (a Mac folder's listing, as it comes) */
+	int hl;				/* shown taking a drop */
 };
+
+static int is_mac(int vol) { return vol == 2 || vol == 3; }
 
 static int is_text(const char *path, const struct stat *st)
 {
@@ -2591,21 +2671,76 @@ static void child(char *out, const char *dir, const char *name)
 	strncat(out, name, 60);
 }
 
+/* a name in a folder of volume vol: Unix's /, the Mac's : */
+static void child_of(int vol, char *out, const char *dir, const char *name)
+{
+	int l;
+
+	if (!is_mac(vol)) {
+		child(out, dir, name);
+		return;
+	}
+	strcpy(out, dir);
+	l = strlen(out);
+	if (l && out[l - 1] != ':')
+		strcat(out, ":");
+	strncat(out, name, 40);
+}
+
+static struct item *add_item(struct folder *f, const char *name, int kind)
+{
+	struct item *it;
+
+	if (f->n == f->cap) {
+		int nc = f->cap ? f->cap * 2 : 32;
+		struct item *ni = realloc(f->items, nc * sizeof(*ni));
+
+		if (!ni)
+			return NULL;
+		f->items = ni;
+		f->cap = nc;
+	}
+	it = &f->items[f->n++];
+	memset(it, 0, sizeof(*it));
+	strncpy(it->name, name, sizeof(it->name) - 1);
+	it->kind = kind;
+	make_label(it);
+	return it;
+}
+
+static void sort_items(struct folder *f)
+{
+	int i, j;
+
+	for (i = 1; i < f->n; i++)		/* by name, as the Mac's */
+		for (j = i; j > 0 && strcasecmp(f->items[j - 1].name, f->items[j].name) > 0; j--) {
+			struct item t = f->items[j];
+
+			f->items[j] = f->items[j - 1];
+			f->items[j - 1] = t;
+		}
+}
+
+static void mac_list(struct folder *f);
+
 static void folder_load(struct folder *f)
 {
-	DIR *d = opendir(f->path);
+	DIR *d;
 	struct dirent *de;
 	struct stat st;
 	char full[170];
-	int i, j, bindir = !strcmp(f->path, "/bin") || !strcmp(f->path, "/sbin") ||
-			   !strcmp(f->path, "/usr/bin") || !strcmp(f->path, "/usr/sbin") ||
-			   !strcmp(f->path, "/apps");
+	int bindir = !strcmp(f->path, "/bin") || !strcmp(f->path, "/sbin") ||
+		     !strcmp(f->path, "/usr/bin") || !strcmp(f->path, "/usr/sbin") ||
+		     !strcmp(f->path, "/apps");
 
 	f->n = 0;
-	if (!d)
+	if (is_mac(f->vol)) {
+		mac_list(f);
+		return;
+	}
+	if (!(d = opendir(f->path)))
 		return;
 	while ((de = readdir(d))) {
-		struct item *it;
 		int kind;
 
 		if (de->d_name[0] == '.')
@@ -2627,29 +2762,11 @@ static void folder_load(struct folder *f)
 			else
 				kind = is_text(full, &st) ? K_TEXT : K_FILE;
 		}
-		if (f->n == f->cap) {
-			int nc = f->cap ? f->cap * 2 : 32;
-			struct item *ni = realloc(f->items, nc * sizeof(*ni));
-
-			if (!ni)
-				break;
-			f->items = ni;
-			f->cap = nc;
-		}
-		it = &f->items[f->n++];
-		memset(it, 0, sizeof(*it));
-		strncpy(it->name, de->d_name, sizeof(it->name) - 1);
-		it->kind = kind;
-		make_label(it);
+		if (!add_item(f, de->d_name, kind))
+			break;
 	}
 	closedir(d);
-	for (i = 1; i < f->n; i++)		/* by name, as the Mac's */
-		for (j = i; j > 0 && strcasecmp(f->items[j - 1].name, f->items[j].name) > 0; j--) {
-			struct item t = f->items[j];
-
-			f->items[j] = f->items[j - 1];
-			f->items[j - 1] = t;
-		}
+	sort_items(f);
 }
 
 static int cols_of(struct win *w)
@@ -2685,6 +2802,7 @@ static int item_icon(const struct item *it)
 	switch (it->kind) {
 	case K_FOLDER: return I_FOLDER;
 	case K_APP: return (i = app_icon(it->name)) >= 0 ? i : I_APP;
+	case K_MACAPP: return I_APP;
 	case K_TEXT: return I_TEXT;
 	default: return I_DOC;
 	}
@@ -2728,7 +2846,7 @@ static void folder_draw(struct win *w, struct rect r)
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	for (i = 0; i < f->n; i++) {
-		int x, y, sel = i == f->sel;
+		int x, y, sel = i == f->sel || i == f->hl;
 
 		item_pos(w, i, &x, &y);
 		if (x >= r.x1 || x + CELLW <= r.x0 || y >= r.y1 || y + CELLH <= r.y0)
@@ -2779,7 +2897,9 @@ static void select_only(struct win *keep, int idx, int d)
 	}
 }
 
-static void folder_open(const char *path, const char *name);
+static void folder_open(int vol, const char *path, const char *name);
+static void drag_start(struct win *w, int item, int desk);
+static void mac_open_file(struct folder *f, struct item *it);
 
 static const struct app *builtin(const char *name)
 {
@@ -2804,9 +2924,11 @@ static void open_item(struct win *w, int i)
 	const struct app *a;
 	char full[170];
 
-	child(full, f->path, it->name);
+	child_of(f->vol, full, f->path, it->name);
 	if (it->kind == K_FOLDER)
-		folder_open(full, it->name);
+		folder_open(f->vol, full, it->name);
+	else if (is_mac(f->vol))
+		mac_open_file(f, it);
 	else if (it->kind == K_APP) {
 		if ((a = builtin(it->name)))
 			a->run();
@@ -2865,6 +2987,8 @@ static void folder_click(struct win *w, int x, int y, int dbl)
 		return;
 	}
 	select_only(w, i, -1);
+	if (i >= 0)
+		drag_start(w, i, -1);
 }
 
 static void folder_key(struct win *w, const char *s, int n)
@@ -2895,14 +3019,17 @@ static void folder_resized(struct win *w)
 static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
 					   NULL, folder_resized };
 
-static void folder_open(const char *path, const char *name)
+static int folder_serial;
+
+static void folder_open(int vol, const char *path, const char *name)
 {
 	struct win *w;
 	struct folder *f;
 	int i;
 
 	for (i = 0; i < nwins; i++)		/* already open: to the front */
-		if (wins[i]->ops == &folder_ops && !strcmp(((struct folder *)wins[i]->data)->path, path)) {
+		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol &&
+		    !strcmp(((struct folder *)wins[i]->data)->path, path)) {
 			if (wins[i]->tile)
 				restore_tile(wins[i]);
 			else
@@ -2917,15 +3044,943 @@ static void folder_open(const char *path, const char *name)
 		return;
 	}
 	strncpy(f->path, path, sizeof(f->path) - 1);
+	f->vol = vol;
 	f->sel = -1;
-	folder_load(f);
+	f->hl = -1;
+	f->serial = ++folder_serial;
 	w->data = f;
+	folder_load(f);
 	w->flags = WF_GROW;
 	w->icon = I_COUNT + WMI_FOLDER;
 	w->minw = CELLW + SBW;
 	w->minh = 3 * SBW + 8;
 	place(w);
 	win_add(w);
+}
+
+/* a folder window, by its serial number (it may have gone meanwhile) */
+static struct win *folder_by_serial(int serial)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->serial == serial)
+			return wins[i];
+	return NULL;
+}
+
+
+/* ---- Mac floppies: hfsd (hfs/hfsd.c) does their work ---- */
+
+/*
+ * hfsd, an applet of the set's hfsutil, runs as long as we do (where it's
+ * there: not on the single disk) and keeps each floppy's Mac volume
+ * mounted. We ask it a line at a time and go on; its answers come back
+ * through the main loop. The drives are looked at every 2 s (an ioctl on
+ * each: is a disk in?); a disk put in is mounted, and shown on the desktop
+ * under its name. NuggetInstall and Floppy Saver have the drives while
+ * they're open (hold_drives).
+ */
+#ifdef MACDISK
+#define MACFD_STATUS	_IOR(2, 0x60, int)	/* bit 0: a disk in, bit 1: locked */
+
+struct hreq {
+	char cmd[300];
+	void (*k)(const char *ans, int ctx);	/* each line of the answer */
+	int ctx;
+};
+
+static pid_t hd_pid;
+static int hd_in = -1, hd_out = -1, hd_rn, hq_n, hq_sent, drives_held, have_drive[2];
+static char hd_rbuf[320];
+static struct hreq hq[12];
+static long long floppy_at;
+
+static void hd_send(void)
+{
+	if (hq_sent || !hq_n || hd_in < 0)
+		return;
+	write(hd_in, hq[0].cmd, strlen(hq[0].cmd));
+	write(hd_in, "\n", 1);
+	hq_sent = 1;
+}
+
+/* a request: fields joined by tabs (k: told each line of the answer) */
+static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const char *b,
+		    const char *c)
+{
+	struct hreq *r;
+
+	if (hd_in < 0 || hq_n == (int)(sizeof(hq) / sizeof(hq[0]))) {
+		if (k)
+			k("? err no Mac disk helper", ctx);
+		return;
+	}
+	r = &hq[hq_n++];
+	r->cmd[0] = 0;
+	cat(r->cmd, sizeof(r->cmd), a, b ? "\t" : "", b ? b : "", c ? "\t" : "", c ? c : "",
+	    (char *)0);
+	r->k = k;
+	r->ctx = ctx;
+	hd_send();
+}
+
+static void hd_read(void)
+{
+	char b[128];
+	int n = read(hd_out, b, sizeof(b)), i;
+
+	if (n <= 0) {			/* gone: no more Mac disks */
+		fd_unwatch(hd_out);
+		close(hd_out);
+		hd_out = -1;
+		close(hd_in);
+		hd_in = -1;
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		struct hreq r;
+
+		if (b[i] != '\n') {
+			if (hd_rn < (int)sizeof(hd_rbuf) - 1)
+				hd_rbuf[hd_rn++] = b[i];
+			continue;
+		}
+		hd_rbuf[hd_rn] = 0;
+		hd_rn = 0;
+		if (!hq_n)
+			continue;
+		if (hd_rbuf[0] == 'e') {		/* a line of a listing */
+			if (hq[0].k)
+				hq[0].k(hd_rbuf, hq[0].ctx);
+			continue;
+		}
+		r = hq[0];			/* done: the next one goes */
+		memmove(hq, hq + 1, (--hq_n) * sizeof(hq[0]));
+		hq_sent = 0;
+		if (r.k)
+			r.k(hd_rbuf, r.ctx);
+		hd_send();
+	}
+}
+
+/* field n of a tab-split answer, into out */
+static const char *field(const char *a, int n, char *out, int len)
+{
+	int k = 0;
+
+	while (n-- > 0 && (a = strchr(a, '\t')))
+		a++;
+	if (!a)
+		a = "";
+	while (*a && *a != '\t' && k < len - 1)
+		out[k++] = *a++;
+	out[k] = 0;
+	return out;
+}
+
+static int ok(const char *a)
+{
+	return !strncmp(a + 1, "\tok", 3);
+}
+
+static int mac_ready(void)
+{
+	return hd_in >= 0 && !drives_held;
+}
+
+static void hfsd_start(void)
+{
+	int pin[2], pout[2];
+
+	if (access("/bin/hfsd", X_OK) || pipe(pin) < 0)
+		return;
+	if (pipe(pout) < 0) {
+		close(pin[0]);
+		close(pin[1]);
+		return;
+	}
+	hd_pid = vfork();
+	if (hd_pid == 0) {
+		dup2(pin[0], 0);
+		dup2(pout[1], 1);
+		close(pin[0]);
+		close(pin[1]);
+		close(pout[0]);
+		close(pout[1]);
+		execl("/bin/hfsd", "hfsd", (char *)0);
+		_exit(127);
+	}
+	close(pin[0]);
+	close(pout[1]);
+	if (hd_pid < 0) {
+		close(pin[1]);
+		close(pout[0]);
+		return;
+	}
+	hd_in = pin[1];
+	hd_out = pout[0];
+	fcntl(hd_in, F_SETFD, FD_CLOEXEC);
+	fcntl(hd_out, F_SETFD, FD_CLOEXEC);
+	fd_watch(hd_out, hd_read);
+	have_drive[0] = !access("/dev/fd0", F_OK);
+	have_drive[1] = !access("/dev/fd1", F_OK);
+}
+
+/* the floppies' changes out, hfsd gone (it unmounts them as it goes):
+ * before a restart or shutdown, and when we quit */
+static void hfsd_stop(void)
+{
+	if (hd_in < 0)
+		return;
+	close(hd_in);
+	hd_in = -1;
+	if (hd_pid > 0)
+		waitpid(hd_pid, NULL, 0);
+	hd_pid = 0;
+}
+
+static void icon_changed(int i)
+{
+	if (dsel == i && !shown(i))
+		dsel = -1;
+	repaint(dicon_rect(i));
+}
+
+static void close_vol_wins(int vol)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol)
+			win_close(wins[i]);
+}
+
+static void mounted(const char *a, int d)
+{
+	struct dicon *v = &dicons[2 + d];
+	char t[32];
+
+	if (ok(a)) {
+		v->state = VS_HFS;
+		field(a, 2, v->name, sizeof(v->name));
+		v->locked = field(a, 3, t, sizeof(t))[0] == '1';
+		v->icon = I_FLOPPY;
+	} else if (!strncmp(a, "m\tnug", 5)) {
+		v->state = VS_NUGGET;
+		strcpy(v->name, "Nugget disk");
+		v->icon = I_FLOPPY;
+	} else {
+		v->state = VS_OTHER;
+		strcpy(v->name, "Unreadable");
+		v->icon = I_BADDISK;
+	}
+	icon_changed(2 + d);
+}
+
+static void mount(int d)
+{
+	char n[2] = { '0' + d, 0 };
+
+	dicons[2 + d].state = VS_LOOK;
+	hfs_ask(mounted, d, "m", n, NULL);
+}
+
+/* every 2 s, while hfsd isn't busy: disks put in */
+static void floppy_tick(void)
+{
+	static char dev[] = "/dev/fd0";
+	int d, fd, st;
+
+	if (hd_in < 0 || drives_held || hq_n || now_ms() - floppy_at < 2000)
+		return;
+	floppy_at = now_ms();
+	for (d = 0; d < 2; d++) {
+		if (!have_drive[d] || dicons[2 + d].state != VS_EMPTY)
+			continue;
+		dev[7] = '0' + d;
+		st = 0;
+		fd = open(dev, O_RDONLY | O_NONBLOCK);
+		if (fd >= 0) {
+			ioctl(fd, MACFD_STATUS, &st);
+			close(fd);
+		}
+		if (st & 1)
+			mount(d);
+	}
+}
+
+static void ejected(const char *a, int d)
+{
+	dicons[2 + d].state = VS_EMPTY;
+	icon_changed(2 + d);
+}
+
+static void eject(int i)
+{
+	char n[2] = { '0' + i - 2, 0 };
+
+	if (!is_mac(i) || !shown(i))
+		return;
+	close_vol_wins(i);
+	dicons[i].state = VS_LOOK;	/* (not looked at again till it's out) */
+	icon_changed(i);
+	hfs_ask(ejected, i - 2, "j", n, NULL);
+}
+
+/* NuggetInstall's, Floppy Saver's: the drives let go of, then back */
+static void hold_drives(void)
+{
+	int d;
+
+	if (drives_held++ || hd_in < 0)
+		return;
+	for (d = 0; d < 2; d++)
+		if (dicons[2 + d].state != VS_EMPTY) {
+			char n[2] = { '0' + d, 0 };
+
+			close_vol_wins(2 + d);
+			dicons[2 + d].state = VS_EMPTY;
+			icon_changed(2 + d);
+			hfs_ask(NULL, 0, "u", n, NULL);
+		}
+}
+
+static void release_drives(void)
+{
+	if (drives_held)
+		drives_held--;
+	floppy_at = 0;
+}
+
+#endif
+
+/* ---- the Wait box, as a window of its own (nothing else can be done) ---- */
+
+static void waitw_draw(struct win *w, struct rect r)
+{
+	int y, tw = 60, th = 50, tx = w->x + 16, ty = w->y + (WAIT_H - th) / 2;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	rect(w->x, w->y, WAIT_W, WAIT_H, BLACK);
+	rect(w->x + 3, w->y + 3, WAIT_W - 6, WAIT_H - 6, BLACK);
+	rect(w->x + 4, w->y + 4, WAIT_W - 8, WAIT_H - 8, BLACK);
+	for (y = 0; y < th; y++) {
+		int half = (tw / 2) * (th - 1 - y) / (th - 1);
+
+		fill(tx + tw / 2 - half, ty + y, min(tx + tw / 2 + half + 1, tx + tw), ty + y + 1, BLACK);
+	}
+	text(tx + (tw - str_w("Wait")) / 2, ty + 3, "Wait", WHITE);
+	text(tx + tw + 20, w->y + (WAIT_H - font_h) / 2, w->title, BLACK);
+}
+
+static const struct win_ops waitw_ops = { waitw_draw };
+
+static struct win *wait_open(const char *msg)
+{
+	struct win *w = new_win(WAIT_W, WAIT_H, msg, &waitw_ops);
+
+	if (!w)
+		return NULL;
+	w->flags = WF_PLAIN | WF_MODAL | WF_NOMOVE;
+	w->x = (SW - WAIT_W) / 2;
+	w->y = (SH - WAIT_H) / 2;
+	win_add(w);
+	return w;
+}
+
+#ifdef MACDISK
+static struct win *init_wait;
+
+static void init_done(const char *a, int d)
+{
+	char w[100], m[160];
+
+	if (init_wait)
+		win_close(init_wait);
+	init_wait = NULL;
+	if (!ok(a)) {
+		m[0] = 0;
+		cat(m, sizeof(m), "Initializing failed (", field(a, 2, w, sizeof(w)),
+		    ").\nIf the disk is locked, unlock it and try again.", (char *)0);
+		alert(m, "OK", NULL, NULL);
+	}
+	mount(d);
+}
+
+static int init_drive;
+
+static void init_ok(int yes)
+{
+	char n[2] = { '0' + init_drive, 0 };
+
+	if (!yes)
+		return;
+	close_vol_wins(2 + init_drive);
+	dicons[2 + init_drive].state = VS_LOOK;
+	init_wait = wait_open("Initializing...");
+	hfs_ask(init_done, init_drive, "v", n, "Untitled");
+}
+
+static void initialize(int i)
+{
+	struct dicon *v = &dicons[i];
+	char m[200];
+
+	if (!is_mac(i) || !shown(i))
+		return;
+	init_drive = i - 2;
+	m[0] = 0;
+	if (v->state == VS_HFS)
+		cat(m, sizeof(m), "Erase the disk \"", v->name, "\"?\nEverything on it will be lost.",
+		    (char *)0);
+	else if (v->state == VS_NUGGET)
+		cat(m, sizeof(m), "This is a Nugget Linux disk, not a Mac disk.\nInitialize it as a "
+		    "Mac disk? Nugget Linux\non it will be erased.", (char *)0);
+	else
+		cat(m, sizeof(m), "This disk couldn't be read as a Mac disk.\nInitialize it? "
+		    "Everything on it will be erased.", (char *)0);
+	alert(m, "Cancel", v->state == VS_HFS ? "Erase" : "Initialize", init_ok);
+}
+
+/* a Mac folder's listing: an item a line ("e K TYPE CREATOR SIZE NAME") */
+static void listed(const char *a, int serial)
+{
+	struct win *w = folder_by_serial(serial);
+	struct folder *f;
+	char k[4], name[40];
+
+	if (!w)
+		return;
+	f = w->data;
+	if (a[0] == 'e') {
+		field(a, 1, k, sizeof(k));
+		field(a, 5, name, sizeof(name));
+		add_item(f, name, k[0] == 'd' ? K_FOLDER : k[0] == 't' ? K_TEXT :
+			 k[0] == 'a' ? K_MACAPP : K_FILE);
+		return;
+	}
+	f->loading = 0;
+	sort_items(f);
+	clamp_scroll(w);
+	win_redraw(w);
+}
+
+static void mac_list(struct folder *f)
+{
+	char loc[130] = "@0";
+
+	loc[1] = '0' + f->vol - 2;
+	strncat(loc, f->path, sizeof(loc) - 3);
+	f->loading = 1;
+	hfs_ask(listed, f->serial, "l", loc, NULL);
+}
+
+/* a Mac disk's file opened: text, a copy in /tmp to read */
+static char view_title[32];
+
+static void viewed(const char *a, int ctx)
+{
+	char w[100], m[160];
+
+	if (ok(a)) {
+		run_in_terminal("more ", "/tmp/.view", view_title);
+		return;
+	}
+	m[0] = 0;
+	cat(m, sizeof(m), "The file couldn't be read (", field(a, 2, w, sizeof(w)), ").", (char *)0);
+	alert(m, "OK", NULL, NULL);
+}
+
+static void mac_open_file(struct folder *f, struct item *it)
+{
+	char loc[170] = "@0", m[100];
+
+	if (it->kind != K_TEXT) {
+		m[0] = 0;
+		cat(m, sizeof(m), "\"", it->name, "\" is a Mac file: Nugget Linux can't open it.",
+		    (char *)0);
+		alert(m, "OK", NULL, NULL);
+		return;
+	}
+	loc[1] = '0' + f->vol - 2;
+	child_of(f->vol, loc + 2, f->path, it->name);
+	strncpy(view_title, it->name, sizeof(view_title) - 1);
+	unlink("/tmp/.view");
+	hfs_ask(viewed, 0, "c", loc, "/tmp/.view");
+}
+#else
+static int ok(const char *a) { return 0; }
+static void hold_drives(void) { }
+static void release_drives(void) { }
+static int mac_ready(void) { return 0; }
+static void hfsd_stop(void) { }
+static void mac_list(struct folder *f) { }
+static void mac_open_file(struct folder *f, struct item *it) { }
+#endif
+
+/* ---- jobs: a command run, and what's done when it ends ---- */
+
+#define NJOBS	2
+static struct { pid_t pid; void (*k)(int ok); } jobs[NJOBS];
+
+static int job_run(void (*k)(int ok), const char *prog, const char *a1, const char *a2,
+		   const char *a3)
+{
+	int i;
+	pid_t p;
+
+	for (i = 0; i < NJOBS && jobs[i].pid; i++)
+		;
+	if (i == NJOBS)
+		return -1;
+	p = vfork();
+	if (p == 0) {
+		execl(prog, prog, a1, a2, a3, (char *)0);
+		_exit(127);
+	}
+	if (p < 0)
+		return -1;
+	jobs[i].pid = p;
+	jobs[i].k = k;
+	return 0;
+}
+
+/* (the main loop: each child that's ended) */
+static void job_reaped(pid_t p, int st)
+{
+	int i;
+
+	for (i = 0; i < NJOBS; i++)
+		if (jobs[i].pid == p) {
+			void (*k)(int) = jobs[i].k;
+
+			jobs[i].pid = 0;
+			if (k)
+				k(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+		}
+}
+
+/* a volume's windows read again (after a change) */
+static void refresh_vol(int vol)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol) {
+			struct folder *f = wins[i]->data;
+
+			f->n = 0;
+			f->sel = -1;
+			folder_load(f);
+			clamp_scroll(wins[i]);
+			win_redraw(wins[i]);
+		}
+}
+
+/* a place, as hfsd takes it: a Unix path, or "@D" and a Mac path */
+static void loc_of(int vol, const char *path, char *out)
+{
+	if (is_mac(vol)) {
+		out[0] = '@';
+		out[1] = '0' + vol - 2;
+		strcpy(out + 2, path);
+	} else
+		strcpy(out, path);
+}
+
+static int writable(int vol)
+{
+	return vol == 1 || (is_mac(vol) && dicons[vol].state == VS_HFS && !dicons[vol].locked);
+}
+
+/* ---- dragging icons: copy, move, delete (the Trash), eject ---- */
+
+static struct drag {
+	int active, moving;		/* pressed on an icon; and moved off it */
+	int serial, item;		/* a folder's item (serial: its window), */
+	int desk;			/* or a desktop icon (-1: not) */
+	int x0, y0, ox, oy, lx, ly;	/* where it started; the outline's offset, where it is */
+	int hl_desk, hl_serial, hl_item;	/* what's shown taking it */
+} drag = { 0 };
+
+/* the drop being done (its steps answered one after another) */
+static struct drop {
+	int fvol, tvol, kind;
+	char from[180], to[200], name[32];
+	struct win *wait;
+} dp;
+
+static int drag_hl(void) { return drag.active ? drag.hl_desk : -1; }
+
+static void drag_start(struct win *w, int item, int desk)
+{
+	drag.active = 1;
+	drag.moving = 0;
+	drag.serial = w ? ((struct folder *)w->data)->serial : 0;
+	drag.item = item;
+	drag.desk = desk;
+	drag.x0 = mx;
+	drag.y0 = my;
+	drag.hl_desk = -1;
+	drag.hl_serial = 0;
+	drag.hl_item = -1;
+	if (w) {
+		int x, y;
+
+		item_pos(w, item, &x, &y);
+		drag.ox = x + (CELLW - 32) / 2 - mx;
+		drag.oy = y - my;
+	} else {
+		drag.ox = DIX + (DIW - 32) / 2 - mx;
+		drag.oy = desk_y(desk) - my;
+	}
+}
+
+/* the front folder window under x, y (or NULL), and the desktop icon */
+static struct win *drop_window(int x, int y, int *desk)
+{
+	int i;
+
+	*desk = -1;
+	for (i = nwins - 1; i >= 0; i--)
+		if (!wins[i]->tile && r_in(w_outer(wins[i]), x, y))
+			return wins[i]->ops == &folder_ops && r_in(w_content(wins[i]), x, y) ?
+			       wins[i] : NULL;
+	for (i = 0; i < NDICONS; i++)
+		if (shown(i) && r_in(dicon_rect(i), x, y))
+			*desk = i;
+	return NULL;
+}
+
+static struct folder *drag_folder(void)
+{
+	struct win *w = drag.serial ? folder_by_serial(drag.serial) : NULL;
+
+	return w ? w->data : NULL;
+}
+
+/* would the desktop icon take what's dragged? */
+static int takes(int i)
+{
+	struct folder *f = drag_folder();
+
+	if (i == TRASH)			/* deletes a file, ejects a floppy */
+		return f ? f->vol != 0 && writable(f->vol) : is_mac(drag.desk);
+	if (!f || i < 0)
+		return 0;
+	return writable(i) && i != drag.desk;
+}
+
+static void set_highlight(int desk, int serial, int item)
+{
+	struct win *w;
+
+	if (desk != drag.hl_desk) {
+		int was = drag.hl_desk;
+
+		drag.hl_desk = desk;
+		if (was >= 0)
+			repaint(dicon_rect(was));
+		if (desk >= 0)
+			repaint(dicon_rect(desk));
+	}
+	if (serial != drag.hl_serial || item != drag.hl_item) {
+		if (drag.hl_serial && (w = folder_by_serial(drag.hl_serial))) {
+			((struct folder *)w->data)->hl = -1;
+			folder_cell_redraw(w, drag.hl_item);
+		}
+		drag.hl_serial = serial;
+		drag.hl_item = item;
+		if (serial && (w = folder_by_serial(serial))) {
+			((struct folder *)w->data)->hl = item;
+			folder_cell_redraw(w, item);
+		}
+	}
+}
+
+static void drag_moved(void)
+{
+	struct win *w;
+	int desk, i = -1, x, y;
+
+	if (!drag.moving) {
+		if (mx - drag.x0 < 4 && drag.x0 - mx < 4 && my - drag.y0 < 4 && drag.y0 - my < 4)
+			return;
+		drag.moving = 1;
+	} else
+		outline(drag.lx, drag.ly, 32, 32);	/* (erased) */
+	/* what would take it, shown selected */
+	w = drop_window(mx, my, &desk);
+	if (w) {
+		struct folder *f = w->data;
+
+		i = hit_item(w, mx - w->x, my - w->y);
+		if (i < 0 || f->items[i].kind != K_FOLDER || !drag.serial ||
+		    (f->serial == drag.serial && i == drag.item) || !writable(f->vol))
+			i = -1;
+	} else if (!takes(desk))
+		desk = -1;
+	set_highlight(w ? -1 : desk, i >= 0 ? ((struct folder *)w->data)->serial : 0, i);
+	x = mx + drag.ox;
+	y = my + drag.oy;
+	outline(x, y, 32, 32);
+	drag.lx = x;
+	drag.ly = y;
+}
+
+/* the steps of a drop, as the answers come */
+static void drop_end(int ok_, const char *verb)
+{
+	char m[80];
+
+	if (dp.wait)
+		win_close(dp.wait);
+	dp.wait = NULL;
+	if (!ok_) {
+		m[0] = 0;
+		cat(m, sizeof(m), "It couldn't be ", verb, ".\nIs the disk full or locked?", (char *)0);
+		alert(m, "OK", NULL, NULL);
+	}
+	refresh_vol(dp.tvol);
+	if (dp.fvol != dp.tvol)
+		refresh_vol(dp.fvol);
+}
+
+static void copied_job(int ok_) { drop_end(ok_, "copied"); }
+static void copied(const char *a, int ctx)
+{
+#ifdef MACDISK
+	if (is_mac(dp.tvol)) {		/* (written out) */
+		char n[2] = { '0' + dp.tvol - 2, 0 };
+
+		hfs_ask(NULL, 0, "f", n, NULL);
+	}
+#endif
+	drop_end(ok(a), "copied");
+}
+static void moved(const char *a, int ctx) { drop_end(ok(a), "moved"); }
+
+static void do_op(void)
+{
+	char lf[190], lt[210], m[60];
+
+	loc_of(dp.fvol, dp.from, lf);
+	loc_of(dp.tvol, dp.to, lt);
+	if (dp.fvol == dp.tvol) {		/* within a disk: moved */
+		if (!is_mac(dp.fvol)) {
+			drop_end(rename(dp.from, dp.to) == 0, "moved");
+			return;
+		}
+#ifdef MACDISK
+		hfs_ask(moved, 0, "r", lf, lt);
+#endif
+		return;
+	}
+	m[0] = 0;
+	cat(m, sizeof(m), "Copying ", dp.name, "...", (char *)0);
+	dp.wait = wait_open(m);
+#ifdef MACDISK
+	if (mac_ready() || is_mac(dp.fvol) || is_mac(dp.tvol)) {
+		hfs_ask(copied, 0, "c", lf, lt);
+		return;
+	}
+#endif
+	if (job_run(copied_job, "/bin/cp", "-R", dp.from, dp.to) < 0)
+		drop_end(0, "copied");
+}
+
+static void deleted_end(int ok_)
+{
+	if (dp.wait)
+		win_close(dp.wait);
+	dp.wait = NULL;
+	if (!ok_)
+		alert("It couldn't all be deleted.", "OK", NULL, NULL);
+	refresh_vol(dp.fvol);
+}
+
+static void deleted_job(int ok_) { deleted_end(ok_); }
+static void deleted(const char *a, int ctx)
+{
+#ifdef MACDISK
+	char n[2] = { '0' + dp.fvol - 2, 0 };
+
+	hfs_ask(NULL, 0, "f", n, NULL);
+#endif
+	deleted_end(ok(a));
+}
+
+/* delete at (vol, path), then k */
+static void delete_at(int vol, const char *path, void (*kj)(int), void (*kh)(const char *, int))
+{
+	char l[200];
+
+	loc_of(vol, path, l);
+#ifdef MACDISK
+	if (is_mac(vol)) {
+		hfs_ask(kh, 0, "x", l, NULL);
+		return;
+	}
+#endif
+	if (job_run(kj, "/bin/rm", "-rf", path, NULL) < 0)
+		kj(0);
+}
+
+static void trash_ok(int yes)
+{
+	if (!yes)
+		return;
+	dp.wait = wait_open("Deleting...");
+	delete_at(dp.fvol, dp.from, deleted_job, deleted);
+}
+
+/* the one there, deleted: now the copy or move */
+static void replaced_job(int ok_)
+{
+	if (dp.wait)
+		win_close(dp.wait);
+	dp.wait = NULL;
+	if (!ok_) {
+		alert("The one there couldn't all be deleted.", "OK", NULL, NULL);
+		refresh_vol(dp.tvol);
+		return;
+	}
+	do_op();
+}
+
+static void replaced(const char *a, int ctx) { replaced_job(ok(a)); }
+
+static void replace_ok(int yes)
+{
+	if (!yes)
+		return;
+	dp.wait = wait_open("Replacing...");
+	delete_at(dp.tvol, dp.to, replaced_job, replaced);
+}
+
+/* is something already where it goes? */
+static void there(int kind)
+{
+	char q[120];
+	int n;
+
+	if (!kind) {
+		do_op();
+		return;
+	}
+	if (dp.fvol == dp.tvol && !strcmp(dp.from, dp.to))
+		return;			/* (itself) */
+	n = strlen(dp.to);
+	if (dp.fvol == dp.tvol && !strncmp(dp.from, dp.to, n) && (dp.from[n] == '/' || dp.from[n] == ':')) {
+		alert("That folder holds what you're dragging:\nit can't be replaced by it.", "OK",
+		      NULL, NULL);
+		return;
+	}
+	q[0] = 0;
+	cat(q, sizeof(q), "\"", dp.name, "\" is already there.\nReplace it?", (char *)0);
+	alert(q, "Cancel", "Replace", replace_ok);
+}
+
+static void there_mac(const char *a, int ctx)
+{
+	there(a[2] == 'd' || a[2] == 'f');
+}
+
+static void do_drop(void)
+{
+	struct folder *f = drag_folder();
+	struct win *w;
+	int desk, n;
+	struct stat st;
+	char todir[180];
+#ifdef MACDISK
+	char l[200];
+#endif
+
+	w = drop_window(mx, my, &desk);
+	if (!f) {			/* a floppy dragged: to the Trash, ejected */
+#ifdef MACDISK
+		if (desk == TRASH && is_mac(drag.desk))
+			eject(drag.desk);
+#endif
+		return;
+	}
+	if (!w && desk < 0)
+		return;
+	memset(&dp, 0, sizeof(dp));
+	dp.fvol = f->vol;
+	strncpy(dp.name, f->items[drag.item].name, sizeof(dp.name) - 1);
+	dp.kind = f->items[drag.item].kind;
+	child_of(f->vol, dp.from, f->path, dp.name);
+	if (!w && desk == TRASH) {
+		dp.tvol = dp.fvol;
+		if (!writable(dp.fvol)) {
+			alert(dp.fvol == 0 ? "The Nugget disk can't be changed." :
+			      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
+			return;
+		}
+		if (dp.kind == K_FOLDER)
+			alert("Delete this folder and everything in it?", "Cancel", "Delete", trash_ok);
+		else
+			trash_ok(1);
+		return;
+	}
+	/* the folder it goes in: one in a window, the window's, or a disk's */
+	if (w) {
+		struct folder *tf = w->data;
+		int i = hit_item(w, mx - w->x, my - w->y);
+
+		dp.tvol = tf->vol;
+		if (i >= 0 && tf->items[i].kind == K_FOLDER && !(tf == f && i == drag.item))
+			child_of(tf->vol, todir, tf->path, tf->items[i].name);
+		else
+			strcpy(todir, tf->path);
+	} else {
+		dp.tvol = desk;
+		if (desk == TRASH || (is_mac(desk) && dicons[desk].state != VS_HFS))
+			return;
+		if (is_mac(desk)) {
+			strcpy(todir, dicons[desk].name);
+			strcat(todir, ":");
+		} else
+			strcpy(todir, dicons[desk].path);
+	}
+	if (dp.tvol == dp.fvol && !strcmp(todir, f->path))
+		return;			/* dropped where it was */
+	if (!writable(dp.tvol)) {
+		alert(dp.tvol == 0 ? "The Nugget disk can't be changed.\nUse the RAM disk or a floppy." :
+		      "That disk is locked: nothing can be put on it.", "OK", NULL, NULL);
+		return;
+	}
+	child_of(dp.tvol, dp.to, todir, dp.name);
+	n = strlen(dp.to);
+	if (dp.tvol == dp.fvol && !strncmp(dp.to, dp.from, strlen(dp.from)) &&
+	    (dp.to[strlen(dp.from)] == '/' || dp.to[strlen(dp.from)] == ':')) {
+		alert("A folder can't go inside itself.", "OK", NULL, NULL);
+		return;
+	}
+	(void)n;
+	if (is_mac(dp.tvol)) {
+#ifdef MACDISK
+		loc_of(dp.tvol, dp.to, l);
+		hfs_ask(there_mac, 0, "s", l, NULL);
+#endif
+		return;
+	}
+	there(lstat(dp.to, &st) == 0);
+}
+
+static void drag_up(void)
+{
+	int was = drag.moving;
+
+	drag.active = 0;
+	if (!was)
+		return;
+	outline(drag.lx, drag.ly, 32, 32);
+	set_highlight(-1, 0, -1);
+	do_drop();
 }
 
 #ifdef MACPLUS
@@ -3003,23 +4058,6 @@ struct ni {
 static struct win *ni_win;
 static struct ni *N;
 
-/* strings, one after another, into d (n long): the last NULL */
-static void cat(char *d, int n, ...)
-{
-	va_list ap;
-	const char *s;
-	int k = strlen(d);
-
-	va_start(ap, n);
-	while ((s = va_arg(ap, const char *)))
-		while (*s && k < n - 1)
-			d[k++] = *s++;
-	d[k] = 0;
-	va_end(ap);
-}
-
-#define SET(buf, ...)	((buf)[0] = 0, cat(buf, sizeof(buf), __VA_ARGS__, (char *)0))
-#define ADD(buf, ...)	cat(buf, sizeof(buf), __VA_ARGS__, (char *)0)
 
 static const char *dname(int i)
 {
@@ -4109,6 +5147,7 @@ static void ni_close(struct win *w)
 	free(N);
 	N = NULL;
 	ni_win = NULL;
+	release_drives();
 }
 
 static const struct win_ops ni_ops = { ni_draw, ni_key, ni_close, ni_click, ni_tick, NULL, ni_up };
@@ -4126,12 +5165,14 @@ static void nuginstall(void)
 			win_raise(ni_win);
 		return;
 	}
+	hold_drives();
 	N = calloc(1, sizeof(*N));
 	w = new_win(NI_W, NI_H, "NuggetInstall", &ni_ops);
 	if (!N || !w) {
 		free(N);
 		free(w);
 		N = NULL;
+		release_drives();
 		return;
 	}
 	N->hin = N->hout = -1;
@@ -4189,7 +5230,7 @@ static void nuginstall(void)
 
 #endif
 
-#ifdef MACPLUS
+#ifdef MACDISK
 /* ---- Floppy Saver: format a floppy as a Mac disk, bad sectors set aside ---- */
 
 /*
@@ -4544,6 +5585,7 @@ static void sv_close(struct win *w)
 	free(SV);
 	SV = NULL;
 	sv_win = NULL;
+	release_drives();
 }
 
 static const struct win_ops sv_ops = { sv_draw, sv_key, sv_close, sv_click, NULL, NULL, sv_up };
@@ -4560,12 +5602,14 @@ static void floppysaver(void)
 			win_raise(sv_win);
 		return;
 	}
+	hold_drives();
 	SV = calloc(1, sizeof(*SV));
 	w = new_win(SV_W, SV_H, "FloppySaver", &sv_ops);
 	if (!SV || !w) {
 		free(SV);
 		free(w);
 		SV = NULL;
+		release_drives();
 		return;
 	}
 	for (i = 0; i < 2; i++)
@@ -4591,7 +5635,13 @@ static void desk_click(int dbl)
 
 	for (i = 0; i < NDICONS; i++) {
 		struct rect r = dicon_rect(i);
-		int ix = DIX + (DIW - 32) / 2, cx = DIX + DIW / 2, lw = str_w(dicons[i].name);
+		int ix = DIX + (DIW - 32) / 2, cx = DIX + DIW / 2, lw;
+		char l[16];
+
+		if (!shown(i))
+			continue;
+		fit(l, dicons[i].name, DIW - 6);
+		lw = str_w(l);
 
 		/* the icon, or its label */
 		if ((r_in(R(ix, r.y0, ix + 32, r.y0 + 33), mx, my)) ||
@@ -4602,10 +5652,22 @@ static void desk_click(int dbl)
 		i = -1;
 	if (dbl && i >= 0 && i == dsel) {
 		if (dicons[i].path)
-			folder_open(dicons[i].path, dicons[i].name);
+			folder_open(i, dicons[i].path, dicons[i].name);
+#ifdef MACDISK
+		else if (dicons[i].state == VS_HFS) {
+			char root[40];
+
+			strcpy(root, dicons[i].name);
+			strcat(root, ":");
+			folder_open(i, root, dicons[i].name);
+		} else if (i == 2 || i == 3)
+			initialize(i);
+#endif
 		return;
 	}
 	select_only(NULL, -1, i);
+	if (is_mac(i))
+		drag_start(NULL, 0, i);
 }
 
 /* ---- the menus ---- */
@@ -4740,16 +5802,18 @@ static int mtitle_at(int x, int y)
 	return -1;
 }
 
+static void hfsd_stop(void);
+
 static void restart_ok(int yes)
 {
 	if (yes)
-		kill(1, SIGTERM);	/* (as reboot: init's) */
+		hfsd_stop(), kill(1, SIGTERM);	/* (as reboot: init's) */
 }
 
 static void shutdown_ok(int yes)
 {
 	if (yes)
-		kill(1, SIGUSR2);	/* (as poweroff) */
+		hfsd_stop(), kill(1, SIGUSR2);	/* (as poweroff) */
 }
 
 static void do_mitem(int i)
@@ -4773,6 +5837,14 @@ static void do_mitem(int i)
 	case A_APP:
 		apps[m.arg].run();
 		break;
+#ifdef MACDISK
+	case A_EJECT:
+		eject(m.arg);
+		break;
+	case A_INIT:
+		initialize(m.arg);
+		break;
+#endif
 	}
 }
 
@@ -4853,6 +5925,8 @@ static void mouse_down(void)
 		if (m && w != m)
 			return;			/* an alert waits */
 		win_raise(w);
+		if (w->flags & WF_PLAIN)
+			return;
 		if (r_in(w_content(w), mx, my)) {
 			click_dbl = double_click(w, 600);
 			if (w->ops->click)
@@ -4937,6 +6011,8 @@ static void mouse_moved(void)
 			drag_y = y;
 			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
 		}
+	} else if (drag.active) {
+		drag_moved();
 	} else if (sizing) {
 		struct rect o = w_outer(sizing);
 		int w = max(mx - o.x0, 1), h = max(my - o.y0, 1);
@@ -5008,6 +6084,8 @@ static void mouse_up(void)
 			else
 				win_close(w);
 		}
+	} else if (drag.active) {
+		drag_up();
 	} else if (tile_held) {
 		for (i = 0; i < nwins && wins[i]->tile != tile_held; i++)
 			;
@@ -5183,6 +6261,10 @@ static void keys_to_front(const char *s, int n)
 			win_close(f);
 	} else if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'q' || s[1] == 'Q'))
 		quit = 1;
+#ifdef MACDISK
+	else if (!modal() && n == 1 && s[0] == 'E' - '@' && is_mac(dsel))	/* Command-E */
+		eject(dsel);
+#endif
 	else if (f && f->ops->key)
 		f->ops->key(f, s, n);
 }
@@ -5236,6 +6318,9 @@ int main(void)
 	}
 #ifdef MACPLUS
 	kc_open();
+#endif
+#ifdef MACDISK
+	hfsd_start();
 #endif
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
@@ -5337,17 +6422,28 @@ int main(void)
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops == &term_ops)
 				term_flush(wins[i]);
-		while (waitpid(-1, NULL, WNOHANG) > 0)
-			;
+		{
+			pid_t p;
+			int st;
+
+			while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+				job_reaped(p, st);
+		}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick)
 				wins[i]->ops->tick(wins[i]);
 		script_step();
 		clock_tick();
+#ifdef MACDISK
+		floppy_tick();
+#endif
 		ptr_show();
 	}
 	while (nwins)
 		win_close(wins[nwins - 1]);
+#ifdef MACDISK
+	hfsd_stop();		/* (the floppies' changes out) */
+#endif
 	restore();
 #ifdef MACPLUS
 	if (after_quit)		/* (Close Desktop, in NuggetInstall) */

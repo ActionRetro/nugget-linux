@@ -80,7 +80,7 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # is its other name; /apps, its apps.
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
     -Os -m68000 -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c
@@ -90,7 +90,7 @@ build_nugdesk() {
   rm -rf $1/apps && mkdir -p $1/apps
   for a in $2; do ln -sf /bin/nugdesk "$1/apps/$a"; done
 }
-if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall Terminal"; fi
+if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall Terminal" -DSINGLE; fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
@@ -143,7 +143,7 @@ if [ -n "$NET" ]; then
     # the root is held in RAM: the file manager has HFS built in, so the
     # desktop disk goes without the command-line HFS tools (111 KB)
     # (floppysaver too: the file manager has it, run as the FloppySaver app)
-    for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver; do
+    for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver hfsd; do
       rm -f $D/bin/$t
     done
     echo desktop > $D/etc/disk2
