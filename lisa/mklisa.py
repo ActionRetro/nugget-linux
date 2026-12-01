@@ -37,7 +37,7 @@ def disk():
 
 
 PF_BLOCKS = 9728
-BOOT_AREA = 4096  # blocks kept for booting (2 MB); the rest for storage, later
+BOOT_AREA = 4096  # blocks kept for booting (2 MB); the rest for pfs's files and swap
 
 
 def stage2(s2, len1, len2, build, flags=0):

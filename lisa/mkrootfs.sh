@@ -19,6 +19,14 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -DLISA -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch /userland/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null
+# pfs (pfs.c): files on the ProFile, a filesystem of its own in
+# /dev/profile (the kernel's Minix and block layer were 134 KB): the
+# desktop's ProFile disk (pfs -s, its helper), and the shell's pfs command
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/pfs /lisa/pfs.c
+rm -f $R/bin/pfs.gdb
+$FLTHDR -s 4096 $R/bin/pfs >/dev/null
 # nugdesk (userland/nugdesk.c): the desktop, as the Plus's (the kernel's
 # 6x11 for its system font: the Lisa's ROM has no Chicago)
 /userland/nugdesk-fonts.sh /tmp

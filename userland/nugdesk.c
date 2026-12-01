@@ -98,6 +98,11 @@ typedef unsigned short GR_BITMAP;
 #define SH	364
 #define STRIDE	90
 #define MACHINE	"Lisa"
+#define MACDISK	1		/* the ProFile's files: pfs (lisa/pfs.c), as hfsd, */
+#define PROFILE	1		/*  its disk drive 0 */
+#endif
+#if defined(MACDISK) && !defined(PROFILE)
+#define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
 #endif
 
 static u8 *fb;
@@ -1218,7 +1223,9 @@ static void eyes(void);
 static void about(void);
 #ifdef MACPLUS
 static void nuginstall(void);
+#ifdef FLOPPIES
 static void floppysaver(void);
+#endif
 #endif
 #ifdef DOUBLES
 static void doubles(void);
@@ -1240,7 +1247,7 @@ static const struct app {
 	{ "Doubles", doubles },
 #endif
 	{ "Eyes", eyes },
-#ifdef MACDISK
+#ifdef FLOPPIES
 	{ "FloppySaver", floppysaver },
 #endif
 #ifdef EDITOR
@@ -1297,6 +1304,18 @@ static void build_menu(int which)
 		char l[48];
 		int d, sep = 0;
 
+#ifdef PROFILE
+		if (shown(2)) {		/* the ProFile: erased, not ejected */
+			l[0] = 0;
+			cat(l, sizeof(l), dicons[2].state == VS_HFS ? "Erase \"" : "Initialize \"",
+			    dicons[2].state == VS_HFS ? dicons[2].name : "ProFile", "\"...", (char *)0);
+			add_mitem(l, A_INIT, 2, mac_ready());
+		}
+		(void)dev;
+		(void)where;
+		(void)d;
+		(void)sep;
+#else
 		/* a drive's items together, a separator between the drives */
 		for (d = 0; d < 2; d++) {
 			struct dicon *v = &dicons[2 + d];
@@ -1320,6 +1339,7 @@ static void build_menu(int which)
 				cat(l, sizeof(l), "Initialize ", where[d], " Disk...", (char *)0);
 			add_mitem(l, A_INIT, 2 + d, mac && in);
 		}
+#endif
 		if (!menu_n)
 			add_mitem("No Disk Drives", A_NONE, 0, 0);
 	} else {
@@ -2030,8 +2050,15 @@ struct term {
 	int cx, cy;			/* the cursor */
 	int esc, par[4], npar;		/* in an escape sequence */
 	int dirty0, dirty1;		/* rows to draw again */
+#ifdef PROFILE
+	char run[64];			/* a ProFile program's copy: deleted with it */
+#endif
 	char cell[TROWS][TCOLS];
 };
+
+#ifdef PROFILE
+static const char *term_run;		/* (new_terminal_cmd's next one's) */
+#endif
 
 static void term_draw(struct win *w, struct rect r)
 {
@@ -2249,6 +2276,11 @@ static void term_close(struct win *w)
 	close(t->fd);
 	if (t->pid > 0)
 		kill(t->pid, SIGHUP);
+#ifdef PROFILE
+	/* (a running program keeps its file till it ends: safe now) */
+	if (t->run[0])
+		unlink(t->run);
+#endif
 	free(t);
 }
 
@@ -2303,6 +2335,11 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 	memset(t->cell, ' ', sizeof(t->cell));
 	t->fd = fd;
 	t->dirty0 = TROWS;
+#ifdef PROFILE
+	if (term_run)
+		strncpy(t->run, term_run, sizeof(t->run) - 1);
+	term_run = NULL;
+#endif
 	w->data = t;
 	w->flags = WF_GROW;
 	w->minw = 20 * FW;
@@ -3499,11 +3536,21 @@ static int mac_ready(void)
 	return hd_in >= 0 && !drives_held;
 }
 
+#ifdef PROFILE
+static void run_clean(void);
+#endif
+
 static void hfsd_start(void)
 {
 	int pin[2], pout[2];
 
-	if (access("/bin/hfsd", X_OK) || pipe(pin) < 0)
+#ifdef PROFILE
+	static const char helper[] = "/bin/pfs";
+#else
+	static const char helper[] = "/bin/hfsd";
+#endif
+
+	if (access(helper, X_OK) || pipe(pin) < 0)
 		return;
 	if (pipe(pout) < 0) {
 		close(pin[0]);
@@ -3518,7 +3565,11 @@ static void hfsd_start(void)
 		close(pin[1]);
 		close(pout[0]);
 		close(pout[1]);
-		execl("/bin/hfsd", "hfsd", (char *)0);
+#ifdef PROFILE
+		execl(helper, "pfs", "-s", (char *)0);
+#else
+		execl(helper, "hfsd", (char *)0);
+#endif
 		_exit(127);
 	}
 	close(pin[0]);
@@ -3533,8 +3584,13 @@ static void hfsd_start(void)
 	fcntl(hd_in, F_SETFD, FD_CLOEXEC);
 	fcntl(hd_out, F_SETFD, FD_CLOEXEC);
 	fd_watch(hd_out, hd_read);
+#ifdef PROFILE
+	run_clean();
+	have_drive[0] = !access("/dev/profile", F_OK);
+#else
 	have_drive[0] = !access("/dev/fd0", F_OK);
 	have_drive[1] = !access("/dev/fd1", F_OK);
+#endif
 }
 
 /* the floppies' changes out, hfsd gone (it unmounts them as it goes):
@@ -3581,7 +3637,11 @@ static void mounted(const char *a, int d)
 		v->state = VS_HFS;
 		field(a, 2, v->name, sizeof(v->name));
 		v->locked = field(a, 3, t, sizeof(t))[0] == '1';
+#ifdef PROFILE
+		v->icon = I_HD;
+#else
 		v->icon = I_FLOPPY;
+#endif
 #ifdef EDITOR
 		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
 		if (!net_up())		/* (its network settings: connected so) */
@@ -3616,6 +3676,11 @@ static void floppy_tick(void)
 	if (hd_in < 0 || drives_held || hq_n || now_ms() - floppy_at < 2000)
 		return;
 	floppy_at = now_ms();
+#ifdef PROFILE
+	if (have_drive[0] && dicons[2].state == VS_EMPTY)	/* (once, at the start) */
+		mount(0);
+	return;
+#endif
 	for (d = 0; d < 2; d++) {
 		if (!have_drive[d] || dicons[2 + d].state != VS_EMPTY)
 			continue;
@@ -3641,6 +3706,9 @@ static void eject(int i)
 {
 	char n[2] = { '0' + i - 2, 0 };
 
+#ifdef PROFILE
+	return;				/* (the ProFile: never) */
+#endif
 	if (!is_mac(i) || !shown(i))
 		return;
 	close_vol_wins(i);
@@ -3740,7 +3808,11 @@ static void init_ok(int yes)
 	close_vol_wins(2 + init_drive);
 	dicons[2 + init_drive].state = VS_LOOK;
 	init_wait = wait_open("Initializing...");
+#ifdef PROFILE
+	hfs_ask(init_done, init_drive, "v", n, "ProFile");
+#else
 	hfs_ask(init_done, init_drive, "v", n, "Untitled");
+#endif
 }
 
 static void initialize(int i)
@@ -3752,6 +3824,16 @@ static void initialize(int i)
 		return;
 	init_drive = i - 2;
 	m[0] = 0;
+#ifdef PROFILE
+	if (v->state == VS_HFS)
+		cat(m, sizeof(m), "Erase everything on \"", v->name, "\"?\nThe files and folders on it "
+		    "will be lost.", (char *)0);
+	else
+		cat(m, sizeof(m), "The ProFile's files couldn't be read.\nInitialize them? "
+		    "Everything there will be erased.", (char *)0);
+	alert(m, "Cancel", v->state == VS_HFS ? "Erase" : "Initialize", init_ok);
+	return;
+#endif
 	if (v->state == VS_HFS)
 		cat(m, sizeof(m), "Erase the disk \"", v->name, "\"?\nEverything on it will be lost.",
 		    (char *)0);
@@ -3813,14 +3895,96 @@ static void viewed(const char *a, int ctx)
 	alert(m, "OK", NULL, NULL);
 }
 
+#ifdef PROFILE
+/*
+ * A program on the ProFile: copied to the RAM disk (/tmp/.runN-name), run
+ * there in a terminal, deleted when the terminal closes. pfs makes the copy at its full size first,
+ * so ramfs keeps it in one piece and the program's code runs from it, as
+ * from the root: no second copy loaded.
+ */
+static char run_path[64], run_title[32];
+static int run_n;
+static struct win *run_wait;
+
+static void ran(const char *a, int ctx)
+{
+	char w[100], m[200];
+
+	if (run_wait)
+		win_close(run_wait);
+	run_wait = NULL;
+	if (!ok(a)) {
+		unlink(run_path);
+		m[0] = 0;
+		cat(m, sizeof(m), "\"", run_title, "\" couldn't be copied to the RAM disk to run (",
+		    field(a, 2, w, sizeof(w)), ").", (char *)0);
+		alert(m, "OK", NULL, NULL);
+		return;
+	}
+	m[0] = 0;
+	/* (deleted when its window closes: an rm here may find no room to start) */
+	cat(m, sizeof(m), run_path, "; echo; echo '(press Return)'; read x", (char *)0);
+	term_run = run_path;
+	new_terminal_cmd(m, run_title);
+	if (term_run) {			/* (no terminal) */
+		unlink(run_path);
+		term_run = NULL;
+	}
+}
+
+/* what an earlier desktop left running there */
+static void run_clean(void)
+{
+	DIR *d = opendir("/tmp");
+	struct dirent *de;
+	char p[80];
+
+	if (!d)
+		return;
+	while ((de = readdir(d)))
+		if (!strncmp(de->d_name, ".run", 4) && strlen(de->d_name) < 70) {
+			strcpy(p, "/tmp/");
+			strcat(p, de->d_name);
+			unlink(p);
+		}
+	closedir(d);
+}
+#endif
+
 static void mac_open_file(struct folder *f, struct item *it)
 {
 	char loc[170] = "@0", m[100];
 
+#ifdef PROFILE
+	if (it->kind == K_MACAPP) {
+		const struct app *a = builtin(it->name);
+		char n[12];
+
+		if (a) {		/* (one of ours, as a disk's own) */
+			a->run();
+			return;
+		}
+		loc[1] = '0' + f->vol - 2;
+		child_of(f->vol, loc + 2, f->path, it->name);
+		put_num(n, ++run_n, 0)[0] = 0;
+		run_path[0] = 0;
+		cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", it->name, (char *)0);
+		strncpy(run_title, it->name, sizeof(run_title) - 1);
+		m[0] = 0;
+		cat(m, sizeof(m), "Opening ", it->name, "...", (char *)0);
+		run_wait = wait_open(m);
+		hfs_ask(ran, 0, "c", loc, run_path);
+		return;
+	}
+#endif
 	if (it->kind != K_TEXT) {
 		m[0] = 0;
+#ifdef PROFILE
+		cat(m, sizeof(m), "\"", it->name, "\" can't be opened.", (char *)0);
+#else
 		cat(m, sizeof(m), "\"", it->name, "\" is a Mac file: Nugget Linux can't open it.",
 		    (char *)0);
+#endif
 		alert(m, "OK", NULL, NULL);
 		return;
 	}
@@ -3991,7 +4155,11 @@ static int takes(int i)
 	struct folder *f = drag_folder();
 
 	if (i == TRASH)			/* deletes a file, ejects a floppy */
+#ifdef PROFILE
+		return f ? f->vol != 0 && writable(f->vol) : 0;
+#else
 		return f ? f->vol != 0 && writable(f->vol) : is_mac(drag.desk);
+#endif
 	if (!f || i < 0)
 		return 0;
 	return writable(i) && i != drag.desk;
@@ -4140,7 +4308,11 @@ static void do_op(void)
 	cat(m, sizeof(m), "Copying ", dp.name, "...", (char *)0);
 	dp.wait = wait_open(m);
 #ifdef MACDISK
+#ifdef PROFILE
+	if (is_mac(dp.fvol) || is_mac(dp.tvol)) {	/* (pfs: only to or from it) */
+#else
 	if (mac_ready() || is_mac(dp.fvol) || is_mac(dp.tvol)) {
+#endif
 		hfs_ask(copied, 0, "c", lf, lt);
 		return;
 	}
@@ -4312,7 +4484,11 @@ static void do_drop(void)
 	if (dp.tvol == dp.fvol && !strcmp(todir, f->path))
 		return;			/* dropped where it was */
 	if (!writable(dp.tvol)) {
+#ifdef PROFILE
+		alert(dp.tvol == 0 ? "The Nugget disk can't be changed.\nUse the RAM disk or the ProFile." :
+#else
 		alert(dp.tvol == 0 ? "The Nugget disk can't be changed.\nUse the RAM disk or a floppy." :
+#endif
 		      "That disk is locked: nothing can be put on it.", "OK", NULL, NULL);
 		return;
 	}
@@ -5593,7 +5769,7 @@ static void nuginstall(void)
 
 #endif
 
-#ifdef MACDISK
+#ifdef FLOPPIES
 /* ---- Floppy Saver: format a floppy as a Mac disk, bad sectors set aside ---- */
 
 /*

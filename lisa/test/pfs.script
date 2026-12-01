@@ -1,0 +1,14 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 131 70
+dbl
+wait 30000
+key \r
+wait 5000
+move 203 70
+dbl
+wait 10000
+key \eq
+wait 3000

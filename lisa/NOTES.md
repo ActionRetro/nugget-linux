@@ -619,3 +619,55 @@ icon cells, so a double click's second click is read in time.
   Command (Ctrl) held: ^Z for Z. Booting again without it was fine. (Not
   looked into: the keyboard log, Command-Option-Clear at the console, would
   show what the COPS sends then.)
+
+## Files on the ProFile: pfs (2026-11-30, tested in MAME)
+
+The first plan was a real filesystem (Minix) on /dev/profile, through the
+kernel's block layer. A trial kernel with CONFIG_BLOCK and MINIX_FS grew
+by 134 KB (885534 -> 1010272 bytes of text; block/ 128 KB of it), against
+~150 KB free with the desktop up. Removing the RAM disk saves nothing
+(/tmp is a ramfs: it holds only what's in it). So no filesystem in the
+kernel: `pfs.c`, a filesystem of its own in /dev/profile, kept by a
+program.
+
+- the format (512-byte blocks of /dev/profile, 3584 on a 5 MB ProFile:
+  1.75 MB): block 0 the superblock ("NUGPFS1", the size, a change count,
+  the name), then the block map (a u16 a block: 0 free, $FFFF the last of
+  a file, $FFFE reserved, else the next; 14 blocks), then the top folder.
+  A folder is a chain of blocks of 64-byte entries (a name of up to 31,
+  the size, the first block, the Unix mode, the kind: d, t text, a
+  program, f). Written data, then map, then entry.
+- `pfs -s`: nugdesk's helper, hfsd's protocol (hfs/hfsd.c) with the
+  ProFile as drive 0 ("@0ProFile:docs:x"). nugdesk on the Lisa has MACDISK
+  and PROFILE: the ProFile icon (desktop icon 2, the hard disk's picture)
+  mounts at start; copy to and from it by dragging, folders, the Trash,
+  Disk > Erase "ProFile"...; a text file there opens in more (a copy in
+  /tmp). The first mount of a ProFile without the filesystem makes an
+  empty one.
+- a program there runs from a copy in /tmp (/tmp/.runN-name), in a
+  terminal; the copy is deleted when the terminal closes (by nugdesk: an
+  rm in the terminal's command often found no room to start; a running
+  program keeps its file until it ends). pfs makes a file at its full size
+  before writing it: ramfs without an MMU then keeps it in one piece, and
+  binfmt_flat maps the program's code from it in place (as from the root's
+  romfs) rather than loading a second copy. So a program from the ProFile
+  costs what it would from the root while it runs, and nothing when it
+  doesn't. One named as one of nugdesk's own (Terminal, Eyes...: /apps's
+  links, copied as nugdesk itself) opens that one. A program fails to start
+  when there's no room (`binfmt_flat: Unable to allocate RAM`); a test
+  harness's subshells were enough to cause that (test/pfsrun.sh runs them
+  plainly too).
+- `pfs ls|get|put|rm|mkdir|mv|df|format`: the shell's (paths from the top,
+  docs/x). The desktop's pfs and the shell's take turns (/tmp/.pfs, the
+  owner's pid), and each reads the map again when the change count moves.
+- no stdio or malloc (malloc brings sysconf and stdio; opendir, malloc):
+  the map in mmap'd memory, folders read with getdents64. 14 KB in the
+  root; while the desktop is up, an 8 KB process and the map (8 KB).
+  nugdesk grew 4 KB.
+- `LISA_TEST=test/pfs.sh`: the command (put, get, mv, rm, errors), then
+  the desktop (test/pfs.script: the ProFile opened, fetch run from it,
+  its copy of Terminal opened); what the shell saw goes onto the ProFile
+  as log.txt.
+  `test/pfs-check.py IMAGE` shows the tree and the log from the image.
+- mklisa.py writes every block of nugget-lisa.image: a new image put on
+  the ESProFile replaces the files on it (`pfs get` them out first).
