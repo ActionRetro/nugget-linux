@@ -42,6 +42,20 @@ index 7007604..758cc83 100644
      { 0,         0            }
    };
  
+diff --git a/libhfs/hfs.c b/libhfs/hfs.c
+index f674cce..a7cff35 100644
+--- a/libhfs/hfs.c
++++ b/libhfs/hfs.c
+@@ -1662,4 +1662,7 @@ int hfs_format(const char *path, int pnum, int mode, const char *vname,
+
+-	  if (anum < vol.mdb.drNmAlBlks)
+-	    BMSET(vol.vbm, anum);
++	  if (anum < vol.mdb.drNmAlBlks && !BMTST(vol.vbm, anum))
++	    {
++	      BMSET(vol.vbm, anum);
++	      --vol.mdb.drFreeBks;
++	    }
+
 diff --git a/libhfs/libhfs.h b/libhfs/libhfs.h
 index a8943cb..e127555 100644
 --- a/libhfs/libhfs.h

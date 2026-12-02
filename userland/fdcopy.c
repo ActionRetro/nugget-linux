@@ -233,7 +233,7 @@ int main(int argc, char **argv)
 	const char *lab;
 	int fd, n = 0, want, parts, p, a, b, ok, one;
 	long size;
-	unsigned long srcsum, dstsum = 0;
+	unsigned long srcsum = 0, dstsum = 0;
 
 	if (argc == 3 && !strcmp(argv[1], "--header") && valid_drive(argv[2])) {
 		unsigned char header[40];
@@ -278,7 +278,8 @@ int main(int argc, char **argv)
 	    read(fd, first, CH) != CH)
 		return 1;
 	chunks = size / CH;
-	srcsum = last_sum(fd);
+	if (one)
+		srcsum = last_sum(fd);
 	close(fd);
 	want = free_pages() - RESERVE;
 	while (n < chunks && n < want) {
@@ -334,16 +335,17 @@ int main(int argc, char **argv)
 			say("The target disk must have the same capacity as the source.\n");
 			return 3;
 		}
-		if (p == 1) {
-			dstsum = last_sum(fd);
-			ok = dstsum != srcsum ||
-			     ((!one || parts == 1) && !same_start(fd));
-		} else {
-			ok = !one || (same_start(fd) && last_sum(fd) == dstsum);
-		}
-		if (!ok) {
-			say("The target disk could not be distinguished from the source or was swapped.\n");
-			return 3;
+		if (one) {
+			if (p == 1) {
+				dstsum = last_sum(fd);
+				ok = dstsum != srcsum || (parts == 1 && !same_start(fd));
+			} else {
+				ok = same_start(fd) && last_sum(fd) == dstsum;
+			}
+			if (!ok) {
+				say("The target disk could not be distinguished from the source or was swapped.\n");
+				return 3;
+			}
 		}
 		ok = macfd_copy_edge(fd, size, (long)b * CH) == 0 &&
 		     xfer(fd, a, b, 1, "writing ", p, parts) == 0;

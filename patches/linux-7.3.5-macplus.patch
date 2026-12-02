@@ -4509,10 +4509,10 @@ index 000000000..c2ad18d6d
 +	rts
 diff --git a/arch/m68k/68000/macplus/swim.h b/arch/m68k/68000/macplus/swim.h
 new file mode 100644
-index 000000000..7ec1a46f7
+index 000000000..a6467e8ce
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/swim.h
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,224 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +/* Native SWIM transactions on the Classic. Seeking and drive control
 + * happen in IWM mode under fd_mutex, before entering the ISM.
@@ -4521,6 +4521,8 @@ index 000000000..7ec1a46f7
 +#define HD_CAPTURE_BYTES (HD_REV_BYTES + 1300)
 +
 +#ifdef CONFIG_MACCLASSIC
++#include <linux/jiffies.h>
++
 +int macclassic_swim_capture(u8 *data, unsigned int len);
 +int macclassic_swim_write(const u8 *track, const u8 *end, const u8 *const *marks);
 +
@@ -4609,9 +4611,22 @@ index 000000000..7ec1a46f7
 +
 +static bool swim_index(int side)
 +{
++	unsigned long deadline = jiffies + msecs_to_jiffies(500);
 +	int reg = side ? S_RDDATA1 : S_RDDATA0;
++	bool inactive = false;
 +
-+	return wait_sense(reg, 1, 210) && wait_sense(reg, 0, 210);
++	/* Wait for a new active-low pulse. Allow two revolutions (200 ms
++	 * each at 300 RPM) in case interrupts delay a poll past one pulse.
++	 */
++	do {
++		bool high = sense(reg);
++
++		if (inactive && !high)
++			return true;
++		inactive |= high;
++		udelay(100);
++	} while (time_before(jiffies, deadline));
++	return false;
 +}
 +
 +static u32 swim_read(int unit, int track, int side, u32 want, u8 *data, u8 *stream)
@@ -4663,8 +4678,15 @@ index 000000000..7ec1a46f7
 +
 +	/* Wait for index with interrupts enabled. */
 +	select_head(side);
-+	if (!swim_index(side))
-+		return -ETIMEDOUT;
++	if (!swim_index(side)) {
++		/* Re-establish rotation if the drive stopped delivering index. */
++		motor_off_now();
++		r = drive_start(unit);
++		if (r)
++			return r;
++		if (!swim_index(side))
++			return -ETIMEDOUT;
++	}
 +	swim_enter(unit);
 +	sr = macplus_hard_irq_save();
 +	tick = macplus_tick_mark();
