@@ -448,6 +448,12 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 
 void nug_beep(void) { msg(NP_BEEP, 0, NULL, 0, NULL, 0); }
 
+void nug_sync(void)
+{
+	msg(NP_SYNC, 0, NULL, 0, NULL, 0);
+	nug_show();
+}
+
 void nug_launch(const char *name) { msg(NP_LAUNCH, 0, NULL, 0, name, strlen(name)); }
 
 unsigned char nug_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };

@@ -1378,3 +1378,70 @@ location) stays:
   is off rather than pasting old text. Scribble 33 KB (was 31).
   `test/clip.sh`: text pasted as a picture, then at a caret; Select All and
   Copy leave only the picture on the clipboard.
+
+## Games on the ProFile (2026-12-02, tested in MAME)
+
+A Games folder beside Applications (mkrootfs.sh builds into
+lisa/build/pfs/Games), and the Apps menu lists it too (pf_apps_scan reads
+both, and each app runs from its own folder: pf_dir). The icons are the
+Plus's (Landmine, Doubles) and two new ones in desktop/mkwmicons.py
+(SOLITAIRE, BRICKS).
+
+- Doubles (doubles.c, 11 KB): nugdesk's built-in, as an app. On the Lisa
+  it's no longer built into the desktop (DOUBLES only on the Plus set), so
+  the desktop is smaller and Doubles costs nothing until it's opened.
+- Landmine (landmine.c, 12.5 KB): Microwindows' game (nxmine.c, its rules
+  and its guaranteed path), made again for the SDK in black and white.
+  Cells are 18 x 12 on the Lisa (18 x 18 on the Plus), so they look
+  square. Shift-click or the Mark button marks a suspected mine. Its
+  Nano-X original has six sub-windows, which nugnx doesn't do.
+- Solitaire (solitaire.c, 15 KB): Klondike, dealt one card at a time. Drag
+  cards (an outline follows: cheap), double-click to send one to its
+  foundation, Command-Z undoes one move. The suits are drawn from shape
+  tests (integer maths, no floats) at the sizes the screen wants: hearts
+  and diamonds in outline, spades and clubs solid.
+- Bricks (bricks.c, 14 KB): a ball, a paddle and a wall. Hold the mouse
+  button down and move to move the paddle (the SDK gets no moves without
+  it), or use the arrow keys. A plays itself, F shows the frames a second.
+- `test/games.sh`: the Games folder opened, each game opened and played a
+  little, then the Apps menu.
+
+### Animation, and what it cost to find
+
+Bricks first reported 22-25 frames a second, but the screen got about 1:
+- **The frames queued up.** The desktop reads up to NP_MAX (2 KB) of an
+  app's commands a turn, and with Bricks running flat out it got a turn
+  every 2 s or so. The pipe held about 40 frames, the screen fell behind
+  in bursts, and so would the keys and mouse it has to pass on. Now the
+  SDK has NP_SYNC (nug_sync): the desktop answers NE_DONE 2 when it has
+  come to it, and Bricks draws the next frame only then, asleep in
+  nug_event meanwhile. Waking every 40 ms to check took the desktop's
+  time, and gave 1 frame a second.
+- **Each frame got cheaper.** The wall's row and column come from
+  tables, not 32-bit divides (library calls, ~300 cycles each). The ball
+  moves in 2 ms steps, tested only on reaching a new pixel. The status
+  line is drawn at most once a second, only the half that changed (text
+  is the desktop's slowest drawing). The paddle is drawn only when it
+  moves. The clock is read once a frame (a system call is ~1-2 ms).
+- The desktop's now_ms() uses 32-bit sums from its start: it had a 64-bit
+  multiply and divide (__muldi3, __divdi3) on every call, several a loop.
+- Result: about 9 real frames a second, with the CPU shared. The rest is
+  the round trip itself: a pipe each way, two process switches, and the
+  desktop's loop, about 110 ms of a 5 MHz 68000 a frame. Much more would
+  need a different design, such as the desktop drawing an app's frames
+  from shared memory.
+
+Ruled out on the way, with tools kept for next time:
+- **The tick:** `lisa/mame/jiffies.lua` reads jiffies each emulated second;
+  24-26 every second, none lost.
+- **The screen mapping:** a temporary check on every tick compared the
+  running process's MMU windows with its table (about 2,500 checks, no
+  mismatch), and the desktop's window on the screen (0x1f8000) never moved.
+- **The screen itself:** `lisa/mame/fbsum.lua` checksums the screen's RAM
+  each second, and LISA_JIFFIES_AT adds jiffies, to line up with a
+  program's own log on one clock.
+- shot.lua prints when each shot was really taken. In the end the
+  "stall" after Bricks was the desktop getting no turns while Bricks
+  ran; the screenshots were right all along.
+- A short select() sleeps one whole tick, 40 ms, whatever is asked
+  (`test/seltime.sh`).

@@ -47,7 +47,8 @@ enum {
 	NUG_SIZE,	/* resized to x by y: its picture is white, draw it all */
 	NUG_CLOSED,	/* its close box: the window is gone */
 	NUG_EXPOSE,	/* (NUG_REDRAWS) draw x, y to x1, y1 again */
-	NUG_DONE,	/* a request's answer (nug_desk_pattern's save): x 1, done */
+	NUG_DONE,	/* a request's answer (nug_desk_pattern's save): x 1, done;
+			 * x 2: nug_sync's (what was drawn is on the screen) */
 };
 
 struct nug_event {
@@ -77,6 +78,10 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n);
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how);
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
+void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
+				 * is on the screen: an animation draws its next
+				 * frame then (the desktop keeps up, and so does
+				 * what it does for everyone else) */
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name) */
 

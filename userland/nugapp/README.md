@@ -29,8 +29,9 @@ install it, put the result in `/apps`, where it appears in the Apps menu.
 Or put it on any disk, and double-click it to start it. On the Lisa, an
 app on the ProFile is run from a copy in the RAM disk, and the copy is
 deleted when the app quits. For complete examples, see `settings.c` (a
-small one) and `scribble.c` (a paint program, with menus, dialogs, files
-and the clipboard).
+small one), `scribble.c` (a paint program, with menus, dialogs, files
+and the clipboard), and the games: `doubles.c` and `landmine.c` (turn by
+turn), `solitaire.c` (dragging) and `bricks.c` (animation, below).
 
 ## How it works
 
@@ -67,6 +68,7 @@ in all.
 | `nug_bits(win, x, y, w, h, bits, how)` | a bitmap, rows of (w + 15) / 16 16-bit words, 1 = black; `NUG_COPY`, `NUG_OR`, `NUG_CLEAR`, `NUG_XOR` |
 | `nug_scroll(win, x0, y0, x1, y1, dx, dy)` | moves part of the window; dx a multiple of 8 |
 | `nug_show()` | sends what's drawn so far |
+| `nug_sync()` | `NUG_DONE` with `x` 2 comes when what you've drawn is on the screen: for animation (below) |
 | `nug_event(&e, timeout_ms)` | 1 for an event, 0 on timeout, -1 if the desktop has gone (quit) |
 | `nug_fd()` | for `select()`, with your own files or sockets |
 | `nug_desk_pattern(pat, save)` | the desktop's pattern: 8 rows, the top bit leftmost; `save` 1 keeps it on a disk too (the Lisa's ProFile: the desktop starts with it), and `NUG_DONE` says whether it was. `nug_desk_pat` is the pattern as it is |
@@ -87,7 +89,7 @@ Events, in `struct nug_event`:
 | `NUG_KEY` | `key[0..n-1]`: arrows come as ESC [ A..D, as in a terminal |
 | `NUG_SIZE` | `x` by `y`: the new size |
 | `NUG_CLOSED` | its close box was clicked, and the window is gone (`NUG_ASK_CLOSE`: `x` 1, asked, still open) |
-| `NUG_DONE` | `x`: how a request went (`nug_desk_pattern`'s save: 1 saved) |
+| `NUG_DONE` | `x`: how a request went (`nug_desk_pattern`'s save: 1 saved; `nug_sync`'s: 2) |
 | `NUG_EXPOSE` | (`NUG_REDRAWS` windows) draw `x`, `y` to `x1`, `y1` again |
 
 Coordinates are the window's own, with 0, 0 at the content's top left.
@@ -109,6 +111,21 @@ the window that show), and when part of it is uncovered you get
 `NUG_EXPOSE` for it, and draw it again. Draw from your own state, as a
 Nano-X or X program does.
 
+## Animation
+
+Draw a frame, call `nug_sync()`, and draw the next one only when its
+`NUG_DONE` (`x` 2) comes. Wait for it in `nug_event`, asleep, and move
+your game by the clock, not by frames.
+
+If you draw faster than the desktop can, the frames queue up in the
+pipe. The screen falls seconds behind, and so do the mouse and keys,
+which the desktop has to pass on to you. Waking every few milliseconds
+to check takes the desktop's processor time as well. `bricks.c` does it
+this way, and draws only what changed in each frame (the ball, the
+paddle, a brick). That gets about 9 frames a second on the Lisa in MAME.
+Before, it reported 25 frames a second, but only 1 a second reached the
+screen. Text is the desktop's slowest drawing, so redraw it rarely.
+
 ## More in the SDK
 
 - `nugmodem.h` (`nugmodem.c`): TCP through a Hayes WiFi modem on a serial
@@ -119,6 +136,15 @@ Nano-X or X program does.
 - `nugstdio.h` (`nugstdio.c`): printf for the usual formats and files on
   fds, without the C library's stdio (~15 KB less): build with
   `-include nugstdio.h`.
+
+## The games on the Lisa's ProFile
+
+In the Games folder: `doubles.c` (the Plus's built-in Doubles: on the Lisa
+it's an app, so it costs nothing until opened), `landmine.c` (Microwindows'
+Landmine, its rules made again in black and white), `solitaire.c`
+(Klondike, dealt one at a time, the suits drawn from their shapes at the
+start, so they're right on the Lisa's tall pixels too) and `bricks.c` (a
+ball, a paddle and a wall; A plays itself, F shows the frame rate).
 
 ## The apps on the Lisa's ProFile
 

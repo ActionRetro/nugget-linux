@@ -63,7 +63,7 @@ $FLTHDR -s 4096 $R/bin/modem >/dev/null
 # the apps that live on the ProFile (mklisa.py writes them to its files):
 # the SDK's example, Scribble
 # (the ProFile's apps in its Applications folder: mklisa.py makes it)
-rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs/Applications
+rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs/Applications /lisa/build/pfs/Games
 # (Scribble's text tool: the desktop's fixed font, font6x13.h)
 /userland/nugdesk-fonts.sh /tmp
 CFLAGS=-I/tmp STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Scribble /userland/nugapp/scribble.c
@@ -76,6 +76,11 @@ CFLAGS=-I/tmp STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applicati
 # NugEdit (the text editor: nugdesk.c's, made an app by mknugedit.py)
 python3 /userland/nugapp/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
 STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/NugEdit /tmp/nugedit.c
+# the games, in their own folder (the desktop's Apps menu lists them too)
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Landmine /userland/nugapp/landmine.c
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Doubles /userland/nugapp/doubles.c
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Solitaire /userland/nugapp/solitaire.c
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bricks /userland/nugapp/bricks.c
 # and FrogSurf, where its source is (it isn't public: desktop/frogsurf): an
 # app of its own on the ProFile, run from a copy in the RAM disk when opened
 # (nothing in RAM till then), on the SDK's part of Nano-X (nugnx.c),
@@ -99,7 +104,7 @@ $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
 [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
-for a in Doubles Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done
+for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done	# (Doubles: on the ProFile)
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev

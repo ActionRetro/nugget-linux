@@ -86,8 +86,8 @@ typedef unsigned short GR_BITMAP;
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 #include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
-#if !defined(MACPLUS) || !defined(SINGLE)
-#define DOUBLES	1		/* Doubles (the set's and the Lisa's) */
+#if defined(MACPLUS) && !defined(SINGLE)
+#define DOUBLES	1		/* Doubles (the set's: the Lisa's is an app, in Games) */
 #endif
 #ifdef MACPLUS
 #ifndef SINGLE
@@ -186,12 +186,18 @@ static void say(const char *s)
 	write(2, s, strlen(s));
 }
 
+/* ms from the desktop's start (32-bit sums: a 64-bit multiply and divide
+ * are library calls on the 68000, and this is asked several times a loop;
+ * good for 24 days) */
 static long long now_ms(void)
 {
+	static long base = -1;
 	struct timeval tv;
 
 	gettimeofday(&tv, NULL);
-	return (long long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
+	if (base < 0)
+		base = tv.tv_sec;
+	return (long)(tv.tv_sec - base) * 1000 + (long)tv.tv_usec / 1000;
 }
 
 static int quit;
@@ -1331,9 +1337,11 @@ static void pfc_touched(const char *cmd);
 static int pfc_free_unused(const char *keep);
 static void pfc_trim(void);
 static void pf_run(const char *loc, const char *name, const char *arg);
-#define NPF	12
-static char pf_apps[NPF][32];	/* the ProFile's Applications (pf_apps_scan) */
+#define NPF	16
+static char pf_apps[NPF][32];	/* the ProFile's Applications and Games (pf_apps_scan) */
+static char pf_dir[NPF];	/* (which: 0 Applications, 1 Games) */
 static int npf;
+static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
 static char sdk_names[8][32];
 static int nsdk;
@@ -4371,8 +4379,10 @@ static void pf_listed(const char *a, int ctx)
 
 	if (a[0] != 'e' || npf == NPF)
 		return;
-	if (field(a, 1, k, sizeof(k))[0] == 'a')
+	if (field(a, 1, k, sizeof(k))[0] == 'a') {
+		pf_dir[npf] = ctx;
 		field(a, 5, pf_apps[npf++], sizeof(pf_apps[0]));
+	}
 }
 
 static void pf_apps_scan(void)
@@ -4382,32 +4392,43 @@ static void pf_apps_scan(void)
 	npf = 0;
 	cat(loc, sizeof(loc), dicons[2].name, ":Applications", (char *)0);
 	hfs_ask(pf_listed, 0, "l", loc, NULL);
+	loc[2] = 0;			/* (and the games: no folder, no games) */
+	cat(loc, sizeof(loc), dicons[2].name, ":Games", (char *)0);
+	hfs_ask(pf_listed, 1, "l", loc, NULL);
 }
 
-static int pf_has(const char *name)
+/* the ProFile's app of that name: its index, else -1 (pf_has: there?) */
+static int pf_find(const char *name)
 {
 	int i;
 
 	for (i = 0; i < npf; i++)
 		if (!strcasecmp(pf_apps[i], name))
-			return 1;
-	return 0;
+			return i;
+	return -1;
+}
+
+static int pf_has(const char *name)
+{
+	return pf_find(name) >= 0;
 }
 
 static void pf_app_open(const char *name)
 {
 	char loc[80];
 
-	if (!pf_has(name) || dicons[2].state != VS_HFS) {
+	int i = pf_find(name);
+
+	if (i < 0 || dicons[2].state != VS_HFS) {
 		char m[80];
 
 		m[0] = 0;
-		cat(m, sizeof(m), "\"", name, "\" isn't in the ProFile's Applications folder.", (char *)0);
+		cat(m, sizeof(m), "\"", name, "\" isn't on the ProFile.", (char *)0);
 		alert(m, "OK", NULL, NULL);
 		return;
 	}
 	loc[0] = 0;
-	cat(loc, sizeof(loc), dicons[2].name, ":Applications:", name, (char *)0);
+	cat(loc, sizeof(loc), dicons[2].name, ":", pf_dirs[(int)pf_dir[i]], ":", name, (char *)0);
 	pf_run(loc, name, NULL);
 }
 
@@ -12372,6 +12393,12 @@ static void app_read(struct appc *c)
 				win_close(w);
 			}
 			break;
+		case NP_SYNC: {		/* (what came before is drawn: say so) */
+			short f[1] = { 2 };
+
+			app_send(c, NE_DONE, 0, f, 1, NULL, 0);
+			break;
+		}
 		case NP_BEEP:
 			break;
 		case NP_LAUNCH: {	/* another app opened (Settings' Wallpaper...) */

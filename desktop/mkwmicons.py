@@ -253,6 +253,43 @@ def wallpaper():
     return ic
 
 
+def solitaire():
+    # Solitaire: two cards fanned, a spade on the front one
+    ic = Icon()
+    ic.fill(3, 2, 19, 25, 0)
+    ic.rect(3, 2, 19, 25)              # the back card, behind
+    for y in range(4, 24, 2):           # (its back's pattern)
+        for x in range(5 + (y // 2) % 2, 18, 2):
+            ic.set(x, y)
+    ic.fill(11, 6, 28, 30, 0)          # the front card
+    ic.rect(11, 6, 28, 30)
+    ic.rect(12, 7, 27, 29)
+    ic.disc(17, 18, 3.2, 2.8)           # the spade: two lobes, a point, a stem
+    ic.disc(22, 18, 3.2, 2.8)
+    for i in range(6):
+        ic.hline(16 + i // 2, 23 - i // 2, 16 - i)
+    ic.vline(19, 19, 24)
+    ic.vline(20, 19, 24)
+    ic.hline(17, 22, 25)
+    return ic
+
+
+def bricks():
+    # Bricks: a wall, a ball, a paddle
+    ic = Icon()
+    ic.rect(1, 1, 30, 30)
+    for row in range(3):
+        y = 4 + row * 4
+        off = 0 if row % 2 == 0 else 4
+        for x in range(3 - off, 29, 8):
+            x0, x1 = max(x, 3), min(x + 6, 28)
+            if x1 > x0 and not (row == 2 and x0 > 18):
+                ic.fill(x0, y, x1, y + 2)
+    ic.disc(20, 19, 1.6)                # the ball
+    ic.fill(9, 26, 20, 27)              # the paddle
+    return ic
+
+
 def paint():
     # Scribble, the paint program: a picture (a hill, a sun) and a brush
     # across its corner
@@ -412,7 +449,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper), ("PAINT", paint),
+    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks),
 ]
 
 
@@ -426,7 +463,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"),
 ]
 
 

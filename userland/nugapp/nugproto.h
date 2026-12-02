@@ -43,6 +43,9 @@ enum {
 			 * apps (NE_DISK, each line of the answer) */
 	NP_LAUNCH,	/* name: another app opened (the ProFile's Applications') */
 	NP_FRAME,	/* x0 y0 x1 y1: a black outline (one command, not four) */
+	NP_SYNC,	/* answered NE_DONE 2 when the desktop has come to it: what
+			 * came before is drawn (an animation's pace: a frame, and
+			 * the next once the last is on the screen) */
 };
 
 /* nugdesk's */
@@ -58,7 +61,8 @@ enum {
 	NE_CLOSED,	/* its close box clicked: the window's gone (or, with
 			 * NPF_ASK_CLOSE, 1: asked to go, still open) */
 	NE_EXPOSE,	/* x0 y0 x1 y1: draw that again (NPF_REDRAWS windows) */
-	NE_DONE,	/* ok: how a request went (NP_DESKPAT's save): 1 done */
+	NE_DONE,	/* ok: how a request went (NP_DESKPAT's save): 1 done;
+			 * 2: NP_SYNC's, come to */
 	NE_DISK,	/* a line of the disk helper's answer (a listing's "e"
 			 * lines, then the last) */
 };
