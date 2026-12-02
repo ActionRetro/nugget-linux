@@ -4323,8 +4323,16 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 	run_slot = -1;
 	for (i = 0; i < NPFC; i++)	/* (its copy kept: run that) */
 		if (pfc[i].loc[0] && !strcasecmp(pfc[i].loc, loc)) {
+			struct stat ch;
+
 			if (stat(pfc[i].path, &st) < 0) {
 				pfc[i].loc[0] = 0;
+				break;
+			}
+			/* (the shell's pfs changed the ProFile since it was made:
+			 * it may be out of date, so a new copy) */
+			if (stat("/tmp/.pfs-changed", &ch) == 0 && ch.st_mtime >= st.st_mtime) {
+				pfc_drop(&pfc[i]);
 				break;
 			}
 			strcpy(run_path, pfc[i].path);

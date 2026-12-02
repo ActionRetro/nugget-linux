@@ -12,9 +12,12 @@
  *
  * File: New, Open..., Save, Save As..., Close -- PBM (P4) files, which any
  * modern tool reads, on the RAM disk or (the Lisa) the ProFile. Edit:
- * Undo (one level: again, it's redone), Cut, Copy, Paste (the clipboard
- * is /tmp/.scribble-clip, a PBM), Clear, Select All. Command keys as on
- * the Mac. Its close box asks before unsaved changes go. A picture given
+ * Undo (one level: again, it's redone), Cut, Copy, Paste, Clear, Select
+ * All. The clipboard is the desktop's: a picture (/tmp/.scribble-clip, a
+ * PBM) or text (/tmp/.clipboard, NugEdit's), whichever was put there
+ * last; text is typed in at the text tool's caret, or else pasted as a
+ * picture of it. Command keys as on the Mac. Its close box asks before
+ * unsaved changes go. A picture given
  * as its argument (a path, or ProFile:Folder:name) is opened: the desktop
  * gives it a .pbm double-clicked.
  *
@@ -38,6 +41,8 @@
 
 #define FW	6
 #define FH	13
+#define PIC_CLIP	"/tmp/.scribble-clip"	/* the clipboard: a picture */
+#define TEXT_CLIP	"/tmp/.clipboard"	/* ...or text (the desktop's) */
 
 /* ---- the layout ---- */
 
@@ -864,7 +869,7 @@ static int mi_en(int i)
 		if (i == 5)
 			return sel_on;
 		if (i == 4)
-			return !access("/tmp/.scribble-clip", F_OK);
+			return !access(PIC_CLIP, F_OK) || !access(TEXT_CLIP, F_OK);
 	}
 	return 1;
 }
@@ -1080,7 +1085,7 @@ static void title(void)
 /* the picture to where (r: /tmp/NAME, p: ProFile:NAME) */
 static int save_to(char where, const char *name)
 {
-	char tmp[] = "/tmp/.scribble-save", req[120];
+	char tmp[] = "/tmp/.scribble-save", req[220];
 	int r;
 
 	if (where == 'r') {
@@ -1112,7 +1117,7 @@ static int save_to(char where, const char *name)
 
 static int open_from(char where, const char *name)
 {
-	char tmp[] = "/tmp/.scribble-open", req[120], p[60] = "/tmp/";
+	char tmp[] = "/tmp/.scribble-open", req[220], p[60] = "/tmp/";
 	int r;
 
 	snapshot();
@@ -1149,7 +1154,9 @@ enum { AFTER_NONE, AFTER_CLOSE, AFTER_NEW, AFTER_OPEN };
 #define LH	14
 static int dmode, dafter, dvol, dsel, dtop, dheld = -1;
 static char names[40][32];
+static char kinds[40];		/* 0 a picture, 1 a folder, 2 "up a folder" */
 static int nnames;
+static char ddir[80];		/* the ProFile's folder shown: "" or "A:B:" */
 static char field[32];
 static char dmsg[64];
 
@@ -1160,17 +1167,22 @@ static int ends_pbm(const char *n)
 	return l > 4 && (!strcmp(n + l - 4, ".pbm") || !strcmp(n + l - 4, ".PBM"));
 }
 
-static void add_name(const char *n)
+/* (in order: "up" first, then the folders, then the pictures, by name) */
+static void add_name(const char *n, int kind)
 {
 	int i, j;
 
-	if (nnames == 40 || !ends_pbm(n) || strlen(n) > 31)
+	if (nnames == 40 || (!kind && !ends_pbm(n)) || strlen(n) > 31)
 		return;
-	for (i = 0; i < nnames && strcmp(names[i], n) < 0; i++)
+	for (i = 0; i < nnames && (kinds[i] > kind ||
+				   (kinds[i] == kind && strcmp(names[i], n) < 0)); i++)
 		;
-	for (j = nnames; j > i; j--)
+	for (j = nnames; j > i; j--) {
 		strcpy(names[j], names[j - 1]);
+		kinds[j] = kinds[j - 1];
+	}
 	strcpy(names[i], n);
+	kinds[i] = kind;
 	nnames++;
 }
 
@@ -1182,8 +1194,8 @@ static void listed(const char *line, void *ctx)
 		return;
 	for (i = 0, k = 0; line[i] && k < 5; i++)	/* (its sixth field: the name) */
 		k += line[i] == '\t';
-	if (line[1] == '\t' && line[2] != 'd')
-		add_name(line + i);
+	if (line[1] == '\t')
+		add_name(line + i, line[2] == 'd');
 }
 
 static void list_vol(void)
@@ -1201,17 +1213,47 @@ static void list_vol(void)
 				const char *nm = b + i + 19;
 
 				if (nm[0] != '.')
-					add_name(nm);
+					add_name(nm, 0);
 				i += rl;
 			}
 		if (fd >= 0)
 			close(fd);
 	} else {
-		char req[48] = "l\t@0";
+		char req[140] = "l\t@0";
 
-		strcat(strcat(req, pf_name), ":");
+		strcat(strcat(strcat(req, pf_name), ":"), ddir);
+		if (ddir[0])
+			add_name("..", 2);
 		nug_disk(req, listed, NULL);
 	}
+}
+
+/* the first picture listed (else the first row; -1: none) */
+static int first_pic(void)
+{
+	int i;
+
+	for (i = 0; i < nnames; i++)
+		if (!kinds[i])
+			return i;
+	return nnames ? 0 : -1;
+}
+
+/* into the folder at i (or up out of this one) */
+static void enter(int i)
+{
+	int l = strlen(ddir);
+
+	if (kinds[i] == 2) {
+		ddir[--l] = 0;			/* (its ':') */
+		while (l && ddir[l - 1] != ':')
+			ddir[--l] = 0;
+	} else if (l + strlen(names[i]) + 2 <= sizeof(ddir)) {
+		strcat(strcat(ddir, names[i]), ":");
+	}
+	list_vol();
+	if (dmode == D_OPEN)
+		dsel = first_pic();
 }
 
 static int bx(int i) { return i == 0 ? DW - 16 - 80 : DW - 16 - 80 - 12 - 80; }	/* OK, Cancel */
@@ -1253,21 +1295,40 @@ static void ddraw(void)
 	}
 	/* the disk: a button to change it */
 	nug_frame(dwin, 16, 8, 160, 26);
-	dtext(22, 8 + (18 - fh) / 2, dvol ? pf_name : "RAM Disk");
+	{
+		char where[120] = "", *w = where;
+
+		if (dvol) {		/* (ProFile:Folder: -- its end, if it's long) */
+			strcat(strcat(strcat(where, pf_name), ":"), ddir);
+			while (nug_text_w(NUG_SYSTEM, w, strlen(w)) > 132 && w[1])
+				w++;
+		} else
+			strcpy(where, "RAM Disk");
+		dtext(22, 8 + (18 - fh) / 2, w);
+	}
 	if (pf_name[0])
 		dtext(166, 8 + (18 - fh) / 2, "(click to change)");
 	nug_frame(dwin, 16, LY, DW - 16, LY + NL * LH + 2);
 	for (i = 0; i < NL && dtop + i < nnames; i++) {
 		int y = LY + 1 + i * LH;
 
-		if (dtop + i == dsel)
+		int k = kinds[dtop + i], on = dtop + i == dsel;
+		const char *t = k == 2 ? "(up a folder)" : names[dtop + i];
+
+		if (on)
 			nug_fill(dwin, 17, y, DW - 17, y + LH, NUG_BLACK);
-		nug_text(dwin, 22, y + (LH - fh) / 2, NUG_SYSTEM,
-			 dtop + i == dsel ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, names[dtop + i],
-			 strlen(names[dtop + i]));
+		if (k) {		/* a folder's mark: a tab and a box */
+			int fx = 22, fy = y + (LH - 8) / 2;
+
+			nug_fill(dwin, fx, fy, fx + 4, fy + 1, on ? NUG_WHITE : NUG_BLACK);
+			nug_fill(dwin, fx, fy + 1, fx + 11, fy + 8, on ? NUG_WHITE : NUG_BLACK);
+			nug_fill(dwin, fx + 1, fy + 2, fx + 10, fy + 7, on ? NUG_BLACK : NUG_WHITE);
+		}
+		nug_text(dwin, 38, y + (LH - fh) / 2, NUG_SYSTEM,
+			 on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, t, strlen(t));
 	}
-	if (!nnames)
-		dtext(22, LY + 4, "(no pictures here: .pbm files)");
+	if (!nnames || (nnames == 1 && kinds[0] == 2))
+		dtext(38, LY + 4 + (nnames ? LH : 0), "(no pictures here: .pbm files)");
 	if (nnames > NL)
 		dtext(DW - 120, LY + NL * LH + 4, "Up, Down: more");
 	if (dmode == D_SAVE) {
@@ -1295,9 +1356,10 @@ static void dialog(int mode, int after)
 		return;
 	if (mode != D_ASK) {
 		dvol = doc_where == 'p' && pf_name[0] ? 1 : 0;
+		strcpy(ddir, dvol ? doc_dir : "");
 		list_vol();
-		if (mode == D_OPEN && nnames)
-			dsel = 0;		/* (the first: Return opens it) */
+		if (mode == D_OPEN)
+			dsel = first_pic();	/* (Return opens it) */
 		strcpy(field, doc_name[0] ? doc_name : "untitled.pbm");
 	}
 	dwin = nug_window(DW, mode == D_ASK ? 80 : DH, NUG_REDRAWS,
@@ -1365,6 +1427,10 @@ static void dok(void)
 		}
 		return;
 	}
+	if (dsel >= 0 && dsel < nnames && kinds[dsel]) {	/* a folder: into it */
+		enter(dsel);
+		return;
+	}
 	if (dmode == D_SAVE) {
 		int l = strlen(field);
 
@@ -1375,7 +1441,7 @@ static void dok(void)
 		if (!ends_pbm(field) && l < 27)
 			strcat(field, ".pbm");
 		strcpy(was, doc_dir);
-		doc_dir[0] = 0;		/* (the dialog's: the top folder) */
+		strcpy(doc_dir, dvol ? ddir : "");	/* (the dialog's folder) */
 		if (save_to(dvol ? 'p' : 'r', field) < 0) {
 			strcpy(doc_dir, was);
 			strcpy(dmsg, dvol ? "It couldn't be saved on the ProFile." :
@@ -1388,7 +1454,7 @@ static void dok(void)
 	if (dsel < 0 || dsel >= nnames)
 		return;
 	strcpy(was, doc_dir);
-	doc_dir[0] = 0;
+	strcpy(doc_dir, dvol ? ddir : "");
 	if (open_from(dvol ? 'p' : 'r', names[dsel]) < 0) {
 		strcpy(doc_dir, was);
 		strcpy(dmsg, "That isn't a picture Scribble can open.");
@@ -1403,16 +1469,17 @@ static void dclick(int x, int y, int clicks)
 
 	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && pf_name[0]) {
 		dvol = !dvol;			/* the other disk */
+		ddir[0] = 0;
 		list_vol();
-		if (dmode == D_OPEN && nnames)
-			dsel = 0;
+		if (dmode == D_OPEN)
+			dsel = first_pic();
 		return;
 	}
 	if (dmode != D_ASK && y > LY && y < LY + NL * LH && x > 16 && x < DW - 16) {
 		i = dtop + (y - LY - 1) / LH;
 		if (i < nnames) {
 			dsel = i;
-			if (dmode == D_SAVE)
+			if (dmode == D_SAVE && !kinds[i])
 				strcpy(field, names[i]);
 			if (clicks == 2)
 				dok();
@@ -1458,11 +1525,15 @@ static void dkey(int c)
 		dsel++;
 		if (dsel >= dtop + NL)
 			dtop = dsel - NL + 1;
-	} else if (dmode == D_SAVE && (c == 8 || c == 127) && l)
+	} else if (dmode == D_SAVE && (c == 8 || c == 127) && l) {
 		field[l - 1] = 0;
-	else if (dmode == D_SAVE && c >= 32 && c < 127 && l < 30) {
+		if (dsel >= 0 && kinds[dsel])
+			dsel = -1;	/* (typing: Return saves, not a folder opened) */
+	} else if (dmode == D_SAVE && c >= 32 && c < 127 && l < 30) {
 		field[l] = c;
 		field[l + 1] = 0;
+		if (dsel >= 0 && kinds[dsel])
+			dsel = -1;
 	} else if (dmode == D_ASK && c == 'D' - '@')
 		after_ask();
 }
@@ -1518,6 +1589,13 @@ static void undo(void)
 	changed(0, 0, cw, ch);
 }
 
+/*
+ * One clipboard, as the Mac's: a picture (PIC_CLIP, a PBM: Scribble's) or
+ * text (TEXT_CLIP: the desktop's and NugEdit's). A copy here takes the
+ * text's place (deleted: NugEdit's Paste is then off, not old text);
+ * Paste takes whichever was put there last. (PIC_CLIP, TEXT_CLIP: above.)
+ */
+
 static void copy_sel(void)
 {
 	unsigned char *save = cv;
@@ -1527,9 +1605,10 @@ static void copy_sel(void)
 	if (!sel_on || lift(x0, y0, sx1, sy1) < 0)
 		return;
 	(void)save;
-	fd = open("/tmp/.scribble-clip", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	fd = open(PIC_CLIP, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return;
+	unlink(TEXT_CLIP);
 	strcpy(p, "P4\n");
 	p += 3;
 	{
@@ -1568,12 +1647,109 @@ static void clear_sel(void)
 
 /* the clipboard's picture, at the selection's corner (or the top left),
  * selected: to be dragged where it's wanted */
+static void paste_place(void);
+static void text_key(int c);
+static void stop_text(void);
+
+/* the text clipboard is the one put there last? */
+static int text_is_newer(void)
+{
+	struct stat t, p;
+
+	if (stat(TEXT_CLIP, &t) < 0)
+		return 0;
+	return stat(PIC_CLIP, &p) < 0 || t.st_mtime >= p.st_mtime;
+}
+
+/*
+ * The text clipboard pasted: typed in, if the text tool's caret is out;
+ * else a picture of it (the fixed font, a row a line), selected, as a
+ * picture is. Read twice, in pieces (no buffer the size of it).
+ */
+static void paste_text(void)
+{
+	char b[128];
+	int fd, n, i, col = 0, cols = 0, lines = 1, y, r;
+
+	if (txt_on) {
+		if ((fd = open(TEXT_CLIP, O_RDONLY)) < 0)
+			return;
+		while ((n = read(fd, b, sizeof(b))) > 0)
+			for (i = 0; i < n; i++)
+				text_key(b[i] == '\t' ? ' ' : b[i]);
+		close(fd);
+		return;
+	}
+	if ((fd = open(TEXT_CLIP, O_RDONLY)) < 0)
+		return;
+	while ((n = read(fd, b, sizeof(b))) > 0)	/* its size: columns, lines */
+		for (i = 0; i < n; i++)
+			if (b[i] == '\n') {
+				lines++;
+				col = 0;
+			} else if (++col > cols)
+				cols = col;
+	if (!col && lines > 1)
+		lines--;			/* (the last line's newline) */
+	if (cols > cw / FW)
+		cols = cw / FW;
+	if (lines > ch / FH)
+		lines = ch / FH;
+	if (!cols) {
+		close(fd);
+		return;
+	}
+	fw = cols * FW;
+	fhh = lines * FH;
+	fbytes = (fw + 7) / 8;
+	if (!flt_alloc(fbytes * fhh)) {
+		close(fd);
+		return;
+	}
+	memset(flt, 0, fbytes * fhh);
+	lseek(fd, 0, SEEK_SET);
+	col = 0;
+	y = 0;
+	while (y < lines && (n = read(fd, b, sizeof(b))) > 0)
+		for (i = 0; i < n && y < lines; i++) {
+			int c = (unsigned char)b[i], x0;
+
+			if (c == '\n') {
+				y++;
+				col = 0;
+				continue;
+			}
+			if (col >= cols)
+				continue;
+			if (c == '\t')
+				c = ' ';
+			if (c < 32 || c > 126)
+				c = '?';
+			x0 = col++ * FW;
+			for (r = 0; r < FH; r++) {
+				unsigned char bits = font6x13[FH * (c - 32) + r];
+				int k;
+
+				for (k = 0; k < FW; k++)
+					if (bits & (0x80 >> k))
+						flt[(y * FH + r) * fbytes + ((x0 + k) >> 3)] |=
+							0x80 >> ((x0 + k) & 7);
+			}
+		}
+	close(fd);
+	paste_place();
+}
+
 static void paste(void)
 {
-	int fd = open("/tmp/.scribble-clip", O_RDONLY), n, i = 2, w = 0, h = 0, y, k;
+	int fd, n, i = 2, w = 0, h = 0, y, k;
 	char hd[32];
 
-	if (fd < 0)
+	if (text_is_newer()) {
+		paste_text();
+		return;
+	}
+	if ((fd = open(PIC_CLIP, O_RDONLY)) < 0)
 		return;
 	n = read(fd, hd, sizeof(hd));
 	if (n < 6 || hd[0] != 'P' || hd[1] != '4') {
@@ -1605,17 +1781,23 @@ static void paste(void)
 		if (read(fd, flt + y * fbytes, fbytes) != fbytes)
 			memset(flt + y * fbytes, 0, fbytes);
 	close(fd);
-	snapshot();
-	{
-		int x0 = sel_on ? sx0 : 0, y0 = sel_on ? sy0 : 0;
+	paste_place();
+}
 
-		marquee_off();
-		drop(x0, y0);
-		sx0 = x0, sy0 = y0, sx1 = x0 + w, sy1 = y0 + h;
-		sel_norm();
-		sel_on = 1;
-		tool = T_SELECT;
-	}
+/* flt (fw x fhh), dropped at the selection's corner (or the top left),
+ * selected: to be dragged where it's wanted */
+static void paste_place(void)
+{
+	int x0 = sel_on ? sx0 : 0, y0 = sel_on ? sy0 : 0;
+
+	snapshot();
+	stop_text();
+	marquee_off();
+	drop(x0, y0);
+	sx0 = x0, sy0 = y0, sx1 = x0 + fw, sy1 = y0 + fhh;
+	sel_norm();
+	sel_on = 1;
+	tool = T_SELECT;
 	dirty = 1;
 }
 
@@ -1855,7 +2037,18 @@ static void key(int c)
 			may_lose(AFTER_CLOSE);
 		return;
 	}
-	if (txt_on) {			/* the text being typed */
+	if (txt_on) {
+		text_key(c);
+		return;
+	}
+	if ((c == 8 || c == 127) && sel_on)
+		clear_sel();
+}
+
+/* a key for the text being typed */
+static void text_key(int c)
+{
+	{
 		if (c == '\r' || c == '\n') {
 			ty += FH;
 			tcol = 0;
@@ -1871,10 +2064,7 @@ static void key(int c)
 			glyph(tx + tcol++ * FW, ty, c);
 			dirty = 1;
 		}
-		return;
 	}
-	if ((c == 8 || c == 127) && sel_on)
-		clear_sel();
 }
 
 /* ---- the app ---- */

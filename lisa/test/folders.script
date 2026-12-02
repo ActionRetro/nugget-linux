@@ -1,0 +1,49 @@
+wait 6000
+move 56 8
+down
+move 60 100
+wait 400
+move 60 123
+wait 400
+wait 1500
+up
+wait 40000
+move 52 47
+down
+move 60 60
+wait 400
+move 60 77
+wait 400
+wait 1000
+up
+wait 10000
+move 100 77
+down
+up
+wait 8000
+move 100 116
+dbl
+wait 8000
+move 100 116
+dbl
+wait 15000
+move 52 47
+down
+move 60 60
+wait 400
+move 60 119
+wait 400
+wait 1000
+up
+wait 10000
+key \cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cHcopy\r
+wait 12000
+move 52 47
+down
+move 60 60
+wait 400
+move 60 77
+wait 400
+wait 1000
+up
+wait 10000

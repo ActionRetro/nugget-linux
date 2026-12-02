@@ -1016,6 +1016,18 @@ int main(int argc, char **argv)
 	}
 	if (!cmd[0] || !strcmp(cmd, "-h") || !strcmp(cmd, "--help"))
 		return usage();
+	/* a change: the desktop's kept copies of the ProFile's apps (nugdesk's
+	 * pfc) may be out of date -- it looks at this file's time before it
+	 * runs one (touched first: a change that fails halfway counts too) */
+	if (!strcmp(cmd, "put") || !strcmp(cmd, "rm") || !strcmp(cmd, "mv") ||
+	    !strcmp(cmd, "mkdir") || !strcmp(cmd, "format")) {
+		int fd = open("/tmp/.pfs-changed", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+		if (fd >= 0) {
+			write(fd, "", 0);
+			close(fd);
+		}
+	}
 	if (lock() < 0 || load(!strcmp(cmd, "format")) < 0) {
 		if (strcmp(cmd, "format"))
 			return fail();

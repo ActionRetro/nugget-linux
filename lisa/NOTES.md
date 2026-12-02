@@ -1350,7 +1350,31 @@ location) stays:
   first.
 - A change on the ProFile where one came from forgets it: a copy onto it,
   a delete, a rename, the disk unmounted or ejected (pfc_touched, in
-  hfs_ask). The shell's pfs command doesn't tell the desktop, so after a
-  pfs put over an app, restart the desktop to be sure.
+  hfs_ask). The shell's pfs command touches /tmp/.pfs-changed before a
+  change (put, rm, mv, mkdir, format), and a copy older than it is made
+  again.
 - `test/appcache.sh`: opened, closed, opened again, then a picture
   double-clicked opens a second one beside it.
+
+## Finishing touches: folders, stale copies, one clipboard (2026-12-02, tested in MAME)
+
+- Scribble's Open and Save As browse the ProFile's folders: folders listed
+  first (a folder's mark), "(up a folder)" at the top inside one,
+  double-click or Return to go in. The disk button shows where
+  ("ProFile:Pictures:", its end if long). Open picks the first picture, so
+  Return opens it. A save goes in the folder shown, and the dialogs start
+  in the picture's own folder. `test/folders.sh`: a picture in Pictures
+  opened, saved there as copy.pbm (test/pfs-check.py shows it), Open lists
+  both.
+- The shell's pfs touches /tmp/.pfs-changed before a change; a kept app
+  copy older than that is made again. `test/appstale.sh`: opened, closed,
+  `pfs mkdir` from a shell behind the desktop, opened again: "Opening
+  Scribble..." (copied anew).
+- One clipboard, as the Mac's: Scribble's pictures (/tmp/.scribble-clip)
+  and the desktop's and NugEdit's text (/tmp/.clipboard). Paste takes
+  whichever was put there last (by mtime). Text goes in at the text tool's
+  caret, typed, or else as a picture of it (the fixed font), selected for
+  dragging. A Copy or Cut in Scribble deletes the text, so NugEdit's Paste
+  is off rather than pasting old text. Scribble 33 KB (was 31).
+  `test/clip.sh`: text pasted as a picture, then at a caret; Select All and
+  Copy leave only the picture on the clipboard.
