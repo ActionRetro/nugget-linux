@@ -46,6 +46,8 @@ enum {
 	NP_SYNC,	/* answered NE_DONE 2 when the desktop has come to it: what
 			 * came before is drawn (an animation's pace: a frame, and
 			 * the next once the last is on the screen) */
+	NP_DIRECT,	/* how: NE_DIRECT answered -- 0 given back (it draws on
+			 * the screen no more), 2 not wanted (no screen to map) */
 };
 
 /* nugdesk's */
@@ -65,6 +67,10 @@ enum {
 			 * 2: NP_SYNC's, come to */
 	NE_DISK,	/* a line of the disk helper's answer (a listing's "e"
 			 * lines, then the last) */
+	NE_DIRECT,	/* on x y w h (NPF_DIRECT windows): 1, the window's content
+			 * is wholly on the screen at x, y, w by h, nothing over
+			 * it: draw there yourself (/dev/fb0); 0, not now: answer
+			 * NP_DIRECT 0 at once, and draw through the desktop */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
@@ -76,5 +82,8 @@ enum {
 				 * in its content's bottom right corner */
 #define NPF_ASK_CLOSE	8	/* its close box only asks: NE_CLOSED with 1, the
 				 * window still open (the app closes it, or not) */
+#define NPF_DIRECT	16	/* (with NPF_REDRAWS) it would draw on the screen
+				 * itself when it can (NE_DIRECT): a game's frames
+				 * without a round trip each */
 
 #endif

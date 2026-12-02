@@ -55,7 +55,17 @@ dbl
 wait 30000
 key f
 key a
-wait 40000
+wait 20000
+move 56 8
+down
+move 60 60
+wait 400
+move 60 100
+wait 3000
+move 300 250
+wait 400
+up
+wait 18000
 key \cQ
 wait 6000
 move 219 85

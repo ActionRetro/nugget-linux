@@ -12,10 +12,12 @@
  * Command-Q and -W close.
  *
  * Drawn as it changes: each frame, only the ball, the paddle and a brick
- * that's hit (a frame is a few fills), and the next only once the desktop
- * has drawn it (nug_sync): frames sent faster than they're drawn queue
- * up, and the screen -- and the keys and the mouse, which the desktop
- * brings -- fall seconds behind. The game moves by the clock, not by
+ * that's hit (a frame is a few fills). In front, with nothing over it, it
+ * draws on the screen itself (NUG_DIRECT: the desktop leases it the
+ * window), a frame each tick; else through the desktop, the next frame
+ * only once it has drawn the last (nug_sync): frames sent faster than
+ * they're drawn queue up, and the screen -- and the keys and the mouse,
+ * which the desktop brings -- fall seconds behind. The game moves by the clock, not by
  * frames, so it plays at the same speed however fast the drawing is.
  */
 #include <string.h>
@@ -394,7 +396,7 @@ int main(void)
 	wh = fy + fhh + 8;
 	srand(time(NULL) ^ getpid());
 	new_game();
-	if ((win = nug_window(ww, wh, NUG_REDRAWS, "Bricks")) < 0)
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Bricks")) < 0)
 		return 1;
 	last = now_ms();
 	t = last;
@@ -521,6 +523,8 @@ int main(void)
 			if (show_fps && running)
 				status_due = 1;
 		}
+		if (nug_direct(win))		/* (drawn on the screen itself: at once) */
+			in_flight = 0;
 		if (in_flight)			/* (not yet: the game goes on, unseen) */
 			continue;
 		draw_paddle();
@@ -532,9 +536,11 @@ int main(void)
 			status_due = 0;
 			status_t = t;
 		}
-		nug_sync();
-		in_flight = 1;
-		flight_t = t;
+		if (!nug_direct(win)) {
+			nug_sync();
+			in_flight = 1;
+			flight_t = t;
+		}
 		frames++;
 	}
 	return 0;

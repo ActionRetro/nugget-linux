@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/mman.h>
 #include "nugapp.h"
 #include "nugproto.h"
@@ -21,6 +22,21 @@ static int nout, nin, gone;
 static int sys_h = 11, sys_asc = 9, mono_w = 6, mono_h = 13, first = 32, count;
 static unsigned char widths[224];
 static unsigned char used[NP_MAXWIN + 1];
+
+/*
+ * Drawing on the screen itself (NUG_DIRECT): while the desktop leases the
+ * window (NE_DIRECT 1), fills, patterns, frames and bitmaps go straight
+ * into /dev/fb0 here, as the desktop would draw them (the same pixels: its
+ * grey lined up with the screen), cut to the window's content. NE_DIRECT
+ * 0 takes it back: answered at once (we're in nug_event, not drawing).
+ */
+static struct { int on, x, y, w, h; } dr[NP_MAXWIN + 1];
+static unsigned char *scr;		/* (mapped at the first lease) */
+static int scr_stride;
+
+int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
+
+static void direct_answer(int win, int how);
 
 int nug_fd(void) { return NP_FROM; }
 
@@ -167,6 +183,36 @@ static int parse(struct nug_event *e)
 		e->type = NUG_DONE;
 		e->x = field(in, 0);
 		break;
+	case NE_DIRECT:
+		e->type = -1;			/* (the SDK's own) */
+		if (e->win < 1 || e->win > NP_MAXWIN)
+			break;
+		if (!field(in, 0)) {
+			dr[e->win].on = 0;
+			direct_answer(e->win, 0);
+			break;
+		}
+		if (!scr) {
+			int fd = open("/dev/fb0", O_RDWR);
+			void *p;
+
+			scr_stride = (nug_screen_w + 7) / 8;
+			p = fd < 0 ? MAP_FAILED : mmap(NULL, scr_stride * nug_screen_h,
+						      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+			if (fd >= 0)
+				close(fd);
+			if (p == MAP_FAILED) {	/* (not to be: through the desktop) */
+				direct_answer(e->win, 2);
+				break;
+			}
+			scr = p;
+		}
+		dr[e->win].x = field(in, 1);
+		dr[e->win].y = field(in, 2);
+		dr[e->win].w = field(in, 3);
+		dr[e->win].h = field(in, 4);
+		dr[e->win].on = 1;
+		break;
 	case NE_CLOSED:
 		e->type = NUG_CLOSED;
 		if (len >= 6 && field(in, 0) == 1)
@@ -185,8 +231,6 @@ static int parse(struct nug_event *e)
 int nug_event(struct nug_event *e, int timeout_ms)
 {
 	for (;;) {
-		fd_set rd;
-		struct timeval tv;
 		int n;
 
 		while (parse(e))
@@ -195,16 +239,20 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		nug_show();
 		if (gone)
 			return -1;
-		FD_ZERO(&rd);
-		FD_SET(NP_FROM, &rd);
-		tv.tv_sec = timeout_ms / 1000;
-		tv.tv_usec = (timeout_ms % 1000) * 1000;
-		n = select(NP_FROM + 1, &rd, NULL, NULL, timeout_ms < 0 ? NULL : &tv);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n == 0) {
-			e->type = NUG_NONE;
-			return 0;
+		/* (no timeout: the read itself waits -- a select or poll first
+		 * is another system call each time; with one, poll: lighter than
+		 * select. A round trip on the Lisa: 42 ms through select, 37
+		 * through poll, 33 through a read alone, lisa/test/rtt.sh) */
+		if (timeout_ms >= 0) {
+			struct pollfd p = { NP_FROM, POLLIN, 0 };
+
+			n = poll(&p, 1, timeout_ms);
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n == 0) {
+				e->type = NUG_NONE;
+				return 0;
+			}
 		}
 		n = read(NP_FROM, in + nin, NP_MAX - nin);
 		if (n <= 0 && !(n < 0 && errno == EINTR)) {
@@ -323,6 +371,7 @@ void nug_close(int win)
 	if (win < 1 || win > NP_MAXWIN)
 		return;
 	used[win] = 0;
+	dr[win].on = 0;
 	msg(NP_CLOSE, win, NULL, 0, NULL, 0);
 }
 
@@ -363,12 +412,73 @@ static int cut(int win, int *x0, int *y0, int *x1, int *y1)
 	return *x0 < *x1 && *y0 < *y1;
 }
 
+static void direct_answer(int win, int how)
+{
+	short f[1] = { how };
+
+	msg(NP_DIRECT, win, f, 1, NULL, 0);
+	nug_show();
+}
+
+/* (x0..x1, y0..y1 in the window's terms) cut to its content, made the
+ * screen's: 0 if nothing's left */
+static int scr_cut(int win, int *x0, int *y0, int *x1, int *y1)
+{
+	*x0 = max_(*x0, 0) + dr[win].x;
+	*y0 = max_(*y0, 0) + dr[win].y;
+	*x1 = min_(*x1, dr[win].w) + dr[win].x;
+	*y1 = min_(*y1, dr[win].h) + dr[win].y;
+	return *x0 < *x1 && *y0 < *y1;
+}
+
+/* pat: NUG_WHITE ... NUG_DIM, or 5 with p (its corner at px, py: screen) */
+static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned char *p, int px, int py)
+{
+	unsigned char *row = scr + y0 * scr_stride;
+	int y, b0 = x0 >> 3, b1 = (x1 - 1) >> 3, b;
+	unsigned char m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
+
+	if (b0 == b1)
+		m0 &= m1;
+	for (y = y0; y < y1; y++, row += scr_stride) {
+		unsigned char v = pat == NUG_BLACK ? 0xff : pat == NUG_GRAY ? ((y & 1) ? 0x55 : 0xaa) :
+				  pat == NUG_DIM ? ((y & 1) ? 0xaa : 0x55) :
+				  pat == 5 ? (unsigned char)(p[(y - py) & 7] >> (px & 7) |
+							     p[(y - py) & 7] << (8 - (px & 7))) : 0;
+
+		if (pat == NUG_INVERT) {
+			row[b0] ^= m0;
+			for (b = b0 + 1; b < b1; b++)
+				row[b] ^= 0xff;
+			if (b0 != b1)
+				row[b1] ^= m1;
+		} else if (pat == NUG_DIM) {
+			row[b0] &= ~(v & m0);
+			for (b = b0 + 1; b < b1; b++)
+				row[b] &= ~v;
+			if (b0 != b1)
+				row[b1] &= ~(v & m1);
+		} else {
+			row[b0] = (row[b0] & ~m0) | (v & m0);
+			if (b0 != b1) {
+				memset(row + b0 + 1, v, b1 - b0 - 1);
+				row[b1] = (row[b1] & ~m1) | (v & m1);
+			}
+		}
+	}
+}
+
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
 {
 	short f[5];
 
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
+	if (nug_direct(win)) {
+		if (scr_cut(win, &x0, &y0, &x1, &y1))
+			scr_fill(x0, y0, x1, y1, pat, NULL, 0, 0);
+		return;
+	}
 	f[0] = x0;
 	f[1] = y0;
 	f[2] = x1;
@@ -385,6 +495,13 @@ void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char p
 
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
+	if (nug_direct(win)) {		/* (its corner where it was: the screen's) */
+		int px = ox + dr[win].x, py = oy + dr[win].y;
+
+		if (scr_cut(win, &x0, &y0, &x1, &y1))
+			scr_fill(x0, y0, x1, y1, 5, pat, px, py);
+		return;
+	}
 	/* (cut: the pattern turned to start where the fill now does) */
 	dx = (x0 - ox) & 7;
 	dy = (y0 - oy) & 7;
@@ -407,6 +524,23 @@ void nug_frame(int win, int x0, int y0, int x1, int y1)
 
 	if (x0 >= x1 || y0 >= y1 || outside(win, x0, y0, x1, y1))
 		return;
+	if (nug_direct(win)) {		/* (as the desktop: four lines) */
+		int s0, s1, s2, s3;
+
+		s0 = x0, s1 = y0, s2 = x1, s3 = y0 + 1;
+		if (scr_cut(win, &s0, &s1, &s2, &s3))
+			scr_fill(s0, s1, s2, s3, NUG_BLACK, NULL, 0, 0);
+		s0 = x0, s1 = y1 - 1, s2 = x1, s3 = y1;
+		if (scr_cut(win, &s0, &s1, &s2, &s3))
+			scr_fill(s0, s1, s2, s3, NUG_BLACK, NULL, 0, 0);
+		s0 = x0, s1 = y0 + 1, s2 = x0 + 1, s3 = y1 - 1;
+		if (scr_cut(win, &s0, &s1, &s2, &s3))
+			scr_fill(s0, s1, s2, s3, NUG_BLACK, NULL, 0, 0);
+		s0 = x1 - 1, s1 = y0 + 1, s2 = x1, s3 = y1 - 1;
+		if (scr_cut(win, &s0, &s1, &s2, &s3))
+			scr_fill(s0, s1, s2, s3, NUG_BLACK, NULL, 0, 0);
+		return;
+	}
 	msg(NP_FRAME, win, f, 4, NULL, 0);
 }
 
@@ -428,6 +562,32 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
+	if (nug_direct(win)) {		/* (a pixel's worth at a time, cut to the window) */
+		int r, c;
+
+		for (r = 0; r < h; r++) {
+			int sy = y + r + dr[win].y;
+
+			if (y + r < 0 || y + r >= dr[win].h)
+				continue;
+			for (c = 0; c < w; c++) {
+				int sx = x + c + dr[win].x;
+				unsigned char *q, bit;
+				int on;
+
+				if (x + c < 0 || x + c >= dr[win].w)
+					continue;
+				on = bits[r * words + (c >> 4)] >> (15 - (c & 15)) & 1;
+				q = scr + sy * scr_stride + (sx >> 3);
+				bit = 0x80 >> (sx & 7);
+				if (how == NUG_COPY)
+					*q = on ? *q | bit : *q & ~bit;
+				else if (on)
+					*q = how == NUG_OR ? *q | bit : how == NUG_CLEAR ? *q & ~bit : *q ^ bit;
+			}
+		}
+		return;
+	}
 	rows = (NP_MAX - 4 - 10) / (words * 2);
 	if (rows < 1)
 		return;			/* (wider than any screen) */

@@ -21,6 +21,12 @@
 #define NUG_ASK_CLOSE	8		/* its close box only asks: NUG_CLOSED with
 					 * x 1, the window still open; nug_close
 					 * it (or not: "Save changes?") */
+#define NUG_DIRECT	16		/* (with NUG_REDRAWS) the SDK draws on the
+					 * screen itself while the desktop lets it
+					 * (the Lisa: in front, nothing over it):
+					 * fills, patterns, frames and bitmaps at
+					 * once, no round trip; text still goes
+					 * through the desktop. nug_direct says. */
 
 /* fills (NUG_DIM: every other pixel made white -- something disabled) */
 enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
@@ -78,6 +84,7 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n);
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how);
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
+int nug_direct(int win);	/* 1: drawn on the screen itself, now */
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does

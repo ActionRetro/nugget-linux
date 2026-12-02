@@ -1445,3 +1445,50 @@ Ruled out on the way, with tools kept for next time:
   ran; the screenshots were right all along.
 - A short select() sleeps one whole tick, 40 ms, whatever is asked
   (`test/seltime.sh`).
+
+### Drawing on the screen itself, and cheaper round trips (2026-12-02, MAME)
+
+- **The lease (NUG_DIRECT, NPF_DIRECT).** An app's NUG_REDRAWS window may
+  draw on the screen itself while it's in front, wholly on the screen,
+  with no menu open and nothing dragged (leases_check, each loop: the
+  front window, aw_visible one piece equal to its content). The desktop
+  sends NE_DIRECT 1 with the content's place, and the SDK maps
+  /dev/fb0. No kernel change was needed: any process may map the screen,
+  and the MMU windows do it for programs as for the desktop. The SDK then
+  draws fills, patterns, frames and bitmaps itself, the same pixels as
+  the desktop's (grey lined up with the screen, a pattern from the fill's
+  corner). Text still goes through the desktop.
+- **Taking it back (scr_touch).** Anything the desktop draws is preceded
+  by ptr_hide_r(rect), so the guard lives there. Touching a leased rect
+  (but not for that window's own commands: drawing_for) sends NE_DIRECT
+  0 and waits up to 300 ms for the app's NP_DIRECT 0, reading its
+  messages meanwhile. The SDK answers from inside nug_event, so it isn't
+  drawing then. The pointer's own moves use ptr_hide_r0, which takes
+  nothing back, and the pointer isn't drawn over a leased window
+  (ptr_leased). A menu opened over Bricks drew cleanly, and the lease came
+  back when it closed.
+- The Lisa only: on the Plus the kernel draws the pointer (its own
+  save-under), so no lease is given and drawing goes through the desktop.
+- Bricks: 16 frames a second leased (from 9 through the desktop), 18 with
+  the lighter waits below. The rest is a wake-up and a frame's work each
+  40 ms tick, and frames that miss a tick wait for the next.
+
+**Round trips** (`test/rtt.sh`, rtt.c: two processes, a byte each way):
+select 42 ms, poll 37, a blocking read 33. Where 42 ms goes: the
+scheduler ~22%, select ~15% (with its fd sets zeroed and copied), read,
+write and the pipe ~8%, the tick, user-pointer checks, MMU loads. Spread
+thin, with no one hot spot (the Plus's scheduler work, CONFIG_NUGGET, is
+the Lisa's already).
+- The SDK's nug_event waits in read() when there's no timeout, and in
+  poll() when there is. The desktop's loop uses poll (poll_set: its fd
+  set in and out as before).
+- Tried and taken out: a fast path in memset for small zeroing. About 19
+  calls a round trip (select's fd sets, a read's or write's kiocb and
+  iov_iter, pollwake), counted by caller (a temporary table read from
+  RAM with lisa/mame/memtab.lua), but no measurable change.
+- `lisa/mame/dbgat.lua` runs MAME debugger commands at a set time.
+  logerror wants %d (%X logs nothing), and d@ memory reads didn't work
+  from it, though registers did.
+- The Apps menu lists the games too, so the older test scripts' picks
+  moved (calc, two, nugedit, paint, clip, folders, appcache, appstale,
+  everyday: each item where it is now, by name).

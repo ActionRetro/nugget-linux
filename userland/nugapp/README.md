@@ -56,7 +56,7 @@ in all.
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |
-| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not) |
+| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
 | `nug_title(win, title)`, `nug_close(win)` | |
 | `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`, `NUG_DIM` (every other pixel made white: something disabled); x1, y1 just past the edge |
 | `nug_frame(win, x0, y0, x1, y1)` | a black outline (one command) |
@@ -69,6 +69,7 @@ in all.
 | `nug_scroll(win, x0, y0, x1, y1, dx, dy)` | moves part of the window; dx a multiple of 8 |
 | `nug_show()` | sends what's drawn so far |
 | `nug_sync()` | `NUG_DONE` with `x` 2 comes when what you've drawn is on the screen: for animation (below) |
+| `nug_direct(win)` | 1 while a `NUG_DIRECT` window draws on the screen itself |
 | `nug_event(&e, timeout_ms)` | 1 for an event, 0 on timeout, -1 if the desktop has gone (quit) |
 | `nug_fd()` | for `select()`, with your own files or sockets |
 | `nug_desk_pattern(pat, save)` | the desktop's pattern: 8 rows, the top bit leftmost; `save` 1 keeps it on a disk too (the Lisa's ProFile: the desktop starts with it), and `NUG_DONE` says whether it was. `nug_desk_pat` is the pattern as it is |
@@ -113,9 +114,22 @@ Nano-X or X program does.
 
 ## Animation
 
-Draw a frame, call `nug_sync()`, and draw the next one only when its
-`NUG_DONE` (`x` 2) comes. Wait for it in `nug_event`, asleep, and move
-your game by the clock, not by frames.
+The fastest way: open the window with `NUG_REDRAWS | NUG_DIRECT`. On the
+Lisa, while the window is in front with nothing over it, the desktop
+leases it to you. The SDK then maps the screen (`/dev/fb0`) and draws your
+fills, patterns, frames and bitmaps straight into it, with no round trip.
+Text still goes through the desktop (it has the fonts). When anything is
+to be drawn over the window (a menu, an alert, another window coming to
+the front, a drag), the desktop takes the lease back first. The SDK
+answers at once, from inside `nug_event`, and your drawing goes through
+the desktop again. The pointer isn't drawn over a leased window.
+`nug_direct(win)` says which way it is now. `bricks.c` gets about 18 frames
+a second this way. On the Plus (whose pointer the kernel draws) the lease
+isn't given yet, and drawing goes through the desktop as always.
+
+Otherwise, draw a frame, call `nug_sync()`, and draw the next one only
+when its `NUG_DONE` (`x` 2) comes. Wait for it in `nug_event`, asleep, and
+move your game by the clock, not by frames.
 
 If you draw faster than the desktop can, the frames queue up in the
 pipe. The screen falls seconds behind, and so do the mouse and keys,
@@ -125,6 +139,11 @@ this way, and draws only what changed in each frame (the ball, the
 paddle, a brick). That gets about 9 frames a second on the Lisa in MAME.
 Before, it reported 25 frames a second, but only 1 a second reached the
 screen. Text is the desktop's slowest drawing, so redraw it rarely.
+
+`nug_event` with no timeout waits in a plain `read()`, and with one in
+`poll()`. On the Lisa a round trip between two processes is 42 ms
+through `select()`, 37 through `poll()` and 33 through `read()` alone
+(`lisa/test/rtt.sh`).
 
 ## More in the SDK
 

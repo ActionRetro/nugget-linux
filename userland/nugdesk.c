@@ -54,6 +54,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/time.h>
 #include <sys/wait.h>
 
@@ -112,6 +113,7 @@ typedef unsigned short GR_BITMAP;
 #endif
 
 static u8 *fb;
+static u8 *scr_fb;			/* (the screen's: fb may be a window's picture) */
 /* what's drawn on: the screen, or an app's window's picture (fb pointed
  * at it; apps of their own) */
 static int stride = STRIDE, surf_w = SW;
@@ -189,6 +191,32 @@ static void say(const char *s)
 /* ms from the desktop's start (32-bit sums: a 64-bit multiply and divide
  * are library calls on the 68000, and this is asked several times a loop;
  * good for 24 days) */
+/*
+ * select(), done with poll(): the same set in and out, but the kernel's
+ * work is less -- select zeroes and copies three sets each way, and on the
+ * Lisa a round trip between two processes was 42 ms through select, 37
+ * through poll (lisa/test/rtt.sh).
+ */
+static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
+{
+	struct pollfd pf[32];
+	int np = 0, fd, n, i;
+
+	for (fd = 0; fd <= maxfd && np < 32; fd++)
+		if (FD_ISSET(fd, rd)) {
+			pf[np].fd = fd;
+			pf[np].events = POLLIN;
+			pf[np++].revents = 0;
+		}
+	n = poll(pf, np, tv ? tv->tv_sec * 1000 + tv->tv_usec / 1000 : -1);
+	FD_ZERO(rd);
+	if (n > 0)
+		for (i = 0; i < np; i++)
+			if (pf[i].revents & (POLLIN | POLLHUP | POLLERR))
+				FD_SET(pf[i].fd, rd);
+	return n;
+}
+
 static long long now_ms(void)
 {
 	static long base = -1;
@@ -821,7 +849,14 @@ static int ptr_on;
 static u8 under[16][3];
 static int under_x, under_y;
 
-static void ptr_hide_r(struct rect r)
+#ifndef MACPLUS
+static void scr_touch(struct rect r);	/* (a leased window's: taken back first) */
+static int ptr_leased(void);		/* (the pointer over a leased window: not drawn) */
+#endif
+
+/* the pointer, if it's in r, taken off (the pointer's own moves: no lease
+ * taken back for it) */
+static void ptr_hide_r0(struct rect r)
 {
 	int row, b;
 
@@ -842,6 +877,16 @@ static void ptr_hide_r(struct rect r)
 	ptr_on = 0;
 }
 
+/* about to draw in r: the pointer off it, and (the Lisa) any window of an
+ * app's that draws there itself taken back from it first */
+static void ptr_hide_r(struct rect r)
+{
+#ifndef MACPLUS
+	scr_touch(r);
+#endif
+	ptr_hide_r0(r);
+}
+
 static void ptr_hide(void)
 {
 	ptr_hide_r(R(0, 0, SW, SH));
@@ -858,7 +903,13 @@ static void ptr_show(void)
 	}
 #endif
 	if (ptr_on && (under_x != (x & ~7) || under_y != y))
-		ptr_hide();
+		ptr_hide_r0(R(0, 0, SW, SH));
+#ifndef MACPLUS
+	if (ptr_leased()) {		/* (over a window that draws itself: hidden) */
+		ptr_hide_r0(R(0, 0, SW, SH));
+		return;
+	}
+#endif
 	if (ptr_on)
 		return;
 	under_x = x & ~7;
@@ -11748,6 +11799,8 @@ struct appc {
 	int in, out;			/* its messages; ours to it */
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
+	int acks;			/* NP_DIRECT answers come (a lease taken back) */
+	int reading;			/* (in app_read: not to be read again inside) */
 	char exe[64];			/* what it runs from */
 #ifdef PROFILE
 	char pfloc[80];			/* (from the ProFile: there, to try again) */
@@ -11766,6 +11819,9 @@ struct awin {
 	struct rect dirty;		/* changed: to be shown */
 	struct rect expose;		/* NUG_REDRAWS: to be drawn again by the app */
 	int sized;			/* (just resized: it draws it all anyway) */
+	int direct;			/* NPF_DIRECT: it would draw on the screen itself */
+	int leased;			/* ...and may now, in lease (the content's rect) */
+	struct rect lease;
 };
 
 static struct appc appcs[NAPPC];
@@ -12046,6 +12102,9 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 		   (fld(m, 2) & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0);
 	w->minw = 60;
 	w->minh = 30;
+#ifndef MACPLUS
+	a->direct = (fld(m, 2) & NPF_DIRECT) && (fld(m, 2) & NPF_REDRAWS);
+#endif
 	if (!(fld(m, 2) & NPF_REDRAWS) && aw_pic(w) < 0) {
 		free(a);
 		free(w);
@@ -12198,6 +12257,8 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 	return n;
 }
 
+static struct win *drawing_for;		/* (its own commands: its lease kept) */
+
 /* one command: into the window's picture (shown later, dirty), or (no
  * picture: NUG_REDRAWS) onto the screen, into each part that shows */
 static void aw_cmd(struct win *w, int op, const u8 *m, int len)
@@ -12216,11 +12277,13 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 			aw_expose(a, R(0, 0, w->w, w->h));
 			return;
 		}
+		drawing_for = w;
 		for (i = 0; i < n; i++) {
 			clip = part[i];
 			ptr_hide_r(part[i]);
 			aw_do(w, op, m, len, w->x, w->y);
 		}
+		drawing_for = NULL;
 		clip = oc;
 		/* (the pointer shown again once, by the main loop when the batch is
 		 * done: shown after each command it was drawn hundreds of times) */
@@ -12335,7 +12398,16 @@ static void app_reaped(pid_t p, int st)
 	}
 }
 
+static void app_read_(struct appc *c);
+
 static void app_read(struct appc *c)
+{
+	c->reading++;
+	app_read_(c);
+	c->reading--;
+}
+
+static void app_read_(struct appc *c)
 {
 	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i, p;
 	u8 *m = (u8 *)c->buf;
@@ -12391,6 +12463,13 @@ static void app_read(struct appc *c)
 			if (w) {
 				((struct awin *)w->data)->c = NULL;	/* (not told) */
 				win_close(w);
+			}
+			break;
+		case NP_DIRECT:		/* a lease given back (0), or not wanted (2) */
+			c->acks++;
+			if (w && len >= 6 && fld(m, 0) == 2) {
+				((struct awin *)w->data)->direct = 0;
+				((struct awin *)w->data)->leased = 0;
 			}
 			break;
 		case NP_SYNC: {		/* (what came before is drawn: say so) */
@@ -12460,6 +12539,114 @@ static void app_read(struct appc *c)
 			a->dirty = R(0, 0, 0, 0);
 		}
 }
+
+#ifndef MACPLUS
+/*
+ * Leases: an app's NPF_DIRECT window draws on the screen itself (the SDK
+ * maps /dev/fb0), with no round trip a frame, while its content is wholly
+ * there with nothing over it -- in front, no menu open, nothing dragged.
+ * Anything the desktop is to draw over it (ptr_hide_r, before any drawing:
+ * scr_touch) takes the lease back first, and waits (a little) for the app
+ * to say it has stopped. The pointer isn't drawn over a leased window.
+ */
+#define LEASE_WAIT	300		/* ms for the app's answer, at most */
+
+static void lease_off(struct win *w)
+{
+	struct awin *a = w->data;
+	struct appc *c = a->c;
+	short f[1] = { 0 };
+	long long until;
+	int acks;
+
+	if (!a->leased)
+		return;
+	a->leased = 0;
+	if (!c || c->in < 0)
+		return;
+	acks = c->acks;
+	app_send(c, NE_DIRECT, a->id, f, 1, NULL, 0);
+	if (c->reading)			/* (it's being read: its answer comes later) */
+		return;
+	until = now_ms() + LEASE_WAIT;
+	while (c->acks == acks && c->in >= 0) {
+		long long d = until - now_ms();
+		struct timeval tv;
+		fd_set rd;
+
+		if (d <= 0)
+			break;
+		tv.tv_sec = 0;
+		tv.tv_usec = d * 1000;
+		FD_ZERO(&rd);
+		FD_SET(c->in, &rd);
+		if (select(c->in + 1, &rd, NULL, NULL, &tv) <= 0)
+			break;
+		app_read(c);		/* (its messages, drawn as usual, to its answer) */
+	}
+}
+
+static void scr_touch(struct rect r)
+{
+	int i;
+
+	if (fb != scr_fb)
+		return;
+	for (i = 0; i < nwins; i++) {
+		struct win *w = wins[i];
+
+		if (w->ops == &aw_ops && w != drawing_for && ((struct awin *)w->data)->leased &&
+		    !r_empty(r_and(r, ((struct awin *)w->data)->lease)))
+			lease_off(w);
+	}
+}
+
+static int ptr_leased(void)
+{
+	struct rect p = R(mx - HOTX, my - HOTY, mx - HOTX + 24, my - HOTY + 16);
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased &&
+		    !r_empty(r_and(p, ((struct awin *)wins[i]->data)->lease)))
+			return 1;
+	return 0;
+}
+
+/* each loop: each NPF_DIRECT window leased if it can be, and not if not */
+static void leases_check(void)
+{
+	struct rect part[16];
+	int i;
+
+	for (i = 0; i < nwins; i++) {
+		struct win *w = wins[i];
+		struct awin *a;
+		struct rect c;
+		int can;
+
+		if (w->ops != &aw_ops)
+			continue;
+		a = w->data;
+		if (!a->direct)
+			continue;
+		c = w_content(w);
+		can = a->c && a->c->in >= 0 && !quiet() && !w->tile && i == nwins - 1 &&
+		      c.x0 >= 0 && c.y0 >= MBH && c.x1 <= SW && c.y1 <= SH &&
+		      aw_visible(w, part, 16) == 1 && r_eq(part[0], c);
+		if (a->leased && (!can || !r_eq(a->lease, c)))
+			lease_off(w);
+		if (can && !a->leased) {
+			short f[5] = { 1, c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0 };
+
+			ptr_hide_r0(c);
+			a->lease = c;
+			a->leased = 1;
+			app_send(a->c, NE_DIRECT, a->id, f, 5, NULL, 0);
+		}
+	}
+}
+#endif
 
 static void app_read0(void) { app_read(&appcs[0]); }
 static void app_read1(void) { app_read(&appcs[1]); }
@@ -13436,6 +13623,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	fb = mmap(0, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+	scr_fb = fb;
 	if (fb == MAP_FAILED) {
 		say("nugdesk: can't map the screen\n");
 		return 1;
@@ -13519,7 +13707,7 @@ int main(int argc, char **argv)
 				tv.tv_usec = d * 1000;
 			}
 		}
-		n = select(maxfd + 1, &rd, NULL, NULL, &tv);
+		n = poll_set(maxfd, &rd, &tv);
 		if (going_down)
 			shutdown_notice();
 		if (n < 0 && errno != EINTR) {
@@ -13599,6 +13787,9 @@ int main(int argc, char **argv)
 #endif
 #ifdef EDITOR
 		tray_check();
+#endif
+#ifndef MACPLUS
+		leases_check();
 #endif
 		ptr_show();
 	}
