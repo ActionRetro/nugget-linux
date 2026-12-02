@@ -8886,6 +8886,41 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/drivers/char/random.c b/drivers/char/random.c
+index b4da1fb97..b5ef3bf83 100644
+--- a/drivers/char/random.c
++++ b/drivers/char/random.c
+@@ -917,6 +917,30 @@ void __init random_init(void)
+ 		       "entropy collection will consequently suffer.");
+ }
+ 
++#ifdef CONFIG_NUGGET
++/*
++ * Nugget Linux (the Mac Plus, the Lisa): no cycle counter, and too few
++ * interrupts for the pool ever to fill, so the CRNG was never ready -- and
++ * every read of /dev/urandom first ran try_to_generate_entropy, which on a
++ * 68000 at 5 MHz took a few hundred ms. uClibc reads 4 bytes of it as each
++ * program starts (its stack guard): half of an empty program's second on
++ * the Lisa. So it's called ready at boot, from what there is (the clock,
++ * the timer, the kernel's memory as boot left it). Not secure, and these
++ * machines don't pretend to be.
++ */
++static int __init nugget_random_ready(void)
++{
++	unsigned long v[4] = { jiffies, random_get_entropy(), get_cycles(),
++			       (unsigned long)ktime_get_real_ns() };
++
++	mix_pool_bytes(v, sizeof(v));
++	mix_pool_bytes((void *)PAGE_OFFSET, 4096);
++	credit_init_bits(POOL_READY_BITS);
++	return 0;
++}
++late_initcall(nugget_random_ready);
++#endif
++
+ /*
+  * Add device- or boot-specific data to the input pool to help
+  * initialize it.
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -10145,7 +10180,7 @@ index 000000000..9cfc8cc82
 +};
 +builtin_platform_driver(macplusfb_driver);
 diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
-index b5b5ca1a4..82d4fef42 100644
+index b5b5ca1a4..1a052058f 100644
 --- a/fs/binfmt_flat.c
 +++ b/fs/binfmt_flat.c
 @@ -21,6 +21,7 @@
@@ -10156,7 +10191,25 @@ index b5b5ca1a4..82d4fef42 100644
  #include <linux/mm.h>
  #include <linux/mman.h>
  #include <linux/errno.h>
-@@ -379,6 +380,16 @@ static void old_reloc(unsigned long rl)
+@@ -300,7 +301,16 @@ static int decompress_exec(struct linux_binprm *bprm, loff_t fpos, char *dst,
+ 
+ /****************************************************************************/
+ 
+-static unsigned long
++#ifdef CONFIG_NUGGET
++#define NUGGET_PRERELOC	0x4e675052	/* 'NgPR': lisa/prereloc.py */
++/* a pointer relocated ahead for code at code and data at data, as it was */
++static inline u32 nugget_unrel(u32 v, u32 code, u32 data, u32 tlen)
++{
++	return v - code < tlen ? v - code : v - data + tlen;
++}
++#endif
++
++static inline unsigned long
+ calc_reloc(unsigned long r, struct lib_info *p)
+ {
+ 	unsigned long addr;
+@@ -379,6 +389,16 @@ static void old_reloc(unsigned long rl)
  
  /****************************************************************************/
  
@@ -10173,15 +10226,29 @@ index b5b5ca1a4..82d4fef42 100644
  static inline u32 __user *skip_got_header(u32 __user *rp)
  {
  	if (IS_ENABLED(CONFIG_RISCV)) {
-@@ -410,6 +421,7 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -410,6 +430,11 @@ static int load_flat_file(struct linux_binprm *bprm,
  	unsigned long textpos, datapos, realdatastart;
  	u32 text_len, data_len, bss_len, stack_len, full_data, flags;
  	unsigned long len, memp, memp_size, extra, rlim;
 +	bool zeroed = false;	/* data block fresh from an anonymous mmap */
++#ifdef CONFIG_NUGGET
++	u32 pre_code = 0, pre_data = 0;
++	int pre = 0;		/* relocated ahead: 1, for elsewhere; 2, for here */
++#endif
  	__be32 __user *reloc;
  	u32 __user *rp;
  	int i, rev, relocs;
-@@ -575,6 +587,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -546,7 +571,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 			DATA_START_OFFSET_WORDS * sizeof(unsigned long);
+ 		len = PAGE_ALIGN(len);
+ 		realdatastart = vm_mmap(NULL, 0, len,
+-			PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE, 0);
++			PROT_READ|PROT_WRITE|PROT_EXEC, MAP_PRIVATE |
++			(IS_ENABLED(CONFIG_NUGGET) ? MAP_UNINITIALIZED : 0), 0);
+ 
+ 		if (realdatastart == 0 || IS_ERR_VALUE(realdatastart)) {
+ 			ret = realdatastart;
+@@ -575,6 +601,8 @@ static int load_flat_file(struct linux_binprm *bprm,
  			result = read_code(bprm->file, datapos, fpos,
  					full_data);
  		}
@@ -10190,16 +10257,31 @@ index b5b5ca1a4..82d4fef42 100644
  		if (IS_ERR_VALUE(result)) {
  			ret = result;
  			pr_err("Unable to read data+bss, errno %d\n", ret);
-@@ -587,6 +601,8 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -587,6 +615,23 @@ static int load_flat_file(struct linux_binprm *bprm,
  			(datapos + (ntohl(hdr->reloc_start) - text_len));
  		memp = realdatastart;
  		memp_size = len;
 +		/* anonymous memory comes zeroed (unless MAP_UNINITIALIZED) */
 +		zeroed = true;
++#ifdef CONFIG_NUGGET
++		/*
++		 * Not cleared (MAP_UNINITIALIZED, in exec: mm/nommu.c): the
++		 * data was read over it, and the rest is cleared below; only
++		 * the words before the data here. BusyBox's 11 KB of data was
++		 * cleared and read, each exec.
++		 */
++		zeroed = false;
++		if (clear_user((void __user *)realdatastart, datapos - realdatastart)) {
++			ret = -EFAULT;
++			vm_munmap(textpos, text_len);
++			vm_munmap(realdatastart, len);
++			goto err;
++		}
++#endif
  	} else {
  
  		len = text_len + data_len + extra +
-@@ -673,10 +689,15 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -673,10 +718,15 @@ static int load_flat_file(struct linux_binprm *bprm,
  #endif /* CONFIG_BINFMT_ZFLAT */
  		{
  			result = read_code(bprm->file, textpos, 0, text_len);
@@ -10216,7 +10298,30 @@ index b5b5ca1a4..82d4fef42 100644
  		}
  		if (IS_ERR_VALUE(result)) {
  			ret = result;
-@@ -739,7 +760,53 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -727,6 +777,22 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 	libinfo->lib_list[0].entry = (0x00ffffff & ntohl(hdr->entry)) + textpos;
+ 	libinfo->lib_list[0].build_date = ntohl(hdr->build_date);
+ 
++#ifdef CONFIG_NUGGET
++	/*
++	 * Relocated ahead (lisa/prereloc.py, into the romfs: on the Lisa a
++	 * program's code and data land at the same addresses each exec):
++	 * nothing to do if they did here; if not, each pointer is first put
++	 * back as it was (nugget_unrel) and relocated as usual.
++	 */
++	if (hdr->filler[0] == cpu_to_be32(NUGGET_PRERELOC)) {
++		pre_data = ntohl((__force __be32)hdr->filler[1]);
++		pre_code = ntohl((__force __be32)hdr->filler[2]);
++		pre = pre_data == datapos && pre_code == start_code ? 2 : 1;
++		if (pre == 2)
++			goto relocated;
++	}
++#endif
++
+ 	/*
+ 	 * We just load the allocations into some temporary memory to
+ 	 * help simplify all this mumbo jumbo
+@@ -739,7 +805,57 @@ static int load_flat_file(struct linux_binprm *bprm,
  	 * really an offset into the image which contains an offset into the
  	 * image.
  	 */
@@ -10241,6 +10346,10 @@ index b5b5ca1a4..82d4fef42 100644
 +
 +			if (!r)
 +				continue;
++#ifdef CONFIG_NUGGET
++			if (pre)
++				r = nugget_unrel(r, pre_code, pre_data, tlen);
++#endif
 +			if (r > limit) {
 +#ifdef CONFIG_LISA
 +				/* (the Lisa's MMU windows: what's in RAM there) */
@@ -10271,7 +10380,61 @@ index b5b5ca1a4..82d4fef42 100644
  		rp = skip_got_header((u32 __user *) datapos);
  		for (; ; rp++) {
  			u32 addr, rp_val;
-@@ -833,7 +900,12 @@ static int load_flat_file(struct linux_binprm *bprm,
+@@ -747,6 +863,10 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 				return -EFAULT;
+ 			if (rp_val == 0xffffffff)
+ 				break;
++#ifdef CONFIG_NUGGET
++			if (pre && rp_val)
++				rp_val = nugget_unrel(rp_val, pre_code, pre_data, text_len);
++#endif
+ 			if (rp_val) {
+ 				addr = calc_reloc(rp_val, libinfo);
+ 				if (addr == RELOC_FAILED) {
+@@ -771,6 +891,14 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 	 * __start to address 4 so that is okay).
+ 	 */
+ 	if (rev > OLD_FLAT_VERSION) {
++		/*
++		 * (without an MMU, the table checked once and read in place:
++		 * a get_user each was a walk of the Lisa's windows, a tenth of
++		 * BusyBox's start)
++		 */
++		if (!IS_ENABLED(CONFIG_MMU) && relocs &&
++		    !access_ok(reloc, relocs * sizeof(__be32)))
++			return -EFAULT;
+ 		for (i = 0; i < relocs; i++) {
+ 			u32 addr, relval;
+ 			__be32 tmp;
+@@ -780,7 +908,9 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 			 * relocated (of course, the address has to be
+ 			 * relocated first).
+ 			 */
+-			if (get_user(tmp, reloc + i))
++			if (!IS_ENABLED(CONFIG_MMU))
++				tmp = get_unaligned((__force __be32 *)(reloc + i));
++			else if (get_user(tmp, reloc + i))
+ 				return -EFAULT;
+ 			relval = ntohl(tmp);
+ 			addr = flat_get_relocate_addr(relval);
+@@ -794,6 +924,10 @@ static int load_flat_file(struct linux_binprm *bprm,
+ 			ret = flat_get_addr_from_rp(rp, relval, flags, &addr);
+ 			if (unlikely(ret))
+ 				goto err;
++#ifdef CONFIG_NUGGET
++			if (pre && addr)
++				addr = nugget_unrel(addr, pre_code, pre_data, text_len);
++#endif
+ 
+ 			if (addr != 0) {
+ 				/*
+@@ -830,10 +964,18 @@ static int load_flat_file(struct linux_binprm *bprm,
+ #endif /* CONFIG_BINFMT_FLAT_OLD */
+ 	}
+ 
++#ifdef CONFIG_NUGGET
++relocated:
++#endif
  	flush_icache_user_range(start_code, end_code);
  
  	/* zero the BSS,  BRK and stack areas */
@@ -11304,7 +11467,7 @@ index 526ad50e3..49b1cd82f 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..511b9d0f4 100644
+index 6e0f9c7da..6797008ee 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -11471,7 +11634,25 @@ index 6e0f9c7da..511b9d0f4 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1197,6 +1306,22 @@ unsigned long do_mmap(struct file *file,
+@@ -1183,9 +1292,15 @@ unsigned long do_mmap(struct file *file,
+ 	if (ret < 0)
+ 		goto error_just_free;
+ 
+-	/* clear anonymous mappings that don't ask for uninitialized data */
++	/*
++	 * clear anonymous mappings that don't ask for uninitialized data
++	 * (Nugget: exec may, its own -- binfmt_flat's data, read over at
++	 * once, and only the rest cleared: a program can't ask, as it can't
++	 * be in exec)
++	 */
+ 	if (!vma->vm_file &&
+-	    (!IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
++	    (!(IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
++	       (IS_ENABLED(CONFIG_NUGGET) && current->in_execve)) ||
+ 	     !(flags & MAP_UNINITIALIZED)))
+ 		memset((void *)region->vm_start, 0,
+ 		       region->vm_end - region->vm_start);
+@@ -1197,6 +1312,22 @@ unsigned long do_mmap(struct file *file,
  
  share:
  	BUG_ON(!vma->vm_region);
@@ -11494,7 +11675,7 @@ index 6e0f9c7da..511b9d0f4 100644
  	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
  	if (vma_iter_prealloc(&vmi, vma))
  		goto error_vma_iter_prealloc;
-@@ -1250,6 +1375,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1250,6 +1381,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -11505,7 +11686,7 @@ index 6e0f9c7da..511b9d0f4 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1624,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1630,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -11514,7 +11695,7 @@ index 6e0f9c7da..511b9d0f4 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1731,11 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1737,11 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
@@ -11526,7 +11707,7 @@ index 6e0f9c7da..511b9d0f4 100644
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1688,12 +1824,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1688,12 +1830,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
  			len = vma->vm_end - addr;
  
  		/* only read or write mappings where it is permitted */
@@ -11550,7 +11731,7 @@ index 6e0f9c7da..511b9d0f4 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +1917,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +1923,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
@@ -11559,7 +11740,7 @@ index 6e0f9c7da..511b9d0f4 100644
  		if (ret < 0)
  			ret = len - 1;
  	}
-@@ -1931,3 +2076,23 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+@@ -1931,3 +2082,23 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
  	mmap_write_unlock(oldmm);
  	return 0;
  }

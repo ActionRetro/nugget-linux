@@ -1053,3 +1053,67 @@ Where it was left, with a hardware fault on the bench not ruled out:
   after modem at I: tx 25, rx 113), test/ttycheck.sh (the driver and its
   device nodes), test/spew-run.sh with test/idle.sh (bytes arriving on
   Serial A unasked, the port closed and then open: nothing wrong).
+- Later the same day: the banner is TheOldNet's "SERIAL WIFI MODEM
+  EMULATOR BUILD 04182022" (github.com/ssshake/vintage-computer-wifi-modem),
+  "CONFIGURE SSID AND PASSWORD", then OK: in command mode, not online (so
+  not the auto-connect guess). Capitals echo as capitals, digits as digits:
+  the bytes arrive whole (no top bit set by a fast clock). The firmware
+  (handleCommandMode, command, sendResult): a \r or \n ends the command
+  and isn't echoed; command() starts with Serial.println() and every
+  result is "\r\n" + result + "\r\n" -- ~7 bytes after a Return, where
+  one came (rx:4 for ATI and Return). Its flow control isn't implemented,
+  so the Lisa's RTS and DTR can't hold it back. The Return key gives \r
+  (cops.c KEY_ENTER -> K_ENTER -> fn_enter), and microcom passes it as is
+  (TERMIOS_RAW_INPUT | TERMIOS_RAW_CRNL). Open: why the reply stops after
+  its first byte. Next try: the bytes as they come, without the keyboard
+  -- hush said "bad file descriptor" to exec 3<>/dev/ttyS0, so a small
+  raw mode in userland/modem.c (send a string, print what comes back,
+  escaped) instead. MAME's keyboard can't type into it (natkeyboard's
+  keys come out wrong and repeated on the Lisa: test/keys-run.sh,
+  mame/keys.lua).
+
+## Starting a program (2026-12-01, measured in MAME)
+
+"A command takes ~1.5 s" on the real Lisa. `test/exectime.sh` (ten of
+each, timed with the shell's own read of /proc/uptime) and a sampling
+profiler (`mame/prof.lua`: the PC and SR each frame, mapped to System.map
+and to the romfs's files):
+
+                       before   after
+    true (builtin)     0.08 s   0.08 s
+    nop (empty C)      1.09     0.42
+    busybox true       -        0.53
+    ls /               1.72     0.92
+    cat /proc/uptime   1.44     0.65
+
+`test/spin.c` (18 cycles a turn): a program gets ~70% of 5 MHz, the
+screen's share of RAM taking the rest, so nothing else was eating the CPU.
+
+- The CRNG (drivers/char/random.c): never ready (no cycle counter, few
+  interrupts), so every read of /dev/urandom ran try_to_generate_entropy
+  first -- a few hundred ms on a 68000 -- and uClibc reads 4 bytes as each
+  program starts (its stack guard), with a console warning each time.
+  Under CONFIG_NUGGET it's called ready at boot (nugget_random_ready: the
+  clock, the timer, low memory). Not secure; nothing here pretends to be.
+  The biggest part: an empty program from 1.09 s to 0.43.
+- Relocated ahead (`lisa/prereloc.py`, run by make-lisa.sh on image.bin):
+  on the Lisa a program's code runs in place in the romfs (at __bss_stop)
+  and its data is the new process's first window (0x200020), the same each
+  exec; BusyBox's GOT (2,280 entries) and relocations were a seventh of its
+  start. The script relocates each romfs program's GOT and data for those
+  addresses, puts them in the header's filler ('NgPR', data, code), and
+  fixes the romfs's superblock checksum (init's header is in its first 512
+  bytes). binfmt_flat skips its loops when the addresses match, and puts
+  each pointer back first when they don't (nugget_unrel): `PRERELOC_SKEW=0x20
+  lisa/make-lisa.sh` makes every exec take that way (it ran, at the old
+  speed). The ProFile's apps (copied into the RAM disk, anywhere) relocate
+  as before.
+- binfmt_flat's relocation table read in place after one access_ok (a
+  get_user each was a walk of the windows), and the data's mapping not
+  cleared before it's read over (MAP_UNINITIALIZED, honoured only in exec:
+  mm/nommu.c), the bss and stack cleared after: busybox true 0.71 to 0.66.
+- Left: ~0.4 s an empty program, spread thin -- vfork ~50 ms, the child up
+  to exec ~45, exec ~140, the C library ~40, exit to the parent ~50, the
+  shell's own loop ~85 (a temporary trace, since taken out); the
+  scheduler's and timekeeping's 64-bit arithmetic ~12% of it, memset and
+  memcpy ~13%, alloc_pages_run's walk of every page ~3%.
