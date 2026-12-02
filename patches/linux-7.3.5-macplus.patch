@@ -16,16 +16,19 @@ index 279560add..83cf2199f 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
-index 000000000..47d4f25f2
+index 000000000..0b159891c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/Makefile
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,9 @@
 +obj-y += config.o ints.o early.o fault.o
 +obj-$(CONFIG_INPUT) += keyboard.o
 +obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
 +obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
++obj-$(CONFIG_MACPLUS_SCSI) += scsi.o
++# (the EN/SC probes first: the DaynaPORT probe skips the IDs it found empty)
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
++obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
 index 000000000..38ba86440
@@ -458,6 +461,398 @@ index 000000000..38ba86440
 +{
 +	return mul_u32_u32(jiffies - INITIAL_JIFFIES, NSEC_PER_SEC / HZ);
 +}
+diff --git a/arch/m68k/68000/macplus/dayna.c b/arch/m68k/68000/macplus/dayna.c
+new file mode 100644
+index 000000000..d454ca76d
+--- /dev/null
++++ b/arch/m68k/68000/macplus/dayna.c
+@@ -0,0 +1,386 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * DaynaPORT SCSI/Link Ethernet adapter on the Macintosh Plus (and what
++ * emulates one: BlueSCSI v2's network mode, the Snow emulator).
++ *
++ * Unlike the Asante EN/SC (ensc.c) it speaks ordinary SCSI commands, with
++ * whole frames: see daynaport/PROTOCOL.md in the Nugget Linux tree.
++ *
++ *  - Found by INQUIRY: vendor "Dayna", product "SCSI/Link". Its Ethernet
++ *    address: the first 6 of the 18 bytes of command 0x09.
++ *  - 0x0E enables it (CDB byte 5 bit 7) and disables it.
++ *  - READ(6) 08 00 00 05 F4 C0: what it has received, as [6-byte header:
++ *    length (with the 4-byte CRC) and flags][frame + CRC], one or more,
++ *    or a header of length 0 with nothing.
++ *  - WRITE(6) 0A 00 00 LL LL 80: a frame, as [4-byte header: its length]
++ *    [the frame][4-byte header of length 0].
++ *
++ * It never interrupts and never disconnects: it's polled, as the EN/SC is,
++ * from one worker. The 5380 is driven directly (scsi.c), headers by
++ * REQ/ACK, frames by pseudo-DMA. All SCSI work is in process context (the
++ * worker, open and stop, the probe), under mac_scsi_lock(), a mutex:
++ * start_xmit (softirq) only hands the frame to the worker.
++ */
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/delay.h>
++#include <linux/jiffies.h>
++#include <linux/netdevice.h>
++#include <linux/etherdevice.h>
++#include <linux/skbuff.h>
++#include <linux/workqueue.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <asm/macplus_scsi.h>
++
++extern void (*macplus_vbl_hook)(void);	/* config.c */
++
++#define DAYNA_OP_READ	0x08
++#define DAYNA_OP_STATS	0x09	/* Ethernet address, then 3 counters */
++#define DAYNA_OP_WRITE	0x0a
++#define DAYNA_OP_ENABLE	0x0e
++
++/* READ's allocation length, as Dayna's own driver: the largest frame with
++ * its CRC and header (more may come: Snow sends up to 8 packets a READ) */
++#define DAYNA_READ_LEN	1524
++#define DAYNA_RX_MAX	(ETH_FRAME_LEN + ETH_FCS_LEN)	/* 1518 */
++
++struct dayna {
++	struct net_device *dev;
++	struct delayed_work work;
++	spinlock_t lock;
++	struct sk_buff *tx_skb;		/* to send (the worker sends it) */
++	bool up;
++	unsigned int resets;		/* mac_scsi_resets when last enabled */
++	unsigned long hot_until;	/* traffic lately: checked each frame */
++};
++
++static int dayna_id = -1;
++
++/* After CHECK CONDITION: its sense, read (and dropped), so that the next
++ * command goes clean */
++static void dayna_sense(void)
++{
++	static const u8 rs[6] = { 0x03, 0, 0, 0, 18, 0 };	/* REQUEST SENSE */
++	u8 sense[18];
++
++	mac_scsi_cmd(dayna_id, rs, 6, sense, sizeof(sense), false, NULL);
++}
++
++/* A command with up to len bytes of data in or out: its status, or an error */
++static int dayna_cmd(const u8 *cdb, u8 *buf, int len, bool out)
++{
++	int st = mac_scsi_cmd(dayna_id, cdb, 6, buf, len, out, NULL);
++
++	if (st == SAM_CHECK)
++		dayna_sense();
++	return st;
++}
++
++static int dayna_enable(struct dayna *d, bool on)
++{
++	const u8 cdb[6] = { DAYNA_OP_ENABLE, 0, 0, 0, 0, on ? 0x80 : 0 };
++	int st;
++
++	d->resets = mac_scsi_resets;
++	st = dayna_cmd(cdb, NULL, 0, false);
++	if (st == SAM_CHECK)		/* (once more, after its sense) */
++		st = dayna_cmd(cdb, NULL, 0, false);
++	return st;
++}
++
++/*
++ * One READ: every packet it brings, to the network stack. The number of
++ * frames, or an error (the bus reset).
++ */
++static int dayna_receive(struct dayna *d)
++{
++	static const u8 cdb[6] = { DAYNA_OP_READ, 0, 0,
++		DAYNA_READ_LEN >> 8, DAYNA_READ_LEN & 0xff, 0xc0 };
++	struct net_device *dev = d->dev;
++	int err, ph, frames = 0;
++
++	err = mac_scsi_select(dayna_id);
++	if (err)
++		return err;
++	err = mac_scsi_pio((u8 *)cdb, 6, PH_COMMAND);
++	if (err)
++		goto bad;
++	/* packets while it stays in DATA IN (rather than trust the "more"
++	 * flag: see PROTOCOL.md), then the status */
++	for (;;) {
++		struct sk_buff *skb;
++		u8 hdr[6];
++		int len;
++
++		ph = mac_scsi_req(1000000);
++		if (ph < 0) {
++			err = ph;
++			goto bad;
++		}
++		if (ph != PH_DATA_IN)
++			break;
++		err = mac_scsi_pio(hdr, 6, PH_DATA_IN);
++		if (err)
++			goto bad;
++		len = hdr[0] << 8 | hdr[1];
++		if (!len)
++			continue;		/* nothing (the status comes next) */
++		if (len < ETH_HLEN + ETH_FCS_LEN || len > DAYNA_RX_MAX) {
++			netdev_warn(dev, "a packet of %d bytes?\n", len);
++			dev->stats.rx_errors++;
++			err = -EIO;
++			goto bad;
++		}
++		skb = netdev_alloc_skb(dev, len + NET_IP_ALIGN);
++		if (!skb) {
++			/* (the rest of this READ dropped: mac_scsi_finish
++			 * takes its bytes) */
++			dev->stats.rx_dropped++;
++			break;
++		}
++		skb_reserve(skb, NET_IP_ALIGN);
++		err = mac_scsi_pdma(skb_put(skb, len), len, false);
++		if (err) {
++			dev_kfree_skb(skb);
++			goto bad;
++		}
++		skb_trim(skb, len - ETH_FCS_LEN);
++		skb->protocol = eth_type_trans(skb, dev);
++		dev->stats.rx_packets++;
++		dev->stats.rx_bytes += skb->len;
++		netif_rx(skb);
++		frames++;
++	}
++	err = mac_scsi_finish();
++	if (err < 0)
++		return err;
++	if (err == SAM_CHECK)
++		dayna_sense();
++	return frames;
++bad:
++	mac_scsi_reset();
++	return err;
++}
++
++static int dayna_transmit(struct dayna *d, struct sk_buff *skb)
++{
++	static const u8 zeros[ETH_ZLEN];
++	int len = max_t(int, skb->len, ETH_ZLEN), err;
++	u8 cdb[6] = { DAYNA_OP_WRITE, 0, 0, len >> 8, len & 0xff, 0x80 };
++	u8 hdr[4] = { len >> 8, len & 0xff, 0, 0 };
++
++	err = mac_scsi_select(dayna_id);
++	if (err)
++		return err;
++	err = mac_scsi_pio(cdb, 6, PH_COMMAND);
++	if (!err)
++		err = mac_scsi_pio(hdr, 4, PH_DATA_OUT);
++	if (!err)
++		err = mac_scsi_pdma(skb->data, skb->len, true);
++	if (!err && skb->len < ETH_ZLEN)
++		err = mac_scsi_pdma((u8 *)zeros, ETH_ZLEN - skb->len, true);
++	if (!err)			/* the end: a header of length 0 */
++		err = mac_scsi_pio((u8 *)zeros, 4, PH_DATA_OUT);
++	if (err) {
++		mac_scsi_reset();
++		return err;
++	}
++	err = mac_scsi_finish();
++	if (err == SAM_GOOD)
++		d->dev->stats.tx_bytes += len;
++	else if (err == SAM_CHECK)
++		dayna_sense();
++	return err;
++}
++
++static void dayna_tx_done(struct dayna *d, int st)
++{
++	if (st == SAM_GOOD)
++		d->dev->stats.tx_packets++;
++	else
++		d->dev->stats.tx_errors++;
++}
++
++static void dayna_work(struct work_struct *w)
++{
++	struct dayna *d = container_of(w, struct dayna, work.work);
++	struct sk_buff *skb;
++	int got, i;
++	bool busy = false;
++
++	if (!d->up)
++		return;
++	mac_scsi_lock();
++	/* (a bus reset, anyone's, may have disabled it) */
++	if (d->resets != mac_scsi_resets)
++		dayna_enable(d, true);
++
++	spin_lock_bh(&d->lock);
++	skb = d->tx_skb;
++	d->tx_skb = NULL;
++	spin_unlock_bh(&d->lock);
++	if (skb) {
++		dayna_tx_done(d, dayna_transmit(d, skb));
++		dev_consume_skb_any(skb);
++		netif_wake_queue(d->dev);
++		busy = true;
++	}
++
++	/* what's come in: again at once while frames keep coming (a few
++	 * READs: the queue's other work gets its turn) */
++	for (i = 0; i < 4; i++) {
++		got = dayna_receive(d);
++		if (got <= 0)
++			break;
++		busy = true;
++	}
++	/*
++	 * Just sent and nothing back yet: the answer is usually a millisecond
++	 * or two behind, and a tick (40 ms) was most of a ping's time. Ask
++	 * again for ~20 ms at most (as the EN/SC driver does).
++	 */
++	if (skb && got == 0) {
++		for (i = 0; i < 40; i++) {
++			udelay(500);
++			if (dayna_receive(d) != 0)
++				break;
++		}
++	}
++	mac_scsi_unlock();
++	if (busy)
++		d->hot_until = jiffies + HZ / 2;
++	/* every tick; at once again while frames keep coming (and, with
++	 * traffic lately, at each vertical blank: dayna_vbl) */
++	schedule_delayed_work(&d->work, busy && !skb ? 0 : 1);
++}
++
++/* the vertical blank: with traffic in the last half second, look now
++ * rather than at the next tick (see ensc_vbl) */
++static struct dayna *dayna_vbl_dev;
++
++static void dayna_vbl(void)
++{
++	struct dayna *d = dayna_vbl_dev;
++
++	if (d && d->up && time_before(jiffies, d->hot_until))
++		mod_delayed_work(system_percpu_wq, &d->work, 0);
++}
++
++static netdev_tx_t dayna_start_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++
++	spin_lock(&d->lock);
++	if (d->tx_skb) {		/* (the queue is stopped: shouldn't be) */
++		spin_unlock(&d->lock);
++		return NETDEV_TX_BUSY;
++	}
++	d->tx_skb = skb;
++	spin_unlock(&d->lock);
++	netif_stop_queue(dev);
++	mod_delayed_work(system_percpu_wq, &d->work, 0);
++	return NETDEV_TX_OK;
++}
++
++static int dayna_open(struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++	int st;
++
++	mac_scsi_lock();
++	st = dayna_enable(d, true);
++	mac_scsi_unlock();
++	if (st)
++		netdev_warn(dev, "enabling it: %d\n", st);
++	d->up = true;
++	netif_start_queue(dev);
++	dayna_vbl_dev = d;
++	if (!macplus_vbl_hook)
++		macplus_vbl_hook = dayna_vbl;
++	schedule_delayed_work(&d->work, 0);
++	return 0;
++}
++
++static int dayna_stop(struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++
++	netif_stop_queue(dev);
++	d->up = false;
++	if (macplus_vbl_hook == dayna_vbl)
++		macplus_vbl_hook = NULL;
++	dayna_vbl_dev = NULL;
++	cancel_delayed_work_sync(&d->work);
++	mac_scsi_lock();
++	dayna_enable(d, false);
++	mac_scsi_unlock();
++	if (d->tx_skb) {
++		dev_kfree_skb(d->tx_skb);
++		d->tx_skb = NULL;
++	}
++	return 0;
++}
++
++static const struct net_device_ops dayna_ops = {
++	.ndo_open		= dayna_open,
++	.ndo_stop		= dayna_stop,
++	.ndo_start_xmit		= dayna_start_xmit,
++	.ndo_validate_addr	= eth_validate_addr,
++};
++
++/* ---- finding it ---- */
++
++static int __init dayna_probe(void)
++{
++	static const u8 inq[6] = { 0x12, 0, 0, 0, 36, 0 };	/* INQUIRY */
++	static const u8 stats[6] = { DAYNA_OP_STATS, 0, 0, 0, 18, 0 };
++	struct net_device *dev;
++	struct dayna *d;
++	u8 buf[36];
++	int id, got, st;
++
++	mac_scsi_lock();
++	for (id = 6; id >= 0; id--) {
++		memset(buf, 0, sizeof(buf));
++		st = mac_scsi_cmd(id, inq, 6, buf, sizeof(buf), false, &got);
++		if (st < 0 || got < 32)
++			continue;
++		pr_debug("dayna: SCSI ID %d: type %02x, \"%.8s\" \"%.16s\"\n",
++			 id, buf[0], buf + 8, buf + 16);
++		if (!memcmp(buf + 8, "Dayna", 5) && !memcmp(buf + 16, "SCSI/Link", 9))
++			break;
++	}
++	if (id < 0) {
++		mac_scsi_unlock();
++		pr_info("dayna: no DaynaPORT on the SCSI bus\n");
++		return -ENODEV;
++	}
++	dayna_id = id;
++	memset(buf, 0, sizeof(buf));
++	st = dayna_cmd(stats, buf, 18, false);
++	mac_scsi_unlock();
++
++	dev = alloc_etherdev(sizeof(struct dayna));
++	if (!dev)
++		return -ENOMEM;
++	d = netdev_priv(dev);
++	d->dev = dev;
++	spin_lock_init(&d->lock);
++	INIT_DELAYED_WORK(&d->work, dayna_work);
++	if (st == SAM_GOOD && is_valid_ether_addr(buf))
++		eth_hw_addr_set(dev, buf);
++	else {
++		eth_hw_addr_random(dev);
++		pr_warn("dayna: no Ethernet address from it (%d): a random local one\n", st);
++	}
++	dev->netdev_ops = &dayna_ops;
++	dev->watchdog_timeo = 2 * HZ;
++	if (register_netdev(dev)) {
++		free_netdev(dev);
++		return -EIO;
++	}
++	netdev_info(dev, "DaynaPORT SCSI/Link at SCSI ID %d, %pM\n", id, dev->dev_addr);
++	return 0;
++}
++late_initcall(dayna_probe);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
 index 000000000..2831336fc
@@ -677,10 +1072,10 @@ index 000000000..2831336fc
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..1ad4cb45a
+index 000000000..372412c7e
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,925 @@
+@@ -0,0 +1,700 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -702,8 +1097,8 @@ index 000000000..1ad4cb45a
 + *    0xE0: out. The bytes go by the 5380's pseudo-DMA, a byte each DRQ.
 + *  - Buffer memory: pages 0x00-0x0b transmit, 0x0c-0x7f the receive ring.
 + *
-+ * The 5380 is driven here directly, not through a SCSI layer (which this
-+ * machine has no memory for). The adapter is found at boot by a standard
++ * The 5380 is driven directly (scsi.c), not through a SCSI layer (which
++ * this machine has no memory for). The adapter is found at boot by a standard
 + * READ(6) of block 0 on each ID, which it answers with its identity and
 + * Ethernet address. All its SCSI work is done in one worker, in process
 + * context: the 8390 polled every tick, packets sent from there too.
@@ -719,226 +1114,19 @@ index 000000000..1ad4cb45a
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
 +
++#include <asm/macplus_scsi.h>
++
 +/* config.c: called at each vertical blank (asm/macplus.h; not included
 + * here, its register names would clash with the 8390's) */
 +extern void (*macplus_vbl_hook)(void);
 +
-+/* ---- the NCR 5380 (reads at 0x580000 + 16n, writes one byte up) ---- */
-+
-+#define S_RD(r)		(*(volatile u8 *)(0x580000 + ((r) << 4)))
-+#define S_WR(r)		(*(volatile u8 *)(0x580001 + ((r) << 4)))
-+#define DACK_RD		(*(volatile u8 *)0x580200)	/* pseudo-DMA */
-+#define DACK_WR		(*(volatile u8 *)0x580201)
-+
-+/* registers: reads */
-+#define R_CSD	0	/* current SCSI data */
-+#define R_ICR	1
-+#define R_MR	2
-+#define R_TCR	3
-+#define R_CSB	4	/* current SCSI bus status */
-+#define R_BSR	5	/* bus and status */
-+/* writes */
-+#define W_ODR	0	/* output data */
-+#define W_ICR	1
-+#define W_MR	2
-+#define W_TCR	3
-+#define W_SER	4	/* select enable */
-+#define W_SDS	5	/* start DMA send */
-+#define W_SDIR	7	/* start DMA initiator receive */
-+
-+#define ICR_DBUS 0x01
-+#define ICR_SEL	0x04
-+#define ICR_BSY	0x08
-+#define ICR_ACK	0x10
-+#define ICR_LA	0x20	/* (read) lost arbitration */
-+#define ICR_AIP	0x40	/* (read) arbitration in progress */
-+#define ICR_RST	0x80
-+#define MR_ARB	0x01
-+#define MR_DMA	0x02
-+#define TCR_IO	0x01
-+#define TCR_CD	0x02
-+#define CSB_BSY	0x40
-+#define CSB_REQ	0x20
-+#define CSB_SEL	0x02
-+#define CSB_PHASE 0x1c	/* MSG, C/D, I/O */
-+#define BSR_DRQ	0x40
-+
-+#define HOST_ID	7
-+
-+/* Spin until (reg & mask) == want, about 'us' microseconds at most */
-+static int wait5380(int reg, u8 mask, u8 want, unsigned long us)
-+{
-+	unsigned long n = us / 2 + 1;	/* (a pass is a couple of us) */
-+
-+	while (n--) {
-+		if ((S_RD(reg) & mask) == want)
-+			return 0;
-+		udelay(1);
-+	}
-+	return -ETIMEDOUT;
-+}
-+
-+static void bus_release(void)
-+{
-+	S_WR(W_ICR) = 0;
-+	S_WR(W_MR) = 0;
-+	S_WR(W_TCR) = 0;
-+	S_WR(W_ODR) = 0;
-+}
-+
-+/* A bus the adapter (or something) never let go: reset it */
-+static void bus_reset(void)
-+{
-+	S_WR(W_ICR) = ICR_RST;
-+	udelay(30);
-+	S_WR(W_ICR) = 0;
-+	mdelay(250);		/* targets come back from a reset */
-+}
-+
-+/* the longest the adapter has held the bus after a transaction (us, roughly) */
-+static unsigned long busy_max;
-+
-+/* The bus free: Asante's driver waits up to a second for it (the EN/SC
-+ * can hold it a while after a transfer), then resets it */
-+static void wait_bus_free(void)
-+{
-+	unsigned long n;
-+
-+	for (n = 0; n < 500000; n++) {
-+		if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL))) {
-+			if (n * 2 > busy_max)
-+				busy_max = n * 2;
-+			return;
-+		}
-+		udelay(1);
-+	}
-+	pr_warn("ensc: the SCSI bus stays busy: resetting it\n");
-+	bus_reset();
-+}
-+
-+/* Arbitrate, then select 'id' (without attention). 0, or an error. */
-+static int arb_select(int id)
-+{
-+	int tries;
-+
-+	for (tries = 0; ; tries++) {
-+		wait_bus_free();
-+		S_WR(W_ODR) = 0x80;		/* host ID 7 */
-+		S_WR(W_MR) = 0;
-+		S_WR(W_MR) = MR_ARB;
-+		if (wait5380(R_ICR, ICR_AIP, ICR_AIP, 100) == 0) {
-+			udelay(3);		/* arbitration delay */
-+			if (!(S_RD(R_ICR) & ICR_LA))
-+				break;
-+		}
-+		S_WR(W_MR) = 0;
-+		if (tries > 20)
-+			return -EBUSY;
-+		udelay(50);
-+	}
-+	/* select (as Asante's Plus code) */
-+	S_WR(W_TCR) = 0;
-+	S_WR(W_ICR) = ICR_BSY | ICR_SEL;
-+	S_WR(W_ODR) = 0x80 | (1 << id);
-+	S_WR(W_ICR) = ICR_BSY | ICR_SEL | ICR_DBUS;
-+	S_WR(W_MR) = 0;
-+	S_WR(W_SER) = 0;
-+	S_WR(W_ICR) = ICR_SEL | ICR_DBUS;
-+	if (wait5380(R_CSB, CSB_BSY, CSB_BSY, 250000)) {	/* selection timeout */
-+		bus_release();
-+		return -ENODEV;
-+	}
-+	S_WR(W_ICR) = 0;
-+	return 0;
-+}
-+
-+/* One byte out with REQ/ACK: the target has asserted REQ */
-+static int byte_out(u8 b)
-+{
-+	S_WR(W_ODR) = b;
-+	S_WR(W_ICR) = ICR_DBUS;
-+	S_WR(W_ICR) = ICR_DBUS | ICR_ACK;
-+	if (wait5380(R_CSB, CSB_REQ, 0, 100000))
-+		return -ETIMEDOUT;
-+	S_WR(W_ICR) = 0;
-+	return 0;
-+}
-+
-+static int byte_in(u8 *b)
-+{
-+	*b = S_RD(R_CSD);
-+	S_WR(W_ICR) = ICR_ACK;
-+	if (wait5380(R_CSB, CSB_REQ, 0, 100000))
-+		return -ETIMEDOUT;
-+	S_WR(W_ICR) = 0;
-+	return 0;
-+}
-+
-+/*
-+ * A standard SCSI command, every phase by hand (for the probe): the CDB
-+ * out, up to len bytes of data in, the status and message. The status,
-+ * or an error. *got: data bytes read.
-+ */
-+static int scsi_cmd(int id, const u8 *cdb, int clen, u8 *buf, int len, int *got)
-+{
-+	int ci = 0, n = 0, status = -EIO, r;
-+	unsigned long end = jiffies + 2 * HZ;
-+	u8 b;
-+
-+	r = arb_select(id);
-+	if (r)
-+		return r;
-+	for (;;) {
-+		u8 csb;
-+
-+		/* REQ, or the target gone (bus free: done) */
-+		for (;;) {
-+			csb = S_RD(R_CSB);
-+			if (!(csb & CSB_BSY) || (csb & CSB_REQ))
-+				break;
-+			if (time_after(jiffies, end)) {
-+				bus_reset();
-+				return -ETIMEDOUT;
-+			}
-+			cpu_relax();
-+		}
-+		if (!(csb & CSB_BSY))
-+			break;
-+		S_WR(W_TCR) = (csb & CSB_PHASE) >> 2;	/* MSG C/D I/O */
-+		switch ((csb & CSB_PHASE) >> 2) {
-+		case 0:				/* data out: nothing to send */
-+			r = byte_out(0);
-+			break;
-+		case TCR_IO:			/* data in */
-+			r = byte_in(&b);
-+			if (n < len)
-+				buf[n++] = b;
-+			break;
-+		case TCR_CD:			/* command */
-+			r = byte_out(ci < clen ? cdb[ci++] : 0);
-+			break;
-+		case TCR_CD | TCR_IO:		/* status */
-+			r = byte_in(&b);
-+			status = b;
-+			break;
-+		case 4 | TCR_CD:		/* message out: a no-op */
-+			r = byte_out(0x08);
-+			break;
-+		case 4 | TCR_CD | TCR_IO:	/* message in (0: command complete) */
-+			r = byte_in(&b);
-+			break;
-+		default:
-+			r = -EIO;
-+		}
-+		if (r) {
-+			bus_reset();
-+			return r;
-+		}
-+	}
-+	bus_release();
-+	*got = n;
-+	return status;
-+}
++/* the 5380 primitives (scsi.c), under the names this driver had for them */
++#define wait5380	mac_scsi_wait
++#define bus_release	mac_scsi_release
++#define bus_reset	mac_scsi_reset
++#define arb_select	mac_scsi_select
++#define byte_out	mac_scsi_byte_out
++#define byte_in		mac_scsi_byte_in
 +
 +/* ---- the adapter's transactions ---- */
 +
@@ -1058,40 +1246,12 @@ index 000000000..1ad4cb45a
 +	S_WR(W_TCR) = TCR_CD;
 +	if (byte_out(out ? 0xe0 : 0xe8))
 +		goto bad;
-+	if (out) {
-+		S_WR(W_TCR) = 0;
-+		S_WR(W_MR) = MR_DMA;
-+		S_WR(W_ICR) = ICR_DBUS;
-+		S_WR(W_SDS) = 0;
-+	} else {
-+		S_WR(W_TCR) = TCR_IO;
-+		S_WR(W_MR) = MR_DMA;
-+		S_WR(W_SDIR) = 0;
-+	}
-+	/* (the bytes with interrupts on: the handshake waits for us) */
 +	local_irq_restore(flags);
-+	while (n--) {
-+		if (wait5380(R_BSR, BSR_DRQ, BSR_DRQ, 100000)) {
-+			local_irq_save(flags);
-+			goto bad;
-+		}
-+		if (out)
-+			DACK_WR = *p++;
-+		else
-+			*p++ = DACK_RD;
++	err = mac_scsi_pdma(p, n, out);
++	if (err) {
++		local_irq_save(flags);
++		goto bad;
 +	}
-+	/* out: the last byte goes on its handshake after the loop -- DRQ
-+	 * again (the chip wants another) says it has (or the target's gone) */
-+	if (out) {
-+		unsigned long k = 5000;
-+
-+		while (k-- && !(S_RD(R_BSR) & BSR_DRQ) && (S_RD(R_CSB) & CSB_BSY))
-+			udelay(1);
-+	}
-+	local_irq_save(flags);
-+	S_WR(W_MR) = 0;
-+	S_WR(W_ICR) = 0;
-+	local_irq_restore(flags);
 +	ensc_drain(out);
 +	bus_release();
 +	return 0;
@@ -1294,6 +1454,7 @@ index 000000000..1ad4cb45a
 +
 +	if (!e->up)
 +		return;
++	mac_scsi_lock();
 +	isr = rreg(ISR);
 +	if (isr & ISR_OVW) {
 +		netdev_warn(e->dev, "receive ring overflow: resetting\n");
@@ -1354,6 +1515,7 @@ index 000000000..1ad4cb45a
 +			udelay(300);
 +		}
 +	}
++	mac_scsi_unlock();
 +	if (busy)
 +		e->hot_until = jiffies + HZ / 2;
 +	/* every tick; at once again while packets keep coming (and, with
@@ -1374,7 +1536,7 @@ index 000000000..1ad4cb45a
 +	struct ensc *e = ensc_vbl_dev;
 +
 +	if (e && e->up && time_before(jiffies, e->hot_until))
-+		mod_delayed_work(system_wq, &e->work, 0);
++		mod_delayed_work(system_percpu_wq, &e->work, 0);
 +}
 +
 +static netdev_tx_t ensc_start_xmit(struct sk_buff *skb, struct net_device *dev)
@@ -1389,7 +1551,7 @@ index 000000000..1ad4cb45a
 +	e->tx_skb = skb;
 +	spin_unlock(&e->lock);
 +	netif_stop_queue(dev);
-+	mod_delayed_work(system_wq, &e->work, 0);
++	mod_delayed_work(system_percpu_wq, &e->work, 0);
 +	return NETDEV_TX_OK;
 +}
 +
@@ -1397,11 +1559,14 @@ index 000000000..1ad4cb45a
 +{
 +	struct ensc *e = netdev_priv(dev);
 +
++	mac_scsi_lock();
 +	ensc_chip_init(e);
++	mac_scsi_unlock();
 +	e->up = true;
 +	netif_start_queue(dev);
 +	ensc_vbl_dev = e;
-+	macplus_vbl_hook = ensc_vbl;
++	if (!macplus_vbl_hook)
++		macplus_vbl_hook = ensc_vbl;
 +	schedule_delayed_work(&e->work, 0);
 +	return 0;
 +}
@@ -1412,10 +1577,13 @@ index 000000000..1ad4cb45a
 +
 +	netif_stop_queue(dev);
 +	e->up = false;
-+	macplus_vbl_hook = NULL;
++	if (macplus_vbl_hook == ensc_vbl)
++		macplus_vbl_hook = NULL;
 +	ensc_vbl_dev = NULL;
 +	cancel_delayed_work_sync(&e->work);
++	mac_scsi_lock();
 +	wreg(CR, CR_STP | CR_RD2);
++	mac_scsi_unlock();
 +	if (e->tx_skb) {
 +		dev_kfree_skb(e->tx_skb);
 +		e->tx_skb = NULL;
@@ -1493,6 +1661,7 @@ index 000000000..1ad4cb45a
 +	blk = kmalloc(512, GFP_KERNEL);
 +	if (!blk)
 +		return -ENOMEM;
++	mac_scsi_lock();
 +	bus_release();
 +	/* a SCSI bus reset first, as Asante's driver and INIT do (SCSIReset):
 +	 * the EN/SC may answer block 0 with its identity only after one */
@@ -1502,7 +1671,7 @@ index 000000000..1ad4cb45a
 +
 +		inq_ok = true;
 +		memset(blk, 0, 512);
-+		st = scsi_cmd(id, read0, 6, blk, 512, &got);
++		st = mac_scsi_cmd(id, read0, 6, blk, 512, false, &got);
 +		if (st == -ENODEV)
 +			continue;
 +		pr_debug("ensc: SCSI ID %d answers (status %d, %d bytes)\n", id, st, got);
@@ -1535,7 +1704,7 @@ index 000000000..1ad4cb45a
 +				}
 +			}
 +			memset(iq, 0, sizeof(iq));
-+			r = scsi_cmd(id, inq, 6, iq, 36, &gi);
++			r = mac_scsi_cmd(id, inq, 6, iq, 36, false, &gi);
 +			inq_ok = r >= 0;
 +			if (r >= 0)
 +				pr_debug("ensc: INQUIRY: type %02x, \"%.8s\" \"%.16s\" \"%.4s\" (%d bytes)\n",
@@ -1568,6 +1737,7 @@ index 000000000..1ad4cb45a
 +			!memcmp(blk + 0x180 + shift, "ENSC-02", 7) ? 2 : 1;
 +		break;
 +	}
++	mac_scsi_unlock();
 +	if (id < 0) {
 +		kfree(blk);
 +		pr_info("ensc: no Asante EN/SC on the SCSI bus\n");
@@ -1602,7 +1772,7 @@ index 000000000..1ad4cb45a
 +	}
 +	netdev_info(dev, "Asante EN/SC%s at SCSI ID %d, %pM\n",
 +		    model == 2 ? " (ENSC-02)" : "", id, dev->dev_addr);
-+	pr_debug("ensc: it held the bus up to %lu us after a transaction\n", busy_max);
++	pr_debug("ensc: it held the bus up to %lu us after a transaction\n", mac_scsi_busy_max);
 +	return 0;
 +}
 +late_initcall(ensc_probe);
@@ -4177,6 +4347,319 @@ index 000000000..d239981cd
 +	return 0;
 +}
 +device_initcall(macplus_prof_init);
+diff --git a/arch/m68k/68000/macplus/scsi.c b/arch/m68k/68000/macplus/scsi.c
+new file mode 100644
+index 000000000..ffe4a30bd
+--- /dev/null
++++ b/arch/m68k/68000/macplus/scsi.c
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Mac Plus's NCR 5380 SCSI controller, driven directly: arbitration,
++ * selection, REQ/ACK and pseudo-DMA transfers, and whole commands, for the
++ * drivers of SCSI devices (the Asante EN/SC, ensc.c; the DaynaPORT,
++ * dayna.c). See asm/macplus_scsi.h.
++ *
++ * The Plus has no SCSI interrupt or DMA: everything here polls. The 5380's
++ * pseudo-DMA (DACK, at 0x580200) still saves the REQ/ACK handshake per
++ * byte: the chip does it, the CPU waits for DRQ and moves the byte.
++ */
++#include <linux/kernel.h>
++#include <linux/delay.h>
++#include <linux/mutex.h>
++#include <linux/irqflags.h>
++#include <linux/printk.h>
++#include <asm/macplus_scsi.h>
++
++static DEFINE_MUTEX(mac_scsi_mutex);
++unsigned int mac_scsi_resets;
++unsigned long mac_scsi_busy_max;
++
++void mac_scsi_lock(void)
++{
++	mutex_lock(&mac_scsi_mutex);
++}
++
++void mac_scsi_unlock(void)
++{
++	mutex_unlock(&mac_scsi_mutex);
++}
++
++int mac_scsi_wait(int reg, u8 mask, u8 want, unsigned long us)
++{
++	unsigned long n = us / 2 + 1;	/* (a pass is a couple of us) */
++
++	while (n--) {
++		if ((S_RD(reg) & mask) == want)
++			return 0;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++void mac_scsi_release(void)
++{
++	S_WR(W_ICR) = 0;
++	S_WR(W_MR) = 0;
++	S_WR(W_TCR) = 0;
++	S_WR(W_ODR) = 0;
++}
++
++/* A bus a target (or something) never let go, or left in a muddle: reset it */
++void mac_scsi_reset(void)
++{
++	S_WR(W_MR) = 0;
++	S_WR(W_ICR) = ICR_RST;
++	udelay(30);
++	S_WR(W_ICR) = 0;
++	mac_scsi_resets++;
++	mdelay(250);		/* targets come back from a reset */
++}
++
++/* The bus free: Asante's driver waits up to a second for it (the EN/SC
++ * can hold it a while after a transfer), then resets it */
++static void wait_bus_free(void)
++{
++	unsigned long n;
++
++	for (n = 0; n < 500000; n++) {
++		if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL))) {
++			if (n * 2 > mac_scsi_busy_max)
++				mac_scsi_busy_max = n * 2;
++			return;
++		}
++		udelay(1);
++	}
++	pr_warn("scsi: the bus stays busy: resetting it\n");
++	mac_scsi_reset();
++}
++
++int mac_scsi_select(int id)
++{
++	unsigned long flags;
++	int tries;
++
++	/* (arbitration and selection have bus timings to keep: no
++	 * interrupts until the target is being selected) */
++	local_irq_save(flags);
++	for (tries = 0; ; tries++) {
++		wait_bus_free();
++		S_WR(W_ODR) = 1 << MAC_SCSI_HOST_ID;
++		S_WR(W_MR) = 0;
++		S_WR(W_MR) = MR_ARB;
++		if (mac_scsi_wait(R_ICR, ICR_AIP, ICR_AIP, 100) == 0) {
++			udelay(3);		/* arbitration delay */
++			if (!(S_RD(R_ICR) & ICR_LA))
++				break;
++		}
++		S_WR(W_MR) = 0;
++		if (tries > 20) {
++			local_irq_restore(flags);
++			return -EBUSY;
++		}
++		udelay(50);
++	}
++	/* select (as Asante's Plus code) */
++	S_WR(W_TCR) = 0;
++	S_WR(W_ICR) = ICR_BSY | ICR_SEL;
++	S_WR(W_ODR) = (1 << MAC_SCSI_HOST_ID) | (1 << id);
++	S_WR(W_ICR) = ICR_BSY | ICR_SEL | ICR_DBUS;
++	S_WR(W_MR) = 0;
++	S_WR(W_SER) = 0;
++	S_WR(W_ICR) = ICR_SEL | ICR_DBUS;
++	local_irq_restore(flags);
++	if (mac_scsi_wait(R_CSB, CSB_BSY, CSB_BSY, 250000)) {	/* selection timeout */
++		mac_scsi_release();
++		return -ENODEV;
++	}
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++int mac_scsi_byte_out(u8 b)
++{
++	S_WR(W_ODR) = b;
++	S_WR(W_ICR) = ICR_DBUS;
++	S_WR(W_ICR) = ICR_DBUS | ICR_ACK;
++	if (mac_scsi_wait(R_CSB, CSB_REQ, 0, 100000))
++		return -ETIMEDOUT;
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++int mac_scsi_byte_in(u8 *b)
++{
++	*b = S_RD(R_CSD);
++	S_WR(W_ICR) = ICR_ACK;
++	if (mac_scsi_wait(R_CSB, CSB_REQ, 0, 100000))
++		return -ETIMEDOUT;
++	S_WR(W_ICR) = 0;
++	return 0;
++}
++
++int mac_scsi_req(unsigned long us)
++{
++	unsigned long n = us / 2 + 1;
++
++	while (n--) {
++		u8 csb = S_RD(R_CSB);
++
++		if (!(csb & CSB_BSY))
++			return -ENODEV;
++		if (csb & CSB_REQ)
++			return (csb & CSB_PHASE) >> 2;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++int mac_scsi_pio(u8 *p, int n, int phase)
++{
++	int r;
++
++	while (n--) {
++		r = mac_scsi_req(100000);
++		if (r < 0)
++			return r;
++		if (r != phase)
++			return -EIO;
++		S_WR(W_TCR) = phase;
++		r = phase & TCR_IO ? mac_scsi_byte_in(p) : mac_scsi_byte_out(*p);
++		if (r)
++			return r;
++		p++;
++	}
++	return 0;
++}
++
++/* DRQ; or the target in another phase, or gone (-EIO); about 100 ms at most */
++static int pdma_wait(void)
++{
++	unsigned long n = 50000;
++
++	while (n--) {
++		u8 csb;
++
++		if (S_RD(R_BSR) & BSR_DRQ)
++			return 0;
++		csb = S_RD(R_CSB);
++		if (!(csb & CSB_BSY) ||
++		    ((csb & CSB_REQ) && !(S_RD(R_BSR) & (BSR_PM | BSR_DRQ))))
++			return -EIO;
++		udelay(1);
++	}
++	return -ETIMEDOUT;
++}
++
++int mac_scsi_pdma(u8 *p, int n, bool out)
++{
++	unsigned long flags;
++	int err = 0;
++
++	local_irq_save(flags);
++	if (out) {
++		S_WR(W_TCR) = PH_DATA_OUT;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_ICR) = ICR_DBUS;
++		S_WR(W_SDS) = 0;
++	} else {
++		S_WR(W_TCR) = PH_DATA_IN;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_SDIR) = 0;
++	}
++	/* (the bytes with interrupts on: the handshake waits for us) */
++	local_irq_restore(flags);
++	while (n) {
++		if (!(S_RD(R_BSR) & BSR_DRQ)) {
++			err = pdma_wait();
++			if (err)
++				goto stop;
++		}
++		if (out)
++			DACK_WR = *p++;
++		else
++			*p++ = DACK_RD;
++		n--;
++	}
++	/* out: the last byte goes on its handshake after the loop -- DRQ
++	 * again (the chip wants another) says it has (or the target's gone,
++	 * or moved on to another phase) */
++	if (out) {
++		unsigned long k = 5000;
++
++		while (k-- && !(S_RD(R_BSR) & BSR_DRQ) && (S_RD(R_CSB) & CSB_BSY) &&
++		       (S_RD(R_BSR) & BSR_PM))
++			udelay(1);
++	}
++stop:
++	local_irq_save(flags);
++	S_WR(W_MR) = 0;
++	S_WR(W_ICR) = 0;
++	local_irq_restore(flags);
++	return err;
++}
++
++int mac_scsi_phases(const u8 *cdb, int clen, u8 *buf, int len, bool out, int *got)
++{
++	int ci = 0, n = 0, status = -EIO, r;
++	u8 b;
++
++	for (;;) {
++		int ph = mac_scsi_req(2000000);
++
++		if (ph == -ENODEV)		/* bus free: done */
++			break;
++		if (ph < 0) {
++			r = ph;
++			goto bad;
++		}
++		S_WR(W_TCR) = ph;
++		switch (ph) {
++		case PH_DATA_OUT:
++			r = mac_scsi_byte_out(out && n < len ? buf[n] : 0);
++			n++;
++			break;
++		case PH_DATA_IN:
++			r = mac_scsi_byte_in(&b);
++			if (!out && n < len)
++				buf[n++] = b;
++			break;
++		case PH_COMMAND:
++			r = mac_scsi_byte_out(ci < clen ? cdb[ci++] : 0);
++			break;
++		case PH_STATUS:
++			r = mac_scsi_byte_in(&b);
++			status = b;
++			break;
++		case PH_MSG_OUT:		/* a no-op */
++			r = mac_scsi_byte_out(0x08);
++			break;
++		case PH_MSG_IN:			/* (0: command complete) */
++			r = mac_scsi_byte_in(&b);
++			break;
++		default:
++			r = -EIO;
++		}
++		if (r)
++			goto bad;
++	}
++	mac_scsi_release();
++	if (got)
++		*got = min(n, len);
++	return status;
++bad:
++	mac_scsi_reset();
++	return r;
++}
++
++int mac_scsi_cmd(int id, const u8 *cdb, int clen, u8 *buf, int len, bool out, int *got)
++{
++	int r = mac_scsi_select(id);
++
++	if (r)
++		return r;
++	return mac_scsi_phases(cdb, clen, buf, len, out, got);
++}
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
 index 11835eb59..9e39c3f7d 100644
 --- a/arch/m68k/Kconfig
@@ -4201,10 +4684,10 @@ index 11835eb59..9e39c3f7d 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..4deb7c5f2 100644
+index cff990c31..eb9a822bb 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,58 @@ comment "Machine Types"
+@@ -3,6 +3,74 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -4251,14 +4734,30 @@ index cff990c31..4deb7c5f2 100644
 +	  character devices /dev/fd0 and /dev/fd1: the whole disk as 1600
 +	  512-byte blocks, in .dsk image order. Writing formats as it goes.
 +
++config MACPLUS_SCSI
++	bool
++	help
++	  The NCR 5380 bus primitives the Mac Plus SCSI drivers share.
++
 +config MACPLUS_ENSC
 +	bool "Asante EN/SC SCSI Ethernet adapter"
 +	depends on MACPLUS && NET
++	select MACPLUS_SCSI
 +	help
 +	  The Asante EN/SC: a DP8390 Ethernet chip behind a SCSI interface,
 +	  driven through the Mac Plus's NCR 5380 directly (no SCSI layer),
 +	  polled (it has no interrupt). Found at boot by its identity in
 +	  block 0; it's eth0.
++
++config MACPLUS_DAYNA
++	bool "DaynaPORT SCSI/Link Ethernet adapter"
++	depends on MACPLUS && NET
++	select MACPLUS_SCSI
++	help
++	  The DaynaPORT SCSI/Link, and what emulates one (BlueSCSI v2's
++	  network mode, the Snow emulator): whole frames by SCSI READ and
++	  WRITE, through the Mac Plus's NCR 5380 directly, polled. Found at
++	  boot by INQUIRY; it's eth0 (eth1 with an EN/SC as well).
 +
  config AMIGA
  	bool "Amiga support"
@@ -4374,10 +4873,10 @@ index 000000000..9e3b330cb
 +# CONFIG_DEBUG_KERNEL is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
-index 000000000..c29c02ebc
+index 000000000..88178a733
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_net.config
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +# The two-disk set's kernel (./make-floppy.sh plus set): merged over
 +# macplus_defconfig. Unix sockets are for Nano-X (the desktop disk 2).
 +# IPv4 over SLIP on the printer port, ~400 KB more compressed (two floppies).
@@ -4425,8 +4924,9 @@ index 000000000..c29c02ebc
 +# CONFIG_INPUT_MOUSEDEV_PSAUX is not set
 +CONFIG_INPUT_MOUSEDEV_SCREEN_X=512
 +CONFIG_INPUT_MOUSEDEV_SCREEN_Y=342
-+# the Asante EN/SC SCSI Ethernet adapter (eth0)
++# the SCSI Ethernet adapters: the Asante EN/SC and the DaynaPORT (eth0)
 +CONFIG_MACPLUS_ENSC=y
++CONFIG_MACPLUS_DAYNA=y
 +# epoll: the desktop server waits with it (Nano-X srvmain.c): a select()
 +# set up and took down a wait on every fd, each time
 +CONFIG_EPOLL=y
@@ -4934,6 +5434,127 @@ index 000000000..c718f476c
 +	else
 +		mpc_erase(c);
 +}
++
++#endif
+diff --git a/arch/m68k/include/asm/macplus_scsi.h b/arch/m68k/include/asm/macplus_scsi.h
+new file mode 100644
+index 000000000..74faa2475
+--- /dev/null
++++ b/arch/m68k/include/asm/macplus_scsi.h
+@@ -0,0 +1,115 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The Mac Plus's NCR 5380, driven directly (arch/m68k/68000/macplus/scsi.c):
++ * the bus primitives the SCSI Ethernet drivers share. There's no SCSI layer
++ * (this machine has no memory for one); each driver runs its own
++ * transactions with these, holding mac_scsi_lock() around them.
++ *
++ * (Not asm/macplus.h: its names would clash with the 8390's in ensc.c.)
++ */
++#ifndef _ASM_MACPLUS_SCSI_H
++#define _ASM_MACPLUS_SCSI_H
++
++#include <linux/types.h>
++
++/* ---- the NCR 5380 (reads at 0x580000 + 16n, writes one byte up) ---- */
++
++#define S_RD(r)		(*(volatile u8 *)(0x580000 + ((r) << 4)))
++#define S_WR(r)		(*(volatile u8 *)(0x580001 + ((r) << 4)))
++#define DACK_RD		(*(volatile u8 *)0x580200)	/* pseudo-DMA */
++#define DACK_WR		(*(volatile u8 *)0x580201)
++
++/* registers: reads */
++#define R_CSD	0	/* current SCSI data */
++#define R_ICR	1
++#define R_MR	2
++#define R_TCR	3
++#define R_CSB	4	/* current SCSI bus status */
++#define R_BSR	5	/* bus and status */
++/* writes */
++#define W_ODR	0	/* output data */
++#define W_ICR	1
++#define W_MR	2
++#define W_TCR	3
++#define W_SER	4	/* select enable */
++#define W_SDS	5	/* start DMA send */
++#define W_SDIR	7	/* start DMA initiator receive */
++
++#define ICR_DBUS 0x01
++#define ICR_SEL	0x04
++#define ICR_BSY	0x08
++#define ICR_ACK	0x10
++#define ICR_LA	0x20	/* (read) lost arbitration */
++#define ICR_AIP	0x40	/* (read) arbitration in progress */
++#define ICR_RST	0x80
++#define MR_ARB	0x01
++#define MR_DMA	0x02
++#define TCR_IO	0x01
++#define TCR_CD	0x02
++#define TCR_MSG	0x04
++#define CSB_BSY	0x40
++#define CSB_REQ	0x20
++#define CSB_SEL	0x02
++#define CSB_PHASE 0x1c	/* MSG, C/D, I/O */
++#define BSR_PM	0x08	/* phase match */
++#define BSR_DRQ	0x40
++
++/* information phases, as TCR's MSG C/D I/O bits */
++#define PH_DATA_OUT	0
++#define PH_DATA_IN	TCR_IO
++#define PH_COMMAND	TCR_CD
++#define PH_STATUS	(TCR_CD | TCR_IO)
++#define PH_MSG_OUT	(TCR_MSG | TCR_CD)
++#define PH_MSG_IN	(TCR_MSG | TCR_CD | TCR_IO)
++
++#define MAC_SCSI_HOST_ID 7
++
++/* SCSI status bytes */
++#define SAM_GOOD	0x00
++#define SAM_CHECK	0x02
++
++/* One driver's transactions at a time. A mutex: process context only
++ * (a worker, open/stop, a probe), never from start_xmit, a softirq or an
++ * interrupt -- those hand the work to a worker. */
++void mac_scsi_lock(void);
++void mac_scsi_unlock(void);
++
++/* Spin until (reg & mask) == want, about 'us' microseconds at most */
++int mac_scsi_wait(int reg, u8 mask, u8 want, unsigned long us);
++void mac_scsi_release(void);
++void mac_scsi_reset(void);
++/* Arbitrate (host ID 7), then select 'id' without attention: 0, -EBUSY
++ * (arbitration lost), -ENODEV (nothing answers), -ETIMEDOUT */
++int mac_scsi_select(int id);
++/* One byte out / in by REQ/ACK, the target having asserted REQ */
++int mac_scsi_byte_out(u8 b);
++int mac_scsi_byte_in(u8 *b);
++/* REQ: the phase the target asks for (PH_*), -ENODEV if it has let the bus
++ * go, -ETIMEDOUT after about 'us' microseconds */
++int mac_scsi_req(unsigned long us);
++/* n bytes by REQ/ACK, all in 'phase' (else -EIO) */
++int mac_scsi_pio(u8 *p, int n, int phase);
++/* n bytes by pseudo-DMA in the current data phase, a byte each DRQ.
++ * -EIO if the target moves to another phase first. */
++int mac_scsi_pdma(u8 *p, int n, bool out);
++/*
++ * Every phase after selection, until the target lets the bus go: the CDB
++ * out, up to len bytes of data in to buf or out from it (beyond len: in,
++ * dropped; out, zeros), the status and message. The status, or an error
++ * (the bus reset). *got (if not NULL): data bytes moved.
++ */
++int mac_scsi_phases(const u8 *cdb, int clen, u8 *buf, int len, bool out, int *got);
++/* mac_scsi_select, then mac_scsi_phases */
++int mac_scsi_cmd(int id, const u8 *cdb, int clen, u8 *buf, int len, bool out, int *got);
++/* The rest of a transaction after its data (status and message) */
++static inline int mac_scsi_finish(void)
++{
++	return mac_scsi_phases(NULL, 0, NULL, 0, false, NULL);
++}
++
++/* SCSI bus resets so far (a target may forget its state in one) */
++extern unsigned int mac_scsi_resets;
++/* the longest a target has held the bus after a transaction (us, roughly) */
++extern unsigned long mac_scsi_busy_max;
 +
 +#endif
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
