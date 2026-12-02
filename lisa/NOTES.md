@@ -566,8 +566,62 @@ mmap fine, the three back with their data the same, ps fine meanwhile. The
 same on the real Lisa. 224 KB available at the prompt (the normal image).
 
 Next: the kernel's own allocations (the page cache, slab) can't call
-swap yet (a shrinker could); compaction (moving regions, windows with
-them) for what swap can't free.
+swap yet (a shrinker could).
+
+### Compaction (2026-12-01)
+
+Free memory is often enough but in pieces. The windows mean a process's
+memory can be anywhere, so `lisa_get_run` (swap.c) makes a run of free
+pages by moving other processes' memory out of the way, in RAM, before it
+swaps anything:
+
+- What can move: the same processes swap could take (asleep, not init,
+  not in exec, not the one asking), their private copies used by one
+  process, with no page held by anyone else (page_count 1). Nothing else
+  moves: slab, page cache, kernel stacks, the RAM disk's files.
+- Which range: a map of each page (free, can move, fixed), and of the
+  ranges of n pages with nothing fixed, the one with the least to move.
+  Its free pages are taken first (lisa_take_free, mm/page_alloc.c), so
+  nothing moves into it; then each region in it is copied to a run
+  elsewhere (alloc_pages_run), its windows set to the new place
+  (lisa_window_set), and its old pages in the range kept.
+- Not sleeping from the "all asleep" check to the windows being set
+  (preempt_disable; the kernel isn't preemptive anyway), so none of the
+  moved processes runs in between. Locks as swap's (trylock).
+- lisa_room_for first: short of free pages (the watermark), not of a run,
+  only swap helps, and compaction doesn't look.
+- /proc/lisaswap has two more numbers: runs made, KB moved.
+
+`test/compact.sh` (test/fragcheck.c: 4 KB mappings, every other one
+unmapped, a sleep, a check): "compact: 28 KB in a row, 4 KB moved for
+it", the fragcheck's data the same. In MAME most failures at the test's
+memory (~104 KB free at its start) were the watermark (a single page),
+which compaction rightly leaves to swap; the desktop with FrogSurf ran as
+before.
+
+On the real Lisa (2026-12-01), the first boot of this image stopped once
+after the MMU's lines ("user programs run in context 1 ...") and before
+"VFS: Mounted root"; the next boot of the same image went through, and MAME
+boots it every time. If it happens again: initcall_debug on the command
+line, to see which step it stops in.
+
+Then, with the WiFi modem newly wired to Serial A (its connector fixed),
+two panics at the prompt (an inode and a tty buffer's pointers gone wrong:
+memory corrupted, nowhere in particular; compaction hadn't run, 160 KB
+free), and then the boot ROM's "the disk couldn't be read": the image on
+the ESProFile's card was damaged, and a fresh copy booted. MAME doesn't
+show it (test/spew-run.sh, test/idle.sh: bytes arriving on Serial A, open
+and closed). Suspects: the hardware (cables reseated in the open Lisa, the
+modem's power). Since then profile.c refuses any write to the boot area
+(below block 4096) and a swap slot past the swap area, so memory gone wrong
+can't make the disk unbootable that way again.
+
+Faster switches (contexts 2 and 3 holding other processes' maps) were
+measured first and not done: 2-10 switches a second between processes with
+the desktop and FrogSurf, ~16 segment writes each (~0.35 ms), under 0.5%
+of the CPU. Context 0 needs the current process's windows anyway (the
+kernel reaches user memory at the same addresses), so at most half of that
+would go.
 
 ## The desktop: nugdesk (2026-11-30)
 
@@ -975,3 +1029,27 @@ through the (fake) modem, the window resized by its own box and moved,
 each drawn again right. Its picture still doesn't come (FrogFind's side,
 see the note). With the desktop idle (test/memserial.sh): ~44 KB free and
 64 KB of page cache beside the test's shell.
+
+### The real modem on the real Lisa (2026-12-01: banked, not working yet)
+
+Where it was left, with a hardware fault on the bench not ruled out:
+
+- At first nothing came back at all: a bad connector (fixed). Then the
+  modem's banner came through on Serial A (microcom -s 300 /dev/ttyS0,
+  on a modem reset), so the Lisa receives.
+- What's typed comes back (the modem's end: unplugging it stops it), and
+  Return comes back as a carriage return, but no command is answered:
+  ATI, AT&F, capitals or not, CR or CR LF. `modem -s 300 at I` says no
+  modem. /proc/tty/driver/lisa-scc (new: each port's bytes sent, received,
+  lost, waiting, and RR0) after typing ATI and Return: tx:4 rx:4 lost:0 --
+  the four bytes out, their four echoes back, nothing else. The driver
+  isn't losing a reply: none came. CTS and DCD both up.
+- Option-key junk sent once got "CHJ%" back: more like a far end (a
+  telnet server's negotiation) than a modem's ERROR. A guess to check
+  first: the modem connects to a saved host at power-on and passes
+  everything through. Next: the whole banner; +++ with a second of quiet
+  either side, then ATH and ATI; the modem on another machine.
+- The kernel side checked in MAME meanwhile: test/sccstat.sh (the counts
+  after modem at I: tx 25, rx 113), test/ttycheck.sh (the driver and its
+  device nodes), test/spew-run.sh with test/idle.sh (bytes arriving on
+  Serial A unasked, the port closed and then open: nothing wrong).
