@@ -27,7 +27,7 @@ index 000000000..0ddacf42d
 +obj-$(CONFIG_LISA_SCC) += scc.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..7c7780e2d
+index 000000000..71b8c5b42
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
 @@ -0,0 +1,233 @@
@@ -140,7 +140,7 @@ index 000000000..7c7780e2d
 + * completed the handshake but the COPS didn't act on it (MAME, which runs
 + * the real COPS code, switched off only with the ROM's). 0 if it took it.
 + */
-+static int lisa_cops_cmd(u8 cmd)
++int lisa_cops_cmd(u8 cmd)
 +{
 +	u8 failed;
 +
@@ -266,10 +266,10 @@ index 000000000..7c7780e2d
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..96cbb3bc3
+index 000000000..0da1579a1
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,373 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's keyboard and mouse through the COPS: the I/O
@@ -299,6 +299,11 @@ index 000000000..96cbb3bc3
 +#include <linux/interrupt.h>
 +#include <linux/input.h>
 +#include <linux/reboot.h>
++#include <linux/proc_fs.h>
++#include <linux/timekeeping.h>
++#include <linux/wait.h>
++#include <linux/uaccess.h>
++#include <linux/time.h>
 +#include <asm/lisa.h>
 +
 +static const u16 lisa_keys[128] = {
@@ -339,6 +344,9 @@ index 000000000..96cbb3bc3
 +
 +enum { S_IDLE, S_RESET, S_MOUSE_X, S_MOUSE_Y, S_CLOCK };
 +static int state, clock_left;
++static u8 clock_buf[6];		/* the COPS's clock: Ey dd dh hm ms st */
++static bool clock_got;
++static DECLARE_WAIT_QUEUE_HEAD(clock_wait);
 +static s8 mouse_dx;
 +
 +/*
@@ -390,12 +398,17 @@ index 000000000..96cbb3bc3
 +			orderly_poweroff(true);
 +		} else if (b >= 0xe0 && b <= 0xef) {
 +			state = S_CLOCK;
++			clock_buf[0] = b;
 +			clock_left = 5;
 +		}
 +		return;
 +	case S_CLOCK:
-+		if (!--clock_left)
++		clock_buf[6 - clock_left] = b;
++		if (!--clock_left) {
 +			state = S_IDLE;
++			clock_got = true;
++			wake_up(&clock_wait);
++		}
 +		return;
 +	case S_MOUSE_X:
 +		mouse_dx = b;
@@ -455,6 +468,140 @@ index 000000000..96cbb3bc3
 +	}
 +	return ret;
 +}
++
++/*
++ * The COPS's clock (it runs on the Lisa's standby power): read with
++ * command $02, which it answers with the reset code and Ey dd dh hm ms st
++ * -- y the year 0-15 (binary), ddd the day of the year 1-366, hh mm ss
++ * and tenths, BCD. Set with $2C (set mode, the power kept on, the clock
++ * and timer stopped), sixteen $1n nibbles (the timer's five, 0, then y
++ * ddd hh mm ss t), and $25 (set mode off, the power on, the clock running,
++ * the timer off). The year is read as one of 2024-2039 (it's 4 bits from
++ * 1980). Like the Mac's chip, it keeps local time (there are no zones).
++ *
++ * /proc/lisa_rtc, as the Plus's /proc/macplus_rtc: a Unix time written to
++ * it sets the system time and the clock (the desktop's Settings); read,
++ * it's the clock's time. The system time from it at boot.
++ */
++#define BCD(b)	(((b) >> 4) * 10 + ((b) & 15))
++
++static int clock_cmd(u8 cmd)
++{
++	unsigned long flags;
++	int err;
++
++	local_irq_save(flags);
++	err = lisa_cops_cmd(cmd);
++	local_irq_restore(flags);
++	return err;
++}
++
++/* the clock as a Unix time; -1 if the COPS didn't answer or it isn't set */
++static long long clock_read(void)
++{
++	int year, day, h, m, sec;
++
++	clock_got = false;
++	if (clock_cmd(0x02) ||
++	    !wait_event_timeout(clock_wait, clock_got, HZ))
++		return -1;
++	year = 2024 + (((clock_buf[0] & 15) - (2024 - 1980)) & 15);
++	day = BCD(clock_buf[1]) * 10 + (clock_buf[2] >> 4);
++	h = (clock_buf[2] & 15) * 10 + (clock_buf[3] >> 4);
++	m = (clock_buf[3] & 15) * 10 + (clock_buf[4] >> 4);
++	sec = (clock_buf[4] & 15) * 10 + (clock_buf[5] >> 4);
++	if (day < 1 || day > 366 || h > 23 || m > 59 || sec > 59)
++		return -1;
++	/* (January 1st, then the day's number on) */
++	return mktime64(year, 1, 1, 0, 0, 0) + (long long)(day - 1) * 86400 + h * 3600 + m * 60 + sec;
++}
++
++static int clock_write(long long t)
++{
++	struct tm tm;
++	int day, sec, n[16], i, err;
++
++	time64_to_tm(t, 0, &tm);
++	if (tm.tm_year + 1900 < 2024 || tm.tm_year + 1900 > 2039)
++		return -EINVAL;
++	day = tm.tm_yday + 1;
++	sec = tm.tm_sec;
++	memset(n, 0, sizeof(n));	/* the timer: 0 */
++	n[5] = (tm.tm_year + 1900 - 1980) & 15;
++	n[6] = day / 100;
++	n[7] = day / 10 % 10;
++	n[8] = day % 10;
++	n[9] = tm.tm_hour / 10;
++	n[10] = tm.tm_hour % 10;
++	n[11] = tm.tm_min / 10;
++	n[12] = tm.tm_min % 10;
++	n[13] = sec / 10;
++	n[14] = sec % 10;
++	n[15] = 0;			/* tenths */
++	err = clock_cmd(0x2c);
++	for (i = 0; i < 16 && !err; i++)
++		err = clock_cmd(0x10 | n[i]);
++	err |= clock_cmd(0x25);		/* (always: the clock running again) */
++	return err ? -EIO : 0;
++}
++
++static ssize_t rtc_proc_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	char s[24];
++	long long t;
++	struct timespec64 ts;
++
++	if (n >= sizeof(s))
++		return -EINVAL;
++	if (copy_from_user(s, buf, n))
++		return -EFAULT;
++	s[n] = 0;
++	if (kstrtoll(strim(s), 10, &t) || t < 0)
++		return -EINVAL;
++	ts.tv_sec = t;
++	ts.tv_nsec = 0;
++	do_settimeofday64(&ts);
++	return clock_write(t) ?: n;
++}
++
++static ssize_t rtc_proc_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	char s[24];
++	long long t;
++	int len;
++
++	if (*pos)
++		return 0;
++	t = clock_read();
++	if (t < 0)
++		return -EIO;
++	len = scnprintf(s, sizeof(s), "%lld\n", t);
++	return simple_read_from_buffer(buf, n, pos, s, len);
++}
++
++static const struct proc_ops rtc_proc_ops = {
++	.proc_read = rtc_proc_read,
++	.proc_write = rtc_proc_write,
++};
++
++/* the system time from the COPS's clock, once at boot */
++static int __init lisa_rtc_init(void)
++{
++	struct timespec64 ts;
++	long long t = clock_read();
++
++	proc_create("lisa_rtc", 0600, NULL, &rtc_proc_ops);
++	if (t < 0) {
++		pr_info("Lisa: the clock isn't set\n");
++		return 0;
++	}
++	ts.tv_sec = t;
++	ts.tv_nsec = 0;
++	do_settimeofday64(&ts);
++	pr_info("Lisa: clock %ptTs\n", &ts.tv_sec);
++	return 0;
++}
++late_initcall(lisa_rtc_init);
 +
 +static int __init lisa_cops_init(void)
 +{
@@ -7933,10 +8080,10 @@ index 3799a2481..9f9f4b76a 100644
  #endif
 diff --git a/arch/m68k/include/asm/lisa.h b/arch/m68k/include/asm/lisa.h
 new file mode 100644
-index 000000000..5912f12e2
+index 000000000..840350453
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,147 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Lisa 2/10 (68000, its MMU left as the boot ROM set it) hardware.
@@ -8049,6 +8196,7 @@ index 000000000..5912f12e2
 +void lisa_screen_console_stop(void);
 +void lisa_screen_message(const char *msg);
 +void lisa_early_traps(void);
++int lisa_cops_cmd(u8 cmd);	/* config.c: through the ROM's COPSCMD; 0 if taken */
 +
 +/*
 + * The serial driver's handler (scc.c) runs like

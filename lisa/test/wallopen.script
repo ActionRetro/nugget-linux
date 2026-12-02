@@ -1,0 +1,10 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 75 85
+dbl
+wait 12000
+move 75 157
+dbl
+wait 60000

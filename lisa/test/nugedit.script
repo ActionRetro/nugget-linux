@@ -1,0 +1,43 @@
+wait 15000
+move 56 8
+down
+move 60 60
+move 60 91
+wait 1500
+up
+wait 45000
+key Hello, Lisa.\rThis is NugEdit, from the ProFile.\r
+wait 15000
+move 38 48
+down
+move 53 80
+move 54 131
+wait 1500
+up
+wait 15000
+key hello.txt\r
+wait 15000
+move 38 48
+down
+move 53 80
+move 54 131
+wait 1500
+up
+wait 15000
+move 352 146
+down
+up
+wait 10000
+key lisa.txt\r
+wait 20000
+move 38 48
+down
+move 53 70
+move 54 83
+wait 1500
+up
+wait 20000
+key l
+wait 5000
+key \r
+wait 20000

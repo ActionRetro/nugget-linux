@@ -1,0 +1,10 @@
+wait 15000
+move 21 8
+down
+move 40 25
+move 40 40
+wait 2000
+up
+wait 25000
+key \cI\cI\cI2026\r
+wait 10000

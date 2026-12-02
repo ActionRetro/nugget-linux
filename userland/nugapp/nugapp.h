@@ -18,9 +18,12 @@
 					 * and draw that part again */
 #define NUG_OWN_GROW	4		/* (with NUG_GROW) you draw the size box,
 					 * in the bottom right 16 x 16 */
+#define NUG_ASK_CLOSE	8		/* its close box only asks: NUG_CLOSED with
+					 * x 1, the window still open; nug_close
+					 * it (or not: "Save changes?") */
 
-/* fills */
-enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT };
+/* fills (NUG_DIM: every other pixel made white -- something disabled) */
+enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
 
 /* fonts: the system font (Chicago on the Plus, 6x11 on the Lisa), and
  * the terminal's fixed 6x13 */
@@ -44,6 +47,7 @@ enum {
 	NUG_SIZE,	/* resized to x by y: its picture is white, draw it all */
 	NUG_CLOSED,	/* its close box: the window is gone */
 	NUG_EXPOSE,	/* (NUG_REDRAWS) draw x, y to x1, y1 again */
+	NUG_DONE,	/* a request's answer (nug_desk_pattern's save): x 1, done */
 };
 
 struct nug_event {
@@ -64,11 +68,33 @@ void nug_title(int win, const char *title);
 void nug_close(int win);
 
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat);	/* x1, y1 past */
+/* a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0
+ * (as the desktop's own fills: quick, where a bitmap of it is drawn a
+ * pixel at a time) */
+void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char pat[8]);
 void nug_frame(int win, int x0, int y0, int x1, int y1);	/* a black outline */
 void nug_text(int win, int x, int y, int font, int color, const char *s, int n);
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how);
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
+void nug_launch(const char *name);	/* another app opened (the Lisa's: the
+					 * ProFile's Applications, by name) */
+
+/* drawing outside x0, y0 to x1, y1 of win isn't sent (fills are cut to
+ * it): for an expose, nug_clip to it, draw it all, nug_clip_off */
+void nug_clip(int win, int x0, int y0, int x1, int y1);
+void nug_clip_off(void);
+
+/* the desktop's pattern: 8 rows, the top bit leftmost (nug_desk_pat: as it
+ * is, from the desktop's hello); save 1: kept on a disk too (the Lisa's
+ * ProFile), and NUG_DONE says whether it was */
+extern unsigned char nug_desk_pat[8];
+void nug_desk_pattern(const unsigned char pat[8], int save);
+
+/* a request for the desktop's disk helper (the Lisa's ProFile: pfs -s's,
+ * fields by tabs: "l\t@0ProFile:", "c\tFROM\tTO"...); k gets each line of
+ * its answer; it waits for the last (events meanwhile kept). 0, or -1 */
+int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx);
 void nug_show(void);
 
 int nug_font_h(int font);

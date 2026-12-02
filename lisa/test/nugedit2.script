@@ -1,0 +1,11 @@
+wait 6000
+move 682 102
+dbl
+wait 8000
+move 75 85
+dbl
+wait 60000
+key X
+wait 3000
+key \ew
+wait 20000

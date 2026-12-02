@@ -89,6 +89,9 @@ static int field(const unsigned char *m, int i)
 	return (short)(m[4 + 2 * i] << 8 | m[5 + 2 * i]);
 }
 
+static int min_(int a, int b) { return a < b ? a : b; }
+static int max_(int a, int b) { return a > b ? a : b; }
+
 /* the messages read so far: the first whole one, into e (1), else 0 */
 static int parse(struct nug_event *e)
 {
@@ -118,6 +121,8 @@ static int parse(struct nug_event *e)
 		if (count > (int)sizeof(widths))
 			count = sizeof(widths);
 		memcpy(widths, in + 20, count);
+		if (len >= 20 + field(in, 7) + 8)	/* (a desktop that says its pattern) */
+			memcpy(nug_desk_pat, in + 20 + field(in, 7), 8);
 		e->type = -1;			/* (not the app's) */
 		break;
 	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); goto xy;
@@ -142,10 +147,31 @@ static int parse(struct nug_event *e)
 		e->y = field(in, 1);
 		e->x1 = field(in, 2);
 		e->y1 = field(in, 3);
+		/* (the same window's next ones, already here: one, around all of
+		 * them -- each would be the app drawing it all again) */
+		while (nin >= len + 12) {
+			unsigned char *n = in + len;
+			int l = n[0] << 8 | n[1];
+
+			if (l != 12 || n[2] != NE_EXPOSE || n[3] != in[3])
+				break;
+			e->x = min_(e->x, (short)(n[4] << 8 | n[5]));
+			e->y = min_(e->y, (short)(n[6] << 8 | n[7]));
+			e->x1 = max_(e->x1, (short)(n[8] << 8 | n[9]));
+			e->y1 = max_(e->y1, (short)(n[10] << 8 | n[11]));
+			memmove(n, n + l, nin - len - l);
+			nin -= l;
+		}
+		break;
+	case NE_DONE:
+		e->type = NUG_DONE;
+		e->x = field(in, 0);
 		break;
 	case NE_CLOSED:
 		e->type = NUG_CLOSED;
-		if (e->win <= NP_MAXWIN)
+		if (len >= 6 && field(in, 0) == 1)
+			e->x = 1;		/* (NUG_ASK_CLOSE: asked, still open) */
+		else if (e->win <= NP_MAXWIN)
 			used[e->win] = 0;
 		break;
 	default:
@@ -187,6 +213,57 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		}
 		if (n > 0)
 			nin += n;
+	}
+}
+
+/*
+ * A request for the desktop's disk helper: k gets each line of the answer
+ * (a listing's "e" lines, then the last). It waits; the desktop's other
+ * messages meanwhile stay, in order, for nug_event. 0, or -1 if the
+ * desktop's gone.
+ */
+int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx)
+{
+	msg(NP_DISK, 0, NULL, 0, req, strlen(req));
+	nug_show();
+	for (;;) {
+		int p = 0, n;
+
+		while (p + 4 <= nin) {
+			int len = in[p] << 8 | in[p + 1];
+
+			if (len < 4 || len > NP_MAX) {	/* (lost our place) */
+				nin = 0;
+				return -1;
+			}
+			if (p + len > nin)
+				break;
+			if (in[p + 2] == NE_DISK) {
+				char line[256];
+				int l = len - 4 < 255 ? len - 4 : 255;
+
+				memcpy(line, in + p + 4, l);
+				line[l] = 0;
+				memmove(in + p, in + p + len, nin - p - len);
+				nin -= len;
+				if (k)
+					k(line, ctx);
+				if (line[0] != 'e')
+					return 0;
+				continue;
+			}
+			p += len;
+		}
+		if (gone || nin == NP_MAX)
+			return -1;
+		n = read(NP_FROM, in + nin, NP_MAX - nin);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			gone = 1;
+			return -1;
+		}
+		nin += n;
 	}
 }
 
@@ -249,19 +326,88 @@ void nug_close(int win)
 	msg(NP_CLOSE, win, NULL, 0, NULL, 0);
 }
 
+/*
+ * The clip (nug_clip): drawing outside it isn't sent -- a part drawn
+ * again (an expose's) costs that part's commands, not the window's. Fills
+ * are cut to it (a window's white wipe would else wipe what isn't drawn
+ * again); text, frames and bitmaps that meet it are sent whole.
+ */
+static int clip_on, cwin, cx0, cy0, cx1, cy1;
+
+void nug_clip(int win, int x0, int y0, int x1, int y1)
+{
+	clip_on = 1;
+	cwin = win;
+	cx0 = x0;
+	cy0 = y0;
+	cx1 = x1;
+	cy1 = y1;
+}
+
+void nug_clip_off(void) { clip_on = 0; }
+
+static int outside(int win, int x0, int y0, int x1, int y1)
+{
+	return clip_on && win == cwin && (x1 <= cx0 || x0 >= cx1 || y1 <= cy0 || y0 >= cy1);
+}
+
+/* (a fill cut to the clip: 0 if nothing's left) */
+static int cut(int win, int *x0, int *y0, int *x1, int *y1)
+{
+	if (clip_on && win == cwin) {
+		*x0 = max_(*x0, cx0);
+		*y0 = max_(*y0, cy0);
+		*x1 = min_(*x1, cx1);
+		*y1 = min_(*y1, cy1);
+	}
+	return *x0 < *x1 && *y0 < *y1;
+}
+
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
 {
-	short f[5] = { x0, y0, x1, y1, pat };
+	short f[5];
 
+	if (!cut(win, &x0, &y0, &x1, &y1))
+		return;
+	f[0] = x0;
+	f[1] = y0;
+	f[2] = x1;
+	f[3] = y1;
+	f[4] = pat;
 	msg(NP_FILL, win, f, 5, NULL, 0);
+}
+
+void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char pat[8])
+{
+	int ox = x0, oy = y0, dx, dy, i;
+	unsigned char p[8];
+	short f[5];
+
+	if (!cut(win, &x0, &y0, &x1, &y1))
+		return;
+	/* (cut: the pattern turned to start where the fill now does) */
+	dx = (x0 - ox) & 7;
+	dy = (y0 - oy) & 7;
+	for (i = 0; i < 8; i++) {
+		unsigned char b = pat[(i + dy) & 7];
+
+		p[i] = dx ? (unsigned char)(b << dx | b >> (8 - dx)) : b;
+	}
+	f[0] = x0;
+	f[1] = y0;
+	f[2] = x1;
+	f[3] = y1;
+	f[4] = 5;			/* (5: the pattern that follows) */
+	msg(NP_FILL, win, f, 5, p, 8);
 }
 
 void nug_frame(int win, int x0, int y0, int x1, int y1)
 {
-	nug_fill(win, x0, y0, x1, y0 + 1, NUG_BLACK);
-	nug_fill(win, x0, y1 - 1, x1, y1, NUG_BLACK);
-	nug_fill(win, x0, y0 + 1, x0 + 1, y1 - 1, NUG_BLACK);
-	nug_fill(win, x1 - 1, y0 + 1, x1, y1 - 1, NUG_BLACK);
+	short f[4] = { x0, y0, x1, y1 };
+
+	if (x0 >= x1 || y0 >= y1 || outside(win, x0, y0, x1, y1))
+		return;
+	msg(NP_FRAME, win, f, 4, NULL, 0);
 }
 
 void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
@@ -270,6 +416,8 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 
 	if (n > 200)
 		n = 200;
+	if (clip_on && outside(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font)))
+		return;
 	msg(NP_TEXT, win, f, 4, s, n);
 }
 
@@ -278,7 +426,7 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 {
 	int words = (w + 15) / 16, rows, r;
 
-	if (words <= 0 || h <= 0)
+	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
 	rows = (NP_MAX - 4 - 10) / (words * 2);
 	if (rows < 1)
@@ -299,6 +447,18 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 }
 
 void nug_beep(void) { msg(NP_BEEP, 0, NULL, 0, NULL, 0); }
+
+void nug_launch(const char *name) { msg(NP_LAUNCH, 0, NULL, 0, name, strlen(name)); }
+
+unsigned char nug_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+
+void nug_desk_pattern(const unsigned char pat[8], int save)
+{
+	short f[1] = { save };
+
+	memcpy(nug_desk_pat, pat, 8);
+	msg(NP_DESKPAT, 0, f, 1, pat, 8);
+}
 
 int nug_font_h(int font) { return font == NUG_MONO ? mono_h : sys_h; }
 int nug_font_ascent(int font) { return font == NUG_MONO ? mono_h - 3 : sys_asc; }

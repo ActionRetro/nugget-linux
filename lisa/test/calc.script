@@ -1,0 +1,10 @@
+wait 15000
+move 56 8
+down
+move 60 20
+move 60 27
+wait 1500
+up
+wait 40000
+key 12*34=
+wait 8000

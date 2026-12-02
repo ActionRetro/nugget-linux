@@ -65,7 +65,8 @@ PFS_END, PFS_RSV = 0xffff, 0xfffe
 
 def pfs(files):
     """/dev/profile's blocks (profile.c: after the boot area, before the swap
-    area), as pfs.c's format would have them, files in the top folder."""
+    area), as pfs.c's format would have them: the FILEs in the top folder,
+    a directory among them as a folder of its files (and its folders)."""
     nb = PF_BLOCKS - BOOT_AREA
     if nb >= 2 * PF_SWAP:
         nb -= PF_SWAP
@@ -74,29 +75,51 @@ def pfs(files):
     fat = [0] * nb
     for b in range(root):
         fat[b] = PFS_RSV
-    fat[root] = PFS_END
     area = bytearray(nb * 512)
-    nxt = root + 1
-    ents = b''
-    if len(files) > 8:
-        sys.exit('pfs: at most 8 files in the top folder')
-    for path in files:
-        data = open(path, 'rb').read()
-        name = os.path.basename(path).encode()
-        if len(name) > 31:
-            sys.exit('pfs: %s: the name is too long' % path)
-        mode = os.stat(path).st_mode & 0o777
-        kind = b'a' if mode & 0o111 else b't' if b'\0' not in data[:512] else b'f'
-        n = (len(data) + 511) // 512
-        if nxt + n > nb:
-            sys.exit('pfs: no room for %s' % path)
-        first = nxt if n else 0
+    st = {'nxt': root + 1}
+
+    def chain(n):
+        """n blocks in a row, chained: the first (0 for none)"""
+        first = st['nxt'] if n else 0
+        if st['nxt'] + n > nb:
+            sys.exit('pfs: no room')
         for i in range(n):
-            fat[nxt + i] = nxt + i + 1 if i < n - 1 else PFS_END
-        area[nxt * 512:nxt * 512 + len(data)] = data
-        nxt += n
-        ents += name.ljust(48, b'\0') + struct.pack('>IHH', len(data), first, mode) + kind + bytes(7)
-    area[root * 512:root * 512 + len(ents)] = ents
+            fat[first + i] = first + i + 1 if i < n - 1 else PFS_END
+        st['nxt'] += n
+        return first
+
+    def folder(paths, at):
+        """a folder's entries, 8 a block, at its first block (more chained)"""
+        ents = b''
+        for path in sorted(paths, key=lambda p: os.path.basename(p).lower()):
+            name = os.path.basename(path).encode()
+            if len(name) > 31:
+                sys.exit('pfs: %s: the name is too long' % path)
+            if os.path.isdir(path):
+                kids = [os.path.join(path, k) for k in os.listdir(path) if not k.startswith('.')]
+                first = chain(max(1, (len(kids) + 7) // 8))
+                folder(kids, first)
+                ents += name.ljust(48, b'\0') + struct.pack('>IHH', 0, first, 0o755) + b'd' + bytes(7)
+                continue
+            data = open(path, 'rb').read()
+            mode = os.stat(path).st_mode & 0o777
+            kind = b'a' if mode & 0o111 else b't' if b'\0' not in data[:512] else b'f'
+            n = (len(data) + 511) // 512
+            first = chain(n)
+            area[first * 512:first * 512 + len(data)] = data
+            ents += name.ljust(48, b'\0') + struct.pack('>IHH', len(data), first, mode) + kind + bytes(7)
+        b = at
+        while ents:		# (8 entries a block, the folder's chain)
+            area[b * 512:b * 512 + min(len(ents), 512)] = ents[:512]
+            ents = ents[512:]
+            if ents and fat[b] == PFS_END:
+                sys.exit('pfs: a folder with more entries than its blocks')
+            b = fat[b] if ents else b
+
+    if len(files) > 8:
+        sys.exit('pfs: at most 8 things in the top folder')
+    fat[root] = PFS_END
+    folder(files, root)
     sb = b'NUGPFS1\0' + struct.pack('>IIHH', nb, 1, mb, root) + b'ProFile'.ljust(32, b'\0')
     area[0:len(sb)] = sb
     area[512:512 + nb * 2] = struct.pack('>%dH' % nb, *fat)

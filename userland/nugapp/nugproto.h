@@ -36,19 +36,31 @@ enum {
 	NP_BITS,	/* x y w h how, h rows of (w + 15) / 16 u16s */
 	NP_SCROLL,	/* x0 y0 x1 y1 dx dy (dx a multiple of 8) */
 	NP_BEEP,
+	NP_DESKPAT,	/* save, then 8 bytes: the desktop's pattern (rows, top
+			 * bit leftmost); save 1: kept on a disk too (NE_DONE) */
+	NP_DISK,	/* a request for the desktop's disk helper (its fields
+			 * by tabs, as nugdesk's own): the ProFile's files, for
+			 * apps (NE_DISK, each line of the answer) */
+	NP_LAUNCH,	/* name: another app opened (the ProFile's Applications') */
+	NP_FRAME,	/* x0 y0 x1 y1: a black outline (one command, not four) */
 };
 
 /* nugdesk's */
 enum {
 	NE_HELLO = 64,	/* screen w h, font h ascent, mono w h, first count,
-			 * then count bytes: the system font's widths */
+			 * then count bytes: the system font's widths, then
+			 * 8: the desktop's pattern */
 	NE_DOWN,	/* x y clicks: the button pressed in the window */
 	NE_UP,		/* x y: let go (where, in the window's terms) */
 	NE_DRAG,	/* x y: moved, the button held */
 	NE_KEY,		/* the keys typed (as the terminal gets them) */
 	NE_SIZE,	/* w h: the window's new size: its picture is white */
-	NE_CLOSED,	/* its close box clicked: the window's gone */
+	NE_CLOSED,	/* its close box clicked: the window's gone (or, with
+			 * NPF_ASK_CLOSE, 1: asked to go, still open) */
 	NE_EXPOSE,	/* x0 y0 x1 y1: draw that again (NPF_REDRAWS windows) */
+	NE_DONE,	/* ok: how a request went (NP_DESKPAT's save): 1 done */
+	NE_DISK,	/* a line of the disk helper's answer (a listing's "e"
+			 * lines, then the last) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
@@ -58,5 +70,7 @@ enum {
 				 * uncovered again */
 #define NPF_OWN_GROW	4	/* (with NPF_GROW) it draws its size box itself,
 				 * in its content's bottom right corner */
+#define NPF_ASK_CLOSE	8	/* its close box only asks: NE_CLOSED with 1, the
+				 * window still open (the app closes it, or not) */
 
 #endif

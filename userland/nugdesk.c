@@ -273,11 +273,12 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
 	int y;
+	u8 *row;
 
 	if (r_empty(r))
 		return;
-	for (y = r.y0; y < r.y1; y++) {
-		u8 *row = fb + y * stride, v;
+	for (y = r.y0, row = fb + r.y0 * stride; y < r.y1; y++, row += stride) {
+		u8 v;
 		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, b;
 		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 
@@ -1058,7 +1059,9 @@ static int app_icon(const char *name)
 #define MAXWIN		10
 
 enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
-       WF_LIVEALL = 64, WF_OWNGROW = 128 };
+       WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256 };
+/* ASKCLOSE: an app's window that its close box (or Option-W) only asks to
+ * close (NE_CLOSED, 1): the app closes it, or not (NugEdit's "Save changes?") */
 /* LIVEALL: its live tile's all its own (no label); OWNGROW: it can be
  * resized, but draws its size box itself, in its content's bottom right
  * corner (an app's: NUG_OWN_GROW), so there's no grow strip */
@@ -1295,13 +1298,21 @@ static int drag_hl(void);
 #define MITEM_H		16
 #define NMENUS		4
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK };
+       A_COPY, A_PASTE, A_SDK, A_PFAPP };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
 static void sdk_run(int i);
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
+static const char *app_arg;		/* (app_launch: an argument for it, once) */
+#ifdef PROFILE
+static void edit_text(const char *doc, int unix_, const char *title);
+static void pf_apps_scan(void);
+#define NPF	12
+static char pf_apps[NPF][32];	/* the ProFile's Applications (pf_apps_scan) */
+static int npf;
+#endif
 static char sdk_names[8][32];
 static int nsdk;
 
@@ -1399,12 +1410,28 @@ static void build_menu(int which)
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
 	} else if (which == 1) {
+		/* the built-in apps, /apps', and (the Lisa) the ProFile's, by name
+		 * (Settings and Wallpaper aren't apps here: Settings... and its
+		 * Wallpaper..., as on the Plus) */
+		struct { const char *name; int action, arg; } l[NAPPS + 8 + 12], t;
+		int n = 0, j;
+
 		for (i = 0; i < NAPPS; i++)
 			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
-				add_mitem(apps[i].name, A_APP, i, 1);
+				l[n].name = apps[i].name, l[n].action = A_APP, l[n++].arg = i;
 		sdk_scan();
 		for (i = 0; i < nsdk; i++)
-			add_mitem(sdk_names[i], A_SDK, i, 1);
+			l[n].name = sdk_names[i], l[n].action = A_SDK, l[n++].arg = i;
+#ifdef PROFILE
+		for (i = 0; i < npf && n < (int)(sizeof(l) / sizeof(l[0])); i++)
+			if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper"))
+				l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n++].arg = i;
+#endif
+		for (i = 1; i < n; i++)
+			for (j = i; j > 0 && strcasecmp(l[j - 1].name, l[j].name) > 0; j--)
+				t = l[j], l[j] = l[j - 1], l[j - 1] = t;
+		for (i = 0; i < n; i++)
+			add_mitem(l[i].name, l[i].action, l[i].arg, 1);
 	} else if (which == 2) {
 		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
 		static const char *const where[2] = { "Internal", "External" };
@@ -1570,6 +1597,8 @@ static void draw_win_part(struct win *w, struct rect r)
  */
 #define MAXR	64
 
+static int desk_only;		/* (repaint: the desktop only, the windows left as they are) */
+
 static void repaint(struct rect r)
 {
 	struct rect left[MAXR], next[MAXR], old = clip;
@@ -1596,7 +1625,8 @@ static void repaint(struct rect r)
 			}
 			if (m + 4 > MAXR)
 				break;
-			draw_win_part(w, a);
+			if (!desk_only)
+				draw_win_part(w, a);
 			y0 = max(L.y0, o.y0);
 			y1 = min(L.y1, o.y1);
 			if (L.y0 < o.y0)
@@ -1872,6 +1902,14 @@ static void win_redraw(struct win *w)
 		return;
 	}
 	repaint(w_content(w));
+}
+
+/* part of a window drawn again: r in its content's terms */
+static void win_redraw_r(struct win *w, struct rect r)
+{
+	if (quiet() || w->tile)
+		return;
+	repaint(r_and(R(w->x + r.x0, w->y + r.y0, w->x + r.x1, w->y + r.y1), w_content(w)));
 }
 
 /*
@@ -3232,7 +3270,7 @@ static int item_icon(const struct item *it)
 	switch (it->kind) {
 	case K_FOLDER: return I_FOLDER;
 	case K_APP: return (i = app_icon(it->name)) >= 0 ? i : I_APP;
-	case K_MACAPP: return I_APP;
+	case K_MACAPP: return (i = app_icon(it->name)) >= 0 ? i : I_APP;
 	case K_TEXT: return I_TEXT;
 	default: return I_DOC;
 	}
@@ -3391,6 +3429,8 @@ static void open_item(struct win *w, int i)
 	} else if (it->kind == K_TEXT)
 #ifdef EDITOR
 		nugedit_open(-1, full);
+#elif defined(PROFILE)
+		edit_text(full, 1, it->name);
 #else
 		run_in_terminal("more ", full, it->name);
 #endif
@@ -3736,8 +3776,10 @@ static void close_vol_wins(int vol)
 			win_close(wins[i]);
 }
 
-#ifdef EDITOR
+#if defined(EDITOR) || defined(PROFILE)
 static void prefs_look(int d);
+#endif
+#ifdef EDITOR
 static void nw_load(int d, int win);
 static int net_up(void);
 #endif
@@ -3756,8 +3798,13 @@ static void mounted(const char *a, int d)
 #else
 		v->icon = I_FLOPPY;
 #endif
-#ifdef EDITOR
+#if defined(EDITOR) || defined(PROFILE)
 		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
+#endif
+#ifdef PROFILE
+		pf_apps_scan();		/* (its Applications: the Apps menu's) */
+#endif
+#ifdef EDITOR
 		if (!net_up())		/* (its network settings: connected so) */
 			nw_load(d, 0);
 #endif
@@ -4017,6 +4064,7 @@ static void viewed(const char *a, int ctx)
  * from the root: no second copy loaded.
  */
 static char run_path[64], run_title[32];
+static char run_arg[170];		/* (for an app: a document for it to open) */
 static int run_n;
 static struct win *run_wait;
 
@@ -4037,8 +4085,10 @@ static void ran(const char *a, int ctx)
 	}
 	m[0] = 0;
 	if (is_app_file(run_path)) {	/* (one of the SDK's: its copy deleted as it ends) */
+		app_arg = run_arg[0] ? run_arg : NULL;
 		if (app_launch(run_path, run_path) < 0)
 			unlink(run_path);
+		run_arg[0] = 0;
 		return;
 	}
 	/* (deleted when its window closes: an rm here may find no room to start) */
@@ -4049,6 +4099,115 @@ static void ran(const char *a, int ctx)
 		unlink(run_path);
 		term_run = NULL;
 	}
+}
+
+/*
+ * A program on the ProFile (loc: ProFile:folder:name), run: copied to the
+ * RAM disk and run from there (an app as one, arg its argument: a document
+ * to open). One at a time (its copy's on its way).
+ */
+static void pf_run(const char *loc, const char *name, const char *arg)
+{
+	char l[170] = "@0", n[12], m[100];
+
+	if (run_wait)			/* (another on its way: one at a time) */
+		return;
+	cat(l, sizeof(l), loc, (char *)0);
+	put_num(n, ++run_n, 0)[0] = 0;
+	run_path[0] = 0;
+	cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", name, (char *)0);
+	run_title[0] = 0;
+	strncpy(run_title, name, sizeof(run_title) - 1);
+	run_arg[0] = 0;
+	if (arg)
+		strncpy(run_arg, arg, sizeof(run_arg) - 1);
+	m[0] = 0;
+	cat(m, sizeof(m), "Opening ", name, "...", (char *)0);
+	run_wait = wait_open(m);
+	hfs_ask(ran, 0, "c", l, run_path);
+}
+
+/* the ProFile's apps (its Applications folder's programs), read when it
+ * mounts: for the Apps menu, Settings..., and apps that open others */
+
+static void pf_listed(const char *a, int ctx)
+{
+	char k[4];
+
+	if (a[0] != 'e' || npf == NPF)
+		return;
+	if (field(a, 1, k, sizeof(k))[0] == 'a')
+		field(a, 5, pf_apps[npf++], sizeof(pf_apps[0]));
+}
+
+static void pf_apps_scan(void)
+{
+	char loc[80] = "@0";
+
+	npf = 0;
+	cat(loc, sizeof(loc), dicons[2].name, ":Applications", (char *)0);
+	hfs_ask(pf_listed, 0, "l", loc, NULL);
+}
+
+static int pf_has(const char *name)
+{
+	int i;
+
+	for (i = 0; i < npf; i++)
+		if (!strcasecmp(pf_apps[i], name))
+			return 1;
+	return 0;
+}
+
+static void pf_app_open(const char *name)
+{
+	char loc[80];
+
+	if (!pf_has(name) || dicons[2].state != VS_HFS) {
+		char m[80];
+
+		m[0] = 0;
+		cat(m, sizeof(m), "\"", name, "\" isn't in the ProFile's Applications folder.", (char *)0);
+		alert(m, "OK", NULL, NULL);
+		return;
+	}
+	loc[0] = 0;
+	cat(loc, sizeof(loc), dicons[2].name, ":Applications:", name, (char *)0);
+	pf_run(loc, name, NULL);
+}
+
+/*
+ * A text file opened: in NugEdit, the ProFile's (an app: copied to the
+ * RAM disk and run as the ProFile's programs are, the document its
+ * argument -- a Unix path, or ProFile:folder:name), if it's there; else
+ * read in a terminal (more), as before.
+ */
+static void ed_open(const char *doc, int unix_, const char *title)
+{
+	char loc[80];
+
+	if (dicons[2].state == VS_HFS && pf_has("NugEdit")) {
+		loc[0] = 0;
+		cat(loc, sizeof(loc), dicons[2].name, ":Applications:NugEdit", (char *)0);
+		pf_run(loc, "NugEdit", doc);
+		return;
+	}
+	if (unix_)			/* (a Unix file: read where it is) */
+		run_in_terminal("more ", doc, title);
+	else {				/* (the ProFile's: a copy, to read) */
+		char l[170] = "@0";
+
+		strncpy(view_title, title, sizeof(view_title) - 1);
+		unlink("/tmp/.view");
+		cat(l, sizeof(l), doc, (char *)0);
+		hfs_ask(viewed, 0, "c", l, "/tmp/.view");
+	}
+}
+
+/* doc: a Unix path (unix 1) or ProFile:... */
+static void edit_text(const char *doc, int unix_, const char *title)
+{
+	ed_open(doc, unix_, title);
 }
 
 /* what an earlier desktop left running there */
@@ -4083,16 +4242,9 @@ static void mac_open_file(struct folder *f, struct item *it)
 			a->run();
 			return;
 		}
-		loc[1] = '0' + f->vol - 2;
+		(void)n;
 		child_of(f->vol, loc + 2, f->path, it->name);
-		put_num(n, ++run_n, 0)[0] = 0;
-		run_path[0] = 0;
-		cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", it->name, (char *)0);
-		strncpy(run_title, it->name, sizeof(run_title) - 1);
-		m[0] = 0;
-		cat(m, sizeof(m), "Opening ", it->name, "...", (char *)0);
-		run_wait = wait_open(m);
-		hfs_ask(ran, 0, "c", loc, run_path);
+		pf_run(loc + 2, it->name, NULL);
 		return;
 	}
 #endif
@@ -4111,6 +4263,10 @@ static void mac_open_file(struct folder *f, struct item *it)
 	child_of(f->vol, loc + 2, f->path, it->name);
 #ifdef EDITOR
 	nugedit_open(f->vol - 2, loc + 2);
+	return;
+#endif
+#ifdef PROFILE
+	edit_text(loc + 2, 0, it->name);
 	return;
 #endif
 	strncpy(view_title, it->name, sizeof(view_title) - 1);
@@ -7991,8 +8147,12 @@ static void fd_key(struct win *w, const char *s, int n)
 			return;
 		f->field[l] = 0;
 		f->all = 0;
-		f->en0 = l > 0;
-		win_redraw(w);
+		if (f->en0 != (l > 0)) {	/* (Save's enabled now, or not: it too) */
+			f->en0 = l > 0;
+			win_redraw_r(w, R(RX - 4, fd_by(0) - 4, RX + 100, fd_by(0) + 24));
+		}
+		/* (the field only: each key was the whole dialog drawn again) */
+		win_redraw_r(w, R(LX, LY + LHT + 26, LX + LW + 1, LY + LHT + 47));
 	} else if (ch > ' ' && ch < 127) {
 		for (i = 0; i < f->n && tolower_((u8)f->ents[i].name[0]) < tolower_(ch); i++)
 			;
@@ -8195,7 +8355,7 @@ static void ask_key(struct win *w, const char *s, int n)
 			return;
 		a->s[l] = 0;
 		a->all = 0;
-		win_redraw(w);
+		win_redraw_r(w, R(16, 34, w->w - 16, 55));	/* (the field only) */
 	}
 }
 
@@ -9018,8 +9178,15 @@ static void editor_edit(int copy)
 static int has_settings(void) { return 1; }
 static void settings_open(void) { settings(); }
 #else
+#ifdef PROFILE
+static int pf_has(const char *name);
+static void pf_app_open(const char *name);
+static int has_settings(void) { return pf_has("Settings"); }
+static void settings_open(void) { pf_app_open("Settings"); }
+#else
 static int has_settings(void) { return 0; }
 static void settings_open(void) { }
+#endif
 static int front_editor(int *sel) { return 0; }
 static void editor_edit(int copy) { }
 static void close_editors(void (*k)(void)) { k(); }
@@ -9683,6 +9850,122 @@ static void calculator(void)
 }
 #endif
 
+#if defined(EDITOR) || defined(PROFILE)
+/* ---- the desktop's pattern, kept on a disk (NugPrefs:Desktop) ---- */
+
+/* the desktop's pattern, now: all of the desktop drawn again */
+static void set_desk_pattern(const u8 *p)
+{
+	memcpy(desk_pat, p, 8);
+	desk_only = 1;		/* (the windows haven't changed: around them) */
+	repaint(R(0, MBH, SW, SH));
+	desk_only = 0;
+}
+
+
+static void hex8(const u8 *p, char *h)
+{
+	static const char x[] = "0123456789ABCDEF";
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		h[2 * i] = x[p[i] >> 4];
+		h[2 * i + 1] = x[p[i] & 15];
+	}
+	h[16] = 0;
+}
+
+
+/* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
+static void prefs_read(const char *a, int d)
+{
+	char b[64], *p;
+	int fd, n = 0, i;
+	u8 pat[8];
+
+	if (!ok(a))
+		return;
+	fd = open("/tmp/.prefs", O_RDONLY);
+	if (fd >= 0) {
+		n = read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	unlink("/tmp/.prefs");
+	b[n > 0 ? n : 0] = 0;
+	if (!(p = strstr(b, "pattern=")))
+		return;
+	p += 8;
+	for (i = 0; i < 8; i++) {
+		int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
+
+		if (hi < 0 || lo < 0)
+			return;
+		pat[i] = hi << 4 | lo;
+	}
+	set_desk_pattern(pat);
+}
+
+
+static void prefs_look(int d)
+{
+	char loc[80] = "@0";
+
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Desktop", (char *)0);
+	unlink("/tmp/.prefs");
+	hfs_ask(prefs_read, d, "c", loc, "/tmp/.prefs");
+}
+
+
+#ifdef PROFILE
+/*
+ * The Lisa: an app's pattern (Wallpaper's, NP_DESKPAT), on the desktop and
+ * kept on the ProFile as NugPrefs:Desktop, read again whenever the desktop
+ * starts (mounted). The app's told how it went (NE_DONE: 1 saved).
+ */
+struct appc;
+static void app_done(struct appc *c, int okay);
+static struct appc *pat_app;
+
+static void pat_saved(const char *a, int d)
+{
+	unlink("/tmp/.wallpaper");
+	app_done(pat_app, ok(a));
+	pat_app = NULL;
+}
+
+static void desk_save(struct appc *c, const u8 *pat)
+{
+	char loc[80] = "@0", h[17], line[32], *q;
+	int fd;
+
+	set_desk_pattern(pat);
+	if (dicons[2].state != VS_HFS || dicons[2].locked || pat_app) {
+		app_done(c, 0);
+		return;
+	}
+	hex8(pat, h);
+	q = put_str(put_str(line, "pattern="), h);
+	*q++ = '\n';
+	fd = open("/tmp/.wallpaper", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, line, q - line) != q - line) {
+		if (fd >= 0)
+			close(fd);
+		app_done(c, 0);
+		return;
+	}
+	close(fd);
+	pat_app = c;
+	/* (in order: the folder, made if it isn't there; the old one out; the new in) */
+	cat(loc, sizeof(loc), dicons[2].name, ":NugPrefs", (char *)0);
+	hfs_ask(NULL, 0, "k", loc, NULL);
+	strcat(loc, ":Desktop");
+	hfs_ask(NULL, 0, "x", loc, NULL);
+	hfs_ask(pat_saved, 0, "c", "/tmp/.wallpaper", loc);
+}
+#endif
+#endif
+
 #ifdef EDITOR
 /* ---- Settings: the date and time (desktop/settings.c's) ---- */
 
@@ -10298,12 +10581,6 @@ static void wp_draw(struct win *w, struct rect r)
 	}
 }
 
-/* the desktop's pattern, now: all of the desktop drawn again */
-static void set_desk_pattern(const u8 *p)
-{
-	memcpy(desk_pat, p, 8);
-	repaint(R(0, MBH, SW, SH));
-}
 
 static void wp_msg(const char *m)
 {
@@ -10317,17 +10594,6 @@ static void wp_pat_msg(struct wallp *p)
 	       "This is the current desktop pattern.");
 }
 
-static void hex8(const u8 *p, char *h)
-{
-	static const char x[] = "0123456789ABCDEF";
-	int i;
-
-	for (i = 0; i < 8; i++) {
-		h[2 * i] = x[p[i] >> 4];
-		h[2 * i + 1] = x[p[i] & 15];
-	}
-	h[16] = 0;
-}
 
 /* Save: on a Mac disk, as NugPrefs:Desktop (made, if it isn't there) */
 static void wp_saved(const char *a, int d)
@@ -10538,44 +10804,7 @@ static void wallpaper(void)
 	win_add(w);
 }
 
-/* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
-static void prefs_read(const char *a, int d)
-{
-	char b[64], *p;
-	int fd, n = 0, i;
-	u8 pat[8];
 
-	if (!ok(a))
-		return;
-	fd = open("/tmp/.prefs", O_RDONLY);
-	if (fd >= 0) {
-		n = read(fd, b, sizeof(b) - 1);
-		close(fd);
-	}
-	unlink("/tmp/.prefs");
-	b[n > 0 ? n : 0] = 0;
-	if (!(p = strstr(b, "pattern=")))
-		return;
-	p += 8;
-	for (i = 0; i < 8; i++) {
-		int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
-
-		if (hi < 0 || lo < 0)
-			return;
-		pat[i] = hi << 4 | lo;
-	}
-	set_desk_pattern(pat);
-}
-
-static void prefs_look(int d)
-{
-	char loc[80] = "@0";
-
-	loc[1] = '0' + d;
-	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Desktop", (char *)0);
-	unlink("/tmp/.prefs");
-	hfs_ask(prefs_read, d, "c", loc, "/tmp/.prefs");
-}
 
 #endif
 
@@ -11238,6 +11467,9 @@ static void network(void)
 
 struct appc {
 	pid_t pid;
+	pid_t was;			/* (gone: its pid, till it's reaped and told) */
+	char name[24];			/* (for telling how it ended) */
+	int opened;			/* it opened a window */
 	int in, out;			/* its messages; ours to it */
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
@@ -11288,6 +11520,16 @@ static void app_send(struct appc *c, int op, int id, const short *f, int nf, con
 	memcpy(m + 4 + 2 * nf, d, len);
 	write(c->out, m, total);	/* (non-blocking: a full pipe drops it) */
 }
+
+#ifdef PROFILE
+/* how a request the app made went (NE_DONE): 1 done */
+static void app_done(struct appc *c, int okay)
+{
+	short f[1] = { okay };
+
+	app_send(c, NE_DONE, 0, f, 1, NULL, 0);
+}
+#endif
 
 static void aw_expose(struct awin *a, struct rect r)
 {
@@ -11354,6 +11596,25 @@ static void aw_close(struct win *w)
 	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
 	free(a->pic);
 	free(a);
+}
+
+/* a line of the disk helper's answer, to the app that asked (NP_DISK) */
+static void app_disk_k(const char *a, int i)
+{
+	app_send(&appcs[i], NE_DISK, 0, NULL, 0, a, min((int)strlen(a), 250));
+}
+
+/* the close box (or Option-W): closed, or (WF_ASKCLOSE) its app asked */
+static void try_close(struct win *w)
+{
+	if (w->flags & WF_ASKCLOSE) {
+		struct awin *a = w->data;
+		short f[1] = { 1 };
+
+		app_send(a->c, NE_CLOSED, a->id, f, 1, NULL, 0);
+		return;
+	}
+	win_close(w);
 }
 
 static void aw_click(struct win *w, int x, int y, int dbl)
@@ -11435,8 +11696,13 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	char t[32];
 	int n = len - 10, ww = fld(m, 0), hh = fld(m, 1);
 
-	if (id < 1 || id > NP_MAXWIN || aw_find(c, id) || nwins >= MAXWIN)
+	if (id < 1 || id > NP_MAXWIN || aw_find(c, id))
 		return;
+	if (nwins >= MAXWIN) {		/* (told, not left waiting for it) */
+		alert("There are too many windows open.\nClose one, then try again.", "OK", NULL, NULL);
+		app_send(c, NE_CLOSED, id, NULL, 0, NULL, 0);
+		return;
+	}
 	if (n > 31)
 		n = 31;
 	memcpy(t, m + 10, n > 0 ? n : 0);
@@ -11454,7 +11720,11 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	a->id = id;
 	a->dirty = R(0, 0, 0, 0);
 	w->data = a;
-	w->flags = WF_KEYS | (fld(m, 2) & NPF_GROW ? (fld(m, 2) & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0);
+	c->opened = 1;
+	if (app_icon(c->name) >= 0)	/* (its own, minimized) */
+		w->icon = app_icon(c->name);
+	w->flags = WF_KEYS | (fld(m, 2) & NPF_GROW ? (fld(m, 2) & NPF_OWN_GROW ? WF_OWNGROW : WF_GROW) : 0) |
+		   (fld(m, 2) & NPF_ASK_CLOSE ? WF_ASKCLOSE : 0);
 	w->minw = 60;
 	w->minh = 30;
 	if (!(fld(m, 2) & NPF_REDRAWS) && aw_pic(w) < 0) {
@@ -11479,10 +11749,22 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 		int p = fld(m, 4);
 
 		ch = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
+		if (p == 5 && len >= 14 + 8) {	/* a pattern of the app's (its 8 bytes after) */
+			fill_pat = m + 14;
+			fill_ox = ch.x0 + ox;
+			fill_oy = ch.y0 + oy;
+			fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy, PAT);
+			break;
+		}
 		fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy,
-		     p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : WHITE);
+		     p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : p == 4 ? DIM : WHITE);
 		break;
 	}
+	case NP_FRAME:
+		ch = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
+		if (!r_empty(ch))
+			rect(ch.x0 + ox, ch.y0 + oy, ch.x1 - ch.x0, ch.y1 - ch.y0, BLACK);
+		break;
 	case NP_TEXT: {
 		int x = fld(m, 0), y = fld(m, 1), font = fld(m, 2), col = fld(m, 3), n = len - 12;
 		const char *s = (const char *)m + 12;
@@ -11621,8 +11903,8 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 			aw_do(w, op, m, len, w->x, w->y);
 		}
 		clip = oc;
-		if (n)
-			ptr_show();
+		/* (the pointer shown again once, by the main loop when the batch is
+		 * done: shown after each command it was drawn hundreds of times) */
 		return;
 	}
 	fb = a->pic;
@@ -11656,14 +11938,47 @@ static void app_gone(struct appc *c)
 	if (c->run[0])
 		unlink(c->run);
 	c->run[0] = 0;
+	c->was = c->pid;		/* (how it ended: app_reaped, when it's reaped) */
 	c->pid = 0;
 	free(c->buf);
 	c->buf = NULL;
 }
 
+/* an app's process reaped: if it ended badly, say how */
+static void app_reaped(pid_t p, int st)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++) {
+		struct appc *c = &appcs[i];
+		const char *why = NULL;
+		char m[120];
+
+		if (!c->was || c->was != p)
+			continue;
+		c->was = 0;
+		if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
+			/* (killed before it had a window: its start, out of memory --
+			 * an exec past its point of no return that found no room) */
+			why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
+		else if (WIFSIGNALED(st))
+			why = WTERMSIG(st) == SIGKILL ? "quit: there wasn't enough memory." :
+			      WTERMSIG(st) == SIGTERM ? NULL : "quit unexpectedly (it crashed).";
+		else if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
+			why = "couldn't start: there isn't enough memory.\nClose a window, then try again.";
+		else if (WIFEXITED(st) && WEXITSTATUS(st) && !c->opened)
+			why = "couldn't open.";
+		if (why) {
+			m[0] = 0;
+			cat(m, sizeof(m), "\"", c->name, "\" ", why, (char *)0);
+			alert(m, "OK", NULL, NULL);
+		}
+	}
+}
+
 static void app_read(struct appc *c)
 {
-	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i;
+	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i, p;
 	u8 *m = (u8 *)c->buf;
 
 	if (n <= 0) {
@@ -11673,16 +11988,31 @@ static void app_read(struct appc *c)
 		return;
 	}
 	c->n += n;
-	for (;;) {
-		int len = c->n >= 4 ? m[0] << 8 | m[1] : 0;
+	/*
+	 * The messages in turn, from where each starts (p); what's left of the
+	 * last to the buffer's start once, after. (Moved there after each one,
+	 * a batch of a hundred was a hundred moves of up to 2 KB: most of the
+	 * desktop's time as an app drew.) Only a bitmap needs its u16s on an
+	 * even address: copied to one if it isn't.
+	 */
+	for (p = 0;;) {
+		int left = c->n - p, len;
 		struct win *w;
 
-		if (c->n >= 4 && (len < 4 || len > NP_MAX)) {
-			c->n = 0;		/* (lost its place) */
+		m = (u8 *)c->buf + p;
+		len = left >= 4 ? m[0] << 8 | m[1] : 0;
+		if (left >= 4 && (len < 4 || len > NP_MAX)) {
+			p = c->n;		/* (lost its place) */
 			break;
 		}
-		if (c->n < 4 || c->n < len)
+		if (left < 4 || left < len)
 			break;
+		if (m[2] == NP_BITS && ((unsigned long)m & 1)) {
+			static u16 even[NP_MAX / 2];
+
+			memcpy(even, m, len);
+			m = (u8 *)even;
+		}
 		w = aw_find(c, m[3]);
 		switch (m[2]) {
 		case NP_OPEN:
@@ -11706,13 +12036,53 @@ static void app_read(struct appc *c)
 			break;
 		case NP_BEEP:
 			break;
+		case NP_LAUNCH: {	/* another app opened (Settings' Wallpaper...) */
+#ifdef PROFILE
+			char name[32];
+			int l = min(len - 4, (int)sizeof(name) - 1);
+
+			memcpy(name, m + 4, l);
+			name[l] = 0;
+			pf_app_open(name);
+#endif
+			break;
+		}
+		case NP_DISK: {		/* a request for the disk helper */
+#ifdef MACDISK
+			char req[200];
+			int l = min(len - 4, (int)sizeof(req) - 1);
+
+			memcpy(req, m + 4, l);
+			req[l] = 0;
+			hfs_ask(app_disk_k, c - appcs, req, NULL, NULL);
+#else
+			app_disk_k("? err no disk helper here", c - appcs);
+#endif
+			break;
+		}
+		case NP_DESKPAT:	/* save, then the pattern's 8 bytes */
+#if defined(EDITOR) || defined(PROFILE)
+			if (len >= 4 + 2 + 8) {
+#ifdef PROFILE
+				if (m[4] << 8 | m[5])
+					desk_save(c, m + 6);
+				else
+#endif
+					set_desk_pattern(m + 6);
+			}
+#endif
+			break;
 		default:
 			if (w)
 				aw_cmd(w, m[2], m, len);
 		}
-		/* (the next message to the buffer's start: its u16s aligned) */
-		memmove(m, m + len, c->n - len);
-		c->n -= len;
+		p += len;
+		if (!c->buf)		/* (it went: app_gone) */
+			return;
+	}
+	if (p) {
+		memmove(c->buf, (u8 *)c->buf + p, c->n - p);
+		c->n -= p;
 	}
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
@@ -11776,9 +12146,10 @@ static int app_launch(const char *path, const char *run)
 			dup2(nul, 1);
 			dup2(nul, 2);
 		}
-		execl(path, path, (char *)0);
+		execl(path, path, app_arg, (char *)0);
 		_exit(127);
 	}
+	app_arg = NULL;
 	close(to[0]);
 	close(from[1]);
 	if (c->pid < 0) {
@@ -11790,6 +12161,15 @@ static int app_launch(const char *path, const char *run)
 	c->out = to[1];
 	c->in = from[0];
 	c->n = 0;
+	c->opened = 0;
+	{
+		const char *b = strrchr(path, '/');
+
+		b = b ? b + 1 : path;
+		if (!strncmp(b, ".run", 4) && strchr(b, '-'))
+			b = strchr(b, '-') + 1;	/* (a ProFile app's copy: /tmp/.runN-Name) */
+		strncpy(c->name, b, sizeof(c->name) - 1);
+	}
 	c->run[0] = 0;
 	if (run)
 		strncpy(c->run, run, sizeof(c->run) - 1);
@@ -11807,7 +12187,8 @@ static int app_launch(const char *path, const char *run)
 	f[6] = CH_FIRST;
 	f[7] = CH_COUNT;
 	memcpy(hello, sf_w, CH_COUNT);
-	app_send(c, NE_HELLO, 0, f, 8, hello, CH_COUNT);
+	memcpy(hello + CH_COUNT, desk_pat, 8);	/* (and the desktop's pattern) */
+	app_send(c, NE_HELLO, 0, f, 8, hello, CH_COUNT + 8);
 	return 0;
 }
 
@@ -12146,6 +12527,11 @@ static void do_mitem(int i)
 	case A_SDK:
 		sdk_run(m.arg);
 		break;
+#ifdef PROFILE
+	case A_PFAPP:
+		pf_app_open(pf_apps[m.arg]);
+		break;
+#endif
 #ifdef MACDISK
 	case A_EJECT:
 		eject(m.arg);
@@ -12414,7 +12800,7 @@ static void mouse_up(void)
 			if (w->ops == &alert_ops)
 				alert_finish(w, ((struct alert *)w->data)->b1 ? 1 : 0);
 			else
-				win_close(w);
+				try_close(w);
 		}
 	} else if (drag.active) {
 		drag_up();
@@ -12595,7 +12981,7 @@ static void keys_to_front(const char *s, int n)
 		new_terminal();
 	else if (n == 2 && s[0] == 033 && (s[1] == 'w' || s[1] == 'W')) {
 		if (f && !(f->flags & WF_MODAL))
-			win_close(f);
+			try_close(f);
 	} else if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'q' || s[1] == 'Q'))
 		quit = 1;
 #ifdef MACDISK
@@ -12825,8 +13211,10 @@ int main(int argc, char **argv)
 			pid_t p;
 			int st;
 
-			while ((p = waitpid(-1, &st, WNOHANG)) > 0)
+			while ((p = waitpid(-1, &st, WNOHANG)) > 0) {
 				job_reaped(p, st);
+				app_reaped(p, st);
+			}
 		}
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick)

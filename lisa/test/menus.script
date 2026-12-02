@@ -1,0 +1,19 @@
+wait 15000
+move 56 8
+down
+move 60 30
+wait 15000
+move 300 300
+up
+wait 3000
+move 21 8
+down
+move 40 25
+move 40 40
+wait 2000
+up
+wait 40000
+move 190 140
+down
+up
+wait 45000

@@ -1117,3 +1117,98 @@ screen's share of RAM taking the rest, so nothing else was eating the CPU.
   shell's own loop ~85 (a temporary trace, since taken out); the
   scheduler's and timekeeping's 64-bit arithmetic ~12% of it, memset and
   memcpy ~13%, alloc_pages_run's walk of every page ~3%.
+
+## The rest of the desktop, as ProFile apps (2026-12-01, tested in MAME)
+
+The Plus's desktop has Calculator, Settings, Wallpaper and NugEdit built
+into nugdesk; on the Lisa each would be RAM for good (the root is RAM).
+So they're apps of their own (the SDK's, userland/nugapp/), on the
+ProFile, costing nothing until opened; each window NUG_REDRAWS (no
+picture in the desktop).
+
+- Calculator (calculator.c, 18 KB: most of it soft float): nugdesk's
+  nxcalc, the same buttons, keys and clipboard. `test/calc.sh`: 12*34=
+  shows 408.
+- Wallpaper (wallpaper.c): the Plus's pattern editor (palette, fat bits,
+  preview). The SDK got nug_desk_pattern(pat, save) (NP_DESKPAT) and the
+  desktop's pattern in its hello (nug_desk_pat), and NUG_DONE (NE_DONE)
+  for a request's answer. nugdesk saves it as ProFile:NugPrefs:Desktop
+  (desk_save: the Plus's k/x/c through the helper, pfs -s) and reads it
+  when the ProFile mounts (prefs_look, now the Lisa's too). A pattern
+  change repaints only the desktop around the windows (repaint's
+  desk_only): with every window drawn again too it took ~10 s in MAME.
+  Picking a swatch draws only the two frames that change. `test/wall.sh`:
+  a pattern picked and saved, and the same image booted again starts
+  with it.
+- Settings (settings.c): the date and time (the Plus's, without its
+  Network and Wallpaper buttons). Set Clock writes /proc/lisa_rtc (or the
+  Plus's /proc/macplus_rtc). Typing a year works now (the Plus's kept the
+  digits in the year itself, so 2, 20, 202 never stuck). `test/settings.sh`
+  (\cI for Tab: the script knows \n \r \e \cX): 1/1/2026, "The clock is set."
+- The Lisa's clock (cops.c): the COPS keeps one on standby power -- $02
+  reads it (80 Ey dd dh hm ms st: y binary 0-15, ddd hh mm ss BCD), $2C,
+  sixteen $1n nibbles and $25 set it (always with the power bit on). The
+  year is taken as 2024-2039. /proc/lisa_rtc as the Plus's: a Unix time
+  written sets the system time and the clock, read gives the clock's; the
+  system time from it at boot ("Lisa: clock ..." or "the clock isn't
+  set"). `test/rtc.sh`: set, read back, ticking with the system time.
+- (A screenshot shrunk for viewing shows the grey desktop as stripes:
+  moire, not the pattern. Read the pixels before chasing it.)
+- NugEdit (54 KB on the ProFile): nugdesk.c's own editor, made an app by
+  userland/nugapp/mknugedit.py at build time (mkrootfs.sh), so the two
+  stay one: the code as it is, on nugedit-shim.h (nugdesk's windows,
+  drawing, the strip's menus drawn in the window, the disk helper), with
+  a few changes the script makes and checks (ne_paint through the shim, a
+  scroll by nug_scroll, the title by nug_title, the dialogs' disks: the
+  RAM disk, the ProFile, the Nugget disk; no blinking caret: each blink
+  was a row for the desktop to draw). Its main: nugedit-main.c.
+  - the ProFile's files through the desktop's own helper (nug_disk:
+    NP_DISK, NE_DISK each line of the answer): its own pfs -s couldn't
+    get its 8 KB with the desktop up.
+  - its windows ask before closing (NUG_ASK_CLOSE: NPF_ASK_CLOSE,
+    nugdesk's try_close for the close box and Option-W): "Save changes?"
+  - drawing: a clip (a part drawn again sends only that part's commands),
+    win_redraw once a burst of events is done, the dialogs' fields drawn
+    alone as they're typed in (win_redraw_r, in nugdesk.c: the Plus's
+    too). Before, ten keys were ten whole dialogs, ~35 s in MAME.
+  - keys to dialogs and alerts one at a time (a burst split; a document
+    takes them in bursts, as in nugdesk).
+  - a text file double-clicked (the RAM disk's, the Nugget disk's, the
+    ProFile's) opens in NugEdit when the ProFile has it (nugdesk's
+    edit_text: "s" for it, then copied and run as the ProFile's programs
+    are, the file its argument: a path, or ProFile:folder:name); else in
+    more, as before.
+  `test/nugedit.sh`: typed, Save As to the RAM disk, then to the ProFile
+  (Drive), File > Open lists the ProFile, lisa.txt opened. `test/nugedit2.sh`:
+  a RAM disk note double-clicked opens in NugEdit; a change, then Option-W:
+  "Save changes to "note.txt" before closing?".
+- The Plus's builds of nugdesk.c (the set's and the single disk's) still
+  compile; not run in an emulator with these changes.
+- (2026-12-02, after the real Lisa) The ProFile's apps in an Applications
+  folder (mklisa.py writes folders: a directory given is one, its files
+  in it), each with its icon (the Plus's, by name: item_icon's K_MACAPP,
+  and its minimized window's). The Apps menu: the built-in apps, /apps'
+  and the ProFile's, by name (pf_apps_scan when the ProFile mounts);
+  Settings... in the triangle menu opens the Settings app, whose
+  Wallpaper... opens Wallpaper (nug_launch: NP_LAUNCH), Network... greyed
+  (the Lisa has none). One way to run a ProFile program: pf_run.
+- An app that ends badly is told of (app_reaped: its pid kept from
+  app_gone): killed before it had a window, "couldn't start: there isn't
+  enough memory" -- on the real Lisa NugEdit opened beside Calculator just
+  vanished. It is memory: a program on the RAM disk runs from its copy,
+  which must be in one piece; with Calculator's copy in the way (it can't
+  move or swap while it runs), NugEdit's (48 KB) found no run, nor its
+  private copy. And a window the desktop can't open (10 at most) is said.
+- Drawing: an app's batch of commands was moved down its buffer after
+  each one (memmove of up to 2 KB, a hundred times a batch: the desktop's
+  time, profiled); now walked through, one move after. The pointer shown
+  again once a batch, not after each command; fill's rows by stride, not
+  a multiply each. NP_FRAME (a frame, one command, was four fills),
+  nug_fill_pat (the desktop's PAT fill: a Wallpaper swatch was a bitmap,
+  drawn a pixel at a time), NUG_DIM (the shim's was a bitmap a row).
+  Apps draw on expose only (drawn at open too, then again for the first
+  expose and the "Opening" notice), clipped to it (nug_clip, in nugapp),
+  and nugapp merges queued exposes. In MAME: Calculator drawn once (~2 s
+  from the window appearing), Wallpaper's palette ~2 s (was seconds for
+  four swatches).
+- NugEdit 2 KB less of stack (6 KB) and 3 KB of strerror (the shim's own).

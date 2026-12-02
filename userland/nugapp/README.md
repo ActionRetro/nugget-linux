@@ -52,10 +52,13 @@ The library has no stdio or malloc, so Scribble is 7 KB in all.
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |
-| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below) |
+| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not) |
 | `nug_title(win, title)`, `nug_close(win)` | |
-| `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`; x1, y1 just past the edge |
-| `nug_frame(win, x0, y0, x1, y1)` | a black outline |
+| `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`, `NUG_DIM` (every other pixel made white: something disabled); x1, y1 just past the edge |
+| `nug_frame(win, x0, y0, x1, y1)` | a black outline (one command) |
+| `nug_fill_pat(win, x0, y0, x1, y1, pat)` | filled with a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0 -- the desktop's own quick fill, where a bitmap of it is drawn a pixel at a time |
+| `nug_clip(win, x0, y0, x1, y1)`, `nug_clip_off()` | drawing outside it isn't sent, and fills are cut to it: for an expose, clip to it and draw it all |
+| `nug_launch(name)` | another app opened (the Lisa: the ProFile's Applications folder, by name) |
 | `nug_text(win, x, y, font, color, s, n)` | `NUG_SYSTEM` (Chicago on the Plus, 6x11 on the Lisa), or `NUG_MONO` (6x13); see below |
 | `nug_text_w(font, s, n)`, `nug_font_h(font)`, `nug_font_ascent(font)` | measuring, done locally (the widths come with the desktop's hello) |
 | `nug_bits(win, x, y, w, h, bits, how)` | a bitmap, rows of (w + 15) / 16 16-bit words, 1 = black; `NUG_COPY`, `NUG_OR`, `NUG_CLEAR`, `NUG_XOR` |
@@ -63,6 +66,8 @@ The library has no stdio or malloc, so Scribble is 7 KB in all.
 | `nug_show()` | sends what's drawn so far |
 | `nug_event(&e, timeout_ms)` | 1 for an event, 0 on timeout, -1 if the desktop has gone (quit) |
 | `nug_fd()` | for `select()`, with your own files or sockets |
+| `nug_desk_pattern(pat, save)` | the desktop's pattern: 8 rows, the top bit leftmost; `save` 1 keeps it on a disk too (the Lisa's ProFile: the desktop starts with it), and `NUG_DONE` says whether it was. `nug_desk_pat` is the pattern as it is |
+| `nug_disk(req, k, ctx)` | a request for the desktop's disk helper (the Lisa's ProFile: `pfs -s`'s requests, fields by tabs, as `"l\t@0ProFile:"` or `"c\t@0ProFile:Notes\t/tmp/x"`); `k(line, ctx)` gets each line of the answer. It waits for the last one, and other events meanwhile are kept for `nug_event` |
 | `nug_screen_w`, `nug_screen_h` | 512 by 342 on the Plus, 720 by 364 on the Lisa |
 
 Text colors: `NUG_TEXT_BLACK` and `NUG_TEXT_WHITE` draw the glyphs only.
@@ -78,7 +83,8 @@ Events, in `struct nug_event`:
 | `NUG_UP` | `x`, `y` |
 | `NUG_KEY` | `key[0..n-1]`: arrows come as ESC [ A..D, as in a terminal |
 | `NUG_SIZE` | `x` by `y`: the new size |
-| `NUG_CLOSED` | its close box was clicked, and the window is gone |
+| `NUG_CLOSED` | its close box was clicked, and the window is gone (`NUG_ASK_CLOSE`: `x` 1, asked, still open) |
+| `NUG_DONE` | `x`: how a request went (`nug_desk_pattern`'s save: 1 saved) |
 | `NUG_EXPOSE` | (`NUG_REDRAWS` windows) draw `x`, `y` to `x1`, `y1` again |
 
 Coordinates are the window's own, with 0, 0 at the content's top left.
@@ -86,6 +92,12 @@ Coordinates are the window's own, with 0, 0 at the content's top left.
 and up to 3 apps can run at a time.
 
 ## Windows without a picture
+
+Don't draw a `NUG_REDRAWS` window as soon as it's opened: the desktop sends
+an expose for it when it's first on the screen, and anything drawn before
+is drawn again. Draw on each expose, clipped to it (`nug_clip`): queued
+exposes for a window come as one.
+
 
 A window's picture costs the desktop 1 bit a pixel: 16 KB for a large
 window, on a machine with ~100 KB free. With `NUG_REDRAWS` the desktop
@@ -105,6 +117,17 @@ Nano-X or X program does.
   fds, without the C library's stdio (~15 KB less): build with
   `-include nugstdio.h`.
 
+## The apps on the Lisa's ProFile
+
+`calculator.c`, `wallpaper.c`, `settings.c` (it sets the Lisa's clock
+through `/proc/lisa_rtc`) and NugEdit, all as the Plus's desktop has them
+built in. NugEdit is nugdesk.c's own editor, made an app at build time by
+`mknugedit.py` on `nugedit-shim.h`, which stands in for the parts of
+nugdesk it uses (its windows, menus drawn in the window, and the disk
+helper through `nug_disk`) -- an example of moving a larger program onto
+the SDK without rewriting it.
+
 ## Not yet
 
-Menus of the app's own, the clipboard, and alerts.
+Menus in the menu bar, and a clipboard of the desktop's own (apps share
+`/tmp/.clipboard`).

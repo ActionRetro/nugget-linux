@@ -4,18 +4,21 @@ dbl
 wait 8000
 move 75 85
 dbl
+wait 10000
+move 148 103
+dbl
 wait 90000
-move 477 343
+move 500 363
 down
-move 450 320
-move 430 300
+move 473 340
+move 453 320
 wait 300
 up
 wait 30000
-move 300 49
+move 323 69
 down
-move 320 60
-move 340 70
+move 343 80
+move 363 90
 wait 300
 up
 wait 60000

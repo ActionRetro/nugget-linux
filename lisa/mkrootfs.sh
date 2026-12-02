@@ -60,8 +60,18 @@ rm -f $R/bin/modem.gdb
 $FLTHDR -s 4096 $R/bin/modem >/dev/null
 # the apps that live on the ProFile (mklisa.py writes them to its files):
 # the SDK's example, Scribble
-rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
-/userland/nugapp/build-app.sh /lisa/build/pfs/Scribble /userland/nugapp/scribble.c
+# (the ProFile's apps in its Applications folder: mklisa.py makes it)
+rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs/Applications
+/userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Scribble /userland/nugapp/scribble.c
+# Calculator (nugdesk's, as an app of its own: on the ProFile, no RAM till it's used)
+/userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Calculator /userland/nugapp/calculator.c
+# Wallpaper (the desktop's pattern: set, and kept on the ProFile)
+/userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Wallpaper /userland/nugapp/wallpaper.c
+# Settings (the date and time: the system's, and the Lisa's own clock)
+/userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Settings /userland/nugapp/settings.c
+# NugEdit (the text editor: nugdesk.c's, made an app by mknugedit.py)
+python3 /userland/nugapp/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
+STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/NugEdit /tmp/nugedit.c
 # and FrogSurf, where its source is (it isn't public: desktop/frogsurf): an
 # app of its own on the ProFile, run from a copy in the RAM disk when opened
 # (nothing in RAM till then), on the SDK's part of Nano-X (nugnx.c),
@@ -69,7 +79,7 @@ rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs
 # files (nugstdio.c) in place of the C library's stdio
 if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
   CFLAGS="-I/userland/nugapp/nx -I/desktop/frogsurf -I/desktop -DLISA -include /userland/nugapp/nugstdio.h" \
-    STACK=8192 /userland/nugapp/build-app.sh /lisa/build/pfs/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
+    STACK=8192 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
     /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c /desktop/frogsurf/doc.c /desktop/fmclient.c \
     /userland/nugapp/nugnx.c /userland/nugapp/nugmodem.c /userland/nugapp/nugstdio.c
 fi
