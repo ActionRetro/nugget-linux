@@ -1,4 +1,4 @@
-"""Serialize the build entry points that share the Docker work volume."""
+"""Protect outputs and generated source files within this checkout."""
 
 import fcntl
 import os

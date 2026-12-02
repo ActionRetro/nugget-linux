@@ -16,15 +16,18 @@ index 279560add..c34e920dc 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
-index 000000000..767c8fbb5
+index 000000000..4d16eaedc
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/Makefile
-@@ -0,0 +1,8 @@
+@@ -0,0 +1,11 @@
 +obj-y += config.o ints.o early.o fault.o
 +ifeq ($(CONFIG_MACPLUS),y)
 +obj-$(CONFIG_INPUT) += keyboard.o
 +endif
 +obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
++ifeq ($(CONFIG_MACCLASSIC),y)
++obj-$(CONFIG_MACPLUS_FLOPPY) += swim.o
++endif
 +obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
@@ -1662,18 +1665,19 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..370222c03
+index 000000000..8c97d7c6c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1215 @@
+@@ -0,0 +1,1380 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
-+ * and external (fd1) Sony drives, through the IWM.
++ * and external (fd1) Sony drives, through the IWM. On the Classic, the
++ * SuperDrive also uses native SWIM mode for 1.44 MB MFM disks.
 + *
 + * Character devices, not block devices: the block layer doesn't fit on the
 + * boot floppy. /dev/fdN is the disk as 1600 512-byte blocks (800 for a
-+ * 400K disk) in the usual order (track, then side, then sector), the same
++ * 400K disk or 2880 for HD) in the usual order (track, then side, then sector), the same
 + * as a .dsk image, so dd and a shell script are enough to copy a disk.
 + *
 + * 400K or 800K: what the disk's sector headers say (their format byte),
@@ -1731,12 +1735,15 @@ index 000000000..370222c03
 +	S_HD_MEDIA = 0x0F,	/* SuperDrive: 0 = high density disk */
 +	/* commands (strobed with LSTRB) */
 +	C_DIRIN = 0x00, C_DIROUT = 0x01, C_STEP = 0x04,
-+	C_SETGCR = 0x07, C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
++	C_SETMFM = 0x06, C_SETGCR = 0x07, C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
 +};
 +
 +#define NDRIVES		2
 +#define TRACKS		80
 +#define MAXSECT		12
++#define HD_SECTORS	18
++#define HD_BYTES	(TRACKS * 2 * HD_SECTORS * 512)
++#define HD_MASK		((1U << HD_SECTORS) - 1)
 +#define FORMAT_800K	0x22	/* double-sided, 2:1 interleave */
 +#define FORMAT_400K	0x02	/* single-sided, 2:1 interleave */
 +#define SECT_LEN	752	/* bytes per sector as written */
@@ -1769,6 +1776,8 @@ index 000000000..370222c03
 +
 +struct fd_drive {
 +	bool present;
++	bool superdrive;
++	bool hd;
 +	int sides;		/* the disk's: 2 (800K) or 1 (400K) */
 +	bool sides_known;	/* looked at (or chosen) since the open */
 +	int fmt_seen;		/* the last header's format byte, -1 none */
@@ -1791,7 +1800,8 @@ index 000000000..370222c03
 + * each write attempt), which nothing else uses meanwhile */
 +#define slots wbuf
 +static int c_unit = -1, c_track, c_side;
-+static u16 c_valid, c_dirty;
++static u32 c_valid, c_dirty;
++static bool c_hd;
 +
 +/*
 + * How reads go, in detail (MACFD_RSTATS; floppysaver -c prints them): what
@@ -1824,7 +1834,7 @@ index 000000000..370222c03
 +
 +static unsigned int disk_bytes(int unit)
 +{
-+	return drives[unit].sides * 800 * 512;
++	return drives[unit].hd ? HD_BYTES : drives[unit].sides * 800 * 512;
 +}
 +
 +/* Block number -> track, side, sector */
@@ -1943,9 +1953,11 @@ index 000000000..370222c03
 +	if (sense(S_NODISK))
 +		return -ENOMEDIUM;
 +	if (IS_ENABLED(CONFIG_MACCLASSIC)) {
-+		if (sense(S_SUPERDRIVE) && !sense(S_HD_MEDIA))
-+			return -EOPNOTSUPP;
-+		command(C_SETGCR);
++		bool hd = drives[unit].superdrive && !sense(S_HD_MEDIA);
++
++		if (hd != drives[unit].hd)
++			return -ENOMEDIUM;
++		command(hd ? C_SETMFM : C_SETGCR);
 +	}
 +	if (!motor_on || sense(S_MOTOROFF)) {
 +		command(C_MOTORON);
@@ -1953,6 +1965,8 @@ index 000000000..370222c03
 +		/* spin-up: the drive says ready when it is at speed */
 +		for (i = 0; i < 50 && sense(S_NOTREADY); i++)
 +			msleep(40);
++		if (drives[unit].hd && i == 50)
++			return -EIO;
 +		msleep(100);
 +	}
 +	return 0;
@@ -2019,6 +2033,8 @@ index 000000000..370222c03
 +{
 +	sel_reg(side ? S_RDDATA1 : S_RDDATA0);
 +}
++
++#include "swim.h"
 +
 +/* ---- GCR ---- */
 +
@@ -2430,6 +2446,45 @@ index 000000000..370222c03
 +		return 0;
 +	ns = nsect(c_track);
 +	r = drive_start(c_unit);
++#ifdef CONFIG_MACCLASSIC
++	if (c_hd) {
++		int retry;
++
++		if (!r && !sense(S_WRPROT))
++			r = -EROFS;
++		if (!r)
++			r = seek(c_unit, c_track);
++		if (!r && c_valid != HD_MASK)
++			c_valid |= swim_read(c_unit, c_track, c_side, HD_MASK & ~c_valid,
++					     cache, wbuf);
++		if (!r && c_valid != HD_MASK)
++			r = -EIO;	/* never erase an unreadable neighboring sector */
++		if (!r) {
++			for (retry = 0; retry < 4; retry++) {
++				u32 got;
++
++				r = swim_write_track(c_unit, c_track, c_side, cache, wbuf, retry != 0);
++				/* Even a late FIFO error can leave every sector on
++				 * disk. The independent readback decides success.
++				 */
++				got = swim_read(c_unit, c_track, c_side, HD_MASK, vbuf, wbuf);
++				if (got == HD_MASK && !memcmp(vbuf, cache, HD_SECTORS * 512)) {
++					r = 0;
++					break;
++				}
++				if (!r)
++					r = -EIO;
++			}
++		}
++		c_dirty = 0;
++		if (r) {
++			pr_warn("fd%d: MFM cylinder %d head %d write failed (%d)\n",
++				c_unit, c_track, c_side, r);
++			c_unit = -1;
++		}
++		return r;
++	}
++#endif
 +	if (!r)
 +		r = seek(c_unit, c_track);
 +	/*
@@ -2471,9 +2526,9 @@ index 000000000..370222c03
 +{
 +	if (cache)
 +		return 0;
-+	cache = kmalloc(MAXSECT * 512, GFP_KERNEL);
-+	vbuf = kmalloc(MAXSECT * 512, GFP_KERNEL);
-+	wbuf = kmalloc(WBUF_LEN, GFP_KERNEL);
++	cache = kmalloc((IS_ENABLED(CONFIG_MACCLASSIC) ? HD_SECTORS : MAXSECT) * 512, GFP_KERNEL);
++	vbuf = kmalloc((IS_ENABLED(CONFIG_MACCLASSIC) ? HD_SECTORS : MAXSECT) * 512, GFP_KERNEL);
++	wbuf = kmalloc(IS_ENABLED(CONFIG_MACCLASSIC) ? HD_CAPTURE_BYTES : WBUF_LEN, GFP_KERNEL);
 +	if (cache && vbuf && wbuf)
 +		return 0;
 +	kfree(cache); kfree(vbuf); kfree(wbuf);
@@ -2490,20 +2545,22 @@ index 000000000..370222c03
 +}
 +
 +/* Make the cache hold (unit, track, side); read sectors in 'need'. */
-+static int load(int unit, int track, int side, u16 need)
++static int load(int unit, int track, int side, u32 need)
 +{
 +	int r;
 +
 +	if (need_bufs())
 +		return -ENOMEM;
 +
-+	if (c_unit != unit || c_track != track || c_side != side) {
++	if (c_unit != unit || c_track != track || c_side != side ||
++	    c_hd != drives[unit].hd) {
 +		r = flush_cache();
 +		if (r)
 +			return r;
 +		c_unit = unit;
 +		c_track = track;
 +		c_side = side;
++		c_hd = drives[unit].hd;
 +		c_valid = c_dirty = 0;
 +	}
 +	need &= ~c_valid;
@@ -2512,6 +2569,30 @@ index 000000000..370222c03
 +	r = drive_start(unit);
 +	if (!r)
 +		r = seek(unit, track);
++#ifdef CONFIG_MACCLASSIC
++	if (!r && c_hd) {
++		c_valid |= swim_read(unit, track, side, HD_MASK & ~c_valid, cache, wbuf);
++		if (!(need & ~c_valid))
++			return 0;
++		/* Restart rotation and recalibrate in case the data separator
++		 * lost sync or the head missed a step.
++		 */
++		motor_off_now();
++		drives[unit].track = -1;
++		r = drive_start(unit);
++		if (!r)
++			r = seek(unit, track);
++		if (r)
++			return r;
++		c_valid |= swim_read(unit, track, side, HD_MASK & ~c_valid, cache, wbuf);
++		if (need & ~c_valid) {
++			pr_warn("fd%d: MFM cylinder %d head %d missing sectors %05x\n",
++				unit, track, side, need & ~c_valid);
++			return -EIO;
++		}
++		return 0;
++	}
++#endif
 +	if (!r) {
 +		last_got = 0;
 +		r = read_sectors(unit, track, side, ((1 << nsect(track)) - 1) & ~c_valid,
@@ -2539,7 +2620,7 @@ index 000000000..370222c03
 +{
 +	struct fd_drive *d = &drives[unit];
 +
-+	if (d->sides_known)
++	if (d->sides_known || d->hd)
 +		return;
 +	d->sides_known = true;
 +	d->sides = 2;
@@ -2564,6 +2645,39 @@ index 000000000..370222c03
 +	return m == &drives[0].misc ? 0 : 1;
 +}
 +
++/* Probe the disk before geometry-dependent I/O. An open O_NONBLOCK
++ * descriptor can outlive any number of ejects.
++ */
++static int medium(int unit, bool write)
++{
++	struct fd_drive *d = &drives[unit];
++	bool hd, missing, locked;
++
++	cancel_delayed_work(&motor_work);
++	if (motor_on && sel_unit != unit)
++		motor_off_now();
++	select_drive(unit);
++	missing = sense(S_NODISK);
++	hd = !missing && d->superdrive && !sense(S_HD_MEDIA);
++	locked = !missing && write && !sense(S_WRPROT);
++	if (missing || d->hd != hd) {
++		if (c_unit == unit) {
++			if (c_dirty)
++				pr_err("%s: medium changed with dirty sectors\n", d->name);
++			c_unit = -1;
++			c_valid = c_dirty = 0;
++		}
++		d->sides_known = false;
++		d->track = -1;
++	}
++	d->hd = hd;
++	if (!motor_on)
++		iwm(MTROFF);
++	else
++		drive_idle();
++	return missing ? -ENOMEDIUM : locked ? -EROFS : 0;
++}
++
 +static int fd_open(struct inode *inode, struct file *f)
 +{
 +	int unit = unit_of(f);
@@ -2575,21 +2689,8 @@ index 000000000..370222c03
 +	 * one with "until : </dev/fd0; do sleep 1; done"); O_NONBLOCK opens,
 +	 * as eject's, always succeed.
 +	 */
-+	if (!r && !(f->f_flags & O_NONBLOCK)) {
-+		cancel_delayed_work(&motor_work);
-+		if (motor_on && sel_unit != unit)
-+			motor_off_now();
-+		select_drive(unit);
-+		if (sense(S_NODISK))
-+			r = -ENOMEDIUM;
-+		else if (IS_ENABLED(CONFIG_MACCLASSIC) &&
-+			 sense(S_SUPERDRIVE) && !sense(S_HD_MEDIA))
-+			r = -EOPNOTSUPP;
-+		if (!motor_on)
-+			iwm(MTROFF);
-+		else
-+			drive_idle();
-+	}
++	if (!(f->f_flags & O_NONBLOCK))
++		r = medium(unit, f->f_mode & FMODE_WRITE);
 +	if (!r) {
 +		drives[unit].users++;
 +		/* the disk may have been changed since the last open */
@@ -2598,7 +2699,7 @@ index 000000000..370222c03
 +		if (!(f->f_flags & O_NONBLOCK) && !c_dirty)
 +			drives[unit].sides_known = false;
 +		/* a whole new disk being written: 800K */
-+		if ((f->f_flags & O_TRUNC) && (f->f_mode & FMODE_WRITE) &&
++		if (!drives[unit].hd && (f->f_flags & O_TRUNC) && (f->f_mode & FMODE_WRITE) &&
 +		    !(c_unit == unit && c_dirty)) {
 +			drives[unit].sides = 2;
 +			drives[unit].sides_known = true;
@@ -2634,6 +2735,11 @@ index 000000000..370222c03
 +	unsigned int size;
 +
 +	mutex_lock(&fd_mutex);
++	r = medium(unit, write);
++	if (r) {
++		mutex_unlock(&fd_mutex);
++		return r;
++	}
 +	find_sides(unit);
 +	size = disk_bytes(unit);
 +	if (*ppos >= size) {
@@ -2647,18 +2753,26 @@ index 000000000..370222c03
 +		int track, side, sector, ns;
 +		u8 *s;
 +
-+		geometry(drives[unit].sides, block, &track, &side, &sector);
-+		ns = nsect(track);
++		if (drives[unit].hd) {
++			ns = HD_SECTORS;
++			track = block / (2 * HD_SECTORS);
++			side = block / HD_SECTORS % 2;
++			sector = block % HD_SECTORS;
++		} else {
++			geometry(drives[unit].sides, block, &track, &side, &sector);
++			ns = nsect(track);
++		}
 +		/* a write of a whole sector needn't read it first */
 +		r = load(unit, track, side, write && n == 512 ? 0 : 1 << sector);
 +		if (r)
 +			break;
 +		s = cache + sector * 512 + off;
 +		if (write) {
-+			if (copy_from_user(s, ubuf, n)) {
++			if (copy_from_user(vbuf, ubuf, n)) {
 +				r = -EFAULT;
 +				break;
 +			}
++			memcpy(s, vbuf, n);
 +			c_valid |= 1 << sector;
 +			c_dirty |= 1 << sector;
 +			/* a complete track side goes out now, so errors reach write() */
@@ -2698,8 +2812,15 @@ index 000000000..370222c03
 +	unsigned int size;
 +
 +	mutex_lock(&fd_mutex);
-+	if (whence == SEEK_END)
++	if (whence == SEEK_END) {
++		int r = medium(unit, false);
++
++		if (r) {
++			mutex_unlock(&fd_mutex);
++			return r;
++		}
 +		find_sides(unit);
++	}
 +	size = disk_bytes(unit);
 +	mutex_unlock(&fd_mutex);
 +	return fixed_size_llseek(f, off, whence, size);
@@ -2709,9 +2830,13 @@ index 000000000..370222c03
 +{
 +	int r = c_unit == unit ? flush_cache() : 0;
 +
++	if (r)
++		return r;
 +	if (c_unit == unit)
 +		c_unit = -1;
 +	cancel_delayed_work(&motor_work);
++	if (motor_on && sel_unit != unit)
++		motor_off_now();
 +	select_drive(unit);
 +	if (!sense(S_NODISK)) {
 +		command(C_MOTOROFF);
@@ -2724,6 +2849,8 @@ index 000000000..370222c03
 +	}
 +	iwm(MTROFF);
 +	drives[unit].track = -1;
++	drives[unit].sides_known = false;
++	drives[unit].hd = false;
 +	return r;
 +}
 +
@@ -2739,6 +2866,8 @@ index 000000000..370222c03
 +/* MACFD_RSTATS: how reads went, in detail; MACFD_SETTLE: ms to wait after a seek */
 +#define MACFD_RSTATS	_IOR(2, 0x64, struct macfd_rstats)
 +#define MACFD_SETTLE	_IOW(2, 0x65, int)
++/* MACFD_FORMAT_TRACK argument: cylinder * 2 + head (HD media only). */
++#define MACFD_FORMAT_TRACK _IOW(2, 0x66, int)
 +
 +static long fd_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 +{
@@ -2768,21 +2897,54 @@ index 000000000..370222c03
 +			rst.settle_ms = arg;
 +		break;
 +	case MACFD_SIDES:
++		r = medium(unit, false);
++		if (r)
++			break;
 +		find_sides(unit);
-+		r = put_user(drives[unit].sides, (int __user *)arg);
++		r = put_user(drives[unit].hd ? 2 : drives[unit].sides, (int __user *)arg);
 +		break;
 +	case MACFD_SETSIDES:
++		r = medium(unit, true);
++		if (!r && drives[unit].hd)
++			r = -EOPNOTSUPP;
++		if (r)
++			break;
 +		if (arg != 1 && arg != 2) {
 +			r = -EINVAL;
 +			break;
 +		}
 +		if (c_unit == unit) {
 +			r = flush_cache();
++			if (r)
++				break;
 +			c_unit = -1;
 +		}
 +		drives[unit].sides = arg;
 +		drives[unit].sides_known = true;
 +		break;
++#ifdef CONFIG_MACCLASSIC
++	case MACFD_FORMAT_TRACK:
++		if (!(f->f_mode & FMODE_WRITE)) {
++			r = -EBADF;
++			break;
++		}
++		if (arg >= 2 * TRACKS) {
++			r = -EINVAL;
++			break;
++		}
++		r = medium(unit, true);
++		if (!r && !drives[unit].hd)
++			r = -EOPNOTSUPP;
++		if (!r)
++			r = load(unit, arg / 2, arg % 2, 0);
++		if (!r) {
++			memset(cache, 0, HD_SECTORS * 512);
++			c_valid = c_dirty = HD_MASK;
++			r = flush_cache();
++		}
++		drive_idle();
++		break;
++#endif
 +	case MACFD_STATUS:
 +		cancel_delayed_work(&motor_work);
 +		if (motor_on && sel_unit != unit)
@@ -2843,9 +3005,14 @@ index 000000000..370222c03
 +		IWM_REG(PH3L) = 0xf8;
 +	}
 +
-+	/* The IWM mode the ROM set up (it booted from this drive): keep it. */
++	/* After an HD boot the ROM may never have configured the IWM for
++	 * GCR. The Plus keeps the mode its ROM selected.
++	 */
 +	iwm(MTROFF);
++	iwm(Q7L);
 +	iwm(Q6H);
++	if (IS_ENABLED(CONFIG_MACCLASSIC))
++		IWM_REG(Q7H) = 0x17;
 +	mode = IWM_REG(Q7L) & 0x1f;
 +	iwm(Q6L);
 +
@@ -2860,6 +3027,7 @@ index 000000000..370222c03
 +			select_drive(unit);
 +			d->present = !sense(S_NODRIVE);
 +		}
++		d->superdrive = IS_ENABLED(CONFIG_MACCLASSIC) && d->present && sense(S_SUPERDRIVE);
 +		/* the ROM leaves the motor running after booting */
 +		command(C_MOTOROFF);
 +		iwm(MTROFF);
@@ -4239,6 +4407,314 @@ index 000000000..d239981cd
 +	return 0;
 +}
 +device_initcall(macplus_prof_init);
+diff --git a/arch/m68k/68000/macplus/swim.S b/arch/m68k/68000/macplus/swim.S
+new file mode 100644
+index 000000000..c2ad18d6d
+--- /dev/null
++++ b/arch/m68k/68000/macplus/swim.S
+@@ -0,0 +1,94 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* SWIM1 MFM FIFO transfers. The caller owns the controller and masks IRQs. */
++	.text
++
++	/* int macclassic_swim_capture(u8 *data, unsigned int len)
++	 * Read the decoded byte stream after the ISM locks onto a sync field.
++	 * The mark register accepts both normal and missing-clock bytes.
++	 */
++	.globl	macclassic_swim_capture
++macclassic_swim_capture:
++	movel	%sp@(4),%a0
++	movel	%sp@(8),%d0
++	moveml	%d2/%a2-%a3,%sp@-
++	lea	0xdfe1ff,%a1
++	lea	%a1@(0x1e00),%a2
++	lea	%a1@(0x1200),%a3
++	moveb	#0x18,%a1@(0xc00)
++	moveb	#1,%a1@(0xe00)
++	moveb	#1,%a1@(0xc00)
++	tstb	%a1@(0x1400)
++	moveb	#8,%a1@(0xe00)
++	moveq	#0,%d1
++	movew	#8600,%d2		/* wait for sync, at most ~24 ms */
++.Lcapture_wait:
++	tstb	%a2@
++	dbmi	%d2,.Lcapture_wait
++	bpl	.Lcapture_end
++	moveb	%a3@,%a0@+
++	addql	#1,%d1
++	subql	#1,%d0
++	beq	.Lcapture_end
++	moveq	#40,%d2		/* once locked, the stream is continuous */
++	bra	.Lcapture_wait
++.Lcapture_end:
++	moveb	#0x18,%a1@(0xc00)
++	movel	%d1,%d0
++	moveml	%sp@+,%d2/%a2-%a3
++	rts
++
++	/* int macclassic_swim_write(const u8 *track, const u8 *end,
++	 *                           const u8 *const *marks)
++	 * Each marks entry points to three consecutive missing-clock A1s.
++	 * The last entry is end. Pad the stream for FIFO drain.
++	 */
++	.globl	macclassic_swim_write
++macclassic_swim_write:
++	moveml	%d2-%d3/%a2-%a5,%sp@-
++	moveml	%sp@(28),%a0-%a2
++	lea	0xdfe1ff,%a3
++	lea	%a3@(0x1e00),%a4
++	moveb	#0x18,%a3@(0xc00)
++	moveb	#1,%a3@(0xe00)
++	moveb	#1,%a3@(0xc00)
++	tstb	%a3@(0x1400)
++	moveb	#0x10,%a3@(0xe00)
++	moveb	%a0@+,%a3@
++	moveb	%a0@+,%a3@
++	moveb	#8,%a3@(0xe00)
++	moveal	%a2@+,%a5
++.Lwrite_byte:
++	cmpal	%a5,%a0
++	beq	.Lwrite_mark_start
++	moveq	#40,%d2
++.Lwrite_wait:
++	tstb	%a4@
++	dbmi	%d2,.Lwrite_wait
++	bpl	.Lwrite_error
++	moveb	%a0@+,%a3@
++	bra	.Lwrite_byte
++.Lwrite_mark_start:
++	cmpal	%a1,%a0
++	beq	.Lwrite_end
++	moveq	#2,%d3
++.Lwrite_mark:
++	moveq	#40,%d2
++.Lwrite_mark_wait:
++	tstb	%a4@
++	dbmi	%d2,.Lwrite_mark_wait
++	bpl	.Lwrite_error
++	moveb	%a0@+,%a3@(0x200)
++	dbra	%d3,.Lwrite_mark
++	moveal	%a2@+,%a5
++	bra	.Lwrite_byte
++.Lwrite_end:
++	/* Extra gap bytes cover the last FIFO bytes discarded on stopping. */
++	moveq	#0,%d0
++	tstb	%a3@(0x1400)
++	beq	.Lwrite_done
++.Lwrite_error:
++	moveq	#-1,%d0
++.Lwrite_done:
++	moveb	#0x18,%a3@(0xc00)
++	moveml	%sp@+,%d2-%d3/%a2-%a5
++	rts
+diff --git a/arch/m68k/68000/macplus/swim.h b/arch/m68k/68000/macplus/swim.h
+new file mode 100644
+index 000000000..7ec1a46f7
+--- /dev/null
++++ b/arch/m68k/68000/macplus/swim.h
+@@ -0,0 +1,202 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/* Native SWIM transactions on the Classic. Seeking and drive control
++ * happen in IWM mode under fd_mutex, before entering the ISM.
++ */
++#define HD_REV_BYTES	12500	/* 500 kbit/s at 300 RPM */
++#define HD_CAPTURE_BYTES (HD_REV_BYTES + 1300)
++
++#ifdef CONFIG_MACCLASSIC
++int macclassic_swim_capture(u8 *data, unsigned int len);
++int macclassic_swim_write(const u8 *track, const u8 *end, const u8 *const *marks);
++
++static void swim_enter(int unit)
++{
++	/* SWIM1 parameter RAM for MFM at the Classic's 15.6672 MHz.
++	 * From the Linux SWIM driver (Laurent Vivier and Finn Thain).
++	 */
++	static const u8 params[] = { 0x18, 0x41, 0x2e, 0x2e, 0x18, 0x18, 0x1b, 0x1b,
++				      0x2f, 0x2f, 0x19, 0x19, 0x97, 0x1b, 0x57, 0x3b };
++	int i;
++
++	iwm(Q7L);
++	iwm(Q6L);
++	iwm(MTROFF);
++	iwm(Q6H);
++	IWM_REG(Q7H) = 0x57;
++	IWM_REG(Q7H) = 0x17;
++	IWM_REG(Q7H) = 0x57;
++	IWM_REG(Q7H) = 0x57;
++	IWM_REG(6) = 0;	/* mode clear also resets parameter index */
++	for (i = 0; i < ARRAY_SIZE(params); i++)
++		IWM_REG(3) = params[i];
++	IWM_REG(5) = 0x20;	/* MFM, full clock, no GCR clock recovery */
++	IWM_REG(7) = 0x80 | (unit ? 4 : 2);
++}
++
++static void swim_leave(int unit)
++{
++	IWM_REG(6) = 0xbe;	/* stop action and release the drive */
++	IWM_REG(6) = 0x40;	/* ISM select, back to IWM */
++	select_drive(unit);
++}
++
++static u16 mfm_crc(u8 mark, const u8 *p, int n)
++{
++	/* CCITT CRC, starting after three A1 sync bytes. */
++	static const u16 nibble[] = { 0, 0x1021, 0x2042, 0x3063, 0x4084, 0x50a5,
++		0x60c6, 0x70e7, 0x8108, 0x9129, 0xa14a, 0xb16b, 0xc18c, 0xd1ad,
++		0xe1ce, 0xf1ef };
++	u16 crc = 0xcdb4;
++	u8 b = mark;
++
++	for (;;) {
++		crc = (crc << 4) ^ nibble[(crc >> 12) ^ (b >> 4)];
++		crc = (crc << 4) ^ nibble[(crc >> 12) ^ (b & 15)];
++		if (!n--)
++			return crc;
++		b = *p++;
++	}
++}
++
++/* Validate a complete address/data pair from the same revolution. */
++static u32 swim_decode(int track, int side, u32 want, u8 *data, const u8 *p, int len)
++{
++	const u8 *end = p + len;
++	u32 got = 0;
++
++	while (end - p >= 10 && (want & ~got)) {
++		const u8 *dam;
++		u32 bit;
++		int sector;
++
++		if (p[0] != 0xa1 || p[1] != 0xa1 || p[2] != 0xa1 || p[3] != 0xfe ||
++		    p[4] != track || p[5] != side || !p[6] || p[6] > HD_SECTORS ||
++		    p[7] != 2 || mfm_crc(0xfe, p + 4, 6)) {
++			p++;
++			continue;
++		}
++		sector = p[6] - 1;
++		bit = 1U << sector;
++		p += 10;
++		for (dam = p; dam - p < 80 && end - dam >= 4; dam++)
++			if (dam[0] == 0xa1 && dam[1] == 0xa1 && dam[2] == 0xa1)
++				break;
++		if (end - dam < 518 || dam - p == 80 || dam[3] != 0xfb)
++			continue;
++		if ((want & ~got & bit) && !mfm_crc(0xfb, dam + 4, 514)) {
++			memcpy(data + sector * 512, dam + 4, 512);
++			got |= bit;
++		}
++		p = dam + 518;
++	}
++	return got;
++}
++
++static bool swim_index(int side)
++{
++	int reg = side ? S_RDDATA1 : S_RDDATA0;
++
++	return wait_sense(reg, 1, 210) && wait_sense(reg, 0, 210);
++}
++
++static u32 swim_read(int unit, int track, int side, u32 want, u8 *data, u8 *stream)
++{
++	u32 got = 0;
++	int pass;
++
++	select_head(side);
++	/* Start the first capture just after index. Starting in the middle
++	 * of the written data can take us through a write splice before we've
++	 * seen all sectors. Retry at other phases for disks written off-index.
++	 */
++	swim_index(side);
++	swim_enter(unit);
++	for (pass = 0; pass < 5 && (want & ~got); pass++) {
++		unsigned short sr = macplus_hard_irq_save();
++		unsigned int tick = macplus_tick_mark();
++		int len = macclassic_swim_capture(stream, HD_CAPTURE_BYTES);
++
++		macplus_tick_catchup(tick, len * BYTE_VIA_TICKS);
++		macplus_hard_irq_restore(sr);
++		got |= swim_decode(track, side, want & ~got, data, stream, len);
++	}
++	swim_leave(unit);
++	return got;
++}
++
++static u8 *mfm_field(u8 *p, u8 mark, const u8 *data, int n)
++{
++	u16 crc = mfm_crc(mark, data, n);
++
++	*p++ = 0xa1;
++	*p++ = 0xa1;
++	*p++ = 0xa1;
++	*p++ = mark;
++	memcpy(p, data, n);
++	p += n;
++	*p++ = crc >> 8;
++	*p++ = crc;
++	return p;
++}
++
++static int swim_emit(int unit, int side, const u8 *stream, const u8 *end,
++		     const u8 *const *marks)
++{
++	unsigned short sr;
++	unsigned int tick;
++	int r;
++
++	/* Wait for index with interrupts enabled. */
++	select_head(side);
++	if (!swim_index(side))
++		return -ETIMEDOUT;
++	swim_enter(unit);
++	sr = macplus_hard_irq_save();
++	tick = macplus_tick_mark();
++	r = macclassic_swim_write(stream, end, marks) ? -EIO : 0;
++	if (!r)
++		macplus_tick_catchup(tick, (end - stream) * BYTE_VIA_TICKS);
++	macplus_hard_irq_restore(sr);
++	swim_leave(unit);
++	return r;
++}
++
++static int swim_write_track(int unit, int track, int side, const u8 *data, u8 *stream, bool erase)
++{
++	const u8 *marks[2 * HD_SECTORS + 1];
++	u8 *p = stream;
++	int i;
++
++	if (erase) {
++		/* Recover from a bad splice or old sector marks left in gap 4. */
++		marks[0] = stream + HD_REV_BYTES + 200;
++		memset(stream, 0x4e, marks[0] - stream);
++		swim_emit(unit, side, stream, marks[0], marks);
++	}
++
++	/* Fit the records inside one revolution and place the splice in
++	 * gap 4. Finish short of index to allow for spindle tolerance.
++	 */
++	memset(p, 0x4e, 336);
++	p += 336;
++	for (i = 0; i < HD_SECTORS; i++) {
++		u8 id[] = { track, side, i + 1, 2 };
++
++		memset(p, 0, 24);
++		p += 24;
++		marks[2 * i] = p;
++		p = mfm_field(p, 0xfe, id, sizeof(id));
++		memset(p, 0x4e, 22);
++		p += 22;
++		memset(p, 0, 24);
++		p += 24;
++		marks[2 * i + 1] = p;
++		p = mfm_field(p, 0xfb, data + i * 512, 512);
++		memset(p, 0x4e, 48);
++		p += 48;
++	}
++	marks[2 * HD_SECTORS] = p;
++
++	return swim_emit(unit, side, stream, p, marks);
++}
++#endif
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
 index 11835eb59..545b7b833 100644
 --- a/arch/m68k/Kconfig
@@ -5230,7 +5706,7 @@ index 000000000..1a86053ca
 +}
 +EXPORT_SYMBOL(__muldi3);
 diff --git a/drivers/macintosh/Kconfig b/drivers/macintosh/Kconfig
-index d00e713c1..080fb9ba2 100644
+index d00e713c1..901246ba6 100644
 --- a/drivers/macintosh/Kconfig
 +++ b/drivers/macintosh/Kconfig
 @@ -2,8 +2,8 @@
@@ -5266,6 +5742,15 @@ index d00e713c1..080fb9ba2 100644
  	  Quadra 610, Quadra 650, Quadra 700, Quadra 800, Centris 610 and
  	  Centris 650.
  
+@@ -43,7 +43,7 @@ config ADB_IOP
+ # we want to change this to something like CONFIG_SYSCTRL_CUDA/PMU
+ config ADB_CUDA
+ 	bool "Support for Cuda/Egret based Macs and PowerMacs"
+-	depends on (ADB || PPC_PMAC) && !PPC_PMAC64
++	depends on ((ADB && MAC) || PPC_PMAC) && !PPC_PMAC64
+ 	select RTC_LIB
+ 	help
+ 	  This provides support for Cuda/Egret based Macintosh and
 diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
 index 6155da580..422152da0 100644
 --- a/drivers/macintosh/adbhid.c

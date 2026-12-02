@@ -3,8 +3,11 @@
 #   ./run-shell.sh SECONDS 'cmd1' 'cmd2' ...
 set -e
 cd "$(dirname "$0")"
+if [ "${NUGGET_BUILD_LOCKED:-}" != 1 ]; then
+  exec python3 -I docker/with-build-lock.py bash ./run-shell.sh "$@"
+fi
 SECS=$1; shift
-MACPLUS_SCC_TC=11 ROOTFS=/home/build/work/rootfs ./run.sh 1 >/dev/null 2>&1 || true   # build only
+MACPLUS_SCC_TC=11 ROOTFS=/home/build/work/rootfs ./run.sh 1 >/dev/null   # build only
 cd mame
 python3 serial-bridge.py --log serial.log --idle 120 "$@" > bridge.out 2>&1 &
 BR=$!

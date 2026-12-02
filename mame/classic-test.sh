@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 mode=${1:-floppy}
 case "$mode" in
   floppy)
-    image=${2:-floppy/linux-classic-mame.dsk}
+    image=${2:-floppy/linux-classic.dsk}
     export MACPLUS_NO_KERNEL=1
     ;;
   direct)

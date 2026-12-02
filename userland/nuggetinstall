@@ -16,8 +16,6 @@
 # swaps more for each part after the first.
 
 tmp=/tmp/nugget.$$
-DISK1_HDR=2560		# 0xA00: the loader's header on disk 1 (floppy/layout.h)
-DISK2_HDR=2560		# ...and the disk 2 header on disk 2
 
 finish() {
 	rm -f $tmp.*
@@ -81,29 +79,21 @@ else
 	fi
 fi
 
-# Wait for a disk: opening the drive fails while it is empty.
+# fdcopy can distinguish an empty drive from unsupported media.
 wait_disk() {
-	: 2>/dev/null </dev/fd$1 && return
-	echo "$2"
-	until : 2>/dev/null </dev/fd$1; do sleep 1; done
-}
-
-# bytes FILE OFFSET COUNT: those bytes of FILE (or a drive), to stdout
-bytes() {
-	dd if=$1 bs=512 skip=$(($2 / 512)) count=1 2>/dev/null >$tmp.blk
-	dd if=$tmp.blk bs=1 skip=$(($2 % 512)) count=$3 2>/dev/null
+	fdcopy --wait "$1" "$2" || finish 1
 }
 
 # From disk 1 in drive $1: does it have a disk 2? If so, note what disk 2's
 # header must hold: its magic, then disk 1's build id.
 count_disks() {
 	printf '\000\000\000\000' >$tmp.want
-	if bytes /dev/fd$1 $((DISK1_HDR + 32)) 4 | cmp -s - $tmp.want; then
+	if dd if=$tmp.hdr bs=1 skip=32 count=4 2>/dev/null | cmp -s - $tmp.want; then
 		disks=1
 	else
 		disks=2
 		printf 'MacPlusLinuxDsk2' >$tmp.d2
-		bytes /dev/fd$1 $((DISK1_HDR + 36)) 4 >>$tmp.d2
+		dd if=$tmp.hdr bs=1 skip=36 count=4 2>/dev/null >>$tmp.d2
 	fi
 }
 
@@ -121,10 +111,11 @@ get_source() {
 	msg="Insert $(what $1) in $(name $src)${2:+ again}."
 	while :; do
 		wait_disk $src "$msg"
-		bytes /dev/fd$src $DISK1_HDR 16 >$tmp.got
+		fdcopy --header "$src" >$tmp.hdr
+		dd if=$tmp.hdr bs=1 count=16 2>/dev/null >$tmp.got
 		if [ $1 = 1 ]; then
 			if cmp -s $tmp.got $tmp.boot; then
-				[ -n "$2" ] || count_disks $src
+				[ -n "$2" ] || count_disks
 				return
 			elif cmp -s $tmp.got $tmp.dsk2; then
 				msg="That's Nugget Linux disk 2. Insert disk 1 in $(name $src)."
@@ -132,7 +123,7 @@ get_source() {
 				msg="That isn't a Nugget Linux boot disk. Insert one in $(name $src)."
 			fi
 		else
-			if bytes /dev/fd$src $DISK2_HDR 20 | cmp -s - $tmp.d2; then
+			if dd if=$tmp.hdr bs=1 count=20 2>/dev/null | cmp -s - $tmp.d2; then
 				return
 			fi
 			msg="That isn't a disk 2 of this Nugget Linux. Insert $(what 2) in $(name $src)."
@@ -176,7 +167,7 @@ install_disk() {
 	*) failed "Writing failed. If the disk is locked, unlock it; else try another disk."; return 1 ;;
 	esac
 	[ $src = $dst ] || eject /dev/fd$src
-	eject /dev/fd$dst
+	eject /dev/fd$dst || { failed "Could not eject the new disk."; return 1; }
 	if [ $disks = 1 ]; then
 		echo "Done."
 	elif [ $1 = 1 ]; then

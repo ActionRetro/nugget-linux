@@ -13,9 +13,13 @@ ROOT=$W/rootfs
 case "$BOARD" in
   macclassic)
     ROOT=$ROOT-macclassic
-    WELCOME='Nugget Linux on the Macintosh Classic. Command = Ctrl, Option = Alt.'
+    MODEL='Macintosh Classic'
+    KEYS='Command = Ctrl, Option = Alt.'
     ;;
-  *) WELCOME='Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.' ;;
+  *)
+    MODEL='Macintosh Plus'
+    KEYS='Command = Ctrl, Option = Alt, Command-` = Esc.'
+    ;;
 esac
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
 mkdir -p ~/src
@@ -53,7 +57,8 @@ ln -sf /bin/busybox $R/sbin/init
 # (the toolchain's own has threads: 55 KB, against 5.5)
 ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 \
+  "-DNUGGET_MODEL=\"$MODEL\"" "-DNUGGET_HOSTNAME=\"$BOARD\"" -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
@@ -90,7 +95,7 @@ if [ -n "$NET" ]; then
   ln -sf /tmp/resolv.conf $R/etc/resolv.conf
   printf '127.0.0.1\tlocalhost\n10.0.2.15\t%s\n' "$BOARD" > $R/etc/hosts
   mkdir -p $R/www/cgi-bin
-  install -m 644 $U/www/index.html $R/www/index.html
+  sed "s/@MODEL@/$MODEL/g" "$U/www/index.html" > "$R/www/index.html"
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
 fi
 # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
@@ -102,7 +107,7 @@ cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/mount -t ramfs tmp /tmp
 ::sysinit:/bin/cat /etc/banner
 TAB
-printf "::sysinit:/bin/echo '%s'\n" "$WELCOME" >> "$R/etc/inittab"
+printf "::sysinit:/bin/echo 'Nugget Linux on the %s. %s'\n" "$MODEL" "$KEYS" >> "$R/etc/inittab"
 cat >> $R/etc/inittab <<'TAB'
 tty1::respawn:-/bin/sh
 ttyS0::respawn:/bin/askfirst

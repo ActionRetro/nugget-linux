@@ -17,7 +17,7 @@ cp /desktop/nxfiles.c /desktop/nxdoubles.c /desktop/nugedit.c /desktop/nugmon.c 
 FROG=; [ -n "$NET" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ] && FROG=1
 [ -n "$FROG" ] && mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
-cp /desktop/mwconfig.nugget $S/include/
+cp /desktop/mwconfig.nugget /floppy/macfd.h /floppy/install-header.h $S/include/
 cp /out/nugget_rom.h $S/include/
 # the cursor the kernel draws, shared with the server (engine/devmouse.c)
 cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the 800K Mac floppies that boot straight into our loader.
+"""Build Mac floppies that boot straight into our loader.
 
 Each disk is a valid (nearly empty) HFS volume, because the Plus ROM mounts
 the volume before it runs the boot blocks. Disk 1 holds one file, "Linux",
@@ -31,7 +31,7 @@ import zlib
 
 import machfs
 
-DISK = 819200
+FORMATS = {'800k': (819200, 1, 0x22), '1440k': (1474560, 3, 0x02)}
 BB_CODE = 0x8A               # boot code offset (bbEntry is bra.w to here)
 STAGE2_SIZE = 0x4000
 MAGIC = b'MacPlusLinuxBoot'  # first 16 bytes of the disk 1 payload
@@ -40,18 +40,18 @@ D2_HDR_SIZE = 512
 S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID = 28, 32, 36   # layout.h
 
 
-def dc42(data, name):
-    """Wrap an 800K raw image in a DiskCopy 4.2 header."""
+def dc42(data, name, encoding, format_byte):
+    """Wrap a raw image in a DiskCopy 4.2 header."""
     ck = 0
     for i in range(0, len(data), 2):
         ck = (ck + ((data[i] << 8) | data[i + 1])) & 0xffffffff
         ck = ((ck >> 1) | (ck << 31)) & 0xffffffff
     hdr = bytes([len(name)]) + name.ljust(63, b'\0')
-    hdr += struct.pack('>IIIIBBH', len(data), 0, ck, 0, 1, 0x22, 0x0100)
+    hdr += struct.pack('>IIIIBBH', len(data), 0, ck, 0, encoding, format_byte, 0x0100)
     return hdr + data
 
 
-def hfs(name, data):
+def hfs(name, data, disk_size):
     vol = machfs.Volume()
     vol.name = name
     vol.crdate = vol.mddate = int(time.time()) + 2082844800
@@ -59,38 +59,48 @@ def hfs(name, data):
     f.type, f.creator = b'BINA', b'????'
     f.data = data
     vol[name] = f
-    return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
+    return bytearray(vol.write(size=disk_size, align=512, desktopdb=False, bootable=False))
 
 
-def volume(name, data):
-    """An 800K HFS volume holding one file; returns (disk, data offset)."""
-    disk = hfs(name, data)
+def volume(name, data, disk_size):
+    """An HFS volume holding one file; returns (disk, data offset)."""
+    disk = hfs(name, data, disk_size)
     off = disk.find(data[:16])
     assert off > 0 and off % 512 == 0, 'data not found or not block aligned'
     assert disk[off:off + len(data)] == data, 'data is not contiguous on disk'
     return disk, off
 
 
-def fits(name, n):
+def fits(name, n, disk_size):
     try:
-        hfs(name, bytes(n))
+        hfs(name, bytes(n), disk_size)
         return True
     except machfs.main.OutOfSpaceError:
         return False
 
 
-def capacity(name):
-    """Largest single-file size an 800K volume called name can hold."""
-    lo, hi = 0, DISK
+def capacity(name, disk_size):
+    """Largest single-file size this volume can hold."""
+    lo, hi = 0, disk_size
     while hi - lo > 1:
         mid = (lo + hi) // 2
-        lo, hi = (mid, hi) if fits(name, mid) else (lo, mid)
+        lo, hi = (mid, hi) if fits(name, mid, disk_size) else (lo, mid)
     return lo
 
 
-def write(path, disk, name):
+def write(path, disk, name, encoding, format_byte):
     open(path, 'wb').write(disk)
-    open(path[:-4] + '.image', 'wb').write(dc42(bytes(disk), name))
+    open(path[:-4] + '.image', 'wb').write(dc42(bytes(disk), name, encoding, format_byte))
+
+
+def boot_header(src):
+    if src.startswith(b'LK'):
+        return bytearray(src[:BB_CODE])
+    if len(src) >= 84 + BB_CODE and src[0] < 64 and src[82:84] == b'\x01\x00':
+        data, tags = struct.unpack_from('>II', src, 64)
+        if data >= 1024 and len(src) == 84 + data + tags and src[84:86] == b'LK':
+            return bytearray(src[84:84 + BB_CODE])
+    raise ValueError('no LK boot block signature in a raw or DiskCopy 4.2 header source')
 
 
 def main():
@@ -102,14 +112,14 @@ def main():
     ap.add_argument('--stream', required=True, action='append',
                     help='NAME,KIND,FILE: a compressed image (KIND names its disk 2)')
     ap.add_argument('--out', required=True, help='disk 1 .dsk path')
+    ap.add_argument('--format', choices=FORMATS, default='800k')
     ap.add_argument('--split', type=int, help='at most this many compressed bytes on disk 1')
     a = ap.parse_args()
     assert a.out.endswith('.dsk')
 
-    src = open(a.header, 'rb').read()
-    off = 84 if len(src) >= DISK + 84 else 0   # DiskCopy 4.2 (with or without tags)
-    hdr = bytearray(src[off:off + BB_CODE])
-    assert hdr[:2] == b'LK', 'no LK boot block signature in header source'
+    disk_size, encoding, format_byte = FORMATS[a.format]
+    hdr = boot_header(open(a.header, 'rb').read())
+    assert len(hdr) == BB_CODE, 'truncated boot block header'
     # The Plus ROM only calls the boot block code (jsr 2(a6)) when the high
     # byte of bbVersion is 0x44 ('D'); otherwise it runs its built-in boot.
     hdr[6] = 0x44
@@ -123,7 +133,7 @@ def main():
         name, kind, path = spec.split(',', 2)
         streams.append((name, kind, open(path, 'rb').read()))
 
-    n1 = capacity('Linux') - STAGE2_SIZE
+    n1 = capacity('Linux', disk_size) - STAGE2_SIZE
     if a.split:
         n1 = min(n1, a.split)
     if len(streams) == 1:
@@ -149,21 +159,23 @@ def main():
         d2_hdr = D2_MAGIC + struct.pack('>II', build_id, len(part2)) + kind.encode().ljust(16, b'\0')[:16]
         d2_data = d2_hdr.ljust(D2_HDR_SIZE, b'\0') + part2
         try:
-            disk2, off2 = volume('Linux 2', d2_data)
+            disk2, off2 = volume('Linux 2', d2_data, disk_size)
         except machfs.main.OutOfSpaceError:
             raise SystemExit('%s too big for two disks: %d bytes left for disk 2'
                              % (name, len(part2)))
+        # A locator lets the installers identify disk 2 independently.
+        struct.pack_into('>8sI', disk2, 0, b'NuggetD2', off2)
         assert d2_off in (None, off2), 'disk 2 data at different offsets'
         d2_off = off2
         longest = max(longest, len(part2))
         # Disk 2 has no boot blocks, so the ROM ejects it if booted from.
-        write(out2, disk2, b'Linux 2')
+        write(out2, disk2, b'Linux 2', encoding, format_byte)
         made.append((out2, len(part2), off2, len(d2_data)))
     if made:
         struct.pack_into('>III', stage2, S2_PART2_OFF, d2_off, longest, build_id)
 
     data1 = bytes(stage2) + part1
-    disk, data_off = volume('Linux', data1)
+    disk, data_off = volume('Linux', data1, disk_size)
 
     code = bytearray(open(a.boot, 'rb').read())
     # boot code starts with: bra.s over two longs, the payload offset and length
@@ -174,13 +186,13 @@ def main():
     assert len(bb) <= 1024, 'boot code too big: %d bytes' % len(bb)
     disk[:len(bb)] = bb
     disk[len(bb):1024] = bytes(1024 - len(bb))
-    write(a.out, disk, b'Linux')
+    write(a.out, disk, b'Linux', encoding, format_byte)
 
     print('wrote %s: boot code %d bytes, payload %d bytes at disk offset 0x%x, %d bytes free'
-          % (a.out, len(code), len(data1), data_off, DISK - data_off - len(data1)))
+          % (a.out, len(code), len(data1), data_off, disk_size - data_off - len(data1)))
     for out2, n, off2, size in made:
         print('wrote %s: %d compressed bytes at disk offset 0x%x, %d bytes free'
-              % (out2, n, off2 + D2_HDR_SIZE, DISK - off2 - size))
+              % (out2, n, off2 + D2_HDR_SIZE, disk_size - off2 - size))
 
 
 if __name__ == '__main__':

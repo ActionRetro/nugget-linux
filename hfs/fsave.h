@@ -12,6 +12,7 @@
 #define FSAVE_MAXBAD	200
 
 struct fsave {
+	int hd;
 	int sides;			/* 2: 800K, 1: 400K */
 	unsigned long bad[FSAVE_MAXBAD];
 	int nbad;
@@ -35,6 +36,8 @@ int fsave_make(struct fsave *f, const char *dev, const char *name);
  * had to do again ("2 min 40 s; the drive retried 3 writes, 41 reads") */
 void fsave_how(struct fsave *f, const char *dev, char *buf, int n);
 /* a name a volume can have: at most 27 characters, no ':' */
+const char *fsave_size_name(const struct fsave *f);
+int fsave_is_hd(const char *dev);
 int fsave_name_ok(const char *name);
 
 #endif
