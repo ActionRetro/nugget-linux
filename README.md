@@ -59,6 +59,11 @@ source has Landmine in its place.
 
 See [desktop/README.md](desktop/README.md) for how the desktop works.
 
+A Mac OS hard disk can start Nugget Linux too, when L is held down at
+startup: Nugget Installer, a Mac OS application, puts it there from the
+floppies. See [installer/README.md](installer/README.md). The root file
+system is still the one loaded into RAM.
+
 ## Building
 
 The build runs in Docker. On macOS the Linux kernel tree needs a
@@ -97,6 +102,7 @@ case-sensitive volume.
 |---|---|
 | `patches/` | The kernel changes: the Mac Plus platform, the floppy (IWM), serial, SCSI Ethernet, keyboard, mouse and framebuffer drivers |
 | `floppy/` | The boot blocks, the second-stage loader, and the disk image writer |
+| `installer/` | Nugget Installer (a Mac OS application, built with Retro68) and the hard disk loader it installs |
 | `userland/` | The BusyBox configuration and patches, and our own commands (`nuggetinstall`, `eth-up`, `fetch` ...) |
 | `desktop/` | The desktop: our apps and our changes to Microwindows |
 | `hfs/` | Mac disk support (libhfs) and Floppy Saver |
