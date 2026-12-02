@@ -31,8 +31,9 @@ app on the ProFile is run from a copy in the RAM disk, and the copy is
 deleted when the app quits. For complete examples, see `settings.c` (a
 small one), `scribble.c` (a paint program, with menus, dialogs, files
 and the clipboard), and the games: `doubles.c` and `landmine.c` (turn by
-turn), `solitaire.c` (dragging), `bricks.c` (animation, below) and
-`facets.c` (short animations between moves).
+turn), `solitaire.c` (dragging), `bricks.c` (animation, below),
+`facets.c` (short animations between moves) and `lisaquest.c` (pictures
+cut out by masks, and only the cells that change drawn again).
 
 ## How it works
 
@@ -167,6 +168,10 @@ start, so they're right on the Lisa's tall pixels too), `bricks.c` (a
 ball, a paddle and a wall; A plays itself, F shows the frame rate) and
 `facets.c` (match three: swap two gems side by side to line up three or
 more; seven gems told apart by shape and fill; H a hint, A plays itself).
+And `lisaquest.c`, a dungeon crawl: ten levels of rooms and corridors, the
+Golden Twiggy on the tenth with a dragon keeping it; nine kinds of monster,
+potions, scrolls, weapons and armour, drawn as 16 x 16 pictures (16 x 11
+on the Lisa); X explores by itself.
 
 ## The apps on the Lisa's ProFile
 
@@ -177,6 +182,14 @@ built in. NugEdit is nugdesk.c's own editor, made an app at build time by
 nugdesk it uses (its windows, menus drawn in the window, and the disk
 helper through `nug_disk`) -- an example of moving a larger program onto
 the SDK without rewriting it.
+
+## A compiler bug to know of
+
+With `-msep-data` gcc once took a word from a GOT slot (`subw %a5@(148)`:
+the pointer's high half, on the 68000) when it narrowed a pointer
+difference to a short, so a number came out wrong (LisaQuest kept cell
+numbers in shorts). `build-app.sh` looks for that in what it built and
+refuses the program; storing into an int instead of a short got round it.
 
 ## Not yet
 

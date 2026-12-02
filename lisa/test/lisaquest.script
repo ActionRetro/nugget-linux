@@ -1,0 +1,26 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 147 85
+dbl
+wait 10000
+move 363 85
+dbl
+wait 40000
+key x
+wait 15000
+key lhjk
+wait 3000
+key x
+wait 15000
+key lhjk
+wait 3000
+key x
+wait 15000
+key yubn
+wait 3000
+key x
+wait 15000
+key x
+wait 15000

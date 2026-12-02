@@ -274,6 +274,23 @@ def solitaire():
     return ic
 
 
+def lisaquest():
+    # LisaQuest: a knight's helmet over two crossed swords
+    ic = Icon()
+    for i in range(22):                 # the swords, corner to corner
+        ic.set(4 + i, 5 + i); ic.set(5 + i, 5 + i)
+        ic.set(27 - i, 5 + i); ic.set(26 - i, 5 + i)
+    ic.fill(3, 22, 9, 24); ic.fill(22, 22, 28, 24)    # their guards
+    ic.fill(9, 8, 22, 21, 0)            # (the helmet's ground)
+    ic.disc(15.5, 13, 6.5, 6.5)         # the helmet
+    ic.fill(9, 13, 22, 21)
+    ic.fill(11, 13, 20, 14, 0)          # its visor's slit
+    ic.fill(15, 15, 16, 20, 0)          # its nose guard's edges
+    ic.set(15, 15); ic.set(16, 15)
+    ic.fill(14, 4, 17, 7)               # its crest
+    return ic
+
+
 def facets():
     # Facets: a cut gem -- its table, its crown's facets, its point
     ic = Icon()
@@ -471,7 +488,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets),
+    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest),
 ]
 
 
@@ -485,7 +502,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"),
 ]
 
 

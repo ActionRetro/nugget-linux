@@ -17,6 +17,16 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -I$D $CFLAGS -Os -m68000 -msep-data -fno-com
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 \
   -o "$OUT" "$@" $D/nugapp.c
+# A word or byte taken from a5@(n), a GOT slot of 4 bytes, is gcc's bug
+# (seen narrowing a pointer difference to a short: the slot's high word,
+# not its low): refuse the program rather than run it. (Only a slot's
+# start, n a multiple of 4: strings in the code disassemble as anything.)
+if ${CROSS}objdump -d "$OUT.gdb" | grep -E '\s[a-z]+[wb]\s+%a5@\([0-9]*[02468]\)' |
+   awk '{ if (match($0, /%a5@\([0-9]+\)/)) { n = substr($0, RSTART + 5, RLENGTH - 6) + 0; if (n % 4 == 0) { print; f = 1 } } } END { exit !f }'; then
+  echo "build-app.sh: $OUT: gcc used part of a GOT slot (above): rework the C" >&2
+  rm -f "$OUT" "$OUT.gdb"
+  exit 1
+fi
 rm -f "$OUT.gdb"
 $FLTHDR -s ${STACK:-4096} "$OUT" >/dev/null
 printf 'NUGAPP1\n' >> "$OUT"

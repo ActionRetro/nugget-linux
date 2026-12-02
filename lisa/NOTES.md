@@ -1515,3 +1515,33 @@ screen itself (NUG_DIRECT), or through the desktop a step at a time
   moved again (games.script's folder clicks; the Apps menu below Eyes).
 - `test/facets.sh`: from the Games folder, a hint, then 40 s playing
   itself (Score 300-510, a chain of 2).
+
+### LisaQuest (2026-12-02, tested in MAME)
+
+A dungeon crawl in the Games folder (lisaquest.c, 26 KB, an 8 KB stack).
+Ten levels, each made new: nine rooms in a 3 x 3 grid joined by
+corridors, the stairs in one; the Golden Twiggy on the tenth, kept by a
+dragon. Monsters (rat, bat, snake, goblin, slime, skeleton, orc, ghost,
+troll) by depth; potions, scrolls, gold, weapons and armour (the better
+worn at once). Walk into a monster to fight. X explores: the shortest way
+over what's been seen to the nearest unknown, then to the stairs, a step
+at a time, stopping when a monster comes into view. The pictures are 16 x
+16 text in the source, sampled to 16 x 11 on the Lisa so they look square,
+each cut out over the floor by a mask a pixel wider than itself; the
+hero's room is lit, what's been seen stays faded, and only cells that
+change are drawn (on the screen itself, NUG_DIRECT). The Plus would show a
+29 x 15 view that scrolls.
+- It crashed with a bus error when exploring: gcc (-msep-data) had made
+  the BFS's cell number `n = ny * 40 + nx` as `&seen[ny][nx] - seen`,
+  stored into a short with `subw %a5@(148)`: a word of the GOT slot for
+  `seen`, its high half (0x0022) on the 68000, not its low. The queue
+  filled with nonsense and the walk back read far past its array. Ints
+  for the queue and the steps (3 KB more) get round it, and
+  build-app.sh now refuses a program with a word or byte taken from a
+  GOT slot (only slot starts, a multiple of 4: strings in the code
+  disassemble as anything, and FrogSurf's did). No other app has it.
+- Found with the MAME debugger: code is at 0x200040 + its address in the
+  program (not 0x200000 +), which had put my breakpoints on the wrong
+  instructions at first; then the queue shown on the screen.
+- `test/lisaquest.sh`: from the Games folder, X a few times with walks in
+  between (the dungeon is random, so where it ends differs).

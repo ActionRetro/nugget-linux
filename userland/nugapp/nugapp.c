@@ -562,28 +562,48 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
-	if (nug_direct(win)) {		/* (a pixel's worth at a time, cut to the window) */
+	if (nug_direct(win)) {		/* (a word of 16 at a time, cut to the window) */
 		int r, c;
 
 		for (r = 0; r < h; r++) {
-			int sy = y + r + dr[win].y;
+			int wy = y + r;
 
-			if (y + r < 0 || y + r >= dr[win].h)
+			if (wy < 0 || wy >= dr[win].h)
 				continue;
-			for (c = 0; c < w; c++) {
-				int sx = x + c + dr[win].x;
-				unsigned char *q, bit;
-				int on;
+			for (c = 0; c < words; c++) {
+				int wx = x + 16 * c, n = w - 16 * c > 16 ? 16 : w - 16 * c, sx, b;
+				unsigned int v, m;
 
-				if (x + c < 0 || x + c >= dr[win].w)
+				/* (the window's edge: the pixels outside it masked off) */
+				m = n >= 16 ? 0xffff : (0xffff << (16 - n)) & 0xffff;
+				if (wx < 0)
+					m &= 0xffff >> (-wx > 16 ? 16 : -wx);
+				if (wx + 16 > dr[win].w)
+					m &= wx >= dr[win].w ? 0 : (0xffff << (16 - (dr[win].w - wx))) & 0xffff;
+				if (!m)
 					continue;
-				on = bits[r * words + (c >> 4)] >> (15 - (c & 15)) & 1;
-				q = scr + sy * scr_stride + (sx >> 3);
-				bit = 0x80 >> (sx & 7);
-				if (how == NUG_COPY)
-					*q = on ? *q | bit : *q & ~bit;
-				else if (on)
-					*q = how == NUG_OR ? *q | bit : how == NUG_CLEAR ? *q & ~bit : *q ^ bit;
+				v = bits[r * words + c];
+				sx = wx + dr[win].x;
+				/* 24 bits: the first pixel at bit 23 - (sx & 7) */
+				v = (v << 8) >> (sx & 7);
+				m = (m << 8) >> (sx & 7);
+				if (how != NUG_COPY)
+					m &= v;
+				for (b = 0; b < 3; b++) {
+					unsigned char bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b), *q;
+
+					if (!bm)
+						continue;
+					q = scr + (wy + dr[win].y) * scr_stride + (sx >> 3) + b;
+					if (how == NUG_COPY)
+						*q = (*q & ~bm) | (bv & bm);
+					else if (how == NUG_OR)
+						*q |= bm;
+					else if (how == NUG_CLEAR)
+						*q &= ~bm;
+					else
+						*q ^= bm;
+				}
 			}
 		}
 		return;

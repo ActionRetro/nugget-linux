@@ -12345,7 +12345,11 @@ static void app_ended(struct appc *c, int st)
 		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
 	else if (WIFSIGNALED(st))
 		why = WTERMSIG(st) == SIGKILL ? "quit: there wasn't enough memory." :
-		      WTERMSIG(st) == SIGTERM ? NULL : "quit unexpectedly (it crashed).";
+		      WTERMSIG(st) == SIGTERM ? NULL :
+		      WTERMSIG(st) == SIGSEGV ? "quit unexpectedly (it crashed: memory it may not touch)." :
+		      WTERMSIG(st) == SIGBUS ? "quit unexpectedly (it crashed: a bus error)." :
+		      WTERMSIG(st) == SIGILL ? "quit unexpectedly (it crashed: a bad instruction)." :
+		      "quit unexpectedly (it crashed).";
 	else if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
 		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
 	else if (WIFEXITED(st) && WEXITSTATUS(st) && !c->opened)
