@@ -1414,8 +1414,8 @@ static void redraw_pending(void);
 static void initialize(int i)
 {
 	Vol *v = &vols[i];
-	char *zero;
-	int fd, n, ok = 1;
+	struct fsave fs = { .sides = 2 };
+	int ok;
 
 	char msg[200];
 
@@ -1449,31 +1449,12 @@ static void initialize(int i)
 	}
 	redraw_pending();
 	busy("Formatting the disk: a few minutes...");
-	zero = calloc(1, 8192);
-	errno = 0;
-	fd = open(dev_of(v->drive), O_WRONLY);
-	if (fd < 0 || !zero)
-		ok = 0;
-	/* every track written: the driver formats each as it goes */
-	for (n = 0; ok && n < 819200 / 8192; n++)
-		if (write(fd, zero, 8192) != 8192)
-			ok = 0;
-	free(zero);
-	if (fd >= 0 && close(fd) < 0)
-		ok = 0;
-	if (ok && hfs_format(dev_of(v->drive), 0, 0, "Untitled", 0, NULL) < 0)
-		ok = 0;
+	ok = fsave_format(&fs, dev_of(v->drive)) == 0 &&
+	     fsave_make(&fs, dev_of(v->drive), "Untitled") == 0;
 	busy(NULL);
 	if (!ok) {
-		char w[64];
-
-		why(w, sizeof(w));
-		snprintf(msg, sizeof(msg), "Initializing failed (%.60s%s).\n"
-			 "If the disk is locked, unlock it and try again.",
-			 w, n < 819200 / 8192 ? ", writing" : "");
+		snprintf(msg, sizeof(msg), "Initializing failed (%.120s).", fs.why);
 		alert(msg, "OK", NULL);
-		mount_floppy(i);	/* whatever is on it now */
-		return;
 	}
 	mount_floppy(i);
 }
@@ -1637,7 +1618,7 @@ static void sv_draw_all(void)
 	       GR_TFASCII | GR_TFTOP);
 	GrText(sv_wid, gc, 16, SV_DRIVE_Y + (14 - font_h) / 2, "Drive:", 6, GR_TFASCII | GR_TFTOP);
 	GrText(sv_wid, gc, 16, SV_NAME_Y + 3, "Name:", 5, GR_TFASCII | GR_TFTOP);
-	GrText(sv_wid, gc, 16, SV_SIZE_Y + (14 - font_h) / 2, "Size:", 5, GR_TFASCII | GR_TFTOP);
+	GrText(sv_wid, gc, 16, SV_SIZE_Y + (14 - font_h) / 2, "GCR size:", 9, GR_TFASCII | GR_TFTOP);
 	sv_draw_controls();
 	sv_draw_status();
 	sv_button(SV_QUIT_X, "Quit", 0);
@@ -1754,10 +1735,10 @@ static void sv_format(void)
 		snprintf(sv_msg, sizeof(sv_msg), "%s", fs.why);
 	else if (fs.nbad)
 		snprintf(sv_msg, sizeof(sv_msg), "\"%s\" is ready: %s, %d bad sector%s set aside.",
-			 sv_name, sv_sides == 1 ? "400K" : "800K", fs.nbad, fs.nbad == 1 ? "" : "s");
+			 sv_name, fsave_size_name(&fs), fs.nbad, fs.nbad == 1 ? "" : "s");
 	else
 		snprintf(sv_msg, sizeof(sv_msg), "\"%s\" is ready: %s, no bad sectors.", sv_name,
-			 sv_sides == 1 ? "400K" : "800K");
+			 fsave_size_name(&fs));
 	sv_draw_controls();
 	sv_draw_status();
 }

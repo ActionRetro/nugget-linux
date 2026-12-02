@@ -7,6 +7,7 @@
  *                          disk to write in TO. The same drive: the disks
  *                          are swapped, a part at a time. LABEL names the
  *                          disk in messages ("Nugget Linux disk 1").
+ *   fdcopy --wait DRIVE PROMPT   wait for supported media in the given drive.
  *
  * Exit: 0 copied, 1 couldn't read it, 2 not enough memory, 3 writing failed.
  * Ejects nothing at the end (nuggetinstall does).
@@ -21,25 +22,28 @@
  * Each drive is held open (O_NONBLOCK: that works with no disk in) for the
  * whole copy, which keeps the driver's track buffers (32 KB) allocated:
  * they'd go back on the last close, and might not fit again once the
- * buffers here are taken. That open also ejects, and says when a disk is
- * in (MACFD_STATUS). The disk to copy, put back in, is checked against its
- * first 4 KB.
+ * buffers here are taken. On swaps, check the disk size and fingerprints
+ * before writing. The driver verifies each track on flush.
  */
 #include <string.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <linux/fd.h>
+#include "../floppy/macfd.h"
+#include "../floppy/install-header.h"
 
-#define MACFD_STATUS	_IOR(2, 0x60, int)	/* (floppy.c) bit 0: a disk in */
 #define CH	4096			/* a piece: a page */
-#define NCH	200			/* a disk: 800 KB */
+#define NCH	(MACFD_HD_SIZE / CH)
 #define RESERVE	8			/* pages left free, for the system */
 
 static char *buf[NCH];
+static char verify[512];
 static char first[CH];			/* the disk's start, to know it again */
 static char src[] = "/dev/fd0", dst[] = "/dev/fd0";
+static int chunks;
 static int ksrc, kdst;			/* the drives, held open */
 
 static void say(const char *s)
@@ -60,25 +64,56 @@ static char *num(char *e, int v)
 	return e;
 }
 
-static int disk_in(int k)
+static void transfer_error(const char *message, int sector, int error)
 {
-	int st = 0;
+	char buf[32], *p = buf;
 
-	return ioctl(k, MACFD_STATUS, &st) == 0 && (st & 1);
+	say("\n");
+	say(message);
+	p = num(p, sector);
+	if (error > 0) {
+		memcpy(p, " (errno ", 8);
+		p = num(p + 8, error);
+		*p++ = ')';
+	}
+	*p++ = '\n';
+	write(1, buf, p - buf);
 }
 
-static void wait_disk(int k, const char *msg)
+static int wait_disk(const char *dev, int drive, const char *msg)
 {
-	if (disk_in(k))
-		return;
-	say(msg);
-	while (!disk_in(k))
+	int prompted = 0;
+
+	for (;;) {
+		int fd = open(dev, O_RDONLY);
+
+		if (fd >= 0) {
+			close(fd);
+			return 0;
+		}
+		if (errno == EOPNOTSUPP) {
+			say("Unsupported floppy format. Insert a supported disk.\n");
+			if (ioctl(drive, FDEJECT, 0) < 0) {
+				say("Could not eject the disk.\n");
+				return -1;
+			}
+			prompted = 0;
+		} else if (errno != ENOMEDIUM) {
+			say("Could not open the floppy drive.\n");
+			return -1;
+		}
+		if (!prompted) {
+			say(msg);
+			say("\n");
+			prompted = 1;
+		}
 		sleep(1);
+	}
 }
 
-static void eject(int k)
+static int eject(int k)
 {
-	ioctl(k, FDEJECT, 0);
+	return ioctl(k, FDEJECT, 0);
 }
 
 /* MemFree, in pages: how many buffers to ask for (asking past it has the
@@ -103,43 +138,93 @@ static int free_pages(void)
 	return v / 4;
 }
 
-/* pieces a..b-1 of the disk in dev, into (out 0) or out of (1) the buffers */
-static int xfer(const char *dev, int a, int b, int out, const char *what,
+/* File already checked against the requested geometry. */
+static int xfer(int fd, int a, int b, int out, const char *what,
 		int part, int parts)
 {
 	char m[48], *e = m;
-	int fd, i, n;
+	int i, n, j;
 
-	fd = open(dev, out ? O_WRONLY | O_TRUNC : O_RDONLY);
-	if (fd < 0)
-		return -1;
 	strcpy(m, what);
 	e = num(m + strlen(m), part);
 	*e++ = '/';
 	e = num(e, parts);
 	*e++ = ' ';
 	write(1, m, e - m);
-	if (lseek(fd, (long)a * CH, SEEK_SET) < 0) {
-		close(fd);
+	if (lseek(fd, (long)a * CH, SEEK_SET) < 0)
 		return -1;
-	}
 	for (i = a; i < b; i++) {
 		n = out ? write(fd, buf[i - a], CH) : read(fd, buf[i - a], CH);
 		if (n != CH) {
-			close(fd);
+			transfer_error(out ? "Write failed at sector " : "Read failed at sector ",
+				       i * CH / 512, n < 0 ? errno : 0);
 			return -1;
 		}
 		if ((i - a) % 8 == 7)
 			say(".");
 	}
-	/* (close doesn't say if the last track failed: the flush does) */
-	if (out && ioctl(fd, FDFLUSH, 0) < 0) {
-		close(fd);
+	if (out && ioctl(fd, FDFLUSH, 0) < 0)
 		return -1;
+	/* Check the entire GCR part before ejecting. This also distinguishes
+	 * a guest copy error from the emulator's raw GCR export problem.
+	 */
+	if (out && chunks * CH != MACFD_HD_SIZE) {
+		if (lseek(fd, (long)a * CH, SEEK_SET) < 0)
+			return -1;
+		for (i = a; i < b; i++)
+			for (j = 0; j < CH; j += sizeof(verify)) {
+				n = read(fd, verify, sizeof(verify));
+				if (n != sizeof(verify) || memcmp(verify, buf[i - a] + j, sizeof(verify))) {
+					transfer_error(n != sizeof(verify) ? "Could not reread sector " :
+						       "Data differed at sector ", (i * CH + j) / 512,
+						       n < 0 ? errno : 0);
+					return -1;
+				}
+			}
 	}
-	close(fd);
 	say("\n");
 	return 0;
+}
+
+static unsigned long last_sum(int fd)
+{
+	unsigned long hash = 2166136261UL;
+	int i, j;
+
+	if (lseek(fd, (long)(chunks - 1) * CH, SEEK_SET) < 0)
+		return 0;
+	for (j = 0; j < CH; j += sizeof(verify)) {
+		if (read(fd, verify, sizeof(verify)) != sizeof(verify))
+			return 0;
+		for (i = 0; i < sizeof(verify); i++)
+			hash = (hash ^ (unsigned char)verify[i]) * 16777619UL;
+	}
+	return hash ? hash : 1;
+}
+
+static int same_start(int fd)
+{
+	int j;
+
+	if (lseek(fd, 0, SEEK_SET) < 0)
+		return 0;
+	for (j = 0; j < CH; j += sizeof(verify))
+		if (read(fd, verify, sizeof(verify)) != sizeof(verify) ||
+		    memcmp(verify, first + j, sizeof(verify)))
+			return 0;
+	return 1;
+}
+
+static void swap_prompt(char *msg, const char *start, const char *label, const char *end)
+{
+	strcpy(msg, start);
+	strncat(msg, label, 100);
+	strcat(msg, end);
+}
+
+static int valid_drive(const char *s)
+{
+	return (s[0] == '0' || s[0] == '1') && !s[1];
 }
 
 int main(int argc, char **argv)
@@ -147,10 +232,33 @@ int main(int argc, char **argv)
 	char msg[160];
 	const char *lab;
 	int fd, n = 0, want, parts, p, a, b, ok, one;
+	long size;
+	unsigned long srcsum = 0, dstsum = 0;
 
-	if (argc != 4 || (argv[1][0] != '0' && argv[1][0] != '1') ||
-	    (argv[2][0] != '0' && argv[2][0] != '1')) {
-		say("usage: fdcopy FROM TO LABEL\n");
+	if (argc == 3 && !strcmp(argv[1], "--header") && valid_drive(argv[2])) {
+		unsigned char header[40];
+
+		src[7] = argv[2][0];
+		fd = open(src, O_RDONLY);
+		if (fd < 0)
+			return 1;
+		size = macfd_size(fd);
+		ok = read(fd, first, 512) == 512 &&
+		     nugget_header(fd, (unsigned char *)first, header, size) == 0;
+		close(fd);
+		return !ok || write(1, header, sizeof(header)) != sizeof(header);
+	}
+	if (argc == 4 && !strcmp(argv[1], "--wait") && valid_drive(argv[2])) {
+		src[7] = argv[2][0];
+		fd = open(src, O_RDONLY | O_NONBLOCK);
+		if (fd < 0) {
+			say("Could not open the floppy drive.\n");
+			return 1;
+		}
+		return wait_disk(src, fd, argv[3]) < 0;
+	}
+	if (argc != 4 || !valid_drive(argv[1]) || !valid_drive(argv[2])) {
+		say("usage: fdcopy FROM TO LABEL | fdcopy --wait DRIVE PROMPT | fdcopy --header DRIVE\n");
 		return 2;
 	}
 	src[7] = argv[1][0];
@@ -163,11 +271,18 @@ int main(int argc, char **argv)
 		return 1;
 	/* the first read has the driver take its buffers, before ours */
 	fd = open(src, O_RDONLY);
-	if (fd < 0 || read(fd, first, CH) != CH)
+	if (fd < 0)
 		return 1;
+	size = macfd_size(fd);
+	if ((size != MACFD_SS_SIZE && size != MACFD_DD_SIZE && size != MACFD_HD_SIZE) ||
+	    read(fd, first, CH) != CH)
+		return 1;
+	chunks = size / CH;
+	if (one)
+		srcsum = last_sum(fd);
 	close(fd);
 	want = free_pages() - RESERVE;
-	while (n < NCH && n < want) {
+	while (n < chunks && n < want) {
 		buf[n] = mmap(NULL, CH, PROT_READ | PROT_WRITE,
 			      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (buf[n] == MAP_FAILED)
@@ -178,42 +293,71 @@ int main(int argc, char **argv)
 		say("Not enough free memory to copy the disk.\n");
 		return 2;
 	}
-	parts = (NCH + n - 1) / n;
+	parts = (chunks + n - 1) / n;
 	for (p = 1; p <= parts; p++) {
-		a = NCH * (p - 1) / parts;
-		b = NCH * p / parts;
+		a = chunks * (p - 1) / parts;
+		b = chunks * p / parts;
 		if (one && p > 1) {
 			/* the disk to copy, again: is it? */
-			strcat(strcat(strcpy(msg, "Insert "), lab), " again, in the same drive.\n");
+			swap_prompt(msg, "Insert ", lab, " again, in the same drive.");
 			for (;;) {
-				wait_disk(ksrc, msg);
+				if (wait_disk(src, ksrc, msg) < 0)
+					return 1;
 				fd = open(src, O_RDONLY);
-				ok = fd >= 0 && read(fd, buf[0], CH) == CH && !memcmp(buf[0], first, CH);
+				ok = fd >= 0 && macfd_size(fd) == size && same_start(fd) && last_sum(fd) == srcsum;
 				if (fd >= 0)
 					close(fd);
 				if (ok)
 					break;
-				eject(ksrc);
-				strcat(strcat(strcpy(msg, "That isn't "), lab), ". Insert it again.\n");
+				if (eject(ksrc) < 0)
+					return 1;
+				swap_prompt(msg, "That isn't ", lab, ". Insert it again.");
 			}
 		}
-		if (xfer(src, a, b, 0, "reading ", p, parts) < 0) {
-			say("\n");	/* (nuggetinstall says what went wrong) */
+		fd = open(src, O_RDONLY);
+		ok = fd >= 0 && macfd_size(fd) == size && xfer(fd, a, b, 0, "reading ", p, parts) == 0;
+		if (fd >= 0)
+			close(fd);
+		if (!ok) {
+			say("\n");
 			return 1;
 		}
-		if (one) {
-			eject(ksrc);
-			wait_disk(kdst, p == 1 ?
-				  "Insert the disk to install on, in the same drive. "
-				  "Everything on it will be erased.\n" :
-				  "Insert the disk you are installing on again, in the same drive.\n");
+		if (one && (eject(ksrc) < 0 ||
+		    wait_disk(dst, kdst, p == 1 ?
+			      "Insert the disk to install on, in the same drive. "
+			      "Everything on it will be erased." :
+			      "Insert the disk you are installing on again, in the same drive.") < 0))
+			return 3;
+		fd = open(dst, O_RDWR);
+		if (fd < 0)
+			return 3;
+		if (macfd_size(fd) != size) {
+			say("The target disk must have the same capacity as the source.\n");
+			return 3;
 		}
-		if (xfer(dst, a, b, 1, "writing ", p, parts) < 0) {
+		if (one) {
+			if (p == 1) {
+				dstsum = last_sum(fd);
+				ok = dstsum != srcsum || (parts == 1 && !same_start(fd));
+			} else {
+				ok = same_start(fd) && last_sum(fd) == dstsum;
+			}
+			if (!ok) {
+				say("The target disk could not be distinguished from the source or was swapped.\n");
+				return 3;
+			}
+		}
+		ok = macfd_copy_edge(fd, size, (long)b * CH) == 0 &&
+		     xfer(fd, a, b, 1, "writing ", p, parts) == 0;
+		if (ok && one && p < parts)
+			dstsum = last_sum(fd);
+		close(fd);
+		if (!ok) {
 			say("\n");
 			return 3;
 		}
-		if (one && p < parts)
-			eject(kdst);
+		if (one && p < parts && eject(kdst) < 0)
+			return 3;
 	}
 	return 0;
 }

@@ -51,7 +51,7 @@ enum { B_SAVE, B_DISC, B_CONN, NB };
 static const int bx[NB] = { 12, W - 12 - 2 * BTN_W - 12, W - 12 - BTN_W };
 static const char *const blab[NB] = { "Save", "Disconnect", "Connect" };
 
-static int type = ETH, speed = 9600, focus = F_ADDR, held = -1;
+static int type, speed = 9600, focus = F_ADDR, held = -1;
 /* (allocated at the start: nxapps's programs share one static data
  * block, so what's here all of them would pay for) */
 static struct nw_vars {
@@ -69,16 +69,28 @@ static int sock = -1;
 
 /* ---------- what's connected ---------- */
 
+static int get_flags(const char *name, struct ifreq *r)
+{
+	if (sock < 0 && (sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return -1;
+	memset(r, 0, sizeof(*r));
+	strncpy(r->ifr_name, name, IFNAMSIZ - 1);
+	return ioctl(sock, SIOCGIFFLAGS, r);
+}
+
+static int ethernet_available(void)
+{
+	struct ifreq r;
+
+	return get_flags("eth0", &r) == 0;
+}
+
 /* interface name up: its address (and its other end, peer) */
 static int if_up(const char *name, char *addr, char *peer)
 {
 	struct ifreq r;
 
-	if (sock < 0 && (sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
-		return 0;
-	memset(&r, 0, sizeof(r));
-	strncpy(r.ifr_name, name, IFNAMSIZ - 1);
-	if (ioctl(sock, SIOCGIFFLAGS, &r) < 0 || !(r.ifr_flags & IFF_UP))
+	if (get_flags(name, &r) < 0 || !(r.ifr_flags & IFF_UP))
 		return 0;
 	if (addr && ioctl(sock, SIOCGIFADDR, &r) == 0)
 		strcpy(addr, inet_ntoa(((struct sockaddr_in *)&r.ifr_addr)->sin_addr));
@@ -263,11 +275,7 @@ static int set_flags(const char *ifn, int up)
 {
 	struct ifreq r;
 
-	if (sock < 0 && (sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
-		return -1;
-	memset(&r, 0, sizeof(r));
-	strncpy(r.ifr_name, ifn, IFNAMSIZ - 1);
-	if (ioctl(sock, SIOCGIFFLAGS, &r) < 0)
+	if (get_flags(ifn, &r) < 0)
 		return -1;
 	if (up)
 		r.ifr_flags |= IFF_UP | IFF_RUNNING;
@@ -357,7 +365,7 @@ static int eth_up(const char *a, const char *r, const char *d)
 	set_addr("lo", SIOCSIFADDR, "127.0.0.1");
 	set_flags("lo", 1);
 	if (set_addr("eth0", SIOCSIFADDR, a) < 0) {
-		snprintf(msg, sizeof(msg), "No Ethernet: is the EN/SC on and connected?");
+		snprintf(msg, sizeof(msg), "No EN/SC adapter available.");
 		return -1;
 	}
 	set_addr("eth0", SIOCSIFNETMASK, "255.255.255.0");
@@ -387,6 +395,10 @@ static void connect_(void)
 {
 	char cmd[120], *a = fld[type][F_ADDR], *r = fld[type][F_ROUTER], *d = fld[type][F_DNS];
 
+	if (type == ETH && !ethernet_available()) {
+		snprintf(msg, sizeof(msg), "No EN/SC adapter available.");
+		return;
+	}
 	if (!valid(a) || (r[0] && !valid(r)) || (d[0] && !valid(d)) ||
 	    (type == SLIP && r[0] == 0)) {
 		snprintf(msg, sizeof(msg), type == SLIP ?
@@ -605,6 +617,7 @@ int main(int argc, char **argv)
 
 	if (!(V = calloc(1, sizeof(*V))))
 		return 1;
+	type = ethernet_available() ? ETH : SLIP;
 	atexit(fmc_cleanup);
 	if (argc > 1 && !strcmp(argv[1], "-auto")) {	/* (no window) */
 		if (live(0) < 0 && load())

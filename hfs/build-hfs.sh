@@ -10,7 +10,7 @@ W=/home/build/work
 FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
 S=$W/hfsutils
 rm -rf $S && cp -a /hfs/hfsutils-3.2.6 $S
-cp /hfs/floppysaver.c /hfs/fsave.c /hfs/fsave.h $S/
+cp /hfs/floppysaver.c /hfs/fsave.c /hfs/fsave.h /floppy/macfd.h $S/
 cd $S
 SYS="--sysroot=$W/sysroot-bb"
 export CC="${CROSS}gcc" AR="${CROSS}ar" RANLIB="${CROSS}ranlib"

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0
+#include "nugget_rom.h"
+
 /*
- * Mac Plus floppy loader, stage 2.
+ * Macintosh Plus and Classic floppy loader, stage 2.
  *
  * Loaded by the boot blocks to STAGE2_ADDR. Reads the compressed image with
  * the ROM's .Sony driver (drawing a progress bar): the first part from the
@@ -395,6 +397,13 @@ void stage2_main(void)
 	/* Everything below is laid out for 4 MB (MemTop is the Mac OS global). */
 	if (*(volatile u32 *)0x108 < 0x400000) {
 		message("NEEDS 4 MB OF RAM");
+		halt_with(0xF0);
+	}
+
+	/* Both ROMs share this address, but the kernels use different VIA pins. */
+	if (nugget_rom_model(NUGGET_ROM_BASE) !=
+	    (NUGGET_TARGET_CLASSIC ? NUGGET_ROM_CLASSIC : NUGGET_ROM_PLUS)) {
+		message("WRONG MACINTOSH MODEL");
 		halt_with(0xF0);
 	}
 

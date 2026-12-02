@@ -1,5 +1,5 @@
 /*
- * fetch: a tiny fastfetch for Nugget Linux on the Macintosh Plus.
+ * fetch: a tiny fastfetch for Nugget Linux.
  *
  * It was a shell script, which took 17 seconds in MAME (half a minute on
  * a Plus): the shell's read takes a byte per system call, about 2 ms each
@@ -132,10 +132,10 @@ int main(void)
 	slurp("/proc/mtd", mtd, sizeof(mtd));
 
 	put("\n   ______________       root@");
-	put(strcmp(u.nodename, "(none)") ? u.nodename : "macplus");
+	put(strcmp(u.nodename, "(none)") ? u.nodename : NUGGET_HOSTNAME);
 	put("\n  |  __________  |      ------------\n"
 	    "  | |          | |      OS: Nugget Linux (no MMU, BusyBox userland)\n"
-	    "  | |  Nugget  | |      Host: Apple Macintosh Plus\n"
+	    "  | |  Nugget  | |      Host: Apple " NUGGET_MODEL "\n"
 	    "  | |  >_      | |      Kernel: ");
 	put(u.release);
 	put(" m68k\n  | |__________| |      Uptime: ");

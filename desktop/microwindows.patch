@@ -1778,7 +1778,7 @@ index 818c99e..9f8b161 100644
  	NULL,		/* BlitCopyRGBA8888*/
  	NULL,		/* BlitSrcOverRGBA8888*/
 diff --git a/src/drivers/genfont.c b/src/drivers/genfont.c
-index c2e630b..5c9bd96 100644
+index c2e630b..e0bf0c6 100644
 --- a/src/drivers/genfont.c
 +++ b/src/drivers/genfont.c
 @@ -12,6 +12,7 @@
@@ -1795,15 +1795,14 @@ index c2e630b..5c9bd96 100644
  
 +#if NUGGET
 +/*
-+ * The system font: Chicago 12, the Mac Plus ROM's own (its only font: FONT
-+ * 12 in the ROM's resources). Its printable ASCII glyphs are copied out of
++ * The system font: Chicago 12 from the Macintosh ROM (FONT 12 in the
++ * ROM resources). Its printable ASCII glyphs are copied out of
 + * the ROM's strike when the first font's made (nx_chicago_load), a word a
 + * row: ~3 KB, against FreeSansSerif's 6 KB in the server and 6 KB more in
 + * the root filesystem, which is held in RAM. No such font in the ROM: the
 + * fixed font in its place.
 + */
-+#define ROM_BASE	((const unsigned char *)0x400000)
-+#define ROM_SIZE	0x20000
++#include "nugget_rom.h"
 +#define CH_FIRST	32
 +#define CH_COUNT	95
 +static MWIMAGEBITS chicago_bits[CH_COUNT * 16];
@@ -1824,31 +1823,32 @@ index c2e630b..5c9bd96 100644
 +/* FONT 12 in the ROM: its data, or NULL */
 +static const unsigned char *rom_font(void)
 +{
-+	const unsigned char *r = ROM_BASE, *map, *tl, *e;
++	const unsigned char *r = NUGGET_ROM_BASE, *map, *tl, *e;
++	unsigned long rom_size = nugget_rom_size();
 +	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
 +	int nt, i, j;
 +
 +	/* (the map proper starts 4 bytes on: its offsets count from there) */
-+	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
++	if (rom_size < 36 || m < 0x100 || m > rom_size - 36)
 +		return NULL;
 +	map = r + m + 4;
 +	tl = map + rd16(map + 24);		/* the type list */
-+	if (tl < r || tl + 2 > r + ROM_SIZE)
++	if (tl < r || tl + 2 > r + rom_size)
 +		return NULL;
 +	nt = rd16(tl) + 1;
 +	for (i = 0; i < nt && i < 64; i++) {
 +		const unsigned char *t = tl + 2 + 8 * i;
 +
-+		if (t + 8 > r + ROM_SIZE || memcmp(t, "FONT", 4))
++		if (t + 8 > r + rom_size || memcmp(t, "FONT", 4))
 +			continue;
 +		for (j = 0; j <= rd16(t + 4); j++) {
 +			unsigned long d;
 +
 +			e = tl + rd16(t + 6) + 12 * j;	/* id, name, attrs + data */
-+			if (e + 8 > r + ROM_SIZE || rd16(e) != 12)
++			if (e + 8 > r + rom_size || rd16(e) != 12)
 +				continue;
 +			d = rd32(e + 4) & 0xffffff;
-+			return d + 26 < ROM_SIZE ? r + d : NULL;
++			return d + 26 < rom_size ? r + d : NULL;
 +		}
 +	}
 +	return NULL;
@@ -1878,7 +1878,7 @@ index c2e630b..5c9bd96 100644
 +	bits = f + 26;
 +	loc = bits + rw * 2 * h;
 +	ow = loc + 2 * (lc - fc + 3);
-+	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE)
++	if (ow + 2 * (lc - fc + 3) > NUGGET_ROM_BASE + nugget_rom_size())
 +		goto none;
 +	for (c = 0; c < CH_COUNT; c++) {
 +		int i = CH_FIRST + c - fc, owv, x0, x1, off, wid;

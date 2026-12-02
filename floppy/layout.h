@@ -27,7 +27,10 @@
 #define S2_BUILD_ID	36		/* ...must match the disk 2 header */
 #define S2_ENTRY	48
 
-/* Disk 2: a 512-byte header, then the rest of the compressed image. */
+/* Disk 2's payload: a 512-byte header, then the rest of the compressed
+ * image. New images put "NuggetD2" and a big-endian payload offset at the
+ * start of the unused boot blocks so installers can identify disk 2.
+ */
 #define D2_MAGIC	"MacPlusLinuxDsk2"
 #define D2_HDR_SIZE	512
 

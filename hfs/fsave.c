@@ -3,12 +3,11 @@
  *
  * Formatting: every track side written with zeros. The driver formats as
  * it writes (sync, headers, data) and reads each track side back to check
- * it, so a write that fails is a track with bad sectors: those are read
- * one at a time to find which (the driver keeps the ones that read). libhfs
- * then makes the volume with them in its bad-block file, as Apple's Disk
- * Initialization did: Mac OS never puts anything there. Bad sectors at the
- * very start (boot blocks, the volume's header and bitmap) or the spare
- * header near the end can't be set aside: such a disk can't be used.
+ * it. On GCR disks, read each sector on a failed side to locate bad sectors.
+ * On HD disks, reserve the whole failed side because a partial write needs
+ * to read the other sectors on that side. libhfs reserves them in the HFS
+ * bad-block file. A disk with damage to the boot blocks, volume header,
+ * bitmap or alternate volume header cannot be used.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,9 +19,9 @@
 #include <sys/ioctl.h>
 #include "hfs.h"
 #include "fsave.h"
+#include "macfd.h"
 
 /* the Mac Plus driver's (arch/m68k/68000/macplus/floppy.c) */
-#define MACFD_STATUS	_IOR(2, 0x60, int)
 #define MACFD_SIDES	_IOR(2, 0x61, int)
 #define MACFD_SETSIDES	_IOW(2, 0x62, int)
 /* write errors, verify failures, read retries, unreadable sectors */
@@ -30,20 +29,37 @@
 
 static const char locked[] = "The disk is locked: slide its tab to cover the hole.";
 
-static int nsect(int track)
+const char *fsave_size_name(const struct fsave *f)
 {
-	return 12 - track / 16;
+	return f->hd ? "1.44 MB" : f->sides == 1 ? "400K" : "800K";
+}
+
+int fsave_is_hd(const char *dev)
+{
+	int fd = open(dev, O_RDONLY);
+	int hd = fd >= 0 && macfd_size(fd) == MACFD_HD_SIZE;
+
+	if (fd >= 0)
+		close(fd);
+	return hd;
+}
+
+static int nsect(const struct fsave *f, int track)
+{
+	return f->hd ? 18 : 12 - track / 16;
 }
 
 /* the first block of a track side */
-static unsigned long block_of(int sides, int track, int side)
+static unsigned long block_of(const struct fsave *f, int track, int side)
 {
 	unsigned long b = 0;
 	int z;
 
+	if (f->hd)
+		return (2 * track + side) * 18;
 	for (z = 0; z < track / 16; z++)
-		b += 16 * sides * nsect(z * 16);
-	return b + (track % 16) * sides * nsect(track) + side * nsect(track);
+		b += 16 * f->sides * nsect(f, z * 16);
+	return b + (track % 16) * f->sides * nsect(f, track) + side * nsect(f, track);
 }
 
 /* fsave_format's work, on the open device */
@@ -63,7 +79,10 @@ static int format(struct fsave *f, int fd, char *zero, char *one)
 		ioctl(fd, MACFD_STATS, st);
 		memcpy(f->stats0, st, sizeof(f->stats0));
 	}
-	if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
+	f->hd = macfd_size(fd) == MACFD_HD_SIZE;
+	if (f->hd)
+		f->sides = 2;
+	else if (ioctl(fd, MACFD_SETSIDES, f->sides) < 0) {
 		snprintf(f->why, sizeof(f->why), "This floppy driver can't format %s disks.",
 			 f->sides == 1 ? "400K" : "800K");
 		return -1;
@@ -72,26 +91,31 @@ static int format(struct fsave *f, int fd, char *zero, char *one)
 		if (f->progress)
 			f->progress(f, t);
 		for (s = 0; s < f->sides; s++) {
-			unsigned long b = block_of(f->sides, t, s);
-			int ok = lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512);
+			unsigned long b = block_of(f, t, s);
+			int ns = nsect(f, t), ok;
 
-			for (k = 0; ok && k < nsect(t); k++)
-				ok = write(fd, zero, 512) == 512;
+			if (f->hd) {
+				ok = ioctl(fd, MACFD_FORMAT_TRACK, t * 2 + s) == 0;
+			} else {
+				ok = lseek(fd, b * 512, SEEK_SET) == (off_t)(b * 512);
+				for (k = 0; ok && k < ns; k++)
+					ok = write(fd, zero, 512) == 512;
+			}
 			if (ok)
 				continue;
 			if (errno == EROFS) {
 				snprintf(f->why, sizeof(f->why), "%s", locked);
-						return -1;
+				return -1;
 			}
-			/* which sectors of it? one at a time */
-			for (k = 0; k < nsect(t); k++) {
-				if (lseek(fd, (b + k) * 512, SEEK_SET) == (off_t)((b + k) * 512) &&
+			for (k = 0; k < ns; k++) {
+				if (!f->hd &&
+				    lseek(fd, (b + k) * 512, SEEK_SET) == (off_t)((b + k) * 512) &&
 				    read(fd, one, 512) == 512)
 					continue;
 				if (f->nbad >= FSAVE_MAXBAD) {
 					snprintf(f->why, sizeof(f->why),
 						 "Too many bad sectors: this disk can't be saved.");
-								return -1;
+					return -1;
 				}
 				f->bad[f->nbad++] = b + k;
 			}
@@ -108,7 +132,10 @@ static int format(struct fsave *f, int fd, char *zero, char *one)
 				p++;
 		}
 	}
-	fsync(fd);
+	if (fsync(fd) < 0) {
+		snprintf(f->why, sizeof(f->why), "Could not flush the disk: %s.", strerror(errno));
+		return -1;
+	}
 	return 0;
 }
 
@@ -164,14 +191,16 @@ int fsave_check(struct fsave *f, const char *dev)
 	ioctl(fd, MACFD_STATS, st);
 	memcpy(f->stats0, st, sizeof(f->stats0));
 	f->sides = 2;
-	ioctl(fd, MACFD_SIDES, &f->sides);
+	f->hd = macfd_size(fd) == MACFD_HD_SIZE;
+	if (!f->hd)
+		ioctl(fd, MACFD_SIDES, &f->sides);
 	for (t = 0; t < FSAVE_TRACKS; t++) {
 		if (f->progress)
 			f->progress(f, t);
 		for (s = 0; s < f->sides; s++) {
-			unsigned long b = block_of(f->sides, t, s);
+			unsigned long b = block_of(f, t, s);
 
-			for (k = 0; k < nsect(t); k++)
+			for (k = 0; k < nsect(f, t); k++)
 				if (lseek(fd, (b + k) * 512, SEEK_SET) != (off_t)((b + k) * 512) ||
 				    read(fd, one, 512) != 512) {
 					if (f->nbad < FSAVE_MAXBAD)

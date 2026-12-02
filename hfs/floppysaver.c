@@ -155,8 +155,8 @@ static int run_check(void)
 		return 1;
 	}
 	fsave_how(fsp, dev, how, sizeof(how));
-	printf("\nChecked: %s, %s.\n", fsp->sides == 1 ? "400K" : "800K", how);
-	if (rstats(&b)) {
+	printf("\nChecked: %s, %s.\n", fsave_size_name(fsp), how);
+	if (!fsp->hd && rstats(&b)) {
 		unsigned int cp = b.copied - a.copied, w = b.waited - a.waited;
 
 		printf("Passes %d: after a seek %d (%d short), later %d short.\n"
@@ -194,6 +194,8 @@ static int run(void)
 	}
 	if (check)
 		return run_check();
+	if (fsave_is_hd(dev))
+		sides = 2;
 	if (!sides) {
 		ask("800K (double-sided) or 400K (single-sided)? [800] ", b, sizeof(b));
 		sides = b[0] == '4' ? 1 : 2;
@@ -233,9 +235,9 @@ static int run(void)
 		printf("%s\n", fsp->why);
 	else if (fsp->nbad)
 		printf("Done: \"%s\", %s, %d bad sector%s set aside.\n", name,
-		       sides == 1 ? "400K" : "800K", fsp->nbad, fsp->nbad == 1 ? "" : "s");
+		       fsave_size_name(fsp), fsp->nbad, fsp->nbad == 1 ? "" : "s");
 	else
-		printf("Done: \"%s\", %s, no bad sectors.\n", name, sides == 1 ? "400K" : "800K");
+		printf("Done: \"%s\", %s, no bad sectors.\n", name, fsave_size_name(fsp));
 	tell_desktop('M');
 	return ok ? 0 : 1;
 }
@@ -246,7 +248,8 @@ static int usage(void)
 	       "       floppysaver -c [-s MS] [DRIVE]   (check: read it all, write\n"
 	       "       nothing; -s: wait MS ms after each seek from now on)\n"
 	       "Low-level formats a floppy, sets its bad sectors aside and makes it\n"
-	       "a Mac disk. -4: 400K (single-sided), -8: 800K. DRIVE: 0 internal,\n"
+	       "a Mac disk. HD media uses 1.44 MB; -4 and -8 select GCR sizes.\n"
+	       "DRIVE: 0 internal,\n"
 	       "1 external. -y: don't ask before erasing.\n");
 	return 1;
 }

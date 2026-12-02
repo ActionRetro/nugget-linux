@@ -16,10 +16,7 @@
  * at a time between the window's events. The file manager is asked to
  * leave the drives alone meanwhile (its U and M requests, as FloppySaver's).
  *
- * Disks: disk 1 has the loader's header at 0xA00 ("MacPlusLinuxBoot"; at
- * +32 the bytes on disk 2, 0 for a single disk; at +36 the build id), disk
- * 2 its own there ("MacPlusLinuxDsk2", then disk 1's build id): see
- * floppy/layout.h.
+ * Each disk's header identifies it and its set. See floppy/layout.h.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +33,11 @@
 #include <linux/fd.h>
 #include "nano-X.h"
 #include "cmdkey.h"
+#include "macfd.h"
+#include "install-header.h"
 
-#define MACFD_STATUS	_IOR(2, 0x60, int)	/* bit 0: a disk in, bit 1: locked */
 #define CH	4096			/* a piece: a page */
-#define NCH	200			/* a disk: 800 KB */
-#define HDR	0xA00
+#define NCH	(MACFD_HD_SIZE / CH)
 #define RESERVE	8			/* pages left free for the desktop */
 #define MINBUF	8			/* the least to copy with: 32 KB (one drive) */
 #define MINBUF2	3			/* ...two drives: 12 KB, two track sides */
@@ -62,6 +59,7 @@ enum { S_WELCOME, S_NEED_SRC, S_NEED_DST, S_CONFIRM, S_COPY, S_AGAIN_SRC,
 
 static struct drive {
 	int dev, fd, kind, locked, has2, erase_ok;
+	long bytes;
 	unsigned char id[4];
 	char name[28];
 } dr[2];
@@ -101,7 +99,7 @@ static int src, dst;			/* drives (indexes into dr) */
 
 /* the copy */
 static char **buf;			/* (NCH: on the heap, as nxapps' data is tight) */
-static int nbuf, parts, part, pa, pb, pos, writing, xfd = -1, done_ops;
+static int nch, nbuf, parts, part, pa, pb, pos, writing, verifying, xfd = -1, done_ops;
 static char *first, *blk;		/* disk's first 4 KB; a piece looked at */
 static long srcsum, dstsum;		/* last pieces' sums, -1: unreadable */
 
@@ -334,7 +332,7 @@ static void draw_progress(void)
 	if (!prog_on())
 		return;
 	GrRect(win, gc, 24, PY, w, 12);
-	n = (w - 4) * done_ops / (2 * NCH);
+	n = (w - 4) * done_ops / (2 * nch);
 	GrFillRect(win, gc, 26, PY + 2, n, 8);
 }
 
@@ -367,7 +365,7 @@ static void draw_button(int i)
 
 /* the welcome's choice: the two-disk set or a single disk */
 static int CY = DY - 38;		/* (just under the text: draw_text) */
-static const char *const choice[2] = { "Two-disk set (desktop)", "Single disk (shell only)" };
+static const char *const choice[2] = { "Two-disk set", "Single disk" };
 
 static int choice_x(int c)
 {
@@ -610,8 +608,10 @@ static long piece_sum(int i, int p)
 static void identify(int i)
 {
 	struct drive *d = &dr[i];
+	unsigned char hdr[40];
 	int fd;
 
+	d->bytes = 0;
 	if (!disk_in(i)) {
 		d->kind = K_EMPTY;
 		return;
@@ -625,14 +625,17 @@ static void identify(int i)
 	memset(blk, 0, CH);	/* (unread: not like any disk's start) */
 	if (fd < 0)
 		return;
+	d->bytes = macfd_size(fd);
 	if (read(fd, blk, CH) == CH) {
-		if (!memcmp(blk + HDR, "MacPlusLinuxBoot", 16)) {
+		memset(hdr, 0, sizeof(hdr));
+		nugget_header(fd, (unsigned char *)blk, hdr, d->bytes);
+		if (!memcmp(hdr, NUGGET_BOOT_MAGIC, 16)) {
 			d->kind = K_D1;
-			memcpy(d->id, blk + HDR + 36, 4);
-			d->has2 = blk[HDR + 32] || blk[HDR + 33] || blk[HDR + 34] || blk[HDR + 35];
-		} else if (!memcmp(blk + HDR, "MacPlusLinuxDsk2", 16)) {
+			memcpy(d->id, hdr + 36, 4);
+			d->has2 = hdr[32] || hdr[33] || hdr[34] || hdr[35];
+		} else if (!memcmp(hdr, NUGGET_DISK2_MAGIC, 16)) {
 			d->kind = K_D2;
-			memcpy(d->id, blk + HDR + 16, 4);
+			memcpy(d->id, hdr + 16, 4);
 		} else if (blk[1024] == 'B' && blk[1025] == 'D') {
 			int n = (unsigned char)blk[1024 + 36];
 
@@ -747,7 +750,12 @@ static void begin_write(void);
 static int target_ok(int t)
 {
 	struct drive *d = &dr[t];
+	long source_bytes = ndrv == 1 ? (long)nch * CH : dr[src].bytes;
 
+	if (d->bytes > 0 && source_bytes > 0 && d->bytes != source_bytes) {
+		snprintf(note, sizeof(note), "Use a disk with the same capacity as the source.");
+		eject(t);
+	}
 	if (d->kind == K_EMPTY || (ndrv == 1 && is_src(t)) ||
 	    (d->kind != K_EMPTY && !could_target(t)) || d->locked) {
 		if (d->kind != K_EMPTY) {
@@ -761,7 +769,7 @@ static int target_ok(int t)
 		st = S_NEED_DST;
 		dst = t;
 		snprintf(head, sizeof(head), "Insert a blank disk");
-		snprintf(body, sizeof(body), "Put a blank 800K disk in the %s: %s goes onto it. "
+		snprintf(body, sizeof(body), "Put a blank disk of the same capacity in the %s: %s goes onto it. "
 			 "Everything on it will be erased.", ndrv == 1 ? "drive" : dname(t), what(step));
 		buttons(NULL, "Cancel");
 		return 1;
@@ -861,7 +869,9 @@ static void copy_text(void)
 	if (parts > 1)
 		snprintf(pt, sizeof(pt), " (part %d of %d)", part, parts);
 	snprintf(head, sizeof(head), "Copying %s", what(step));
-	if (writing)
+	if (verifying)
+		snprintf(body, sizeof(body), "Verifying the new disk%s...", pt);
+	else if (writing)
 		snprintf(body, sizeof(body), "Writing the new disk%s...", pt);
 	else
 		snprintf(body, sizeof(body), "Reading %s%s...", what(step), pt);
@@ -873,14 +883,15 @@ static void copy_text(void)
 
 static void begin_read(void)
 {
-	pa = NCH * (part - 1) / parts;
-	pb = NCH * part / parts;
-	writing = 0;
+	pa = nch * (part - 1) / parts;
+	pb = nch * part / parts;
+	writing = verifying = 0;
 	st = S_COPY;
 	copy_text();
 	show();
 	xfd = open(dev(src), O_RDONLY);
-	if (xfd < 0 || lseek(xfd, (long)pa * CH, SEEK_SET) < 0)
+	if (xfd < 0 || macfd_size(xfd) != (long)nch * CH ||
+	    lseek(xfd, (long)pa * CH, SEEK_SET) < 0)
 		fail("The disk can't be read", NULL);
 	pos = pa;
 }
@@ -888,12 +899,19 @@ static void begin_read(void)
 static void begin_write(void)
 {
 	writing = 1;
+	verifying = 0;
 	dr[dst].kind = K_COPY;		/* (shown as the new disk from now) */
 	st = S_COPY;
 	copy_text();
 	show();
-	xfd = open(dev(dst), O_WRONLY | O_TRUNC);
-	if (xfd < 0 || lseek(xfd, (long)pa * CH, SEEK_SET) < 0)
+	xfd = open(dev(dst), O_RDWR);
+	if (xfd < 0)
+		fail("The new disk can't be written", NULL);
+	else if (macfd_size(xfd) != (long)nch * CH)
+		fail("The new disk has the wrong capacity",
+		     "Use a disk of the same capacity as the disk being copied.");
+	else if (macfd_copy_edge(xfd, (long)nch * CH, (long)pb * CH) < 0 ||
+	         lseek(xfd, (long)pa * CH, SEEK_SET) < 0)
 		fail("The new disk can't be written", NULL);
 	pos = pa;
 }
@@ -906,14 +924,15 @@ static void start_copy(void)
 	writing = 0;
 	/* the driver's buffers first (the first read takes them), then ours */
 	fd = open(dev(src), O_RDONLY);
-	if (fd < 0 || read(fd, first, CH) != CH) {
+	if (fd < 0 || (nch = macfd_size(fd) / CH) <= 0 || nch > NCH ||
+	    read(fd, first, CH) != CH) {
 		if (fd >= 0)
 			close(fd);
 		fail("The disk can't be read", NULL);
 		return;
 	}
 	close(fd);
-	while (nbuf < NCH && nbuf < want) {
+	while (nbuf < nch && nbuf < want) {
 		buf[nbuf] = mmap(NULL, CH, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (buf[nbuf] == MAP_FAILED)
 			break;
@@ -929,14 +948,14 @@ static void start_copy(void)
 		show();
 		return;
 	}
-	parts = (NCH + nbuf - 1) / nbuf;
+	parts = (nch + nbuf - 1) / nbuf;
 	part = 1;
 	done_ops = 0;
 	if (ndrv == 1 && parts > 1) {
 		snprintf(note, sizeof(note), "Looking at the end of the disk...");
 		show();
 		note[0] = 0;
-		srcsum = piece_sum(src, NCH - 1);
+		srcsum = piece_sum(src, nch - 1);
 	}
 	begin_read();
 }
@@ -979,24 +998,43 @@ static void copy_piece(void)
 {
 	int n;
 
-	if (writing)
-		n = write(xfd, buf[pos - pa], CH);
-	else
-		n = read(xfd, buf[pos - pa], CH);
-	if (n != CH) {
-		fail(writing ? "The new disk can't be written" : "The disk can't be read", NULL);
-		return;
+	if (verifying) {
+		if (read(xfd, blk, CH) != CH || memcmp(blk, buf[pos - pa], CH)) {
+			fail("The new disk did not verify", NULL);
+			return;
+		}
+	} else {
+		n = writing ? write(xfd, buf[pos - pa], CH) : read(xfd, buf[pos - pa], CH);
+		if (n != CH) {
+			fail(writing ? "The new disk can't be written" : "The disk can't be read", NULL);
+			return;
+		}
+		done_ops++;
+		if (done_ops % 4 == 0)
+			draw_progress();
 	}
-	pos++;
-	done_ops++;
-	if (done_ops % 4 == 0)
-		draw_progress();
-	if (pos < pb)
+	if (++pos < pb)
 		return;
-	if (writing && ioctl(xfd, FDFLUSH, 0) < 0) {
-		fail("The new disk can't be written", NULL);
-		return;
+	if (writing && !verifying) {
+		if (ioctl(xfd, FDFLUSH, 0) < 0) {
+			fail("The new disk can't be written", NULL);
+			return;
+		}
+		/* HD tracks are independently verified in the driver. */
+		if (nch * CH != MACFD_HD_SIZE) {
+			if (lseek(xfd, (long)pa * CH, SEEK_SET) < 0) {
+				fail("The new disk can't be read", NULL);
+				return;
+			}
+			pos = pa;
+			verifying = 1;
+			copy_text();
+			show();
+			return;
+		}
 	}
+	if (writing && ndrv == 1 && part < parts)
+		dstsum = piece_sum(dst, nch - 1);
 	close(xfd);
 	xfd = -1;
 	draw_progress();
@@ -1048,7 +1086,12 @@ static void target_ready(void)
 			snprintf(note, sizeof(note), "Looking at the new disk...");
 			show();
 			note[0] = 0;
-			dstsum = piece_sum(dst, NCH - 1);
+			dstsum = piece_sum(dst, nch - 1);
+			if (dstsum == srcsum) {
+				fail("The two disks are too similar",
+				     "Insert a different target disk for a one-drive copy.");
+				return;
+			}
 		}
 		begin_write();
 	} else
@@ -1100,15 +1143,16 @@ static void inserted(int i)
 	case S_AGAIN_DST:
 		/* the disk copied and the new one start the same; the new one's
 		 * end isn't copied yet */
-		same = dr[i].kind != K_EMPTY && !memcmp(blk, first, CH);
+		same = dr[i].kind != K_EMPTY && dr[i].bytes == (long)nch * CH &&
+		       !memcmp(blk, first, CH);
 		if (same && srcsum != dstsum) {
-			long s = piece_sum(i, NCH - 1);
+			long s = piece_sum(i, nch - 1);
 
 			if (st == S_AGAIN_SRC && s != srcsum) {
 				snprintf(note, sizeof(note), "That's the new disk. Put in %s, the disk "
 					 "being copied.", what(step));
 				same = 0;
-			} else if (st == S_AGAIN_DST && s == srcsum) {
+			} else if (st == S_AGAIN_DST && s != dstsum) {
 				snprintf(note, sizeof(note), "That's %s, the disk being copied. Put in "
 					 "the new disk.", what(step));
 				same = 0;
@@ -1171,13 +1215,13 @@ static void welcome(void)
 	st = S_WELCOME;
 	ndisks = 0;
 	snprintf(head, sizeof(head), "Welcome to NuggetInstall");
-	snprintf(body, sizeof(body), "NuggetInstall copies Nugget Linux onto blank 800K "
-		 "floppies (everything on them is erased). You can do a single disk shell-only "
-		 "install, or a dual-disk desktop set install.\n");
+	snprintf(body, sizeof(body), "NuggetInstall copies Nugget Linux onto blank 800K or 1.44 MB "
+		 "floppies (everything on them is erased). You can copy a single disk "
+		 "or a two-disk set.\n");
 	if (ndrv == 2)
 		add("Each disk is copied from one drive to the other.");
 	else {
-		p = n >= MINBUF ? (NCH + n - 1) / n : 0;
+		p = n >= MINBUF ? (MACFD_DD_SIZE / CH + n - 1) / n : 0;
 		if (p == 1)
 			add("With one drive, you'll swap each disk for its new copy once.");
 		else if (p && p <= 3)

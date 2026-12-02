@@ -8,6 +8,19 @@ CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
 SFX=${NET:+-net}
+BOARD=${BOARD:-macplus}
+ROOT=$W/rootfs
+case "$BOARD" in
+  macclassic)
+    ROOT=$ROOT-macclassic
+    MODEL='Macintosh Classic'
+    KEYS='Command = Ctrl, Option = Alt.'
+    ;;
+  *)
+    MODEL='Macintosh Plus'
+    KEYS='Command = Ctrl, Option = Alt, Command-` = Esc.'
+    ;;
+esac
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
@@ -30,7 +43,7 @@ per=$($FLTHDR busybox_unstripped | awk '/Data Start/{ds=strtonum($3)} /BSS End/{
 echo "busybox per-process RAM: $per bytes (data + bss + stack)"
 [ "$per" -le 31744 ] || echo "WARNING: busybox needs a 64 KB block per process now ($per bytes)"
 
-R=$W/rootfs$SFX
+R=$ROOT$SFX
 rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp}
 cp busybox_unstripped $R/bin/busybox
 while read -r p; do
@@ -44,7 +57,8 @@ ln -sf /bin/busybox $R/sbin/init
 # (the toolchain's own has threads: 55 KB, against 5.5)
 ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 \
+  "-DNUGGET_MODEL=\"$MODEL\"" "-DNUGGET_HOSTNAME=\"$BOARD\"" -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
@@ -79,9 +93,9 @@ if [ -n "$NET" ]; then
   install -m 755 $U/eth-up $R/bin/eth-up
   # (the root is read-only: net-up and eth-up write the name server here)
   ln -sf /tmp/resolv.conf $R/etc/resolv.conf
-  printf '127.0.0.1\tlocalhost\n10.0.2.15\tmacplus\n' > $R/etc/hosts
+  printf '127.0.0.1\tlocalhost\n10.0.2.15\t%s\n' "$BOARD" > $R/etc/hosts
   mkdir -p $R/www/cgi-bin
-  install -m 644 $U/www/index.html $R/www/index.html
+  sed "s/@MODEL@/$MODEL/g" "$U/www/index.html" > "$R/www/index.html"
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
 fi
 # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
@@ -92,15 +106,17 @@ cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t ramfs tmp /tmp
 ::sysinit:/bin/cat /etc/banner
-::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
+TAB
+printf "::sysinit:/bin/echo 'Nugget Linux on the %s. %s'\n" "$MODEL" "$KEYS" >> "$R/etc/inittab"
+cat >> $R/etc/inittab <<'TAB'
 tty1::respawn:-/bin/sh
 ttyS0::respawn:/bin/askfirst
 TAB
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
-export PS1='macplus:\w# '
 PRO
+printf "export PS1='%s:%s# '\n" "$BOARD" '\w' >> "$R/etc/profile"
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a
 # disk of its own) plus Nano-X (desktop/build-desktop.sh), as rootfs-desktop.
@@ -108,7 +124,7 @@ echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 if [ -n "$NET" ]; then
   /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
   echo net > $R/etc/disk2
-  D=$W/rootfs-desktop
+  D=$ROOT-desktop
   rm -rf $D && cp -a $R $D
   # the root is held in RAM: the file manager has HFS built in, so the
   # desktop disk goes without the command-line HFS tools (111 KB)
@@ -117,7 +133,7 @@ if [ -n "$NET" ]; then
     rm -f $D/bin/$t
   done
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
+  sed -i "/Command = Ctrl/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

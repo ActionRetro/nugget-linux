@@ -7,9 +7,14 @@
 # stream starts with the same bytes (what lets them share a disk 1).
 set -e
 cd /floppy
-P=m68k-macplus-uclinux-uclibc-
+P=${CROSS:-m68k-macplus-uclinux-uclibc-}
 K=/src/linux
 KO=/home/build/work/kbuild${NET:+-net}
+CLASSIC=0
+if [ "${BOARD:-macplus}" = macclassic ]; then
+  KO=/home/build/work/kbuild-macclassic${NET:+-net}
+  CLASSIC=1
+fi
 B=/floppy/build
 mkdir -p /tmp/fl $B
 rm -f $B/stream-*.bin
@@ -20,7 +25,8 @@ echo "boot.bin: $(stat -c %s boot.bin) bytes (max $((1024 - 0x8A)))"
 
 ${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
   -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
-  -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
+  -D__KERNEL__ -DNUGGET_TARGET_CLASSIC=$CLASSIC -I/out \
+  -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
   -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
   -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \
   -c -o /tmp/fl/stage2.o stage2.c
