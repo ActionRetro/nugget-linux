@@ -1,6 +1,6 @@
 /*
  * Network: the desktop's network settings (from the menu bar's network
- * icon, or Settings). Ethernet (the EN/SC: eth-up) or the serial port
+ * icon, or Settings). Ethernet (the EN/SC or DaynaPORT: eth-up) or the serial port
  * (SLIP: net-up): an address, the router (SLIP: the other end) and a name
  * server, and for SLIP its speed. Connect, Disconnect, and Save: onto a
  * Mac floppy, "NugPrefs:Network", through the file manager.
@@ -357,7 +357,7 @@ static int eth_up(const char *a, const char *r, const char *d)
 	set_addr("lo", SIOCSIFADDR, "127.0.0.1");
 	set_flags("lo", 1);
 	if (set_addr("eth0", SIOCSIFADDR, a) < 0) {
-		snprintf(msg, sizeof(msg), "No Ethernet: is the EN/SC on and connected?");
+		snprintf(msg, sizeof(msg), "No Ethernet: is the adapter on and connected?");
 		return -1;
 	}
 	set_addr("eth0", SIOCSIFNETMASK, "255.255.255.0");

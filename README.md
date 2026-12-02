@@ -15,7 +15,8 @@ small desktop with a mashup of Mac, Lisa and NeXT styling.
 - An 800K floppy drive. A second (external) drive makes installing easier;
   a Floppy Emu works as either drive.
 - For networking (optional), either:
-  - an Asante EN/SC SCSI Ethernet adapter, or
+  - a SCSI Ethernet adapter: an Asante EN/SC, or a DaynaPORT SCSI/Link (or
+    a BlueSCSI v2 in its DaynaPORT network mode), or
   - SLIP over a serial cable on the printer port.
 
 ## The disks
@@ -103,6 +104,7 @@ case-sensitive volume.
 | `docker/` | The build image and toolchain |
 | `mame/` | Emulator tests and profiling scripts |
 | `asante/` | Notes from working out the Asante EN/SC's protocol |
+| `daynaport/` | The DaynaPORT SCSI/Link's protocol, from BlueSCSI, Snow and MoofPort |
 | `slip/` | A SLIP gateway for testing networking |
 
 ## Credits
