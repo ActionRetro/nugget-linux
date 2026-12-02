@@ -266,10 +266,10 @@ index 000000000..71b8c5b42
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..0da1579a1
+index 000000000..660979617
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,386 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's keyboard and mouse through the COPS: the I/O
@@ -390,6 +390,19 @@ index 000000000..0da1579a1
 +{
 +	if (cops_log)
 +		pr_err("Lisa: COPS %02x\n", b);
++	/*
++	 * $80 starts a reset or a reply (the clock's), even in the middle of
++	 * a mouse report. The bytes can be out of step: the one waiting at
++	 * start is taken unread (lisa_cops_init), and if it began a mouse
++	 * report (00 dx dy), the clock's reply at boot (80 Ey ...) was read
++	 * as its dy and then keys -- ff is Command down, which the input
++	 * layer then repeated every tick, for good, the CPU's time at idle.
++	 * (A mouse that moves 128 in one report doesn't.)
++	 */
++	if (b == 0x80 && (state == S_MOUSE_X || state == S_MOUSE_Y)) {
++		state = S_RESET;
++		return;
++	}
 +	switch (state) {
 +	case S_RESET:
 +		state = S_IDLE;
@@ -1897,10 +1910,10 @@ index 000000000..612d2f1c5
 +}
 diff --git a/arch/m68k/68000/lisa/profile.c b/arch/m68k/68000/lisa/profile.c
 new file mode 100644
-index 000000000..8a07d9e89
+index 000000000..cc1d5f63b
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/profile.c
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,425 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The ProFile (or a Widget, or an ESProFile) on the Lisa's built-in
@@ -1958,7 +1971,7 @@ index 000000000..8a07d9e89
 +static DEFINE_MUTEX(pf_mutex);
 +static unsigned int pf_blocks;		/* /dev/profile's */
 +static unsigned int pf_swap_first;	/* the swap area's first block */
-+static u8 pf_buf[PF_TAGS + 512];
++static u8 pf_buf[PF_TAGS + 512];	/* (the data; the spare table's tags first) */
 +
 +#define PB		VIA1_REG(VIA_ORB)
 +
@@ -2000,14 +2013,71 @@ index 000000000..8a07d9e89
 +	return err;
 +}
 +
-+static void pf_out(const u8 *p, int n)
++/*
++ * The bytes, through ORA (each access strobes): the boot loader's loop
++ * (lisa/pfboot.S, move.b / dbra), ~22 cycles a byte and the VIA's wait.
++ * C's was ~54 (an indexed move, a 32-bit compare): 4 ms of a block.
++ */
++static void pf_in(u8 *p, int n)
++{
++	volatile u8 *ora = &VIA1_REG(VIA_ORA);
++	short k = n - 1;
++
++	if (n > 0)
++		asm volatile ("1:\tmove.b %2@,%0@+\n\tdbra %1,1b"
++			      : "+a" (p), "+d" (k) : "a" (ora) : "memory");
++}
++
++/* ...read and dropped (the tags) */
++static void pf_skip(int n)
++{
++	volatile u8 *ora = &VIA1_REG(VIA_ORA);
++	short k = n - 1;
++	u8 x;
++
++	if (n > 0)
++		asm volatile ("1:\tmove.b %2@,%0\n\tdbra %1,1b"
++			      : "=d" (x), "+d" (k) : "a" (ora) : "memory");
++}
++
++static void pf_put(const u8 *p, int n)
++{
++	volatile u8 *ora = &VIA1_REG(VIA_ORA);
++	short k = n - 1;
++
++	if (n > 0)
++		asm volatile ("1:\tmove.b %0@+,%2@\n\tdbra %1,1b"
++			      : "+a" (p), "+d" (k) : "a" (ora) : "memory");
++}
++
++/* ...or n zeros (moveq, not clr: clr.b reads its target first) */
++static void pf_zeros(int n)
++{
++	volatile u8 *ora = &VIA1_REG(VIA_ORA);
++	short k = n - 1;
++
++	if (n > 0)
++		asm volatile ("moveq #0,%%d0\n1:\tmove.b %%d0,%1@\n\tdbra %0,1b"
++			      : "+d" (k) : "a" (ora) : "d0", "memory");
++}
++
++static void pf_out_begin(void)
 +{
 +	PB &= ~PF_RRW;
 +	VIA1_REG(VIA_DDRA) = 0xff;
-+	while (n--)
-+		VIA1_REG(VIA_ORA) = *p++;
++}
++
++static void pf_out_end(void)
++{
 +	VIA1_REG(VIA_DDRA) = 0;
 +	PB |= PF_RRW;
++}
++
++static void pf_out(const u8 *p, int n)
++{
++	pf_out_begin();
++	pf_put(p, n);
++	pf_out_end();
 +}
 +
 +static int pf_command(u8 cmd, u32 block)
@@ -2035,35 +2105,43 @@ index 000000000..8a07d9e89
 +	return *st & 0xc140c000 ? -EIO : 0;
 +}
 +
-+static int pf_read_once(u32 block, u8 *buf, u32 *st)
++/* tags: where its 20 tag bytes go (NULL: dropped); data: its 512 */
++static int pf_read_once(u32 block, u8 *tags, u8 *data, u32 *st)
 +{
-+	int err = pf_command(0, block), i;
++	int err = pf_command(0, block);
 +
 +	if (!err)
 +		err = pf_handshake(2);
 +	if (err)
 +		return err;
 +	err = pf_status(st);
-+	for (i = 0; i < PF_TAGS + 512; i++)
-+		buf[i] = VIA1_REG(VIA_ORA);
++	if (tags)
++		pf_in(tags, PF_TAGS);
++	else
++		pf_skip(PF_TAGS);
++	pf_in(data, 512);
 +	return err;
 +}
 +
-+static int pf_write_once(u32 block, const u8 *buf, u32 *st)
++/* (the tags written as zeros) */
++static int pf_write_once(u32 block, const u8 *data, u32 *st)
 +{
 +	int err = pf_command(1, block);
 +
 +	if (!err)
 +		err = pf_handshake(3);
 +	if (!err) {
-+		pf_out(buf, PF_TAGS + 512);
++		pf_out_begin();
++		pf_zeros(PF_TAGS);
++		pf_put(data, 512);
++		pf_out_end();
 +		err = pf_handshake(6);
 +	}
 +	return err ? err : pf_status(st);
 +}
 +
-+/* a whole block (tags, then data), with up to three tries */
-+static int pf_xfer(u32 block, u8 *buf, bool write)
++/* a block's 512 bytes of data (its tags: tags, if wanted), with up to three tries */
++static int pf_xfer_tags(u32 block, u8 *tags, u8 *data, bool write)
 +{
 +	int err = 0, i;
 +	u32 st = 0;
@@ -2079,7 +2157,7 @@ index 000000000..8a07d9e89
 +		return -EIO;
 +	}
 +	for (i = 0; i < 3; i++) {
-+		err = write ? pf_write_once(block, buf, &st) : pf_read_once(block, buf, &st);
++		err = write ? pf_write_once(block, data, &st) : pf_read_once(block, tags, data, &st);
 +		if (!err)
 +			return 0;
 +		msleep(20);
@@ -2087,6 +2165,11 @@ index 000000000..8a07d9e89
 +	pr_err("profile: %s block %u failed: %d, status %08x\n",
 +	       write ? "writing" : "reading", block, err, st);
 +	return err;
++}
++
++static int pf_xfer(u32 block, u8 *data, bool write)
++{
++	return pf_xfer_tags(block, NULL, data, write);
 +}
 +
 +/*
@@ -2117,20 +2200,18 @@ index 000000000..8a07d9e89
 +			break;
 +		}
 +		mutex_lock(&pf_mutex);
-+		if (write) {
-+			/* part of a block: the rest from the disk first */
-+			if (n < 512)
-+				err = pf_xfer(block, pf_buf, false);
-+			else
-+				memset(pf_buf, 0, PF_TAGS);
++		if (n == 512)		/* (a whole block: straight to or from b) */
++			err = pf_xfer(block, b, write);
++		else if (write) {	/* part of one: the rest from the disk first */
++			err = pf_xfer(block, pf_buf, false);
 +			if (!err) {
-+				memcpy(pf_buf + PF_TAGS + off, b, n);
++				memcpy(pf_buf + off, b, n);
 +				err = pf_xfer(block, pf_buf, true);
 +			}
 +		} else {
 +			err = pf_xfer(block, pf_buf, false);
 +			if (!err)
-+				memcpy(b, pf_buf + PF_TAGS + off, n);
++				memcpy(b, pf_buf + off, n);
 +		}
 +		mutex_unlock(&pf_mutex);
 +		if (!err && !write && copy_to_user(ubuf, b, n))
@@ -2159,15 +2240,7 @@ index 000000000..8a07d9e89
 +	for (i = 0; i < 8 && !err; i++) {
 +		u32 block = pf_swap_first + slot * 8 + i;
 +
-+		if (write) {
-+			memset(pf_buf, 0, PF_TAGS);
-+			memcpy(pf_buf + PF_TAGS, page + i * 512, 512);
-+			err = pf_xfer(block, pf_buf, true);
-+		} else {
-+			err = pf_xfer(block, pf_buf, false);
-+			if (!err)
-+				memcpy(page + i * 512, pf_buf + PF_TAGS, 512);
-+		}
++		err = pf_xfer(block, page + i * 512, write);
 +	}
 +	mutex_unlock(&pf_mutex);
 +	return err;
@@ -2186,7 +2259,7 @@ index 000000000..8a07d9e89
 +
 +		err = pf_xfer(pf_swap_first + slot * 8 + off / 512, pf_buf, false);
 +		if (!err)
-+			memcpy(buf, pf_buf + PF_TAGS + (off & 511), n);
++			memcpy(buf, pf_buf + (off & 511), n);
 +		buf += n;
 +		off += n;
 +		len -= n;
@@ -2242,7 +2315,7 @@ index 000000000..8a07d9e89
 +		pr_info("profile: none connected\n");
 +		return 0;
 +	}
-+	err = pf_xfer(PF_SPARE, pf_buf, false);
++	err = pf_xfer_tags(PF_SPARE, pf_buf, pf_buf + PF_TAGS, false);
 +	if (err)
 +		return 0;
 +	total = pf_buf[18] << 16 | pf_buf[19] << 8 | pf_buf[20];
@@ -2791,10 +2864,10 @@ index 000000000..351fedb81
 +device_initcall(scc_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
-index 000000000..4b69360fe
+index 000000000..ebf30399c
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/swap.c
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,586 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Swap on the Lisa: whole processes to the ProFile, as Unix did before
@@ -3027,8 +3100,10 @@ index 000000000..4b69360fe
 +	/*
 +	 * The least recently run that can go; if it can't (a lock taken, a
 +	 * region shared), the next. A process that asked to stay in (its
-+	 * oom_score_adj below 0: the desktop, which every app talks to) goes
-+	 * only when nothing else can.
++	 * oom_score_adj below 0: the desktop, which every app draws through)
++	 * never goes: out, it was wanted back at once by the app that pushed
++	 * it out, and with no room for it then, killed (the real Lisa's
++	 * desktop, as a paint program opened). The allocation fails instead.
 +	 */
 +	int keep = 1;
 +
@@ -3056,10 +3131,7 @@ index 000000000..4b69360fe
 +		if (best)
 +			mmgrab(best);
 +		rcu_read_unlock();
-+		if (!best && keep) {
-+			keep = 0;	/* (then those too) */
-+			continue;
-+		}
++
 +		if (!best)
 +			break;
 +		freed = swap_out_mm(best);

@@ -372,6 +372,23 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 {
 	int r, c, words = (w + 15) / 16;
 
+	/* (copied on a byte, all of its width inside the clip: its rows' bytes
+	 * straight in -- a paint program's picture, sent whole) */
+	if (how == P_COPY && !(x & 7) && x >= clip.x0 && x + w <= clip.x1 && x >= 0 &&
+	    x + w <= surf_w) {
+		int nb = w >> 3, tail = w & 7;
+		u8 tm = 0xff << (8 - tail);
+		u8 *row = fb + (y > clip.y0 ? y : clip.y0) * stride + (x >> 3);
+
+		for (r = y < clip.y0 ? clip.y0 - y : 0; r < h && y + r < clip.y1; r++, row += stride) {
+			const u8 *src = (const u8 *)(bits + r * words);
+
+			memcpy(row, src, nb);
+			if (tail)
+				row[nb] = (row[nb] & ~tm) | (src[nb] & tm);
+		}
+		return;
+	}
 	for (r = 0; r < h; r++)
 		for (c = 0; c < words; c++)
 			put_bits(x + 16 * c, y + r, bits[r * words + c], min(16, w - 16 * c), how);
@@ -1308,7 +1325,12 @@ static int app_launch(const char *path, const char *run);
 static const char *app_arg;		/* (app_launch: an argument for it, once) */
 #ifdef PROFILE
 static void edit_text(const char *doc, int unix_, const char *title);
+static int pic_open(const char *doc, const char *name);
 static void pf_apps_scan(void);
+static void pfc_touched(const char *cmd);
+static int pfc_free_unused(const char *keep);
+static void pfc_trim(void);
+static void pf_run(const char *loc, const char *name, const char *arg);
 #define NPF	12
 static char pf_apps[NPF][32];	/* the ProFile's Applications (pf_apps_scan) */
 static int npf;
@@ -2156,9 +2178,16 @@ static void alert(const char *msg, const char *b0, const char *b1, void (*done)(
 	while (*msg && a->lines < ALERT_LINES) {
 		int n = strcspn(msg, "\n");
 
-		if (n > 47)
+		if (n > 47) {		/* (too long: at the last space that fits) */
 			n = 47;
+			while (n > 20 && msg[n] != ' ')
+				n--;
+			if (msg[n] != ' ')
+				n = 47;
+		}
 		memcpy(a->msg[a->lines], msg, n);
+		if (msg[n] == ' ')
+			n++;
 		if (str_w(a->msg[a->lines]) + 32 > W)
 			W = str_w(a->msg[a->lines]) + 32;
 		a->lines++;
@@ -2461,6 +2490,10 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 	struct win *w;
 	struct term *t;
 	int i, fd = -1;
+
+#ifdef PROFILE
+	pfc_free_unused(NULL);	/* (a shell's programs need the room more) */
+#endif
 
 	for (i = 0; i < NPTY && fd < 0; i++)
 		fd = open(pty[i], O_RDWR | O_NONBLOCK);
@@ -3426,7 +3459,12 @@ static void open_item(struct win *w, int i)
 			app_launch(full, NULL);
 		else
 			run_in_terminal("", full, it->name);
-	} else if (it->kind == K_TEXT)
+	}
+#ifdef PROFILE
+	else if (pic_open(full, it->name))
+		;
+#endif
+	else if (it->kind == K_TEXT)
 #ifdef EDITOR
 		nugedit_open(-1, full);
 #elif defined(PROFILE)
@@ -3621,6 +3659,9 @@ static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const 
 	r->cmd[0] = 0;
 	cat(r->cmd, sizeof(r->cmd), a, b ? "\t" : "", b ? b : "", c ? "\t" : "", c ? c : "",
 	    (char *)0);
+#ifdef PROFILE
+	pfc_touched(r->cmd);
+#endif
 	r->k = k;
 	r->ctx = ctx;
 	hd_send();
@@ -4065,8 +4106,127 @@ static void viewed(const char *a, int ctx)
  */
 static char run_path[64], run_title[32];
 static char run_arg[170];		/* (for an app: a document for it to open) */
-static int run_n;
+static char run_loc[80];		/* (where on the ProFile it's from) */
+static int run_n, run_slot = -1, run_retry;
 static struct win *run_wait;
+
+/*
+ * The apps' copies, kept: an app's copy (/tmp/.runcK-Name) stays on the
+ * RAM disk after it quits, so opening it again skips the copy -- most of
+ * the wait -- and a second of it runs from the same copy, so its code is
+ * shared (it needs only its data). Kept while nothing needs the room: an
+ * app that can't start, or a copy that can't be made, has the unused ones
+ * deleted and is tried again; and at most PFC_KEEP of them unused. A
+ * change to the ProFile there (a copy onto it, a delete, a rename, a
+ * disk going) forgets them.
+ */
+#define NPFC		6
+#define PFC_KEEP	(96 * 1024)
+static struct pfc {
+	char loc[80];			/* ProFile:folder:name; "" a free slot */
+	char path[48];
+	long size;
+	unsigned used;			/* (when last opened: the oldest goes first) */
+} pfc[NPFC];
+static unsigned pfc_clock;
+static int pfc_busy(const char *path);	/* (an app runs from it) */
+static void pfc_orphan(const char *path);	/* (deleted when it ends) */
+
+static void pfc_drop(struct pfc *e)
+{
+	if (!e->loc[0])
+		return;
+	if (pfc_busy(e->path))
+		pfc_orphan(e->path);
+	else
+		unlink(e->path);
+	e->loc[0] = 0;
+}
+
+/* the copies no app runs from, deleted (but keep's): how many */
+static int pfc_free_unused(const char *keep)
+{
+	int i, n = 0;
+
+	for (i = 0; i < NPFC; i++)
+		if (pfc[i].loc[0] && !pfc_busy(pfc[i].path) && (!keep || strcmp(keep, pfc[i].path))) {
+			pfc_drop(&pfc[i]);
+			n++;
+		}
+	return n;
+}
+
+/* MemAvailable (free, and the page cache that can go), in bytes (-1: unknown) */
+static long mem_free(void)
+{
+	char b[200], *q;
+	int fd = open("/proc/meminfo", O_RDONLY), n;
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 0)
+		return -1;
+	b[n] = 0;
+	if (!(q = strstr(b, "MemAvailable:")))
+		return -1;
+	return atol(q + 13) * 1024;
+}
+
+/* the unused ones kept to PFC_KEEP, and while MemAvailable stays over
+ * PFC_FREE, the oldest deleted first */
+#define PFC_FREE	(32 * 1024)
+static void pfc_trim(void)
+{
+	long fr = mem_free();
+
+	for (;;) {
+		long t = 0;
+		int i, old = -1;
+
+		for (i = 0; i < NPFC; i++)
+			if (pfc[i].loc[0] && !pfc_busy(pfc[i].path)) {
+				t += pfc[i].size;
+				if (old < 0 || pfc[i].used < pfc[old].used)
+					old = i;
+			}
+		if (old < 0 || (t <= PFC_KEEP && (fr < 0 || fr >= PFC_FREE)))
+			return;
+		if (fr >= 0)
+			fr += pfc[old].size;
+		pfc_drop(&pfc[old]);
+	}
+}
+
+/* a request for the disk helper: if it changes the ProFile where a copy
+ * came from (or the disk goes), that copy's forgotten */
+static void pfc_touched(const char *cmd)
+{
+	char f[3][90];
+	int i, k, n;
+
+	if (cmd[0] == 'u' || cmd[0] == 'j') {
+		for (i = 0; i < NPFC; i++)
+			pfc_drop(&pfc[i]);
+		return;
+	}
+	if (!strchr("cxrkf", cmd[0]))
+		return;
+	for (k = 0; k < 3; k++)
+		field(cmd, k, f[k], sizeof(f[k]));
+	for (k = cmd[0] == 'c' ? 2 : 1; k < 3; k++) {	/* (a copy: only its target) */
+		if (f[k][0] != '@' || !f[k][1])
+			continue;
+		n = strlen(f[k] + 2);
+		for (i = 0; i < NPFC; i++)
+			if (pfc[i].loc[0] && !strncasecmp(pfc[i].loc, f[k] + 2, n) &&
+			    (!pfc[i].loc[n] || pfc[i].loc[n] == ':'))
+				pfc_drop(&pfc[i]);
+	}
+}
+
+static void ran_go(void);
 
 static void ran(const char *a, int ctx)
 {
@@ -4077,21 +4237,58 @@ static void ran(const char *a, int ctx)
 	run_wait = NULL;
 	if (!ok(a)) {
 		unlink(run_path);
+		if (!run_retry && pfc_free_unused(NULL)) {	/* (room made: again) */
+			char l[170] = "@0";
+
+			run_retry = 1;
+			cat(l, sizeof(l), run_loc, (char *)0);
+			m[0] = 0;
+			cat(m, sizeof(m), "Opening ", run_title, "...", (char *)0);
+			run_wait = wait_open(m);
+			hfs_ask(ran, 0, "c", l, run_path);
+			return;
+		}
+		run_slot = -1;
 		m[0] = 0;
 		cat(m, sizeof(m), "\"", run_title, "\" couldn't be copied to the RAM disk to run (",
 		    field(a, 2, w, sizeof(w)), ").", (char *)0);
 		alert(m, "OK", NULL, NULL);
 		return;
 	}
-	m[0] = 0;
-	if (is_app_file(run_path)) {	/* (one of the SDK's: its copy deleted as it ends) */
+	ran_go();
+}
+
+static int app_launch_pf(const char *path, const char *run);
+
+/* its copy there: run */
+static void ran_go(void)
+{
+	char m[200];
+	int slot = run_slot;
+
+	run_slot = -1;
+	if (is_app_file(run_path)) {	/* (one of the SDK's: its copy kept, or deleted as it ends) */
+		struct stat st;
+
+		if (slot >= 0 && !pfc[slot].loc[0]) {	/* (a new copy: kept) */
+			strcpy(pfc[slot].loc, run_loc);
+			strcpy(pfc[slot].path, run_path);
+			pfc[slot].size = stat(run_path, &st) == 0 ? st.st_size : 0;
+		}
+		if (slot >= 0)
+			pfc[slot].used = ++pfc_clock;
 		app_arg = run_arg[0] ? run_arg : NULL;
-		if (app_launch(run_path, run_path) < 0)
+		if (app_launch_pf(run_path, slot >= 0 ? NULL : run_path) < 0 && slot < 0)
 			unlink(run_path);
 		run_arg[0] = 0;
+		pfc_trim();
 		return;
 	}
+	if (slot >= 0 && pfc[slot].loc[0])	/* (was an app's: no longer) */
+		pfc[slot].loc[0] = 0;
+	pfc_free_unused(NULL);		/* (a shell program: the room's its) */
 	/* (deleted when its window closes: an rm here may find no room to start) */
+	m[0] = 0;
 	cat(m, sizeof(m), run_path, "; echo; echo '(press Return)'; read x", (char *)0);
 	term_run = run_path;
 	new_terminal_cmd(m, run_title);
@@ -4109,18 +4306,48 @@ static void ran(const char *a, int ctx)
 static void pf_run(const char *loc, const char *name, const char *arg)
 {
 	char l[170] = "@0", n[12], m[100];
+	struct stat st;
+	int i;
 
 	if (run_wait)			/* (another on its way: one at a time) */
 		return;
 	cat(l, sizeof(l), loc, (char *)0);
-	put_num(n, ++run_n, 0)[0] = 0;
-	run_path[0] = 0;
-	cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", name, (char *)0);
 	run_title[0] = 0;
 	strncpy(run_title, name, sizeof(run_title) - 1);
 	run_arg[0] = 0;
 	if (arg)
 		strncpy(run_arg, arg, sizeof(run_arg) - 1);
+	run_loc[0] = 0;
+	strncpy(run_loc, loc, sizeof(run_loc) - 1);
+	run_retry = 0;
+	run_slot = -1;
+	for (i = 0; i < NPFC; i++)	/* (its copy kept: run that) */
+		if (pfc[i].loc[0] && !strcasecmp(pfc[i].loc, loc)) {
+			if (stat(pfc[i].path, &st) < 0) {
+				pfc[i].loc[0] = 0;
+				break;
+			}
+			strcpy(run_path, pfc[i].path);
+			run_slot = i;
+			ran_go();
+			return;
+		}
+	for (i = 0; i < NPFC && run_slot < 0; i++)	/* a slot for its copy */
+		if (!pfc[i].loc[0])
+			run_slot = i;
+	for (i = 0; i < NPFC && run_slot < 0; i++)	/* (or the oldest unused one's) */
+		if (!pfc_busy(pfc[i].path) && (run_slot < 0 || pfc[i].used < pfc[run_slot].used))
+			run_slot = i;
+	if (run_slot >= 0)
+		pfc_drop(&pfc[run_slot]);
+	run_path[0] = 0;
+	if (run_slot >= 0) {
+		put_num(n, run_slot, 0)[0] = 0;
+		cat(run_path, sizeof(run_path), "/tmp/.runc", n, "-", name, (char *)0);
+	} else {			/* (every slot's in use: a copy of its own) */
+		put_num(n, ++run_n, 0)[0] = 0;
+		cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", name, (char *)0);
+	}
 	m[0] = 0;
 	cat(m, sizeof(m), "Opening ", name, "...", (char *)0);
 	run_wait = wait_open(m);
@@ -4204,6 +4431,20 @@ static void ed_open(const char *doc, int unix_, const char *title)
 	}
 }
 
+/* a picture (.pbm) opened: in Scribble, the ProFile's, if it's there */
+static int pic_open(const char *doc, const char *name)
+{
+	const char *dot = strrchr(name, '.');
+	char loc[80];
+
+	if (!dot || strcasecmp(dot, ".pbm") || dicons[2].state != VS_HFS || !pf_has("Scribble"))
+		return 0;
+	loc[0] = 0;
+	cat(loc, sizeof(loc), dicons[2].name, ":Applications:Scribble", (char *)0);
+	pf_run(loc, "Scribble", doc);
+	return 1;
+}
+
 /* doc: a Unix path (unix 1) or ProFile:... */
 static void edit_text(const char *doc, int unix_, const char *title)
 {
@@ -4247,6 +4488,10 @@ static void mac_open_file(struct folder *f, struct item *it)
 		pf_run(loc + 2, it->name, NULL);
 		return;
 	}
+	loc[1] = '0' + f->vol - 2;
+	child_of(f->vol, loc + 2, f->path, it->name);
+	if (pic_open(loc + 2, it->name))
+		return;
 #endif
 	if (it->kind != K_TEXT) {
 		m[0] = 0;
@@ -11468,11 +11713,18 @@ static void network(void)
 struct appc {
 	pid_t pid;
 	pid_t was;			/* (gone: its pid, till it's reaped and told) */
+	int reaped, st;			/* (reaped before its pipes said it went) */
 	char name[24];			/* (for telling how it ended) */
 	int opened;			/* it opened a window */
 	int in, out;			/* its messages; ours to it */
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
+	char exe[64];			/* what it runs from */
+#ifdef PROFILE
+	char pfloc[80];			/* (from the ProFile: there, to try again) */
+	char pfarg[170];
+	int retried;
+#endif
 	u16 *buf;			/* NP_MAX bytes, while it runs (not in our
 					 * bss: nugdesk's data, bss and stack are
 					 * one block, kept under 32 KB) */
@@ -11488,6 +11740,44 @@ struct awin {
 };
 
 static struct appc appcs[NAPPC];
+#ifdef PROFILE
+static struct appc *last_app;		/* (app_launch's latest) */
+
+static int pfc_busy(const char *path)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if ((appcs[i].pid || appcs[i].was) && !strcmp(appcs[i].exe, path))
+			return 1;
+	return 0;
+}
+
+static void pfc_orphan(const char *path)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if ((appcs[i].pid || appcs[i].was) && !strcmp(appcs[i].exe, path))
+			strcpy(appcs[i].run, path);
+}
+
+/* a ProFile app started from its copy: where from, to try again */
+static int app_launch(const char *path, const char *run);
+static int app_launch_pf(const char *path, const char *run)
+{
+	int r, retried = run_retry;
+
+	last_app = NULL;
+	r = app_launch(path, run);
+	if (r >= 0 && last_app) {
+		strcpy(last_app->pfloc, run_loc);
+		strcpy(last_app->pfarg, run_arg);
+		last_app->retried = retried;
+	}
+	return r;
+}
+#endif
 
 static int is_app_file(const char *path)
 {
@@ -11922,6 +12212,8 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 					       max(a->dirty.x1, ch.x1), max(a->dirty.y1, ch.y1));
 }
 
+static void app_ended(struct appc *c, int st);
+
 static void app_gone(struct appc *c)
 {
 	int i;
@@ -11940,38 +12232,76 @@ static void app_gone(struct appc *c)
 	c->run[0] = 0;
 	c->was = c->pid;		/* (how it ended: app_reaped, when it's reaped) */
 	c->pid = 0;
+	if (c->reaped) {		/* (reaped already: told now) */
+		c->reaped = 0;
+		c->was = 0;
+		app_ended(c, c->st);
+	}
 	free(c->buf);
 	c->buf = NULL;
 }
 
-/* an app's process reaped: if it ended badly, say how */
+/* an app that ended: if it ended badly, say how */
+static void app_ended(struct appc *c, int st)
+{
+	const char *why = NULL;
+	char m[120];
+
+	if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
+		/* (killed before it had a window: its start, out of memory --
+		 * an exec past its point of no return that found no room) */
+		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
+	else if (WIFSIGNALED(st))
+		why = WTERMSIG(st) == SIGKILL ? "quit: there wasn't enough memory." :
+		      WTERMSIG(st) == SIGTERM ? NULL : "quit unexpectedly (it crashed).";
+	else if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
+		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
+	else if (WIFEXITED(st) && WEXITSTATUS(st) && !c->opened)
+		why = "couldn't open: there may not be enough memory.";
+#ifdef PROFILE
+	/* (short of memory at its start: the kept copies but its own deleted,
+	 * and tried again, once) */
+	if (why && !c->opened && strstr(why, "memory") && c->pfloc[0] && !c->retried &&
+	    pfc_free_unused(c->exe)) {
+		char loc[80], arg[170], name[24];
+
+		strcpy(loc, c->pfloc);
+		strcpy(arg, c->pfarg);
+		strcpy(name, c->name);
+		c->pfloc[0] = 0;
+		pf_run(loc, name, arg[0] ? arg : NULL);
+		run_retry = 1;
+		if (last_app)
+			last_app->retried = 1;
+		return;
+	}
+	if (why && strstr(why, "memory"))
+		pfc_free_unused(NULL);
+	else if (!c->pid && !c->was)
+		pfc_trim();
+#endif
+	if (why) {
+		m[0] = 0;
+		cat(m, sizeof(m), "\"", c->name, "\" ", why, (char *)0);
+		alert(m, "OK", NULL, NULL);
+	}
+}
+
+/* an app's process reaped: told now if its pipes have gone, else when
+ * they do (app_gone) */
 static void app_reaped(pid_t p, int st)
 {
 	int i;
 
 	for (i = 0; i < NAPPC; i++) {
 		struct appc *c = &appcs[i];
-		const char *why = NULL;
-		char m[120];
 
-		if (!c->was || c->was != p)
-			continue;
-		c->was = 0;
-		if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
-			/* (killed before it had a window: its start, out of memory --
-			 * an exec past its point of no return that found no room) */
-			why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
-		else if (WIFSIGNALED(st))
-			why = WTERMSIG(st) == SIGKILL ? "quit: there wasn't enough memory." :
-			      WTERMSIG(st) == SIGTERM ? NULL : "quit unexpectedly (it crashed).";
-		else if (WIFEXITED(st) && WEXITSTATUS(st) == 127)
-			why = "couldn't start: there isn't enough memory.\nClose a window, then try again.";
-		else if (WIFEXITED(st) && WEXITSTATUS(st) && !c->opened)
-			why = "couldn't open.";
-		if (why) {
-			m[0] = 0;
-			cat(m, sizeof(m), "\"", c->name, "\" ", why, (char *)0);
-			alert(m, "OK", NULL, NULL);
+		if (c->was && c->was == p) {
+			c->was = 0;
+			app_ended(c, st);
+		} else if (c->pid == p) {
+			c->reaped = 1;
+			c->st = st;
 		}
 	}
 }
@@ -12162,6 +12492,7 @@ static int app_launch(const char *path, const char *run)
 	c->in = from[0];
 	c->n = 0;
 	c->opened = 0;
+	c->reaped = 0;
 	{
 		const char *b = strrchr(path, '/');
 
@@ -12173,6 +12504,13 @@ static int app_launch(const char *path, const char *run)
 	c->run[0] = 0;
 	if (run)
 		strncpy(c->run, run, sizeof(c->run) - 1);
+	c->exe[0] = 0;
+	strncpy(c->exe, path, sizeof(c->exe) - 1);
+#ifdef PROFILE
+	c->pfloc[0] = c->pfarg[0] = 0;
+	c->retried = 0;
+	last_app = c;
+#endif
 	fcntl(c->out, F_SETFD, FD_CLOEXEC);
 	fcntl(c->in, F_SETFD, FD_CLOEXEC);
 	fcntl(c->out, F_SETFL, O_NONBLOCK);

@@ -1,13 +1,15 @@
 #!/bin/sh
 # LISA_TEST=test/swap.sh: three sleeping programs with data of their own
 # (test/swapcheck.c), then a mapping bigger than what's free: they go to the
-# ProFile for it, and back when they wake, their data the same
+# ProFile for it, and back when they wake, their data the same (sizes for
+# the 2026-12 root: 24 KB each and 64 KB had stopped needing the swap)
 r() { echo "== $1" >>/tmp/r; grep -E 'MemFree' /proc/meminfo >>/tmp/r; cat /proc/buddyinfo >>/tmp/r; }
 : >/tmp/r
-for i in 1 2 3; do swapcheck 24 60 >>/tmp/r & done
+for i in 1 2 3; do swapcheck 12 60 >>/tmp/r & sleep 1; done
 sleep 5
 r "three swapchecks asleep"
-bigmap -n 64 >>/tmp/r
+bigmap -n 96 >>/tmp/r
+cat /proc/lisaswap >>/tmp/r
 r "after"
 ps >>/tmp/r
 wait

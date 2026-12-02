@@ -1212,3 +1212,145 @@ picture in the desktop).
   from the window appearing), Wallpaper's palette ~2 s (was seconds for
   four swatches).
 - NugEdit 2 KB less of stack (6 KB) and 3 KB of strerror (the shim's own).
+
+## Scribble, a paint program (2026-12-02, tested in MAME)
+
+The SDK's example, made a paint program in the MacPaint and MS Paint
+manner (userland/nugapp/scribble.c, 31 KB on the ProFile, in
+Applications): 1 bit, a 400 x 224 canvas (352 x 200 on the Plus).
+
+- Tools: select (move, Cut, Copy, Paste, Clear), pencil (white on
+  black), brush, eraser, spray, text (the 6x13 font), line, rectangle and
+  oval (each outlined or filled), bucket. Three sizes, 16 patterns; Shift
+  makes squares, circles and 45-degree lines. Undo (one level) swaps the
+  canvas with its copy. A shape being dragged is an INVERT on the screen
+  only, drawn into the canvas when the button comes up.
+- Files: PBM (P4), which modern tools read. File and Edit menus in the
+  window (a strip), command keys as on the Mac, and a dialog of its own
+  (Open, Save As, "Save changes?") listing the RAM disk (getdents64) or
+  the ProFile (nug_disk). The clipboard is /tmp/.scribble-clip.
+- Memory: the canvas and undo copy come from mmap (11 KB each), with no
+  malloc and no opendir (they bring in stdio). STACK=6144. Even so, two
+  Scribbles don't fit beside the desktop: the second says "couldn't start:
+  there isn't enough memory".
+- A .pbm double-clicked (on the RAM disk or the ProFile, in any folder)
+  opens in Scribble when the ProFile has it (nugdesk's pic_open, by name).
+  Scribble keeps the picture's ProFile folder (doc_dir) for Save. Its
+  dialogs work in the ProFile's top folder.
+- Its icon (desktop/mkwmicons.py's PAINT: a picture and a brush) is the
+  Plus's too, for an app named Scribble.
+- Bugs found on the way: the line's Bresenham recomputed 2e between its
+  two steps, looping forever on some slopes (found with prof.lua). A
+  release with no drag before it now draws to where the button came up.
+  Test-script drags need a wait between moves, or they arrive as one.
+- The swap now never takes a process with oom_score_adj < 0 (the desktop):
+  with Scribble up, the last-resort swap of nugdesk left no room to bring
+  it back, and it was killed.
+- The desktop: blit's byte-aligned copy is a memcpy of each row. An alert's
+  long line breaks at a space.
+- `test/paint.sh`: from the Apps menu; pencil, a rectangle filled with the
+  bucket in a pattern, an oval, a thick line, text; Save As lisa.pbm,
+  New, Open: it's back. `test/picopen.sh`: a .pbm on the ProFile and one
+  on the RAM disk, each double-clicked, open in Scribble; its icon in
+  Applications.
+- The Plus's builds of nugdesk.c and Scribble compile; not run in an
+  emulator with these changes.
+
+## The CPU at idle, the ProFile, and the apps' copies kept (2026-12-02, measured in MAME)
+
+### Half the CPU at idle: Command held down, by mistake
+
+The desktop sitting still was ~52% busy (the plain prompt too). In 34 s
+of an idle prompt (`test/irqs.sh`, with LISA_SERCON=1 and
+test/modem-run.sh: to Serial B) there were 576 TIMER and 426 TASKLET
+softirqs and 413 ksoftirqd switches, but only 4 COPS interrupts. A print
+in input_repeat_key showed the keyboard repeating key 29 (KEY_LEFTCTRL, the
+Command key) on every tick, for good: each repeat went through kbd_event,
+the keyboard tasklet and the console's work item, with the scheduler's
+64-bit sums each time.
+
+The cause (cops.c's byte log from boot): the COPS's mouse report (00 dx dy)
+had its first byte taken unread at start (lisa_cops_init takes whatever is
+waiting). The next 00 began a report, the clock's reply (80 ef ff ff ff ff
+ff) gave it its dy, and ef and five ff were read as keys: ff is Command
+down. Now $80 always begins a reply, even in a mouse report. After:
+TASKLET 0, TIMER 135, ksoftirqd 6 in the same time, and the desktop at
+idle ~18% busy (was ~52%). On the real Lisa it would have happened
+whenever a byte was waiting at start.
+
+What's left at idle is the tick (HZ 25): timekeeping in 64 bits
+(__timekeeping_advance, __muldi3, timekeeping_update_from_shadow's memcpy
+of the timekeeper), the hrtimer queue, add_interrupt_randomness. That's
+generic code, left as it is.
+
+### The profiler was wrong too
+
+mame/prof.lua sampled at each video frame's end. That's 60 a second to the
+kernel's 25 ticks, so every sample fell at one of five points after a
+tick. It now samples at random times 5-25 ms apart (a machine timer:
+emu.wait in a coroutine; LISA_PROF_FRAMES=1 for the old way). The idle
+figure (~55%) came out the same both ways, so it was real. But the earlier
+profiles' fine detail (which tick-time function) is suspect. nugdesk's
+and pfs's symbols are kept now (lisa/build/nugdesk.gdb, pfs.gdb), so a
+sample in them names the function (an offset in the program file, less
+its 64-byte header, against nm's addresses).
+
+`test/everyday.sh` (the ProFile opened, Applications, a window dragged, a
+menu, a terminal and an ls): even its busy stretches are now 66-77% idle,
+and nugdesk's own drawing (frow, outline, text_n) a few percent. Its
+everyday work is waiting, mostly on the ProFile.
+
+### The ProFile: ~40% quicker reads, files in runs
+
+`test/pfspeed.sh` (on the screen): in MAME the drive answers at once, so
+this is the Lisa's own time.
+
+| | before | after |
+|---|---|---|
+| 100 KB raw (dd bs=4096) | 3.52 s | 2.1-2.4 s |
+| pfs get, 51 KB | 4.40 s | 2.36 s |
+| pfs put, 51 KB | 3.48 s | 2.48 s |
+
+- profile.c: the bytes move in the boot loader's loop (lisa/pfboot.S:
+  move.b through ORA, dbra; proven on the real drive), ~22 cycles a byte
+  and the VIA's wait. C's was ~54 (an indexed move, a 32-bit compare): 4 ms
+  of a block. Tags are read and dropped, and written as zeros straight
+  from a moveq (not clr.b: it reads first). A whole block goes straight
+  to or from pf_rw's buffer, and the swap's straight to or from the page:
+  no copy through pf_buf. The spare table is read as before (tags first).
+- pfs.c: a file's blocks are mostly one after another (alloc takes the
+  next free one), so a run of up to 8 is one pread or pwrite of the
+  device, through a 4 KB buffer mapped only while a file is copied (pfs -s
+  stays small). One block at a time it was lseek, read and write per
+  block, three times the disk's own time. Single blocks use pread and
+  pwrite: one system call, not two.
+- Checked: pfspeed's file out, in, out and in again, compared on the Mac
+  with the original (test/pfs-check.py IMAGE NAME OUT, new); test/swap.sh
+  (now 3 x 12 KB and a 96 KB mapping: the old sizes no longer swapped)
+  with 84 KB out and every swapcheck's data the same; test/nugedit.sh
+  (saved to the ProFile, opened again).
+
+### The apps' copies kept (nugdesk)
+
+An app from the ProFile ran from a copy on the RAM disk, deleted as it
+quit. Now each app's copy (/tmp/.runcK-Name, a table by its ProFile
+location) stays:
+- Opening it again skips the copy: in MAME Scribble's window was up and
+  drawn ~13 s after the menu the first time and 4-5 s the next (it was
+  ~20 s each time before these changes).
+- A second of it runs from the same copy, so the code is shared, and
+  Scribble beside Scribble fits. Before, it said there wasn't enough
+  memory. A .pbm double-clicked with Scribble open opens in a second one
+  in ~5 s.
+- They're kept only while nothing needs the room. If an app can't start
+  for memory, or its copy can't be made, the unused ones are deleted and
+  it's tried again, once. A terminal or a ProFile shell program deletes
+  them first, since the shell's programs need the room more. At most 96
+  KB of them, and while MemAvailable stays over 32 KB, the oldest deleted
+  first.
+- A change on the ProFile where one came from forgets it: a copy onto it,
+  a delete, a rename, the disk unmounted or ejected (pfc_touched, in
+  hfs_ask). The shell's pfs command doesn't tell the desktop, so after a
+  pfs put over an app, restart the desktop to be sure.
+- `test/appcache.sh`: opened, closed, opened again, then a picture
+  double-clicked opens a second one beside it.

@@ -157,17 +157,59 @@ static int err(const char *w)
 
 /* ---- the device ---- */
 
+/* (pread and pwrite: one system call a block, not two -- each is ~1 ms) */
 static int bread(u16 b, void *p)
 {
-	if (lseek(dev, (off_t)b * BS, SEEK_SET) < 0 || read(dev, p, BS) != BS)
+	if (pread(dev, p, BS, (off_t)b * BS) != BS)
 		return err("the ProFile couldn't be read");
 	return 0;
 }
 
 static int bwrite(u16 b, const void *p)
 {
-	if (lseek(dev, (off_t)b * BS, SEEK_SET) < 0 || write(dev, p, BS) != BS)
+	if (pwrite(dev, p, BS, (off_t)b * BS) != BS)
 		return err("the ProFile couldn't be written");
+	return 0;
+}
+
+/*
+ * A file's data moves in runs: its blocks are mostly one after another
+ * (alloc takes the next free one), and a run of them is one read or write
+ * of up to RUN blocks -- a block at a time, each with its system calls
+ * (and the RAM disk's write), was three times the disk's own time. The
+ * buffer is mapped only while a file is copied (pfs -s stays small).
+ */
+#define RUN	8
+static u8 *run_buf;
+static int run_max;			/* blocks it holds: RUN, or 1 (io) */
+
+static void run_get(void)
+{
+	void *p = mmap(NULL, RUN * BS, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	if (p == MAP_FAILED) {
+		run_buf = io;
+		run_max = 1;
+	} else {
+		run_buf = p;
+		run_max = RUN;
+	}
+}
+
+static void run_put(void)
+{
+	if (run_buf && run_buf != io)
+		munmap(run_buf, RUN * BS);
+	run_buf = NULL;
+}
+
+/* n blocks from b on, from or to p */
+static int brun(u16 b, void *p, int n, int write)
+{
+	ssize_t r = write ? pwrite(dev, p, n * BS, (off_t)b * BS) : pread(dev, p, n * BS, (off_t)b * BS);
+
+	if (r != n * BS)
+		return err(write ? "the ProFile couldn't be written" : "the ProFile couldn't be read");
 	return 0;
 }
 
@@ -557,46 +599,55 @@ static int file_in(const char *from, struct at *d, const char *name, int mode)
 	}
 	a.e.mode = mode & 0777;
 	a.e.kind = mode & 0111 ? 'a' : 't';
+	run_get();
 	for (;;) {
-		n = read(fd, io, BS);
-		if (n < 0) {
-			sys_err();
-			goto fail;
+		int want = run_max * BS, k, i, done, m;
+		u16 bl[RUN];
+
+		for (n = 0; n < want; n += m) {	/* (a short read: more, to fill it) */
+			m = read(fd, run_buf + n, want - n);
+			if (m < 0) {
+				sys_err();
+				goto fail;
+			}
+			if (!m)
+				break;
 		}
 		if (!n)
 			break;
-		if (first && a.e.kind == 't' && !text_kind(name, io, n))
+		if (first && a.e.kind == 't' && !text_kind(name, run_buf, n < BS ? n : BS))
 			a.e.kind = 'f';
 		first = 0;
-		if (n < BS)		/* (a short read: the rest of the block) */
-			for (;;) {
-				int m = read(fd, io + n, BS - n);
-
-				if (m <= 0)
-					break;
-				n += m;
-				if (n == BS)
-					break;
-			}
-		memset(io + n, 0, BS - n);
-		if (!(b = alloc()))
-			goto fail;
-		if (prev)
-			set(prev, b);
-		else
-			a.e.first = b;
-		prev = b;
-		if (bwrite(b, io) < 0)
-			goto fail;
+		k = (n + BS - 1) / BS;
+		memset(run_buf + n, 0, k * BS - n);
+		for (i = 0; i < k; i++) {
+			if (!(b = alloc()))
+				goto fail;
+			if (prev)
+				set(prev, b);
+			else
+				a.e.first = b;
+			prev = b;
+			bl[i] = b;
+		}
+		/* (written in runs of blocks one after another) */
+		for (i = 0; i < k; i += done) {
+			for (done = 1; i + done < k && bl[i + done] == bl[i] + done; done++)
+				;
+			if (brun(bl[i], run_buf + i * BS, done, 1) < 0)
+				goto fail;
+		}
 		a.e.size += n;
-		if (n < BS)
+		if (n < want)
 			break;
 	}
+	run_put();
 	close(fd);
 	if (sync_map() < 0)
 		return -1;
 	return put_ent(&a);
 fail:
+	run_put();
 	close(fd);
 	free_chain(a.e.first);
 	sync_map();
@@ -697,21 +748,32 @@ static int copy_out(struct ent *e, const char *to)
 		 * comes) */
 		if (left)
 			ftruncate(fd, left);
+		run_get();
 		while (left && b && b != END && b < sb.nblocks) {
-			int n = left < BS ? left : BS;
+			u16 first = b;
+			int k = 1, n;
 
-			if (bread(b, io) < 0) {
+			/* (the run: blocks one after another, up to what's left) */
+			while (k < run_max && (u32)k * BS < left && map[b] == b + 1) {
+				b = map[b];
+				k++;
+			}
+			n = (u32)k * BS < left ? k * BS : (int)left;
+			if (brun(first, run_buf, k, 0) < 0) {
+				run_put();
 				close(fd);
 				return -1;
 			}
-			if (write(fd, io, n) != n) {
+			if (write(fd, run_buf, n) != n) {
 				sys_err();
+				run_put();
 				close(fd);
 				return -1;
 			}
 			left -= n;
 			b = map[b];
 		}
+		run_put();
 		close(fd);
 		if (left)
 			return err("the file is damaged");

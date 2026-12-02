@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """The ProFile's files (pfs.c's format) in a ProFile image (argument 1): the
-tree, and log.txt (test/pfs.sh's) if it's there."""
+tree, and log.txt (test/pfs.sh's) if it's there.
+  pfs-check.py IMAGE [NAME OUT]: and the file NAME (anywhere) copied to OUT"""
 import struct, sys
 img = open(sys.argv[1], 'rb').read()
 FIRST, NB = 4096, len(img) // 532
@@ -35,10 +36,16 @@ def walk(first, ind, out):
             print(f'{ind}{k} {size:8} {oct(mode)} {n}')
             if k == 'd':
                 walk(f, ind + '  ', out)
-            elif n == 'log.txt':
-                out.append(data(f, size))
+            else:
+                files[n] = (f, size)
+                if n == 'log.txt':
+                    out.append(data(f, size))
 logs = []
+files = {}
 walk(root, '  ', logs)
+if len(sys.argv) > 3:
+    f, size = files[sys.argv[2]]
+    open(sys.argv[3], 'wb').write(data(f, size))
 for l in logs:
     print('--- log.txt ---')
     print(l.decode(errors='replace'))

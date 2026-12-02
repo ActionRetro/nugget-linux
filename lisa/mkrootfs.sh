@@ -7,7 +7,9 @@ W=/home/build/work
 R=$W/rootfs-lisa
 rm -rf $R && cp -a $W/rootfs $R
 cd $R/bin
-for f in fdcopy nuggetinstall askfirst evtest; do rm -f $f; done
+for f in fdcopy nuggetinstall askfirst; do rm -f $f; done
+# (evtest: only for a test that uses it)
+[ -n "$LISA_TEST" ] && grep -qw evtest /lisa/$LISA_TEST 2>/dev/null || rm -f evtest
 # BusyBox: the Lisa's own (busybox-lisa.frag: the Plus's, less the network
 # code mount's CIFS brought, mount's labels, and eject), built from the
 # Plus's tree (build-userland.sh's: patched), kept between builds
@@ -48,7 +50,7 @@ $FLTHDR -s 4096 $R/bin/fetch >/dev/null
 ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/pfs /lisa/pfs.c
-rm -f $R/bin/pfs.gdb
+mv -f $R/bin/pfs.gdb /lisa/build/pfs.gdb	# (its symbols: for the profiler)
 $FLTHDR -s 4096 $R/bin/pfs >/dev/null
 # modem (userland/modem.c): the WiFi modem on a serial port, the Lisa's
 # way to the network (nugapp/nugmodem.c: the modem makes the connections)
@@ -62,7 +64,9 @@ $FLTHDR -s 4096 $R/bin/modem >/dev/null
 # the SDK's example, Scribble
 # (the ProFile's apps in its Applications folder: mklisa.py makes it)
 rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs/Applications
-/userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Scribble /userland/nugapp/scribble.c
+# (Scribble's text tool: the desktop's fixed font, font6x13.h)
+/userland/nugdesk-fonts.sh /tmp
+CFLAGS=-I/tmp STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Scribble /userland/nugapp/scribble.c
 # Calculator (nugdesk's, as an app of its own: on the ProFile, no RAM till it's used)
 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Calculator /userland/nugapp/calculator.c
 # Wallpaper (the desktop's pattern: set, and kept on the ProFile)
@@ -89,7 +93,7 @@ fi
 ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
-rm -f $R/bin/nugdesk.gdb
+mv -f $R/bin/nugdesk.gdb /lisa/build/nugdesk.gdb	# (its symbols: for the profiler)
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 # (its data, bss and stack: one block, under 32 KB, or a shell won't start)
 per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
@@ -131,7 +135,7 @@ if [ -n "$LISA_TEST" ]; then
   echo 'exec /etc/test.sh' >> $R/etc/rc	# (no shell left behind it: RAM)
   # (the SDK's example app, when its script names it)
   if grep -qw Scribble /lisa/$LISA_TEST /lisa/${LISA_TEST%.sh}.script 2>/dev/null; then
-    /userland/nugapp/build-app.sh $R/apps/Scribble /userland/nugapp/scribble.c
+    CFLAGS=-I/tmp STACK=6144 /userland/nugapp/build-app.sh $R/apps/Scribble /userland/nugapp/scribble.c
   fi
   # and the test programs (test/*.c) it names, as fetch is built (each
   # one in the root is RAM)

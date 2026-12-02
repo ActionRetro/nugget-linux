@@ -28,7 +28,9 @@ compiles the app with the library (`nugapp.c`) and marks it as an app. To
 install it, put the result in `/apps`, where it appears in the Apps menu.
 Or put it on any disk, and double-click it to start it. On the Lisa, an
 app on the ProFile is run from a copy in the RAM disk, and the copy is
-deleted when the app quits. `scribble.c` is a complete example.
+deleted when the app quits. For complete examples, see `settings.c` (a
+small one) and `scribble.c` (a paint program, with menus, dialogs, files
+and the clipboard).
 
 ## How it works
 
@@ -45,7 +47,8 @@ the commands into it, and shows what changed. So:
   white and you get `NUG_SIZE`. Draw everything again then.
 
 Memory: a window's picture is 1 bit a pixel, which is 7 KB for 300 by 180.
-The library has no stdio or malloc, so Scribble is 7 KB in all.
+The library has no stdio or malloc, so an app is small: Settings is 13 KB
+in all.
 
 ## The calls
 

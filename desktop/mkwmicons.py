@@ -253,6 +253,29 @@ def wallpaper():
     return ic
 
 
+def paint():
+    # Scribble, the paint program: a picture (a hill, a sun) and a brush
+    # across its corner
+    ic = Icon()
+    ic.rect(1, 3, 25, 25)
+    ic.rect(2, 4, 24, 24)
+    for x in range(3, 24):      # the hill
+        y = round(19 - 6 * math.sin((x - 3) / 21 * math.pi))
+        ic.vline(x, y, 23)
+    ic.disc(19, 9, 2.6)         # the sun
+    # the brush: its handle down to its tip, at the bottom right
+    for i in range(11):
+        x, y = 30 - i, 15 + i
+        ic.set(x, y)
+        ic.set(x - 1, y)
+        ic.set(x, y + 1)
+    ic.fill(17, 26, 20, 29)     # the bristles
+    ic.set(16, 30)
+    ic.set(17, 30)
+    ic.set(16, 31)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -389,7 +412,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper),
+    ("WALLPAPER", wallpaper), ("PAINT", paint),
 ]
 
 
@@ -403,7 +426,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"),
 ]
 
 

@@ -1,101 +1,2025 @@
 /*
- * Scribble: the SDK's example app (nugapp.h). Draw with the mouse; type
- * and it's shown at the top; Return clears; a double click inverts.
+ * Scribble: a paint program for the desktop (nugapp.h), as MacPaint and
+ * MS Paint were: 1 bit, black on white.
+ *
+ * Tools (the palette at the left): select (a rectangle: drag it to move
+ * it; Cut, Copy, Paste, Clear), pencil, brush, eraser, spray, text (the
+ * fixed font: click, then type), line, rectangle, filled rectangle, oval,
+ * filled oval, paint bucket. Under them, three sizes (the brush's, the
+ * eraser's, a line's). Along the bottom, the patterns the brush, the
+ * spray, the bucket and the filled shapes paint with. Shift with a shape:
+ * a square, a circle, a line on 45 degrees.
+ *
+ * File: New, Open..., Save, Save As..., Close -- PBM (P4) files, which any
+ * modern tool reads, on the RAM disk or (the Lisa) the ProFile. Edit:
+ * Undo (one level: again, it's redone), Cut, Copy, Paste (the clipboard
+ * is /tmp/.scribble-clip, a PBM), Clear, Select All. Command keys as on
+ * the Mac. Its close box asks before unsaved changes go. A picture given
+ * as its argument (a path, or ProFile:Folder:name) is opened: the desktop
+ * gives it a .pbm double-clicked.
+ *
+ * The picture and its undo copy are the app's (the canvas: 400 x 224 on
+ * the Lisa, 11 KB each); memory from mmap, not malloc (malloc brings
+ * sysconf, which brings stdio: 6 KB of a program that's all RAM). The
+ * window keeps no picture in the desktop (NUG_REDRAWS): an expose sends
+ * that part of the canvas. While a line or
+ * shape is dragged it's shown inverted on the screen only, and drawn into
+ * the canvas when the button's let go.
  */
 #include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include "nugapp.h"
+#include "font6x13.h"		/* (the desktop's fixed font: the text tool's) */
 
-static int win, w = 300, h = 180, lx, ly, nline;
-static char line[60];
+#define FW	6
+#define FH	13
 
-static const unsigned short pen[8] = {	/* a little pen */
-	0x0300, 0x0480, 0x0900, 0x1200, 0x2400, 0x4800, 0xF000, 0xC000,
+/* ---- the layout ---- */
+
+#define STRIP	16		/* the menu strip, its line at its bottom */
+#define TB	24		/* a tool's box */
+#define TX0	4		/* the palette */
+#define TY0	(STRIP + 4)
+#define CX	56		/* the canvas, in the window (on a byte) */
+#define CY	(STRIP + 4)
+#define PATW	20		/* a pattern's box */
+#define PATH	14
+
+static int cw, ch, cstride;	/* the canvas: its size; bytes a row */
+static int ww, wh;		/* the window */
+static int sizes_y, pats_y;
+
+enum { T_SELECT, T_PENCIL, T_BRUSH, T_ERASER, T_SPRAY, T_TEXT, T_LINE, T_RECT, T_FRECT,
+       T_OVAL, T_FOVAL, T_FILL, NT };
+
+/* the tools' pictures: 16 x 16 */
+static const unsigned short ticons[NT][16] = {
+	{ 0x0000, 0x7776, 0x4002, 0x0000, 0x4002, 0x4002, 0x0000, 0x4002,	/* select */
+	  0x4002, 0x0000, 0x4002, 0x4002, 0x0000, 0x4002, 0x6eee, 0x0000 },
+	{ 0x0000, 0x0018, 0x0024, 0x0044, 0x0088, 0x0110, 0x0220, 0x0440,	/* pencil */
+	  0x0880, 0x1100, 0x2200, 0x3400, 0x3800, 0x6000, 0x4000, 0x0000 },
+	{ 0x0000, 0x0006, 0x000e, 0x001c, 0x0038, 0x0070, 0x00e0, 0x0140,	/* brush */
+	  0x0280, 0x0e00, 0x1f00, 0x3f00, 0x3e00, 0x7c00, 0x7000, 0x0000 },
+	{ 0x0000, 0x0000, 0x07fc, 0x0804, 0x1008, 0x2010, 0x4020, 0xffc0,	/* eraser */
+	  0x8040, 0x8080, 0x8100, 0x8200, 0xfc00, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0120, 0x0404, 0x1010, 0x0240, 0x0003, 0x1e07, 0x1e0e,	/* spray */
+	  0x0c1c, 0x1e38, 0x1e70, 0x1e00, 0x1e00, 0x1e00, 0x1e00, 0x0000 },
+	{ 0x0000, 0x0000, 0x0000, 0x0380, 0x0380, 0x06c0, 0x06c0, 0x0c60,	/* text: an A */
+	  0x0c60, 0x1ff0, 0x1830, 0x3018, 0x3018, 0x783c, 0x0000, 0x0000 },
+	{ 0x0000, 0x4000, 0x2000, 0x1000, 0x0800, 0x0400, 0x0200, 0x0100,	/* line */
+	  0x0080, 0x0040, 0x0020, 0x0010, 0x0008, 0x0004, 0x0002, 0x0000 },
+	{ 0x0000, 0x0000, 0x7ffe, 0x4002, 0x4002, 0x4002, 0x4002, 0x4002,	/* rectangle */
+	  0x4002, 0x4002, 0x4002, 0x4002, 0x4002, 0x7ffe, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe,	/* filled */
+	  0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x07e0, 0x1818, 0x2004, 0x4002, 0x4002, 0x4002,	/* oval */
+	  0x4002, 0x4002, 0x2004, 0x1818, 0x07e0, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x07e0, 0x1ff8, 0x3ffc, 0x7ffe, 0x7ffe, 0x7ffe,	/* filled oval */
+	  0x7ffe, 0x7ffe, 0x3ffc, 0x1ff8, 0x07e0, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0300, 0x0480, 0x0840, 0x1020, 0x2210, 0x4108, 0x8084,	/* bucket */
+	  0x4106, 0x2207, 0x1407, 0x0807, 0x0006, 0x0004, 0x0000, 0x0000 },
 };
 
-static void draw_top(void)
-{
-	int fh = nug_font_h(NUG_SYSTEM);
+static const unsigned char pats[16][8] = {
+	{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
+	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+	{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 },
+	{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 },
+	{ 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD },
+	{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 },
+	{ 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00 },
+	{ 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA },
+	{ 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 },
+	{ 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 },
+	{ 0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08 },
+	{ 0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81 },
+	{ 0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F },
+	{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 },
+	{ 0x22, 0x00, 0x88, 0x00, 0x22, 0x00, 0x88, 0x00 },
+	{ 0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00 },
+};
 
-	nug_fill(win, 0, 0, w, fh + 6, NUG_WHITE);
-	nug_bits(win, 4, 3, 16, 8, pen, NUG_OR);
-	if (nline)
-		nug_text(win, 24, 3, NUG_SYSTEM, NUG_TEXT_BLACK, line, nline);
+static const int brush_px[3] = { 2, 5, 9 }, eraser_px[3] = { 6, 10, 16 }, line_px[3] = { 1, 2, 4 };
+
+/* ---- the state ---- */
+
+static int win, dwin = -1;		/* the window, the dialog's */
+static unsigned char *cv, *un;		/* the canvas, its undo copy */
+static int tool = T_PENCIL, size = 1, pat;
+static int dirty, has_undo;
+static char doc_name[40] = "", doc_where;	/* 'r' the RAM disk, 'p' the ProFile */
+static char doc_dir[80];		/* (the ProFile's folder it's in: "" or "A:B:") */
+static char pf_name[32];			/* the ProFile's, or "" */
+
+/* the button held: where it went down, where it is, last */
+static int down, ax, ay, lx, ly, shift_held, pencil_ink;
+/* a shape's outline shown inverted on the screen (screen only) */
+static int pv_on, pv_kind, pv_x0, pv_y0, pv_x1, pv_y1;
+/* the selection (the canvas's coordinates, x1, y1 past) and its move */
+static int sel_on, sx0, sy0, sx1, sy1, moving, ox0, oy0, ox1, oy1, mvx, mvy;
+static unsigned char *flt;		/* (what's moved: its rows of fbytes) */
+static int fw, fhh, fbytes;
+/* the text being typed */
+static int txt_on, tx, ty, tcol;
+/* what changed in the canvas, to send (x1, y1 past) */
+static int dx0, dy0, dx1, dy1, dch;
+static int menu_t = -1, menu_hot = -1;	/* a menu open in the strip */
+
+static int shift_state(void)
+{
+	static int fd = -2;
+	char c = 6;
+
+	if (fd == -2)
+		fd = open("/dev/tty0", O_RDONLY);
+	return fd >= 0 && ioctl(fd, TIOCLINUX, &c) == 0 ? c : 0;
+}
+
+/* ---- memory: mmap's (see above) ---- */
+
+static void *zalloc(int n)
+{
+	void *p = mmap(0, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	return p == MAP_FAILED ? NULL : p;
+}
+
+static int flt_size;
+
+static void flt_free(void)
+{
+	if (flt)
+		munmap(flt, flt_size);
+	flt = NULL;
+}
+
+static unsigned char *flt_alloc(int n)
+{
+	flt_free();
+	flt_size = n;
+	return flt = zalloc(n);
+}
+
+/* ---- the canvas ---- */
+
+static int px(int x, int y)
+{
+	return cv[y * cstride + (x >> 3)] >> (7 - (x & 7)) & 1;
+}
+
+static void pset(int x, int y, int v)
+{
+	unsigned char *p, m;
+
+	if (x < 0 || y < 0 || x >= cw || y >= ch)
+		return;
+	p = &cv[y * cstride + (x >> 3)];
+	m = 0x80 >> (x & 7);
+	*p = v ? *p | m : *p & ~m;
+}
+
+static int patpx(int x, int y) { return pats[pat][y & 7] >> (7 - (x & 7)) & 1; }
+
+static void changed(int x0, int y0, int x1, int y1)
+{
+	if (x0 < 0)
+		x0 = 0;
+	if (y0 < 0)
+		y0 = 0;
+	if (x1 > cw)
+		x1 = cw;
+	if (y1 > ch)
+		y1 = ch;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	if (!dch) {
+		dx0 = x0, dy0 = y0, dx1 = x1, dy1 = y1, dch = 1;
+		return;
+	}
+	if (x0 < dx0) dx0 = x0;
+	if (y0 < dy0) dy0 = y0;
+	if (x1 > dx1) dx1 = x1;
+	if (y1 > dy1) dy1 = y1;
+}
+
+/* part of the canvas to the window (whole u16s: a bitmap's rows) */
+static void send(int x0, int y0, int x1, int y1)
+{
+	static unsigned short tmp[768];
+	int words, rows, y;
+
+	x0 &= ~15;
+	x1 = (x1 + 15) & ~15;
+	if (x1 > cw)
+		x1 = cw;
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > ch)
+		y1 = ch;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	words = (x1 - x0) / 16;
+	rows = (int)(sizeof(tmp) / 2) / words;
+	for (y = y0; y < y1; y += rows) {
+		int n = y1 - y < rows ? y1 - y : rows, r;
+
+		for (r = 0; r < n; r++)
+			memcpy(tmp + r * words, cv + (y + r) * cstride + x0 / 8, words * 2);
+		nug_bits(win, CX + x0, CY + y, x1 - x0, n, tmp, NUG_COPY);
+	}
+}
+
+static void xor_preview(void);
+static void xor_marquee(void);
+
+/* what changed, sent (the inverted outline taken off first, put back
+ * after: it's on the screen, not in the canvas) */
+static void flush(void)
+{
+	int m = sel_on && !moving;
+
+	if (!dch)
+		return;
+	if (m)
+		xor_marquee();
+	send(dx0, dy0, dx1, dy1);
+	if (m)
+		xor_marquee();
+	dch = 0;
+}
+
+static void snapshot(void)
+{
+	memcpy(un, cv, cstride * ch);
+	has_undo = 1;
+}
+
+static void brush(int x, int y, int n, int ink)	/* a square, n across, around x, y */
+{
+	int i, j, h = n / 2;
+
+	for (j = 0; j < n; j++)
+		for (i = 0; i < n; i++) {
+			int a = x - h + i, b = y - h + j;
+
+			if (ink < 0)
+				pset(a, b, patpx(a, b));
+			else
+				pset(a, b, ink);
+		}
+	changed(x - h, y - h, x - h + n, y - h + n);
+}
+
+/* along a line, a dab at each point (Bresenham's) */
+static void along(int x0, int y0, int x1, int y1, void (*dab)(int, int))
+{
+	int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0;
+	int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, e = dx + dy;
+
+	for (;;) {
+		int e2 = 2 * e;		/* (once, before either step) */
+
+		dab(x0, y0);
+		if (x0 == x1 && y0 == y1)
+			break;
+		if (e2 >= dy) {
+			e += dy;
+			x0 += sx;
+		}
+		if (e2 <= dx) {
+			e += dx;
+			y0 += sy;
+		}
+	}
+}
+
+static int line_w;
+static void dab_pencil(int x, int y) { pset(x, y, pencil_ink); changed(x, y, x + 1, y + 1); }
+static void dab_brush(int x, int y) { brush(x, y, brush_px[size], -1); }
+static void dab_eraser(int x, int y) { brush(x, y, eraser_px[size], 0); }
+static void dab_line(int x, int y) { if (line_w == 1) dab_pencil(x, y); else brush(x, y, line_w, 1); }
+
+static void spray(int x, int y)
+{
+	static unsigned seed = 12345;
+	int i, r = 3 + 3 * size;
+
+	for (i = 0; i < 10 + 6 * size; i++) {
+		int a, b;
+
+		do {
+			seed = seed * 1103515245 + 12345;
+			a = (int)(seed >> 16) % (2 * r + 1) - r;
+			seed = seed * 1103515245 + 12345;
+			b = (int)(seed >> 16) % (2 * r + 1) - r;
+		} while (a * a + b * b > r * r);
+		pset(x + a, y + b, patpx(x + a, y + b) | (pat == 1 ? 0 : 1));
+	}
+	changed(x - r, y - r, x + r + 1, y + r + 1);
+}
+
+static void hline(int x0, int x1, int y, int filled)	/* x1 past */
+{
+	int x;
+
+	if (y < 0 || y >= ch)
+		return;
+	for (x = x0 < 0 ? 0 : x0; x < x1 && x < cw; x++)
+		pset(x, y, filled ? patpx(x, y) : 1);
+}
+
+static void norm(int *x0, int *y0, int *x1, int *y1)
+{
+	int t;
+
+	if (*x1 < *x0)
+		t = *x0, *x0 = *x1, *x1 = t;
+	if (*y1 < *y0)
+		t = *y0, *y0 = *y1, *y1 = t;
+}
+
+static void rect_into(int x0, int y0, int x1, int y1, int filled)
+{
+	int y, t = line_px[size];
+
+	norm(&x0, &y0, &x1, &y1);
+	x1++, y1++;
+	for (y = y0; y < y1; y++)
+		if (filled || y < y0 + t || y >= y1 - t)
+			hline(x0, x1, y, filled);
+		else {
+			hline(x0, x0 + t, y, 0);
+			hline(x1 - t, x1, y, 0);
+		}
+	changed(x0, y0, x1, y1);
+}
+
+/* an oval in x0..x1, y0..y1 (both in): each row's half-width */
+static int half_w(int y, int y0, int y1, int x0, int x1)
+{
+	long a2 = (long)(x1 - x0) * (x1 - x0), b2 = (long)(y1 - y0) * (y1 - y0);
+	long dy = 2 * y - y0 - y1, v, r = 0, bit = 1L << 30;
+
+	if (y < y0 || y > y1 || !b2)
+		return -1;
+	v = a2 - a2 * dy * dy / b2;	/* (2 half-width)^2 */
+	if (v < 0)
+		return 0;
+	while (bit > v)
+		bit >>= 2;
+	while (bit) {			/* (its square root) */
+		if (v >= r + bit) {
+			v -= r + bit;
+			r = (r >> 1) + bit;
+		} else
+			r >>= 1;
+		bit >>= 2;
+	}
+	return (int)r / 2;
+}
+
+static void oval_into(int x0, int y0, int x1, int y1, int filled)
+{
+	int y, cx2, t = line_px[size];
+
+	norm(&x0, &y0, &x1, &y1);
+	cx2 = x0 + x1;
+	for (y = y0; y <= y1; y++) {
+		int h = half_w(y, y0, y1, x0, x1), in;
+
+		if (h < 0)
+			continue;
+		if (filled) {
+			hline((cx2 + 1) / 2 - h, cx2 / 2 + h + 1, y, 1);
+			continue;
+		}
+		/* the outline: as far in as the rows t above and below reach */
+		in = h;
+		{
+			int k, hh;
+
+			for (k = -t; k <= t; k++)
+				if ((hh = half_w(y + k, y0, y1, x0, x1)) < in)
+					in = hh < 0 ? -1 : hh;
+		}
+		in = in < 0 ? 0 : in - t + 1;
+		if (in < 0)
+			in = 0;
+		if (in >= h)
+			in = h - 1 < 0 ? 0 : h - 1;
+		hline((cx2 + 1) / 2 - h, (cx2 + 1) / 2 - in, y, 0);
+		hline(cx2 / 2 + in + 1, cx2 / 2 + h + 1, y, 0);
+	}
+	changed(x0, y0, x1 + 1, y1 + 1);
+}
+
+/* the bucket: the region of the clicked pixel's colour, painted with the
+ * pattern. First it's made the other colour (a scanline fill, which marks
+ * where it's been); the pixels that changed from the undo copy are the
+ * region, and get the pattern. */
+static void bucket(int x, int y)
+{
+	static short stack[2 * 300];
+	int sp = 0, target = px(x, y), i, n = cstride * ch, ymin = y, ymax = y;
+
+	snapshot();
+	stack[sp++] = x;
+	stack[sp++] = y;
+	while (sp) {
+		int yy = stack[--sp], xx = stack[--sp], l, r, up, dn;
+
+		if (px(xx, yy) != target)
+			continue;
+		for (l = xx; l > 0 && px(l - 1, yy) == target; l--)
+			;
+		for (r = xx; r < cw - 1 && px(r + 1, yy) == target; r++)
+			;
+		for (i = l; i <= r; i++)
+			pset(i, yy, !target);
+		if (yy < ymin) ymin = yy;
+		if (yy > ymax) ymax = yy;
+		for (up = -1; up <= 1; up += 2) {
+			int y2 = yy + up, in = 0;
+
+			if (y2 < 0 || y2 >= ch)
+				continue;
+			for (i = l; i <= r; i++) {
+				dn = px(i, y2) == target;
+				if (dn && !in && sp < (int)(sizeof(stack) / sizeof(stack[0])) - 2) {
+					stack[sp++] = i;
+					stack[sp++] = y2;
+				}
+				in = dn;
+			}
+		}
+	}
+	/* the region (where it differs from the undo copy): the pattern */
+	for (i = 0; i < n; i++) {
+		unsigned char d = cv[i] ^ un[i];
+
+		if (d) {
+			int yy = i / cstride;
+			unsigned char p = pats[pat][yy & 7];
+
+			cv[i] = (un[i] & ~d) | (p & d);
+		}
+	}
+	changed(0, ymin, cw, ymax + 1);
+	dirty = 1;
+}
+
+/* a character of the fixed font into the canvas, its top left at x, y */
+static void glyph(int x, int y, int c)
+{
+	int r, b;
+
+	if (c < 32 || c > 126)
+		c = '?';
+	for (r = 0; r < FH; r++) {
+		unsigned char bits = font6x13[FH * (c - 32) + r];
+
+		for (b = 0; b < FW; b++)
+			if (bits & (0x80 >> b))
+				pset(x + b, y + r, 1);
+	}
+	changed(x, y, x + FW, y + FH);
+}
+
+/* ---- the selection: what's in it, moved ---- */
+
+static void sel_norm(void)
+{
+	norm(&sx0, &sy0, &sx1, &sy1);
+	if (sx0 < 0) sx0 = 0;
+	if (sy0 < 0) sy0 = 0;
+	if (sx1 > cw) sx1 = cw;
+	if (sy1 > ch) sy1 = ch;
+}
+
+/* (a byte at a time, with shifts: a pixel at a time, a big selection
+ * moved was seconds a step on a 68000) */
+static unsigned char bits_at(const unsigned char *row, int x)	/* 8 from x */
+{
+	int b = x >> 3, o = x & 7;
+	unsigned char v = row[b] << o;
+
+	if (o && b + 1 < cstride)
+		v |= row[b + 1] >> (8 - o);
+	return v;
+}
+
+/* row bits [x0, x1) of the canvas from src (the undo copy) or 0 */
+static void row_set(int y, int x0, int x1, const unsigned char *src)
+{
+	unsigned char *d = cv + y * cstride;
+	const unsigned char *s = src ? src + y * cstride : NULL;
+	int b0 = x0 >> 3, b1 = (x1 - 1) >> 3, b;
+
+	for (b = b0; b <= b1; b++) {
+		unsigned char m = 0xff;
+
+		if (b == b0)
+			m &= 0xff >> (x0 & 7);
+		if (b == b1)
+			m &= 0xff << (7 - ((x1 - 1) & 7));
+		d[b] = (d[b] & ~m) | ((s ? s[b] : 0) & m);
+	}
+}
+
+static void rect_set(int x0, int y0, int x1, int y1, const unsigned char *src)
+{
+	int y;
+
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > cw) x1 = cw;
+	if (y1 > ch) y1 = ch;
+	if (x0 >= x1)
+		return;
+	for (y = y0; y < y1; y++)
+		row_set(y, x0, x1, src);
+	changed(x0, y0, x1, y1);
+}
+
+static int lift(int x0, int y0, int x1, int y1)	/* into flt */
+{
+	int y, j;
+
+	fw = x1 - x0;
+	fhh = y1 - y0;
+	fbytes = (fw + 7) / 8;
+	if (fw <= 0 || fhh <= 0 || !flt_alloc(fbytes * fhh))
+		return -1;
+	for (y = 0; y < fhh; y++) {
+		const unsigned char *row = cv + (y0 + y) * cstride;
+
+		for (j = 0; j < fbytes; j++)
+			flt[y * fbytes + j] = bits_at(row, x0 + 8 * j);
+		if (fw & 7)		/* (past its width: nothing) */
+			flt[y * fbytes + fbytes - 1] &= 0xff << (8 - (fw & 7));
+	}
+	return 0;
+}
+
+static void drop(int x0, int y0)	/* flt into the canvas at x0, y0 */
+{
+	int x, y, j;
+
+	if (x0 < 0 || x0 + fw > cw) {	/* (off the edge: a pixel at a time) */
+		for (y = 0; y < fhh; y++)
+			for (x = 0; x < fw; x++)
+				pset(x0 + x, y0 + y, flt[y * fbytes + x / 8] >> (7 - (x & 7)) & 1);
+		changed(x0, y0, x0 + fw, y0 + fhh);
+		return;
+	}
+	for (y = 0; y < fhh; y++) {
+		unsigned char *d;
+		int o = x0 & 7;
+
+		if (y0 + y < 0 || y0 + y >= ch)
+			continue;
+		d = cv + (y0 + y) * cstride + (x0 >> 3);
+		for (j = 0; j < fbytes; j++) {
+			unsigned char v = flt[y * fbytes + j], m = 0xff;
+
+			if (j == fbytes - 1 && (fw & 7))
+				m = 0xff << (8 - (fw & 7));
+			d[j] = (d[j] & ~(m >> o)) | ((v & m) >> o);
+			if (o)
+				d[j + 1] = (d[j + 1] & ~(unsigned char)(m << (8 - o))) |
+					   (unsigned char)((v & m) << (8 - o));
+		}
+	}
+	changed(x0, y0, x0 + fw, y0 + fhh);
+}
+
+/* (the move: where the moved part was, as it was before -- the undo
+ * copy's, but white where the selection was lifted from) */
+static void unplace(int x0, int y0, int x1, int y1)
+{
+	int a0 = x0 > ox0 ? x0 : ox0, b0 = y0 > oy0 ? y0 : oy0;
+	int a1 = x1 < ox1 ? x1 : ox1, b1 = y1 < oy1 ? y1 : oy1;
+
+	rect_set(x0, y0, x1, y1, un);
+	if (a0 < a1 && b0 < b1)
+		rect_set(a0, b0, a1, b1, NULL);
+}
+
+/* ---- on the screen only: shapes and the marquee, inverted ---- */
+
+static void inv(int x0, int y0, int x1, int y1)	/* the canvas's coordinates */
+{
+	if (x0 < 0) x0 = 0;
+	if (y0 < 0) y0 = 0;
+	if (x1 > cw) x1 = cw;
+	if (y1 > ch) y1 = ch;
+	if (x0 < x1 && y0 < y1)
+		nug_fill(win, CX + x0, CY + y0, CX + x1, CY + y1, NUG_INVERT);
+}
+
+static void inv_rect(int x0, int y0, int x1, int y1)	/* an outline, inclusive */
+{
+	norm(&x0, &y0, &x1, &y1);
+	inv(x0, y0, x1 + 1, y0 + 1);
+	if (y1 > y0)
+		inv(x0, y1, x1 + 1, y1 + 1);
+	if (y1 > y0 + 1) {
+		inv(x0, y0 + 1, x0 + 1, y1);
+		if (x1 > x0)
+			inv(x1, y0 + 1, x1 + 1, y1);
+	}
+}
+
+/* a line: a run a row (or a column, steep), none overlapping */
+static void inv_line(int x0, int y0, int x1, int y1)
+{
+	int dx = x1 - x0, dy = y1 - y0, adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy, i;
+
+	if (adx >= ady) {
+		int sy = dy < 0 ? -1 : 1, rows = ady + 1;
+
+		for (i = 0; i < rows; i++) {
+			int a = x0 + (rows > 1 ? (int)((long)dx * (2 * i - 1) / (2 * (rows - 1))) : 0);
+			int b = x0 + (rows > 1 ? (int)((long)dx * (2 * i + 1) / (2 * (rows - 1))) : dx);
+
+			if (i == 0)
+				a = x0;
+			if (i == rows - 1)
+				b = x1;
+			if (a > b)
+				dx = a, a = b, b = dx, dx = x1 - x0;
+			inv(a, y0 + sy * i, b + 1, y0 + sy * i + 1);
+		}
+	} else {
+		int sx = dx < 0 ? -1 : 1, cols = adx + 1;
+
+		for (i = 0; i < cols; i++) {
+			int a = y0 + (cols > 1 ? (int)((long)dy * (2 * i - 1) / (2 * (cols - 1))) : 0);
+			int b = y0 + (cols > 1 ? (int)((long)dy * (2 * i + 1) / (2 * (cols - 1))) : dy);
+
+			if (i == 0)
+				a = y0;
+			if (i == cols - 1)
+				b = y1;
+			if (a > b)
+				dy = a, a = b, b = dy, dy = y1 - y0;
+			inv(x0 + sx * i, a, x0 + sx * i + 1, b + 1);
+		}
+	}
+}
+
+static void inv_oval(int x0, int y0, int x1, int y1)
+{
+	int y, cx2;
+
+	norm(&x0, &y0, &x1, &y1);
+	cx2 = x0 + x1;
+	for (y = y0; y <= y1; y++) {
+		int h = half_w(y, y0, y1, x0, x1), a = half_w(y - 1, y0, y1, x0, x1),
+		    b = half_w(y + 1, y0, y1, x0, x1), in = a < b ? a : b;
+
+		if (h < 0)
+			continue;
+		in = in < 0 ? 0 : in;
+		if (in >= h)
+			in = h ? h - 1 : 0;
+		if (h == 0) {
+			inv((cx2 + 1) / 2, y, cx2 / 2 + 1, y + 1);
+			continue;
+		}
+		inv((cx2 + 1) / 2 - h, y, (cx2 + 1) / 2 - in, y + 1);
+		inv(cx2 / 2 + in + 1, y, cx2 / 2 + h + 1, y + 1);
+	}
+}
+
+static void xor_preview(void)
+{
+	if (!pv_on)
+		return;
+	if (pv_kind == T_LINE)
+		inv_line(pv_x0, pv_y0, pv_x1, pv_y1);
+	else if (pv_kind == T_OVAL || pv_kind == T_FOVAL)
+		inv_oval(pv_x0, pv_y0, pv_x1, pv_y1);
 	else
-		nug_text(win, 24, 3, NUG_SYSTEM, NUG_TEXT_BLACK, "Draw here, or type.", 19);
-	nug_fill(win, 0, fh + 6, w, fh + 7, NUG_BLACK);
+		inv_rect(pv_x0, pv_y0, pv_x1, pv_y1);
+}
+
+static void xor_marquee(void)
+{
+	if (sel_on && sx1 > sx0 && sy1 > sy0)
+		inv_rect(sx0, sy0, sx1 - 1, sy1 - 1);
+}
+
+static void marquee_off(void)
+{
+	if (sel_on)
+		xor_marquee();
+	sel_on = 0;
+}
+
+/* the point being dragged to, from ax, ay: Shift makes it square, or a
+ * line on 45 degrees */
+static void constrain(int *x, int *y)
+{
+	int dx = *x - ax, dy = *y - ay, adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
+
+	if (!shift_held)
+		return;
+	if (tool == T_LINE) {
+		if (adx > 2 * ady)
+			*y = ay;
+		else if (ady > 2 * adx)
+			*x = ax;
+		else {
+			int m = adx < ady ? adx : ady;
+
+			*x = ax + (dx < 0 ? -m : m);
+			*y = ay + (dy < 0 ? -m : m);
+		}
+		return;
+	}
+	{
+		int m = adx > ady ? adx : ady;
+
+		*x = ax + (dx < 0 ? -m : m);
+		*y = ay + (dy < 0 ? -m : m);
+	}
+}
+
+/* ---- the window: palette, patterns, strip, menus ---- */
+
+static const char *const mtitles[2] = { "File", "Edit" };
+static const char *const file_items[] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
+static const char file_keys[] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
+static const char *const edit_items[] = { "Undo", "", "Cut", "Copy", "Paste", "Clear", "",
+					  "Select All" };
+static const char edit_keys[] = { 'Z', 0, 'X', 'C', 'V', 0, 0, 'A' };
+#define NFILE	7
+#define NEDIT	8
+#define MI_H	14
+
+static int mt_x(int t) { return t ? 8 + nug_text_w(NUG_SYSTEM, "File", 4) + 16 : 8; }
+static int mt_w(int t) { return nug_text_w(NUG_SYSTEM, mtitles[t], strlen(mtitles[t])) + 16; }
+
+static void text(int x, int y, const char *s, int c)
+{
+	nug_text(win, x, y, NUG_SYSTEM, c, s, strlen(s));
+}
+
+static void draw_strip(void)
+{
+	int t, fh = nug_font_h(NUG_SYSTEM);
+
+	nug_fill(win, 0, 0, ww, STRIP - 1, NUG_WHITE);
+	nug_fill(win, 0, STRIP - 1, ww, STRIP, NUG_BLACK);
+	for (t = 0; t < 2; t++) {
+		if (t == menu_t)
+			nug_fill(win, mt_x(t), 0, mt_x(t) + mt_w(t), STRIP - 1, NUG_BLACK);
+		text(mt_x(t) + 8, (STRIP - 1 - fh) / 2, mtitles[t],
+		     t == menu_t ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
+	}
+}
+
+static void draw_tool(int i)
+{
+	int x = TX0 + (i % 2) * TB, y = TY0 + (i / 2) * TB;
+
+	nug_fill(win, x, y, x + TB - 1, y + TB - 1, NUG_WHITE);
+	nug_frame(win, x, y, x + TB - 1, y + TB - 1);
+	nug_bits(win, x + 3, y + 3, 16, 16, ticons[i], NUG_OR);
+	if (i == tool)
+		nug_fill(win, x + 1, y + 1, x + TB - 2, y + TB - 2, NUG_INVERT);
+}
+
+static void draw_sizes(void)
+{
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		int y = sizes_y + i * 14, t = line_px[i] + i;
+
+		nug_fill(win, TX0, y, TX0 + 2 * TB - 1, y + 13, NUG_WHITE);
+		nug_frame(win, TX0, y, TX0 + 2 * TB - 1, y + 13);
+		nug_fill(win, TX0 + 8, y + 7 - t / 2, TX0 + 2 * TB - 9, y + 7 - t / 2 + t, NUG_BLACK);
+		if (i == size)
+			nug_fill(win, TX0 + 1, y + 1, TX0 + 2 * TB - 2, y + 12, NUG_INVERT);
+	}
+}
+
+static void draw_pats(void)
+{
+	int i;
+
+	nug_fill(win, TX0, pats_y, TX0 + 2 * TB - 1, pats_y + PATH, NUG_WHITE);
+	nug_fill_pat(win, TX0 + 2, pats_y + 2, TX0 + 2 * TB - 3, pats_y + PATH - 2, pats[pat]);
+	nug_frame(win, TX0, pats_y, TX0 + 2 * TB - 1, pats_y + PATH);
+	for (i = 0; i < 16; i++) {
+		int x = CX + i * (PATW + 4);
+
+		nug_fill(win, x - 2, pats_y - 2, x + PATW + 2, pats_y + PATH + 2, NUG_WHITE);
+		nug_fill_pat(win, x + 1, pats_y + 1, x + PATW - 1, pats_y + PATH - 1, pats[i]);
+		nug_frame(win, x, pats_y, x + PATW, pats_y + PATH);
+		if (i == pat)
+			nug_frame(win, x - 2, pats_y - 2, x + PATW + 2, pats_y + PATH + 2);
+	}
 }
 
 static void draw_all(void)
 {
-	nug_fill(win, 0, 0, w, h, NUG_WHITE);
-	draw_top();
-	nug_text(win, 4, h - 16, NUG_MONO, NUG_CELLS, "nugapp SDK", 10);
+	int i;
+
+	draw_strip();
+	nug_fill(win, 0, STRIP, CX - 2, wh, NUG_WHITE);
+	nug_fill(win, CX - 2, STRIP, ww, CY, NUG_WHITE);
+	nug_fill(win, CX + cw, CY, ww, CY + ch, NUG_WHITE);
+	nug_fill(win, CX - 2, CY + ch, ww, wh, NUG_WHITE);
+	nug_frame(win, CX - 1, CY - 1, CX + cw + 1, CY + ch + 1);
+	for (i = 0; i < NT; i++)
+		draw_tool(i);
+	draw_sizes();
+	draw_pats();
+	send(0, 0, cw, ch);
+	xor_marquee();
+	xor_preview();
 }
 
-/* a line, a dot at a time (fills of 1 by 1) */
-static void line_to(int x, int y)
+/* a menu, dropped from its title over the canvas */
+static int mi_n(void) { return menu_t ? NEDIT : NFILE; }
+static const char *mi_label(int i) { return menu_t ? edit_items[i] : file_items[i]; }
+static int mi_key(int i) { return menu_t ? edit_keys[i] : file_keys[i]; }
+static int mi_en(int i)
 {
-	int dx = x - lx, dy = y - ly, n = dx < 0 ? -dx : dx, i;
+	if (!mi_label(i)[0])
+		return 0;
+	if (menu_t == 1) {
+		if (i == 0)
+			return has_undo;
+		if (i >= 2 && i <= 3)
+			return sel_on;
+		if (i == 5)
+			return sel_on;
+		if (i == 4)
+			return !access("/tmp/.scribble-clip", F_OK);
+	}
+	return 1;
+}
 
-	if ((dy < 0 ? -dy : dy) > n)
-		n = dy < 0 ? -dy : dy;
-	for (i = 1; i <= n; i++) {
-		int px = lx + dx * i / n, py = ly + dy * i / n;
+static int menu_w(void)
+{
+	int i, w = 0;
 
-		nug_fill(win, px, py, px + 2, py + 2, NUG_BLACK);
+	for (i = 0; i < mi_n(); i++) {
+		int k = nug_text_w(NUG_SYSTEM, mi_label(i), strlen(mi_label(i)));
+
+		if (k > w)
+			w = k;
+	}
+	return w + 24 + nug_text_w(NUG_SYSTEM, "Cmd-X", 5) + 12;
+}
+
+static void menu_item(int i)
+{
+	int x = mt_x(menu_t), y = STRIP + 1 + i * MI_H, w = menu_w(), inv = i == menu_hot;
+	int fh = nug_font_h(NUG_SYSTEM);
+
+	nug_fill(win, x + 1, y, x + w - 1, y + MI_H, inv ? NUG_BLACK : NUG_WHITE);
+	if (!mi_label(i)[0]) {
+		nug_fill(win, x + 1, y + MI_H / 2, x + w - 1, y + MI_H / 2 + 1, NUG_GRAY);
+		return;
+	}
+	text(x + 10, y + (MI_H - fh) / 2, mi_label(i), inv ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
+	if (mi_key(i)) {
+		char k[6] = "Cmd-X";
+
+		k[4] = mi_key(i);
+		text(x + w - 8 - nug_text_w(NUG_SYSTEM, k, 5), y + (MI_H - fh) / 2, k,
+		     inv ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
+	}
+	if (!mi_en(i))
+		nug_fill(win, x + 1, y, x + w - 1, y + MI_H, NUG_DIM);
+}
+
+static void menu_open(int t)
+{
+	int i, x = mt_x(t), h, w;
+
+	menu_t = t;
+	menu_hot = -1;
+	draw_strip();
+	w = menu_w();
+	h = mi_n() * MI_H + 2;
+	nug_fill(win, x, STRIP, x + w, STRIP + h, NUG_WHITE);
+	nug_frame(win, x, STRIP, x + w, STRIP + h);
+	nug_fill(win, x + w, STRIP + 2, x + w + 1, STRIP + h + 1, NUG_BLACK);
+	nug_fill(win, x + 2, STRIP + h, x + w + 1, STRIP + h + 1, NUG_BLACK);
+	for (i = 0; i < mi_n(); i++)
+		menu_item(i);
+}
+
+static int menu_at(int x, int y)
+{
+	int mx = mt_x(menu_t), i = (y - STRIP - 1) / MI_H;
+
+	if (x < mx || x >= mx + menu_w() || y < STRIP + 1 || i >= mi_n())
+		return -1;
+	return i;
+}
+
+static void menu_track(int x, int y)
+{
+	int i = menu_at(x, y), old = menu_hot;
+
+	if (i == old)
+		return;
+	menu_hot = i;
+	if (old >= 0)
+		menu_item(old);
+	if (i >= 0)
+		menu_item(i);
+}
+
+static void command(int menu, int item);
+static int mi_en_check(int t, int i);
+
+static void menu_close(int choose)
+{
+	int t = menu_t, i = menu_hot, w = menu_w();
+
+	menu_t = -1;
+	menu_hot = -1;
+	nug_clip(win, mt_x(t), STRIP, mt_x(t) + w + 2, STRIP + mi_n() * MI_H + 4);
+	draw_all();			/* (what the menu covered) */
+	nug_clip_off();
+	draw_strip();
+	if (choose && i >= 0 && mi_en_check(t, i))
+		command(t, i);
+}
+
+/* ---- files: PBM, on the RAM disk or the ProFile ---- */
+
+static int save_pbm(const char *path)
+{
+	char h[48], *p = h;
+	int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644), y, ok = fd >= 0;
+
+	if (!ok)
+		return -1;
+	p += strlen(strcpy(p, "P4\n# Scribble\n"));
+	{
+		char n[12];
+		int v, k;
+
+		for (v = cw, k = 0; v; v /= 10)
+			n[k++] = '0' + v % 10;
+		while (k)
+			*p++ = n[--k];
+		*p++ = ' ';
+		for (v = ch, k = 0; v; v /= 10)
+			n[k++] = '0' + v % 10;
+		while (k)
+			*p++ = n[--k];
+		*p++ = '\n';
+	}
+	ok = write(fd, h, p - h) == p - h;
+	for (y = 0; ok && y < ch; y++)	/* (rows of whole bytes: cw is) */
+		ok = write(fd, cv + y * cstride, cw / 8) == cw / 8;
+	if (close(fd) < 0)
+		ok = 0;
+	return ok ? 0 : -1;
+}
+
+/* a PBM (P4) into the canvas: its top left, the rest white; -1 if it isn't one */
+static int load_pbm(const char *path)
+{
+	int fd = open(path, O_RDONLY), n, i = 2, w = 0, h = 0, y, rb;
+	static char hd[64];
+
+	if (fd < 0)
+		return -1;
+	n = read(fd, hd, sizeof(hd));
+	if (n < 8 || hd[0] != 'P' || hd[1] != '4') {
+		close(fd);
+		return -1;
+	}
+	for (y = 0; y < 2 && i < n; y++) {	/* the width, the height (comments skipped) */
+		int v = 0;
+
+		for (;;) {
+			while (i < n && (hd[i] == ' ' || hd[i] == '\t' || hd[i] == '\n' || hd[i] == '\r'))
+				i++;
+			if (i < n && hd[i] == '#') {
+				while (i < n && hd[i] != '\n')
+					i++;
+				continue;
+			}
+			break;
+		}
+		while (i < n && hd[i] >= '0' && hd[i] <= '9')
+			v = v * 10 + hd[i++] - '0';
+		if (y)
+			h = v;
+		else
+			w = v;
+	}
+	i++;			/* (the one white space after the height) */
+	if (w <= 0 || h <= 0 || i > n) {
+		close(fd);
+		return -1;
+	}
+	lseek(fd, i, SEEK_SET);
+	memset(cv, 0, cstride * ch);
+	rb = (w + 7) / 8;
+	for (y = 0; y < h && y < ch; y++) {
+		unsigned char row[128];
+		int k = rb < (int)sizeof(row) ? rb : (int)sizeof(row);
+
+		if (read(fd, row, k) != k)
+			break;
+		if (rb > k)
+			lseek(fd, rb - k, SEEK_CUR);
+		memcpy(cv + y * cstride, row, k < cstride ? k : cstride);
+		if (w < cw && (w & 7))		/* (the last byte's bits past w: white) */
+			cv[y * cstride + w / 8] &= 0xff << (8 - (w & 7));
+	}
+	close(fd);
+	return 0;
+}
+
+static char disk_ans[260];
+
+static void got(const char *line, void *ctx) { strncpy(disk_ans, line, sizeof(disk_ans) - 1); }
+static int disk_ok(void) { return !strncmp(disk_ans + 1, "\tok", 3); }
+
+/* the ProFile's name ("" if there's none): "m" to the desktop's helper */
+static void find_profile(void)
+{
+	int i, k;
+
+	if (access("/dev/profile", F_OK) || nug_disk("m\t0", got, NULL) < 0 || !disk_ok())
+		return;
+	for (i = 0, k = 0; disk_ans[i] && k < 2; i++)	/* (its third field) */
+		k += disk_ans[i] == '\t';
+	for (k = 0; disk_ans[i] && disk_ans[i] != '\t' && k < 31; i++)
+		pf_name[k++] = disk_ans[i];
+	pf_name[k] = 0;
+}
+
+static void title(void)
+{
+	char t[60] = "Scribble: ";
+
+	strcat(t, doc_name[0] ? doc_name : "Untitled");
+	nug_title(win, t);
+}
+
+/* the picture to where (r: /tmp/NAME, p: ProFile:NAME) */
+static int save_to(char where, const char *name)
+{
+	char tmp[] = "/tmp/.scribble-save", req[120];
+	int r;
+
+	if (where == 'r') {
+		char p[60] = "/tmp/";
+
+		strcat(p, name);
+		r = save_pbm(p);
+	} else {
+		if (save_pbm(tmp) < 0) {
+			unlink(tmp);
+			return -1;
+		}
+		strcpy(req, "x\t@0");
+		strcat(strcat(strcat(strcat(req, pf_name), ":"), doc_dir), name);
+		nug_disk(req, NULL, NULL);	/* (the one there out: then the new) */
+		strcpy(req, "c\t");
+		strcat(strcat(strcat(strcat(strcat(strcat(req, tmp), "\t@0"), pf_name), ":"), doc_dir), name);
+		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : 0;
+		unlink(tmp);
+	}
+	if (!r) {
+		strncpy(doc_name, name, sizeof(doc_name) - 1);
+		doc_where = where;
+		dirty = 0;
+		title();
+	}
+	return r;
+}
+
+static int open_from(char where, const char *name)
+{
+	char tmp[] = "/tmp/.scribble-open", req[120], p[60] = "/tmp/";
+	int r;
+
+	snapshot();
+	if (where == 'r') {
+		strcat(p, name);
+		r = load_pbm(p);
+	} else {
+		strcpy(req, "c\t@0");
+		strcat(strcat(strcat(strcat(strcat(strcat(req, pf_name), ":"), doc_dir), name), "\t"), tmp);
+		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : load_pbm(tmp);
+		unlink(tmp);
+	}
+	if (r < 0) {
+		memcpy(cv, un, cstride * ch);	/* (as it was) */
+		return -1;
+	}
+	marquee_off();
+	strncpy(doc_name, name, sizeof(doc_name) - 1);
+	doc_where = where;
+	dirty = 0;
+	title();
+	changed(0, 0, cw, ch);
+	return 0;
+}
+
+/* ---- the dialog: Open, Save As, "Save changes?" (a window of its own) ---- */
+
+enum { D_OPEN, D_SAVE, D_ASK };
+enum { AFTER_NONE, AFTER_CLOSE, AFTER_NEW, AFTER_OPEN };
+#define DW	300
+#define DH	206
+#define NL	8		/* the list's rows */
+#define LY	34
+#define LH	14
+static int dmode, dafter, dvol, dsel, dtop, dheld = -1;
+static char names[40][32];
+static int nnames;
+static char field[32];
+static char dmsg[64];
+
+static int ends_pbm(const char *n)
+{
+	int l = strlen(n);
+
+	return l > 4 && (!strcmp(n + l - 4, ".pbm") || !strcmp(n + l - 4, ".PBM"));
+}
+
+static void add_name(const char *n)
+{
+	int i, j;
+
+	if (nnames == 40 || !ends_pbm(n) || strlen(n) > 31)
+		return;
+	for (i = 0; i < nnames && strcmp(names[i], n) < 0; i++)
+		;
+	for (j = nnames; j > i; j--)
+		strcpy(names[j], names[j - 1]);
+	strcpy(names[i], n);
+	nnames++;
+}
+
+static void listed(const char *line, void *ctx)
+{
+	int i, k;
+
+	if (line[0] != 'e')
+		return;
+	for (i = 0, k = 0; line[i] && k < 5; i++)	/* (its sixth field: the name) */
+		k += line[i] == '\t';
+	if (line[1] == '\t' && line[2] != 'd')
+		add_name(line + i);
+}
+
+static void list_vol(void)
+{
+	nnames = 0;
+	dsel = -1;
+	dtop = 0;
+	if (dvol == 0) {		/* (getdents64: opendir is malloc's) */
+		static char b[512];
+		int fd = open("/tmp", O_RDONLY | O_DIRECTORY), n, i;
+
+		while (fd >= 0 && (n = syscall(SYS_getdents64, fd, b, sizeof(b))) > 0)
+			for (i = 0; i < n; ) {
+				unsigned short rl = *(unsigned short *)(b + i + 16);
+				const char *nm = b + i + 19;
+
+				if (nm[0] != '.')
+					add_name(nm);
+				i += rl;
+			}
+		if (fd >= 0)
+			close(fd);
+	} else {
+		char req[48] = "l\t@0";
+
+		strcat(strcat(req, pf_name), ":");
+		nug_disk(req, listed, NULL);
+	}
+}
+
+static int bx(int i) { return i == 0 ? DW - 16 - 80 : DW - 16 - 80 - 12 - 80; }	/* OK, Cancel */
+#define BY	(DH - 30)
+
+static void dbutton(int i, const char *t, int def)
+{
+	int x = i == 2 ? 16 : bx(i), w = 80, fh = nug_font_h(NUG_SYSTEM);
+
+	nug_fill(dwin, x, BY, x + w, BY + 20, dheld == i ? NUG_BLACK : NUG_WHITE);
+	nug_frame(dwin, x, BY, x + w, BY + 20);
+	if (def) {
+		nug_frame(dwin, x - 2, BY - 2, x + w + 2, BY + 22);
+		nug_frame(dwin, x - 3, BY - 3, x + w + 3, BY + 23);
+	}
+	nug_text(dwin, x + (w - nug_text_w(NUG_SYSTEM, t, strlen(t))) / 2, BY + (20 - fh) / 2,
+		 NUG_SYSTEM, dheld == i ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, t, strlen(t));
+}
+
+static void dtext(int x, int y, const char *s)
+{
+	nug_text(dwin, x, y, NUG_SYSTEM, NUG_TEXT_BLACK, s, strlen(s));
+}
+
+static void ddraw(void)
+{
+	int i, fh = nug_font_h(NUG_SYSTEM);
+
+	nug_fill(dwin, 0, 0, DW, DH, NUG_WHITE);
+	if (dmode == D_ASK) {
+		char m[80] = "Save changes to \"";
+
+		strcat(strcat(m, doc_name[0] ? doc_name : "Untitled"), "\"?");
+		dtext(16, 20, m);
+		dbutton(0, "Save", 1);
+		dbutton(1, "Cancel", 0);
+		dbutton(2, "Don't Save", 0);
+		return;
+	}
+	/* the disk: a button to change it */
+	nug_frame(dwin, 16, 8, 160, 26);
+	dtext(22, 8 + (18 - fh) / 2, dvol ? pf_name : "RAM Disk");
+	if (pf_name[0])
+		dtext(166, 8 + (18 - fh) / 2, "(click to change)");
+	nug_frame(dwin, 16, LY, DW - 16, LY + NL * LH + 2);
+	for (i = 0; i < NL && dtop + i < nnames; i++) {
+		int y = LY + 1 + i * LH;
+
+		if (dtop + i == dsel)
+			nug_fill(dwin, 17, y, DW - 17, y + LH, NUG_BLACK);
+		nug_text(dwin, 22, y + (LH - fh) / 2, NUG_SYSTEM,
+			 dtop + i == dsel ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, names[dtop + i],
+			 strlen(names[dtop + i]));
+	}
+	if (!nnames)
+		dtext(22, LY + 4, "(no pictures here: .pbm files)");
+	if (nnames > NL)
+		dtext(DW - 120, LY + NL * LH + 4, "Up, Down: more");
+	if (dmode == D_SAVE) {
+		int fy = LY + NL * LH + 20;
+
+		dtext(16, fy - fh - 1, "Save as:");
+		nug_frame(dwin, 70, fy - fh - 4, DW - 16, fy - 1);
+		dtext(74, fy - fh - 2, field);
+		nug_fill(dwin, 74 + nug_text_w(NUG_SYSTEM, field, strlen(field)), fy - fh - 2,
+			 75 + nug_text_w(NUG_SYSTEM, field, strlen(field)), fy - 2, NUG_BLACK);
+	}
+	if (dmsg[0])
+		dtext(16, BY - fh - 6, dmsg);
+	dbutton(0, dmode == D_SAVE ? "Save" : "Open", 1);
+	dbutton(1, "Cancel", 0);
+}
+
+static void dialog(int mode, int after)
+{
+	dmode = mode;
+	dafter = after;
+	dheld = -1;
+	dmsg[0] = 0;
+	if (dwin >= 0)
+		return;
+	if (mode != D_ASK) {
+		dvol = doc_where == 'p' && pf_name[0] ? 1 : 0;
+		list_vol();
+		if (mode == D_OPEN && nnames)
+			dsel = 0;		/* (the first: Return opens it) */
+		strcpy(field, doc_name[0] ? doc_name : "untitled.pbm");
+	}
+	dwin = nug_window(DW, mode == D_ASK ? 80 : DH, NUG_REDRAWS,
+			  mode == D_OPEN ? "Open" : mode == D_SAVE ? "Save As" : "Scribble");
+	if (dmode == D_ASK)
+		;			/* (its buttons: BY from its own height) */
+}
+
+static void dclose(void)
+{
+	if (dwin >= 0)
+		nug_close(dwin);
+	dwin = -1;
+}
+
+static void new_picture(void)
+{
+	snapshot();
+	memset(cv, 0, cstride * ch);
+	marquee_off();
+	doc_name[0] = 0;
+	dirty = 0;
+	title();
+	changed(0, 0, cw, ch);
+}
+
+static int quit_now;
+
+static void after_ask(void)
+{
+	int a = dafter;
+
+	dclose();
+	if (a == AFTER_CLOSE)
+		quit_now = 1;
+	else if (a == AFTER_NEW)
+		new_picture();
+	else if (a == AFTER_OPEN)
+		dialog(D_OPEN, AFTER_NONE);
+}
+
+/* unsaved changes: may they go? (then the after) */
+static void may_lose(int after)
+{
+	dafter = after;
+	if (!dirty) {
+		after_ask();
+		return;
+	}
+	dialog(D_ASK, after);
+}
+
+static void dok(void)
+{
+	char was[sizeof(doc_dir)];
+
+	if (dmode == D_ASK) {		/* Save first */
+		if (doc_name[0] && save_to(doc_where, doc_name) == 0)
+			after_ask();
+		else {
+			int a = dafter;
+
+			dclose();
+			dialog(D_SAVE, a);
+		}
+		return;
+	}
+	if (dmode == D_SAVE) {
+		int l = strlen(field);
+
+		if (!l || strchr(field, '/') || strchr(field, ':')) {
+			strcpy(dmsg, "A name, with no / or : in it.");
+			return;
+		}
+		if (!ends_pbm(field) && l < 27)
+			strcat(field, ".pbm");
+		strcpy(was, doc_dir);
+		doc_dir[0] = 0;		/* (the dialog's: the top folder) */
+		if (save_to(dvol ? 'p' : 'r', field) < 0) {
+			strcpy(doc_dir, was);
+			strcpy(dmsg, dvol ? "It couldn't be saved on the ProFile." :
+			       "It couldn't be saved: the RAM disk is full?");
+			return;
+		}
+		after_ask();
+		return;
+	}
+	if (dsel < 0 || dsel >= nnames)
+		return;
+	strcpy(was, doc_dir);
+	doc_dir[0] = 0;
+	if (open_from(dvol ? 'p' : 'r', names[dsel]) < 0) {
+		strcpy(doc_dir, was);
+		strcpy(dmsg, "That isn't a picture Scribble can open.");
+		return;
+	}
+	dclose();
+}
+
+static void dclick(int x, int y, int clicks)
+{
+	int i;
+
+	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && pf_name[0]) {
+		dvol = !dvol;			/* the other disk */
+		list_vol();
+		if (dmode == D_OPEN && nnames)
+			dsel = 0;
+		return;
+	}
+	if (dmode != D_ASK && y > LY && y < LY + NL * LH && x > 16 && x < DW - 16) {
+		i = dtop + (y - LY - 1) / LH;
+		if (i < nnames) {
+			dsel = i;
+			if (dmode == D_SAVE)
+				strcpy(field, names[i]);
+			if (clicks == 2)
+				dok();
+		}
+		return;
+	}
+	for (i = 0; i < 3; i++) {
+		int x0 = i == 2 ? 16 : bx(i), by = dmode == D_ASK ? 80 - 30 : BY;
+
+		if ((i < 2 || dmode == D_ASK) && x >= x0 && x < x0 + 80 && y >= by && y < by + 20)
+			dheld = i;
+	}
+}
+
+static void dup_(int x, int y)
+{
+	int h = dheld, x0 = h == 2 ? 16 : bx(h), by = dmode == D_ASK ? 80 - 30 : BY;
+
+	dheld = -1;
+	if (h < 0 || x < x0 || x >= x0 + 80 || y < by || y >= by + 20)
+		return;
+	if (h == 0)
+		dok();
+	else if (h == 1)
+		dclose();		/* (Cancel: nothing more) */
+	else
+		after_ask();		/* Don't Save */
+}
+
+static void dkey(int c)
+{
+	int l = strlen(field);
+
+	if (c == '\r' || c == '\n')
+		dok();
+	else if (c == 033 || c == 'W' - '@')
+		dclose();
+	else if (c == 1001 && dsel > 0) {
+		dsel--;
+		if (dsel < dtop)
+			dtop = dsel;
+	} else if (c == 1002 && dsel < nnames - 1) {
+		dsel++;
+		if (dsel >= dtop + NL)
+			dtop = dsel - NL + 1;
+	} else if (dmode == D_SAVE && (c == 8 || c == 127) && l)
+		field[l - 1] = 0;
+	else if (dmode == D_SAVE && c >= 32 && c < 127 && l < 30) {
+		field[l] = c;
+		field[l + 1] = 0;
+	} else if (dmode == D_ASK && c == 'D' - '@')
+		after_ask();
+}
+
+/* (the D_ASK window's buttons are at its own bottom: drawn there) */
+static void ddraw_ask(void)
+{
+	int fh = nug_font_h(NUG_SYSTEM), i;
+	static const char *const t[3] = { "Save", "Cancel", "Don't Save" };
+	char m[80] = "Save changes to \"";
+
+	nug_fill(dwin, 0, 0, DW, 80, NUG_WHITE);
+	strcat(strcat(m, doc_name[0] ? doc_name : "Untitled"), "\" first?");
+	dtext(16, 16, m);
+	for (i = 0; i < 3; i++) {
+		int x = i == 2 ? 16 : bx(i), by = 80 - 30;
+
+		nug_fill(dwin, x, by, x + 80, by + 20, dheld == i ? NUG_BLACK : NUG_WHITE);
+		nug_frame(dwin, x, by, x + 80, by + 20);
+		if (!i) {
+			nug_frame(dwin, x - 2, by - 2, x + 82, by + 22);
+			nug_frame(dwin, x - 3, by - 3, x + 83, by + 23);
+		}
+		nug_text(dwin, x + (80 - nug_text_w(NUG_SYSTEM, t[i], strlen(t[i]))) / 2,
+			 by + (20 - fh) / 2, NUG_SYSTEM, dheld == i ? NUG_TEXT_WHITE : NUG_TEXT_BLACK,
+			 t[i], strlen(t[i]));
+	}
+}
+
+static void dredraw(void)
+{
+	if (dwin < 0)
+		return;
+	if (dmode == D_ASK)
+		ddraw_ask();
+	else
+		ddraw();
+}
+
+/* ---- commands ---- */
+
+static void undo(void)
+{
+	unsigned char *t;
+
+	if (!has_undo)
+		return;
+	marquee_off();
+	t = cv;			/* (swapped: Undo again redoes) */
+	cv = un;
+	un = t;
+	dirty = 1;
+	changed(0, 0, cw, ch);
+}
+
+static void copy_sel(void)
+{
+	unsigned char *save = cv;
+	int x0 = sx0, y0 = sy0, w = sx1 - sx0, h = sy1 - sy0, fd, y;
+	char hd[40], *p = hd;
+
+	if (!sel_on || lift(x0, y0, sx1, sy1) < 0)
+		return;
+	(void)save;
+	fd = open("/tmp/.scribble-clip", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0)
+		return;
+	strcpy(p, "P4\n");
+	p += 3;
+	{
+		char n[12];
+		int v, k;
+
+		for (v = w, k = 0; v; v /= 10)
+			n[k++] = '0' + v % 10;
+		while (k)
+			*p++ = n[--k];
+		*p++ = ' ';
+		for (v = h, k = 0; v; v /= 10)
+			n[k++] = '0' + v % 10;
+		while (k)
+			*p++ = n[--k];
+		*p++ = '\n';
+	}
+	write(fd, hd, p - hd);
+	for (y = 0; y < fhh; y++)
+		write(fd, flt + y * fbytes, fbytes);
+	close(fd);
+}
+
+static void clear_sel(void)
+{
+	int y, x;
+
+	if (!sel_on)
+		return;
+	snapshot();
+	rect_set(sx0, sy0, sx1, sy1, NULL);
+	(void)x;
+	(void)y;
+	dirty = 1;
+}
+
+/* the clipboard's picture, at the selection's corner (or the top left),
+ * selected: to be dragged where it's wanted */
+static void paste(void)
+{
+	int fd = open("/tmp/.scribble-clip", O_RDONLY), n, i = 2, w = 0, h = 0, y, k;
+	char hd[32];
+
+	if (fd < 0)
+		return;
+	n = read(fd, hd, sizeof(hd));
+	if (n < 6 || hd[0] != 'P' || hd[1] != '4') {
+		close(fd);
+		return;
+	}
+	for (k = 0; k < 2; k++) {
+		int v = 0;
+
+		while (i < n && (hd[i] < '0' || hd[i] > '9'))
+			i++;
+		while (i < n && hd[i] >= '0' && hd[i] <= '9')
+			v = v * 10 + hd[i++] - '0';
+		if (k)
+			h = v;
+		else
+			w = v;
+	}
+	i++;
+	fw = w;
+	fhh = h;
+	fbytes = (w + 7) / 8;
+	if (w <= 0 || h <= 0 || !flt_alloc(fbytes * h)) {
+		close(fd);
+		return;
+	}
+	lseek(fd, i, SEEK_SET);
+	for (y = 0; y < h; y++)
+		if (read(fd, flt + y * fbytes, fbytes) != fbytes)
+			memset(flt + y * fbytes, 0, fbytes);
+	close(fd);
+	snapshot();
+	{
+		int x0 = sel_on ? sx0 : 0, y0 = sel_on ? sy0 : 0;
+
+		marquee_off();
+		drop(x0, y0);
+		sx0 = x0, sy0 = y0, sx1 = x0 + w, sy1 = y0 + h;
+		sel_norm();
+		sel_on = 1;
+		tool = T_SELECT;
+	}
+	dirty = 1;
+}
+
+static void command(int menu, int item)
+{
+	if (menu == 0) {
+		switch (item) {
+		case 0: may_lose(AFTER_NEW); break;
+		case 1: may_lose(AFTER_OPEN); break;
+		case 3:
+			if (doc_name[0] && save_to(doc_where, doc_name) == 0)
+				break;
+			/* fall through: no name yet, or it didn't work */
+		case 4: dialog(D_SAVE, AFTER_NONE); break;
+		case 6: may_lose(AFTER_CLOSE); break;
+		}
+		return;
+	}
+	switch (item) {
+	case 0: undo(); break;
+	case 2: copy_sel(); clear_sel(); break;
+	case 3: copy_sel(); break;
+	case 4: paste(); break;
+	case 5: clear_sel(); break;
+	case 7:
+		marquee_off();
+		sx0 = 0, sy0 = 0, sx1 = cw, sy1 = ch;
+		sel_on = 1;
+		tool = T_SELECT;
+		xor_marquee();
+		break;
+	}
+}
+
+static int mi_en_check(int t, int i)
+{
+	int old = menu_t, r;
+
+	menu_t = t;
+	r = mi_en(i);
+	menu_t = old;
+	return r;
+}
+
+/* ---- the mouse in the window ---- */
+
+static void stop_text(void) { txt_on = 0; }
+
+static void tool_down(int x, int y)	/* x, y: the canvas's */
+{
+	ax = lx = x;
+	ay = ly = y;
+	shift_held = shift_state() & 1;
+	if (tool != T_TEXT)
+		stop_text();
+	if (tool != T_SELECT)
+		marquee_off();
+	switch (tool) {
+	case T_SELECT:
+		if (sel_on && x >= sx0 && x < sx1 && y >= sy0 && y < sy1) {
+			/* inside: it moves (lifted, its place white) */
+			xor_marquee();
+			snapshot();
+			if (lift(sx0, sy0, sx1, sy1) < 0)
+				return;
+			ox0 = sx0, oy0 = sy0, ox1 = sx1, oy1 = sy1;
+			rect_set(ox0, oy0, ox1, oy1, NULL);
+			drop(sx0, sy0);		/* (on top of its hole, till it moves) */
+			mvx = x - sx0;
+			mvy = y - sy0;
+			moving = 1;
+			dirty = 1;
+			return;
+		}
+		marquee_off();
+		pv_on = 1, pv_kind = T_RECT, pv_x0 = pv_x1 = x, pv_y0 = pv_y1 = y;
+		xor_preview();
+		return;
+	case T_PENCIL:
+		snapshot();
+		pencil_ink = !px(x, y);	/* (on black: white, as MacPaint's) */
+		dab_pencil(x, y);
+		break;
+	case T_BRUSH: snapshot(); dab_brush(x, y); break;
+	case T_ERASER: snapshot(); dab_eraser(x, y); break;
+	case T_SPRAY: snapshot(); spray(x, y); break;
+	case T_FILL: bucket(x, y); break;
+	case T_TEXT:
+		snapshot();
+		txt_on = 1, tx = x, ty = y - FH / 2, tcol = 0;
+		return;
+	default:		/* the shapes: shown while dragged */
+		pv_on = 1, pv_kind = tool, pv_x0 = pv_x1 = x, pv_y0 = pv_y1 = y;
+		xor_preview();
+		return;
+	}
+	dirty = 1;
+}
+
+static void tool_drag(int x, int y)
+{
+	switch (tool) {
+	case T_PENCIL: along(lx, ly, x, y, dab_pencil); break;
+	case T_BRUSH: along(lx, ly, x, y, dab_brush); break;
+	case T_ERASER: along(lx, ly, x, y, dab_eraser); break;
+	case T_SPRAY: spray(x, y); break;
+	case T_SELECT:
+		if (moving) {
+			int nx = x - mvx, ny = y - mvy;
+
+			unplace(sx0, sy0, sx1, sy1);	/* where it was: back */
+			sx0 = nx, sy0 = ny, sx1 = nx + fw, sy1 = ny + fhh;
+			drop(nx, ny);
+			break;
+		}
+		/* fall through: the marquee's rectangle, as a shape's */
+	default:
+		if (pv_on) {
+			xor_preview();
+			constrain(&x, &y);
+			pv_x1 = x, pv_y1 = y;
+			xor_preview();
+		}
+		break;
 	}
 	lx = x;
 	ly = y;
 }
 
-int main(void)
+static void tool_up(int x, int y)
+{
+	/* (where it was let go, if no drag got there: a quick flick) */
+	if ((x != lx || y != ly) && !(tool == T_SELECT && !moving && !pv_on))
+		tool_drag(x, y);
+	if (tool == T_SELECT) {
+		if (moving) {
+			moving = 0;
+			sel_on = 1;
+			flush();
+			xor_marquee();
+			return;
+		}
+		if (pv_on) {
+			xor_preview();
+			pv_on = 0;
+			sx0 = pv_x0, sy0 = pv_y0, sx1 = pv_x1 + 1, sy1 = pv_y1 + 1;
+			norm(&sx0, &sy0, &sx1, &sy1);
+			sel_norm();
+			if (sx1 - sx0 > 1 && sy1 - sy0 > 1) {
+				sel_on = 1;
+				xor_marquee();
+			}
+		}
+		return;
+	}
+	if (!pv_on)
+		return;
+	xor_preview();		/* (off the screen: into the canvas) */
+	pv_on = 0;
+	snapshot();
+	line_w = line_px[size];
+	switch (tool) {
+	case T_LINE: along(pv_x0, pv_y0, pv_x1, pv_y1, dab_line); break;
+	case T_RECT: rect_into(pv_x0, pv_y0, pv_x1, pv_y1, 0); break;
+	case T_FRECT: rect_into(pv_x0, pv_y0, pv_x1, pv_y1, 1); break;
+	case T_OVAL: oval_into(pv_x0, pv_y0, pv_x1, pv_y1, 0); break;
+	case T_FOVAL: oval_into(pv_x0, pv_y0, pv_x1, pv_y1, 1); break;
+	}
+	dirty = 1;
+}
+
+static void click(int x, int y, int clicks)
+{
+	int i;
+
+	if (y < STRIP - 1) {		/* the strip: a menu */
+		for (i = 0; i < 2; i++)
+			if (x >= mt_x(i) && x < mt_x(i) + mt_w(i))
+				menu_open(i);
+		return;
+	}
+	if (x >= CX && x < CX + cw && y >= CY && y < CY + ch) {
+		down = 1;
+		tool_down(x - CX, y - CY);
+		return;
+	}
+	for (i = 0; i < NT; i++) {	/* a tool */
+		int tx0 = TX0 + (i % 2) * TB, ty0 = TY0 + (i / 2) * TB;
+
+		if (x >= tx0 && x < tx0 + TB && y >= ty0 && y < ty0 + TB) {
+			int old = tool;
+
+			stop_text();
+			if (i != T_SELECT)
+				marquee_off();
+			tool = i;
+			draw_tool(old);
+			draw_tool(i);
+			return;
+		}
+	}
+	for (i = 0; i < 3; i++)		/* a size */
+		if (x >= TX0 && x < TX0 + 2 * TB && y >= sizes_y + i * 14 && y < sizes_y + i * 14 + 14) {
+			size = i;
+			draw_sizes();
+			return;
+		}
+	for (i = 0; i < 16; i++) {	/* a pattern */
+		int px0 = CX + i * (PATW + 4);
+
+		if (x >= px0 && x < px0 + PATW && y >= pats_y && y < pats_y + PATH) {
+			pat = i;
+			draw_pats();
+			return;
+		}
+	}
+}
+
+/* ---- keys ---- */
+
+static void key(int c)
+{
+	if (c > 0 && c < 32 && c != '\r' && c != '\n' && c != 8) {	/* Command-letters */
+		int k = c + '@', i;
+
+		for (i = 0; i < NFILE; i++)
+			if (file_keys[i] == k) {
+				command(0, i);
+				return;
+			}
+		for (i = 0; i < NEDIT; i++)
+			if (edit_keys[i] == k && mi_en_check(1, i)) {
+				command(1, i);
+				return;
+			}
+		if (k == 'Q')
+			may_lose(AFTER_CLOSE);
+		return;
+	}
+	if (txt_on) {			/* the text being typed */
+		if (c == '\r' || c == '\n') {
+			ty += FH;
+			tcol = 0;
+		} else if ((c == 8 || c == 127) && tcol > 0) {
+			int x, y, x0 = tx + --tcol * FW;
+
+			for (y = ty; y < ty + FH; y++)	/* (back as it was) */
+				for (x = x0; x < x0 + FW; x++)
+					if (x >= 0 && y >= 0 && x < cw && y < ch)
+						pset(x, y, un[y * cstride + (x >> 3)] >> (7 - (x & 7)) & 1);
+			changed(x0, ty, x0 + FW, ty + FH);
+		} else if (c >= 32 && c < 127) {
+			glyph(tx + tcol++ * FW, ty, c);
+			dirty = 1;
+		}
+		return;
+	}
+	if ((c == 8 || c == 127) && sel_on)
+		clear_sel();
+}
+
+/* ---- the app ---- */
+
+int main(int argc, char **argv)
 {
 	struct nug_event e;
+	int r, i;
 
 	if (nug_init() < 0)
 		return 1;
-	if ((win = nug_window(w, h, NUG_GROW, "Scribble")) < 0)
+	/* the canvas: as big as fits, on whole u16s (the Lisa's 448 x 256) */
+	cw = nug_screen_w >= 700 ? 400 : 352;
+	ch = nug_screen_h >= 360 ? 224 : 200;
+	cstride = cw / 8;
+	ww = CX + cw + 4;
+	pats_y = CY + ch + 5;
+	wh = pats_y + PATH + 4;
+	sizes_y = TY0 + ((NT + 1) / 2) * TB + 4;
+	cv = zalloc(cstride * ch);
+	un = zalloc(cstride * ch);
+	if (!cv || !un)
 		return 1;
-	draw_all();
-	while (nug_event(&e, -1) >= 0) {
-		switch (e.type) {
-		case NUG_DOWN:
-			if (e.clicks == 2) {
-				nug_fill(win, 0, nug_font_h(NUG_SYSTEM) + 7, w, h, NUG_INVERT);
+	find_profile();
+	if (argc > 1) {			/* a picture to open: a path, or ProFile:name */
+		const char *s = strrchr(argv[1], ':'), *b = strrchr(argv[1], '/');
+
+		if (s && argv[1][0] != '/') {	/* (Volume:Folder:name) */
+			const char *f = strchr(argv[1], ':') + 1;
+
+			if (s - f < (int)sizeof(doc_dir)) {
+				memcpy(doc_dir, f, s + 1 - f);
+				doc_dir[s + 1 - f] = 0;
+			}
+			open_from('p', s + 1);
+		}
+		else if (b && !strncmp(argv[1], "/tmp/", 5) && !strchr(argv[1] + 5, '/'))
+			open_from('r', b + 1);
+		else if (load_pbm(argv[1]) == 0) {
+			strncpy(doc_name, b ? b + 1 : argv[1], sizeof(doc_name) - 1);
+			doc_where = 'r';
+		}
+		has_undo = 0;
+		dch = 0;
+	}
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE, "Scribble")) < 0)
+		return 1;
+	title();
+	while (!quit_now && (r = nug_event(&e, down && tool == T_SPRAY ? 100 : -1)) >= 0) {
+		if (r == 0) {			/* (the spray, held still) */
+			if (down)
+				spray(lx, ly);
+			flush();
+			continue;
+		}
+		if (e.win == dwin && dwin >= 0) {	/* the dialog */
+			switch (e.type) {
+			case NUG_DOWN: dclick(e.x, e.y, e.clicks); dredraw(); break;
+			case NUG_UP: dup_(e.x, e.y); dredraw(); break;
+			case NUG_KEY:
+				for (i = 0; i < e.n; i++) {
+					int c = (unsigned char)e.key[i];
+
+					if (c == 033 && i + 2 < e.n && e.key[i + 1] == '[') {
+						c = e.key[i + 2] == 'A' ? 1001 : e.key[i + 2] == 'B' ? 1002 : 0;
+						i += 2;
+					}
+					if (c)
+						dkey(c);
+					if (dwin < 0)
+						break;
+				}
+				dredraw();
+				break;
+			case NUG_EXPOSE:
+				nug_clip(dwin, e.x, e.y, e.x1, e.y1);
+				dredraw();
+				nug_clip_off();
+				break;
+			case NUG_CLOSED:
+				dwin = -1;
 				break;
 			}
-			lx = e.x;
-			ly = e.y;
-			nug_fill(win, lx, ly, lx + 2, ly + 2, NUG_BLACK);
+			flush();
+			continue;
+		}
+		if (e.win != win)
+			continue;
+		if (dwin >= 0 && (e.type == NUG_DOWN || e.type == NUG_KEY)) {
+			nug_beep();		/* (the dialog first) */
+			continue;
+		}
+		switch (e.type) {
+		case NUG_DOWN:
+			if (menu_t >= 0) {	/* (left open: this click chooses, or not) */
+				menu_hot = menu_at(e.x, e.y);
+				menu_close(1);
+				break;
+			}
+			click(e.x, e.y, e.clicks);
 			break;
 		case NUG_DRAG:
-			line_to(e.x, e.y);
+			if (menu_t >= 0)
+				menu_track(e.x, e.y);
+			else if (down)
+				tool_drag(e.x - CX, e.y - CY);
 			break;
-		case NUG_KEY: {
-			int i;
-
-			for (i = 0; i < e.n; i++) {
-				char c = e.key[i];
-
-				if (c == '\r' || c == '\n') {
-					nline = 0;
-					draw_all();
-				} else if ((c == 8 || c == 127) && nline)
-					nline--;
-				else if (c >= 32 && c < 127 && nline < (int)sizeof(line))
-					line[nline++] = c;
+		case NUG_UP:
+			if (menu_t >= 0) {
+				if (menu_at(e.x, e.y) >= 0 || e.y >= STRIP)
+					menu_close(1);
+				/* (let go on its title: it stays open, till a click) */
+				break;
 			}
-			draw_top();
+			if (down) {
+				down = 0;
+				tool_up(e.x - CX, e.y - CY);
+			}
 			break;
-		}
-		case NUG_SIZE:
-			w = e.x;
-			h = e.y;
+		case NUG_KEY:
+			for (i = 0; i < e.n; i++) {
+				int c = (unsigned char)e.key[i];
+
+				if (c == 033 && i + 2 < e.n && e.key[i + 1] == '[') {
+					i += 2;		/* (an arrow: nothing here) */
+					continue;
+				}
+				key(c);
+			}
+			break;
+		case NUG_EXPOSE:
+			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
+			if (menu_t >= 0)
+				menu_open(menu_t);
+			nug_clip_off();
 			break;
 		case NUG_CLOSED:
-			return 0;
+			if (e.x == 1)		/* asked: unsaved changes? */
+				may_lose(AFTER_CLOSE);
+			else
+				return 0;
+			break;
 		}
+		flush();
 	}
 	return 0;
 }

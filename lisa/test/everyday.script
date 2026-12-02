@@ -1,0 +1,40 @@
+wait 6000
+move 682 160
+dbl
+wait 15000
+move 75 85
+dbl
+wait 15000
+move 300 49
+down
+move 320 80
+wait 400
+move 340 110
+wait 400
+move 360 140
+wait 400
+up
+wait 15000
+move 56 8
+down
+move 60 40
+wait 400
+move 60 80
+wait 400
+move 60 120
+wait 400
+move 300 200
+wait 400
+up
+wait 10000
+move 56 8
+down
+move 60 100
+wait 400
+move 60 139
+wait 400
+wait 1000
+up
+wait 20000
+key ls -l /bin\r
+wait 25000
