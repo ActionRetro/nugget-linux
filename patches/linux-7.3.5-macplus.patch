@@ -1,12 +1,12 @@
 diff --git a/arch/m68k/68000/Makefile b/arch/m68k/68000/Makefile
-index 279560add..83cf2199f 100644
+index 279560add..c34e920dc 100644
 --- a/arch/m68k/68000/Makefile
 +++ b/arch/m68k/68000/Makefile
 @@ -10,7 +10,11 @@
  
  # 68328, 68EZ328, 68VZ328
  
-+ifdef CONFIG_MACPLUS
++ifdef CONFIG_MAC68K_COMPACT
 +obj-y			+= entry.o macplus/
 +else
  obj-y			+= entry.o ints.o timers.o m68328.o
@@ -16,25 +16,27 @@ index 279560add..83cf2199f 100644
  obj-$(CONFIG_DRAGEN2)	+= dragen2.o
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
-index 000000000..47d4f25f2
+index 000000000..767c8fbb5
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/Makefile
-@@ -0,0 +1,6 @@
+@@ -0,0 +1,8 @@
 +obj-y += config.o ints.o early.o fault.o
++ifeq ($(CONFIG_MACPLUS),y)
 +obj-$(CONFIG_INPUT) += keyboard.o
++endif
 +obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
 +obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
 +obj-$(CONFIG_MACPLUS_PROF) += prof.o
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..38ba86440
+index 000000000..5a0d51756
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,426 @@
+@@ -0,0 +1,446 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * Apple Macintosh Plus board setup: timer, early console, reset.
++ * Compact Macintosh board setup: timer, early console, reset.
 + */
 +#include <linux/types.h>
 +#include <linux/kernel.h>
@@ -111,14 +113,23 @@ index 000000000..38ba86440
 +		legacy_timer_tick(1 + macplus_ticks_lost);
 +		macplus_ticks_lost = 0;
 +	}
-+	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
-+		macplus_kbd_interrupt();	/* SR access clears the flag */
++	if (ifr & VIA_INT_SR) {
++		if (IS_ENABLED(CONFIG_MACCLASSIC) && IS_ENABLED(CONFIG_ADB_MACII))
++			macclassic_adb_interrupt();
++		else if (IS_ENABLED(CONFIG_MACPLUS) && IS_ENABLED(CONFIG_INPUT))
++			macplus_kbd_interrupt();
++	}
 +	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
 +		macplus_prof_sample();
-+	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1)) {
-+		macplus_mouse_vbl();		/* clears the flag */
-+		if (macplus_vbl_hook)
-+			macplus_vbl_hook();
++	if (ifr & VIA_INT_CA1) {
++		if (IS_ENABLED(CONFIG_MACCLASSIC) && IS_ENABLED(CONFIG_ADB_MACII)) {
++			VIA_IFR = VIA_INT_CA1;
++			macclassic_adb_vbl();
++		} else if (IS_ENABLED(CONFIG_MACPLUS_MOUSE)) {
++			macplus_mouse_vbl();	/* clears the flag */
++			if (macplus_vbl_hook)
++				macplus_vbl_hook();
++		}
 +	}
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
@@ -342,6 +353,9 @@ index 000000000..38ba86440
 +#define STAGE2_HEADER	((const u8 *)0x3C0000)
 +static int macplus_boot_drive __initdata;
 +
++#define VIA_PA_MAIN_SCREEN	0x40
++#define VIA_PB_SCSI_DISABLE	0x40
++
 +static void __init macplus_read_loader_header(void)
 +{
 +	if (!memcmp(STAGE2_HEADER, "MacPlusLinuxBoot", 16))
@@ -364,12 +378,20 @@ index 000000000..38ba86440
 +	VIA_IER = 0x7f;
 +	VIA_IFR = 0x7f;
 +	macplus_read_loader_header();
++	if (IS_ENABLED(CONFIG_MACCLASSIC)) {
++		/* Select the main framebuffer and mask the SCSI IRQ. */
++		VIA_ORA |= VIA_PA_MAIN_SCREEN;
++		VIA_DDRA |= VIA_PA_MAIN_SCREEN;
++		VIA_ORB |= VIA_PB_SCSI_DISABLE;
++		VIA_DDRB |= VIA_PB_SCSI_DISABLE;
++	}
 +	macplus_scc_early_init(MACPLUS_CONSOLE_BAUD);
 +	macplus_early_traps();
 +
 +	register_console(&macplus_early_console);
 +	macplus_screen_console_start();
-+	pr_info("Apple Macintosh Plus, 68000 without MMU\n");
++	pr_info("Apple Macintosh %s, 68000 without MMU\n",
++		IS_ENABLED(CONFIG_MACCLASSIC) ? "Classic" : "Plus");
 +
 +	mach_sched_init = macplus_sched_init;
 +	mach_reset = macplus_reset;
@@ -398,8 +420,8 @@ index 000000000..38ba86440
 +
 +static struct resource macplus_fb_res[] = {
 +	{
-+		.start	= 0x400000 - MACPLUS_SCREEN_OFFSET,
-+		.end	= 0x400000 - MACPLUS_SCREEN_OFFSET + MACPLUS_SCREEN_BYTES - 1,
++		.start	= MACPLUS_SCREEN_BASE,
++		.end	= MACPLUS_SCREEN_BASE + MACPLUS_SCREEN_BYTES - 1,
 +		.flags	= IORESOURCE_MEM,
 +	},
 +};
@@ -460,10 +482,10 @@ index 000000000..38ba86440
 +}
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
-index 000000000..2831336fc
+index 000000000..dbdc48290
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/early.c
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
@@ -585,7 +607,7 @@ index 000000000..2831336fc
 +
 +static u8 *scr_fb(void)
 +{
-+	return (u8 *)(0x400000 - MACPLUS_SCREEN_OFFSET);
++	return (u8 *)MACPLUS_SCREEN_BASE;
 +}
 +
 +static void scr_newline(void)
@@ -674,7 +696,6 @@ index 000000000..2831336fc
 +	if (console_is_registered(&macplus_screen_console))
 +		unregister_console(&macplus_screen_console);
 +}
-+
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
 index 000000000..1ad4cb45a
@@ -1632,10 +1653,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..9ec9efbf9
+index 000000000..370222c03
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1183 @@
+@@ -0,0 +1,1215 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -1690,6 +1711,7 @@ index 000000000..9ec9efbf9
 +	S_RDDATA0 = 0x01,	/* selects head 0 */
 +	S_NODISK = 0x02,	/* 0 = disk in */
 +	S_RDDATA1 = 0x03,	/* selects head 1 */
++	S_SUPERDRIVE = 0x05,	/* 1 = MFM-capable drive */
 +	S_STEPPING = 0x04,	/* 0 = still stepping */
 +	S_WRPROT = 0x06,	/* 0 = write protected */
 +	S_MOTOROFF = 0x08,	/* 0 = motor on */
@@ -1697,9 +1719,10 @@ index 000000000..9ec9efbf9
 +	S_NOTTK0 = 0x0A,	/* 0 = head at track 0 */
 +	S_NOTREADY = 0x0B,	/* 0 = ready */
 +	S_NODRIVE = 0x0D,	/* 0 = drive connected */
++	S_HD_MEDIA = 0x0F,	/* SuperDrive: 0 = high density disk */
 +	/* commands (strobed with LSTRB) */
 +	C_DIRIN = 0x00, C_DIROUT = 0x01, C_STEP = 0x04,
-+	C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
++	C_SETGCR = 0x07, C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
 +};
 +
 +#define NDRIVES		2
@@ -1750,6 +1773,7 @@ index 000000000..9ec9efbf9
 +static DEFINE_MUTEX(fd_mutex);	/* one IWM: one operation at a time */
 +static int sel_unit = -1;	/* drive the IWM has selected */
 +static bool motor_on;
++static bool classic_external_bay = true;
 +static struct delayed_work motor_work;
 +
 +/* Track-side cache: one, for whichever drive used it last. */
@@ -1853,6 +1877,14 @@ index 000000000..9ec9efbf9
 +
 +static void select_drive(int unit)
 +{
++	/* On the SE-style controller, PA4 selects the external bay. */
++	if (IS_ENABLED(CONFIG_MACCLASSIC)) {
++		if (unit && classic_external_bay)
++			VIA_ORA |= VIA_PA_EXTDRIVE;
++		else
++			VIA_ORA &= ~VIA_PA_EXTDRIVE;
++	}
++
 +	iwm(Q7L);
 +	iwm(Q6L);
 +	iwm(unit ? EXTDRV : INTDRV);
@@ -1901,6 +1933,11 @@ index 000000000..9ec9efbf9
 +	select_drive(unit);
 +	if (sense(S_NODISK))
 +		return -ENOMEDIUM;
++	if (IS_ENABLED(CONFIG_MACCLASSIC)) {
++		if (sense(S_SUPERDRIVE) && !sense(S_HD_MEDIA))
++			return -EOPNOTSUPP;
++		command(C_SETGCR);
++	}
 +	if (!motor_on || sense(S_MOTOROFF)) {
 +		command(C_MOTORON);
 +		motor_on = true;
@@ -2536,6 +2573,9 @@ index 000000000..9ec9efbf9
 +		select_drive(unit);
 +		if (sense(S_NODISK))
 +			r = -ENOMEDIUM;
++		else if (IS_ENABLED(CONFIG_MACCLASSIC) &&
++			 sense(S_SUPERDRIVE) && !sense(S_HD_MEDIA))
++			r = -EOPNOTSUPP;
 +		if (!motor_on)
 +			iwm(MTROFF);
 +		else
@@ -2787,6 +2827,13 @@ index 000000000..9ec9efbf9
 +		gcr_dec[gcr_enc[i]] = i;
 +	INIT_DELAYED_WORK(&motor_work, motor_work_fn);
 +
++	if (IS_ENABLED(CONFIG_MACCLASSIC)) {
++		VIA_ORA &= ~VIA_PA_EXTDRIVE;
++		VIA_DDRA |= VIA_PA_EXTDRIVE | VIA_PA_HEADSEL;
++		/* SWIM mode-clear register. In IWM mode this just clears PH3. */
++		IWM_REG(PH3L) = 0xf8;
++	}
++
 +	/* The IWM mode the ROM set up (it booted from this drive): keep it. */
 +	iwm(MTROFF);
 +	iwm(Q6H);
@@ -2798,6 +2845,12 @@ index 000000000..9ec9efbf9
 +
 +		select_drive(unit);
 +		d->present = !sense(S_NODRIVE);
++		/* MAME exposes its second drive as the SE's second internal bay. */
++		if (IS_ENABLED(CONFIG_MACCLASSIC) && unit && !d->present) {
++			classic_external_bay = false;
++			select_drive(unit);
++			d->present = !sense(S_NODRIVE);
++		}
 +		/* the ROM leaves the motor running after booting */
 +		command(C_MOTOROFF);
 +		iwm(MTROFF);
@@ -4178,7 +4231,7 @@ index 000000000..d239981cd
 +}
 +device_initcall(macplus_prof_init);
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
-index 11835eb59..9e39c3f7d 100644
+index 11835eb59..545b7b833 100644
 --- a/arch/m68k/Kconfig
 +++ b/arch/m68k/Kconfig
 @@ -23,7 +23,7 @@ config M68K
@@ -4196,29 +4249,40 @@ index 11835eb59..9e39c3f7d 100644
  	default 1000 if CLEOPATRA
 +	# Mac Plus: each tick costs ~40k 68000 cycles (timekeeping, PELT), so
 +	# fewer ticks leave more of the 7.8 MHz CPU for real work.
-+	default 25 if MACPLUS
++	default 25 if MAC68K_COMPACT
  	default 100
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..4deb7c5f2 100644
+index cff990c31..069bc9abd 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,58 @@ comment "Machine Types"
+@@ -3,6 +3,70 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
++config MAC68K_COMPACT
++	bool
++
 +config MACPLUS
 +	bool "Apple Macintosh Plus (68000, NOMMU)"
-+	depends on M68000
++	depends on M68000 && !MACCLASSIC
++	select MAC68K_COMPACT
 +	help
 +	  Support for the Apple Macintosh Plus (and 512Ke) running without an
 +	  MMU. The kernel is loaded by a Mac OS application, takes over the
 +	  machine, and uses the modem port (SCC channel A) as its console.
 +
++config MACCLASSIC
++	bool "Apple Macintosh Classic (68000, NOMMU)"
++	depends on M68000
++	select MAC68K_COMPACT
++	help
++	  Support for the original Macintosh Classic with 4 MB of RAM.
++
 +config MACPLUS_SCC_TC
 +	int "Modem port baud rate time constant"
-+	depends on MACPLUS
++	depends on MAC68K_COMPACT
 +	default 10
 +	help
 +	  Z8530 baud rate generator time constant for the console:
@@ -4228,7 +4292,7 @@ index cff990c31..4deb7c5f2 100644
 +
 +config MACPLUS_PROF
 +	bool "Mac Plus sampling profiler (/proc/pcprof)"
-+	depends on MACPLUS && PROC_FS
++	depends on MAC68K_COMPACT && PROC_FS
 +	help
 +	  A debugging aid: the timer tick and the VBL record where the CPU
 +	  was, readable from /proc/pcprof. Say N.
@@ -4243,11 +4307,12 @@ index cff990c31..4deb7c5f2 100644
 +	  the SCC, so it needs the Mac Plus serial driver.
 +
 +config MACPLUS_FLOPPY
-+	bool "Mac Plus floppy drives"
-+	depends on MACPLUS
++	bool "Compact Macintosh GCR floppy drives"
++	depends on MAC68K_COMPACT
 +	default y
 +	help
-+	  The internal and external 800K Sony drives, through the IWM, as
++	  The internal and external 800K Sony drives, through the IWM or SWIM
++	  in compatible mode, as
 +	  character devices /dev/fd0 and /dev/fd1: the whole disk as 1600
 +	  512-byte blocks, in .dsk image order. Writing formats as it goes.
 +
@@ -4276,6 +4341,25 @@ index 0abcf994c..4f10cdca4 100644
  cpuflags-$(CONFIG_M5441x)	= $(call cc-option,-mcpu=54455,-mcfv4e)
  cpuflags-$(CONFIG_M54xx)	= $(call cc-option,-mcpu=5475,-m5200)
  cpuflags-$(CONFIG_M5407)	= $(call cc-option,-mcpu=5407,-m5200)
+diff --git a/arch/m68k/configs/macclassic.config b/arch/m68k/configs/macclassic.config
+new file mode 100644
+index 000000000..891d8a4b3
+--- /dev/null
++++ b/arch/m68k/configs/macclassic.config
+@@ -0,0 +1,6 @@
++# CONFIG_MACPLUS is not set
++CONFIG_MACCLASSIC=y
++CONFIG_DEFAULT_HOSTNAME="macclassic"
++CONFIG_ADB=y
++CONFIG_ADB_MACII=y
++CONFIG_INPUT_ADBHID=y
+diff --git a/arch/m68k/configs/macclassic_net.config b/arch/m68k/configs/macclassic_net.config
+new file mode 100644
+index 000000000..f529fcc74
+--- /dev/null
++++ b/arch/m68k/configs/macclassic_net.config
+@@ -0,0 +1 @@
++# CONFIG_MACPLUS_ENSC is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..9e3b330cb
@@ -4503,14 +4587,14 @@ index 46379e08c..1bfe4f1f5 100644
  #define FLAT_PLAT_INIT(regs) \
  	do { \
 diff --git a/arch/m68k/include/asm/irqflags.h b/arch/m68k/include/asm/irqflags.h
-index 3799a2481..72caa8c1f 100644
+index 3799a2481..1d69a9558 100644
 --- a/arch/m68k/include/asm/irqflags.h
 +++ b/arch/m68k/include/asm/irqflags.h
 @@ -24,6 +24,16 @@ static inline void arch_local_irq_disable(void)
  		: /* no outputs */
  		:
  		: "cc", "%d0", "memory");
-+#elif defined(CONFIG_MACPLUS)
++#elif defined(CONFIG_MAC68K_COMPACT)
 +	/*
 +	 * Mac Plus: "disabled" is IPL 1, which masks the VIA but not the SCC
 +	 * (level 2). The SCC handler behaves like an FIQ: it only touches the
@@ -4525,10 +4609,10 @@ index 3799a2481..72caa8c1f 100644
  #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..7287b3ff7
+index 000000000..3d27ebad7
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,135 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -4551,6 +4635,7 @@ index 000000000..7287b3ff7
 +#define MACPLUS_SCREEN_H	342
 +#define MACPLUS_SCREEN_STRIDE	64
 +#define MACPLUS_SCREEN_OFFSET	0x5900
++#define MACPLUS_SCREEN_BASE	(0x400000 - MACPLUS_SCREEN_OFFSET)
 +#define MACPLUS_SCREEN_BYTES	(MACPLUS_SCREEN_STRIDE * MACPLUS_SCREEN_H)
 +
 +/*
@@ -4607,6 +4692,7 @@ index 000000000..7287b3ff7
 + */
 +#define IWM_BASE		0xDFE1FF
 +#define IWM_REG(n)		MACPLUS_REG8(IWM_BASE + ((n) << 9))
++#define VIA_PA_EXTDRIVE		0x10	/* Classic external drive select */
 +#define VIA_PA_HEADSEL		0x20
 +
 +/* RTxC on both channels (C3.7M). MAME models it as 3.9168 MHz. */
@@ -4639,6 +4725,8 @@ index 000000000..7287b3ff7
 +unsigned int macplus_tick_mark(void);
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
 +void macplus_kbd_interrupt(void);
++void macclassic_adb_interrupt(void);
++void macclassic_adb_vbl(void);
 +extern void (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7 */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
 +/* at each vertical blank (while the mouse is open: the desktop), irq context */
@@ -4937,14 +5025,14 @@ index 000000000..c718f476c
 +
 +#endif
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
-index f5a07a70e..ad7e6e678 100644
+index f5a07a70e..2b200e8ce 100644
 --- a/arch/m68k/kernel/process.c
 +++ b/arch/m68k/kernel/process.c
 @@ -48,6 +48,13 @@ void arch_cpu_idle(void)
  #if defined(MACH_ATARI_ONLY)
  	/* block out HSYNC on the atari (falcon) */
  	__asm__("stop #0x2200" : : : "cc");
-+#elif defined(CONFIG_MACPLUS)
++#elif defined(CONFIG_MAC68K_COMPACT)
 +	/*
 +	 * STOP saves nothing on a 68000 Mac, and Mini vMac turns it into an
 +	 * illegal instruction. The idle loop calls us with interrupts off:
@@ -4955,14 +5043,14 @@ index f5a07a70e..ad7e6e678 100644
  	__asm__("stop #0x2000" : : : "cc");
  #endif
 diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
-index f724875b1..e0c44fdcb 100644
+index f724875b1..8878638b8 100644
 --- a/arch/m68k/kernel/setup_no.c
 +++ b/arch/m68k/kernel/setup_no.c
 @@ -34,6 +34,9 @@
  #include <linux/rtc.h>
  
  #include <asm/setup.h>
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +#include <asm/macplus.h>
 +#endif
  #include <asm/bootinfo.h>
@@ -4972,7 +5060,7 @@ index f724875b1..e0c44fdcb 100644
  
  	process_uboot_commandline(&command_line[0], sizeof(command_line));
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	macplus_boot_cmdline(&command_line[0], sizeof(command_line));
 +#endif
 +
@@ -5138,15 +5226,202 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/drivers/macintosh/Kconfig b/drivers/macintosh/Kconfig
+index d00e713c1..080fb9ba2 100644
+--- a/drivers/macintosh/Kconfig
++++ b/drivers/macintosh/Kconfig
+@@ -2,8 +2,8 @@
+ 
+ menuconfig MACINTOSH_DRIVERS
+ 	bool "Macintosh device drivers"
+-	depends on PPC || MAC || X86
+-	default y if (PPC_PMAC || MAC)
++	depends on PPC || MAC || MACCLASSIC || X86
++	default y if PPC_PMAC || MAC || MACCLASSIC
+ 	help
+ 	  Say Y here to get to see options for devices used with Macintosh
+ 	  computers. This option alone does not add any kernel code.
+@@ -14,7 +14,7 @@ if MACINTOSH_DRIVERS
+ 
+ config ADB
+ 	bool "Apple Desktop Bus (ADB) support"
+-	depends on MAC || (PPC_PMAC && PPC32)
++	depends on MAC || MACCLASSIC || (PPC_PMAC && PPC32)
+ 	help
+ 	  Apple Desktop Bus (ADB) support is for support of devices which
+ 	  are connected to an ADB port.  ADB devices tend to have 4 pins.
+@@ -24,10 +24,10 @@ config ADB
+ 
+ config ADB_MACII
+ 	bool "Include Mac II ADB driver"
+-	depends on ADB && MAC
++	depends on ADB && (MAC || MACCLASSIC)
+ 	help
+ 	  Say Y here if want your kernel to support Macintosh systems that use
+-	  the Mac II style ADB.  This includes the II, IIx, IIcx, SE/30, IIci,
++	  the Mac II style ADB.  This includes the Classic, II, IIx, IIcx, SE/30, IIci,
+ 	  Quadra 610, Quadra 650, Quadra 700, Quadra 800, Centris 610 and
+ 	  Centris 650.
+ 
+diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
+index 6155da580..f431b2be2 100644
+--- a/drivers/macintosh/adbhid.c
++++ b/drivers/macintosh/adbhid.c
+@@ -796,6 +796,12 @@ adbhid_input_register(int id, int default_id, int original_handler_id,
+ 			goto fail;
+ 		}
+ 
++		if (IS_ENABLED(CONFIG_MACCLASSIC)) {
++			/* Keep Nugget's Command shortcuts on the Linux console. */
++			hid->keycode[0x36] = KEY_RIGHTCTRL;
++			hid->keycode[0x37] = KEY_LEFTCTRL;
++		}
++
+ 		sprintf(hid->name, "ADB keyboard");
+ 
+ 		switch (original_handler_id) {
+@@ -1250,7 +1256,7 @@ init_ms_a3(int id)
+ 
+ static int __init adbhid_init(void)
+ {
+-#ifndef CONFIG_MAC
++#if !defined(CONFIG_MAC) && !defined(CONFIG_MACCLASSIC)
+ 	if (!machine_is(chrp) && !machine_is(powermac))
+ 		return 0;
+ #endif
+diff --git a/drivers/macintosh/via-macii.c b/drivers/macintosh/via-macii.c
+index b6ddf1d47..df9842023 100644
+--- a/drivers/macintosh/via-macii.c
++++ b/drivers/macintosh/via-macii.c
+@@ -30,9 +30,13 @@
+ #include <linux/adb.h>
+ #include <linux/interrupt.h>
+ #include <linux/init.h>
++#ifdef CONFIG_MACCLASSIC
++#include <asm/macplus.h>
++#else
+ #include <asm/macintosh.h>
+ #include <asm/macints.h>
+ #include <asm/mac_via.h>
++#endif
+ 
+ static volatile unsigned char *via;
+ 
+@@ -128,10 +132,14 @@ static unsigned int autopoll_devs;  /* bits set are device addresses to poll */
+ /* Check for MacII style ADB */
+ static int macii_probe(void)
+ {
++#ifdef CONFIG_MACCLASSIC
++	via = (volatile unsigned char *)VIA_BASE;
++#else
+ 	if (macintosh_config->adb_type != MAC_ADB_II)
+ 		return -ENODEV;
+ 
+ 	via = via1;
++#endif
+ 
+ 	pr_info("adb: Mac II ADB Driver v1.0 for Unified ADB\n");
+ 	return 0;
+@@ -146,12 +154,17 @@ static int macii_init(void)
+ 	if (err)
+ 		return err;
+ 
++#ifdef CONFIG_MACCLASSIC
++	macii_state = idle;
++	via[IER] = IER_SET | SR_INT;
++#else
+ 	err = request_irq(IRQ_MAC_ADB, macii_interrupt, 0, "ADB",
+ 			  macii_interrupt);
+ 	if (err)
+ 		return err;
+ 
+ 	macii_state = idle;
++#endif
+ 	return 0;
+ }
+ 
+@@ -196,7 +209,8 @@ static void macii_queue_poll(void)
+ 	 * Try polling the next higher address.
+ 	 */
+ 	poll_addr = (last_poll_cmd & ADDR_MASK) >> 4;
+-	if ((srq_asserted && last_cmd == last_poll_cmd) ||
++	if (IS_ENABLED(CONFIG_MACCLASSIC) ||
++	    (srq_asserted && last_cmd == last_poll_cmd) ||
+ 	    !(autopoll_devs & (1 << poll_addr))) {
+ 		unsigned int higher_devs;
+ 
+@@ -210,7 +224,7 @@ static void macii_queue_poll(void)
+ 	/* No need to repeat this Talk command. The transceiver will do that
+ 	 * as long as it is idle.
+ 	 */
+-	if (poll_command == last_cmd)
++	if (!IS_ENABLED(CONFIG_MACCLASSIC) && poll_command == last_cmd)
+ 		return;
+ 
+ 	adb_request(&req, NULL, ADBREQ_NOSEND, 1, poll_command);
+@@ -286,17 +300,44 @@ static int macii_autopoll(int devs)
+ 	/* bit 1 == device 1, and so on. */
+ 	autopoll_devs = (unsigned int)devs & 0xFFFE;
+ 
++
++#ifdef CONFIG_MACCLASSIC
++	via[IFR] = VIA_INT_CA1;
++	via[IER] = (autopoll_devs ? IER_SET : IER_CLR) | VIA_INT_CA1;
++#else
+ 	if (!current_req) {
+ 		macii_queue_poll();
+ 		if (current_req && macii_state == idle)
+ 			macii_start();
+ 	}
++#endif
+ 
+ 	local_irq_restore(flags);
+ 
+ 	return 0;
+ }
+ 
++#ifdef CONFIG_MACCLASSIC
++/* The compact Mac's VIA dispatcher has no separate IRQ for the shift register. */
++void macclassic_adb_interrupt(void)
++{
++	macii_interrupt(0, NULL);
++}
++
++/*
++ * MAME's Classic transceiver can leave PB3 deasserted on idle replies.
++ * Use VBL to issue explicit Talk R0 commands to each registered device.
++ */
++void macclassic_adb_vbl(void)
++{
++	if (macii_state != idle || current_req)
++		return;
++	macii_queue_poll();
++	if (current_req)
++		macii_start();
++}
++#endif
++
+ /* Prod the chip without interrupts */
+ static void macii_poll(void)
+ {
+@@ -541,7 +582,7 @@ static irqreturn_t macii_interrupt(int irq, void *arg)
+ 	}
+ 
+ 	if (macii_state == idle) {
+-		if (!current_req)
++		if (!IS_ENABLED(CONFIG_MACCLASSIC) && !current_req)
+ 			macii_queue_poll();
+ 
+ 		if (current_req)
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
-index e6a0f5b40..f0723ea86 100644
+index e6a0f5b40..e06604094 100644
 --- a/drivers/tty/n_tty.c
 +++ b/drivers/tty/n_tty.c
 @@ -56,7 +56,15 @@
   */
  #define WAKEUP_CHARS 256
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * Mac Plus: 1 KB lines are plenty, and they keep each open tty's buffers
 + * (struct n_tty_data, about 3 KB instead of 8.6 KB) in 4 KB, not 16 KB.
@@ -5159,7 +5434,7 @@ index e6a0f5b40..f0723ea86 100644
  /*
   * This defines the low- and high-watermarks for throttling and
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
-index cf7dba473..fa5349736 100644
+index cf7dba473..5a7cba36b 100644
 --- a/drivers/tty/serial/Kconfig
 +++ b/drivers/tty/serial/Kconfig
 @@ -733,6 +733,20 @@ config SERIAL_MCF_CONSOLE
@@ -5167,15 +5442,15 @@ index cf7dba473..fa5349736 100644
  	  Enable a ColdFire internal serial port to be the system console.
  
 +config SERIAL_MACPLUS_SCC
-+	bool "Macintosh Plus serial ports (Z8530) support"
-+	depends on MACPLUS
++	bool "Compact Macintosh serial ports (Z8530) support"
++	depends on MAC68K_COMPACT
 +	select SERIAL_CORE
 +	help
 +	  The modem port (ttyS0, SCC channel A) and printer port (ttyS1,
-+	  SCC channel B) of the Apple Macintosh Plus.
++	  SCC channel B) of the Macintosh Plus and Classic.
 +
 +config SERIAL_MACPLUS_SCC_CONSOLE
-+	bool "Console on the Macintosh Plus modem port"
++	bool "Console on the compact Macintosh modem port"
 +	depends on SERIAL_MACPLUS_SCC
 +	select SERIAL_CORE_CONSOLE
 +	default y
@@ -5847,14 +6122,14 @@ index 000000000..916e43375
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
-index 1a6c8a1bc..68b04dc89 100644
+index 1a6c8a1bc..ff8b995fe 100644
 --- a/drivers/tty/tty_io.c
 +++ b/drivers/tty/tty_io.c
 @@ -936,6 +936,25 @@ void tty_write_unlock(struct tty_struct *tty)
  	wake_up_interruptible_poll(&tty->write_wait, EPOLLOUT);
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * A message from the kernel on a terminal (the Mac Plus: "Out of memory"
 + * on a stopped program's terminal, mm/oom_kill.c). Upstream had this once;
@@ -5877,7 +6152,7 @@ index 1a6c8a1bc..68b04dc89 100644
  {
  	if (!mutex_trylock(&tty->atomic_write_lock)) {
 diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
-index 49a140b49..51149a6c1 100644
+index 49a140b49..3e2bf2227 100644
 --- a/drivers/tty/vt/vt.c
 +++ b/drivers/tty/vt/vt.c
 @@ -3965,7 +3965,11 @@ int __init vty_init(const struct file_operations *console_fops)
@@ -5886,7 +6161,7 @@ index 49a140b49..51149a6c1 100644
  	console_driver = tty_alloc_driver(MAX_NR_CONSOLES, TTY_DRIVER_REAL_RAW |
 -			TTY_DRIVER_RESET_TERMIOS);
 +			TTY_DRIVER_RESET_TERMIOS
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +			| TTY_DRIVER_DYNAMIC_DEV	/* (devices: below) */
 +#endif
 +			);
@@ -5897,7 +6172,7 @@ index 49a140b49..51149a6c1 100644
  	tty_set_operations(console_driver, &con_ops);
  	if (tty_register_driver(console_driver))
  		panic("Couldn't register console driver\n");
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * Mac Plus: /dev/tty1 and tty2, not all 63 -- each a device, its
 +	 * name and a devtmpfs inode and dentry, ~1 KB of ~1 MB, for consoles
@@ -5914,7 +6189,7 @@ index 49a140b49..51149a6c1 100644
  	console_map_init();
  	return 0;
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
-index e8cd8cb76..8d9e43c6e 100644
+index e8cd8cb76..f30ffa5b4 100644
 --- a/drivers/video/fbdev/Kconfig
 +++ b/drivers/video/fbdev/Kconfig
 @@ -1655,6 +1655,14 @@ config FB_SH7760
@@ -5922,12 +6197,12 @@ index e8cd8cb76..8d9e43c6e 100644
  	  panels <= 320 pixel horizontal resolution.
  
 +config FB_MACPLUS
-+	bool "Macintosh Plus built-in screen"
-+	depends on FB=y && MACPLUS
++	bool "Compact Macintosh built-in screen"
++	depends on FB=y && MAC68K_COMPACT
 +	select FB_SYSMEM_HELPERS
 +	select FB_PROVIDE_GET_FB_UNMAPPED_AREA
 +	help
-+	  The 512x342 monochrome screen of the Apple Macintosh Plus.
++	  The 512x342 monochrome screen of the Macintosh Plus and Classic.
 +
  config FB_VIRTUAL
  	tristate "Virtual Frame Buffer support (ONLY FOR TESTING!)"
@@ -6062,13 +6337,13 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..2217f53d9
+index 000000000..ddff50010
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,245 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * Framebuffer for the Apple Macintosh Plus built-in screen:
++ * Framebuffer for the compact Macintosh built-in screen:
 + * 512 x 342, 1 bit per pixel (1 = black), 64 bytes per row, in main RAM
 + * just below the top of memory. The video hardware scans it continuously,
 + * so all we do is describe it.
@@ -6298,7 +6573,8 @@ index 000000000..2217f53d9
 +		return ret;
 +	}
 +	platform_set_drvdata(pdev, info);
-+	fb_info(info, "Mac Plus screen, 512x342 mono at 0x%lx\n",
++	fb_info(info, "Mac %s screen, 512x342 mono at 0x%lx\n",
++		IS_ENABLED(CONFIG_MACCLASSIC) ? "Classic" : "Plus",
 +		info->fix.smem_start);
 +	return 0;
 +}
@@ -6382,14 +6658,14 @@ index b5b5ca1a4..2fe8df5d5 100644
  		       libinfo->lib_list[0].start_brk) +	/* start brk */
  		       stack_len))
 diff --git a/fs/pipe.c b/fs/pipe.c
-index 61806a013..217aae04b 100644
+index 61806a013..b31ecd4a9 100644
 --- a/fs/pipe.c
 +++ b/fs/pipe.c
 @@ -111,6 +111,34 @@ void pipe_double_lock(struct pipe_inode_info *pipe1,
  	pipe_lock(pipe2);
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * The Mac Plus keeps no pages in each pipe (PIPE_PREALLOC_KEEP 0: memory),
 + * but one spare page for all of them: with one CPU, a message is mostly
@@ -6469,7 +6745,7 @@ index 61806a013..217aae04b 100644
  fifo_pipe_read(struct kiocb *iocb, struct iov_iter *to)
  {
  	int ret = anon_pipe_read(iocb, to);
-+#ifndef CONFIG_MACPLUS
++#ifndef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * (Mac Plus: a FIFO's times aren't kept. Nano-X talks over FIFOs, two
 +	 * reads and writes a key typed, and each stamp is 64-bit time math
@@ -6486,7 +6762,7 @@ index 61806a013..217aae04b 100644
  {
  	int ret = anon_pipe_write(iocb, from);
 -	if (ret > 0) {
-+	if (!IS_ENABLED(CONFIG_MACPLUS) && ret > 0) {	/* (see fifo_pipe_read) */
++	if (!IS_ENABLED(CONFIG_MAC68K_COMPACT) && ret > 0) {	/* (see fifo_pipe_read) */
  		struct file *filp = iocb->ki_filp;
  		if (sb_start_write_trylock(file_inode(filp)->i_sb)) {
  			int err = file_update_time(filp);
@@ -6504,14 +6780,14 @@ index e90df22bd..f6bfa75ee 100644
  				 unsigned long pos, size_t maxlen);
  extern int romfs_dev_strcmp(struct super_block *sb, unsigned long pos,
 diff --git a/fs/romfs/storage.c b/fs/romfs/storage.c
-index b57b3ffcb..c7bd81aed 100644
+index b57b3ffcb..05213cdb4 100644
 --- a/fs/romfs/storage.c
 +++ b/fs/romfs/storage.c
 @@ -17,15 +17,47 @@
  #ifdef CONFIG_ROMFS_ON_MTD
  #define ROMFS_MTD_READ(sb, ...) mtd_read((sb)->s_mtd, ##__VA_ARGS__)
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * The Mac Plus: the root romfs is in RAM (the uclinux MTD map), so where
 + * the MTD lets it be pointed at, read it there -- not a header, a name's
@@ -6640,14 +6916,14 @@ index 7f783d617..274b4e585 100644
  		/* depending on MBZ for sock/fifos */
  		nextfh = be32_to_cpu(ri.spec);
 diff --git a/include/linux/pipe_fs_i.h b/include/linux/pipe_fs_i.h
-index 640293028..50a79406a 100644
+index 640293028..88e2686ba 100644
 --- a/include/linux/pipe_fs_i.h
 +++ b/include/linux/pipe_fs_i.h
 @@ -14,8 +14,19 @@
  #define PIPE_BUF_FLAG_LOSS	0x40	/* Message loss happened after this buffer */
  #endif
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * The Mac Plus (4 MB): pipes carry the desktop's requests, two to each
 + * program, and an idle pipe holding pages it isn't using costs memory the
@@ -6723,7 +6999,7 @@ index 9076483c9..83f23e609 100644
  
  #endif /* __VDSO_UNALIGNED_H */
 diff --git a/kernel/sched/deadline.c b/kernel/sched/deadline.c
-index 0663c00c4..39ab91e04 100644
+index 0663c00c4..ce3c9bb5a 100644
 --- a/kernel/sched/deadline.c
 +++ b/kernel/sched/deadline.c
 @@ -1845,6 +1845,15 @@ void sched_init_dl_servers(void)
@@ -6736,21 +7012,21 @@ index 0663c00c4..39ab91e04 100644
 +	 * (64-bit division and all), ~30% of a tick, 15% of the CPU even
 +	 * when idle. Unset (not a dl_server), it never starts.
 +	 */
-+	if (IS_ENABLED(CONFIG_MACPLUS))
++	if (IS_ENABLED(CONFIG_MAC68K_COMPACT))
 +		return;
 +
  	for_each_online_cpu(cpu) {
  		u64 runtime =  50 * NSEC_PER_MSEC;
  		u64 period = 1000 * NSEC_PER_MSEC;
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 913630c0b..a0da5b728 100644
+index 913630c0b..b16974437 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
 @@ -82,8 +82,20 @@ unsigned int sysctl_sched_tunable_scaling = SCHED_TUNABLESCALING_LOG;
   *
   * (default: 0.70 msec * (1 + ilog(ncpus)), units: nanoseconds)
   */
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * Mac Plus (7.8 MHz 68000, HZ=50): a context switch plus the tick it
 + * delays takes longer than one 20 ms tick. With a sub-tick slice every
@@ -6780,7 +7056,7 @@ index 913630c0b..a0da5b728 100644
 + */
 +static __always_inline s64 mul_s64_ul(s64 key, unsigned long w)
 +{
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/* nice 0 is 1024, and one to three of them the usual sums: shifts */
 +	if (w == 1024)
 +		return (s64)((u64)key << 10);
@@ -6862,7 +7138,7 @@ index 913630c0b..a0da5b728 100644
 +	u64 now;
  	int decayed;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * Mac Plus: one CPU, no cpufreq, no group scheduling: nothing here
 +	 * uses the load averages (EEVDF itself goes by weight), and keeping
@@ -6882,7 +7158,7 @@ index 913630c0b..a0da5b728 100644
  	 * Track task load average for carrying it to new CPU after migrated, and
  	 * track group sched_entity load average for task_h_load calculation in migration
 diff --git a/kernel/time/timekeeping.c b/kernel/time/timekeeping.c
-index cae3e51ea..be916cfed 100644
+index cae3e51ea..a6a69c933 100644
 --- a/kernel/time/timekeeping.c
 +++ b/kernel/time/timekeeping.c
 @@ -843,8 +843,15 @@ static void timekeeping_update_from_shadow(struct tk_data *tkd, unsigned int act
@@ -6896,7 +7172,7 @@ index cae3e51ea..be916cfed 100644
 +		 * are dropped as unused -- and the four copies a tick were a
 +		 * tenth of it. Something that reads them would need this back.)
 +		 */
-+		if (!IS_ENABLED(CONFIG_MACPLUS)) {
++		if (!IS_ENABLED(CONFIG_MAC68K_COMPACT)) {
 +			update_fast_timekeeper(&tk->tkr_mono, &tk_fast_mono);
 +			update_fast_timekeeper(&tk->tkr_raw,  &tk_fast_raw);
 +		}
@@ -6904,14 +7180,14 @@ index cae3e51ea..be916cfed 100644
  		vdso_time_update_aux(tk);
  	}
 diff --git a/kernel/workqueue.c b/kernel/workqueue.c
-index c1cb328bc..3e0659b9b 100644
+index c1cb328bc..931ccd9cb 100644
 --- a/kernel/workqueue.c
 +++ b/kernel/workqueue.c
 @@ -110,7 +110,11 @@ enum wq_internal_consts {
  	BUSY_WORKER_HASH_ORDER	= 6,		/* 64 pointers */
  
  	MAX_IDLE_WORKERS_RATIO	= 4,		/* 1/4 of busy can be idle */
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	IDLE_WORKER_TIMEOUT	= 30 * HZ,	/* (Mac Plus: their memory back sooner) */
 +#else
  	IDLE_WORKER_TIMEOUT	= 300 * HZ,	/* keep idle ones for 5 mins */
@@ -6923,7 +7199,7 @@ index c1cb328bc..3e0659b9b 100644
  	int nr_idle = pool->nr_idle + managing; /* manager is considered idle */
  	int nr_busy = pool->nr_workers - nr_idle;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/* Mac Plus: an idle worker is a thread, ~11 KB of ~1 MB: keep one */
 +	return nr_idle > 1 && (nr_idle - 1) * MAX_IDLE_WORKERS_RATIO >= nr_busy;
 +#else
@@ -6936,7 +7212,7 @@ index c1cb328bc..3e0659b9b 100644
  
  	if (!(wq->flags & WQ_MEM_RECLAIM))
  		return 0;
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * Mac Plus: no rescuers. Each is a thread (an 8 KB stack and more) of
 +	 * the 1 MB or so programs get, idle for good: nothing is written back
@@ -6952,7 +7228,7 @@ index c1cb328bc..3e0659b9b 100644
  			return NULL;
  	}
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/* Mac Plus: one CPU, no latency to win: high priority work goes to
 +	 * the normal pool, and the high priority pool needs no thread */
 +	if (!(flags & WQ_BH))
@@ -6966,7 +7242,7 @@ index c1cb328bc..3e0659b9b 100644
  	for_each_online_cpu(cpu) {
  		for_each_cpu_worker_pool(pool, cpu) {
  			pool->flags &= ~POOL_DISASSOCIATED;
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +			if (pool->attrs->nice < 0)	/* unused: see __alloc_workqueue */
 +				continue;
 +#endif
@@ -6974,14 +7250,14 @@ index c1cb328bc..3e0659b9b 100644
  		}
  	}
 diff --git a/lib/rhashtable.c b/lib/rhashtable.c
-index 6362896e4..dd472ebdb 100644
+index 6362896e4..bb8595158 100644
 --- a/lib/rhashtable.c
 +++ b/lib/rhashtable.c
 @@ -28,7 +28,13 @@
  #include <linux/export.h>
  #include <linux/workqueue.h>
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/* Mac Plus: tables start at 4 buckets and grow -- netlink's 32 (one a
 + * protocol, nearly all unused) were 17 KB of the ~1 MB at 64 */
 +#define HASH_DEFAULT_SIZE	4UL
@@ -6992,14 +7268,14 @@ index 6362896e4..dd472ebdb 100644
  
  union nested_table {
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..842cf5a1a 100644
+index 6e0f9c7da..d63595d3a 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -956,7 +956,19 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * The Mac Plus: do_mmap holds nommu_region_sem here, and a process
 +	 * the out-of-memory killer stops needs it to exit (delete_vma): an
@@ -7016,14 +7292,14 @@ index 6e0f9c7da..842cf5a1a 100644
  		goto enomem;
  
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
-index 5f372f6e2..1521883e6 100644
+index 5f372f6e2..70f8beb7e 100644
 --- a/mm/oom_kill.c
 +++ b/mm/oom_kill.c
 @@ -909,6 +909,64 @@ static bool task_will_free_mem(struct task_struct *task)
  	return ret;
  }
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +/*
 + * The Mac Plus: say so on the stopped program's terminal (nxterm's, a
 + * serial line), where its user is looking -- otherwise a command just
@@ -7093,14 +7369,14 @@ index 5f372f6e2..1521883e6 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..e99ae402b 100644
+index 8714425ff..1d20a1aa9 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -6773,6 +6773,15 @@ void calculate_min_free_kbytes(void)
  	lowmem_kbytes = nr_free_buffer_pages() * (PAGE_SIZE >> 10);
  	new_min_free_kbytes = int_sqrt(lowmem_kbytes * 16);
  
-+#ifdef CONFIG_MACPLUS
++#ifdef CONFIG_MAC68K_COMPACT
 +	/*
 +	 * Mac Plus: about 1.3 MB to share. The usual floor of 128 KB kept a
 +	 * tenth of it in reserve and had kswapd reclaiming (to no end, with
@@ -7113,14 +7389,14 @@ index 8714425ff..e99ae402b 100644
  		min_free_kbytes = clamp(new_min_free_kbytes, 128, 262144);
  	else
 diff --git a/mm/slub.c b/mm/slub.c
-index 544cff397..83a52101c 100644
+index 544cff397..90ce81bcd 100644
 --- a/mm/slub.c
 +++ b/mm/slub.c
 @@ -283,6 +283,15 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
   * sort the partial list by the number of objects in use.
   */
  #define MAX_PARTIAL 10
-+#elif defined(CONFIG_MACPLUS)
++#elif defined(CONFIG_MAC68K_COMPACT)
 +/*
 + * Mac Plus: keep a cache's last slab when it empties (the free path counts
 + * the slab itself among the partial ones, hence 2). With none kept, steady
@@ -7133,14 +7409,14 @@ index 544cff397..83a52101c 100644
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
 diff --git a/net/ipv4/tcp_metrics.c b/net/ipv4/tcp_metrics.c
-index dc0c081fc..c1f2bb92d 100644
+index dc0c081fc..71817c062 100644
 --- a/net/ipv4/tcp_metrics.c
 +++ b/net/ipv4/tcp_metrics.c
 @@ -1022,6 +1022,8 @@ static void __init tcp_metrics_hash_alloc(void)
  	if (!slots) {
  		if (totalram_pages() >= 128 * 1024)
  			slots = 16 * 1024;
-+		else if (IS_ENABLED(CONFIG_MACPLUS))
++		else if (IS_ENABLED(CONFIG_MAC68K_COMPACT))
 +			slots = 16;	/* Mac Plus: 64 bytes, not 32 KB */
  		else
  			slots = 8 * 1024;

@@ -6,6 +6,10 @@ Mainline Linux on a stock Macintosh Plus: a 68000 at 7.83 MHz with no MMU,
 4 MB of RAM, booting from 800K floppies. It has a shell, networking and a
 small desktop with a mashup of Mac, Lisa and NeXT styling.
 
+The original Macintosh Classic is also supported in MAME's `macclasc`
+machine with 4 MB of RAM. It uses ADB input and the SuperDrive's 800K GCR
+mode. The Classic desktop set includes serial SLIP.
+
 ![Nugget Linux](nugget-penguin.png)
 
 ## What you need
@@ -68,6 +72,8 @@ case-sensitive volume.
    uClibc-ng and elf2flt):
    ```sh
    docker build -t macplus-build docker
+   docker run --rm --user root -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
+     macplus-build chown build:build /home/build/x-tools /home/build/work
    docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
      -v $PWD/docker:/scripts macplus-build /scripts/build-toolchain.sh
    ```
@@ -90,6 +96,39 @@ case-sensitive volume.
    ```
    `./make-floppy.sh mame [set]` builds the same disks for the MAME emulator,
    whose serial clock differs. The `mame/` directory has the test scripts.
+
+## Macintosh Classic in MAME
+
+MAME 0.289 requires the Classic's 512 KB ROM (SHA-1
+`ccd10904ddc0fb6a1d216b2e9effd5ec6cf5a83d`) and the ADB modem ROM
+`342s0440-b.bin`. Use `mame -listroms macclasc` to see the filenames for
+your MAME release. Put the Classic ROM under `mame/roms/macclasc/` and
+`adbmodem.zip` directly under `mame/roms/`. Verify them with
+`mame -rompath mame/roms -verifyroms macclasc`.
+
+```sh
+./make-floppy.sh classic-mame
+mame macclasc -rompath mame/roms -ramsize 4M -flop1 floppy/linux-classic-mame.dsk
+```
+
+The console uses the emulated ADB keyboard. Command sends Control and Option
+sends Alt. Build the desktop with `./make-floppy.sh classic-mame set`. Boot
+`floppy/linux-classic-mame-set.dsk`, insert `linux-classic-mame-set-2.dsk`
+in the same drive when prompted, and type `desktop` at the shell.
+
+The headless smoke test checks for the serial shell prompt after a cold boot.
+It can also inject the raw kernel and ROMfs for debugging.
+
+```sh
+mame/classic-test.sh
+mame/classic-test.sh direct
+MACPLUS_DISK2="$PWD/floppy/linux-classic-mame-set-2.dsk" \
+  mame/classic-test.sh floppy floppy/linux-classic-mame-set.dsk 420
+```
+
+Classic builds target the emulator. Physical Classic timing and CRT brightness,
+1.44 MB MFM access, and Asante SCSI Ethernet still need Classic support or
+hardware validation.
 
 ## Where things are
 

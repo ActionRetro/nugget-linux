@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * Mac Plus floppy loader, stage 2.
+ * Macintosh Plus and Classic floppy loader, stage 2.
  *
  * Loaded by the boot blocks to STAGE2_ADDR. Reads the compressed image with
  * the ROM's .Sony driver (drawing a progress bar): the first part from the
@@ -395,6 +395,12 @@ void stage2_main(void)
 	/* Everything below is laid out for 4 MB (MemTop is the Mac OS global). */
 	if (*(volatile u32 *)0x108 < 0x400000) {
 		message("NEEDS 4 MB OF RAM");
+		halt_with(0xF0);
+	}
+
+	/* Both ROMs share this address, but the kernels use different VIA pins. */
+	if ((*(volatile u16 *)0x400008 == 0x0276) != NUGGET_TARGET_CLASSIC) {
+		message("WRONG MACINTOSH MODEL");
 		halt_with(0xF0);
 	}
 

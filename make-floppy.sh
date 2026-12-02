@@ -10,23 +10,28 @@
 #                                  disk 2 as well, with the command-line HFS
 #                                  tools: dropped, the desktop does it all.)
 #   ./make-floppy.sh mame [set] -> the same for MAME (its SCC clock differs)
+#   ./make-floppy.sh classic-mame [set] -> Macintosh Classic (MAME macclasc)
 # "net" is another name for "set". The set's kernel has networking, which is
 # what puts it on two disks. SPLIT=<bytes> caps disk 1, to test the swap.
 set -e
 cd "$(dirname "$0")"
 TARGET=${1:-plus}
+BOARD=macplus
 case $TARGET in
   plus) TC=10 ;;
   mame) TC=11 ;;
-  *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
+  classic-mame) BOARD=macclassic; TC=11 ;;
+  *) echo "usage: $0 plus|mame|classic-mame [set]"; exit 1 ;;
 esac
 NET=
 case ${2:-} in
   set|net) NET=1 ;;
   "") ;;
-  *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
+  *) echo "usage: $0 plus|mame|classic-mame [set]"; exit 1 ;;
 esac
 NAME=linux-$TARGET${NET:+-set}
+IMAGE=image.bin
+[ "$BOARD" = macplus ] || IMAGE=image-$TARGET${NET:+-set}.bin
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
@@ -37,18 +42,19 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
-  set -e
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e BOARD="$BOARD" -e IMAGE="$IMAGE" -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
+  set -eo pipefail
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
-  /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING"
-  /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
+  /userland/build-userland.sh >/tmp/userland.log 2>&1 || { tail -80 /tmp/userland.log; exit 1; }
+  grep -E "per-process|rootfs|WARNING" /tmp/userland.log
+  /scripts/kbuild.sh >/tmp/kernel.log 2>&1 || { tail -80 /tmp/kernel.log; exit 1; }
   W=/home/build/work
   if [ -n "$NET" ]; then
-    /scripts/mkimage.sh $W/rootfs-desktop /out/image.bin
-    /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    /scripts/mkimage.sh "$W/rootfs-desktop" "/out/$IMAGE"
+    /floppy/build.sh "desktop=/out/$IMAGE"
   else
-    /scripts/mkimage.sh $W/rootfs /out/image.bin
-    /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    /scripts/mkimage.sh "$W/rootfs" "/out/$IMAGE"
+    /floppy/build.sh "base=/out/$IMAGE"
   fi'
 cd floppy
 if [ -n "$NET" ]; then
@@ -59,10 +65,11 @@ fi
 # bootblock-header.bin: the first 138 bytes of a Mac OS boot floppy's boot blocks
 $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
   $STREAMS --out $NAME.dsk ${SPLIT:+--split $SPLIT}
-FILES=$(ls $NAME.dsk $NAME.image $NAME-2*.dsk $NAME-2*.image 2>/dev/null)
-ls -l $FILES
+shopt -s nullglob
+FILES=("$NAME.dsk" "$NAME.image" "$NAME"-2*.dsk "$NAME"-2*.image)
+ls -l "${FILES[@]}"
 # Real-Plus builds also go to minivmac/ (disk1.dsk is what Mini vMac boots).
-if [ $TARGET = plus ]; then
+if [ "$TARGET" = plus ] && [ -d ../minivmac ]; then
   rm -f ../minivmac/$NAME-2*.dsk ../minivmac/$NAME-2*.image
-  cp $FILES ../minivmac/
+  cp "${FILES[@]}" ../minivmac/
 fi

@@ -8,6 +8,11 @@ CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
 SFX=${NET:+-net}
+BOARD=${BOARD:-macplus}
+case "$BOARD" in
+  macclassic) WELCOME='Nugget Linux on the Macintosh Classic. Command = Ctrl, Option = Alt.' ;;
+  *) WELCOME='Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.' ;;
+esac
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
@@ -79,7 +84,7 @@ if [ -n "$NET" ]; then
   install -m 755 $U/eth-up $R/bin/eth-up
   # (the root is read-only: net-up and eth-up write the name server here)
   ln -sf /tmp/resolv.conf $R/etc/resolv.conf
-  printf '127.0.0.1\tlocalhost\n10.0.2.15\tmacplus\n' > $R/etc/hosts
+  printf '127.0.0.1\tlocalhost\n10.0.2.15\t%s\n' "$BOARD" > $R/etc/hosts
   mkdir -p $R/www/cgi-bin
   install -m 644 $U/www/index.html $R/www/index.html
   install -m 755 $U/www/fetch.cgi $R/www/cgi-bin/fetch
@@ -92,15 +97,17 @@ cat > $R/etc/inittab <<'TAB'
 ::sysinit:/bin/mount -t proc proc /proc
 ::sysinit:/bin/mount -t ramfs tmp /tmp
 ::sysinit:/bin/cat /etc/banner
-::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
+TAB
+printf "::sysinit:/bin/echo '%s'\n" "$WELCOME" >> "$R/etc/inittab"
+cat >> $R/etc/inittab <<'TAB'
 tty1::respawn:-/bin/sh
 ttyS0::respawn:/bin/askfirst
 TAB
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
-export PS1='macplus:\w# '
 PRO
+printf "export PS1='%s:%s# '\n" "$BOARD" '\w' >> "$R/etc/profile"
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a
 # disk of its own) plus Nano-X (desktop/build-desktop.sh), as rootfs-desktop.
@@ -117,7 +124,7 @@ if [ -n "$NET" ]; then
     rm -f $D/bin/$t
   done
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
+  sed -i "/Command = Ctrl/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
   /desktop/build-desktop.sh $D
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

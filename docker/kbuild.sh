@@ -3,12 +3,18 @@
 set -e
 cd /src/linux
 CROSS=${CROSS:-m68k-linux-gnu-}
-# NET=1: the networking build, in its own tree (macplus_net.config fragment)
-if [ -n "$NET" ]; then V=-net; F=macplus_net.config
-else V=; F=; fi
-O=/home/build/work/kbuild$V
+BOARD=${BOARD:-macplus}
+case "$BOARD" in
+  macplus) V= ;;
+  macclassic) V=-macclassic ;;
+  *) echo "Unknown board $BOARD" >&2; exit 1 ;;
+esac
+O=/home/build/work/kbuild$V${NET:+-net}
 mkdir -p $O
-CONFIGS="macplus_defconfig${F:+ $F}"
+CONFIGS=macplus_defconfig
+[ "$BOARD" != macclassic ] || CONFIGS="macplus_defconfig macclassic.config"
+[ -z "$NET" ] || CONFIGS="$CONFIGS macplus_net.config"
+[ -z "$NET" ] || [ "$BOARD" != macclassic ] || CONFIGS="$CONFIGS macclassic_net.config"
 regen=; [ -f $O/.config ] || regen=1
 for c in $CONFIGS; do [ arch/m68k/configs/$c -nt $O/.config ] && regen=1; done
 if [ -n "$regen" ]; then
