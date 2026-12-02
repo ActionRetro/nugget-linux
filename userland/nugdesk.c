@@ -847,11 +847,14 @@ static void kc_open(void)
 /* ours (no kernel cursor): drawn over the screen, what was under it kept */
 static int ptr_on;
 static u8 under[16][3];
+static u8 under_m[16][3];		/* (its bits we drew: not those over a leased
+					 * window, which its app draws) */
 static int under_x, under_y;
 
 #ifndef MACPLUS
 static void scr_touch(struct rect r);	/* (a leased window's: taken back first) */
 static int ptr_leased(void);		/* (the pointer over a leased window: not drawn) */
+static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
 #endif
 
 /* the pointer, if it's in r, taken off (the pointer's own moves: no lease
@@ -872,8 +875,11 @@ static void ptr_hide_r0(struct rect r)
 		return;
 	for (row = 0; row < 16 && under_y + row < SH; row++)
 		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
-			if (under_y + row >= 0 && (under_x >> 3) + b >= 0)
-				fb[(under_y + row) * STRIDE + (under_x >> 3) + b] = under[row][b];
+			if (under_y + row >= 0 && (under_x >> 3) + b >= 0) {
+				u8 *p = &fb[(under_y + row) * STRIDE + (under_x >> 3) + b], m = under_m[row][b];
+
+				*p = (*p & ~m) | (under[row][b] & m);
+			}
 	ptr_on = 0;
 }
 
@@ -922,10 +928,15 @@ static void ptr_show(void)
 			int yy = y + row, bx = (x >> 3) + b;
 			u8 *p, bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
 
+			under_m[row][b] = 0;
 			if (yy < 0 || yy >= SH || bx < 0 || bx >= STRIDE)
 				continue;
+#ifndef MACPLUS
+			bm &= ~ptr_lease_bits(yy, bx);	/* (over a leased window: its app's) */
+#endif
 			p = fb + yy * STRIDE + bx;
 			under[row][b] = *p;
+			under_m[row][b] = bm;
 			*p = (*p & ~bm) | (bv & bm);
 		}
 	}
@@ -1372,7 +1383,7 @@ static int drag_hl(void);
 #define MITEM_H		16
 #define NMENUS		4
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK, A_PFAPP };
+       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -1505,8 +1516,14 @@ static void build_menu(int which)
 			l[n].name = sdk_names[i], l[n].action = A_SDK, l[n++].arg = i;
 #ifdef PROFILE
 		for (i = 0; i < npf && n < (int)(sizeof(l) / sizeof(l[0])); i++)
-			if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper"))
+			if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper") &&
+			    pf_dir[i] != 1)	/* (the games: Games, a menu of their own) */
 				l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n++].arg = i;
+		for (i = 0; i < npf; i++)
+			if (pf_dir[i] == 1) {
+				l[n].name = "Games", l[n].action = A_SUB, l[n++].arg = 0;
+				break;
+			}
 #endif
 		for (i = 1; i < n; i++)
 			for (j = i; j > 0 && strcasecmp(l[j - 1].name, l[j].name) > 0; j--)
@@ -4200,6 +4217,19 @@ static void pfc_drop(struct pfc *e)
 	else
 		unlink(e->path);
 	e->loc[0] = 0;
+}
+
+/* all of them deleted, those apps run from too (they're loaded: the
+ * file's only for the next start) -- an app asked for room */
+static void pfc_room(void)
+{
+	int i;
+
+	for (i = 0; i < NPFC; i++)
+		if (pfc[i].loc[0]) {
+			unlink(pfc[i].path);
+			pfc[i].loc[0] = 0;
+		}
 }
 
 /* the copies no app runs from, deleted (but keep's): how many */
@@ -11822,6 +11852,8 @@ struct awin {
 	int direct;			/* NPF_DIRECT: it would draw on the screen itself */
 	int leased;			/* ...and may now, in lease (the content's rect) */
 	struct rect lease;
+	int moves, noptr;		/* NPF_MOVES, NPF_NOPTR */
+	int mlx, mly;			/* (the last NE_MOVE's place) */
 };
 
 static struct appc appcs[NAPPC];
@@ -12028,6 +12060,14 @@ static void aw_tick(struct win *w)
 	}
 	a->sized = 0;
 
+	/* (the button up: its moves, to an app that follows them in front, or
+	 * draws the pointer itself, leased) */
+	if (!a->down && (f[0] != a->mlx || f[1] != a->mly) &&
+	    ((a->moves && nwins && wins[nwins - 1] == w) || (a->leased && !a->noptr))) {
+		a->mlx = f[0];
+		a->mly = f[1];
+		app_send(a->c, NE_MOVE, a->id, f, 2, NULL, 0);
+	}
 	if (!a->down || (f[0] == a->lx && f[1] == a->ly))
 		return;
 	a->lx = f[0];
@@ -12104,7 +12144,10 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	w->minh = 30;
 #ifndef MACPLUS
 	a->direct = (fld(m, 2) & NPF_DIRECT) && (fld(m, 2) & NPF_REDRAWS);
+	a->noptr = (fld(m, 2) & NPF_NOPTR) != 0;
 #endif
+	a->moves = (fld(m, 2) & NPF_MOVES) != 0;
+	a->mlx = a->mly = -32768;
 	if (!(fld(m, 2) & NPF_REDRAWS) && aw_pic(w) < 0) {
 		free(a);
 		free(w);
@@ -12356,11 +12399,13 @@ static void app_ended(struct appc *c, int st)
 		why = "couldn't open: there may not be enough memory.";
 #ifdef PROFILE
 	/* (short of memory at its start: the kept copies but its own deleted,
-	 * and tried again, once) */
-	if (why && !c->opened && strstr(why, "memory") && c->pfloc[0] && !c->retried &&
-	    pfc_free_unused(c->exe)) {
+	 * and tried again, once -- even with none to delete: on the real Lisa
+	 * a first start from the ProFile could find no room where a second,
+	 * moments later, did) */
+	if (why && !c->opened && strstr(why, "memory") && c->pfloc[0] && !c->retried) {
 		char loc[80], arg[170], name[24];
 
+		pfc_free_unused(c->exe);
 		strcpy(loc, c->pfloc);
 		strcpy(arg, c->pfarg);
 		strcpy(name, c->name);
@@ -12477,12 +12522,17 @@ static void app_read_(struct appc *c)
 			}
 			break;
 		case NP_SYNC: {		/* (what came before is drawn: say so) */
-			short f[1] = { 2 };
+			short f[1] = { len >= 6 ? fld(m, 0) : 2 };
 
 			app_send(c, NE_DONE, 0, f, 1, NULL, 0);
 			break;
 		}
 		case NP_BEEP:
+			break;
+		case NP_ROOM:		/* (an app short of memory: the kept copies) */
+#ifdef PROFILE
+			pfc_room();
+#endif
 			break;
 		case NP_LAUNCH: {	/* another app opened (Settings' Wallpaper...) */
 #ifdef PROFILE
@@ -12588,6 +12638,7 @@ static void lease_off(struct win *w)
 			break;
 		app_read(c);		/* (its messages, drawn as usual, to its answer) */
 	}
+	ptr_hide_r0(R(0, 0, SW, SH));	/* (drawn again, whole: ours now) */
 }
 
 static void scr_touch(struct rect r)
@@ -12605,6 +12656,7 @@ static void scr_touch(struct rect r)
 	}
 }
 
+/* over a leased window that wants no pointer at all (NPF_NOPTR) */
 static int ptr_leased(void)
 {
 	struct rect p = R(mx - HOTX, my - HOTY, mx - HOTX + 24, my - HOTY + 16);
@@ -12612,9 +12664,33 @@ static int ptr_leased(void)
 
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased &&
+		    ((struct awin *)wins[i]->data)->noptr &&
 		    !r_empty(r_and(p, ((struct awin *)wins[i]->data)->lease)))
 			return 1;
 	return 0;
+}
+
+/* the pixels of screen byte bx in row y over a leased window whose app
+ * draws the pointer there itself */
+static u8 ptr_lease_bits(int y, int bx)
+{
+	u8 bits = 0;
+	int i;
+
+	for (i = 0; i < nwins; i++) {
+		struct awin *a = wins[i]->data;
+		int lo, hi;
+
+		if (wins[i]->ops != &aw_ops || !a->leased || a->noptr ||
+		    y < a->lease.y0 || y >= a->lease.y1)
+			continue;
+		lo = a->lease.x0 - 8 * bx;
+		hi = a->lease.x1 - 8 * bx;
+		if (lo >= 8 || hi <= 0)
+			continue;
+		bits |= (0xff >> (lo > 0 ? lo : 0)) & (0xff << (8 - (hi < 8 ? hi : 8)));
+	}
+	return bits;
 }
 
 /* each loop: each NPF_DIRECT window leased if it can be, and not if not */
@@ -12641,12 +12717,12 @@ static void leases_check(void)
 		if (a->leased && (!can || !r_eq(a->lease, c)))
 			lease_off(w);
 		if (can && !a->leased) {
-			short f[5] = { 1, c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0 };
+			short f[7] = { 1, c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0, mx - c.x0, my - c.y0 };
 
 			ptr_hide_r0(c);
 			a->lease = c;
 			a->leased = 1;
-			app_send(a->c, NE_DIRECT, a->id, f, 5, NULL, 0);
+			app_send(a->c, NE_DIRECT, a->id, f, 7, NULL, 0);
 		}
 	}
 }
@@ -12885,9 +12961,135 @@ static void draw_mitem(int i, int hot)
 		blit(menu_x + menu_w - 32, y + 3, 9, 9, clover, hot ? P_CLR : P_SET);
 		text(menu_x + menu_w - 20, y + (MITEM_H - font_h) / 2, k, hot ? WHITE : BLACK);
 	}
+	if (m->action == A_SUB) {		/* a menu of its own: a triangle */
+		int k;
+
+		for (k = 0; k < 4; k++)
+			fill(menu_x + menu_w - 16 + k, y + MITEM_H / 2 - 4 + k, menu_x + menu_w - 15 + k,
+			     y + MITEM_H / 2 + 4 - k, hot ? WHITE : BLACK);
+	}
 	if (!m->enabled)			/* greyed: half its pixels out */
 		fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, DIM);
 }
+
+/*
+ * A submenu (the Apps menu's Games): opened at its item's right while that
+ * item's hot, its own items, what's under it kept as the menu's is.
+ */
+#ifdef PROFILE
+static struct mitem subitems[NPF];
+static int sub_n, sub_x, sub_y, sub_w, sub_h, sub_hot = -1, sub_open, sub_of = -1;
+static u8 *sub_under;
+static int sub_bx, sub_bw;
+
+static struct rect sub_rect(void) { return R(sub_x, sub_y, sub_x + sub_w, sub_y + sub_h); }
+
+static void draw_subitem(int i, int hot)
+{
+	int y = sub_y + 2 + i * MITEM_H;
+
+	fill(sub_x + 1, y, sub_x + sub_w - 3, y + MITEM_H, hot ? BLACK : WHITE);
+	text(sub_x + 14, y + (MITEM_H - font_h) / 2, subitems[i].label, hot ? WHITE : BLACK);
+}
+
+static void close_sub(void)
+{
+	struct rect b = sub_rect(), old = clip;
+	int y;
+
+	if (!sub_open)
+		return;
+	ptr_hide_r(b);
+	if (sub_under) {
+		for (y = b.y0; y < b.y1 && y < SH; y++)
+			memcpy(fb + y * STRIDE + sub_bx, sub_under + (y - b.y0) * sub_bw, sub_bw);
+		free(sub_under);
+		sub_under = NULL;
+	} else {
+		clip = R(0, 0, SW, SH);
+		repaint(b);
+		clip = old;
+	}
+	sub_open = 0;
+	sub_hot = sub_of = -1;
+}
+
+static int mitem_y(int i);
+
+static void open_sub(int item)
+{
+	struct rect b, old = clip;
+	int i, j, w = 0, y;
+
+	close_sub();
+	sub_n = 0;
+	for (i = 0; i < npf && sub_n < NPF; i++)	/* the games, by name */
+		if (pf_dir[i] == 1) {
+			struct mitem *m = &subitems[sub_n++];
+
+			memset(m, 0, sizeof(*m));
+			strncpy(m->label, pf_apps[i], sizeof(m->label) - 1);
+			m->action = A_PFAPP;
+			m->arg = i;
+			m->enabled = 1;
+		}
+	for (i = 1; i < sub_n; i++)
+		for (j = i; j > 0 && strcasecmp(subitems[j - 1].label, subitems[j].label) > 0; j--) {
+			struct mitem t = subitems[j];
+
+			subitems[j] = subitems[j - 1];
+			subitems[j - 1] = t;
+		}
+	if (!sub_n)
+		return;
+	for (i = 0; i < sub_n; i++)
+		w = max(w, str_w(subitems[i].label));
+	sub_w = w + 28 + 2;
+	sub_h = 2 + sub_n * MITEM_H + 4;
+	sub_x = menu_x + menu_w - 4;
+	sub_y = mitem_y(item) - 2;
+	if (sub_x + sub_w > SW)		/* (no room at the right: at the left) */
+		sub_x = menu_x - sub_w + 4;
+	if (sub_y + sub_h > SH)
+		sub_y = SH - sub_h;
+	b = sub_rect();
+	ptr_hide_r(b);
+	sub_bx = b.x0 >> 3;
+	sub_bw = ((b.x1 + 7) >> 3) - sub_bx;
+	sub_under = malloc(sub_bw * (b.y1 - b.y0));
+	if (sub_under)
+		for (y = b.y0; y < b.y1; y++)
+			memcpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw);
+	clip = R(0, 0, SW, SH);
+	fill(sub_x, sub_y, sub_x + sub_w, sub_y + sub_h, WHITE);
+	rect(sub_x, sub_y, sub_w - 2, sub_h - 2, BLACK);
+	fill(sub_x + sub_w - 2, sub_y + 2, sub_x + sub_w, sub_y + sub_h, BLACK);
+	fill(sub_x + 2, sub_y + sub_h - 2, sub_x + sub_w, sub_y + sub_h, BLACK);
+	for (i = 0; i < sub_n; i++)
+		draw_subitem(i, 0);
+	clip = old;
+	sub_open = 1;
+	sub_of = item;
+	sub_hot = -1;
+}
+
+static int subitem_at(int x, int y)
+{
+	if (!sub_open || x < sub_x + 1 || x >= sub_x + sub_w - 3 || y < sub_y + 2 ||
+	    y >= sub_y + 2 + sub_n * MITEM_H)
+		return -1;
+	return (y - sub_y - 2) / MITEM_H;
+}
+
+static int in_sub(int x, int y)
+{
+	return sub_open && x >= sub_x && x < sub_x + sub_w && y >= sub_y && y < sub_y + sub_h;
+}
+#else
+static const int sub_open = 0;
+static void close_sub(void) { }
+static int in_sub(int x, int y) { return 0; }
+#endif
 
 static void draw_menu(void)
 {
@@ -12911,6 +13113,7 @@ static void close_menu(void)
 
 	if (open_menu < 0)
 		return;
+	close_sub();			/* (its submenu first: it's over it) */
 	b = menu_rect();
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	if (menu_under) {			/* put back what was under it */
@@ -12948,7 +13151,7 @@ static void open_menu_at(struct win *owner, int which)
 		menu_y = MBH - 1;
 	}
 	for (i = 0; i < menu_n; i++) {
-		w = max(w, str_w(mitems[i].label));
+		w = max(w, str_w(mitems[i].label) + (mitems[i].action == A_SUB ? 16 : 0));
 		keys |= mitems[i].key;
 	}
 	menu_w = w + 28 + 2 + (keys ? 36 : 0);
@@ -13182,7 +13385,7 @@ static void mouse_down(void)
 		return;
 	}
 	if (open_menu >= 0) {
-		if (r_in(menu_rect(), mx, my))
+		if (r_in(menu_rect(), mx, my) || in_sub(mx, my))
 			menu_tracking = 1;
 		else if (menu_owner && open_title_at(mx, my) == open_menu && menu_sticky)
 			close_menu();
@@ -13274,10 +13477,32 @@ static void mouse_moved(void)
 		}
 		if (!menu_tracking && !menu_sticky)
 			return;
+#ifdef PROFILE
+		if (in_sub(mx, my)) {		/* in the submenu: its item lit */
+			struct rect old = clip;
+
+			it = subitem_at(mx, my);
+			if (it != sub_hot) {
+				ptr_hide_r(sub_rect());
+				clip = R(0, 0, SW, SH);
+				if (sub_hot >= 0)
+					draw_subitem(sub_hot, 0);
+				sub_hot = it;
+				if (it >= 0)
+					draw_subitem(it, 1);
+				clip = old;
+			}
+			return;
+		}
+#endif
 		it = mitem_at(mx, my);
+		if (it < 0 && sub_open)
+			return;			/* (on the way to the submenu: it stays) */
 		if (it != menu_hot) {
 			struct rect old = clip;
 
+			if (sub_open)
+				close_sub();
 			ptr_hide_r(menu_rect());
 			clip = R(0, 0, SW, SH);
 			if (menu_hot >= 0)
@@ -13286,6 +13511,10 @@ static void mouse_moved(void)
 			if (it >= 0)
 				draw_mitem(it, 1);
 			clip = old;
+#ifdef PROFILE
+			if (it >= 0 && !menu_owner && mitems[it].action == A_SUB)
+				open_sub(it);
+#endif
 		}
 	} else if (dragging) {
 		struct rect o = w_outer(dragging);
@@ -13320,6 +13549,20 @@ static void mouse_up(void)
 		int it = mitem_at(mx, my);
 
 		menu_tracking = 0;
+#ifdef PROFILE
+		if (in_sub(mx, my)) {		/* a game chosen (or not) */
+			int s = subitem_at(mx, my), a = s >= 0 ? subitems[s].arg : -1;
+
+			close_menu();
+			if (a >= 0)
+				pf_app_open(pf_apps[a]);
+			return;
+		}
+		if (it >= 0 && mitems[it].action == A_SUB) {
+			menu_sticky = 1;	/* (let go on Games: open, for a click) */
+			return;
+		}
+#endif
 		if (it >= 0)
 			do_mitem(it);
 		else if (open_title_at(mx, my) == open_menu && !menu_sticky)

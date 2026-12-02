@@ -9,6 +9,7 @@
 #include <sys/select.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 #include "nugproto.h"
 
@@ -30,11 +31,121 @@ static unsigned char used[NP_MAXWIN + 1];
  * grey lined up with the screen), cut to the window's content. NE_DIRECT
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
-static struct { int on, x, y, w, h; } dr[NP_MAXWIN + 1];
+static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
 static unsigned char *scr;		/* (mapped at the first lease) */
 static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
+
+/*
+ * The pointer, while a window's leased: the desktop doesn't draw it over
+ * the window (we draw there), so we do, the part of it that's over the
+ * window (the desktop draws the rest), from its moves (NE_MOVE, and the
+ * button's events). Taken off before we draw where it is, and put back
+ * as nug_event waits; taken off too when the desktop's to draw in the
+ * window for us (text, a scroll), and put back once it has (NP_SYNC 3).
+ */
+static const unsigned short arrow_ink[16] = {
+	0x0000, 0x4000, 0x6000, 0x7000, 0x7800, 0x7c00, 0x7e00, 0x7f00,
+	0x7f80, 0x7fc0, 0x7c00, 0x6c00, 0x4600, 0x0600, 0x0300, 0x0000,
+};
+static const unsigned short arrow_mask[16] = {
+	0xe000, 0xf000, 0xf800, 0xfc00, 0xfe00, 0xff00, 0xff80, 0xffc0,
+	0xffe0, 0xffe0, 0xffe0, 0xff00, 0xff00, 0xef80, 0x0f80, 0x0780,
+};
+static int p_win, p_x, p_y;		/* (the window it's over, where: its terms) */
+static int p_drawn, p_bx, p_sy;		/* (drawn: from byte p_bx, row p_sy) */
+static int p_dirty, p_wait;		/* (the desktop to draw for us: not yet) */
+static unsigned char p_under[16][3], p_m[16][3];
+
+static void ptr_off(void)
+{
+	int r, b;
+
+	if (!p_drawn)
+		return;
+	for (r = 0; r < 16; r++)
+		for (b = 0; b < 3; b++)
+			if (p_m[r][b]) {
+				unsigned char *q = scr + (p_sy + r) * scr_stride + p_bx + b;
+
+				*q = (*q & ~p_m[r][b]) | (p_under[r][b] & p_m[r][b]);
+			}
+	p_drawn = 0;
+}
+
+static void ptr_on(void)
+{
+	int w = p_win, x, y, r, b;
+
+	if (!w || !dr[w].on || dr[w].noptr || p_drawn || p_dirty || p_wait || !scr)
+		return;
+	x = dr[w].x + p_x - 1;		/* (its hot spot: 1, 1) */
+	y = dr[w].y + p_y - 1;
+	p_bx = x >> 3;
+	p_sy = y;
+	for (r = 0; r < 16; r++) {
+		unsigned int m = (unsigned int)arrow_mask[r] << 8 >> (x & 7);
+		unsigned int v = (unsigned int)arrow_ink[r] << 8 >> (x & 7);
+
+		for (b = 0; b < 3; b++) {
+			int yy = y + r, bx = p_bx + b, lo = dr[w].x - 8 * bx, hi = lo + dr[w].w;
+			unsigned char in, bm, bv, *q;
+
+			p_m[r][b] = 0;
+			if (yy < dr[w].y || yy >= dr[w].y + dr[w].h || bx < 0 || bx >= scr_stride ||
+			    lo >= 8 || hi <= 0)
+				continue;
+			/* (only the pixels over the window: the desktop draws the rest) */
+			in = (0xff >> (lo > 0 ? lo : 0)) & (0xff << (8 - (hi < 8 ? hi : 8)));
+			bm = (m >> (16 - 8 * b)) & in;
+			bv = v >> (16 - 8 * b);
+			if (!bm)
+				continue;
+			q = scr + yy * scr_stride + bx;
+			p_under[r][b] = *q;
+			p_m[r][b] = bm;
+			*q = (*q & ~bm) | (bv & bm);
+		}
+	}
+	p_drawn = 1;
+}
+
+/* about to draw x0..x1, y0..y1 (the screen's) ourselves: the pointer off it */
+static void ptr_guard(int x0, int y0, int x1, int y1)
+{
+	if (p_drawn && x0 < 8 * p_bx + 24 && x1 > 8 * p_bx && y0 < p_sy + 16 && y1 > p_sy)
+		ptr_off();
+}
+
+/* the desktop's to draw in a leased window for us: the pointer off till it has */
+static void ptr_desk(int win)
+{
+	if (nug_direct(win) && win == p_win) {
+		ptr_off();
+		p_dirty = 1;
+	}
+}
+
+/* the pointer's at x, y in window win's terms */
+static void ptr_at(int win, int x, int y)
+{
+	if (win != p_win || (x == p_x && y == p_y))
+		return;
+	ptr_off();
+	p_x = x;
+	p_y = y;
+}
+
+int nug_mods(void)
+{
+	static int fd = -2;
+	char c = 6;			/* (TIOCLINUX 6: the shift state) */
+
+	if (fd == -2)
+		fd = open("/dev/tty0", O_RDONLY | O_NOCTTY);
+	return fd >= 0 && ioctl(fd, TIOCLINUX, &c) == 0 ? (unsigned char)c : 0;
+}
 
 static void direct_answer(int win, int how);
 
@@ -141,9 +252,26 @@ static int parse(struct nug_event *e)
 			memcpy(nug_desk_pat, in + 20 + field(in, 7), 8);
 		e->type = -1;			/* (not the app's) */
 		break;
-	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); goto xy;
-	case NE_UP: e->type = NUG_UP; goto xy;
-	case NE_DRAG: e->type = NUG_DRAG; goto xy;
+	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); goto ptr;
+	case NE_UP: e->type = NUG_UP; goto ptr;
+	case NE_MOVE:
+	case NE_DRAG:
+		/* (the same window's next ones, already here: the last -- each
+		 * would be a frame of a game's catching up) */
+		while (nin >= len + 8) {
+			unsigned char *n = in + len;
+			int l = n[0] << 8 | n[1];
+
+			if (l != 8 || n[2] != in[2] || n[3] != in[3])
+				break;
+			memmove(in, n, nin - len);
+			nin -= len;
+		}
+		e->type = in[2] == NE_DRAG ? NUG_DRAG :
+			  e->win >= 1 && e->win <= NP_MAXWIN && dr[e->win].moves ? NUG_MOVE : -1;
+	ptr:
+		ptr_at(e->win, field(in, 0), field(in, 1));
+		goto xy;
 	case NE_SIZE: e->type = NUG_SIZE;
 	xy:
 		e->x = field(in, 0);
@@ -182,13 +310,34 @@ static int parse(struct nug_event *e)
 	case NE_DONE:
 		e->type = NUG_DONE;
 		e->x = field(in, 0);
+		if (e->x == 3) {		/* (ours: the desktop's drawn for us) */
+			e->type = -1;
+			if (p_wait)
+				p_wait--;
+		}
+		if (e->x == 5) {		/* (ours: a lease's start, see NE_DIRECT) */
+			int w;
+
+			e->type = -1;
+			for (w = 1; w <= NP_MAXWIN; w++)
+				if (dr[w].pend) {
+					dr[w].pend = 0;
+					dr[w].on = 1;
+					ptr_off();
+					p_win = w;
+					p_x = dr[w].px;
+					p_y = dr[w].py;
+				}
+		}
 		break;
 	case NE_DIRECT:
 		e->type = -1;			/* (the SDK's own) */
 		if (e->win < 1 || e->win > NP_MAXWIN)
 			break;
 		if (!field(in, 0)) {
-			dr[e->win].on = 0;
+			if (e->win == p_win)
+				ptr_off();
+			dr[e->win].on = dr[e->win].pend = 0;
 			direct_answer(e->win, 0);
 			break;
 		}
@@ -211,14 +360,28 @@ static int parse(struct nug_event *e)
 		dr[e->win].y = field(in, 2);
 		dr[e->win].w = field(in, 3);
 		dr[e->win].h = field(in, 4);
-		dr[e->win].on = 1;
+		dr[e->win].px = len >= 4 + 14 ? field(in, 5) : -100;	/* (the pointer) */
+		dr[e->win].py = len >= 4 + 14 ? field(in, 6) : -100;
+		/* (drawn here only once the desktop has drawn what we sent it
+		 * before: NE_DONE 5 -- else a fill still on its way there could
+		 * land after ours, over it: a ball's old place drawn again) */
+		dr[e->win].pend = 1;
+		{
+			short f[1] = { 5 };
+
+			msg(NP_SYNC, 0, f, 1, NULL, 0);
+			nug_show();
+		}
 		break;
 	case NE_CLOSED:
 		e->type = NUG_CLOSED;
 		if (len >= 6 && field(in, 0) == 1)
 			e->x = 1;		/* (NUG_ASK_CLOSE: asked, still open) */
-		else if (e->win <= NP_MAXWIN)
+		else if (e->win <= NP_MAXWIN) {
 			used[e->win] = 0;
+			if (e->win == p_win)
+				p_win = 0, p_drawn = 0;
+		}
 		break;
 	default:
 		e->type = -1;
@@ -236,6 +399,14 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		while (parse(e))
 			if (e->type >= 0)
 				return 1;
+		if (p_dirty) {			/* (told when the desktop's drawn it) */
+			short f[1] = { 3 };
+
+			msg(NP_SYNC, 0, f, 1, NULL, 0);
+			p_dirty = 0;
+			p_wait++;
+		}
+		ptr_on();
 		nug_show();
 		if (gone)
 			return -1;
@@ -315,6 +486,45 @@ int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx)
 	}
 }
 
+void nug_room(void)
+{
+	short f[1] = { 4 };
+
+	msg(NP_ROOM, 0, NULL, 0, NULL, 0);
+	msg(NP_SYNC, 0, f, 1, NULL, 0);	/* (NE_DONE 4 once it's done) */
+	nug_show();
+	for (;;) {			/* (the others meanwhile kept, in order) */
+		int p = 0, n;
+
+		while (p + 4 <= nin) {
+			int len = in[p] << 8 | in[p + 1];
+
+			if (len < 4 || len > NP_MAX) {
+				nin = 0;
+				return;
+			}
+			if (p + len > nin)
+				break;
+			if (in[p + 2] == NE_DONE && len >= 6 && (in[p + 4] << 8 | in[p + 5]) == 4) {
+				memmove(in + p, in + p + len, nin - p - len);
+				nin -= len;
+				return;
+			}
+			p += len;
+		}
+		if (gone || nin == NP_MAX)
+			return;
+		n = read(NP_FROM, in + nin, NP_MAX - nin);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			gone = 1;
+			return;
+		}
+		nin += n;
+	}
+}
+
 int nug_init(void)
 {
 	struct nug_event e;
@@ -354,6 +564,8 @@ int nug_window(int w, int h, int flags, const char *title)
 	if (i > NP_MAXWIN)
 		return -1;
 	used[i] = 1;
+	dr[i].noptr = (flags & NUG_NOPOINTER) != 0;
+	dr[i].moves = (flags & NUG_MOVES) != 0;
 	f[0] = w;
 	f[1] = h;
 	f[2] = flags;
@@ -371,6 +583,10 @@ void nug_close(int win)
 	if (win < 1 || win > NP_MAXWIN)
 		return;
 	used[win] = 0;
+	if (win == p_win) {
+		ptr_off();
+		p_win = 0;
+	}
 	dr[win].on = 0;
 	msg(NP_CLOSE, win, NULL, 0, NULL, 0);
 }
@@ -435,6 +651,8 @@ static int scr_cut(int win, int *x0, int *y0, int *x1, int *y1)
 static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned char *p, int px, int py)
 {
 	unsigned char *row = scr + y0 * scr_stride;
+
+	ptr_guard(x0, y0, x1, y1);
 	int y, b0 = x0 >> 3, b1 = (x1 - 1) >> 3, b;
 	unsigned char m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
 
@@ -552,6 +770,7 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 		n = 200;
 	if (clip_on && outside(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font)))
 		return;
+	ptr_desk(win);
 	msg(NP_TEXT, win, f, 4, s, n);
 }
 
@@ -565,6 +784,7 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 	if (nug_direct(win)) {		/* (a word of 16 at a time, cut to the window) */
 		int r, c;
 
+		ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
 		for (r = 0; r < h; r++) {
 			int wy = y + r;
 
@@ -623,6 +843,7 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 {
 	short f[6] = { x0, y0, x1, y1, dx, dy };
 
+	ptr_desk(win);
 	msg(NP_SCROLL, win, f, 6, NULL, 0);
 }
 

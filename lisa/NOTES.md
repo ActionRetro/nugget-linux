@@ -1545,3 +1545,74 @@ change are drawn (on the screen itself, NUG_DIRECT). The Plus would show a
   instructions at first; then the queue shown on the screen.
 - `test/lisaquest.sh`: from the Games folder, X a few times with walks in
   between (the dungeon is random, so where it ends differs).
+
+### gcc's GOT bug fixed; the pointer over leased windows; games and Scribble (2026-12-02, tested in MAME)
+
+- gcc (docker/patches/gcc/16.2.0/0002-m68k-read-a-got-slot-whole.patch):
+  m68k_decompose_address took a GOT load with an addend, (const (plus
+  (unspec [sym] RELOC_GOT) N)), and m68k_adjust_decorated_operand writes it
+  "sym+N@GOT" -- the slot of sym+N, not N bytes into sym's. reload made one
+  narrowing a pseudo with the GOT load as its equivalent memory (LisaQuest's
+  short), adjust_address another storing a pointer a byte at a time into a
+  packed field (-mstrict-align: BusyBox grep's cur_file = "(standard
+  input)", which came out NULL, in all three BusyBoxes). Now a GOT load's
+  address is mode-dependent (TARGET_MODE_DEPENDENT_ADDRESS_P: simplify_subreg
+  leaves it whole) and takes no addend. LRA's hook
+  (cannot_substitute_mem_equiv_p) did nothing: m68k still uses old reload
+  (-mlra is undocumented). The toolchain was rebuilt (ct-ng, 10 min; the
+  old one kept in the volume macplus-xtools-pre-gotfix), uClibc and both
+  Plus BusyBoxes too; every program scanned clean (one hit left: a string
+  in BusyBox's code, disassembled).
+- make-floppy.sh: a one-disk build stopped (set -e) at listing its second
+  disk's files, which it hasn't, before copying to minivmac/.
+- The pointer over a leased window: the SDK draws it there (NE_MOVE brings
+  its moves, NE_DIRECT 1 where it is), the desktop the part outside
+  (under_m: the bits it drew, put back the same). Off before the SDK draws
+  where it is, back as nug_event waits; off while the desktop draws text or
+  scrolls for the window, back when NP_SYNC 3's NE_DONE 3 says it has. Facets
+  and LisaQuest are played with it now; NPF_NOPTR (Bricks) hides it.
+- Moves: NPF_MOVES, NE_MOVE with the button up. The SDK gives a run of moves
+  or drags waiting as the last (Bricks drew a frame for each, behind the
+  mouse). Bricks follows the mouse without the button, its paddle 56 wide
+  (was 48), and the Options held (nug_mods: TIOCLINUX 6 on /dev/tty0; the
+  right Option is AltGr, 2; the left Alt, 8). Not tried with real keys:
+  MAME's script can't hold one.
+- Solitaire draws directly (its drag outline at once, no message each),
+  and lights where the cards dragged may go.
+- An app that couldn't start for memory is now always tried again once
+  (it was only if kept copies were let go): the user's LisaQuest said so
+  on its first start on the real Lisa, and opened on the second.
+- LisaQuest: WASD too.
+- Scribble: a "Please Wait" window while the ProFile saves or opens (the
+  desktop does it, drawing nothing meanwhile: the window's on the screen
+  first, nug_sync); the picture written in one go; the window resizable,
+  the canvas shown through a view with scroll bars; Edit > Canvas Size...
+  (320 x 176 to 640 x 320; 1-5 as keys); a picture opened makes the canvas
+  its own size; new eraser and bucket icons (~11 rows: the Lisa's tall
+  pixels). A bigger canvas wasn't to be had in MAME: with Scribble open
+  MemFree was 52 KB, and 16 KB more (480 x 272) was refused even after
+  nug_room let go of the kept copies (~41 KB) -- no run that long, it
+  seems. So a smaller one is offered too. Open question: one build (with a
+  diagnostic reading /proc/meminfo in the dialog) wouldn't open Scribble
+  at all, with no alert; the same code without it did.
+- test/canvas.sh: test/paint.script, then Canvas Size 1, the size box
+  dragged smaller (scroll bars), a click in one.
+- Bricks left bits of the ball when the paddle moved before a serve: a
+  lease given while fills sent through the desktop were still on their way
+  there, and the SDK's own erase landed first, under them. A lease starts
+  now only at NE_DONE 5 (an NP_SYNC 5 sent as NE_DIRECT 1 comes): drawn
+  through the desktop till then.
+- Bricks' ball bounced "off the air": it rested a pixel above the paddle
+  (1.5 on the Lisa), and a bounce came between frames, the ball drawn
+  where it got to after. Now it touches the paddle, and a bounce ends the
+  frame there (step() says so; the rest of the time the next frame's).
+- The Apps menu: the games in a Games submenu (opened at its item's right
+  while the item's lit; its own items, and what's under it kept; letting
+  go on Games keeps the menu open for a click). The test scripts' picks
+  moved (Calculator 27, Eyes 43, FrogSurf 59, Games 75, NugEdit 91, NugMon
+  107, Scribble 123, Terminal 139); games.script opens Facets through it.
+- Solitaire lights only the pile the dragged cards are over, if they may
+  go there (drop_at: up()'s, which took a drop left of the first column
+  as the first column's).
+- LisaQuest: the number keys too (8 4 6 2, 7 9 1 3, 5 rests).
+

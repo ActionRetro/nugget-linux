@@ -1,0 +1,126 @@
+wait 15000
+move 56 8
+down
+move 60 100
+wait 400
+move 60 123
+wait 400
+wait 1500
+up
+wait 40000
+move 100 80
+down
+move 130 95
+wait 400
+move 160 85
+wait 400
+move 200 120
+wait 400
+up
+wait 3000
+move 64 144
+down
+up
+move 220 80
+down
+move 270 110
+wait 400
+move 320 150
+wait 400
+up
+wait 3000
+move 138 296
+down
+up
+move 64 192
+down
+up
+move 270 115
+down
+up
+wait 8000
+move 64 168
+down
+up
+move 340 170
+down
+move 380 200
+wait 400
+move 440 250
+wait 400
+up
+wait 4000
+move 40 144
+down
+up
+move 100 240
+down
+move 250 200
+wait 400
+move 400 180
+wait 400
+up
+wait 4000
+move 64 120
+down
+up
+move 110 210
+down
+up
+key Hello, Lisa!
+wait 5000
+move 52 47
+down
+move 60 100
+wait 400
+move 60 120
+wait 400
+wait 1000
+up
+wait 8000
+key \cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cHlisa\r
+wait 10000
+move 52 47
+down
+move 60 50
+wait 400
+move 60 58
+wait 400
+wait 1000
+up
+wait 6000
+move 52 47
+down
+move 60 60
+wait 400
+move 60 72
+wait 400
+wait 1000
+up
+wait 8000
+key \r
+wait 10000
+move 92 47
+down
+move 92 120
+wait 400
+move 92 190
+wait 1000
+up
+wait 6000
+key 1
+wait 8000
+key \e
+wait 3000
+move 477 313
+down
+move 420 280
+wait 400
+move 380 250
+wait 1000
+up
+wait 8000
+move 352 180
+down
+up
+wait 8000

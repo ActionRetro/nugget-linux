@@ -27,6 +27,12 @@
 					 * fills, patterns, frames and bitmaps at
 					 * once, no round trip; text still goes
 					 * through the desktop. nug_direct says. */
+#define NUG_MOVES	32		/* NUG_MOVE as the pointer moves with the
+					 * button up, while the window's in front
+					 * (a paddle that follows the mouse) */
+#define NUG_NOPOINTER	64		/* (with NUG_DIRECT) while drawn on the
+					 * screen itself, no pointer over it (else
+					 * the SDK draws the pointer there) */
 
 /* fills (NUG_DIM: every other pixel made white -- something disabled) */
 enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
@@ -55,6 +61,7 @@ enum {
 	NUG_EXPOSE,	/* (NUG_REDRAWS) draw x, y to x1, y1 again */
 	NUG_DONE,	/* a request's answer (nug_desk_pattern's save): x 1, done;
 			 * x 2: nug_sync's (what was drawn is on the screen) */
+	NUG_MOVE,	/* (NUG_MOVES) the pointer moved, the button up: x, y */
 };
 
 struct nug_event {
@@ -107,6 +114,9 @@ void nug_desk_pattern(const unsigned char pat[8], int save);
  * fields by tabs: "l\t@0ProFile:", "c\tFROM\tTO"...); k gets each line of
  * its answer; it waits for the last (events meanwhile kept). 0, or -1 */
 int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx);
+/* short of memory: the desktop asked to free what it can (the Lisa's kept
+ * copies of apps, in the RAM disk), and waited for: then try again */
+void nug_room(void);
 void nug_show(void);
 
 int nug_font_h(int font);
@@ -116,5 +126,13 @@ int nug_text_w(int font, const char *s, int n);
 /* the next event: 1, or 0 when timeout_ms (-1: forever) passed first, or
  * -1 when the desktop's gone (quit then) */
 int nug_event(struct nug_event *e, int timeout_ms);
+
+/* the keys held that change others (the Lisa's console says), as bits:
+ * Shift, Command, and the two Options apart (a game's keys to hold) */
+#define NUG_MOD_SHIFT	1
+#define NUG_MOD_ROPTION	2		/* (the right Option: AltGr) */
+#define NUG_MOD_CMD	4
+#define NUG_MOD_LOPTION	8		/* (the left Option: Alt) */
+int nug_mods(void);
 
 #endif

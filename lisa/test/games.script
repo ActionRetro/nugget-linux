@@ -60,7 +60,11 @@ move 56 8
 down
 move 60 60
 wait 400
-move 60 100
+move 60 75
+wait 1000
+move 150 75
+wait 400
+move 150 109
 wait 3000
 move 300 250
 wait 400
@@ -92,7 +96,11 @@ move 56 8
 down
 move 60 60
 wait 400
-move 60 100
+move 60 75
+wait 1000
+move 150 75
+wait 400
+move 150 109
 wait 8000
 up
 wait 4000

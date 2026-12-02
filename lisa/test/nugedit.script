@@ -2,7 +2,7 @@ wait 15000
 move 56 8
 down
 move 60 60
-move 60 155
+move 60 91
 wait 1500
 up
 wait 45000

@@ -7,7 +7,8 @@
  * monster to fight it; things you walk onto are picked up (a better weapon
  * or armour is worn at once). Each move is a turn: the monsters move too.
  *
- *   arrows, or h j k l (and y u b n, the diagonals): move or fight
+ *   arrows, W A S D, h j k l (and y u b n, the diagonals), or the number
+ *   pad's 8 4 6 2 (7 9 1 3; 5 rests): move or fight
  *   a click: a step toward it (on yourself: rest, or down the stairs)
  *   . or space: rest a turn          > (or Return): down the stairs
  *   q: drink a potion                r: read a scroll
@@ -1228,15 +1229,15 @@ int main(void)
 					continue;
 				}
 				switch (k) {
-				case 'h': step_to(-1, 0); break;
-				case 'l': step_to(1, 0); break;
-				case 'k': step_to(0, -1); break;
-				case 'j': step_to(0, 1); break;
-				case 'y': step_to(-1, -1); break;
-				case 'u': step_to(1, -1); break;
-				case 'b': step_to(-1, 1); break;
-				case 'n': step_to(1, 1); break;
-				case '.': case ' ':
+				case 'h': case 'a': case '4': step_to(-1, 0); break;
+				case 'l': case 'd': case '6': step_to(1, 0); break;
+				case 'k': case 'w': case '8': step_to(0, -1); break;
+				case 'j': case 's': case '2': step_to(0, 1); break;
+				case 'y': case '7': step_to(-1, -1); break;
+				case 'u': case '9': step_to(1, -1); break;
+				case 'b': case '1': step_to(-1, 1); break;
+				case 'n': case '3': step_to(1, 1); break;
+				case '.': case ' ': case '5':
 					if (!dead && !won) {
 						msg[0] = 0;
 						turn();

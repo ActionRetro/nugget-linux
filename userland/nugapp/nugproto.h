@@ -45,9 +45,12 @@ enum {
 	NP_FRAME,	/* x0 y0 x1 y1: a black outline (one command, not four) */
 	NP_SYNC,	/* answered NE_DONE 2 when the desktop has come to it: what
 			 * came before is drawn (an animation's pace: a frame, and
-			 * the next once the last is on the screen) */
+			 * the next once the last is on the screen); with a field
+			 * n, NE_DONE n (3: the SDK's own, its pointer's) */
 	NP_DIRECT,	/* how: NE_DIRECT answered -- 0 given back (it draws on
 			 * the screen no more), 2 not wanted (no screen to map) */
+	NP_ROOM,	/* short of memory: the RAM disk's kept copies of apps
+			 * deleted (those running too: they're loaded); NE_DONE 4 */
 };
 
 /* nugdesk's */
@@ -67,10 +70,15 @@ enum {
 			 * 2: NP_SYNC's, come to */
 	NE_DISK,	/* a line of the disk helper's answer (a listing's "e"
 			 * lines, then the last) */
-	NE_DIRECT,	/* on x y w h (NPF_DIRECT windows): 1, the window's content
-			 * is wholly on the screen at x, y, w by h, nothing over
-			 * it: draw there yourself (/dev/fb0); 0, not now: answer
-			 * NP_DIRECT 0 at once, and draw through the desktop */
+	NE_DIRECT,	/* on x y w h px py (NPF_DIRECT windows): 1, the window's
+			 * content is wholly on the screen at x, y, w by h, nothing
+			 * over it: draw there yourself (/dev/fb0), the pointer too
+			 * while it's over it (at px, py in the window's terms; its
+			 * moves come as NE_MOVE), unless NPF_NOPTR; 0, not now:
+			 * the pointer taken off, answer NP_DIRECT 0 at once, and
+			 * draw through the desktop */
+	NE_MOVE,	/* x y: the pointer moved, the button up (NPF_MOVES, in
+			 * front; or the window leased: the pointer's there) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */
@@ -85,5 +93,8 @@ enum {
 #define NPF_DIRECT	16	/* (with NPF_REDRAWS) it would draw on the screen
 				 * itself when it can (NE_DIRECT): a game's frames
 				 * without a round trip each */
+#define NPF_MOVES	32	/* NE_MOVE as the pointer moves, the button up,
+				 * while it's in front */
+#define NPF_NOPTR	64	/* leased, no pointer over it at all */
 
 #endif

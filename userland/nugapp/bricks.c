@@ -4,8 +4,10 @@
  * Games folder.
  *
  * Knock out the bricks with the ball, and keep it from going past the
- * paddle: hold the mouse button down and move to move the paddle (or the
- * arrow keys); a click or Space sends the ball off. Where it hits the
+ * paddle: the paddle follows the mouse (no button needed; no pointer over
+ * the field while it's drawn on the screen itself), or the arrow keys, or
+ * the two Option keys held (left, right); a click or Space sends the ball
+ * off. Where it hits the
  * paddle sets its angle. Higher rows are worth more. A cleared wall comes
  * back, the ball a little faster. Three balls; P pauses, N starts again,
  * F shows the frames a second, A has it play itself (again: you play),
@@ -33,7 +35,7 @@
 
 static int win, fh, tall;
 /* the field and what's in it, in pixels (set for the screen in main) */
-static int fw = 404, fhh, fx = 8, fy, bw, bh, gapb = 2, wall_y, pw = 48, ph, py, ballw = 6, ballh;
+static int fw = 404, fhh, fx = 8, fy, bw, bh, gapb = 2, wall_y, pw = 56, ph, py, ballw = 6, ballh;
 static int ww, wh;
 
 static unsigned char brick[ROWS][COLS];
@@ -201,7 +203,7 @@ static void serve(void)
 {
 	running = 0;
 	bx = padx + ((long)(pw - ballw) << 7);
-	by = (long)(py - ballh - 1) << 8;
+	by = (long)(py - ballh) << 8;		/* (on it, touching) */
 }
 
 static long speed(void)			/* 1/256 pixel a ms, across */
@@ -300,14 +302,14 @@ static void hit_brick(int r, int c)
 /* STEP ms of the ball (the tests only when it's reached a new pixel: a
  * 68000's divides are slow, and it's a new pixel ~1 step in 3) */
 #define STEP	2
-static void step(void)
+static int step(void)			/* 1: off the paddle (the frame ends there) */
 {
 	long nx = bx + vx * STEP, ny = by + vy * STEP;
 	int x = nx >> 8, y = ny >> 8, r, c;
 
 	if (x == (bx >> 8) && y == (by >> 8)) {
 		bx = nx, by = ny;
-		return;
+		return 0;
 	}
 
 	if (x < fx) {
@@ -331,7 +333,9 @@ static void step(void)
 		if (vx > -s / 4 && vx < s / 4)
 			vx = vx < 0 ? -s / 4 : s / 4;
 		vy = -(s * (tall ? 2 : 3)) / 3;
-		ny = (long)(py - ballh - 1) << 8;
+		ny = (long)(py - ballh) << 8;	/* (touching it) */
+		bx = nx, by = ny;
+		return 1;
 	}
 	/* the bricks: the corners of the ball where it's going (only near
 	 * the wall) */
@@ -353,6 +357,7 @@ static void step(void)
 	bx = nx, by = ny;
 	if ((by >> 8) + ballh >= fy + fhh)	/* (gone before it's over the edge) */
 		lose_ball();
+	return 0;
 }
 
 static void paddle_to(int x)		/* its middle at x */
@@ -374,7 +379,7 @@ int main(void)
 {
 	struct nug_event e;
 	long last, next = 0, carry = 0, t, status_t = 0;
-	int i, r, holding = 0;
+	int i, r, opt_dir = 0;
 
 	if (nug_init() < 0)
 		return 1;
@@ -396,7 +401,8 @@ int main(void)
 	wh = fy + fhh + 8;
 	srand(time(NULL) ^ getpid());
 	new_game();
-	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Bricks")) < 0)
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES | NUG_NOPOINTER,
+			      "Bricks")) < 0)
 		return 1;
 	last = now_ms();
 	t = last;
@@ -420,7 +426,11 @@ int main(void)
 			w = 0;
 			sched_yield();
 		}
-		if (!(running && !paused) && !key_dir && !demo)
+		/* (nothing moving: wait for an event -- but in front, with the
+		 * ball to serve, a frame at a time: an Option key held moves the
+		 * paddle, and a key held says nothing) */
+		if (!(running && !paused) && !key_dir && !demo &&
+		    (paused || over || running || !nug_direct(win)))
 			w = -1;
 		r = nug_event(&e, w);
 		if (r < 0)
@@ -428,17 +438,14 @@ int main(void)
 		if (r > 0)
 			switch (e.type) {
 			case NUG_DOWN:
-				holding = 1;
 				paddle_to(e.x);
 				if (e.y > fy)
 					launch();
 				break;
 			case NUG_DRAG:
-				if (holding)
+			case NUG_MOVE:		/* (the paddle follows the mouse) */
+				if (!demo)
 					paddle_to(e.x);
-				break;
-			case NUG_UP:
-				holding = 0;
 				break;
 			case NUG_KEY:
 				for (i = 0; i < e.n; i++) {
@@ -491,8 +498,14 @@ int main(void)
 			last = t;
 		if (t >= next)
 			next = t + FRAME;
-		if (key_dir) {			/* an arrow: 0.3 px a ms while it repeats */
-			padx += (t - last) * 77 * key_dir;
+		opt_dir = 0;			/* the Options held: left, right */
+		if (nug_direct(win) && !paused && !over) {
+			int m = nug_mods();
+
+			opt_dir = (m & NUG_MOD_ROPTION ? 1 : 0) - (m & NUG_MOD_LOPTION ? 1 : 0);
+		}
+		if (key_dir || opt_dir) {	/* an arrow: 0.3 px a ms while it repeats */
+			padx += (t - last) * 77 * (key_dir ? key_dir : opt_dir);
 			if (t > key_until)
 				key_dir = 0;
 			if ((padx >> 8) < fx)
@@ -507,8 +520,15 @@ int main(void)
 
 			if (n > 200)		/* (a long stall: not all at once) */
 				n = 200;
+			/* (a bounce off the paddle ends the frame there, the rest
+			 * of the time the next frame's: else the ball's drawn
+			 * where it got to after, above the paddle, and seems to
+			 * bounce off the air) */
 			for (; n >= STEP && running; n -= STEP)
-				step();
+				if (step()) {
+					n -= STEP;
+					break;
+				}
 			carry = n;
 		}
 		last = t;

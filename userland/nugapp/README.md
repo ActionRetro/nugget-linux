@@ -124,8 +124,12 @@ Text still goes through the desktop (it has the fonts). When anything is
 to be drawn over the window (a menu, an alert, another window coming to
 the front, a drag), the desktop takes the lease back first. The SDK
 answers at once, from inside `nug_event`, and your drawing goes through
-the desktop again. The pointer isn't drawn over a leased window.
-`nug_direct(win)` says which way it is now. `bricks.c` gets about 18 frames
+the desktop again. Over a leased window the SDK draws the pointer itself
+(the desktop sends it the pointer's moves, and draws the part of it
+outside the window): it takes it off before drawing where it is, and puts
+it back as `nug_event` waits. `NUG_NOPOINTER` asks for none at all over
+the window (a game played with the mouse, as Bricks). `nug_direct(win)`
+says which way it is now. `bricks.c` gets about 18 frames
 a second this way. On the Plus (whose pointer the kernel draws) the lease
 isn't given yet, and drawing goes through the desktop as always.
 
@@ -147,6 +151,20 @@ screen. Text is the desktop's slowest drawing, so redraw it rarely.
 through `select()`, 37 through `poll()` and 33 through `read()` alone
 (`lisa/test/rtt.sh`).
 
+## The mouse and the keys held
+
+- `NUG_MOVES` (a window's flag): `NUG_MOVE` events as the pointer moves
+  with the button up, while the window's in front. A run of moves (or
+  drags) already waiting comes as the last one: a game that draws a frame
+  between events doesn't play out every step of the mouse's.
+- `nug_mods()`: the keys held that change others, as the console says:
+  `NUG_MOD_SHIFT`, `NUG_MOD_CMD`, and the Lisa's two Options apart
+  (`NUG_MOD_LOPTION`, `NUG_MOD_ROPTION`). Bricks moves its paddle with
+  them, held.
+- `nug_room()`: short of memory, ask the desktop to let go of what it
+  can (its kept copies of apps in the RAM disk, those running too: they're
+  loaded), then try again. Scribble does, for a bigger canvas.
+
 ## More in the SDK
 
 - `nugmodem.h` (`nugmodem.c`): TCP through a Hayes WiFi modem on a serial
@@ -165,13 +183,16 @@ it's an app, so it costs nothing until opened), `landmine.c` (Microwindows'
 Landmine, its rules made again in black and white), `solitaire.c`
 (Klondike, dealt one at a time, the suits drawn from their shapes at the
 start, so they're right on the Lisa's tall pixels too), `bricks.c` (a
-ball, a paddle and a wall; A plays itself, F shows the frame rate) and
+ball, a paddle and a wall: the paddle follows the mouse, or the arrows,
+or the two Options held; A plays itself, F shows the frame rate) and
 `facets.c` (match three: swap two gems side by side to line up three or
 more; seven gems told apart by shape and fill; H a hint, A plays itself).
 And `lisaquest.c`, a dungeon crawl: ten levels of rooms and corridors, the
 Golden Twiggy on the tenth with a dragon keeping it; nine kinds of monster,
 potions, scrolls, weapons and armour, drawn as 16 x 16 pictures (16 x 11
-on the Lisa); X explores by itself.
+on the Lisa); arrows, WASD, hjkl or the number keys; X explores by
+itself. Solitaire, as a
+card's dragged over where it may go, lights that up (inverted).
 
 ## The apps on the Lisa's ProFile
 
@@ -183,13 +204,16 @@ nugdesk it uses (its windows, menus drawn in the window, and the disk
 helper through `nug_disk`) -- an example of moving a larger program onto
 the SDK without rewriting it.
 
-## A compiler bug to know of
+## A compiler bug, fixed
 
-With `-msep-data` gcc once took a word from a GOT slot (`subw %a5@(148)`:
-the pointer's high half, on the 68000) when it narrowed a pointer
-difference to a short, so a number came out wrong (LisaQuest kept cell
-numbers in shorts). `build-app.sh` looks for that in what it built and
-refuses the program; storing into an int instead of a short got round it.
+With `-msep-data` gcc 16.2 took a word or a byte from a GOT slot
+(`subw %a5@(148)`: the pointer's high half, on the 68000) when it narrowed
+a pointer to a short or stored it a byte at a time: LisaQuest's cell
+numbers came out wrong, and BusyBox grep's "(standard input)" a null
+pointer. The toolchain is now built with a patch for it
+(`docker/patches/gcc/16.2.0/0002-m68k-read-a-got-slot-whole.patch`), and
+`build-app.sh` still looks for it in what it builds, and refuses the
+program.
 
 ## Not yet
 

@@ -394,6 +394,36 @@ static void outline_at(int x, int y)
 	out_on = 1;
 }
 
+/* the pile what's dragged is over, and would go to: -1 none (x, y where
+ * the pointer is) */
+static int drop_at(int x, int y)
+{
+	int cx = x - drag_dx + cw / 2, col = (cx - GAPX / 2) / (cw + GAPX);	/* (its middle) */
+
+	if (cx < GAPX / 2 || col < 0 || col > 6)
+		return -1;
+	if (y - drag_dy + chh / 2 < tt - 4)
+		return col >= 3 ? FOUND + col - 3 : -1;
+	return TAB + col;
+}
+
+/* that pile's top card (or place) lit, inverted, if the cards may go there */
+static int lit_p = -1;
+
+static void lit_toggle(int d)
+{
+	int x = PX(pile_col(d)), y = card_y(d, g.n[d] ? g.n[d] - 1 : 0);
+
+	nug_fill(win, x + 1, y + 1, x + cw - 1, y + chh - 1, NUG_INVERT);
+}
+
+static void lit_off(void)
+{
+	if (lit_p >= 0)
+		lit_toggle(lit_p);
+	lit_p = -1;
+}
+
 static void moved(int s, int d)
 {
 	draw_pile(s);
@@ -450,13 +480,25 @@ static void down(int x, int y, int clicks)
 
 static void drag(int x, int y)
 {
-	if (drag_p >= 0)
-		outline_at(x - drag_dx, y - drag_dy);
+	int d;
+
+	if (drag_p < 0)
+		return;
+	d = drop_at(x, y);
+	if (d == drag_p || (d >= 0 && !fits(g.card[drag_p][drag_k], d, g.n[drag_p] - drag_k)))
+		d = -1;
+	if (d != lit_p) {		/* (over the pile it may go to: lit) */
+		lit_off();
+		if (d >= 0)
+			lit_toggle(d);
+		lit_p = d;
+	}
+	outline_at(x - drag_dx, y - drag_dy);
 }
 
 static void up(int x, int y)
 {
-	int s = drag_p, cx, col, d = -1;
+	int s = drag_p, d;
 
 	drag_p = -1;
 	if (s < 0)
@@ -464,14 +506,8 @@ static void up(int x, int y)
 	if (!out_on)			/* (a click, not a drag) */
 		return;
 	outline_off();
-	cx = x - drag_dx + cw / 2;	/* where its middle went */
-	col = (cx - GAPX / 2) / (cw + GAPX);
-	if (col < 0 || col > 6)
-		return;
-	if (y - drag_dy + chh / 2 < tt - 4)
-		d = col >= 3 ? FOUND + col - 3 : -1;
-	else
-		d = TAB + col;
+	lit_off();
+	d = drop_at(x, y);
 	if (d < 0 || d == s || !fits(g.card[s][drag_k], d, g.n[s] - drag_k))
 		return;
 	move_cards(s, drag_k, d);
@@ -506,7 +542,7 @@ int main(void)
 	bar = wh - BAR_H;
 	srand(time(NULL) ^ getpid());
 	deal();
-	if ((win = nug_window(ww, wh, NUG_REDRAWS, "Solitaire")) < 0)
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Solitaire")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {
 		switch (e.type) {
@@ -550,6 +586,7 @@ int main(void)
 			break;
 		case NUG_EXPOSE:
 			out_on = 0;		/* (what's drawn again has none) */
+			lit_p = -1;
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
 			nug_clip_off();

@@ -11,19 +11,25 @@
  * a square, a circle, a line on 45 degrees.
  *
  * File: New, Open..., Save, Save As..., Close -- PBM (P4) files, which any
- * modern tool reads, on the RAM disk or (the Lisa) the ProFile. Edit:
- * Undo (one level: again, it's redone), Cut, Copy, Paste, Clear, Select
- * All. The clipboard is the desktop's: a picture (/tmp/.scribble-clip, a
- * PBM) or text (/tmp/.clipboard, NugEdit's), whichever was put there
- * last; text is typed in at the text tool's caret, or else pasted as a
- * picture of it. Command keys as on the Mac. Its close box asks before
- * unsaved changes go. A picture given
- * as its argument (a path, or ProFile:Folder:name) is opened: the desktop
- * gives it a .pbm double-clicked.
+ * modern tool reads, on the RAM disk or (the Lisa) the ProFile (a "Please
+ * Wait" window while the ProFile's busy). Edit: Undo (one level: again,
+ * it's redone), Cut, Copy, Paste, Clear, Select All, Canvas Size... (320 x
+ * 176 up to 640 x 320, if there's room: a bigger canvas and its undo copy
+ * are each a run of memory, and beside the desktop a 2 MB Lisa may have none
+ * that long -- the desktop's kept copies of apps let go first; a picture
+ * opened makes it its own, up to the screen's, if there's room). The window can be resized: scroll bars when
+ * the canvas isn't all shown. The clipboard is the desktop's: a picture
+ * (/tmp/.scribble-clip, a PBM) or text (/tmp/.clipboard, NugEdit's),
+ * whichever was put there last; text is typed in at the text tool's caret,
+ * or else pasted as a picture of it. Command keys as on the Mac. Its close
+ * box asks before unsaved changes go. A picture given as its argument (a
+ * path, or ProFile:Folder:name) is opened: the desktop gives it a .pbm
+ * double-clicked.
  *
  * The picture and its undo copy are the app's (the canvas: 400 x 224 on
- * the Lisa, 11 KB each); memory from mmap, not malloc (malloc brings
- * sysconf, which brings stdio: 6 KB of a program that's all RAM). The
+ * the Lisa at first, 11 KB each; 25 KB each at 640 x 320); memory from
+ * mmap, not malloc (malloc brings sysconf, which brings stdio: 6 KB of a
+ * program that's all RAM). The
  * window keeps no picture in the desktop (NUG_REDRAWS): an expose sends
  * that part of the canvas. While a line or
  * shape is dragged it's shown inverted on the screen only, and drawn into
@@ -58,11 +64,17 @@
 static int cw, ch, cstride;	/* the canvas: its size; bytes a row */
 static int ww, wh;		/* the window */
 static int sizes_y, pats_y;
+/* the view: the part of the canvas shown (vx a multiple of 16), and the
+ * scroll bars when it's not all of it */
+#define SB	12
+static int vx, vy, vw, vh, hsb, vsb;
+static int sb_drag, sb_grab;	/* (a thumb dragged: 1 across, 2 down) */
 
 enum { T_SELECT, T_PENCIL, T_BRUSH, T_ERASER, T_SPRAY, T_TEXT, T_LINE, T_RECT, T_FRECT,
        T_OVAL, T_FOVAL, T_FILL, NT };
 
-/* the tools' pictures: 16 x 16 */
+/* the tools' pictures: 16 x 16 (those with slants drawn ~11 high: the
+ * Lisa's pixels are tall) */
 static const unsigned short ticons[NT][16] = {
 	{ 0x0000, 0x7776, 0x4002, 0x0000, 0x4002, 0x4002, 0x0000, 0x4002,	/* select */
 	  0x4002, 0x0000, 0x4002, 0x4002, 0x0000, 0x4002, 0x6eee, 0x0000 },
@@ -70,8 +82,8 @@ static const unsigned short ticons[NT][16] = {
 	  0x0880, 0x1100, 0x2200, 0x3400, 0x3800, 0x6000, 0x4000, 0x0000 },
 	{ 0x0000, 0x0006, 0x000e, 0x001c, 0x0038, 0x0070, 0x00e0, 0x0140,	/* brush */
 	  0x0280, 0x0e00, 0x1f00, 0x3f00, 0x3e00, 0x7c00, 0x7000, 0x0000 },
-	{ 0x0000, 0x0000, 0x07fc, 0x0804, 0x1008, 0x2010, 0x4020, 0xffc0,	/* eraser */
-	  0x8040, 0x8080, 0x8100, 0x8200, 0xfc00, 0x0000, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x0000, 0x07fe, 0x0806, 0x100a, 0x3ff2, 0x2014,	/* eraser: a block */
+	  0x2014, 0x2018, 0x3ff0, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000 },
 	{ 0x0000, 0x0120, 0x0404, 0x1010, 0x0240, 0x0003, 0x1e07, 0x1e0e,	/* spray */
 	  0x0c1c, 0x1e38, 0x1e70, 0x1e00, 0x1e00, 0x1e00, 0x1e00, 0x0000 },
 	{ 0x0000, 0x0000, 0x0000, 0x0380, 0x0380, 0x06c0, 0x06c0, 0x0c60,	/* text: an A */
@@ -86,8 +98,8 @@ static const unsigned short ticons[NT][16] = {
 	  0x4002, 0x4002, 0x2004, 0x1818, 0x07e0, 0x0000, 0x0000, 0x0000 },
 	{ 0x0000, 0x0000, 0x07e0, 0x1ff8, 0x3ffc, 0x7ffe, 0x7ffe, 0x7ffe,	/* filled oval */
 	  0x7ffe, 0x7ffe, 0x3ffc, 0x1ff8, 0x07e0, 0x0000, 0x0000, 0x0000 },
-	{ 0x0000, 0x0300, 0x0480, 0x0840, 0x1020, 0x2210, 0x4108, 0x8084,	/* bucket */
-	  0x4106, 0x2207, 0x1407, 0x0807, 0x0006, 0x0004, 0x0000, 0x0000 },
+	{ 0x0000, 0x0000, 0x0780, 0x0840, 0x1720, 0x2890, 0x4848, 0x842c,	/* bucket: tipped, */
+	  0x424e, 0x218e, 0x110e, 0x0a04, 0x0404, 0x0000, 0x0000, 0x0000 },	/* pouring */
 };
 
 static const unsigned char pats[16][8] = {
@@ -218,14 +230,16 @@ static void send(int x0, int y0, int x1, int y1)
 	static unsigned short tmp[768];
 	int words, rows, y;
 
+	if (x0 < vx)
+		x0 = vx;
+	if (x1 > vx + vw)
+		x1 = vx + vw;
+	if (y0 < vy)
+		y0 = vy;
+	if (y1 > vy + vh)
+		y1 = vy + vh;
 	x0 &= ~15;
-	x1 = (x1 + 15) & ~15;
-	if (x1 > cw)
-		x1 = cw;
-	if (y0 < 0)
-		y0 = 0;
-	if (y1 > ch)
-		y1 = ch;
+	x1 = (x1 + 15) & ~15;		/* (vx, vw and cw: multiples of 16) */
 	if (x0 >= x1 || y0 >= y1)
 		return;
 	words = (x1 - x0) / 16;
@@ -235,7 +249,7 @@ static void send(int x0, int y0, int x1, int y1)
 
 		for (r = 0; r < n; r++)
 			memcpy(tmp + r * words, cv + (y + r) * cstride + x0 / 8, words * 2);
-		nug_bits(win, CX + x0, CY + y, x1 - x0, n, tmp, NUG_COPY);
+		nug_bits(win, CX + x0 - vx, CY + y - vy, x1 - x0, n, tmp, NUG_COPY);
 	}
 }
 
@@ -619,12 +633,12 @@ static void unplace(int x0, int y0, int x1, int y1)
 
 static void inv(int x0, int y0, int x1, int y1)	/* the canvas's coordinates */
 {
-	if (x0 < 0) x0 = 0;
-	if (y0 < 0) y0 = 0;
-	if (x1 > cw) x1 = cw;
-	if (y1 > ch) y1 = ch;
+	if (x0 < vx) x0 = vx;
+	if (y0 < vy) y0 = vy;
+	if (x1 > vx + vw) x1 = vx + vw;
+	if (y1 > vy + vh) y1 = vy + vh;
 	if (x0 < x1 && y0 < y1)
-		nug_fill(win, CX + x0, CY + y0, CX + x1, CY + y1, NUG_INVERT);
+		nug_fill(win, CX + x0 - vx, CY + y0 - vy, CX + x1 - vx, CY + y1 - vy, NUG_INVERT);
 }
 
 static void inv_rect(int x0, int y0, int x1, int y1)	/* an outline, inclusive */
@@ -762,10 +776,10 @@ static const char *const mtitles[2] = { "File", "Edit" };
 static const char *const file_items[] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
 static const char file_keys[] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
 static const char *const edit_items[] = { "Undo", "", "Cut", "Copy", "Paste", "Clear", "",
-					  "Select All" };
-static const char edit_keys[] = { 'Z', 0, 'X', 'C', 'V', 0, 0, 'A' };
+					  "Select All", "", "Canvas Size..." };
+static const char edit_keys[] = { 'Z', 0, 'X', 'C', 'V', 0, 0, 'A', 0, 0 };
 #define NFILE	7
-#define NEDIT	8
+#define NEDIT	10
 #define MI_H	14
 
 static int mt_x(int t) { return t ? 8 + nug_text_w(NUG_SYSTEM, "File", 4) + 16 : 8; }
@@ -834,23 +848,153 @@ static void draw_pats(void)
 	}
 }
 
+/* the view and its scroll bars, for the window's size */
+static void layout(void)
+{
+	int aw = ww - CX - 4, ah = wh - CY - (5 + PATH + 4), k;
+
+	hsb = vsb = 0;
+	for (k = 0; k < 2; k++) {	/* (one bar may bring the other) */
+		vsb = ch > ah - (hsb ? SB + 1 : 0);
+		hsb = cw > aw - (vsb ? SB + 1 : 0);
+	}
+	vw = (aw - (vsb ? SB + 1 : 0)) & ~15;
+	vh = ah - (hsb ? SB + 1 : 0);
+	if (vw > cw)
+		vw = cw;
+	if (vh > ch)
+		vh = ch;
+	if (vw < 16)
+		vw = 16;
+	if (vh < 16)
+		vh = 16;
+	if (vx > cw - vw)
+		vx = cw - vw;
+	if (vy > ch - vh)
+		vy = ch - vh;
+	vx = vx < 0 ? 0 : vx & ~15;
+	if (vy < 0)
+		vy = 0;
+	pats_y = CY + vh + (hsb ? SB + 1 : 0) + 5;
+	if (pats_y < sizes_y + 3 * 14 + 6)
+		pats_y = sizes_y + 3 * 14 + 6;
+}
+
+/* a scroll bar: its track (grey) and thumb (white, framed); n across or
+ * down at x, y, for view v of total t from at */
+static void bar_thumb(int n, int t, int v, int at, int *t0, int *t1)
+{
+	int th = n * v / t;
+
+	if (th < 8)
+		th = 8;
+	*t0 = t > v ? (n - th) * at / (t - v) : 0;
+	*t1 = *t0 + th;
+}
+
+static void draw_bars(void)
+{
+	int t0, t1;
+
+	if (hsb) {
+		int y = CY + vh + 1, x = CX;
+
+		nug_fill(win, x - 1, y, x + vw + 1, y + SB, NUG_GRAY);
+		nug_frame(win, x - 1, y - 1, x + vw + 1, y + SB);
+		bar_thumb(vw, cw, vw, vx, &t0, &t1);
+		nug_fill(win, x + t0, y, x + t1, y + SB - 1, NUG_WHITE);
+		nug_frame(win, x + t0 - 1, y - 1, x + t1 + 1, y + SB);
+	}
+	if (vsb) {
+		int x = CX + vw + 1, y = CY;
+
+		nug_fill(win, x, y - 1, x + SB, y + vh + 1, NUG_GRAY);
+		nug_frame(win, x - 1, y - 1, x + SB, y + vh + 1);
+		bar_thumb(vh, ch, vh, vy, &t0, &t1);
+		nug_fill(win, x, y + t0, x + SB - 1, y + t1, NUG_WHITE);
+		nug_frame(win, x - 1, y + t0 - 1, x + SB, y + t1 + 1);
+	}
+}
+
 static void draw_all(void)
 {
-	int i;
+	int i, rx = CX + vw + (vsb ? SB + 1 : 0), by = CY + vh + (hsb ? SB + 1 : 0);
 
 	draw_strip();
 	nug_fill(win, 0, STRIP, CX - 2, wh, NUG_WHITE);
 	nug_fill(win, CX - 2, STRIP, ww, CY, NUG_WHITE);
-	nug_fill(win, CX + cw, CY, ww, CY + ch, NUG_WHITE);
-	nug_fill(win, CX - 2, CY + ch, ww, wh, NUG_WHITE);
-	nug_frame(win, CX - 1, CY - 1, CX + cw + 1, CY + ch + 1);
+	nug_fill(win, rx + 1, CY, ww, by + 1, NUG_WHITE);
+	nug_fill(win, CX - 2, by + 1, ww, wh, NUG_WHITE);
+	nug_frame(win, CX - 1, CY - 1, CX + vw + 1, CY + vh + 1);
+	draw_bars();
 	for (i = 0; i < NT; i++)
 		draw_tool(i);
 	draw_sizes();
 	draw_pats();
-	send(0, 0, cw, ch);
+	send(vx, vy, vx + vw, vy + vh);
 	xor_marquee();
 	xor_preview();
+}
+
+/* the view moved to x, y (the canvas's): shown there (the whole view sent
+ * covers the marquee where it was: drawn again where it is now) */
+static void scroll_to(int x, int y)
+{
+	int ox = vx, oy = vy;
+
+	vx = x;
+	vy = y;
+	layout();
+	if (vx == ox && vy == oy)
+		return;
+	send(vx, vy, vx + vw, vy + vh);
+	if (sel_on && !moving)
+		xor_marquee();
+	draw_bars();
+}
+
+/* a click in a scroll bar: a page that way, or its thumb taken */
+static int bar_click(int x, int y)
+{
+	int t0, t1;
+
+	if (hsb && y > CY + vh && y <= CY + vh + SB && x >= CX && x < CX + vw) {
+		bar_thumb(vw, cw, vw, vx, &t0, &t1);
+		if (x - CX < t0)
+			scroll_to(vx - (vw - 16), vy);
+		else if (x - CX >= t1)
+			scroll_to(vx + (vw - 16), vy);
+		else
+			sb_drag = 1, sb_grab = x - CX - t0;
+		return 1;
+	}
+	if (vsb && x > CX + vw && x <= CX + vw + SB && y >= CY && y < CY + vh) {
+		bar_thumb(vh, ch, vh, vy, &t0, &t1);
+		if (y - CY < t0)
+			scroll_to(vx, vy - (vh - 16));
+		else if (y - CY >= t1)
+			scroll_to(vx, vy + (vh - 16));
+		else
+			sb_drag = 2, sb_grab = y - CY - t0;
+		return 1;
+	}
+	return 0;
+}
+
+/* a thumb dragged to x, y */
+static void bar_drag(int x, int y)
+{
+	int t0, t1;
+
+	if (sb_drag == 1) {
+		bar_thumb(vw, cw, vw, vx, &t0, &t1);
+		if (vw - (t1 - t0) > 0)
+			scroll_to((x - CX - sb_grab) * (cw - vw) / (vw - (t1 - t0)), vy);
+	} else {
+		bar_thumb(vh, ch, vh, vy, &t0, &t1);
+		if (vh - (t1 - t0) > 0)
+			scroll_to(vx, (y - CY - sb_grab) * (ch - vh) / (vh - (t1 - t0)));
+	}
 }
 
 /* a menu, dropped from its title over the canvas */
@@ -965,6 +1109,186 @@ static void menu_close(int choose)
 		command(t, i);
 }
 
+/* ---- the canvas's size ---- */
+
+static void stop_text(void);
+static void draw_all(void);
+
+#define MAXCW	720		/* (a picture opened: the canvas and its undo */
+#define MAXCH	364		/* copy 32 KB each at most, if there's room) */
+
+/* the canvas made w by h (w a multiple of 16): what's there kept, at the
+ * top left; no undo. -1 (as it was) if there's no memory for it */
+static int set_canvas(int w, int h)
+{
+	unsigned char *ncv, *nun;
+	int y, ns = w / 8;
+
+	if (w == cw && h == ch)
+		return 0;
+	/* (a little at a time, the most held at once least: the new canvas,
+	 * the old undo copy gone, the new one, then the old canvas gone) */
+	if (!(ncv = zalloc(ns * h)))
+		return -1;
+	munmap(un, cstride * ch);
+	if (!(nun = zalloc(ns * h))) {
+		munmap(ncv, ns * h);
+		un = zalloc(cstride * ch);	/* (as it was: just let go of) */
+		return -1;
+	}
+	stop_text();
+	marquee_off();
+	for (y = 0; y < h && y < ch; y++)
+		memcpy(ncv + y * ns, cv + y * cstride, ns < cstride ? ns : cstride);
+	munmap(cv, cstride * ch);
+	cv = ncv;
+	un = nun;
+	cw = w;
+	ch = h;
+	cstride = ns;
+	has_undo = 0;
+	dch = 0;
+	layout();
+	if (win > 0)
+		draw_all();
+	return 0;
+}
+
+static char *num(char *p, int v)	/* v's digits at p: past them */
+{
+	char n[12];
+	int k = 0;
+
+	do
+		n[k++] = '0' + v % 10;
+	while (v /= 10);
+	while (k)
+		*p++ = n[--k];
+	*p = 0;
+	return p;
+}
+
+/* Edit > Canvas Size...: a window of buttons, a size each */
+static const short csizes[][2] = { { 320, 176 }, { 400, 224 }, { 480, 272 }, { 560, 304 }, { 640, 320 } };
+#define NCS	5
+#define SDW	220
+#define SDH	(40 + (NCS + 1) * 26 + 8)
+static int swin = -1, s_held = -1, s_nomem;
+
+static void sdraw(void)
+{
+	int fh = nug_font_h(NUG_SYSTEM), i;
+	char t[40], *p;
+
+	nug_fill(swin, 0, 0, SDW, SDH, NUG_WHITE);
+	p = t + strlen(strcpy(t, "Now "));
+	p = num(p, cw);
+	strcpy(p, " x ");
+	num(p + 3, ch);
+	strcat(t, s_nomem ? ": no memory for that" : ". Make it:");
+	nug_text(swin, 16, 12, NUG_SYSTEM, NUG_TEXT_BLACK, t, strlen(t));
+	for (i = 0; i <= NCS; i++) {
+		int y = 36 + i * 26, x = 40, w = SDW - 80;
+
+		if (i < NCS) {
+			p = num(t, csizes[i][0]);
+			strcpy(p, " x ");
+			num(p + 3, csizes[i][1]);
+		} else
+			strcpy(t, "Cancel");
+		nug_fill(swin, x, y, x + w, y + 20, s_held == i ? NUG_BLACK : NUG_WHITE);
+		nug_frame(swin, x, y, x + w, y + 20);
+		if (i < NCS && csizes[i][0] == cw && csizes[i][1] == ch)
+			nug_frame(swin, x - 3, y - 3, x + w + 3, y + 23);
+		nug_text(swin, x + (w - nug_text_w(NUG_SYSTEM, t, strlen(t))) / 2, y + (20 - fh) / 2,
+			 NUG_SYSTEM, s_held == i ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, t, strlen(t));
+	}
+}
+
+static void size_dialog(void)
+{
+	if (swin >= 0)
+		return;
+	s_held = -1;
+	s_nomem = 0;
+	swin = nug_window(SDW, SDH, NUG_REDRAWS, "Canvas Size");
+}
+
+static void sclose(void)
+{
+	if (swin >= 0)
+		nug_close(swin);
+	swin = -1;
+}
+
+static int s_at(int x, int y)
+{
+	int i;
+
+	for (i = 0; i <= NCS; i++)
+		if (x >= 40 && x < SDW - 40 && y >= 36 + i * 26 && y < 56 + i * 26)
+			return i;
+	return -1;
+}
+
+static void s_up(int x, int y)
+{
+	int i = s_held;
+
+	s_held = -1;
+	if (i < 0 || s_at(x, y) != i) {
+		sdraw();
+		return;
+	}
+	if (i == NCS) {
+		sclose();
+		return;
+	}
+	if (set_canvas(csizes[i][0], csizes[i][1]) < 0) {
+		nug_room();		/* (the desktop's spare copies let go: again) */
+		if (set_canvas(csizes[i][0], csizes[i][1]) < 0) {
+			s_nomem = 1;
+			sdraw();
+			return;
+		}
+	}
+	dirty = 1;
+	sclose();
+}
+
+/* a slow job (the ProFile's): a window that says so, on the screen before
+ * it starts (the desktop does the job, and draws nothing meanwhile) */
+static int bwin = -1, b_redraw;
+
+static void busy(const char *what, const char *name)
+{
+	struct nug_event e;
+	char t[80];
+
+	strcpy(t, what);
+	strncat(t, name, 40);
+	strcat(t, "...");
+	bwin = nug_window(nug_text_w(NUG_SYSTEM, t, strlen(t)) + 48, 44, 0, "Please Wait");
+	if (bwin < 0)
+		return;
+	nug_fill(bwin, 0, 0, 600, 44, NUG_WHITE);
+	nug_text(bwin, 24, (44 - nug_font_h(NUG_SYSTEM)) / 2, NUG_SYSTEM, NUG_TEXT_BLACK, t, strlen(t));
+	nug_sync();
+	while (nug_event(&e, 3000) > 0 && !(e.type == NUG_DONE && e.x == 2))
+		if (e.type == NUG_EXPOSE && e.win == win)
+			b_redraw = 1;	/* (anything else meanwhile: let go) */
+}
+
+static void busy_end(void)
+{
+	if (bwin >= 0)
+		nug_close(bwin);
+	bwin = -1;
+	if (b_redraw)
+		draw_all();
+	b_redraw = 0;
+}
+
 /* ---- files: PBM, on the RAM disk or the ProFile ---- */
 
 static int save_pbm(const char *path)
@@ -991,8 +1315,12 @@ static int save_pbm(const char *path)
 		*p++ = '\n';
 	}
 	ok = write(fd, h, p - h) == p - h;
-	for (y = 0; ok && y < ch; y++)	/* (rows of whole bytes: cw is) */
-		ok = write(fd, cv + y * cstride, cw / 8) == cw / 8;
+	/* (the rows as they are: cw whole bytes, no gap -- one write) */
+	for (y = 0; ok && y < cstride * ch; y += 4096) {
+		int n = cstride * ch - y < 4096 ? cstride * ch - y : 4096;
+
+		ok = write(fd, cv + y, n) == n;
+	}
 	if (close(fd) < 0)
 		ok = 0;
 	return ok ? 0 : -1;
@@ -1037,6 +1365,16 @@ static int load_pbm(const char *path)
 		return -1;
 	}
 	lseek(fd, i, SEEK_SET);
+	/* (the canvas made its size, as far as it can be) */
+	{
+		int nw = ((w > MAXCW ? MAXCW : w < 16 ? 16 : w) + 15) & ~15;
+		int nh = h > MAXCH ? MAXCH : h < 16 ? 16 : h;
+
+		if (set_canvas(nw, nh) < 0 && win > 0) {
+			nug_room();
+			set_canvas(nw, nh);	/* (or not: what fits of it, cropped) */
+		}
+	}
 	memset(cv, 0, cstride * ch);
 	rb = (w + 7) / 8;
 	for (y = 0; y < h && y < ch; y++) {
@@ -1094,8 +1432,10 @@ static int save_to(char where, const char *name)
 		strcat(p, name);
 		r = save_pbm(p);
 	} else {
+		busy("Saving ", name);
 		if (save_pbm(tmp) < 0) {
 			unlink(tmp);
+			busy_end();
 			return -1;
 		}
 		strcpy(req, "x\t@0");
@@ -1105,6 +1445,7 @@ static int save_to(char where, const char *name)
 		strcat(strcat(strcat(strcat(strcat(strcat(req, tmp), "\t@0"), pf_name), ":"), doc_dir), name);
 		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : 0;
 		unlink(tmp);
+		busy_end();
 	}
 	if (!r) {
 		strncpy(doc_name, name, sizeof(doc_name) - 1);
@@ -1127,8 +1468,11 @@ static int open_from(char where, const char *name)
 	} else {
 		strcpy(req, "c\t@0");
 		strcat(strcat(strcat(strcat(strcat(strcat(req, pf_name), ":"), doc_dir), name), "\t"), tmp);
+		if (win > 0)
+			busy("Opening ", name);
 		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : load_pbm(tmp);
 		unlink(tmp);
+		busy_end();
 	}
 	if (r < 0) {
 		memcpy(cv, un, cstride * ch);	/* (as it was) */
@@ -1829,6 +2173,7 @@ static void command(int menu, int item)
 		tool = T_SELECT;
 		xor_marquee();
 		break;
+	case 9: size_dialog(); break;
 	}
 }
 
@@ -1979,11 +2324,13 @@ static void click(int x, int y, int clicks)
 				menu_open(i);
 		return;
 	}
-	if (x >= CX && x < CX + cw && y >= CY && y < CY + ch) {
+	if (x >= CX && x < CX + vw && y >= CY && y < CY + vh) {
 		down = 1;
-		tool_down(x - CX, y - CY);
+		tool_down(x - CX + vx, y - CY + vy);
 		return;
 	}
+	if (bar_click(x, y))
+		return;
 	for (i = 0; i < NT; i++) {	/* a tool */
 		int tx0 = TX0 + (i % 2) * TB, ty0 = TY0 + (i / 2) * TB;
 
@@ -2076,13 +2423,10 @@ int main(int argc, char **argv)
 
 	if (nug_init() < 0)
 		return 1;
-	/* the canvas: as big as fits, on whole u16s (the Lisa's 448 x 256) */
+	/* the canvas: on whole u16s (Edit > Canvas Size, or a picture's own) */
 	cw = nug_screen_w >= 700 ? 400 : 352;
 	ch = nug_screen_h >= 360 ? 224 : 200;
 	cstride = cw / 8;
-	ww = CX + cw + 4;
-	pats_y = CY + ch + 5;
-	wh = pats_y + PATH + 4;
 	sizes_y = TY0 + ((NT + 1) / 2) * TB + 4;
 	cv = zalloc(cstride * ch);
 	un = zalloc(cstride * ch);
@@ -2110,7 +2454,16 @@ int main(int argc, char **argv)
 		has_undo = 0;
 		dch = 0;
 	}
-	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE, "Scribble")) < 0)
+	/* the window: the canvas whole, if the screen has room (the size box
+	 * makes it smaller or bigger: scroll bars when it's not all shown) */
+	ww = CX + cw + 4;
+	wh = CY + ch + 5 + PATH + 4;
+	if (ww > nug_screen_w - 8)
+		ww = nug_screen_w - 8;
+	if (wh > nug_screen_h - 60)
+		wh = nug_screen_h - 60;
+	layout();
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE | NUG_GROW, "Scribble")) < 0)
 		return 1;
 	title();
 	while (!quit_now && (r = nug_event(&e, down && tool == T_SPRAY ? 100 : -1)) >= 0) {
@@ -2151,9 +2504,30 @@ int main(int argc, char **argv)
 			flush();
 			continue;
 		}
+		if (e.win == swin && swin >= 0) {	/* Canvas Size */
+			switch (e.type) {
+			case NUG_DOWN: s_held = s_at(e.x, e.y); sdraw(); break;
+			case NUG_UP: s_up(e.x, e.y); break;
+			case NUG_KEY:		/* (1-5: a size; Escape: Cancel) */
+				if (e.key[0] >= '1' && e.key[0] < '1' + NCS) {
+					s_held = e.key[0] - '1';
+					s_up(40, 36 + s_held * 26);
+				} else if (e.key[0] == 033 || e.key[0] == '.' - '@' || e.key[0] == 'W' - '@')
+					sclose();
+				break;
+			case NUG_EXPOSE:
+				nug_clip(swin, e.x, e.y, e.x1, e.y1);
+				sdraw();
+				nug_clip_off();
+				break;
+			case NUG_CLOSED: swin = -1; break;
+			}
+			flush();
+			continue;
+		}
 		if (e.win != win)
 			continue;
-		if (dwin >= 0 && (e.type == NUG_DOWN || e.type == NUG_KEY)) {
+		if ((dwin >= 0 || swin >= 0) && (e.type == NUG_DOWN || e.type == NUG_KEY)) {
 			nug_beep();		/* (the dialog first) */
 			continue;
 		}
@@ -2169,8 +2543,10 @@ int main(int argc, char **argv)
 		case NUG_DRAG:
 			if (menu_t >= 0)
 				menu_track(e.x, e.y);
+			else if (sb_drag)
+				bar_drag(e.x, e.y);
 			else if (down)
-				tool_drag(e.x - CX, e.y - CY);
+				tool_drag(e.x - CX + vx, e.y - CY + vy);
 			break;
 		case NUG_UP:
 			if (menu_t >= 0) {
@@ -2179,9 +2555,10 @@ int main(int argc, char **argv)
 				/* (let go on its title: it stays open, till a click) */
 				break;
 			}
+			sb_drag = 0;
 			if (down) {
 				down = 0;
-				tool_up(e.x - CX, e.y - CY);
+				tool_up(e.x - CX + vx, e.y - CY + vy);
 			}
 			break;
 		case NUG_KEY:
@@ -2201,6 +2578,12 @@ int main(int argc, char **argv)
 			if (menu_t >= 0)
 				menu_open(menu_t);
 			nug_clip_off();
+			break;
+		case NUG_SIZE:			/* (resized: its picture white) */
+			ww = e.x;
+			wh = e.y;
+			layout();
+			draw_all();
 			break;
 		case NUG_CLOSED:
 			if (e.x == 1)		/* asked: unsaved changes? */
