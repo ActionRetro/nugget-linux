@@ -1492,3 +1492,26 @@ the Lisa's already).
 - The Apps menu lists the games too, so the older test scripts' picks
   moved (calc, two, nugedit, paint, clip, folders, appcache, appstale,
   everyday: each item where it is now, by name).
+
+### Facets (2026-12-02, tested in MAME)
+
+A match-three game in the Games folder (facets.c, 15.5 KB). An 8 x 8
+board; swap two gems side by side (a click on each, or a drag onto the
+neighbour) to line up three or more. They flash and go, those above fall
+a row at a time and new ones come in at the top, and what falls may make
+more: each chain step worth more. A swap that makes nothing is undone,
+with a beep. H (or Hint) flashes a move; with none left, the board is
+shuffled. N deals again, A plays itself (the hint's moves). Seven gems,
+told apart by shape and fill: a solid disc, triangle, cross and ring, a
+grey diamond and octagon, an outlined square, made from shape tests at
+the start (24 x 16 on the Lisa, 24 x 24 on the Plus). It draws on the
+screen itself (NUG_DIRECT), or through the desktop a step at a time
+(nug_sync).
+- Its text still goes through the desktop while it's leased, a moment
+  after its fills. Wiping the whole panel each move left it blank in
+  between, so each line is now drawn only when it changes (as Bricks'
+  status line).
+- The Apps menu and the Games folder gained an item, so test scripts' picks
+  moved again (games.script's folder clicks; the Apps menu below Eyes).
+- `test/facets.sh`: from the Games folder, a hint, then 40 s playing
+  itself (Score 300-510, a chain of 2).

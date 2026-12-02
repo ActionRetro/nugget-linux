@@ -31,7 +31,7 @@ move 56 8
 down
 move 60 100
 wait 400
-move 60 187
+move 60 203
 wait 400
 wait 1000
 up

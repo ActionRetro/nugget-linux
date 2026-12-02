@@ -1,0 +1,16 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 147 85
+dbl
+wait 10000
+move 219 85
+dbl
+wait 35000
+key h
+wait 4000
+key a
+wait 40000
+key a
+wait 5000

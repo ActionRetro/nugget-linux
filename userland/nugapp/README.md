@@ -31,7 +31,8 @@ app on the ProFile is run from a copy in the RAM disk, and the copy is
 deleted when the app quits. For complete examples, see `settings.c` (a
 small one), `scribble.c` (a paint program, with menus, dialogs, files
 and the clipboard), and the games: `doubles.c` and `landmine.c` (turn by
-turn), `solitaire.c` (dragging) and `bricks.c` (animation, below).
+turn), `solitaire.c` (dragging), `bricks.c` (animation, below) and
+`facets.c` (short animations between moves).
 
 ## How it works
 
@@ -162,8 +163,10 @@ In the Games folder: `doubles.c` (the Plus's built-in Doubles: on the Lisa
 it's an app, so it costs nothing until opened), `landmine.c` (Microwindows'
 Landmine, its rules made again in black and white), `solitaire.c`
 (Klondike, dealt one at a time, the suits drawn from their shapes at the
-start, so they're right on the Lisa's tall pixels too) and `bricks.c` (a
-ball, a paddle and a wall; A plays itself, F shows the frame rate).
+start, so they're right on the Lisa's tall pixels too), `bricks.c` (a
+ball, a paddle and a wall; A plays itself, F shows the frame rate) and
+`facets.c` (match three: swap two gems side by side to line up three or
+more; seven gems told apart by shape and fill; H a hint, A plays itself).
 
 ## The apps on the Lisa's ProFile
 

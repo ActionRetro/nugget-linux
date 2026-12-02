@@ -81,6 +81,7 @@ STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/NugEdit /t
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Doubles /userland/nugapp/doubles.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Solitaire /userland/nugapp/solitaire.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bricks /userland/nugapp/bricks.c
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Facets /userland/nugapp/facets.c
 # and FrogSurf, where its source is (it isn't public: desktop/frogsurf): an
 # app of its own on the ProFile, run from a copy in the RAM disk when opened
 # (nothing in RAM till then), on the SDK's part of Nano-X (nugnx.c),

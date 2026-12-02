@@ -274,6 +274,28 @@ def solitaire():
     return ic
 
 
+def facets():
+    # Facets: a cut gem -- its table, its crown's facets, its point
+    ic = Icon()
+    ic.line(9, 6, 22, 6)                # the table (the flat top)
+    ic.line(9, 6, 3, 13)                # the crown's sides
+    ic.line(22, 6, 28, 13)
+    ic.line(3, 13, 28, 13)              # the girdle
+    ic.line(3, 13, 15, 28)              # the pavilion, to the point
+    ic.line(28, 13, 15, 28)
+    ic.line(9, 6, 12, 13)               # facets
+    ic.line(15, 6, 12, 13)
+    ic.line(15, 6, 19, 13)
+    ic.line(22, 6, 19, 13)
+    ic.line(12, 13, 15, 28)
+    ic.line(19, 13, 15, 28)
+    for y in range(7, 13):              # the left facet shaded
+        for x in range(4, 12):
+            if (x + y) % 2 == 0 and x >= 9 - (y - 6) * 6 // 7 and x <= 9 + (y - 6) * 3 // 7:
+                ic.set(x, y)
+    return ic
+
+
 def bricks():
     # Bricks: a wall, a ball, a paddle
     ic = Icon()
@@ -449,7 +471,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks),
+    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets),
 ]
 
 
@@ -463,7 +485,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"),
 ]
 
 
