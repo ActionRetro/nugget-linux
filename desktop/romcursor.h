@@ -21,7 +21,8 @@
 static GR_CURSOR_ID rom_cursor(int id)
 {
 	const unsigned char *r = NUGGET_ROM_BASE, *map, *tl, *t, *e, *c;
-	const unsigned char *end = r + nugget_rom_size();
+	unsigned long size = nugget_rom_size();
+	const unsigned char *end = r + size;
 	unsigned long m, offset;
 	int i, j, nt;
 	GR_BITMAP ink[16], mask[16];
@@ -29,7 +30,7 @@ static GR_CURSOR_ID rom_cursor(int id)
 #define RD16(p)	((p)[0] << 8 | (p)[1])
 	m = (unsigned long)RD16(r + 0x1a) << 16 | RD16(r + 0x1c);
 	/* (the resource map proper: 4 bytes on from where the header says) */
-	if (m < 0x100 || m > (unsigned long)(end - r) - 36)
+	if (size < 36 || m < 0x100 || m > size - 36)
 		return 0;
 	map = r + m + 4;
 	if (RD16(map + 24) > end - map - 2)

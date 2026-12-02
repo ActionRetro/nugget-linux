@@ -3,6 +3,9 @@
 #   ./run.sh [seconds]
 set -e
 cd "$(dirname "$0")"
+if [ "${NUGGET_BUILD_LOCKED:-}" != 1 ]; then
+  exec python3 -I docker/with-build-lock.py bash ./run.sh "$@"
+fi
 SECS=${1:-30}
 docker run --rm -e ROOTFS -e MACPLUS_SCC_TC -e CROSS=m68k-macplus-uclinux-uclibc- -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v "$PWD/src":/src -v "$PWD":/out -v "$PWD/docker":/scripts \
   macplus-build bash -c 'mkdir -p /tmp/r/dev /tmp/r/proc /tmp/r/sbin; /scripts/kbuild.sh 2>&1 | grep -E "error|warning:" ; /scripts/mkimage.sh ${ROOTFS:-/tmp/r} /out/image.bin' 

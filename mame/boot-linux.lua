@@ -8,6 +8,7 @@ local image = os.getenv("MACPLUS_IMAGE") or "image.bin"
 local boot_at = tonumber(os.getenv("MACPLUS_BOOT_AT") or "3")
 local load_addr = 0x1000
 local done = false
+local before_kernel_jump = ...
 
 local function load_and_go()
 	local f = assert(io.open(image, "rb"))
@@ -28,6 +29,7 @@ local function load_and_go()
 		i = i + 1
 	end
 
+	if before_kernel_jump then before_kernel_jump(mem) end
 	cpu.state["SR"].value = 0x2700
 	cpu.state["PC"].value = load_addr
 	print(string.format("[boot-linux] loaded %d bytes at 0x%x, jumping", n, load_addr))

@@ -8,7 +8,8 @@ small desktop with a mashup of Mac, Lisa and NeXT styling.
 
 The original Macintosh Classic is also supported in MAME's `macclasc`
 machine with 4 MB of RAM. It uses ADB input and the SuperDrive's 800K GCR
-mode. The Classic desktop set includes serial SLIP.
+mode. Both desktop sets include serial SLIP and the Asante EN/SC SCSI
+Ethernet driver.
 
 ![Nugget Linux](nugget-penguin.png)
 
@@ -116,8 +117,9 @@ sends Alt. Build the desktop with `./make-floppy.sh classic-mame set`. Boot
 `floppy/linux-classic-mame-set.dsk`, insert `linux-classic-mame-set-2.dsk`
 in the same drive when prompted, and type `desktop` at the shell.
 
-The headless smoke test checks for the serial shell prompt after a cold boot.
-It can also inject the raw kernel and ROMfs for debugging.
+The headless smoke test checks the Classic kernel banner and runs a shell
+command through the emulated ADB keyboard. It can also inject the raw
+kernel and ROMfs for debugging.
 
 ```sh
 mame/classic-test.sh
@@ -126,9 +128,24 @@ MACPLUS_DISK2="$PWD/floppy/linux-classic-mame-set-2.dsk" \
   mame/classic-test.sh floppy floppy/linux-classic-mame-set.dsk 420
 ```
 
-Classic builds target the emulator. Physical Classic timing and CRT brightness,
-1.44 MB MFM access, and Asante SCSI Ethernet still need Classic support or
-hardware validation.
+### Asante EN/SC in MAME
+
+Build `./make-floppy.sh mame set` for the Plus and
+`./make-floppy.sh classic-mame set` for the Classic. Then run:
+
+```sh
+bash mame/ensc-test.sh macplus
+bash mame/ensc-test.sh macclasc
+```
+
+Stock MAME has no EN/SC device. These tests model the SCSI controller and
+adapter at their memory-mapped interface so the real guest driver can
+probe the adapter, configure `eth0`, resolve ARP and exchange ICMP packets
+with a peer inside the emulator. Serial SLIP remains available for host
+networking in stock MAME.
+
+Physical Classic timing, CRT brightness and EN/SC still need hardware
+validation. The Classic floppy driver supports GCR disks.
 
 ## Where things are
 

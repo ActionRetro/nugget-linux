@@ -15,6 +15,9 @@
 # what puts it on two disks. SPLIT=<bytes> caps disk 1, to test the swap.
 set -e
 cd "$(dirname "$0")"
+if [ "${NUGGET_BUILD_LOCKED:-}" != 1 ]; then
+  exec python3 -I docker/with-build-lock.py bash ./make-floppy.sh "$@"
+fi
 TARGET=${1:-plus}
 BOARD=macplus
 case $TARGET in
@@ -34,7 +37,9 @@ IMAGE=image.bin
 [ "$BOARD" = macplus ] || IMAGE=image-$TARGET${NET:+-set}.bin
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
+VOLS=(-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work
+  -v "$PWD/src:/src" -v "$PWD:/out" -v "$PWD/docker:/scripts" -v "$PWD/floppy:/floppy"
+  -v "$PWD/userland:/userland" -v "$PWD/desktop:/desktop" -v "$PWD/hfs:/hfs")
 
 # The Nugget Linux banner at the top of the boot messages (edit asciilogo.txt;
 # the userland build installs it too, for the console above the shell)
@@ -42,18 +47,19 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e BOARD="$BOARD" -e IMAGE="$IMAGE" -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e BOARD="$BOARD" -e IMAGE="$IMAGE" -e MACPLUS_SCC_TC=$TC -e NET=$NET -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} "${VOLS[@]}" macplus-build bash -c '
   set -eo pipefail
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   /userland/build-userland.sh >/tmp/userland.log 2>&1 || { tail -80 /tmp/userland.log; exit 1; }
   grep -E "per-process|rootfs|WARNING" /tmp/userland.log
   /scripts/kbuild.sh >/tmp/kernel.log 2>&1 || { tail -80 /tmp/kernel.log; exit 1; }
-  W=/home/build/work
+  ROOT=/home/build/work/rootfs
+  if [ "$BOARD" = macclassic ]; then ROOT=$ROOT-macclassic; fi
   if [ -n "$NET" ]; then
-    /scripts/mkimage.sh "$W/rootfs-desktop" "/out/$IMAGE"
+    /scripts/mkimage.sh "$ROOT-desktop" "/out/$IMAGE"
     /floppy/build.sh "desktop=/out/$IMAGE"
   else
-    /scripts/mkimage.sh "$W/rootfs" "/out/$IMAGE"
+    /scripts/mkimage.sh "$ROOT" "/out/$IMAGE"
     /floppy/build.sh "base=/out/$IMAGE"
   fi'
 cd floppy
@@ -63,7 +69,7 @@ else
   STREAMS="--stream base,,build/stream-base.bin"
 fi
 # bootblock-header.bin: the first 138 bytes of a Mac OS boot floppy's boot blocks
-$PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
+"$PY" -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
   $STREAMS --out $NAME.dsk ${SPLIT:+--split $SPLIT}
 shopt -s nullglob
 FILES=("$NAME.dsk" "$NAME.image" "$NAME"-2*.dsk "$NAME"-2*.image)

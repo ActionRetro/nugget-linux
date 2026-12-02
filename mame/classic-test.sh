@@ -24,13 +24,17 @@ if [ "$mode" = floppy ]; then set -- -flop1 "$image" "$@"; fi
 state=$(mktemp -d)
 trap 'rm -rf "$state"' EXIT
 export MACPLUS_CONSOLE="$state/console"
+export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-dummy}
+export SDL_AUDIODRIVER=${SDL_AUDIODRIVER:-dummy}
 mame macclasc -rompath "${MAME_ROMPATH:-mame/roms}" -ramsize 4M \
   -video none -sound none -nothrottle -seconds_to_run "$seconds" \
   -cfg_directory "$state/cfg" -nvram_directory "$state/nvram" \
   -snapshot_directory "$state/snap" -autoboot_script mame/classic-test.lua \
   "$@"
-tr -d '\r' < "$MACPLUS_CONSOLE"
-grep -q 'press Enter for a shell' "$MACPLUS_CONSOLE" || {
-  echo "Classic did not reach the serial shell" >&2
+tr -d '\r' < "$MACPLUS_CONSOLE" > "$state/output"
+cat "$state/output"
+grep -Fqx 'Apple Macintosh Classic, 68000 without MMU' "$state/output" &&
+  grep -Fqx 'nugget-adb-shell-ok' "$state/output" || {
+  echo "Classic did not run the shell command entered through ADB" >&2
   exit 1
 }

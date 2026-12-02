@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0
+#include "nugget_rom.h"
+
 /*
  * Macintosh Plus and Classic floppy loader, stage 2.
  *
@@ -399,7 +401,8 @@ void stage2_main(void)
 	}
 
 	/* Both ROMs share this address, but the kernels use different VIA pins. */
-	if ((*(volatile u16 *)0x400008 == 0x0276) != NUGGET_TARGET_CLASSIC) {
+	if (nugget_rom_model(NUGGET_ROM_BASE) !=
+	    (NUGGET_TARGET_CLASSIC ? NUGGET_ROM_CLASSIC : NUGGET_ROM_PLUS)) {
 		message("WRONG MACINTOSH MODEL");
 		halt_with(0xF0);
 	}

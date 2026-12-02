@@ -25,7 +25,7 @@ echo "boot.bin: $(stat -c %s boot.bin) bytes (max $((1024 - 0x8A)))"
 
 ${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
   -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
-  -D__KERNEL__ -DNUGGET_TARGET_CLASSIC=$CLASSIC \
+  -D__KERNEL__ -DNUGGET_TARGET_CLASSIC=$CLASSIC -I/out \
   -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \
   -I$K/include/uapi -I$K/arch/m68k/include/uapi -I$KO/arch/m68k/include/generated/uapi \
   -include $K/include/linux/compiler-version.h -include $K/include/linux/kconfig.h \

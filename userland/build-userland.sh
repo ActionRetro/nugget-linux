@@ -9,8 +9,12 @@ U=/userland
 W=/home/build/work
 SFX=${NET:+-net}
 BOARD=${BOARD:-macplus}
+ROOT=$W/rootfs
 case "$BOARD" in
-  macclassic) WELCOME='Nugget Linux on the Macintosh Classic. Command = Ctrl, Option = Alt.' ;;
+  macclassic)
+    ROOT=$ROOT-macclassic
+    WELCOME='Nugget Linux on the Macintosh Classic. Command = Ctrl, Option = Alt.'
+    ;;
   *) WELCOME='Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.' ;;
 esac
 FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
@@ -35,7 +39,7 @@ per=$($FLTHDR busybox_unstripped | awk '/Data Start/{ds=strtonum($3)} /BSS End/{
 echo "busybox per-process RAM: $per bytes (data + bss + stack)"
 [ "$per" -le 31744 ] || echo "WARNING: busybox needs a 64 KB block per process now ($per bytes)"
 
-R=$W/rootfs$SFX
+R=$ROOT$SFX
 rm -rf $R && mkdir -p $R/{bin,sbin,etc,proc,dev,root,tmp}
 cp busybox_unstripped $R/bin/busybox
 while read -r p; do
@@ -115,7 +119,7 @@ echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 if [ -n "$NET" ]; then
   /hfs/build-hfs.sh $R		# Mac (HFS) disks: hmount, hls, hcopy ...
   echo net > $R/etc/disk2
-  D=$W/rootfs-desktop
+  D=$ROOT-desktop
   rm -rf $D && cp -a $R $D
   # the root is held in RAM: the file manager has HFS built in, so the
   # desktop disk goes without the command-line HFS tools (111 KB)

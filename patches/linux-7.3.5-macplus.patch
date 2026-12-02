@@ -30,10 +30,10 @@ index 000000000..767c8fbb5
 +obj-$(CONFIG_MACPLUS_ENSC) += ensc.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..5a0d51756
+index 000000000..7af7c79ed
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,449 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Compact Macintosh board setup: timer, early console, reset.
@@ -122,14 +122,15 @@ index 000000000..5a0d51756
 +	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
 +		macplus_prof_sample();
 +	if (ifr & VIA_INT_CA1) {
-+		if (IS_ENABLED(CONFIG_MACCLASSIC) && IS_ENABLED(CONFIG_ADB_MACII)) {
++		if (IS_ENABLED(CONFIG_MACCLASSIC)) {
 +			VIA_IFR = VIA_INT_CA1;
-+			macclassic_adb_vbl();
++			if (IS_ENABLED(CONFIG_ADB_MACII))
++				macclassic_adb_vbl();
 +		} else if (IS_ENABLED(CONFIG_MACPLUS_MOUSE)) {
 +			macplus_mouse_vbl();	/* clears the flag */
-+			if (macplus_vbl_hook)
-+				macplus_vbl_hook();
 +		}
++		if (macplus_vbl_hook)
++			macplus_vbl_hook();
 +	}
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
@@ -154,6 +155,8 @@ index 000000000..5a0d51756
 +		pr_err("Mac Plus: cannot get VIA interrupt: %d\n", ret);
 +
 +	VIA_IER = VIA_IER_SET | VIA_INT_T1;
++	if (IS_ENABLED(CONFIG_MACCLASSIC) && IS_ENABLED(CONFIG_MACPLUS_ENSC))
++		VIA_IER = VIA_IER_SET | VIA_INT_CA1;
 +}
 +
 +static void macplus_early_write(struct console *co, const char *s,
@@ -698,13 +701,13 @@ index 000000000..dbdc48290
 +}
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..1ad4cb45a
+index 000000000..d23fc3fd1
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,925 @@
+@@ -0,0 +1,931 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
-+ * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
++ * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus and Classic.
 + *
 + * The EN/SC is a National DP8390 (the NE2000's chip) with 32 KB of buffer
 + * memory behind a target-only SCSI interface: the host reads and writes
@@ -744,12 +747,18 @@ index 000000000..1ad4cb45a
 + * here, its register names would clash with the 8390's) */
 +extern void (*macplus_vbl_hook)(void);
 +
-+/* ---- the NCR 5380 (reads at 0x580000 + 16n, writes one byte up) ---- */
++/*
++ * Both boards space the NCR 5380 registers 16 bytes apart. The Classic
++ * uses the upper byte lane and selects input data (register 6) for
++ * pseudo-DMA reads. The Plus uses its original odd write addresses and
++ * DACK alias. Poll DRQ before each byte on both boards.
++ */
 +
++#define SCSI_WRITE_LANE	(IS_ENABLED(CONFIG_MACCLASSIC) ? 0 : 1)
 +#define S_RD(r)		(*(volatile u8 *)(0x580000 + ((r) << 4)))
-+#define S_WR(r)		(*(volatile u8 *)(0x580001 + ((r) << 4)))
-+#define DACK_RD		(*(volatile u8 *)0x580200)	/* pseudo-DMA */
-+#define DACK_WR		(*(volatile u8 *)0x580201)
++#define S_WR(r)		(*(volatile u8 *)(0x580000 + ((r) << 4) + SCSI_WRITE_LANE))
++#define DACK_RD		(*(volatile u8 *)(IS_ENABLED(CONFIG_MACCLASSIC) ? 0x580260 : 0x580200))
++#define DACK_WR		(*(volatile u8 *)(0x580200 + SCSI_WRITE_LANE))
 +
 +/* registers: reads */
 +#define R_CSD	0	/* current SCSI data */
@@ -4254,7 +4263,7 @@ index 11835eb59..545b7b833 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..069bc9abd 100644
+index cff990c31..f69d980bb 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
 @@ -3,6 +3,70 @@ comment "Machine Types"
@@ -4318,10 +4327,10 @@ index cff990c31..069bc9abd 100644
 +
 +config MACPLUS_ENSC
 +	bool "Asante EN/SC SCSI Ethernet adapter"
-+	depends on MACPLUS && NET
++	depends on MAC68K_COMPACT && NET
 +	help
 +	  The Asante EN/SC: a DP8390 Ethernet chip behind a SCSI interface,
-+	  driven through the Mac Plus's NCR 5380 directly (no SCSI layer),
++	  driven through the compact Macintosh NCR 5380 (no SCSI layer),
 +	  polled (it has no interrupt). Found at boot by its identity in
 +	  block 0; it's eth0.
 +
@@ -4353,13 +4362,6 @@ index 000000000..891d8a4b3
 +CONFIG_ADB=y
 +CONFIG_ADB_MACII=y
 +CONFIG_INPUT_ADBHID=y
-diff --git a/arch/m68k/configs/macclassic_net.config b/arch/m68k/configs/macclassic_net.config
-new file mode 100644
-index 000000000..f529fcc74
---- /dev/null
-+++ b/arch/m68k/configs/macclassic_net.config
-@@ -0,0 +1 @@
-+# CONFIG_MACPLUS_ENSC is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..9e3b330cb
@@ -4609,10 +4611,10 @@ index 3799a2481..1d69a9558 100644
  #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..3d27ebad7
+index 000000000..ccb1b579c
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -4726,6 +4728,7 @@ index 000000000..3d27ebad7
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
 +void macplus_kbd_interrupt(void);
 +void macclassic_adb_interrupt(void);
++void macclassic_adb_hid_ready(bool ready);
 +void macclassic_adb_vbl(void);
 +extern void (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7 */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
@@ -5264,10 +5267,20 @@ index d00e713c1..080fb9ba2 100644
  	  Centris 650.
  
 diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
-index 6155da580..f431b2be2 100644
+index 6155da580..422152da0 100644
 --- a/drivers/macintosh/adbhid.c
 +++ b/drivers/macintosh/adbhid.c
-@@ -796,6 +796,12 @@ adbhid_input_register(int id, int default_id, int original_handler_id,
+@@ -46,6 +46,9 @@
+ #include <linux/pmu.h>
+ 
+ #include <asm/machdep.h>
++#ifdef CONFIG_MACCLASSIC
++#include <asm/macplus.h>
++#endif
+ #ifdef CONFIG_PPC_PMAC
+ #include <asm/backlight.h>
+ #include <asm/pmac_feature.h>
+@@ -796,6 +799,12 @@ adbhid_input_register(int id, int default_id, int original_handler_id,
  			goto fail;
  		}
  
@@ -5280,7 +5293,28 @@ index 6155da580..f431b2be2 100644
  		sprintf(hid->name, "ADB keyboard");
  
  		switch (original_handler_id) {
-@@ -1250,7 +1256,7 @@ init_ms_a3(int id)
+@@ -953,6 +962,10 @@ adbhid_probe(void)
+ 	int i, default_id, org_handler_id, cur_handler_id;
+ 	u16 reg = 0;
+ 
++#if defined(CONFIG_MACCLASSIC) && defined(CONFIG_ADB_MACII)
++		macclassic_adb_hid_ready(false);
++#endif
++
+ 	adb_register(ADB_MOUSE, 0, &mouse_ids, adbhid_mouse_input);
+ 	adb_register(ADB_KEYBOARD, 0, &keyboard_ids, adbhid_keyboard_input);
+ 	adb_register(ADB_MISC, 0, &buttons_ids, adbhid_buttons_input);
+@@ -1079,6 +1092,9 @@ adbhid_probe(void)
+ 					       cur_handler_id, mouse_kind);
+ 	}
+ 	adbhid_input_devcleanup(reg);
++#if defined(CONFIG_MACCLASSIC) && defined(CONFIG_ADB_MACII)
++	macclassic_adb_hid_ready(true);
++#endif
+ }
+ 
+ static void 
+@@ -1250,7 +1266,7 @@ init_ms_a3(int id)
  
  static int __init adbhid_init(void)
  {
@@ -5290,11 +5324,14 @@ index 6155da580..f431b2be2 100644
  		return 0;
  #endif
 diff --git a/drivers/macintosh/via-macii.c b/drivers/macintosh/via-macii.c
-index b6ddf1d47..df9842023 100644
+index b6ddf1d47..708175f53 100644
 --- a/drivers/macintosh/via-macii.c
 +++ b/drivers/macintosh/via-macii.c
-@@ -30,9 +30,13 @@
+@@ -28,11 +28,16 @@
+ #include <linux/kernel.h>
+ #include <linux/delay.h>
  #include <linux/adb.h>
++#include <linux/export.h>
  #include <linux/interrupt.h>
  #include <linux/init.h>
 +#ifdef CONFIG_MACCLASSIC
@@ -5307,7 +5344,14 @@ index b6ddf1d47..df9842023 100644
  
  static volatile unsigned char *via;
  
-@@ -128,10 +132,14 @@ static unsigned int autopoll_devs;  /* bits set are device addresses to poll */
+@@ -124,14 +129,21 @@ static u8 last_cmd;              /* the most recent command byte transmitted */
+ static u8 last_talk_cmd;    /* the most recent Talk command byte transmitted */
+ static u8 last_poll_cmd; /* the most recent Talk R0 command byte transmitted */
+ static unsigned int autopoll_devs;  /* bits set are device addresses to poll */
++#ifdef CONFIG_MACCLASSIC
++static bool hid_ready = !IS_ENABLED(CONFIG_INPUT_ADBHID);
++#endif
+ 
  /* Check for MacII style ADB */
  static int macii_probe(void)
  {
@@ -5322,13 +5366,14 @@ index b6ddf1d47..df9842023 100644
  
  	pr_info("adb: Mac II ADB Driver v1.0 for Unified ADB\n");
  	return 0;
-@@ -146,12 +154,17 @@ static int macii_init(void)
+@@ -146,12 +158,18 @@ static int macii_init(void)
  	if (err)
  		return err;
  
 +#ifdef CONFIG_MACCLASSIC
 +	macii_state = idle;
-+	via[IER] = IER_SET | SR_INT;
++	via[IFR] = VIA_INT_CA1;
++	via[IER] = IER_SET | SR_INT | VIA_INT_CA1;
 +#else
  	err = request_irq(IRQ_MAC_ADB, macii_interrupt, 0, "ADB",
  			  macii_interrupt);
@@ -5340,7 +5385,7 @@ index b6ddf1d47..df9842023 100644
  	return 0;
  }
  
-@@ -196,7 +209,8 @@ static void macii_queue_poll(void)
+@@ -196,7 +214,8 @@ static void macii_queue_poll(void)
  	 * Try polling the next higher address.
  	 */
  	poll_addr = (last_poll_cmd & ADDR_MASK) >> 4;
@@ -5350,7 +5395,7 @@ index b6ddf1d47..df9842023 100644
  	    !(autopoll_devs & (1 << poll_addr))) {
  		unsigned int higher_devs;
  
-@@ -210,7 +224,7 @@ static void macii_queue_poll(void)
+@@ -210,7 +229,7 @@ static void macii_queue_poll(void)
  	/* No need to repeat this Talk command. The transceiver will do that
  	 * as long as it is idle.
  	 */
@@ -5359,15 +5404,11 @@ index b6ddf1d47..df9842023 100644
  		return;
  
  	adb_request(&req, NULL, ADBREQ_NOSEND, 1, poll_command);
-@@ -286,17 +300,44 @@ static int macii_autopoll(int devs)
+@@ -286,17 +305,46 @@ static int macii_autopoll(int devs)
  	/* bit 1 == device 1, and so on. */
  	autopoll_devs = (unsigned int)devs & 0xFFFE;
  
-+
-+#ifdef CONFIG_MACCLASSIC
-+	via[IFR] = VIA_INT_CA1;
-+	via[IER] = (autopoll_devs ? IER_SET : IER_CLR) | VIA_INT_CA1;
-+#else
++#ifndef CONFIG_MACCLASSIC
  	if (!current_req) {
  		macii_queue_poll();
  		if (current_req && macii_state == idle)
@@ -5381,6 +5422,12 @@ index b6ddf1d47..df9842023 100644
  }
  
 +#ifdef CONFIG_MACCLASSIC
++void macclassic_adb_hid_ready(bool ready)
++{
++	WRITE_ONCE(hid_ready, ready);
++}
++EXPORT_SYMBOL_GPL(macclassic_adb_hid_ready);
++
 +/* The compact Mac's VIA dispatcher has no separate IRQ for the shift register. */
 +void macclassic_adb_interrupt(void)
 +{
@@ -5393,7 +5440,7 @@ index b6ddf1d47..df9842023 100644
 + */
 +void macclassic_adb_vbl(void)
 +{
-+	if (macii_state != idle || current_req)
++	if (!READ_ONCE(hid_ready) || macii_state != idle || current_req)
 +		return;
 +	macii_queue_poll();
 +	if (current_req)
@@ -5404,7 +5451,18 @@ index b6ddf1d47..df9842023 100644
  /* Prod the chip without interrupts */
  static void macii_poll(void)
  {
-@@ -541,7 +582,7 @@ static irqreturn_t macii_interrupt(int irq, void *arg)
+@@ -520,6 +568,10 @@ static irqreturn_t macii_interrupt(int irq, void *arg)
+ 						(*req->done)(req);
+ 				} else if (reply_len && autopoll_devs &&
+ 					   reply_buf[0] == last_poll_cmd) {
++#ifdef CONFIG_MACCLASSIC
++					if (!READ_ONCE(hid_ready))
++						break;
++#endif
+ 					adb_input(reply_buf, reply_len, 1);
+ 				}
+ 				break;
+@@ -541,7 +593,7 @@ static irqreturn_t macii_interrupt(int irq, void *arg)
  	}
  
  	if (macii_state == idle) {

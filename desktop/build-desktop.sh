@@ -18,7 +18,7 @@ FROG=; [ -n "$NET" ] && [ -f /desktop/frogsurf/nxfrogsurf.c ] && FROG=1
 [ -n "$FROG" ] && mkdir -p $S/demos/nanox/frogsurf && cp /desktop/frogsurf/*.[ch] $S/demos/nanox/frogsurf/
 cp /hfs/fsave.c /hfs/fsave.h /hfs/floppysaver.c $S/demos/nanox/	# Floppy Saver (app, command)
 cp /desktop/mwconfig.nugget $S/include/
-cp /desktop/nugget_rom.h $S/include/
+cp /out/nugget_rom.h $S/include/
 # the cursor the kernel draws, shared with the server (engine/devmouse.c)
 cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
 # (desktop/microwindows has our changes in place; microwindows.patch records them)
@@ -27,7 +27,13 @@ cp /src/linux/arch/m68k/include/asm/macplus_cursor.h $S/include/
 # is held in RAM); Landmine there instead without FrogSurf's source
 MULTI="eyes nxcalc nugedit nxterm nxdoubles nugmon network settings about nuginstall wallpaper"
 if [ -n "$FROG" ]; then MULTI="$MULTI frogsurf"; else MULTI="$MULTI nxmine"; fi
-make -s -C $S -f Makefile.nugget -j$(nproc) CROSS=$CROSS FLTHDR=$FLTHDR MULTI="$MULTI" 2>&1 | grep -E "error|warning: implicit|undefined" || true
+make -s -C "$S" -f Makefile.nugget -j"$(nproc)" CROSS="$CROSS" FLTHDR="$FLTHDR" MULTI="$MULTI"
+for b in nano-X nxapps nxfiles; do
+  if [ ! -s "$S/bin/$b" ] || [ ! -x "$S/bin/$b" ]; then
+    echo "Desktop build did not produce $b" >&2
+    exit 1
+  fi
+done
 for b in $S/bin/*; do
   [ -f "$b" ] && [ "${b%.gdb}" = "$b" ] || continue
   install -m 755 $b $R/bin/

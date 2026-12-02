@@ -32,7 +32,9 @@ static int nlines;
 static void info(void)
 {
 	char line[96], rel[32] = "?", mem[24] = "", up[48];
-	const char *model = nugget_rom_is_classic() ? "Classic" : "Plus";
+	enum nugget_rom_model rom = nugget_rom_model(NUGGET_ROM_BASE);
+	const char *model = rom == NUGGET_ROM_CLASSIC ? " Classic" :
+			    rom == NUGGET_ROM_PLUS ? " Plus" : "";
 	long total = 0, avail = 0, secs = 0, ram = 0;
 	struct utsname u;
 	FILE *f;
@@ -70,10 +72,10 @@ static void info(void)
 	else
 		snprintf(up, sizeof(up), "%ld hour%s, %ld minute%s", secs / 3600,
 			 secs < 7200 ? "" : "s", secs / 60 % 60, secs / 60 % 60 == 1 ? "" : "s");
-	snprintf(lines[0], 64, "Nugget Linux on the Macintosh %s", model);
+	snprintf(lines[0], 64, "Nugget Linux on the Macintosh%s", model);
 	snprintf(lines[1], 64, "Developed by Sean Malseed (Action Retro)");
 	lines[2][0] = 0;
-	snprintf(lines[3], 64, "Computer: Macintosh %s, Motorola 68000 at 7.83 MHz", model);
+	snprintf(lines[3], 64, "Computer: Macintosh%s, Motorola 68000 at 7.83 MHz", model);
 	snprintf(lines[4], 64, "Screen: 512 x 342, black and white");
 	snprintf(lines[5], 64, "Memory: %s%ld KB for programs, %ld KB free", mem, total, avail);
 	snprintf(lines[6], 64, "System: Linux %s without an MMU, Nano-X, BusyBox", rel);

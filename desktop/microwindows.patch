@@ -1778,7 +1778,7 @@ index 818c99e..9f8b161 100644
  	NULL,		/* BlitCopyRGBA8888*/
  	NULL,		/* BlitSrcOverRGBA8888*/
 diff --git a/src/drivers/genfont.c b/src/drivers/genfont.c
-index c2e630b..9ed32d9 100644
+index c2e630b..e0bf0c6 100644
 --- a/src/drivers/genfont.c
 +++ b/src/drivers/genfont.c
 @@ -12,6 +12,7 @@
@@ -1829,7 +1829,7 @@ index c2e630b..9ed32d9 100644
 +	int nt, i, j;
 +
 +	/* (the map proper starts 4 bytes on: its offsets count from there) */
-+	if (m < 0x100 || m > rom_size - 36)
++	if (rom_size < 36 || m < 0x100 || m > rom_size - 36)
 +		return NULL;
 +	map = r + m + 4;
 +	tl = map + rd16(map + 24);		/* the type list */

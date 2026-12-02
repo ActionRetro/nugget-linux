@@ -30,6 +30,7 @@ __pycache__/
 /image.bin
 /image-*.bin
 /floppy/build/
+/.build.lock
 /floppy/boot.bin
 /floppy/bb-test.bin
 /floppy/stage2.map
