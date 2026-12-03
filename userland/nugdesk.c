@@ -426,6 +426,42 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 		}
 		return;
 	}
+	/* (all of it inside the clip: its rows straight, a word shifted once
+	 * and put in its three bytes, without put_bits' checks a word -- an
+	 * icon's mask and picture, two of these, were each 64 calls) */
+	if (x >= clip.x0 && x + w <= clip.x1 && y >= clip.y0 && y + h <= clip.y1 &&
+	    x >= 0 && y >= 0 && x + w <= surf_w) {
+		int sh = x & 7;
+		u8 *row = fb + y * stride + (x >> 3);
+
+		for (r = 0; r < h; r++, row += stride) {
+			const u16 *src = bits + r * words;
+			u8 *p = row;
+
+			for (c = 0; c < words; c++, p += 2) {
+				int n = w - 16 * c;
+				unsigned int vv = ((unsigned int)src[c] << 8) >> sh;
+				unsigned int mm = (((n >= 16 ? 0xffffu : (0xffffu << (16 - n)) & 0xffff) << 8)) >> sh;
+				int b;
+
+				if (how != P_COPY)
+					mm &= vv;
+				for (b = 0; b < 3; b++) {
+					u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b);
+
+					if (!bm)
+						continue;
+					switch (how) {
+					case P_COPY: p[b] = (p[b] & ~bm) | (bv & bm); break;
+					case P_SET: p[b] |= bm; break;
+					case P_CLR: p[b] &= ~bm; break;
+					case P_XOR: p[b] ^= bm; break;
+					}
+				}
+			}
+		}
+		return;
+	}
 	for (r = 0; r < h; r++)
 		for (c = 0; c < words; c++)
 			put_bits(x + 16 * c, y + r, bits[r * words + c], min(16, w - 16 * c), how);
@@ -852,7 +888,8 @@ static int ptr_on;
 static u8 under[16][3];
 static u8 under_m[16][3];		/* (its bits we drew: not those over a leased
 					 * window, which its app draws) */
-static int under_x, under_y;
+static int under_x, under_y;	/* (under_x: its byte's, by 8) */
+static int under_px;			/* (its x, to the pixel, as drawn) */
 
 #ifndef MACPLUS
 static void scr_touch(struct rect r);	/* (a leased window's: taken back first) */
@@ -911,38 +948,71 @@ static void ptr_show(void)
 		return;
 	}
 #endif
-	if (ptr_on && (under_x != (x & ~7) || under_y != y))
-		ptr_hide_r0(R(0, 0, SW, SH));
 #ifndef MACPLUS
 	if (ptr_leased()) {		/* (over a window that draws itself: hidden) */
 		ptr_hide_r0(R(0, 0, SW, SH));
 		return;
 	}
 #endif
-	if (ptr_on)
+	/*
+	 * Where it is already (to the pixel: kept by the byte, a move of less
+	 * than 8 across wasn't seen, and it went in jumps of 8), nothing to do.
+	 * Else moved in one pass down the screen, as the Plus's kernel does:
+	 * on each row the old one's pixels put back, then the new one's drawn
+	 * -- taken off whole and drawn again, it was off the screen between,
+	 * and the screen showed it flicker and lag.
+	 */
+	if (ptr_on && under_px == x && under_y == y)
 		return;
-	under_x = x & ~7;
-	under_y = y;
-	for (row = 0; row < 16; row++) {
-		unsigned int m = (unsigned int)arrow_mask[row] << 8 >> (x & 7);
-		unsigned int v = (unsigned int)arrow_ink[row] << 8 >> (x & 7);
+	{
+		int old = ptr_on, ox = under_x, oy = under_y;
+		int top = old && oy < y ? oy : y, bot = (old && oy > y ? oy : y) + 16;
+		u8 nu[16][3], nm[16][3];
 
-		for (b = 0; b < 3; b++) {
-			int yy = y + row, bx = (x >> 3) + b;
-			u8 *p, bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
+		memset(nm, 0, sizeof(nm));
+		for (row = top; row < bot; row++) {
+			int r;
 
-			under_m[row][b] = 0;
-			if (yy < 0 || yy >= SH || bx < 0 || bx >= STRIDE)
+			if (row < 0 || row >= SH)
 				continue;
+			r = row - oy;
+			if (old && r >= 0 && r < 16)
+				for (b = 0; b < 3; b++) {
+					int bx = (ox >> 3) + b;
+
+					if (bx >= 0 && bx < STRIDE && under_m[r][b]) {
+						u8 *p = fb + row * STRIDE + bx;
+
+						*p = (*p & ~under_m[r][b]) | (under[r][b] & under_m[r][b]);
+					}
+				}
+			r = row - y;
+			if (r >= 0 && r < 16) {
+				unsigned int m = (unsigned int)arrow_mask[r] << 8 >> (x & 7);
+				unsigned int v = (unsigned int)arrow_ink[r] << 8 >> (x & 7);
+
+				for (b = 0; b < 3; b++) {
+					int bx = (x >> 3) + b;
+					u8 *p, bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
+
+					if (bx < 0 || bx >= STRIDE)
+						continue;
 #ifndef MACPLUS
-			bm &= ~ptr_lease_bits(yy, bx);	/* (over a leased window: its app's) */
+					bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
 #endif
-			p = fb + yy * STRIDE + bx;
-			under[row][b] = *p;
-			under_m[row][b] = bm;
-			*p = (*p & ~bm) | (bv & bm);
+					p = fb + row * STRIDE + bx;
+					nu[r][b] = *p;
+					nm[r][b] = bm;
+					*p = (*p & ~bm) | (bv & bm);
+				}
+			}
 		}
+		memcpy(under, nu, sizeof(under));
+		memcpy(under_m, nm, sizeof(under_m));
 	}
+	under_x = x & ~7;
+	under_px = x;
+	under_y = y;
 	ptr_on = 1;
 }
 
@@ -15335,6 +15405,7 @@ int main(int argc, char **argv)
 					pointer_to(x, y, mbuf[0] & 1);
 				}
 			}
+			ptr_show();	/* (at once: not after the rest of the loop) */
 		}
 		for (i = 0; n > 0 && i < NWATCH; i++)
 			if (watch[i].read && FD_ISSET(watch[i].fd, &rd))

@@ -1884,3 +1884,29 @@ called through wrappers (lisa_mmu_get and the rest).
   goes through.
 - fetch (the Lisa): "Lisa MMU" in its OS line while user programs run in
   context 1 (its own stack is a window's, from $200000), else "no MMU".
+- The same for what isn't a plain copy: the desktop's blit (an icon is a
+  mask and a picture, each 64 put_bits calls, each checking the clip and
+  building masks) and the SDK's direct nug_bits, when all of it is inside
+  the clip or the window, go a row at a time, a word shifted once and put
+  in its three bytes. Checked against shots of the build before:
+  test/folders.sh identical in all 17 (the desktop, folder windows, their
+  icons); test/games.sh identical where nothing's moving (Facets' gems),
+  the rest caught at other moments (drawing is quicker), the cards' suits
+  as they should be.
+
+### The pointer smoother (2026-12-03)
+
+The pointer moved choppily, the outline of a window dragged smoothly:
+- It was kept by its byte (under_x, by 8): a move of less than 8 pixels
+  across, on the same row, wasn't seen as a move, so it went across in
+  jumps of 8. Now its x is kept to the pixel (under_px).
+- It was taken off whole, then drawn again: off the screen between, which
+  the screen showed as flicker and lag. Now it moves in one pass down the
+  screen, as the Plus's kernel cursor does (mpc_place): each row the old
+  one's pixels put back, then the new one's drawn (and saved).
+- It's drawn as soon as the mouse's bytes are read, not after the rest of
+  the loop (the apps' messages, the terminals, the ticks).
+Tested in MAME (its script moves the pointer, not the mouse): moves of a
+pixel across and down over the desktop and a window, nothing left behind.
+(A script is read 2 KB at most: a longer one stops there.) The Plus's
+disks still build (the base disk's 2048 bytes free: no desktop on it).

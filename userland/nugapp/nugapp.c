@@ -805,6 +805,41 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 				       (const unsigned char *)(bits + r * words), w >> 3);
 			return;
 		}
+		/* any other all inside: its rows straight, a word shifted once,
+		 * without the checks for the window's edge below (a game's
+		 * pieces, a mask and a picture each) */
+		if (x >= 0 && y >= 0 && x + w <= dr[win].w && y + h <= dr[win].h) {
+			int sx = x + dr[win].x, sh = sx & 7, b;
+			unsigned char *row = scr + (y + dr[win].y) * scr_stride + (sx >> 3);
+
+			for (r = 0; r < h; r++, row += scr_stride) {
+				unsigned char *q = row;
+
+				for (c = 0; c < words; c++, q += 2) {
+					int n = w - 16 * c;
+					unsigned int v = ((unsigned int)bits[r * words + c] << 8) >> sh;
+					unsigned int m = ((n >= 16 ? 0xffffu : (0xffffu << (16 - n)) & 0xffff) << 8) >> sh;
+
+					if (how != NUG_COPY)
+						m &= v;
+					for (b = 0; b < 3; b++) {
+						unsigned char bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
+
+						if (!bm)
+							continue;
+						if (how == NUG_COPY)
+							q[b] = (q[b] & ~bm) | (bv & bm);
+						else if (how == NUG_OR)
+							q[b] |= bm;
+						else if (how == NUG_CLEAR)
+							q[b] &= ~bm;
+						else
+							q[b] ^= bm;
+					}
+				}
+			}
+			return;
+		}
 		for (r = 0; r < h; r++) {
 			int wy = y + r;
 
