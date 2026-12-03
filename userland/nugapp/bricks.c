@@ -291,6 +291,12 @@ static void hit_brick(int r, int c)
 	if (!left_n) {			/* a new wall, a faster ball */
 		level++;
 		new_wall();
+		/* (the ball off first: its erasing, after, would leave a hole
+		 * in the new wall) */
+		if (drawn_bx >= 0)
+			nug_fill(win, drawn_bx, drawn_by, drawn_bx + ballw, drawn_by + ballh,
+				 NUG_WHITE);
+		drawn_bx = -1;
 		for (r = 0; r < ROWS; r++)
 			for (c = 0; c < COLS; c++)
 				draw_brick(r, c);

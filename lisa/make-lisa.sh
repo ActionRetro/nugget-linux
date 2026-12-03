@@ -6,13 +6,15 @@
 #                          from the ProFile as the system would be)
 # DiskCopy 4.2 images of 400K disks, for MAME (-flop) and for writing to
 # real disks; a 5 MB ProFile image for an ESProFile (or MAME, with
-# mame/profile.lua). Needs the Plus's userland built first (./make-floppy.sh: it
+# mame/profile.lua). LISA_VERBOSE=1: the kernel's messages (printk) back,
+# on the screen at boot and in dmesg, for ~90 KB of RAM (docker/kbuild.sh).
+# Needs the Plus's userland built first (./make-floppy.sh: it
 # makes the BusyBox root this one starts from).
 set -e
 cd "$(dirname "$0")/.."
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa -v $PWD/userland:/userland -v $PWD/desktop:/desktop"
+VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD/docker:/scripts -v $PWD/lisa:/lisa -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop"
 python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
-docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e LISA_SERCON=$LISA_SERCON -e PRERELOC_SKEW=$PRERELOC_SKEW -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
+docker run --rm -e LISA=1 -e LISA_TEST=$LISA_TEST -e LISA_SERCON=$LISA_SERCON -e LISA_VERBOSE=$LISA_VERBOSE -e PRERELOC_SKEW=$PRERELOC_SKEW -e CROSS=m68k-macplus-uclinux-uclibc- $VOLS macplus-build bash -c '
   set -e
   /scripts/kbuild.sh 2>&1 | grep -iE " error|error:" || true
   /lisa/mkrootfs.sh >/dev/null

@@ -378,28 +378,49 @@ static void rect_into(int x0, int y0, int x1, int y1, int filled)
 	changed(x0, y0, x1, y1);
 }
 
-/* an oval in x0..x1, y0..y1 (both in): each row's half-width */
-static int half_w(int y, int y0, int y1, int x0, int x1)
-{
-	long a2 = (long)(x1 - x0) * (x1 - x0), b2 = (long)(y1 - y0) * (y1 - y0);
-	long dy = 2 * y - y0 - y1, v, r = 0, bit = 1L << 30;
+/*
+ * An oval in x0..x1, y0..y1 (both in, in order): each row's half-width,
+ * into ow[] (oval_rows), once a row -- each row asked three times, with a
+ * square root and divides each, made a drag laggy -- and in 32 bits that
+ * hold: (2 half-width)^2 = A^2 (B^2 - dy^2) / B^2, as (A q / B) A / B, where
+ * A q / B <= A B (a product of the whole A^2 dy^2, at 640 by 364, didn't fit).
+ */
+#define MAXOH	(364 + 1)	/* (MAXCH's, below, + 1) */
+static short ow[MAXOH];
+static int ow_y0, ow_y1;
 
-	if (y < y0 || y > y1 || !b2)
-		return -1;
-	v = a2 - a2 * dy * dy / b2;	/* (2 half-width)^2 */
-	if (v < 0)
-		return 0;
-	while (bit > v)
-		bit >>= 2;
-	while (bit) {			/* (its square root) */
-		if (v >= r + bit) {
-			v -= r + bit;
-			r = (r >> 1) + bit;
-		} else
-			r >>= 1;
-		bit >>= 2;
+static void oval_rows(int x0, int y0, int x1, int y1)
+{
+	long A = x1 - x0, B = y1 - y0, B2 = B * B;
+	int y;
+
+	ow_y0 = y0;
+	ow_y1 = y1 - y0 < MAXOH ? y1 : y0 + MAXOH - 1;
+	for (y = ow_y0; y <= ow_y1; y++) {
+		long dy = 2 * y - y0 - y1, q = B2 - dy * dy, v, r = 0, bit = 1L << 30;
+
+		if (!B2) {
+			ow[y - y0] = -1;
+			continue;
+		}
+		v = q <= 0 ? 0 : A * q / B * A / B;
+		while (bit > v)
+			bit >>= 2;
+		while (bit) {			/* (its square root) */
+			if (v >= r + bit) {
+				v -= r + bit;
+				r = (r >> 1) + bit;
+			} else
+				r >>= 1;
+			bit >>= 2;
+		}
+		ow[y - y0] = (short)(r / 2);
 	}
-	return (int)r / 2;
+}
+
+static int half_w(int y)		/* (oval_rows's), -1 outside it */
+{
+	return y < ow_y0 || y > ow_y1 ? -1 : ow[y - ow_y0];
 }
 
 static void oval_into(int x0, int y0, int x1, int y1, int filled)
@@ -407,14 +428,19 @@ static void oval_into(int x0, int y0, int x1, int y1, int filled)
 	int y, cx2, t = line_px[size];
 
 	norm(&x0, &y0, &x1, &y1);
+	oval_rows(x0, y0, x1, y1);
 	cx2 = x0 + x1;
 	for (y = y0; y <= y1; y++) {
-		int h = half_w(y, y0, y1, x0, x1), in;
+		int h = half_w(y), in;
 
 		if (h < 0)
 			continue;
 		if (filled) {
 			hline((cx2 + 1) / 2 - h, cx2 / 2 + h + 1, y, 1);
+			continue;
+		}
+		if (h == 0) {			/* (the top and bottom rows: the middle) */
+			hline((cx2 + 1) / 2, cx2 / 2 + 1, y, 0);
 			continue;
 		}
 		/* the outline: as far in as the rows t above and below reach */
@@ -423,7 +449,7 @@ static void oval_into(int x0, int y0, int x1, int y1, int filled)
 			int k, hh;
 
 			for (k = -t; k <= t; k++)
-				if ((hh = half_w(y + k, y0, y1, x0, x1)) < in)
+				if ((hh = half_w(y + k)) < in)
 					in = hh < 0 ? -1 : hh;
 		}
 		in = in < 0 ? 0 : in - t + 1;
@@ -431,61 +457,160 @@ static void oval_into(int x0, int y0, int x1, int y1, int filled)
 			in = 0;
 		if (in >= h)
 			in = h - 1 < 0 ? 0 : h - 1;
-		hline((cx2 + 1) / 2 - h, (cx2 + 1) / 2 - in, y, 0);
-		hline(cx2 / 2 + in + 1, cx2 / 2 + h + 1, y, 0);
+		/* (none inside: one span -- two, an even width's middle pixel was
+		 * left out, and a fill got out through it) */
+		if (in == 0)
+			hline((cx2 + 1) / 2 - h, cx2 / 2 + h + 1, y, 0);
+		else {
+			hline((cx2 + 1) / 2 - h, (cx2 + 1) / 2 - in, y, 0);
+			hline(cx2 / 2 + in + 1, cx2 / 2 + h + 1, y, 0);
+		}
 	}
 	changed(x0, y0, x1 + 1, y1 + 1);
 }
 
-/* the bucket: the region of the clicked pixel's colour, painted with the
+/*
+ * The bucket: the region of the clicked pixel's colour, painted with the
  * pattern. First it's made the other colour (a scanline fill, which marks
  * where it's been); the pixels that changed from the undo copy are the
- * region, and get the pattern. */
+ * region, and get the pattern.
+ *
+ * On the canvas's bytes, a row's address once a row, and 8 pixels at a time
+ * where a byte is all one colour: a pixel at a time (each a call, and a
+ * multiply for its row), filling a canvas took the 68000 a minute, with
+ * nothing else done meanwhile -- not even quitting.
+ */
+#define FPX(r, x)	((r)[(x) >> 3] >> (7 - ((x) & 7)) & 1)
+
 static void bucket(int x, int y)
 {
-	static short stack[2 * 300];
-	int sp = 0, target = px(x, y), i, n = cstride * ch, ymin = y, ymax = y;
+	static short stack[2 * 512];
+	int sp = 0, target = px(x, y), i, ymin = y, ymax = y, lost = 0;
+	unsigned char all = target ? 0xff : 0x00;	/* (a byte all the target) */
 
 	snapshot();
 	stack[sp++] = x;
 	stack[sp++] = y;
+again:
 	while (sp) {
-		int yy = stack[--sp], xx = stack[--sp], l, r, up, dn;
+		int yy = stack[--sp], xx = stack[--sp], l, r, up;
+		unsigned char *row = cv + yy * cstride;
 
-		if (px(xx, yy) != target)
+		if (FPX(row, xx) != target)
 			continue;
-		for (l = xx; l > 0 && px(l - 1, yy) == target; l--)
-			;
-		for (r = xx; r < cw - 1 && px(r + 1, yy) == target; r++)
-			;
-		for (i = l; i <= r; i++)
-			pset(i, yy, !target);
+		l = xx;
+		while (l > 0) {
+			if (!(l & 7) && l >= 8 && row[(l >> 3) - 1] == all)
+				l -= 8;
+			else if (FPX(row, l - 1) == target)
+				l--;
+			else
+				break;
+		}
+		r = xx;
+		while (r < cw - 1) {
+			if ((r & 7) == 7 && r + 8 < cw && row[(r >> 3) + 1] == all)
+				r += 8;
+			else if (FPX(row, r + 1) == target)
+				r++;
+			else
+				break;
+		}
+		/* l..r the other colour: the ends' bytes by masks, between whole */
+		{
+			int bl = l >> 3, br = r >> 3;
+			unsigned char ml = 0xff >> (l & 7), mr = 0xff << (7 - (r & 7));
+
+			if (bl == br)
+				row[bl] ^= ml & mr;
+			else {
+				row[bl] ^= ml;
+				for (i = bl + 1; i < br; i++)
+					row[i] = ~all;
+				row[br] ^= mr;
+			}
+		}
 		if (yy < ymin) ymin = yy;
 		if (yy > ymax) ymax = yy;
 		for (up = -1; up <= 1; up += 2) {
 			int y2 = yy + up, in = 0;
+			unsigned char *r2;
 
 			if (y2 < 0 || y2 >= ch)
 				continue;
-			for (i = l; i <= r; i++) {
-				dn = px(i, y2) == target;
-				if (dn && !in && sp < (int)(sizeof(stack) / sizeof(stack[0])) - 2) {
-					stack[sp++] = i;
-					stack[sp++] = y2;
+			r2 = cv + y2 * cstride;
+			for (i = l; i <= r; ) {
+				int d;
+
+				if (!(i & 7) && i + 7 <= r && (r2[i >> 3] == all || r2[i >> 3] == (unsigned char)~all)) {
+					d = r2[i >> 3] == all;	/* (8 the same) */
+					if (d && !in) {
+						if (sp < (int)(sizeof(stack) / sizeof(stack[0])) - 2) {
+							stack[sp++] = i;
+							stack[sp++] = y2;
+						} else
+							lost = 1;
+					}
+					in = d;
+					i += 8;
+					continue;
 				}
-				in = dn;
+				d = FPX(r2, i) == target;
+				if (d && !in) {
+					if (sp < (int)(sizeof(stack) / sizeof(stack[0])) - 2) {
+						stack[sp++] = i;
+						stack[sp++] = y2;
+					} else
+						lost = 1;
+				}
+				in = d;
+				i++;
 			}
 		}
 	}
+	/*
+	 * A seed that found the stack full: whatever of the region it led to,
+	 * found again -- each pixel of the colour beside one that's changed
+	 * (from the undo copy) a seed -- till none's left (a busy region; it
+	 * was left half filled)
+	 */
+	if (lost) {
+		int y0 = ymin > 0 ? ymin - 1 : 0, y1 = ymax < ch - 1 ? ymax + 1 : ch - 1, xx;
+
+		lost = 0;
+		for (y = y0; y <= y1 && !lost; y++) {
+			unsigned char *row = cv + y * cstride;
+
+			for (xx = 0; xx < cw; xx++) {
+				int k = y * cstride + (xx >> 3);
+				unsigned char m = 0x80 >> (xx & 7);
+
+				if (FPX(row, xx) != target)
+					continue;
+				if (!((xx > 0 && ((cv[y * cstride + ((xx - 1) >> 3)] ^ un[y * cstride + ((xx - 1) >> 3)]) & (0x80 >> ((xx - 1) & 7)))) ||
+				      (xx < cw - 1 && ((cv[y * cstride + ((xx + 1) >> 3)] ^ un[y * cstride + ((xx + 1) >> 3)]) & (0x80 >> ((xx + 1) & 7)))) ||
+				      (y > 0 && ((cv[k - cstride] ^ un[k - cstride]) & m)) ||
+				      (y < ch - 1 && ((cv[k + cstride] ^ un[k + cstride]) & m))))
+					continue;
+				if (sp < (int)(sizeof(stack) / sizeof(stack[0])) - 2) {
+					stack[sp++] = xx;
+					stack[sp++] = y;
+				} else
+					lost = 1;
+			}
+		}
+		if (sp)
+			goto again;
+	}
 	/* the region (where it differs from the undo copy): the pattern */
-	for (i = 0; i < n; i++) {
-		unsigned char d = cv[i] ^ un[i];
+	for (y = ymin; y <= ymax; y++) {
+		unsigned char *c = cv + y * cstride, *u = un + y * cstride, p = pats[pat][y & 7];
 
-		if (d) {
-			int yy = i / cstride;
-			unsigned char p = pats[pat][yy & 7];
+		for (i = 0; i < cstride; i++) {
+			unsigned char d = c[i] ^ u[i];
 
-			cv[i] = (un[i] & ~d) | (p & d);
+			if (d)
+				c[i] = (u[i] & ~d) | (p & d);
 		}
 	}
 	changed(0, ymin, cw, ymax + 1);
@@ -692,15 +817,31 @@ static void inv_line(int x0, int y0, int x1, int y1)
 	}
 }
 
+/* a run of rows with the same span, inverted as one (each fill is a message
+ * to the desktop: an oval's steep sides are a column of one-pixel spans) */
+struct ospan { int a, b, y0, y1; };
+
+static void ospan_add(struct ospan *o, int a, int b, int y)
+{
+	if (o->y1 == y && o->a == a && o->b == b) {
+		o->y1 = y + 1;
+		return;
+	}
+	if (o->y1 > o->y0)
+		inv(o->a, o->y0, o->b, o->y1);
+	o->a = a, o->b = b, o->y0 = y, o->y1 = y + 1;
+}
+
 static void inv_oval(int x0, int y0, int x1, int y1)
 {
+	struct ospan l = { 0, 0, 0, 0 }, r = { 0, 0, 0, 0 };
 	int y, cx2;
 
 	norm(&x0, &y0, &x1, &y1);
+	oval_rows(x0, y0, x1, y1);
 	cx2 = x0 + x1;
 	for (y = y0; y <= y1; y++) {
-		int h = half_w(y, y0, y1, x0, x1), a = half_w(y - 1, y0, y1, x0, x1),
-		    b = half_w(y + 1, y0, y1, x0, x1), in = a < b ? a : b;
+		int h = half_w(y), a = half_w(y - 1), b = half_w(y + 1), in = a < b ? a : b;
 
 		if (h < 0)
 			continue;
@@ -708,12 +849,18 @@ static void inv_oval(int x0, int y0, int x1, int y1)
 		if (in >= h)
 			in = h ? h - 1 : 0;
 		if (h == 0) {
-			inv((cx2 + 1) / 2, y, cx2 / 2 + 1, y + 1);
+			ospan_add(&l, (cx2 + 1) / 2, cx2 / 2 + 1, y);
 			continue;
 		}
-		inv((cx2 + 1) / 2 - h, y, (cx2 + 1) / 2 - in, y + 1);
-		inv(cx2 / 2 + in + 1, y, cx2 / 2 + h + 1, y + 1);
+		if (in == 0) {			/* (one span: the middle too) */
+			ospan_add(&l, (cx2 + 1) / 2 - h, cx2 / 2 + h + 1, y);
+			continue;
+		}
+		ospan_add(&l, (cx2 + 1) / 2 - h, (cx2 + 1) / 2 - in, y);
+		ospan_add(&r, cx2 / 2 + in + 1, cx2 / 2 + h + 1, y);
 	}
+	ospan_add(&l, 0, 0, -1);		/* (the last ones out) */
+	ospan_add(&r, 0, 0, -1);
 }
 
 static void xor_preview(void)
@@ -2545,8 +2692,13 @@ int main(int argc, char **argv)
 				menu_track(e.x, e.y);
 			else if (sb_drag)
 				bar_drag(e.x, e.y);
-			else if (down)
+			else if (down) {
+				/* (a shape's outline: only where the pointer's got
+				 * to, if it's moved on again already) */
+				if (pv_on && nug_queued())
+					break;
 				tool_drag(e.x - CX + vx, e.y - CY + vy);
+			}
 			break;
 		case NUG_UP:
 			if (menu_t >= 0) {

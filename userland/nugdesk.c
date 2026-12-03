@@ -1104,18 +1104,30 @@ static void make_icons(void)
 	ifill(ic->mask, 6, 5, 25, 8);
 	ifill(ic->mask, 8, 8, 23, 30);
 #ifdef FINDER
-	ic = &icons[I_TRASHFULL];	/* full: its lid up, papers showing */
-	ibox(ic->bits, 12, 0, 17, 2);
-	ibox(ic->bits, 5, 2, 24, 5);
-	ibox(ic->bits, 9, 5, 14, 10);
-	ibox(ic->bits, 16, 6, 21, 10);
-	ibox(ic->bits, 8, 10, 23, 30);
-	for (i = 12; i <= 20; i += 4)
-		ivline(ic->bits, i, 13, 27);
-	ifill(ic->mask, 12, 0, 17, 2);
-	ifill(ic->mask, 5, 2, 24, 5);
-	ifill(ic->mask, 9, 5, 21, 10);
-	ifill(ic->mask, 8, 10, 23, 30);
+	ic = &icons[I_TRASHFULL];	/* full: its lid up, at 45 degrees */
+	{
+		static const unsigned int tb[32] = {
+			0x00038000, 0x00024000, 0x00012000, 0x00009000, 0x00004800, 0x00002400,
+			0x00001200, 0x00000900, 0x00000480, 0x00000240, 0x00000120, 0x0ffff090,
+			0x08001038, 0x09429000, 0x09429000, 0x097e9000, 0x09009000, 0x09249000,
+			0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000,
+			0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000,
+			0x08001000, 0x0ffff000 };
+		static const unsigned int tm[32] = {
+			0x00038000, 0x0003c000, 0x0001e000, 0x0000f000, 0x00007800, 0x00003c00,
+			0x00001e00, 0x00000f00, 0x00000780, 0x000003c0, 0x000001e0, 0x0ffff0f0,
+			0x0ffff038, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
+			0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
+			0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
+			0x0ffff000, 0x0ffff000 };
+
+		for (y = 0; y < 32; y++) {
+			ic->bits[y * 2] = tb[y] >> 16;
+			ic->bits[y * 2 + 1] = tb[y];
+			ic->mask[y * 2] = tm[y] >> 16;
+			ic->mask[y * 2 + 1] = tm[y];
+		}
+	}
 #endif
 }
 
@@ -1385,7 +1397,13 @@ static struct dicon {
 	u8 tkind;
 	char tpath[100];
 #endif
+#ifdef FINDER
+} dicons[NDICONS];	/* (filled in main: as data, its shortcuts' room was 2 KB of the
+			 * file, in RAM, and as much again in the process's) */
+static const struct { const char *name, *path; u8 icon, state; } dicon0[5] = {
+#else
 } dicons[NDICONS] = {
+#endif
 	{ "Nugget", "/", I_HD, VS_UNIX },
 	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
@@ -1498,7 +1516,7 @@ static int drag_hl(void);
 #define NMENUS		4
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY };
+       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -1793,7 +1811,7 @@ static void draw_desk_icon(int i)
 	draw_icon(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon, sel, 0);
 #ifdef FINDER
 	if (dicons[i].state == VS_SHORT) {	/* a shortcut: an arrow in its corner */
-		static const u16 arrow[9] = { 0xff80, 0x8080, 0x8f80, 0x8780, 0x8b80, 0x9180,
+		static const u16 arrow[9] = { 0xff80, 0x8080, 0x9e80, 0x8680, 0x8a80, 0x9280,
 					      0xa080, 0x8080, 0xff80 };
 
 		blit(dix(i) + (DIW - 32) / 2, diy(i) + 23, 9, 9, arrow, P_COPY);
@@ -3846,7 +3864,8 @@ static void short_open(int i)
 		return;
 	}
 	if (d->tkind == K_FOLDER) {
-		folder_open(d->tvol, d->tpath, d->name);
+		/* (titled as the folder is, not the shortcut) */
+		folder_open(d->tvol, d->tpath, e && e[1] ? e + 1 : d->name);
 		return;
 	}
 	memset(&tf, 0, sizeof(tf));
@@ -4020,6 +4039,17 @@ static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close
 					   NULL, folder_resized };
 
 #ifdef FINDER
+/* the desktop has the focus: clicked since a window was (or none is open) */
+static int desk_focus;
+static struct win *desk_focus_w;
+
+static int desk_focused(void)
+{
+	return !front() || (desk_focus && front() == desk_focus_w);
+}
+
+static void desk_arrange(void);
+
 static struct folder *front_folder(void)
 {
 	struct win *w = front();
@@ -4039,6 +4069,8 @@ static void view_menu(void)
 		add_mitem(v[i], i < 2 ? A_VIEW : A_SORT, i < 2 ? i : i - 2, f != NULL);
 		mitems[menu_n - 1].check = f && (i < 2 ? f->list == i : f->sortby == i - 2);
 	}
+	add_mitem("", A_NONE, 0, 0);
+	add_mitem("Arrange", A_ARRANGE, 0, desk_focused());
 }
 
 /* the folder in front: icons or a list; sorted by name, size or kind */
@@ -5664,7 +5696,46 @@ static void to_trash(void)
 }
 
 static int trash_full(void) { return trash_ram + trash_pf > 0; }
-static void emptied_ram(int ok_) { after_change(1, 1); trash_look(); }
+/* a folder and all in it deleted, here (no rm: starting one can find no room) */
+static int rm_tree(const char *path, int depth)
+{
+	struct stat st;
+	DIR *d;
+	struct dirent *de;
+	int bad = 0;
+
+	if (lstat(path, &st) < 0)
+		return 0;
+	if (!S_ISDIR(st.st_mode))
+		return unlink(path);
+	if (depth > 8 || !(d = opendir(path)))
+		return -1;
+	while ((de = readdir(d))) {
+		char sub[180];		/* (on the stack: 8 deep at most) */
+
+		if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, ".."))
+			continue;
+		if (strlen(path) + strlen(de->d_name) + 2 > sizeof(sub)) {
+			bad = -1;
+			continue;
+		}
+		child(sub, path, de->d_name);
+		if (rm_tree(sub, depth + 1) < 0)
+			bad = -1;
+		else
+			rewinddir(d);	/* (the listing changed under it) */
+	}
+	closedir(d);
+	return rmdir(path) < 0 ? -1 : bad;
+}
+
+static void emptied_ram(int ok_)
+{
+	if (!ok_)
+		alert("Some of the RAM disk's Trash couldn't be deleted.", "OK", NULL, NULL);
+	after_change(1, 1);
+	trash_look();
+}
 static void emptied_pf(const char *a, int ctx) { after_change(2, 2); trash_look(); }
 
 static void empty_ok(int yes)
@@ -5673,8 +5744,8 @@ static void empty_ok(int yes)
 
 	if (!yes)
 		return;
-	if (trash_ram && job_run(emptied_ram, "/bin/rm", "-rf", "/tmp/.Trash", NULL) < 0)
-		emptied_ram(0);
+	if (trash_ram)
+		emptied_ram(rm_tree("/tmp/.Trash", 0) == 0);
 	if (trash_pf) {
 		trash_dir(2, loc + 2);
 		hfs_ask(emptied_pf, 0, "x", loc, NULL);
@@ -5717,6 +5788,26 @@ static void desk_move(int i, int x, int y)
 	dicons[i].y = y;
 	repaint(was);
 	repaint(dicon_rect(i));
+	prefs_save();
+}
+
+/*
+ * View > Arrange: the desktop's icons back in order. The disks and the
+ * Trash where they start; the shortcuts in columns to their left.
+ */
+static void desk_arrange(void)
+{
+	int i, k = 0, rows = (SH - DIH - 26) / 58 + 1;
+
+	for (i = 0; i < NDICONS; i++) {
+		if (i >= 5 && dicons[i].state != VS_SHORT)
+			continue;
+		dicons[i].x = i < 5 ? DIX : DIX - DIW * (1 + k / rows);
+		dicons[i].y = i < 5 ? desk_y(i) : 26 + (k % rows) * 58;
+		if (i >= 5)
+			k++;
+	}
+	repaint(R(0, MBH, SW, SH));
 	prefs_save();
 }
 
@@ -5978,7 +6069,7 @@ static void ren_start(void)
 		if (f->vol == 2 && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
 		    (!strcmp(name, "Applications") || !strcmp(name, "Games") ||
 		     !strcmp(name, "NugPrefs"))) {
-			alert("The desktop needs this folder's name as it is.", "OK", NULL, NULL);
+			alert("Unable to rename this item.", "OK", NULL, NULL);
 			return;
 		}
 	} else {
@@ -13807,10 +13898,11 @@ static void scr_touch(struct rect r)
 	}
 }
 
-/* over a leased window that wants no pointer at all (NPF_NOPTR) */
+/* over a leased window that wants no pointer at all (NPF_NOPTR): its tip
+ * (the rest of it, partly over one, is cut off there: ptr_lease_bits) */
 static int ptr_leased(void)
 {
-	struct rect p = R(mx - HOTX, my - HOTY, mx - HOTX + 24, my - HOTY + 16);
+	struct rect p = R(mx, my, mx + 1, my + 1);
 	int i;
 
 	for (i = 0; i < nwins; i++)
@@ -13821,8 +13913,8 @@ static int ptr_leased(void)
 	return 0;
 }
 
-/* the pixels of screen byte bx in row y over a leased window whose app
- * draws the pointer there itself */
+/* the pixels of screen byte bx in row y over a leased window (whose app
+ * draws the pointer there itself, or wants none) */
 static u8 ptr_lease_bits(int y, int bx)
 {
 	u8 bits = 0;
@@ -13832,7 +13924,7 @@ static u8 ptr_lease_bits(int y, int bx)
 		struct awin *a = wins[i]->data;
 		int lo, hi;
 
-		if (wins[i]->ops != &aw_ops || !a->leased || a->noptr ||
+		if (wins[i]->ops != &aw_ops || !a->leased ||
 		    y < a->lease.y0 || y >= a->lease.y1)
 			continue;
 		lo = a->lease.x0 - 8 * bx;
@@ -14498,6 +14590,9 @@ static void do_mitem(int i)
 	case A_SORT:
 		view_do(m.action, m.arg);
 		break;
+	case A_ARRANGE:
+		desk_arrange();
+		break;
 	case A_EMPTY:
 		empty_trash();
 		break;
@@ -14621,6 +14716,9 @@ static void mouse_down(void)
 		if (m && w != m)
 			return;			/* an alert waits */
 		win_raise(w);
+#ifdef FINDER
+		desk_focus = 0;
+#endif
 		if (w->flags & WF_PLAIN)
 			return;
 		if ((w->flags & WF_OWNGROW) &&
@@ -14681,6 +14779,10 @@ static void mouse_down(void)
 			repaint(tile_rect(tile_held - 1));
 			return;
 		}
+#ifdef FINDER
+	desk_focus = 1;
+	desk_focus_w = front();
+#endif
 	desk_click(double_click(NULL, DBL_MS + 200));
 }
 
@@ -15074,6 +15176,14 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+#ifdef FINDER
+	for (i = 0; i < 5; i++) {	/* the disks and the Trash (dicons: not data) */
+		strcpy(dicons[i].name, dicon0[i].name);
+		dicons[i].path = dicon0[i].path;
+		dicons[i].icon = dicon0[i].icon;
+		dicons[i].state = dicon0[i].state;
+	}
+#endif
 	keep_in(1);
 	/* one desktop at a time (a second would draw over the first, its
 	 * own pointer too) */

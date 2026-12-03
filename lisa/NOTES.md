@@ -1651,14 +1651,131 @@ nugdesk.c's FINDER (the Lisa's; the Plus's disk is full: 2 KB free):
   disk's .Trash (/tmp/.Trash; "ProFile:.Trash", hidden: the ProFile's
   listings leave out names with a dot), a same name there as "name 2" on
   the RAM disk, the ProFile's old one out first. Its icon full (I_TRASHFULL:
-  the lid up, papers) while anything's in either. Double-clicked: a window
+  the lid up at 45 degrees, off the can's top right) while anything's in
+  either. Double-clicked: a window
   of both (each item knows its disk: item.vol); dragged out, from where it
   really is. Empty Trash... in the triangle menu, asked first. The RAM
   disk's Trash goes at a restart, as the RAM disk does.
 - A disk's top folder minimized shows the disk's icon on its tile; the
   clock double-clicked opens Settings (its date and time).
-- 101 -> 107 KB of code, the block 23.2 -> 25.5 KB.
+- Its cost, measured (test: the desktop idle 50 s after the boot, then
+  /proc/meminfo and buddyinfo written as file names on the RAM disk, read
+  off the screen): nugdesk's file 100.7 -> 115.7 KB (the ROMfs, in RAM,
+  440 -> 456 KB), the per-process block 23.2 -> 25.5 KB; MemFree 44 -> 24
+  KB, the biggest free run 16 KB. NugEdit (from the ProFile) no longer
+  starts on a fresh boot ("there isn't enough memory", even retried);
+  before, it opened. Not yet answered.
 - make-floppy.sh: a failed userland build stopped nothing (its output went
   through grep, whose status the pipeline had): a Plus disk was written
   without the desktop. Now it stops (pipefail, there).
 
+
+### The desktop as a Finder, continued (2026-12-02, tested in MAME)
+
+- View > Arrange: the desktop's icons back where they start (the disks
+  and the Trash), the shortcuts in columns to their left. Only while the
+  desktop has the focus: a click on it (or an icon) since the last on a
+  window, or no window open (desk_focus, desk_focus_w).
+- A shortcut to a folder opens titled with the folder's own name.
+- Renaming what can't be: "Unable to rename this item."
+- Empty Trash on the RAM disk did nothing: rm (a job: vfork, exec) exited
+  badly, with ~24 KB free. The desktop deletes it itself now (rm_tree:
+  8 deep at most, its path on the stack).
+- Bricks (NPF_NOPTR): the pointer was hidden when any of its box touched
+  the game, so on the title bar too. Now hidden only with its tip in the
+  game; otherwise cut off at the game's edge (ptr_lease_bits, as for the
+  apps that draw their own).
+- The loader (stage2.c) draws the Plus's penguin (floppy/icon.h) above
+  "NUGGET LINUX": doubled across and 32 rows stretched to 44, square on the
+  Lisa's tall pixels. 280 bytes; make-lisa.sh mounts floppy/ for it.
+- NugEdit from the Apps menu, with a shell alive beside the desktop (as
+  after typing nugdesk at the prompt), kernel log on Serial B: "Allocation
+  of length 28672 from process 19 (exe) failed" (binfmt_flat: its data;
+  its code runs from the RAM disk's copy), with 24 KB free in 4-8 KB
+  pieces, after three processes swapped out and no compaction run. The
+  pre-Finder desktop fails the same way there (48 KB free); with no shell
+  beside it (exec nugdesk) it opens, the new one doesn't. The margin is
+  ~10-20 KB. MemTotal 520 -> 508 KB (the bigger ROMfs), nugdesk's VSZ 180
+  -> 196 KB.
+- Why compaction and swap don't save it: the desktop launches with vfork,
+  so through the child's exec its memory is the child's too (not all its
+  tasks asleep): it can't move or go out, and it's the biggest thing
+  there. What can move (the shell, pfs) isn't enough, and what's fixed
+  (slab, the page cache, the RAM disk's files) stays.
+- dicons no longer data (filled in main): 1.9 KB less of the file.
+- Tried: apps started by a small helper (nuglaunch: the desktop asked it
+  over a pipe, the app's pipes named ones in /tmp), so that the desktop,
+  not in a vfork through the exec, could be moved. It worked, and didn't
+  help: the shortage is of free memory in all, not of a run (compaction
+  needs the total first, lisa_room_for), and the desktop never swaps
+  (oom_score_adj). It cost ~15 KB (its 6 KB file, its block, a task) and,
+  that short, the out-of-memory killer took it and pfs. Taken out.
+- Where it goes with the desktop up and NugEdit asked for (Serial B,
+  shell builtins only: cat couldn't start): MemTotal 500, MemFree 20,
+  slab 232, kernel stacks 48, percpu 24, programs' memory (MmapCopy) 132
+  (the desktop's 60), the page cache 36.
+
+### No printk (2026-12-02, tested in MAME)
+
+The kernel measured, by what's linked (each symbol of vmlinux, its size,
+put to its object through vmlinux.a's): 856 KB of code and 154 KB of data
+in RAM for good (and 60 KB of init, freed), 940 KB of code in all. The
+most: the scheduler 85, the VT 55, fbdev 42, /proc 43, time 40, the Lisa's
+own code 40, printk 37 (and every message's text, everywhere). Nearly
+every option that could go had gone; printk hadn't.
+
+- lisa_defconfig: CONFIG_PRINTK off. 89.6 KB: code 39.7, data 43.5, bss
+  6.4. kbuild.sh turns it back on for a LISA_SERCON=1 build (debugging,
+  the messages on Serial B). What's lost: the kernel's messages, on the
+  screen under the logo at boot (the logo stays: early.c draws it
+  itself), in dmesg, and a panic's or the out-of-memory killer's words.
+- With the desktop up, idle: MemTotal 500 -> 592 KB, MemFree ~20 -> 116,
+  a 64 KB block free again (buddyinfo 6 1 2 0 1). NugEdit opens on a
+  fresh boot again, and test/nugedit.sh goes through (Save As to the RAM
+  disk and the ProFile, Open). test/games.sh: each game opens.
+- LISA_VERBOSE=1 lisa/make-lisa.sh: printk back (the messages on the
+  screen at boot, dmesg), for ~90 KB. kbuild.sh sets LOG_BUF_SHIFT 12 as
+  it turns printk on: with printk off the setting goes, and back on it was
+  the default 17, a 128 KB log (the kernel 200 KB bigger, not 90).
+- Slab is still the most (216 KB): next, what's in it.
+
+### The boot shown without printk (2026-12-02, tested in MAME)
+
+With no messages, the screen was the logo alone on white (~6 s), then
+black and empty (~9 s) till the shell's banner. Now:
+- The loader's screen (stage2.c) a little lower (the penguin at row 98,
+  the name, the bar at 234, its line at 258: about the middle), its text
+  in the kernel's 6x11 font doubled across (was 8x8), as the kernel's.
+- The kernel (no printk) keeps it, and says what it's doing on its line,
+  the bar filling: STARTING LINUX (1/8, setup_arch), STARTING THE DEVICES
+  (4/8, a subsys_initcall), STARTING THE SYSTEM (7/8, late_initcall_sync):
+  lisa_boot_status, early.c, all __init.
+- CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER: fbcon takes the screen
+  at the first text (the rc's banner), not at macplusfb's probe; the probe
+  no longer blacks it, macplusfb_open does as fbcon takes it.
+- LISA_VERBOSE=1: as before (the logo and the messages on white).
+
+### Scribble: the oval and the bucket (2026-12-02, tested in MAME)
+
+The oval tool lagged, and a fill inside an oval took the CPU for good
+(Scribble couldn't even be quit).
+- The fill got out: an oval's top and bottom rows were drawn as a left
+  and a right half, and with an even width the middle pixel between them
+  wasn't drawn (the very top and bottom rows not at all). Now one span
+  there. A host test (each width and height to 640 x 364, each line
+  width, a flood from the middle): 0 of 10806 ovals leak.
+- The fill was a pixel at a time (a call and a row multiply each): the
+  whole canvas took the 68000 about a minute, with no events meanwhile.
+  Now on the canvas's bytes (8 at a time where a byte's all one colour),
+  a row's address once a row, the pattern pass on the rows it touched
+  without a divide. A dropped seed (the stack full: a busy region was
+  left half filled, before as well) now brings a rescan of the pixels
+  beside the changed ones. A host test against a plain flood: 0 of 3000
+  random canvases differ.
+- Each row's half-width once (oval_rows), not three times each with a
+  square root and divides, in 32 bits that hold (A^2 dy^2 overflowed past
+  ~200 pixels: wrong widths on big ovals).
+- The outline shown while dragging: rows with the same span inverted as
+  one fill (each fill is a message to the desktop), and a drag passed over
+  when another is already waiting (nug_queued, new in the SDK), so the
+  outline keeps up with the pointer instead of trailing it.

@@ -391,6 +391,17 @@ static int parse(struct nug_event *e)
 	return 1;
 }
 
+/* 1: another event's waiting (a whole message here, or more to read): a
+ * drag can be passed over for the next, as a slow app keeps up */
+int nug_queued(void)
+{
+	struct pollfd p = { NP_FROM, POLLIN, 0 };
+
+	if (nin >= 4 && nin >= (in[0] << 8 | in[1]))
+		return 1;
+	return poll(&p, 1, 0) > 0;
+}
+
 int nug_event(struct nug_event *e, int timeout_ms)
 {
 	for (;;) {

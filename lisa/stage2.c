@@ -119,7 +119,7 @@ static u32 hdr32(int off)
 /* ---- the screen ---- */
 #define ROWBYTES	90
 #define SCREEN_P	((volatile u8 *)SCREEN)
-#define BAR_Y		200
+#define BAR_Y		234	/* (the kernel goes on with it: lisa/early.c's, the same) */
 #define BAR_H		10
 #define BAR_X0		15	/* in bytes: pixels 120..599 */
 #define BAR_X1		75
@@ -166,10 +166,11 @@ static void bar_fill(u32 num, u32 den, u8 pattern)
 }
 
 /*
- * Text in the kernel's 8x8 font, doubled across (the Lisa's pixels are
- * taller than they're wide, so 16x8 looks about right).
+ * Text in the kernel's 6x11 font, doubled across (the Lisa's pixels are
+ * taller than they're wide), each in 16 pixels: as the kernel's own lines
+ * go on after (arch/m68k/68000/lisa/early.c, lisa_boot_status).
  */
-#include "../src/linux/lib/fonts/font_8x8.c"
+#include "../src/linux/lib/fonts/font_6x11.c"
 
 static u16 doubled(u8 b)
 {
@@ -188,14 +189,14 @@ static void text_at(int y, const char *s)
 
 	while (s[len])
 		len++;
-	for (r = y - 2; r < y + 10; r++)
+	for (r = y - 2; r < y + 13; r++)
 		hline_bytes(r, 0, ROWBYTES, 0);
 	x = (ROWBYTES - 2 * len) / 2;
 	for (i = 0; i < len; i++, x += 2) {
-		const u8 *g = fontdata_8x8.data + 8 * (u8)s[i];
+		const u8 *g = (const u8 *)font_vga_6x11.data + 11 * (u8)s[i];
 
-		for (r = 0; r < 8; r++) {
-			u16 w = doubled(g[r]);
+		for (r = 0; r < 11; r++) {
+			u16 w = doubled(g[r]) >> 2;	/* (12 of 16: centred) */
 			volatile u8 *p = SCREEN_P + (y + r) * ROWBYTES + x;
 
 			p[0] = w >> 8;
@@ -204,7 +205,36 @@ static void text_at(int y, const char *s)
 	}
 }
 
-#define MSG_Y	224
+#define MSG_Y	258
+
+/*
+ * The penguin from the Plus's loader (floppy/icon.h, over the Happy Mac
+ * there), above the name: doubled across and 32 rows stretched to 44, so
+ * it looks square on the Lisa's tall pixels. The screen is clear, so its
+ * mask isn't needed.
+ */
+#include "../floppy/icon.h"
+#define PENGUIN_Y	98
+#define PENGUIN_H	44
+
+static void draw_penguin(void)
+{
+	int r;
+
+	(void)icon_mask;
+	for (r = 0; r < PENGUIN_H; r++) {
+		u32 d = icon_data[r * 32 / PENGUIN_H];
+		volatile u8 *p = SCREEN_P + (PENGUIN_Y + r) * ROWBYTES + (ROWBYTES - 8) / 2;
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			u16 w = doubled(d >> (24 - 8 * i));
+
+			p[2 * i] = w >> 8;
+			p[2 * i + 1] = w;
+		}
+	}
+}
 
 static void __attribute__((noreturn)) fail(const char *s)
 {
@@ -439,7 +469,8 @@ void stage2_main(void)
 	const u8 *e;
 
 	clear_screen();
-	text_at(120, "NUGGET LINUX");
+	draw_penguin();
+	text_at(PENGUIN_Y + PENGUIN_H + 12, "NUGGET LINUX");
 	text_at(MSG_Y, "LOADING");
 	bar_frame();
 	if (drive == S2_DEV_PROFILE)

@@ -36,6 +36,20 @@ if [ -n "$LISA" ]; then
     make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
   fi
 fi
+# The Lisa: no printk (~90 KB of the kernel's RAM: its code, its buffers and
+# every message's text); a LISA_SERCON=1 build (debugging) or a
+# LISA_VERBOSE=1 one (the messages on the screen at boot, and dmesg) has it back
+if [ -n "$LISA" ]; then
+  want=$([ -n "$LISA_SERCON$LISA_VERBOSE" ] && echo y || echo n)
+  have=$(grep -q "^CONFIG_PRINTK=y" $O/.config && echo y || echo n)
+  if [ $have != $want ]; then
+    scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) PRINTK
+    # (its log 4 KB, as lisa_defconfig: off, the setting went, and back on
+    # it's the default 128 KB)
+    [ $want = y ] && scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 12
+    make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
+  fi
+fi
 # PROF=1: the sampling profiler (/proc/pcprof), for measuring only
 want=$([ -n "$PROF" ] && echo y || echo n)
 if ! grep -q "^CONFIG_MACPLUS_PROF=$want" $O/.config && { [ $want = y ] || grep -q "^CONFIG_MACPLUS_PROF=y" $O/.config; }; then

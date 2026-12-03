@@ -126,6 +126,9 @@ int nug_text_w(int font, const char *s, int n);
 /* the next event: 1, or 0 when timeout_ms (-1: forever) passed first, or
  * -1 when the desktop's gone (quit then) */
 int nug_event(struct nug_event *e, int timeout_ms);
+/* 1: another event's already waiting (a drag can be passed over for the
+ * next one: a slow app keeps up with the pointer) */
+int nug_queued(void);
 
 /* the keys held that change others (the Lisa's console says), as bits:
  * Shift, Command, and the two Options apart (a game's keys to hold) */
