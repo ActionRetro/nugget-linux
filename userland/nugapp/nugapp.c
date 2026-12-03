@@ -796,6 +796,15 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 		int r, c;
 
 		ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
+		/* a copy that starts on a byte and is all inside: a row at a time
+		 * (a game's map, a row of its cells at once) */
+		if (how == NUG_COPY && !((x + dr[win].x) & 7) && !(w & 7) && x >= 0 && y >= 0 &&
+		    x + w <= dr[win].w && y + h <= dr[win].h) {
+			for (r = 0; r < h; r++)
+				memcpy(scr + (y + r + dr[win].y) * scr_stride + ((x + dr[win].x) >> 3),
+				       (const unsigned char *)(bits + r * words), w >> 3);
+			return;
+		}
 		for (r = 0; r < h; r++) {
 			int wy = y + r;
 

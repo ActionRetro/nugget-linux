@@ -15,11 +15,18 @@
  *   x: explore (walks on by itself to what you haven't seen, then to the
  *      stairs; stops when a monster comes into view; a key stops it)
  *   N: a new game                    Command-Q, -W: close
+ *   c: the art's credits
  *
- * The pictures are 16 by 16, drawn here as text, and made at the start
- * for the screen: 16 by 11 on the Lisa (its pixels are tall), so they look
- * square. A creature or a thing is cut out over the floor by a mask (its
- * own pixels and one round them). Rooms are lit while you're in them;
+ * A cell is 32 by 22 on the Lisa (its pixels are tall: square, so). The
+ * hero and the monsters are 32 x 32 characters (the Doomsphere set, CC0),
+ * the floors, walls, doors, stairs and gold 16 x 16 tiles ("Tileset 1bit
+ * Color" by Clint Bellanger, CC-BY 3.0), a tile to a cell, twice as wide,
+ * all made for the Lisa's pixels (lisaquest_art.h, mkquestart.py;
+ * art/CREDITS.txt); the other things are LisaQuest's own, 16 by 16 drawn
+ * here, 16 by 11 in the middle of a cell. The map is bigger than the
+ * window: the view moves as the hero nears its edge. A creature or a
+ * thing is cut out over the floor by a mask (its own pixels and one round
+ * them). Rooms are lit while you're in them;
  * what you've seen stays on the map, faded; the rest is dark. Only cells
  * that change are drawn again, on the screen itself when the desktop
  * lets it (NUG_DIRECT).
@@ -29,216 +36,19 @@
 #include <time.h>
 #include <unistd.h>
 #include "nugapp.h"
+#include "lisaquest_art.h"
 
 /* ---- the pictures ---- */
 
 enum {
-	P_FLOOR, P_CORR, P_WALL, P_DOOR, P_STAIRS, P_HERO,
-	P_RAT, P_BAT, P_SNAKE, P_GOBLIN, P_SLIME, P_SKELETON, P_ORC, P_GHOST, P_TROLL, P_DRAGON,
+	P_FLOOR, P_CORR, P_WALL, P_DOOR, P_STAIRS,	/* (tiles: lisaquest_art.h) */
+	P_HERO, P_GOBLIN, P_SKELETON, P_DARKELF, P_ORC, P_GHOUL, P_SKNIGHT, P_WEREWOLF,
+	P_VAMPIRE, P_OWLBEAR, P_DRAGON,		/* (qa_mon's, in its order) */
 	P_POTION, P_SCROLL, P_WEAPON, P_ARMOR, P_GOLD, P_TWIGGY, NPICS
 };
 
-/* (hand-drawn ones: '#' ink; short rows are white to the end) */
+/* (the things: '#' ink; short rows are white to the end) */
 static const char *const art[NPICS][16] = {
-	[P_DOOR] = {
-		"################",
-		"#..............#",
-		"#.############.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#.###.#",
-		"#.#...#..#.###.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.#...#..#...#.#",
-		"#.############.#",
-		"#..............#",
-		"################" },
-	[P_STAIRS] = {
-		"",
-		"##############",
-		"#............##",
-		"#.##########.#.#",
-		"#.#........#.#.#",
-		"#.#.######.#.#.#",
-		"#.#.#....#.#.#.#",
-		"#.#.#.##.#.#.#.#",
-		"#.#.#.##.#.#.#.#",
-		"#.#.#....#.#.#.#",
-		"#.#.######.#.#.#",
-		"#.#........#.#.#",
-		"#.##########.#.#",
-		"#............#.#",
-		"################",
-		"" },
-	[P_HERO] = {
-		"......####....#.",
-		".....######..##.",
-		".....#.##.#..#..",
-		".....######..#..",
-		"......####...#..",
-		"..###.####.###..",
-		".#####.##.####..",
-		".#.#.######.#...",
-		".###.######.....",
-		".#.#.######.....",
-		".#####.##.##....",
-		"..###.##..##....",
-		"......##..##....",
-		"......##..##....",
-		".....###..###...",
-		"" },
-	[P_RAT] = {
-		"", "", "", "", "",
-		"...........##...",
-		"..........#..#..",
-		".....#######.##.",
-		"...##########..#",
-		"..############..",
-		".##.#########...",
-		"#....##...##....",
-		"#.....#....#....",
-		".#..............",
-		"", "" },
-	[P_BAT] = {
-		"", "",
-		"#..............#",
-		"##....#..#....##",
-		"###...####...###",
-		"####.######.####",
-		"################",
-		"#####.#..#.#####",
-		"###...####...###",
-		"##.....##.....##",
-		"#..............#",
-		"", "", "", "", "" },
-	[P_SNAKE] = {
-		"",
-		".........####...",
-		"........##.###..",
-		"........######..",
-		".........###.#.#",
-		"..........##..#.",
-		"...######.##....",
-		"..##....####....",
-		"..##............",
-		"...#######......",
-		"..........##....",
-		"...........##...",
-		"..#########.#...",
-		".##.........#...",
-		".###########....",
-		"" },
-	[P_GOBLIN] = {
-		"",
-		"#....####....#..",
-		"##..######..##..",
-		".##.#.##.#.##...",
-		"..##########....",
-		"...##.##.##.....",
-		"....######...##.",
-		"...########.##..",
-		"..##.####.###...",
-		"..#..####..#....",
-		".....####.......",
-		"....##..##......",
-		"....##..##......",
-		"...###..###.....",
-		"", "" },
-	[P_SLIME] = {
-		"", "", "", "", "",
-		"......####......",
-		"....########....",
-		"...##########...",
-		"..###..##..###..",
-		"..###..##..###..",
-		".##############.",
-		".###.######.###.",
-		"################",
-		".####.####.####.",
-		"", "" },
-	[P_SKELETON] = {
-		"......####......",
-		".....######.....",
-		".....#..#..#....",
-		".....######.....",
-		"......#..#......",
-		"...##########...",
-		"..#.#.####.#.#..",
-		"..#..######..#..",
-		"..#.#.####.#.#..",
-		"..#..######..#..",
-		".......##.......",
-		"......####......",
-		".....##..##.....",
-		".....#....#.....",
-		"....##....##....",
-		"" },
-	[P_ORC] = {
-		"..#..####..#....",
-		"..##########..##",
-		"...##.##.##..###",
-		"...########.####",
-		"....#.##.#...##.",
-		"..##########.#..",
-		".############...",
-		".#.########.#...",
-		".#.########.....",
-		".#..######......",
-		"....######......",
-		"....##..##......",
-		"...###..###.....",
-		"..####..####....",
-		"", "" },
-	[P_GHOST] = {
-		"",
-		".....######.....",
-		"....##....##....",
-		"...##..#..#.#...",
-		"...#..##..##.#..",
-		"...#..........#.",
-		"...#...####...#.",
-		"...#..........#.",
-		"...#..........#.",
-		"...#..........#.",
-		"...#..........#.",
-		"...#.##.##.##.#.",
-		"...##.##.##.###.",
-		"", "", "" },
-	[P_TROLL] = {
-		"....######......",
-		"...########.....",
-		"...#..##..#.....",
-		"...########.....",
-		"....#....#......",
-		".############...",
-		"##############..",
-		"##.########.##..",
-		"##.########.##..",
-		"#..########..#..",
-		"...########.....",
-		"...###..###.....",
-		"..####..####....",
-		"..####..####....",
-		"", "" },
-	[P_DRAGON] = {
-		"..#.#...........",
-		".#####......#...",
-		"##.####....###..",
-		"#######...#####.",
-		"...####..#######",
-		"..#########..###",
-		".###########..##",
-		"###########.....",
-		"##.#######......",
-		"#..##...##......",
-		"...##...##...#..",
-		"..###..###..##..",
-		"............#...",
-		"", "", "" },
 	[P_POTION] = {
 		"",
 		"......####......",
@@ -334,58 +144,72 @@ static const char *const art[NPICS][16] = {
 		"" },
 };
 
-static int tw = 16, th = 16;		/* a cell: 16 x 11 on the Lisa */
-static unsigned short pic[NPICS][16], mask[NPICS][16];
+static int tw = 32, th = 22;		/* a cell (the Lisa's) */
+#define TH	QA_TH			/* a thing: 16 x TH */
+static unsigned short pic[NPICS][TH], mask[NPICS][TH];		/* the things */
+static unsigned short big[NPICS][QA_MH * 2], bigmask[NPICS][QA_MH * 2];	/* 32 wide */
 
-/* the 16 x 16 picture (ink) for p, made: walls, floors by rule */
-static int ink(int p, int r, int c)
+static int ink(int p, int r, int c)	/* a thing's 16 x 16 */
 {
-	const char *row;
+	const char *row = art[p][r];
 
-	switch (p) {
-	case P_FLOOR:			/* (a few specks) */
-		return (r == 4 && c == 3) || (r == 11 && c == 11) || (r == 8 && c == 13) || (r == 13 && c == 6);
-	case P_CORR:			/* (a grey of specks) */
-		return !(r & 1) && ((c + (r & 2)) & 3) == 0;
-	case P_WALL:			/* (bricks: mortar, a speckle on each) */
-		if (r == 0 || r == 8)
-			return 1;
-		if (r < 8 ? c == 0 : c == 8)
-			return 1;
-		return (r == 3 || r == 11) && (c == 4 || c == 12);
-	}
-	row = art[p][r];
 	return row && c < (int)strlen(row) && row[c] == '#';
 }
 
-/* each picture at the screen's size, and a mask for the cut-outs: its
- * ink, and a pixel round it */
+/* a mask: the picture's ink, and a pixel round it (w 16 or 32 wide, h rows) */
+static void make_mask(const unsigned short *pc, unsigned short *mk, int words, int h)
+{
+	int r, c, i, j, w = words * 16;
+
+	for (r = 0; r < h; r++)
+		for (i = 0; i < words; i++)
+			mk[r * words + i] = 0;
+	for (r = 0; r < h; r++)
+		for (c = 0; c < w; c++) {
+			int near = 0;
+
+			for (i = -1; i <= 1 && !near; i++)
+				for (j = -1; j <= 1 && !near; j++) {
+					int rr = r + i, cc = c + j;
+
+					if (rr >= 0 && rr < h && cc >= 0 && cc < w &&
+					    (pc[rr * words + cc / 16] & (0x8000 >> (cc & 15))))
+						near = 1;
+				}
+			if (near)
+				mk[r * words + c / 16] |= 0x8000 >> (c & 15);
+		}
+}
+
+/*
+ * The pictures at the start: the terrain a tile to a cell (32 x 22), the
+ * creatures as they are with masks, the things squashed to 16 x 11 (the
+ * nearest row) with masks; gold is a tile, as a thing.
+ */
 static void make_pics(void)
 {
-	int p, r, c, sr;
-	static unsigned char g[18][18];
+	static const unsigned char tile_of[] = { QA_FLOOR, QA_CORR, QA_WALL, QA_DOOR, QA_STAIRS };
+	int p, r, c;
 
-	for (p = 0; p < NPICS; p++) {
-		memset(g, 0, sizeof(g));
-		for (r = 0; r < th; r++) {
-			sr = (r * 16 + 8) / th;		/* (the rows kept: nearest) */
-			for (c = 0; c < 16; c++)
-				g[r + 1][c + 1] = ink(p, sr, c);
-		}
-		for (r = 0; r < th; r++) {
-			pic[p][r] = mask[p][r] = 0;
-			for (c = 0; c < 16; c++) {
-				int i, j, near = 0;
+	for (p = P_FLOOR; p <= P_STAIRS; p++)
+		memcpy(big[p], qa_terr[tile_of[p]], sizeof(big[p]));
+	for (p = P_HERO; p <= P_DRAGON; p++) {
+		memcpy(big[p], qa_mon[p - P_HERO], sizeof(big[p]));
+		make_mask(big[p], bigmask[p], 2, QA_MH);
+	}
+	for (p = P_POTION; p < NPICS; p++) {
+		for (r = 0; r < TH; r++) {
+			int sr = (r * 16 + 8) / TH;
 
-				for (i = 0; i < 3; i++)
-					for (j = 0; j < 3; j++)
-						near |= g[r + i][c + j];
-				if (g[r + 1][c + 1])
-					pic[p][r] |= 0x8000 >> c;
-				if (near)
-					mask[p][r] |= 0x8000 >> c;
-			}
+			pic[p][r] = 0;
+			if (p == P_GOLD)
+				pic[p][r] = qa_gold[r];
+			else
+				for (c = 0; c < 16; c++)
+					if (ink(p, sr, c))
+						pic[p][r] |= 0x8000 >> c;
 		}
+		make_mask(pic[p], mask[p], 1, TH);
 	}
 }
 
@@ -408,15 +232,15 @@ static int nrooms;
 /* the creatures */
 struct kind { const char *name; int hp, att, def, xp, lo, hi, pic; };
 static const struct kind kinds[] = {
-	{ "rat",      3, 1, 0,  1, 1, 3, P_RAT },
-	{ "bat",      4, 2, 0,  2, 1, 4, P_BAT },
-	{ "snake",    6, 2, 1,  3, 2, 5, P_SNAKE },
-	{ "goblin",   8, 3, 1,  5, 2, 6, P_GOBLIN },
-	{ "slime",   10, 3, 2,  6, 3, 7, P_SLIME },
-	{ "skeleton",12, 4, 2,  8, 4, 8, P_SKELETON },
-	{ "orc",     16, 5, 3, 12, 5, 9, P_ORC },
-	{ "ghost",   14, 6, 3, 14, 6, 10, P_GHOST },
-	{ "troll",   24, 7, 4, 20, 7, 10, P_TROLL },
+	{ "goblin",   3, 1, 0,  1, 1, 3, P_GOBLIN },
+	{ "skeleton", 4, 2, 0,  2, 1, 4, P_SKELETON },
+	{ "dark elf", 6, 2, 1,  3, 2, 5, P_DARKELF },
+	{ "orc",      8, 3, 1,  5, 2, 6, P_ORC },
+	{ "ghoul",   10, 3, 2,  6, 3, 7, P_GHOUL },
+	{ "skeleton knight", 12, 4, 2, 8, 4, 8, P_SKNIGHT },
+	{ "werewolf",16, 5, 3, 12, 5, 9, P_WEREWOLF },
+	{ "vampire", 14, 6, 3, 14, 6, 10, P_VAMPIRE },
+	{ "owlbear", 24, 7, 4, 20, 7, 10, P_OWLBEAR },
 	{ "dragon",  45, 9, 5, 60, 99, 99, P_DRAGON },	/* (the tenth's, only) */
 };
 #define NKINDS	(int)(sizeof(kinds) / sizeof(kinds[0]))
@@ -744,36 +568,6 @@ static int cell_look(int x, int y)
 	return v;
 }
 
-static void put(int p, int x, int y)	/* cut out over what's there */
-{
-	nug_bits(win, x, y, 16, th, mask[p], NUG_CLEAR);
-	nug_bits(win, x, y, 16, th, pic[p], NUG_OR);
-}
-
-static void draw_cell(int x, int y)
-{
-	int sx = mx0 + (x - vx) * tw, sy = my0 + (y - vy) * th, v = cell_look(x, y);
-	struct item *it;
-	struct mon *m;
-
-	shown[y][x] = v;
-	if (!v) {
-		nug_fill(win, sx, sy, sx + tw, sy + th, NUG_BLACK);
-		return;
-	}
-	nug_bits(win, sx, sy, 16, th, pic[terrain_pic(map[y][x])], NUG_COPY);
-	if (v & 0x1000) {		/* (remembered: faded) */
-		nug_fill(win, sx, sy, sx + tw, sy + th, NUG_DIM);
-		return;
-	}
-	if ((it = item_at(x, y)))
-		put(item_pic(it->t), sx, sy);
-	if (x == hx && y == hy)
-		put(P_HERO, sx, sy);
-	else if ((m = mon_at(x, y)))
-		put(kinds[m->k].pic, sx, sy);
-}
-
 static void text(int x, int y, const char *s)
 {
 	nug_text(win, x, y, NUG_SYSTEM, NUG_TEXT_BLACK, s, strlen(s));
@@ -850,16 +644,86 @@ static int scroll_view(void)
 	return ox != vx || oy != vy;
 }
 
+/*
+ * A cell made here, 32 x 22 into dst (stride words a row): its terrain, a
+ * thing and a creature cut out over it, dark or faded -- then a row's run
+ * of cells goes to the screen at once (each cell five drawings, each a
+ * word at a time, painted a scrolled view across slowly).
+ */
+static void compose_cell(int x, int y, unsigned short *dst, int stride)
+{
+	int v = cell_look(x, y), r;
+	const unsigned short *t;
+	struct item *it;
+	struct mon *m;
+	int c = -1;
+
+	shown[y][x] = v;
+	if (!v) {
+		for (r = 0; r < QA_MH; r++)
+			dst[r * stride] = dst[r * stride + 1] = 0xffff;
+		return;
+	}
+	t = big[terrain_pic(map[y][x])];
+	for (r = 0; r < QA_MH; r++) {
+		dst[r * stride] = t[r * 2];
+		dst[r * stride + 1] = t[r * 2 + 1];
+	}
+	if (v & 0x1000) {		/* (remembered: faded, every other pixel white) */
+		for (r = 0; r < QA_MH; r++) {
+			unsigned short d = ((y - vy) * th + r) & 1 ? 0xaaaa : 0x5555;
+
+			dst[r * stride] &= ~d;
+			dst[r * stride + 1] &= ~d;
+		}
+		return;
+	}
+	if ((it = item_at(x, y))) {	/* (16 x TH, in the middle: bits 8-23) */
+		int p = item_pic(it->t), o = (th - TH) / 2;
+
+		for (r = 0; r < TH; r++) {
+			unsigned short *d = dst + (r + o) * stride;
+
+			d[0] = (d[0] & ~(mask[p][r] >> 8)) | (pic[p][r] >> 8);
+			d[1] = (d[1] & ~(mask[p][r] << 8)) | (pic[p][r] << 8);
+		}
+	}
+	if (x == hx && y == hy)
+		c = P_HERO;
+	else if ((m = mon_at(x, y)))
+		c = kinds[m->k].pic;
+	if (c >= 0)
+		for (r = 0; r < QA_MH; r++) {
+			unsigned short *d = dst + r * stride;
+
+			d[0] = (d[0] & ~bigmask[c][r * 2]) | big[c][r * 2];
+			d[1] = (d[1] & ~bigmask[c][r * 2 + 1]) | big[c][r * 2 + 1];
+		}
+}
+
 static void draw_map(int all)
 {
+	static unsigned short strip[QA_MH * 2 * MW];
 	int x, y;
 
 	if (scroll_view())
 		all = 1;
-	for (y = vy; y < vy + vh; y++)
-		for (x = vx; x < vx + vw; x++)
-			if (all || cell_look(x, y) != shown[y][x])
-				draw_cell(x, y);
+	for (y = vy; y < vy + vh; y++) {
+		int a = -1, b = -1, n;
+
+		for (x = vx; x < vx + vw; x++)	/* (the run that's changed) */
+			if (all || cell_look(x, y) != shown[y][x]) {
+				if (a < 0)
+					a = x;
+				b = x;
+			}
+		if (a < 0)
+			continue;
+		n = b - a + 1;
+		for (x = a; x <= b; x++)
+			compose_cell(x, y, strip + (x - a) * 2, n * 2);
+		nug_bits(win, mx0 + (a - vx) * tw, my0 + (y - vy) * th, n * tw, QA_MH, strip, NUG_COPY);
+	}
 	draw_text_lines(all);
 }
 
@@ -884,7 +748,8 @@ static void new_game(void)
 	dead = won = 0;
 	make_level();
 	look();
-	say("You enter the dungeon. Find the Golden Twiggy, ten levels down.", NULL, NULL);
+	say("You enter the dungeon. Find the Golden Twiggy, ten levels down. (c: credits)",
+	    NULL, NULL);
 }
 
 static int hits(int a, int d)
@@ -1191,8 +1056,8 @@ int main(void)
 	if (nug_init() < 0)
 		return 1;
 	fh = nug_font_h(NUG_SYSTEM);
-	if (nug_screen_h < nug_screen_w / 2 + 40)	/* (the Lisa: tall pixels) */
-		th = 11;
+	/* (the pictures are the Lisa's, for its tall pixels: 32 x 22 cells,
+	 * the view of the map moving with the hero) */
 	vw = (nug_screen_w - 40) / tw;
 	vh = (nug_screen_h - 60 - 2 * (fh + 8)) / th;
 	if (vw > MW)
@@ -1249,6 +1114,10 @@ int main(void)
 					break;
 				case 'q': if (!dead && !won) drink(); break;
 				case 'r': if (!dead && !won) read_scroll(); break;
+				case 'c':	/* (the art's credits: art/CREDITS.txt) */
+					say("Tiles: Clint Bellanger (CC-BY 3.0). Characters: Doomsphere (CC0).",
+					    NULL, NULL);
+					break;
 				case 'N':
 					new_game();
 					memset(shown, -1, sizeof(shown));

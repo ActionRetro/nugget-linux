@@ -193,7 +193,19 @@ int main(void)
 	row();
 	put("------------\n");
 	row();
+#ifdef LISA
+	{
+		/* (the Lisa's MMU in use: a program's memory, this stack too,
+		 * through windows from $200000; with lisa_mmu=off, where it is) */
+		char here;
+
+		put((unsigned long)&here >= 0x200000 ?
+		    "OS: Nugget Linux (Lisa MMU, BusyBox userland)\n" :
+		    "OS: Nugget Linux (no MMU, BusyBox userland)\n");
+	}
+#else
 	put("OS: Nugget Linux (no MMU, BusyBox userland)\n");
+#endif
 	row();
 	put("Host: " HOST "\n");
 	row();

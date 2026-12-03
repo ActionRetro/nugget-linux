@@ -1849,3 +1849,38 @@ shrank: lisa_mmu_code_ok failed and user programs stayed in context 0
 (no protection, no swap). Now, if it isn't where it should be, it runs
 from a copy in a small kmalloc whose address is (its branches relative),
 called through wrappers (lisa_mmu_get and the rest).
+
+### LisaQuest's new pictures (2026-12-03, tested in MAME)
+
+- The hero and the monsters: 32 x 32 characters from the Doomsphere set
+  (CC0), each its first (front-facing) frame, squashed to 32 x 22 for the
+  Lisa's tall pixels (a row inked where 45% of what it covers was: thin
+  lines kept better than the nearest row). The monsters renamed to fit
+  them, the same strengths in the same order: goblin, skeleton, dark elf,
+  orc, ghoul, skeleton knight, werewolf, vampire, owlbear, dragon (was
+  rat, bat, snake, goblin, slime, skeleton, orc, ghost, troll, dragon).
+- The floors, corridors, walls, doors and stairs: "Tileset 1bit Color" by
+  Clint Bellanger (CC-BY 3.0, OpenGameArt), a 16 x 16 tile to a cell,
+  twice as wide and its rows to 22. (Two by two at full detail looked
+  busy, and made four little doors of a door.) Gold is its chest, 16 x 11
+  as a thing; the potion, scroll, weapon, armour and Twiggy are still
+  LisaQuest's own.
+- Cells 32 x 22 (were 16 x 11): the 40 x 20 map no longer fits; the view
+  (21 x 12 cells) moves as the hero nears its edge -- the code the Plus's
+  smaller screen had, which on the Lisa had never been needed.
+- userland/nugapp/mkquestart.py makes lisaquest_art.h from
+  userland/nugapp/art/ (CREDITS.txt); run by hand, the header kept in the
+  tree. c in the game shows the credits (the start says so). The README's
+  credits are to have them too once the Lisa work is public.
+- Scrolling painted the view a cell at a time, slowly: each cell was up
+  to five drawings (terrain; a thing's mask and picture; a creature's),
+  each a word at a time in nugapp.c's direct path (masks, shifts, three
+  bytes read and written a word). Now each cell is made in memory
+  (compose_cell) and a row's run of changed cells goes out as one drawing;
+  and nug_bits copies a drawing that starts on a byte and lies inside the
+  window a row at a time (memcpy), for any app. A whole new view (a test
+  key moving the hero across the level, taken out again) appeared within
+  one 0.3 s screenshot; before, it painted across in rows. test/games.sh
+  goes through.
+- fetch (the Lisa): "Lisa MMU" in its OS line while user programs run in
+  context 1 (its own stack is a window's, from $200000), else "no MMU".
