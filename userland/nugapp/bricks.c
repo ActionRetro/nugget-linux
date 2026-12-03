@@ -407,6 +407,9 @@ int main(void)
 	wh = fy + fhh + 8;
 	srand(time(NULL) ^ getpid());
 	new_game();
+	/* (the menu bar's File: New Game, its N key) */
+	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
+	nug_item(NUG_FILE, "-", 0, 0);
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES | NUG_NOPOINTER,
 			      "Bricks")) < 0)
 		return 1;

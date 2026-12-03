@@ -222,6 +222,9 @@ int main(void)
 	fh = nug_font_h(NUG_SYSTEM);
 	srand(time(NULL) ^ getpid());
 	new_game();
+	/* (the menu bar's File: New Game, its N key) */
+	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
+	nug_item(NUG_FILE, "-", 0, 0);
 	if ((win = nug_window(W, TOP + W, NUG_REDRAWS, "Doubles")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {

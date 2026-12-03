@@ -62,6 +62,8 @@ enum {
 	NUG_DONE,	/* a request's answer (nug_desk_pattern's save): x 1, done;
 			 * x 2: nug_sync's (what was drawn is on the screen) */
 	NUG_MOVE,	/* (NUG_MOVES) the pointer moved, the button up: x, y */
+	NUG_MENU,	/* an item of your menus chosen: x its id (win: your window
+			 * in front) */
 };
 
 struct nug_event {
@@ -122,6 +124,36 @@ void nug_show(void);
 int nug_font_h(int font);
 int nug_font_ascent(int font);
 int nug_text_w(int font, const char *s, int n);
+
+/*
+ * Menus: the menu bar's, as on the Mac, while your app is in front -- the
+ * triangle menu, the application menu (your app's name, bold: the apps
+ * open, to switch to, and Quit, Command-Q: all your windows, as their close
+ * boxes), then yours: File, Edit, and any you add. Every app has File, with
+ * Close (Command-W: your window in front, as its close box), and Edit,
+ * with Undo, Cut, Copy, Paste and Clear, grey till you turn them on.
+ *
+ * nug_item adds an item to a menu (NUG_FILE: above Close; NUG_EDIT:
+ * below the standard ones), with an id of yours (1 to 0x7fef) that comes
+ * back as NUG_MENU when it's chosen, and a Command-key (a letter: 'N' for
+ * Command-N; 0 none), which then chooses it rather than coming as a key.
+ * A label "-" is a line between. The standard Edit items come as NUG_MENU
+ * too, NUG_MUNDO and the rest, once nug_item_enable has turned them on.
+ * To lay out Edit yourself, nug_item the standard ones into it with their
+ * ids (NUG_MUNDO ...): the first such takes the SDK's own Edit items out.
+ * Your menus go to the desktop as they change (at the next nug_event).
+ */
+#define NUG_FILE	0
+#define NUG_EDIT	1
+enum { NUG_MCLOSE = 0x7ff0, NUG_MQUIT, NUG_MUNDO, NUG_MCUT, NUG_MCOPY, NUG_MPASTE,
+       NUG_MCLEAR, NUG_MSELALL };	/* (the standard items' ids) */
+int nug_menu(const char *title);	/* a menu of yours, after Edit: its number */
+void nug_item(int menu, const char *label, int id, char key);
+void nug_item_enable(int id, int on);	/* (on by default; the standard Edit ones off) */
+void nug_item_check(int id, int on);	/* a check mark by it, or not */
+/* an item that, chosen, comes as the keys sends typed (NUG_KEY): an app
+ * that already does it with a key ("N" for New Game) needs no more */
+void nug_item_keys(int menu, const char *label, char key, const char *sends);
 
 /* the next event: 1, or 0 when timeout_ms (-1: forever) passed first, or
  * -1 when the desktop's gone (quit then) */

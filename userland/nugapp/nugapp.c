@@ -167,8 +167,173 @@ static void put_out(const void *p, int len)
 	}
 }
 
+/* ---- menus (the bar's while we're in front: nugproto.h's NP_MENUS) ---- */
+
+#define NM_MENUS	6
+#define NM_ITEMS	40
+static char nm_title[NM_MENUS][16];
+static int nm_menus;
+static struct nm_item {
+	short id;
+	char key;
+	unsigned char flags, menu, std;	/* (std: the standard ones, placed apart) */
+	char label[22];
+	char sends[4];			/* (nug_item_keys: chosen, these come as typed) */
+} nm_items[NM_ITEMS];
+static int nm_n, nm_dirty, nm_sent;
+static void msg(int op, int win, const short *f, int nf, const void *data, int len);
+
+static struct nm_item *nm_find(int id)
+{
+	int i;
+
+	for (i = 0; i < nm_n; i++)
+		if (nm_items[i].id == id && nm_items[i].label[0])
+			return &nm_items[i];
+	return NULL;
+}
+
+static void nm_add(int menu, const char *label, int id, char key, int flags, int std)
+{
+	struct nm_item *it;
+
+	if (nm_n == NM_ITEMS || menu < 0 || menu >= nm_menus)
+		return;
+	it = &nm_items[nm_n++];
+	it->menu = menu;
+	it->std = std;
+	if (!label || !strcmp(label, "-")) {	/* (a line between) */
+		it->id = 0;
+		it->key = 0;
+		it->flags = 0;
+		it->label[0] = 0;
+	} else {
+		it->id = id;
+		it->key = key >= 'a' && key <= 'z' ? key - 32 : key;
+		it->flags = flags;
+		it->sends[0] = 0;
+		strncpy(it->label, label, sizeof(it->label) - 1);
+		it->label[sizeof(it->label) - 1] = 0;
+	}
+	nm_dirty = 1;
+}
+
+int nug_menu(const char *title)
+{
+	if (nm_menus == NM_MENUS)
+		return -1;
+	strncpy(nm_title[nm_menus], title, sizeof(nm_title[0]) - 1);
+	nm_dirty = 1;
+	return nm_menus++;
+}
+
+void nug_item(int menu, const char *label, int id, char key)
+{
+	/* (a standard Edit item added by the app: it lays out Edit itself --
+	 * the SDK's own Edit items out, the app's in its order) */
+	if (menu == NUG_EDIT && id >= NPM_UNDO && id <= NPM_SELALL) {
+		int i, j;
+
+		for (i = j = 0; i < nm_n; i++)
+			if (!(nm_items[i].std && nm_items[i].menu == NUG_EDIT))
+				nm_items[j++] = nm_items[i];
+		nm_n = j;
+	}
+	nm_add(menu, label, id, key, id >= NPM_UNDO && id <= NPM_SELALL ? 0 : NPM_ON, 0);
+}
+
+static void nm_flag(int id, int bit, int on)
+{
+	struct nm_item *it = nm_find(id);
+	int f;
+
+	if (!it)
+		return;
+	f = on ? it->flags | bit : it->flags & ~bit;
+	if (f == it->flags)
+		return;
+	it->flags = f;
+	if (nm_dirty || !nm_sent)
+		return;			/* (the whole goes soon anyway) */
+	{
+		short fl[2] = { id, f };
+
+		msg(NP_MENUITEM, 0, fl, 2, NULL, 0);
+	}
+}
+
+/* an item that, chosen, comes as keys typed (a game's New Game: its N key) */
+void nug_item_keys(int menu, const char *label, char key, const char *sends)
+{
+	static int next = 0x7e00;	/* (ids of their own) */
+
+	nug_item(menu, label, next, key);
+	if (nm_n && nm_items[nm_n - 1].id == next)
+		strncpy(nm_items[nm_n - 1].sends, sends, sizeof(nm_items[0].sends) - 1);
+	next++;
+}
+
+void nug_item_enable(int id, int on) { nm_flag(id, NPM_ON, on); }
+void nug_item_check(int id, int on) { nm_flag(id, NPM_CHECK, on); }
+
+/* File and Edit, with their standard items (nug_init) */
+static void nm_defaults(void)
+{
+	nug_menu("File");
+	nug_menu("Edit");
+	nm_add(NUG_FILE, "Close", NPM_CLOSE, 'W', NPM_ON, 1);	/* (Quit's the desktop's,
+							 * in the application menu) */
+	nm_add(NUG_EDIT, "Undo", NPM_UNDO, 'Z', 0, 1);
+	nm_add(NUG_EDIT, "-", 0, 0, 0, 1);
+	nm_add(NUG_EDIT, "Cut", NPM_CUT, 'X', 0, 1);
+	nm_add(NUG_EDIT, "Copy", NPM_COPY, 'C', 0, 1);
+	nm_add(NUG_EDIT, "Paste", NPM_PASTE, 'V', 0, 1);
+	nm_add(NUG_EDIT, "Clear", NPM_CLEAR, 0, 0, 1);
+}
+
+/* (all of them to the desktop: File's own items above Close, Edit's
+ * below its standard ones) */
+static void nm_send(void)
+{
+	static unsigned char b[1024];
+	int m, pass, i, n = 0;
+
+	for (m = 0; m < nm_menus; m++) {
+		int tl = strlen(nm_title[m]);
+
+		if (n + 2 + tl > (int)sizeof(b))
+			break;
+		b[n++] = NPM_MENU;
+		b[n++] = tl;
+		memcpy(b + n, nm_title[m], tl);
+		n += tl;
+		for (pass = 0; pass < 2; pass++)
+			for (i = 0; i < nm_n; i++) {
+				struct nm_item *it = &nm_items[i];
+				int l = strlen(it->label);
+
+				if (it->menu != m || it->std != (m == NUG_FILE ? pass : !pass))
+					continue;
+				if (n + 5 + l > (int)sizeof(b))
+					break;
+				b[n++] = it->id >> 8;
+				b[n++] = it->id;
+				b[n++] = it->key;
+				b[n++] = it->flags;
+				b[n++] = l;
+				memcpy(b + n, it->label, l);
+				n += l;
+			}
+	}
+	msg(NP_MENUS, 0, NULL, 0, b, n);
+	nm_dirty = 0;
+	nm_sent = 1;
+}
+
 void nug_show(void)
 {
+	if (nm_dirty)
+		nm_send();
 	put_out(out, nout);
 	nout = 0;
 }
@@ -254,6 +419,18 @@ static int parse(struct nug_event *e)
 		break;
 	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); goto ptr;
 	case NE_UP: e->type = NUG_UP; goto ptr;
+	case NE_MENU: {
+		struct nm_item *it = nm_find(field(in, 0));
+
+		e->type = NUG_MENU;
+		e->x = field(in, 0);
+		if (it && it->sends[0]) {	/* (nug_item_keys's: as typed) */
+			e->type = NUG_KEY;
+			e->n = strlen(it->sends);
+			memcpy(e->key, it->sends, e->n);
+		}
+		break;
+	}
 	case NE_MOVE:
 	case NE_DRAG:
 		/* (the same window's next ones, already here: the last -- each
@@ -562,6 +739,7 @@ int nug_init(void)
 			return -1;
 		nin += n;
 	}
+	nm_defaults();			/* (File and Edit: sent with what's next) */
 	return 0;
 }
 

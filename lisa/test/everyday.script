@@ -15,23 +15,23 @@ move 360 140
 wait 400
 up
 wait 15000
-move 56 8
+move 109 8
 down
-move 60 40
+move 113 40
 wait 400
-move 60 80
+move 113 80
 wait 400
-move 60 120
+move 113 120
 wait 400
-move 300 200
+move 353 200
 wait 400
 up
 wait 10000
-move 56 8
+move 109 8
 down
-move 60 100
+move 113 100
 wait 400
-move 60 139
+move 113 139
 wait 400
 wait 1000
 up

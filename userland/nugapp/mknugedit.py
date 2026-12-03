@@ -15,7 +15,8 @@ The changes, each a small one (each must match, or this stops):
 - the caret doesn't blink (each blink is a row the desktop draws again);
 - the shift state from /dev/tty0 (an app's fd 0 isn't the console);
 - its windows ask before closing (NUG_ASK_CLOSE: "Save changes?");
-- a main: events to the windows.
+- a main: events to the windows;
+- its menus the menu bar's (the SDK's), not a strip in its window.
 """
 import sys
 
@@ -39,6 +40,11 @@ def between(start, end):
 
 
 rep('#ifdef EDITOR\n', '')
+# its menus the menu bar's (nugedit-main.c: the SDK's), no strip of its own
+rep('#define NE_MB\t18\t\t/* the menu strip, its line at the bottom */',
+    '#define NE_MB\t1\t\t/* (the app: its menus the menu bar\'s, no strip) */')
+rep('\t/* the strip: File and Edit */\n\tif (r.y0 < y + NE_MB) {',
+    '\t/* the strip: File and Edit (none: the menu bar\'s) */\n\tif (0) {')
 rep('static struct ed *E;			/* the one being worked on */', '''static void ne_alert(const char *msg, const char *b0, const char *b1, const char *b2, int cancel,
 		     void (*k)(int, int), int ctx);
 

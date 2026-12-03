@@ -1,99 +1,99 @@
 wait 15000
-move 56 8
+move 109 8
 down
-move 60 100
+move 113 100
 wait 400
-move 60 123
+move 113 123
 wait 400
 wait 1500
 up
 wait 40000
-move 100 80
+move 100 64
 down
-move 130 95
+move 130 79
 wait 400
-move 160 85
+move 160 69
 wait 400
-move 200 120
-wait 400
-up
-wait 3000
-move 64 144
-down
-up
-move 220 80
-down
-move 270 110
-wait 400
-move 320 150
+move 200 104
 wait 400
 up
 wait 3000
-move 138 296
+move 64 128
 down
 up
-move 64 192
+move 220 64
+down
+move 270 94
+wait 400
+move 320 134
+wait 400
+up
+wait 3000
+move 138 280
 down
 up
-move 270 115
+move 64 176
+down
+up
+move 270 99
 down
 up
 wait 8000
-move 64 168
+move 64 152
 down
 up
-move 340 170
+move 340 154
 down
-move 380 200
+move 380 184
 wait 400
-move 440 250
-wait 400
-up
-wait 4000
-move 40 144
-down
-up
-move 100 240
-down
-move 250 200
-wait 400
-move 400 180
+move 440 234
 wait 400
 up
 wait 4000
-move 64 120
+move 40 128
 down
 up
-move 110 210
+move 100 224
+down
+move 250 184
+wait 400
+move 400 164
+wait 400
+up
+wait 4000
+move 64 104
+down
+up
+move 110 194
 down
 up
 key Hello, Lisa!
 wait 5000
-move 52 47
+move 115 8
 down
-move 60 100
+move 125 69
 wait 400
-move 60 120
+move 125 85
 wait 400
 wait 1000
 up
 wait 8000
 key \cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cH\cHlisa\r
 wait 10000
-move 52 47
+move 115 8
 down
-move 60 50
+move 125 25
 wait 400
-move 60 58
+move 125 29
 wait 400
 wait 1000
 up
 wait 6000
-move 52 47
+move 115 8
 down
-move 60 60
+move 125 29
 wait 400
-move 60 72
+move 125 45
 wait 400
 wait 1000
 up

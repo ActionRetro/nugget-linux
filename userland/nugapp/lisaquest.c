@@ -1072,6 +1072,9 @@ int main(void)
 	srand(time(NULL) ^ getpid());
 	new_game();
 	memset(shown, -1, sizeof(shown));
+	/* (the menu bar's File: New Game, its N key) */
+	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
+	nug_item(NUG_FILE, "-", 0, 0);
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "LisaQuest")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {

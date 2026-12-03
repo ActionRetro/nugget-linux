@@ -1,9 +1,9 @@
 wait 6000
-move 56 8
+move 109 8
 down
-move 60 100
+move 113 100
 wait 400
-move 60 123
+move 113 123
 wait 400
 wait 1500
 up
@@ -12,11 +12,11 @@ move 36 29
 down
 up
 wait 10000
-move 56 8
+move 109 8
 down
-move 60 100
+move 113 100
 wait 400
-move 60 123
+move 113 123
 wait 400
 wait 1500
 up

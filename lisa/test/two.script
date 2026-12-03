@@ -1,15 +1,15 @@
 wait 15000
-move 56 8
+move 109 8
 down
-move 60 20
-move 60 27
+move 113 20
+move 113 27
 wait 1500
 up
 wait 40000
-move 56 8
+move 109 8
 down
-move 60 60
-move 60 91
+move 113 60
+move 113 91
 wait 1500
 up
 wait 60000

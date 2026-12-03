@@ -110,6 +110,8 @@ typedef unsigned short GR_BITMAP;
 #define FINDER	1		/* the Finder's ways: names on two lines, a View menu,
 				 * renaming, a Trash that keeps, icons moved and
 				 * shortcuts on the desktop (the Plus's disk is full) */
+#define APPMENUS 1		/* the menu bar the front app's (its File, Edit, ...),
+				 * the Application menu at the right: System 7's */
 #endif
 #if defined(MACDISK) && !defined(PROFILE)
 #define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
@@ -1586,7 +1588,8 @@ static int drag_hl(void);
 #define NMENUS		4
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE };
+       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
+       A_APPITEM, A_APPSW };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -1618,13 +1621,32 @@ struct mitem {
 	u8 check;			/* (a check mark at its left) */
 };
 
-#ifdef FINDER
+#ifdef APPMENUS
+/*
+ * The bar's titles, as what's in front has them: the triangle, then the
+ * application menu (BK_SWITCH: the name of what's in front, bold; the apps
+ * open, to switch to, and Quit), then the desktop's (1-4 its own, by those
+ * numbers) or the front app's menus (BK_APP + its menu).
+ */
+#define NBAR		10
+#define BK_APP		0x40
+#define BK_SWITCH	0x80
+static const char *const desk_titles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };
+static const char *mtitles[NBAR] = { NULL, "Nugget", "Apps", "Disk", "Edit", "View" };
+static u8 bar_k[NBAR] = { 0, BK_SWITCH, 1, 2, 3, 4 };
+static int nbar = NMENUS + 1;
+#define NTITLES		nbar
+#elif defined(FINDER)
 static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };	/* 0: the triangle */
 #else
 static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 0: the triangle */
 #endif
-static int mtitle_x[NMENUS], mtitle_w[NMENUS];
-static struct mitem mitems[12];
+#ifndef NTITLES
+#define NTITLES		NMENUS
+#define NBAR		NMENUS
+#endif
+static int mtitle_x[NBAR], mtitle_w[NBAR];
+static struct mitem mitems[20];
 static int menu_n, menu_x, menu_y = MBH - 1, menu_w, menu_h;
 static struct win *menu_owner;	/* whose menu: NULL the menu bar's */
 static int open_menu = -1, menu_hot = -1, menu_tracking, menu_sticky;
@@ -1697,11 +1719,33 @@ static void add_mitem(const char *label, int action, int arg, int enabled)
 	m->check = 0;
 }
 
+#ifdef APPMENUS
+static void app_menu_build(int m);
+static void switch_menu(void);
+#endif
+static void build_menu_desk(int which);
+
 static void build_menu(int which)
+{
+	menu_n = 0;
+#ifdef APPMENUS
+	if (bar_k[which] & BK_SWITCH) {
+		switch_menu();
+		return;
+	}
+	if (bar_k[which] & BK_APP) {
+		app_menu_build(bar_k[which] & 0x3f);
+		return;
+	}
+	which = bar_k[which];
+#endif
+	build_menu_desk(which);
+}
+
+static void build_menu_desk(int which)
 {
 	int i;
 
-	menu_n = 0;
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
@@ -1803,9 +1847,13 @@ static void layout_bar(void)
 {
 	int i, x = 8;
 
-	for (i = 0; i < NMENUS; i++) {
+	for (i = 0; i < NTITLES; i++) {
 		mtitle_x[i] = x;
 		mtitle_w[i] = i ? str_w(mtitles[i]) + 16 : 28;
+#ifdef APPMENUS
+		if (bar_k[i] & BK_SWITCH)
+			mtitle_w[i]++;		/* (bold) */
+#endif
 		x += mtitle_w[i];
 	}
 }
@@ -1823,8 +1871,13 @@ static void draw_title(int i, int inv)
 	fill(x, 1, x + w, MBH - 1, inv ? BLACK : WHITE);
 	if (i == 0)
 		blit(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? P_CLR : P_SET);
-	else
+	else {
 		text(x + 8, (MBH - font_h) / 2, mtitles[i], inv ? WHITE : BLACK);
+#ifdef APPMENUS
+		if (bar_k[i] & BK_SWITCH)	/* (the application's name: bold, twice) */
+			text(x + 9, (MBH - font_h) / 2, mtitles[i], inv ? WHITE : BLACK);
+#endif
+	}
 }
 
 static char clock_text[12];
@@ -1857,7 +1910,7 @@ static void draw_menubar(void)
 
 	fill(0, 0, SW, MBH - 1, WHITE);
 	fill(0, MBH - 1, SW, MBH, BLACK);
-	for (i = 0; i < NMENUS; i++)
+	for (i = 0; i < NTITLES; i++)
 		draw_title(i, i == open_menu);
 	text(SW - 14 - str_w(clock_text), (MBH - font_h) / 2, clock_text, BLACK);
 	draw_tray();
@@ -13152,6 +13205,10 @@ struct appc {
 	u16 *buf;			/* NP_MAX bytes, while it runs (not in our
 					 * bss: nugdesk's data, bss and stack are
 					 * one block, kept under 32 KB) */
+#ifdef APPMENUS
+	u8 *menus;			/* its NP_MENUS (malloc'd), menus_len long */
+	int menus_len, menus_gen;	/* (menus_gen: up each change) */
+#endif
 };
 
 struct awin {
@@ -13402,6 +13459,282 @@ static void aw_key(struct win *w, const char *s, int n)
 
 static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
 				       aw_up };
+
+#ifdef APPMENUS
+/* ---- the menu bar: the front app's menus (its NP_MENUS), as on the Mac ---- */
+
+static struct appc *bar_app;		/* whose menus are in the bar (NULL: ours) */
+static int bar_gen;
+static char bar_tbuf[NBAR][16];
+
+/* the app in front: its window on top, and the desktop not clicked since */
+static struct appc *front_app(void)
+{
+	struct win *w = front();
+
+	if (desk_focused() || !w || w->ops != &aw_ops)
+		return NULL;
+	return ((struct awin *)w->data)->c;
+}
+
+static const u8 *am_next(const u8 *p)
+{
+	return p + (p[0] == NPM_MENU ? 2 + p[1] : 5 + p[4]);
+}
+
+/* the titles for what's in front, and where they go */
+static void bar_set(void)
+{
+	struct appc *c = front_app();
+	int i, k = 0;
+
+	nbar = 0;
+	mtitles[nbar] = NULL;
+	bar_k[nbar++] = 0;
+	mtitles[nbar] = c ? c->name : "Nugget";
+	bar_k[nbar++] = BK_SWITCH;
+	if (c && c->menus) {
+		const u8 *p = c->menus, *e = p + c->menus_len;
+
+		for (; p < e && nbar < NBAR - 1; p = am_next(p))
+			if (p[0] == NPM_MENU) {
+				int l = min(p[1], (int)sizeof(bar_tbuf[0]) - 1);
+
+				memcpy(bar_tbuf[nbar], p + 2, l);
+				bar_tbuf[nbar][l] = 0;
+				mtitles[nbar] = bar_tbuf[nbar];
+				bar_k[nbar++] = BK_APP | k++;
+			}
+	} else
+		for (i = 1; i < NMENUS; i++) {
+			mtitles[nbar] = desk_titles[i];
+			bar_k[nbar++] = i;
+		}
+	bar_app = c;
+	bar_gen = c ? c->menus_gen : 0;
+	layout_bar();
+}
+
+/* (each loop, no menu open: the bar again if what's in front has changed) */
+static void bar_check(void)
+{
+	struct appc *c = front_app();
+	struct rect old = clip;
+
+	if (open_menu >= 0 || (c == bar_app && (!c || c->menus_gen == bar_gen)))
+		return;
+	bar_set();
+	ptr_hide_r(R(0, 0, SW, MBH));
+	clip = R(0, 0, SW, MBH);
+	draw_menubar();
+	clip = old;
+}
+
+/* the front app's menu m, as items */
+static void app_menu_build(int m)
+{
+	struct appc *c = bar_app;
+	const u8 *p, *e;
+	int k = -1, i = 0;
+
+	if (!c || !c->menus)
+		return;
+	for (p = c->menus, e = p + c->menus_len; p < e; p = am_next(p)) {
+		char l[32];
+		int n;
+
+		if (p[0] == NPM_MENU) {
+			k++;
+			i = 0;
+			continue;
+		}
+		if (k == m) {
+			n = min(p[4], (int)sizeof(l) - 1);
+			memcpy(l, p + 5, n);
+			l[n] = 0;
+			add_mitem(l, n ? A_APPITEM : A_NONE, i, n && (p[3] & NPM_ON));
+			if (menu_n) {
+				mitems[menu_n - 1].key = p[2];
+				mitems[menu_n - 1].check = (p[3] & NPM_CHECK) != 0;
+			}
+		}
+		i++;
+	}
+}
+
+/* c's top window (minimized or not), or NULL */
+static struct win *app_top(struct appc *c, int tiles)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c &&
+		    (tiles || !wins[i]->tile))
+			return wins[i];
+	return NULL;
+}
+
+/* an item of c's chosen: Close and Quit ours (as close boxes), the rest its */
+static void app_choose(struct appc *c, int id)
+{
+	struct win *w = app_top(c, 0);
+
+	if (id == NPM_CLOSE) {
+		if (w)
+			try_close(w);
+		return;
+	}
+	if (id == NPM_QUIT) {
+		struct win *ws[NAPPC * NP_MAXWIN];
+		int i, n = 0;
+
+		for (i = 0; i < nwins && n < (int)(sizeof(ws) / sizeof(ws[0])); i++)
+			if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c)
+				ws[n++] = wins[i];
+		if (!n && c->pid)
+			kill(c->pid, SIGTERM);
+		while (n-- > 0) {		/* (each still there: a close may close others) */
+			for (i = 0; i < nwins && wins[i] != ws[n]; i++)
+				;
+			if (i < nwins)
+				try_close(ws[n]);
+		}
+		return;
+	}
+	{
+		short f[1] = { id };
+
+		app_send(c, NE_MENU, w ? ((struct awin *)w->data)->id : 0, f, 1, NULL, 0);
+	}
+}
+
+/* item i of the bar's title t (an app's menu) chosen */
+static void app_item(int t, int i)
+{
+	struct appc *c = bar_app;
+	const u8 *p, *e;
+	int k = -1, j = 0, m = bar_k[t] & 0x3f;
+
+	if (!c || !c->menus)
+		return;
+	for (p = c->menus, e = p + c->menus_len; p < e; p = am_next(p)) {
+		if (p[0] == NPM_MENU) {
+			k++;
+			j = 0;
+			continue;
+		}
+		if (k == m && j == i) {
+			if (p[3] & NPM_ON)
+				app_choose(c, p[0] << 8 | p[1]);
+			return;
+		}
+		j++;
+	}
+}
+
+/* title t a moment black, as a Command-key chooses from its menu */
+static void title_flash(int t)
+{
+	struct rect old = clip;
+
+	clip = R(0, 0, SW, MBH);
+	ptr_hide_r(R(0, 0, SW, MBH));
+	if (t < nbar) {
+		draw_title(t, 1);
+		usleep(60000);
+		draw_title(t, 0);
+	}
+	clip = old;
+}
+
+static void app_flash_quit(struct appc *c)
+{
+	if (c != bar_app)
+		bar_set();
+	title_flash(1);
+	app_choose(c, NPM_QUIT);
+}
+
+/* a Command-key (Ctrl: the letter's control code) of the front app's items:
+ * chosen, its menu's title flashed; 0 if none of its items has it on */
+static int app_key(int ch)
+{
+	struct appc *c = front_app();
+	const u8 *p, *e;
+	int key, t = 1;
+
+	if (!c || ch < 1 || ch > 26 || ch == 8 || ch == 9 || ch == 10 || ch == 13)
+		return 0;
+	key = 'A' + ch - 1;
+	for (p = c->menus, e = p + c->menus_len; p && p < e; p = am_next(p)) {
+		if (p[0] == NPM_MENU) {
+			t++;
+			continue;
+		}
+		if (p[2] == key && (p[3] & NPM_ON)) {
+			if (c != bar_app)
+				bar_set();
+			title_flash(t);
+			app_choose(c, p[0] << 8 | p[1]);
+			return 1;
+		}
+	}
+	if (key == 'Q') {		/* Quit, in the application menu */
+		app_flash_quit(c);
+		return 1;
+	}
+	return 0;
+}
+
+/* the application menu: the apps open, and the desktop ("Nugget"), to
+ * switch to; then Quit, the app in front's */
+static void switch_menu(void)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if (appcs[i].pid && app_top(&appcs[i], 1)) {
+			add_mitem(appcs[i].name, A_APPSW, i, 1);
+			if (menu_n)
+				mitems[menu_n - 1].check = bar_app == &appcs[i];
+		}
+	if (menu_n)
+		add_mitem("", A_NONE, 0, 0);
+	add_mitem("Nugget", A_APPSW, 0xff, 1);
+	mitems[menu_n - 1].check = !bar_app;
+	if (bar_app) {
+		char q[40] = "Quit ";
+
+		strncat(q, bar_app->name, sizeof(q) - 6);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem(q, A_APPSW, 0xfe, 1);
+		mitems[menu_n - 1].key = 'Q';
+	}
+}
+
+static void app_switch(int i)
+{
+	struct win *w;
+
+	if (i == 0xfe) {		/* Quit */
+		if (bar_app)
+			app_choose(bar_app, NPM_QUIT);
+		return;
+	}
+	if (i == 0xff) {		/* the desktop: in front, its menus */
+		desk_focus = 1;
+		desk_focus_w = front();
+		return;
+	}
+	if (i >= NAPPC || !appcs[i].pid || !(w = app_top(&appcs[i], 1)))
+		return;
+	if (w->tile)
+		restore_tile(w);
+	else
+		win_raise(w);
+	desk_focus = 0;
+}
+#endif
 
 static struct win *aw_find(struct appc *c, int id)
 {
@@ -13686,6 +14019,12 @@ static void app_gone(struct appc *c)
 	}
 	free(c->buf);
 	c->buf = NULL;
+#ifdef APPMENUS
+	free(c->menus);
+	c->menus = NULL;
+	c->menus_len = 0;
+	c->menus_gen++;
+#endif
 }
 
 /* an app that ended: if it ended badly, say how */
@@ -13857,6 +14196,31 @@ static void app_read_(struct appc *c)
 #endif
 			break;
 		}
+#ifdef APPMENUS
+		case NP_MENUS: {	/* its menus, all of them (the bar's, in front) */
+			int l = len - 4;
+			u8 *b = l > 0 ? malloc(l) : NULL;
+
+			free(c->menus);
+			c->menus = b;
+			c->menus_len = b ? l : 0;
+			if (b)
+				memcpy(b, m + 4, l);
+			c->menus_gen++;
+			break;
+		}
+		case NP_MENUITEM: {	/* an item's flags: on, checked */
+			u8 *p = c->menus, *e = p + c->menus_len;
+			int id = fld(m, 0);
+
+			for (; p && p < e; p += p[0] == NPM_MENU ? 2 + p[1] : 5 + p[4])
+				if (p[0] != NPM_MENU && (p[0] << 8 | p[1]) == id) {
+					p[3] = fld(m, 1);
+					c->menus_gen++;
+				}
+			break;
+		}
+#endif
 		case NP_DISK: {		/* a request for the disk helper */
 #ifdef MACDISK
 			char req[200];
@@ -14575,7 +14939,7 @@ static int mtitle_at(int x, int y)
 
 	if (y < 0 || y >= MBH)
 		return -1;
-	for (i = 0; i < NMENUS; i++)
+	for (i = 0; i < NTITLES; i++)
 		if (x >= mtitle_x[i] && x < mtitle_x[i] + mtitle_w[i])
 			return i;
 	return -1;
@@ -14663,6 +15027,14 @@ static void do_mitem(int i)
 	case A_ARRANGE:
 		desk_arrange();
 		break;
+#ifdef APPMENUS
+	case A_APPITEM:
+		app_item(t, m.arg);
+		break;
+	case A_APPSW:
+		app_switch(m.arg);
+		break;
+#endif
 	case A_EMPTY:
 		empty_trash();
 		break;
@@ -15172,12 +15544,20 @@ static void restore(void)
 	write(1, "\033[H\033[J", 6);
 }
 
+#ifdef APPMENUS
+static int app_key(int ch);
+#endif
+
 static void keys_to_front(const char *s, int n)
 {
 	struct win *f = front();
 
 	if (open_menu >= 0)
 		return;
+#ifdef APPMENUS
+	if (n == 1 && app_key((u8)s[0]))	/* (a Command-key of the front app's menus) */
+		return;
+#endif
 #ifdef FINDER
 	if (ren.on) {
 		ren_keys(s, n);
@@ -15462,6 +15842,9 @@ int main(int argc, char **argv)
 #endif
 #ifndef MACPLUS
 		leases_check();
+#endif
+#ifdef APPMENUS
+		bar_check();
 #endif
 		ptr_show();
 	}

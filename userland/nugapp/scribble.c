@@ -52,7 +52,7 @@
 
 /* ---- the layout ---- */
 
-#define STRIP	16		/* the menu strip, its line at its bottom */
+#define STRIP	0		/* (its menus are the menu bar's now: no strip) */
 #define TB	24		/* a tool's box */
 #define TX0	4		/* the palette */
 #define TY0	(STRIP + 4)
@@ -145,7 +145,7 @@ static int fw, fhh, fbytes;
 static int txt_on, tx, ty, tcol;
 /* what changed in the canvas, to send (x1, y1 past) */
 static int dx0, dy0, dx1, dy1, dch;
-static int menu_t = -1, menu_hot = -1;	/* a menu open in the strip */
+static int menu_t = -1;		/* (mi_en's: which menu it's asked about) */
 
 static int shift_state(void)
 {
@@ -919,7 +919,6 @@ static void constrain(int *x, int *y)
 
 /* ---- the window: palette, patterns, strip, menus ---- */
 
-static const char *const mtitles[2] = { "File", "Edit" };
 static const char *const file_items[] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
 static const char file_keys[] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
 static const char *const edit_items[] = { "Undo", "", "Cut", "Copy", "Paste", "Clear", "",
@@ -929,27 +928,12 @@ static const char edit_keys[] = { 'Z', 0, 'X', 'C', 'V', 0, 0, 'A', 0, 0 };
 #define NEDIT	10
 #define MI_H	14
 
-static int mt_x(int t) { return t ? 8 + nug_text_w(NUG_SYSTEM, "File", 4) + 16 : 8; }
-static int mt_w(int t) { return nug_text_w(NUG_SYSTEM, mtitles[t], strlen(mtitles[t])) + 16; }
 
 static void text(int x, int y, const char *s, int c)
 {
 	nug_text(win, x, y, NUG_SYSTEM, c, s, strlen(s));
 }
 
-static void draw_strip(void)
-{
-	int t, fh = nug_font_h(NUG_SYSTEM);
-
-	nug_fill(win, 0, 0, ww, STRIP - 1, NUG_WHITE);
-	nug_fill(win, 0, STRIP - 1, ww, STRIP, NUG_BLACK);
-	for (t = 0; t < 2; t++) {
-		if (t == menu_t)
-			nug_fill(win, mt_x(t), 0, mt_x(t) + mt_w(t), STRIP - 1, NUG_BLACK);
-		text(mt_x(t) + 8, (STRIP - 1 - fh) / 2, mtitles[t],
-		     t == menu_t ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
-	}
-}
 
 static void draw_tool(int i)
 {
@@ -1067,7 +1051,6 @@ static void draw_all(void)
 {
 	int i, rx = CX + vw + (vsb ? SB + 1 : 0), by = CY + vh + (hsb ? SB + 1 : 0);
 
-	draw_strip();
 	nug_fill(win, 0, STRIP, CX - 2, wh, NUG_WHITE);
 	nug_fill(win, CX - 2, STRIP, ww, CY, NUG_WHITE);
 	nug_fill(win, rx + 1, CY, ww, by + 1, NUG_WHITE);
@@ -1165,94 +1148,53 @@ static int mi_en(int i)
 	return 1;
 }
 
-static int menu_w(void)
-{
-	int i, w = 0;
-
-	for (i = 0; i < mi_n(); i++) {
-		int k = nug_text_w(NUG_SYSTEM, mi_label(i), strlen(mi_label(i)));
-
-		if (k > w)
-			w = k;
-	}
-	return w + 24 + nug_text_w(NUG_SYSTEM, "Cmd-X", 5) + 12;
-}
-
-static void menu_item(int i)
-{
-	int x = mt_x(menu_t), y = STRIP + 1 + i * MI_H, w = menu_w(), inv = i == menu_hot;
-	int fh = nug_font_h(NUG_SYSTEM);
-
-	nug_fill(win, x + 1, y, x + w - 1, y + MI_H, inv ? NUG_BLACK : NUG_WHITE);
-	if (!mi_label(i)[0]) {
-		nug_fill(win, x + 1, y + MI_H / 2, x + w - 1, y + MI_H / 2 + 1, NUG_GRAY);
-		return;
-	}
-	text(x + 10, y + (MI_H - fh) / 2, mi_label(i), inv ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
-	if (mi_key(i)) {
-		char k[6] = "Cmd-X";
-
-		k[4] = mi_key(i);
-		text(x + w - 8 - nug_text_w(NUG_SYSTEM, k, 5), y + (MI_H - fh) / 2, k,
-		     inv ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
-	}
-	if (!mi_en(i))
-		nug_fill(win, x + 1, y, x + w - 1, y + MI_H, NUG_DIM);
-}
-
-static void menu_open(int t)
-{
-	int i, x = mt_x(t), h, w;
-
-	menu_t = t;
-	menu_hot = -1;
-	draw_strip();
-	w = menu_w();
-	h = mi_n() * MI_H + 2;
-	nug_fill(win, x, STRIP, x + w, STRIP + h, NUG_WHITE);
-	nug_frame(win, x, STRIP, x + w, STRIP + h);
-	nug_fill(win, x + w, STRIP + 2, x + w + 1, STRIP + h + 1, NUG_BLACK);
-	nug_fill(win, x + 2, STRIP + h, x + w + 1, STRIP + h + 1, NUG_BLACK);
-	for (i = 0; i < mi_n(); i++)
-		menu_item(i);
-}
-
-static int menu_at(int x, int y)
-{
-	int mx = mt_x(menu_t), i = (y - STRIP - 1) / MI_H;
-
-	if (x < mx || x >= mx + menu_w() || y < STRIP + 1 || i >= mi_n())
-		return -1;
-	return i;
-}
-
-static void menu_track(int x, int y)
-{
-	int i = menu_at(x, y), old = menu_hot;
-
-	if (i == old)
-		return;
-	menu_hot = i;
-	if (old >= 0)
-		menu_item(old);
-	if (i >= 0)
-		menu_item(i);
-}
-
 static void command(int menu, int item);
 static int mi_en_check(int t, int i);
 
-static void menu_close(int choose)
-{
-	int t = menu_t, i = menu_hot, w = menu_w();
+/*
+ * The menu bar's (the SDK's): File's and Edit's items, ids 0x100 + the
+ * menu's number << 6 + the item's (Close and Quit the desktop's own; Undo,
+ * Cut, Copy, Paste and Clear the standard ones), on or off as now.
+ */
+#define MID(t, i)	(0x100 + ((t) << 6) + (i))
 
-	menu_t = -1;
-	menu_hot = -1;
-	nug_clip(win, mt_x(t), STRIP, mt_x(t) + w + 2, STRIP + mi_n() * MI_H + 4);
-	draw_all();			/* (what the menu covered) */
-	nug_clip_off();
-	draw_strip();
-	if (choose && i >= 0 && mi_en_check(t, i))
+static void menus_make(void)
+{
+	nug_item(NUG_FILE, "New", MID(0, 0), 'N');
+	nug_item(NUG_FILE, "Open...", MID(0, 1), 'O');
+	nug_item(NUG_FILE, "-", 0, 0);
+	nug_item(NUG_FILE, "Save", MID(0, 3), 'S');
+	nug_item(NUG_FILE, "Save As...", MID(0, 4), 0);
+	nug_item(NUG_FILE, "-", 0, 0);
+	nug_item(NUG_EDIT, "-", 0, 0);
+	nug_item(NUG_EDIT, "Select All", MID(1, 7), 'A');
+	nug_item(NUG_EDIT, "-", 0, 0);
+	nug_item(NUG_EDIT, "Canvas Size...", MID(1, 9), 0);
+}
+
+static void menus_now(void)	/* (before each wait: only changes are sent) */
+{
+	nug_item_enable(NUG_MUNDO, mi_en_check(1, 0));
+	nug_item_enable(NUG_MCUT, mi_en_check(1, 2));
+	nug_item_enable(NUG_MCOPY, mi_en_check(1, 3));
+	nug_item_enable(NUG_MPASTE, mi_en_check(1, 4));
+	nug_item_enable(NUG_MCLEAR, mi_en_check(1, 5));
+}
+
+static void menu_chosen(int id)
+{
+	int t = -1, i = 0;
+
+	if (id >= MID(0, 0) && id < MID(2, 0)) {
+		t = (id - MID(0, 0)) >> 6;
+		i = (id - MID(0, 0)) & 63;
+	} else if (id >= NUG_MUNDO && id <= NUG_MCLEAR) {
+		static const char edit_of[] = { 0, 2, 3, 4, 5 };	/* (UNDO..CLEAR) */
+
+		t = 1;
+		i = edit_of[id - NUG_MUNDO];
+	}
+	if (t >= 0 && mi_en_check(t, i))
 		command(t, i);
 }
 
@@ -2465,12 +2407,6 @@ static void click(int x, int y, int clicks)
 {
 	int i;
 
-	if (y < STRIP - 1) {		/* the strip: a menu */
-		for (i = 0; i < 2; i++)
-			if (x >= mt_x(i) && x < mt_x(i) + mt_w(i))
-				menu_open(i);
-		return;
-	}
 	if (x >= CX && x < CX + vw && y >= CY && y < CY + vh) {
 		down = 1;
 		tool_down(x - CX + vx, y - CY + vy);
@@ -2610,10 +2546,14 @@ int main(int argc, char **argv)
 	if (wh > nug_screen_h - 60)
 		wh = nug_screen_h - 60;
 	layout();
+	menus_make();
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE | NUG_GROW, "Scribble")) < 0)
 		return 1;
 	title();
-	while (!quit_now && (r = nug_event(&e, down && tool == T_SPRAY ? 100 : -1)) >= 0) {
+	for (;;) {
+		menus_now();		/* (the menu bar's items on or off, as now) */
+		if (quit_now || (r = nug_event(&e, down && tool == T_SPRAY ? 100 : -1)) < 0)
+			break;
 		if (r == 0) {			/* (the spray, held still) */
 			if (down)
 				spray(lx, ly);
@@ -2674,23 +2614,20 @@ int main(int argc, char **argv)
 		}
 		if (e.win != win)
 			continue;
-		if ((dwin >= 0 || swin >= 0) && (e.type == NUG_DOWN || e.type == NUG_KEY)) {
+		if ((dwin >= 0 || swin >= 0) &&
+		    (e.type == NUG_DOWN || e.type == NUG_KEY || e.type == NUG_MENU)) {
 			nug_beep();		/* (the dialog first) */
 			continue;
 		}
 		switch (e.type) {
+		case NUG_MENU:
+			menu_chosen(e.x);
+			break;
 		case NUG_DOWN:
-			if (menu_t >= 0) {	/* (left open: this click chooses, or not) */
-				menu_hot = menu_at(e.x, e.y);
-				menu_close(1);
-				break;
-			}
 			click(e.x, e.y, e.clicks);
 			break;
 		case NUG_DRAG:
-			if (menu_t >= 0)
-				menu_track(e.x, e.y);
-			else if (sb_drag)
+			if (sb_drag)
 				bar_drag(e.x, e.y);
 			else if (down) {
 				/* (a shape's outline: only where the pointer's got
@@ -2701,12 +2638,6 @@ int main(int argc, char **argv)
 			}
 			break;
 		case NUG_UP:
-			if (menu_t >= 0) {
-				if (menu_at(e.x, e.y) >= 0 || e.y >= STRIP)
-					menu_close(1);
-				/* (let go on its title: it stays open, till a click) */
-				break;
-			}
 			sb_drag = 0;
 			if (down) {
 				down = 0;
@@ -2727,8 +2658,6 @@ int main(int argc, char **argv)
 		case NUG_EXPOSE:
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
-			if (menu_t >= 0)
-				menu_open(menu_t);
 			nug_clip_off();
 			break;
 		case NUG_SIZE:			/* (resized: its picture white) */

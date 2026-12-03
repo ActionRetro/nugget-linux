@@ -1910,3 +1910,30 @@ Tested in MAME (its script moves the pointer, not the mouse): moves of a
 pixel across and down over the desktop and a window, nothing left behind.
 (A script is read 2 KB at most: a longer one stops there.) The Plus's
 disks still build (the base disk's 2048 bytes free: no desktop on it).
+
+### The menu bar, as System 7's (2026-12-03, tested in MAME)
+
+With an app's window in front, the bar is the app's: the triangle menu
+(Shut Down, Settings ... as before), the application menu (the app's name,
+bold: the apps open, a check by the one in front, Nugget, and Quit, Cmd-Q),
+then File, Edit and the app's own. With the desktop in front: the triangle,
+Nugget (the same menu, without Quit), Apps, Disk, Edit, View.
+- The protocol (nugproto.h): NP_MENUS, all of an app's menus in one
+  message (a menu: 0xff, len, title; an item: id, key, flags, len, label;
+  len 0 a line), and NP_MENUITEM, one item's grey or check changed. The
+  desktop sends NE_MENU, the id, to the window in front.
+- The SDK gives every app File (Close Cmd-W, which the desktop does itself,
+  as the close box; Quit, the application menu's, the same for all) and Edit (Undo, Cut, Copy, Paste, Clear,
+  grey until turned on). userland/nugapp/README.md has the calls.
+- nugdesk (APPMENUS, the Lisa's): the bar's titles from bar_k[] (the
+  desktop's menus, the app's, the switcher), set again by bar_check() in
+  the main loop when the app in front or its menus change (and no menu is
+  open). Command-keys go to the bar before the app: a letter with no
+  enabled item goes on to the app as a key.
+- Scribble and NugEdit: their menus moved from the strip in their windows
+  to the bar (16 pixels more of the window for the picture or the text);
+  each sets what's grey just before it waits. The games have File: New
+  Game (Cmd-N, sent as their N key).
+- The tests that used the strip (paint, canvas, clip, folders, nugedit)
+  choose from the bar now, and the window's clicks are 16 higher; all
+  pass, and games.

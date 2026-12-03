@@ -51,7 +51,25 @@ enum {
 			 * the screen no more), 2 not wanted (no screen to map) */
 	NP_ROOM,	/* short of memory: the RAM disk's kept copies of apps
 			 * deleted (those running too: they're loaded); NE_DONE 4 */
+	NP_MENUS,	/* the app's menus, all of them (the menu bar's while it's
+			 * in front, as on the Mac): records, see NPM_ below */
+	NP_MENUITEM,	/* id flags: an item's NPM_ON, NPM_CHECK changed */
 };
+
+/*
+ * NP_MENUS: a menu is NPM_MENU, a length and its title; then its items,
+ * each an id (2 bytes), a Command-key (a capital letter, 0: none), flags
+ * and a length and its label (length 0: a line between). The first menu is
+ * File, the second Edit. Ids from NPM_STD on are the standard items: Close
+ * and Quit the desktop does itself (as the close box), the rest come to the
+ * app as any other (NE_MENU) when it's turned them on.
+ */
+#define NPM_MENU	0xff
+#define NPM_ON		1	/* (flags) it can be chosen */
+#define NPM_CHECK	2	/* a check mark by it */
+#define NPM_STD		0x7ff0
+enum { NPM_CLOSE = NPM_STD, NPM_QUIT, NPM_UNDO, NPM_CUT, NPM_COPY, NPM_PASTE,
+       NPM_CLEAR, NPM_SELALL };
 
 /* nugdesk's */
 enum {
@@ -79,6 +97,8 @@ enum {
 			 * draw through the desktop */
 	NE_MOVE,	/* x y: the pointer moved, the button up (NPF_MOVES, in
 			 * front; or the window leased: the pointer's there) */
+	NE_MENU,	/* id: an item of the app's menus chosen (from the bar, or
+			 * its Command-key), its window the app's in front */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */

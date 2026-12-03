@@ -493,6 +493,9 @@ int main(void)
 	make_gems();
 	srand(time(NULL) ^ getpid());
 	deal();
+	/* (the menu bar's File: New Game, its N key) */
+	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
+	nug_item(NUG_FILE, "-", 0, 0);
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Facets")) < 0)
 		return 1;
 	while (!quit_now && (i = nug_event(&e, demo ? 800 : -1)) >= 0) {

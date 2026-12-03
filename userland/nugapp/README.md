@@ -200,9 +200,43 @@ card's dragged over where it may go, lights that up (inverted).
 through `/proc/lisa_rtc`) and NugEdit, all as the Plus's desktop has them
 built in. NugEdit is nugdesk.c's own editor, made an app at build time by
 `mknugedit.py` on `nugedit-shim.h`, which stands in for the parts of
-nugdesk it uses (its windows, menus drawn in the window, and the disk
+nugdesk it uses (its windows, its menus, now the menu bar's, and the disk
 helper through `nug_disk`) -- an example of moving a larger program onto
 the SDK without rewriting it.
+
+## The menu bar
+
+While an app's window is in front, the menu bar is the app's, as on the
+Mac: the triangle menu, then the application menu, the app's name in bold,
+then the app's File and Edit and any menus it adds. The application menu
+has the apps open (a check by the one in front) and Nugget (the desktop,
+with its own menus: Apps, Disk, Edit, View) to switch to, and Quit
+(Command-Q: all the app's windows, as their close boxes; an app with none
+is sent SIGTERM).
+
+Every app has, without asking:
+- File: Close (Command-W: its window in front, as the close box).
+- Edit: Undo, Cut, Copy, Paste and Clear, grey until it turns them on.
+
+The calls (`nugapp.h` says more):
+- `nug_item(menu, label, id, key)`: an item in `NUG_FILE` (above Close),
+  `NUG_EDIT` (below the standard ones) or a menu of the app's own
+  (`nug_menu(title)`, after Edit). Chosen, it comes as `NUG_MENU`, its id
+  (1 to 0x7fef) in `e.x`. `key` a letter, `'N'` for Command-N: that key
+  then chooses it, rather than coming as a key. A label `"-"` is a line.
+- `nug_item_enable(id, on)`, `nug_item_check(id, on)`: grey or not, a
+  check by it or not. The standard Edit items (`NUG_MUNDO`, `NUG_MCUT`,
+  `NUG_MCOPY`, `NUG_MPASTE`, `NUG_MCLEAR`) come as `NUG_MENU` once turned
+  on. To lay out Edit differently, `nug_item` them in with their ids: the
+  first one takes the SDK's own Edit items out (NugEdit does).
+- `nug_item_keys(menu, label, key, sends)`: an item that, chosen, comes as
+  keys typed (`NUG_KEY`): for an app that already does it with a key. The
+  games' New Game is `nug_item_keys(NUG_FILE, "New Game", 'N', "N")`.
+
+The menus go to the desktop as they change, at the next `nug_event`: an
+app can set what's grey just before it waits (Scribble's `menus_now`), and
+only what changed is sent. The desktop draws and tracks the menus itself,
+so a menu opened costs the app nothing until an item is chosen.
 
 ## A compiler bug, fixed
 
@@ -217,5 +251,4 @@ program.
 
 ## Not yet
 
-Menus in the menu bar, and a clipboard of the desktop's own (apps share
-`/tmp/.clipboard`).
+A clipboard of the desktop's own (apps share `/tmp/.clipboard`).

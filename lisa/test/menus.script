@@ -1,9 +1,9 @@
 wait 15000
-move 56 8
+move 109 8
 down
-move 60 30
+move 113 30
 wait 15000
-move 300 300
+move 353 300
 up
 wait 3000
 move 21 8

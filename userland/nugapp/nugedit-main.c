@@ -35,6 +35,94 @@ static int busy(void)
 	return 0;
 }
 
+/*
+ * The menu bar's (the SDK's): File and Edit, from NugEdit's own tables,
+ * ids 0x100 + menu << 6 + item; Close, Undo, Cut, Copy, Paste and Clear the
+ * standard ones (Close the desktop's: as the close box). On or off as
+ * NugEdit's own menus had them, before each wait.
+ */
+#define MID(t, i)	(0x100 + ((t) << 6) + (i))
+
+static int std_of(int t, int i)
+{
+	if (!t)
+		return i == F_CLOSE ? NUG_MCLOSE : 0;
+	switch (i) {
+	case E_UNDO: return NUG_MUNDO;
+	case E_CUT: return NUG_MCUT;
+	case E_COPY: return NUG_MCOPY;
+	case E_PASTE: return NUG_MPASTE;
+	case E_CLEAR: return NUG_MCLEAR;
+	}
+	return 0;
+}
+
+static void menus_make(void)
+{
+	int t, i;
+
+	for (t = 0; t < 2; t++)
+		for (i = 0; i < (t ? E_N : F_N); i++) {
+			const char *l = t ? edit_items[i] : file_items[i];
+
+			if (!t && i == F_CLOSE)
+				continue;	/* (the SDK's: Close, then Quit) */
+			nug_item(t ? NUG_EDIT : NUG_FILE, l[0] ? l : "-",
+				 std_of(t, i) ? std_of(t, i) : MID(t, i),
+				 t ? edit_keys[i] : file_keys[i]);
+		}
+}
+
+static void menus_now(void)
+{
+	struct win *w = front_w;
+	int i, sel;
+
+	if (!w || !win_known(w) || w->ops != &ne_ops)
+		return;
+	ne_use(w);
+	sel = E->cur != E->anchor;
+	for (i = 0; i < E_N; i++) {
+		int en = 1;
+
+		if (!edit_items[i][0])
+			continue;
+		if (i == E_UNDO)
+			en = E->curop > 0;
+		else if (i == E_REDO)
+			en = E->curop < E->nops;
+		else if (i == E_CUT || i == E_COPY || i == E_CLEAR)
+			en = sel;
+		else if (i == E_PASTE)
+			en = clip_size() > 0;
+		else if (i == E_ALL)
+			en = LEN > 0;
+		else if (i == E_AGAIN)
+			en = E->find_s[0] != 0;
+		nug_item_enable(std_of(1, i) ? std_of(1, i) : MID(1, i), en);
+	}
+}
+
+static void menu_chosen(struct win *w, int id)
+{
+	int t = -1, i = 0;
+
+	if (id >= MID(0, 0) && id < MID(2, 0)) {
+		t = (id - MID(0, 0)) >> 6;
+		i = (id - MID(0, 0)) & 63;
+	} else
+		for (i = 0; i < E_N; i++)
+			if (std_of(1, i) == id) {
+				t = 1;
+				break;
+			}
+	if (t < 0 || !w || !win_known(w) || w->ops != &ne_ops)
+		return;
+	ne_use(w);
+	front_w = w;
+	do_cmd(t, i);
+}
+
 int main(int argc, char **argv)
 {
 	struct nug_event e;
@@ -49,7 +137,8 @@ int main(int argc, char **argv)
 		nugedit_open(0, argv[1]);
 	else
 		nugedit_open(-1, argc > 1 ? argv[1] : NULL);
-	while (nwins && (flush_redraws(), (r = nug_event(&e, busy() ? 80 : -1))) >= 0) {
+	menus_make();
+	while (nwins && (flush_redraws(), menus_now(), (r = nug_event(&e, busy() ? 80 : -1))) >= 0) {
 		struct win *w, *m;
 
 		if (r == 0) {
@@ -59,6 +148,13 @@ int main(int argc, char **argv)
 		w = by_id(e.win);
 		m = modal_w();
 		switch (e.type) {
+		case NUG_MENU:		/* (from the menu bar, or its Command-key) */
+			if (m) {
+				nug_beep();	/* (the dialog first) */
+				break;
+			}
+			menu_chosen(w ? w : front_w, e.x);
+			break;
 		case NUG_DOWN:
 			if (!w)
 				break;
