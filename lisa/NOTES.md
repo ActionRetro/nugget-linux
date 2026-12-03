@@ -1779,3 +1779,29 @@ The oval tool lagged, and a fill inside an oval took the CPU for good
   one fill (each fill is a message to the desktop), and a drag passed over
   when another is already waiting (nug_queued, new in the SDK), so the
   outline keeps up with the pointer instead of trailing it.
+
+### What's in the slab (2026-12-02, measured in MAME)
+
+A temporary probe in mm/slub.c (pages and live objects per cache, and
+each live object's caller in a hash, summed by caller in the kernel: a
+seq_file can't grow past a page that short of memory; read with the
+shell's own read, cat couldn't start), with the desktop up: 57 pages, 228
+KB, of which objects 174 KB. The most: the tasks (12: task_struct 1216 and
+sighand 1296 each, ~36 KB), 13 superblocks (1 KB each, the kernel's own
+mounts), the console's text (8 KB), inodes and dentries (~19 KB), the
+devices (~17 KB), 12 workqueues (~10 KB), /proc's entries (58, 7 KB).
+slab_nomerge (to see the merged caches) left too little to run the test.
+
+- An emptied slab goes back at once on the Lisa (MIN_PARTIAL 0; the Plus
+  keeps one, for Nano-X's socket traffic): the 8 KB cache kept two pages.
+- No kswapd on the Lisa (kswapd_run returns): a thread is ~7 KB, and an
+  allocation short of memory reclaims for itself.
+- Kernel threads share kthreadd's signal handlers (CLONE_SIGHAND, with
+  CLONE_VM: they have no mm), not a 1.3 KB copy each: sighand 12 -> 5.
+  Only the usermode helper touches a kthread's handlers (SIGCHLD).
+- With the desktop up, idle: MemFree 116 -> 132 KB, slab 216 -> 204,
+  kernel stacks 48 -> 40. test/nugedit.sh and test/games.sh go through.
+- Left: the superblocks (failfs, nsfs, pidfs, anon_inodes, pipefs, shmem's
+  own mounts: needed by things that might be used, ~1.7 KB each), the
+  idle-worker rules (already one kept, 30 s), half-full slabs (task_struct
+  5 pages for 12 that fit in 4: what's freed is wherever it was).

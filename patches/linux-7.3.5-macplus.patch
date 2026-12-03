@@ -11347,6 +11347,31 @@ index 9076483c9..83f23e609 100644
 +#endif
  
  #endif /* __VDSO_UNALIGNED_H */
+diff --git a/kernel/kthread.c b/kernel/kthread.c
+index a3f95c904..ce82e0613 100644
+--- a/kernel/kthread.c
++++ b/kernel/kthread.c
+@@ -455,9 +455,20 @@ static void create_kthread(struct kthread_create_info *create)
+ #ifdef CONFIG_NUMA
+ 	current->pref_node_fork = create->node;
+ #endif
++#ifdef CONFIG_LISA
++	/*
++	 * The Lisa: kthreadd's signal handlers shared (all ignored, as
++	 * kthreadd set them), not a 1.3 KB copy each. (CLONE_SIGHAND wants
++	 * CLONE_VM: a kernel thread has no mm to share.) An exec, or a helper
++	 * started from one, takes a copy of its own.
++	 */
++	pid = kernel_thread(kthread, create, create->full_name,
++			    CLONE_FS | CLONE_FILES | CLONE_VM | CLONE_SIGHAND | SIGCHLD);
++#else
+ 	/* We want our own signal handler (we take no signals by default). */
+ 	pid = kernel_thread(kthread, create, create->full_name,
+ 			    CLONE_FS | CLONE_FILES | SIGCHLD);
++#endif
+ 	if (pid < 0) {
+ 		/* Release the structure when caller killed by a fatal signal. */
+ 		struct completion *done = xchg(&create->done, NULL);
 diff --git a/kernel/printk/internal.h b/kernel/printk/internal.h
 index 85fbf1801..040c8bd08 100644
 --- a/kernel/printk/internal.h
@@ -12473,14 +12498,14 @@ index de11edfd1..a4bace02b 100644
  
  static struct kmem_cache *create_cache(const char *name,
 diff --git a/mm/slub.c b/mm/slub.c
-index 544cff397..946373d3f 100644
+index 544cff397..f87f0c4d9 100644
 --- a/mm/slub.c
 +++ b/mm/slub.c
-@@ -283,6 +283,15 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
+@@ -283,7 +283,18 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
   * sort the partial list by the number of objects in use.
   */
  #define MAX_PARTIAL 10
-+#elif defined(CONFIG_NUGGET)
++#elif defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
 +/*
 + * Mac Plus: keep a cache's last slab when it empties (the free path counts
 + * the slab itself among the partial ones, hence 2). With none kept, steady
@@ -12490,8 +12515,31 @@ index 544cff397..946373d3f 100644
 +#define MIN_PARTIAL 2
 +#define MAX_PARTIAL 2
  #else
++/* (the Lisa too: its desktop's messages are pipes, the page allocator's, so
++ * an emptied slab goes back at once: the 8 KB cache's kept two pages) */
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
+ #endif
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 88fd31d13..2814318bb 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -7697,6 +7697,15 @@ void __meminit kswapd_run(int nid)
+ {
+ 	pg_data_t *pgdat = NODE_DATA(nid);
+ 
++#ifdef CONFIG_LISA
++	/*
++	 * The Lisa: no kswapd. A thread is ~7 KB of its RAM (a stack, a task,
++	 * its signal handlers), and what it would do in the background, an
++	 * allocation short of memory does itself (direct reclaim); with none
++	 * waiting, wakeup_kswapd finds no one and returns.
++	 */
++	return;
++#endif
+ 	pgdat_kswapd_lock(pgdat);
+ 	if (!pgdat->kswapd) {
+ 		pgdat->kswapd = kthread_create_on_node(kswapd, pgdat, nid, "kswapd%d", nid);
 diff --git a/net/ipv4/tcp_metrics.c b/net/ipv4/tcp_metrics.c
 index dc0c081fc..b0f221a4f 100644
 --- a/net/ipv4/tcp_metrics.c
