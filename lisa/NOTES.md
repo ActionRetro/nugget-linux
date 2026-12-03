@@ -1963,3 +1963,30 @@ The first of each sort found is put on at once; the rest wait in the pack.
 - American spellings everywhere in the project now (the user's wish):
   gray, color, center, armor, defense... (only our own lines in the
   patches, and the same in src/linux and desktop/microwindows).
+
+### Bubbles (2026-12-03, tested in MAME)
+
+A bubble shooter in the Games folder (userland/nugapp/bubbles.c), of our
+own making (the genre's rules; its look and name ours). An 8-wide grid of
+bubbles, each row half a bubble from the next; the mouse aims (NUG_MOVES:
+the aim guide's dotted path follows the pointer, a bounce and all), a click
+or Space shoots, the arrows aim too. Three or more of a kind pop, the rest
+not hanging from the ceiling fall (10 << n points); a row pushes in every
+8 shots (fewer each level, 4 at least); a bubble past the dotted line ends
+it. Levels: more rows, up to six kinds.
+- Six kinds told apart without color: black, white with a dot, gray,
+  stripes, a ring, slanted stripes; 28 x 19 ellipses on the Lisa (round on
+  its tall pixels), 20 x 20 on the Plus. Played in "round" units (y
+  stretched by bw / bh), so bounces and touches are a circle's.
+- Drawn: the field made in a buffer and copied at once (a bubble at a time
+  on the screen, a pushed-in row redrew 96 of them: white, then filling in,
+  for a third of a second); the shot in flight drawn on the screen itself;
+  the guide's dots inverted (again to take them off).
+- Its menus: File, New Game Cmd-N; Game, Pause Cmd-P and Aim Guide Cmd-G
+  (checked). Its icon: a cluster of bubbles and the launcher's arrow
+  (desktop/mkwmicons.py).
+- In the Games folder it comes second: LisaQuest's and Solitaire's places
+  moved (the lisaquest, questui, facets and games tests' clicks with them).
+- test/bubbles.sh: shots aimed by the mouse and the keys, pops, falls, the
+  guide off and on, a pause, a pushed-in row. Game over was seen with a row
+  pushed every shot (a test build).

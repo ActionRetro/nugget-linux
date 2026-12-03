@@ -1,5 +1,5 @@
 diff --git a/src/demos/nanox/nxcalc.c b/src/demos/nanox/nxcalc.c
-index 84538cc..627b8da 100644
+index 84538cc..5d28168 100644
 --- a/src/demos/nanox/nxcalc.c
 +++ b/src/demos/nanox/nxcalc.c
 @@ -11,6 +11,15 @@
@@ -369,7 +369,7 @@ index d605a6c..e91ed42 100644
  		midx + (((midx - 8 - midx / 10) * bsin(ls)) >> 8), 
  		midy - (((midy - 8 - midy / 10) * bcos(ls)) >> 8), 
 diff --git a/src/demos/nanox/nxedit.c b/src/demos/nanox/nxedit.c
-index 1c9acee..3114832 100644
+index 1c9acee..43309dc 100644
 --- a/src/demos/nanox/nxedit.c
 +++ b/src/demos/nanox/nxedit.c
 @@ -71,12 +71,31 @@
@@ -611,7 +611,7 @@ index deb010d..267cc85 100644
  			execv(nargv[0], nargv);
  			/* write(1, "\7", 1); */
 diff --git a/src/demos/nanox/nxterm.c b/src/demos/nanox/nxterm.c
-index 70ef4c7..2eba7c9 100755
+index 70ef4c7..85818cc 100755
 --- a/src/demos/nanox/nxterm.c
 +++ b/src/demos/nanox/nxterm.c
 @@ -54,6 +54,9 @@
@@ -2149,7 +2149,7 @@ index dbf1c1b..2e21b94 100644
        (y1 < clipminy) || (y1 > clipmaxy))
  	GdClipPoint(psd, x1, y1);
 diff --git a/src/engine/devdraw.c b/src/engine/devdraw.c
-index c389e46..b9382a5 100644
+index c389e46..c769f3e 100644
 --- a/src/engine/devdraw.c
 +++ b/src/engine/devdraw.c
 @@ -517,6 +517,32 @@ GdFillRect(PSD psd, MWCOORD x1, MWCOORD y1, MWCOORD width, MWCOORD height)
@@ -2476,7 +2476,7 @@ index f074087..b322d0a 100644
  		if (!convblit && gr_usebg) {
  			psd->FillRect(psd, x, y, x + width - 1, y + height - 1, gr_background);
 diff --git a/src/engine/devmouse.c b/src/engine/devmouse.c
-index ee97b9f..8317ba3 100644
+index ee97b9f..8b06fa7 100644
 --- a/src/engine/devmouse.c
 +++ b/src/engine/devmouse.c
 @@ -157,7 +157,68 @@ MWCURSOR cursor_sm = {
@@ -3857,7 +3857,7 @@ index ae7cbe0..ab740e2 100644
  const GR_COLOR nxSysColors[MAXSYSCOLORS] = {
  	/* desktop background*/
 diff --git a/src/nanox/nxpaintnc.c b/src/nanox/nxpaintnc.c
-index 9e40afe..d4e8661 100644
+index 9e40afe..9d29c32 100644
 --- a/src/nanox/nxpaintnc.c
 +++ b/src/nanox/nxpaintnc.c
 @@ -18,6 +18,186 @@
@@ -4315,7 +4315,7 @@ index bc31c08..43c5ac5 100644
  
  #if NANOWM
 diff --git a/src/nanox/srvfunc.c b/src/nanox/srvfunc.c
-index 3455994..aa9d6f9 100644
+index 3455994..9e7de8b 100644
 --- a/src/nanox/srvfunc.c
 +++ b/src/nanox/srvfunc.c
 @@ -100,11 +100,44 @@ GsCheckNextEvent(GR_EVENT *ep, GR_BOOL doCheckEvent)
@@ -4682,7 +4682,7 @@ index 3455994..aa9d6f9 100644
  GrSetScreenSaverTimeout(GR_TIMEOUT timeout)
  {
 diff --git a/src/nanox/srvmain.c b/src/nanox/srvmain.c
-index 47260c5..c87f4bd 100644
+index 47260c5..31dbb9e 100644
 --- a/src/nanox/srvmain.c
 +++ b/src/nanox/srvmain.c
 @@ -47,6 +47,72 @@ GR_CURSOR	*curcursor;		/* currently enabled cursor */
@@ -5384,7 +5384,7 @@ index 1f106c0..2e02e67 100644
  		EPRINTF("nano-X: GsHandleClient bad function\n");
  	}
 diff --git a/src/nanox/srvutil.c b/src/nanox/srvutil.c
-index fae5bfa..f20fce3 100644
+index fae5bfa..71086fe 100644
 --- a/src/nanox/srvutil.c
 +++ b/src/nanox/srvutil.c
 @@ -7,6 +7,7 @@
@@ -6123,10 +6123,10 @@ index 7cb683f..a4a574c 100644
  
 diff --git a/src/nanox/wmicons.h b/src/nanox/wmicons.h
 new file mode 100644
-index 0000000..3597a8f
+index 0000000..99a375b
 --- /dev/null
 +++ b/src/nanox/wmicons.h
-@@ -0,0 +1,481 @@
+@@ -0,0 +1,503 @@
 +/* the programs' icons, 32x32, and their masks: made by desktop/mkwmicons.py
 + * (from icons/NAME-tile.png, where there's one) */
 +enum {
@@ -6151,6 +6151,7 @@ index 0000000..3597a8f
 +	WMI_BRICKS,
 +	WMI_FACETS,
 +	WMI_LISAQUEST,
++	WMI_BUBBLES,
 +	WMI_COUNT
 +};
 +
@@ -6365,6 +6366,16 @@ index 0000000..3597a8f
 +		0x1fc0, 0x03f8, 0x0300, 0x00c0, 0x0600, 0x0060, 0x0000, 0x0000,
 +		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* BUBBLES */
++		0xffff, 0xffff, 0x0000, 0x0000, 0x0f03, 0xc0f0, 0x1f84, 0x21a8,
++		0x37c8, 0x1354, 0x2fc9, 0x92ac, 0x3fc9, 0x9354, 0x3fc9, 0x92ac,
++		0x3fc8, 0x1354, 0x1f84, 0x21a8, 0x0f03, 0xc0f0, 0x0078, 0x1e00,
++		0x0084, 0x3f00, 0x01fe, 0x6f80, 0x0102, 0x5f80, 0x01fe, 0x7f80,
++		0x0102, 0x7f80, 0x01fe, 0x7f80, 0x0084, 0x3f00, 0x0079, 0x9e00,
++		0x0003, 0xc000, 0x0007, 0xe000, 0x000f, 0xf000, 0x0001, 0x8000,
++		0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000,
++		0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000,
++	},
 +};
 +
 +static const GR_BITMAP wm_masks[WMI_COUNT][64] = {
@@ -6578,6 +6589,16 @@ index 0000000..3597a8f
 +		0x1fc0, 0x03f8, 0x0300, 0x00c0, 0x0600, 0x0060, 0x0000, 0x0000,
 +		0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
 +	},
++	{	/* BUBBLES */
++		0xffff, 0xffff, 0x0000, 0x0000, 0x0f03, 0xc0f0, 0x1f87, 0xe1f8,
++		0x3fcf, 0xf3fc, 0x3fcf, 0xf3fc, 0x3fcf, 0xf3fc, 0x3fcf, 0xf3fc,
++		0x3fcf, 0xf3fc, 0x1f87, 0xe1f8, 0x0f03, 0xc0f0, 0x0078, 0x1e00,
++		0x00fc, 0x3f00, 0x01fe, 0x7f80, 0x01fe, 0x7f80, 0x01fe, 0x7f80,
++		0x01fe, 0x7f80, 0x01fe, 0x7f80, 0x00fc, 0x3f00, 0x0079, 0x9e00,
++		0x0003, 0xc000, 0x0007, 0xe000, 0x000f, 0xf000, 0x0001, 0x8000,
++		0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000,
++		0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000, 0x0001, 0x8000,
++	},
 +};
 +
 +/* the programs, by name (lower case): their icons */
@@ -6607,6 +6628,7 @@ index 0000000..3597a8f
 +	{ "bricks", WMI_BRICKS },
 +	{ "facets", WMI_FACETS },
 +	{ "lisaquest", WMI_LISAQUEST },
++	{ "bubbles", WMI_BUBBLES },
 +};
 diff --git a/src/nanox/wmtile.c b/src/nanox/wmtile.c
 new file mode 100644

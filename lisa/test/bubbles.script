@@ -1,0 +1,108 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 147 85
+dbl
+wait 10000
+move 166 85
+dbl
+wait 35000
+move 200 120
+wait 3000
+down
+up
+wait 4000
+move 100 160
+wait 3000
+down
+up
+wait 4000
+move 250 130
+wait 3000
+down
+up
+wait 4000
+key \e[D\e[D\e[D\e[D
+wait 2000
+key  
+wait 4000
+key \e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C\e[C
+wait 2000
+key  
+wait 4000
+move 150 100
+down
+up
+wait 4000
+move 90 100
+down
+up
+wait 4000
+key g
+wait 3000
+key p
+wait 4000
+key p
+wait 3000
+key g
+wait 3000
+key  
+wait 5000
+key  
+wait 5000
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+key  
+wait 2500
+wait 3000
+move 180 200
+down
+up
+wait 5000

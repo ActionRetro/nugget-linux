@@ -291,6 +291,30 @@ def lisaquest():
     return ic
 
 
+def bubbles():
+    # Bubbles: a cluster of bubbles hanging from the ceiling, the launcher's arrow
+    ic = Icon()
+    ic.hline(0, 31, 0)                  # the ceiling
+    def bubble(cx, cy, kind):
+        ic.disc(cx, cy, 4.4)
+        ic.disc(cx, cy, 3.4, v=0)
+        for y in range(int(cy) - 4, int(cy) + 5):
+            for x in range(int(cx) - 4, int(cx) + 5):
+                if ((x - cx) ** 2 + (y - cy) ** 2) <= 3.4 ** 2:
+                    if kind == 0 or (kind == 2 and (x + y) % 2) or (kind == 3 and y % 2):
+                        ic.set(x, y)
+        if kind == 0:                   # a highlight
+            ic.set(int(cx) - 1, int(cy) - 2, 0); ic.set(int(cx) - 2, int(cy) - 1, 0)
+        if kind == 1:
+            ic.disc(cx, cy, 1.2)
+    bubble(5.5, 6, 0); bubble(15.5, 6, 1); bubble(25.5, 6, 2)
+    bubble(10.5, 15, 3); bubble(20.5, 15, 0)
+    ic.fill(15, 23, 16, 31)             # the arrow, up
+    for i, y in enumerate(range(19, 23)):
+        ic.hline(15 - i, 16 + i, y)
+    return ic
+
+
 def facets():
     # Facets: a cut gem -- its table, its crown's facets, its point
     ic = Icon()
@@ -488,7 +512,7 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest),
+    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
 ]
 
 
@@ -502,7 +526,7 @@ NAMES = [
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
 ]
 
 

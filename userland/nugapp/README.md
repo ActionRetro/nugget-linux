@@ -196,7 +196,12 @@ four scrolls, worn and used from the Inventory (I), with the Character (C)
 showing level, experience, health, attack, defense and gear: modal dialogs
 over the map, from its Hero menu too -- an example of an app's own menus
 and dialogs. Solitaire, as a card's dragged over where it may go, lights
-that up (inverted).
+that up (inverted). And `bubbles.c`, a bubble shooter: aim with the mouse
+(or the arrows), shoot up into the bubbles hanging from the ceiling; three
+of a kind joined pop, what's left hanging falls; a new row every few
+shots, the game over past the dotted line. Its field is made in memory and
+copied to the window at once (a game drawing more than a few things a
+frame: no flicker).
 
 ## The apps on the Lisa's ProFile
 
