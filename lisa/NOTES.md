@@ -1805,3 +1805,47 @@ slab_nomerge (to see the merged caches) left too little to run the test.
   own mounts: needed by things that might be used, ~1.7 KB each), the
   idle-worker rules (already one kept, 30 s), half-full slabs (task_struct
   5 pages for 12 that fit in 4: what's freed is wherever it was).
+
+### A mapping in two runs of RAM (2026-12-03, tested in MAME)
+
+A private mapping needed one run of RAM as long as itself (a window maps
+a segment onto one run), and that's what failed first as memory went to
+pieces: NugEdit's 28 KB data, its 53 KB code's copy. Now it can be two:
+a stack segment reaches a segment's last pages, so the window starts
+partway into a segment, its first piece (the first run) filling that
+segment's top, the rest (the second run) from the next segment's start.
+The process sees one mapping.
+
+- vm_region: lisa_split (the first run's bytes, from vm_start; 0: one
+  run) and lisa_phys2 (the second's). lisa_region_phys(r, off) says where
+  an offset is; nommu_vma_phys, the frees (region_free_pages), the
+  zeroing, a file copy's reading (into each run), access_remote_vm (to
+  the join: the caller asks again) and a shared copy's window follow it.
+- do_mmap_private: one run (alloc_pages_run), else two (lisa_take_runs:
+  the longest first run that's there, up to a segment), and only then
+  compaction or swapping (lisa_get_run). A file's copy too.
+- mmu.c: win_place puts a window anywhere (the first segment a stack one
+  when it starts partway: its origin 128 KB less the piece below the
+  run); lisa_user_room knows stack segments; unmap counts the segments a
+  window spans; a window that starts partway isn't resized (mremap says
+  ENOMEM: realloc copies).
+- swap.c: out, page by page through lisa_region_phys; back, one run, or
+  two again where its window starts partway (the first exactly the piece
+  that fills that segment), else compaction or swap as before. Compaction
+  leaves a split region where it is (it can still go out).
+- lisa_split=force on the command line: every anonymous mapping split
+  (testing). /proc/lisaswap's last number: how many were.
+- test/split.sh (test/splitcheck.c), forced: the mapping starts partway
+  into a segment, its bytes kept, write(2) from it and read(2) into it
+  across the join, realloc growing; just below it and just past it out of
+  reach (SIGSEGV); the MMU's checks as before (mmutouch). Forced too,
+  test/nugedit.sh and test/games.sh go through, swapping split regions out
+  and in. Not forced: the same, and MemFree 128 KB with the desktop up.
+
+Found on the way: since printk went (5eb06c7) the windows had been off.
+The setup-mode code has to run where bit 14 of a segment offset is set
+($4000), and .text.hot, its place, moved to $2000 as .text.unlikely
+shrank: lisa_mmu_code_ok failed and user programs stayed in context 0
+(no protection, no swap). Now, if it isn't where it should be, it runs
+from a copy in a small kmalloc whose address is (its branches relative),
+called through wrappers (lisa_mmu_get and the rest).

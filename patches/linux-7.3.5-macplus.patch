@@ -1263,10 +1263,10 @@ index 000000000..f414109d9
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..612d2f1c5
+index 000000000..c02d31fa5
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,721 @@
+@@ -0,0 +1,846 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1289,8 +1289,11 @@ index 000000000..612d2f1c5
 + * is the ROM or the MMU's registers -- SLR at +$8000 and SOR at +$8008 of
 + * segment (address >> 17), of the context the SEG latches select -- and
 + * only one with bit 14 set is RAM (context 0's map). So the code doing it
-+ * runs from .text.hot, the kernel's first page-aligned text ($4000: bit 14
-+ * set), with interrupts masked, and touches no stack in setup mode.
++ * runs from where bit 14 is set -- .text.hot, the kernel's first
++ * page-aligned text, if it's there ($4000), else a copy of it in RAM that
++ * is (lisa_mmu_place: with printk gone, .text.hot moved to $2000 and the
++ * windows went off) -- with interrupts masked, and touches no stack in
++ * setup mode.
 + */
 +#include <linux/kernel.h>
 +#include <linux/init.h>
@@ -1346,8 +1349,8 @@ index 000000000..612d2f1c5
 +	"	move.l	%d1, %a0\n"
 +	"	rts\n"
 +
-+	"	.globl	lisa_mmu_get\n"
-+	"lisa_mmu_get:\n"
++	"	.globl	lisa_mmu_get_code\n"
++	"lisa_mmu_get_code:\n"
 +	"	move.l	4(%sp), %d0\n"
 +	"	move.l	8(%sp), %d1\n"
 +	"	move.w	%sr, -(%sp)\n"
@@ -1367,8 +1370,8 @@ index 000000000..612d2f1c5
 +	"	move.w	(%sp)+, %sr\n"
 +	"	rts\n"
 +
-+	"	.globl	lisa_mmu_set\n"
-+	"lisa_mmu_set:\n"
++	"	.globl	lisa_mmu_set_code\n"
++	"lisa_mmu_set_code:\n"
 +	"	move.l	4(%sp), %d0\n"
 +	"	move.l	8(%sp), %d1\n"
 +	"	move.l	12(%sp), %a1\n"
@@ -1389,8 +1392,8 @@ index 000000000..612d2f1c5
 +
 +	/* void lisa_mmu_load(int ctx, int seg, const u32 *v, int n): n
 +	 * segments from seg, from v (SLR << 16 | SOR; 0, or v NULL: invalid) */
-+	"	.globl	lisa_mmu_load\n"
-+	"lisa_mmu_load:\n"
++	"	.globl	lisa_mmu_load_code\n"
++	"lisa_mmu_load_code:\n"
 +	"	movem.l	%d2-%d3, -(%sp)\n"
 +	"	move.w	%sr, -(%sp)\n"		/* the arguments from 14(%sp) */
 +	"	ori.w	#0x0700, %sr\n"
@@ -1420,15 +1423,15 @@ index 000000000..612d2f1c5
 +	"	movem.l	(%sp)+, %d2-%d3\n"
 +	"	rts\n"
 +
-+	"	.globl	lisa_mmu_use\n"
-+	"lisa_mmu_use:\n"
++	"	.globl	lisa_mmu_use_code\n"
++	"lisa_mmu_use_code:\n"
 +	"	move.l	4(%sp), %d0\n"
 +	"	move.l	%d0, lisa_mmu_uctx\n"
 +	"	bra.w	lisa_mmu_ctx\n"
 +	/* void lisa_mmu_rom(unsigned long entry): setup mode on, to the ROM
 +	 * (config.c's lisa_reset) */
-+	"	.globl	lisa_mmu_rom\n"
-+	"lisa_mmu_rom:\n"
++	"	.globl	lisa_mmu_rom_code\n"
++	"lisa_mmu_rom_code:\n"
 +	"	move.l	4(%sp), %a0\n"
 +	"	tst.b	0xfce010\n"
 +	"	jmp	(%a0)\n"
@@ -1436,20 +1439,80 @@ index 000000000..612d2f1c5
 +	"	.text\n");
 +
 +extern const char lisa_mmu_code_start[], lisa_mmu_code_end[];
-+u32 lisa_mmu_get(int ctx, int seg);
-+void lisa_mmu_set(int ctx, int seg, u32 slr_sor);
-+void lisa_mmu_use(int ctx);
-+void lisa_mmu_load(int ctx, int seg, const u32 *v, int n);
++extern const char lisa_mmu_get_code[], lisa_mmu_set_code[], lisa_mmu_use_code[],
++		  lisa_mmu_load_code[], lisa_mmu_rom_code[];
++
++/* where the code runs from: its own place, or a copy (lisa_mmu_place) */
++static const char *lisa_mmu_at = lisa_mmu_code_start;
++#define MMU_FN(name, type)	((type)(lisa_mmu_at + (name##_code - lisa_mmu_code_start)))
++
++u32 lisa_mmu_get(int ctx, int seg)
++{
++	return MMU_FN(lisa_mmu_get, u32 (*)(int, int))(ctx, seg);
++}
++
++void lisa_mmu_set(int ctx, int seg, u32 slr_sor)
++{
++	MMU_FN(lisa_mmu_set, void (*)(int, int, u32))(ctx, seg, slr_sor);
++}
++
++void lisa_mmu_use(int ctx)
++{
++	MMU_FN(lisa_mmu_use, void (*)(int))(ctx);
++}
++
++void lisa_mmu_load(int ctx, int seg, const u32 *v, int n)
++{
++	MMU_FN(lisa_mmu_load, void (*)(int, int, const u32 *, int))(ctx, seg, v, n);
++}
++
++void lisa_mmu_rom(unsigned long entry)	/* (config.c's lisa_reset) */
++{
++	MMU_FN(lisa_mmu_rom, void (*)(unsigned long))(entry);
++}
 +
 +#define SEG(slr, sor)	((u32)(slr) << 16 | (sor))
 +
 +/* the code above where setup mode leaves RAM in reach: bit 14 set */
-+static bool __init lisa_mmu_code_ok(void)
++static bool __init mmu_code_ok_at(unsigned long a, unsigned long len)
 +{
-+	unsigned long a = (unsigned long)lisa_mmu_code_start;
-+	unsigned long b = (unsigned long)lisa_mmu_code_end - 1;
++	unsigned long b = a + len - 1;
 +
 +	return (a & 0x4000) && (b & 0x4000) && (a >> 14) == (b >> 14);
++}
++
++/*
++ * The code where setup mode reaches RAM: where it is, if that's such a
++ * place; else copied to one -- a small kmalloc whose address has bit 14
++ * set (half of them; those that don't, given back), kept for good. (Its
++ * branches are relative, its other addresses absolute: it runs anywhere.)
++ */
++static bool __init lisa_mmu_code_ok(void)
++{
++	unsigned long len = lisa_mmu_code_end - lisa_mmu_code_start;
++	void *tried[64], *p = NULL;
++	int n = 0;
++
++	if (mmu_code_ok_at((unsigned long)lisa_mmu_code_start, len))
++		return true;
++	while (n < ARRAY_SIZE(tried)) {
++		void *q = kmalloc(len, GFP_KERNEL);
++
++		if (!q)
++			break;
++		if (mmu_code_ok_at((unsigned long)q, len)) {
++			p = q;
++			break;
++		}
++		tried[n++] = q;
++	}
++	while (n--)
++		kfree(tried[n]);
++	if (!p)
++		return false;
++	memcpy(p, lisa_mmu_code_start, len);
++	lisa_mmu_at = p;
++	return true;
 +}
 +
 +/*
@@ -1666,6 +1729,46 @@ index 000000000..612d2f1c5
 +	w->hi = max(w->hi, i + k);
 +}
 +
++/*
++ * A window at addr, len long, onto phys (and, split, onto phys2 after its
++ * first split bytes). It may start partway into a segment (a mapping in
++ * two runs, or one that was and came back in one): that first segment is
++ * a stack segment, reaching from addr to its end -- the window's start is
++ * chosen so its first piece fills it exactly -- and the rest are ordinary,
++ * from their starts.
++ */
++static void win_place(struct lisa_windows *w, unsigned long addr, unsigned long phys,
++		      unsigned long split, unsigned long phys2, unsigned long len,
++		      bool write)
++{
++	int i = (addr >> 17) - WIN_FIRST;
++	unsigned long off = addr & (SZ_128K - 1), done = 0;
++
++	if (!split)
++		split = len;
++	while (done < len) {
++		unsigned long here = min(len - done, SZ_128K - off);
++		unsigned long p = done < split ? phys + done : phys2 + (done - split);
++
++		if (off)
++			w->seg[i] = SEG((write ? MODE_RW_STACK : MODE_RO_STACK) << 8 |
++					((0xff + stack_adj - off / 512) & 0xff), (p - off) >> 9);
++		else
++			w->seg[i] = SEG((write ? MODE_RW : MODE_RO) << 8 |
++					((0x100 - here / 512) & 0xff), p >> 9);
++		done += here;
++		off = 0;
++		i++;
++	}
++	w->hi = max(w->hi, i);
++}
++
++/* how many segments a window at addr, len long, is in */
++static int win_nsegs(unsigned long addr, unsigned long len)
++{
++	return ((addr + len - 1) >> 17) - (addr >> 17) + 1;
++}
++
 +static void win_clear(struct lisa_windows *w, int i, int n)
 +{
 +	memset(&w->seg[i], 0, n * sizeof(u32));
@@ -1683,11 +1786,25 @@ index 000000000..612d2f1c5
 +	return true;
 +}
 +
++bool lisa_windows_on(void)
++{
++	return windows_on;
++}
++
 +unsigned long lisa_window_map(struct mm_struct *mm, unsigned long phys,
 +			      unsigned long len, bool write)
 +{
++	return lisa_window_map2(mm, phys, 0, 0, len, write);
++}
++
++unsigned long lisa_window_map2(struct mm_struct *mm, unsigned long phys,
++			       unsigned long split, unsigned long phys2,
++			       unsigned long len, bool write)
++{
 +	struct lisa_windows *w = mm->context.lisa;
-+	int n = DIV_ROUND_UP(len, SZ_128K), i;
++	/* (in two runs: its first fills the top of a segment) */
++	unsigned long off = split ? (SZ_128K - split) & (SZ_128K - 1) : 0;
++	int n = DIV_ROUND_UP(off + len, SZ_128K), i;
 +	unsigned long flags;
 +
 +	if (!windows_on)
@@ -1707,11 +1824,11 @@ index 000000000..612d2f1c5
 +		return 0;
 +	}
 +	local_irq_save(flags);
-+	win_set(w, i, phys, len, write);
++	win_place(w, ((WIN_FIRST + i) << 17) + off, phys, split, phys2, len, write);
 +	if (mm == installed && !w->swapped)
 +		hw_load(i, &w->seg[i], n);
 +	local_irq_restore(flags);
-+	return (WIN_FIRST + i) << 17;
++	return ((WIN_FIRST + i) << 17) + off;
 +}
 +
 +/*
@@ -1728,18 +1845,18 @@ index 000000000..612d2f1c5
 +}
 +
 +void lisa_window_set(struct mm_struct *mm, unsigned long addr, unsigned long phys,
-+		     unsigned long len, bool write)
++		     unsigned long split, unsigned long phys2, unsigned long len, bool write)
 +{
 +	struct lisa_windows *w = mm->context.lisa;
-+	int i = (addr >> 17) - WIN_FIRST;
++	int i = (addr >> 17) - WIN_FIRST, n = win_nsegs(addr, len);
 +	unsigned long flags;
 +
-+	if (!w || i < 0 || i + DIV_ROUND_UP(len, SZ_128K) > WIN_SEGS)
++	if (!w || i < 0 || i + n > WIN_SEGS)
 +		return;
 +	local_irq_save(flags);
-+	win_set(w, i, phys, len, write);
++	win_place(w, addr, phys, split, phys2, len, write);
 +	if (mm == installed && !w->swapped)
-+		hw_load(i, &w->seg[i], DIV_ROUND_UP(len, SZ_128K));
++		hw_load(i, &w->seg[i], n);
 +	local_irq_restore(flags);
 +}
 +
@@ -1769,7 +1886,7 @@ index 000000000..612d2f1c5
 +void lisa_window_unmap(struct mm_struct *mm, unsigned long addr, unsigned long len)
 +{
 +	struct lisa_windows *w = mm->context.lisa;
-+	int i = (addr >> 17) - WIN_FIRST, n = DIV_ROUND_UP(len, SZ_128K);
++	int i = (addr >> 17) - WIN_FIRST, n = win_nsegs(addr, len);
 +	unsigned long flags;
 +
 +	if (!w || i < 0 || i + n > WIN_SEGS)
@@ -1790,8 +1907,8 @@ index 000000000..612d2f1c5
 +	unsigned long flags, phys;
 +	bool write;
 +
-+	if (!w || i < 0 || i + n_old > WIN_SEGS || !w->seg[i])
-+		return -EINVAL;
++	if (!w || i < 0 || i + n_old > WIN_SEGS || !w->seg[i] || (addr & (SZ_128K - 1)))
++		return -EINVAL;		/* (one that starts partway into a segment: no) */
 +	if (n > n_old && !win_free(w, i + n_old, n - n_old))
 +		return -ENOMEM;
 +	phys = (w->seg[i] & 0xfff) << 9;
@@ -1836,11 +1953,19 @@ index 000000000..612d2f1c5
 +	if (w->swapped && !lisa_swap_in_here())
 +		return 0;
 +	for (; i < WIN_SEGS && w->seg[i]; i++) {
-+		unsigned long len = ((0x100 - ((w->seg[i] >> 16) & 0xff)) & 0xff) * 512;
++		unsigned int slr = w->seg[i] >> 16, mode = SLR_MODE(slr);
++		unsigned long lo = 0, len;
 +
-+		if (!len)
++		if (mode == MODE_RW_STACK || mode == MODE_RO_STACK) {
++			/* (a stack segment: from its page lo to its end) */
++			lo = ((0xff + stack_adj - (slr & 0xff)) & 0xff) * 512;
 +			len = SZ_128K;
-+		if (off >= len)
++		} else {
++			len = ((0x100 - (slr & 0xff)) & 0xff) * 512;
++			if (!len)
++				len = SZ_128K;
++		}
++		if (off < lo || off >= len)
 +			break;
 +		room += len - off;
 +		if (len < SZ_128K)
@@ -2944,10 +3069,10 @@ index 000000000..351fedb81
 +device_initcall(scc_init);
 diff --git a/arch/m68k/68000/lisa/swap.c b/arch/m68k/68000/lisa/swap.c
 new file mode 100644
-index 000000000..ebf30399c
+index 000000000..e517f629d
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/swap.c
-@@ -0,0 +1,586 @@
+@@ -0,0 +1,614 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Swap on the Lisa: whole processes to the ProFile, as Unix did before
@@ -3006,12 +3131,14 @@ index 000000000..ebf30399c
 +
 +/*
 + * /proc/lisaswap: KB out on the ProFile, KB there, processes out, in; runs
-+ * made by compaction, KB it moved
++ * made by compaction, KB it moved; mappings put in two runs (mm/nommu.c)
 + */
++extern unsigned long lisa_splits;
++
 +static int lisaswap_show(struct seq_file *m, void *v)
 +{
-+	seq_printf(m, "%u %u %lu %lu %lu %lu\n", bitmap_weight(slot_map, nslots) * 4,
-+		   nslots * 4, outs, ins, compactions, moved_kb);
++	seq_printf(m, "%u %u %lu %lu %lu %lu %lu\n", bitmap_weight(slot_map, nslots) * 4,
++		   nslots * 4, outs, ins, compactions, moved_kb, lisa_splits);
 +	return 0;
 +}
 +
@@ -3145,8 +3272,8 @@ index 000000000..ebf30399c
 +		first = slots_get(n);
 +		if (first < 0)
 +			break;		/* the swap area is full: the rest stays */
-+		for (i = 0; i < n; i++)
-+			if (lisa_pf_swap_io(first + i, (void *)(r->vm_start + i * PAGE_SIZE), true))
++		for (i = 0; i < n; i++)	/* (its pages: maybe two runs) */
++			if (lisa_pf_swap_io(first + i, (void *)lisa_region_phys(r, i * PAGE_SIZE), true))
 +				break;
 +		if (i < n) {
 +			slots_put(first, n);
@@ -3255,7 +3382,8 @@ index 000000000..ebf30399c
 +{
 +	unsigned long a;
 +
-+	if (r->vm_usage != 1 || r->lisa_slot || r->vm_top <= r->vm_start)
++	if (r->vm_usage != 1 || r->lisa_slot || r->vm_top <= r->vm_start ||
++	    r->lisa_split)	/* (in two runs: stays; it can go out) */
 +		return false;
 +	for (a = r->vm_start; a < r->vm_top; a += PAGE_SIZE)
 +		if (page_count(virt_to_page((void *)a)) != 1)
@@ -3392,7 +3520,7 @@ index 000000000..ebf30399c
 +			old = r->vm_start;
 +			memcpy(to, (void *)old, np << PAGE_SHIFT);
 +			nommu_region_move(r, (unsigned long)to);
-+			lisa_window_set(mm, vma->vm_start, vma_phys(vma),
++			lisa_window_set(mm, vma->vm_start, vma_phys(vma), 0, 0,
 +					vma->vm_end - vma->vm_start, vma->vm_flags & VM_WRITE);
 +			for (k = 0; k < np; k++, rp++) {
 +				if (rp >= first && rp < first + n)
@@ -3469,15 +3597,39 @@ index 000000000..ebf30399c
 +			continue;
 +		size = r->vm_top;		/* (from 0, while out) */
 +		n = size >> PAGE_SHIFT;
-+		base = (unsigned long)lisa_get_run(n, mm);
++		/*
++		 * One run; or, where its window starts partway into a segment
++		 * (it was in two), two again, the first filling that segment's
++		 * top as before; else one made by moving or swapping others.
++		 */
++		{
++			unsigned long off = vma->vm_start & (SZ_128K - 1);
++
++			base = (unsigned long)lisa_take_runs(n, off ? (SZ_128K - off) >> PAGE_SHIFT : 0,
++							     off != 0, r);
++		}
++		if (!base) {
++			r->lisa_split = r->lisa_phys2 = 0;
++			base = (unsigned long)lisa_get_run(n, mm);
++		}
 +		if (!base)
 +			goto wait;
-+		for (i = 0; i < n; i++)
-+			if (lisa_pf_swap_io(r->lisa_slot - 1 + i, (void *)(base + i * PAGE_SIZE), false))
++		for (i = 0; i < n; i++) {
++			unsigned long o = i * PAGE_SIZE;
++			void *pg = (void *)(r->lisa_split && o >= r->lisa_split ?
++					    r->lisa_phys2 + o - r->lisa_split : base + o);
++
++			if (lisa_pf_swap_io(r->lisa_slot - 1 + i, pg, false))
 +				break;
++		}
 +		if (i < n) {
-+			for (i = 0; i < n; i++)
-+				__free_page(virt_to_page((void *)(base + i * PAGE_SIZE)));
++			for (i = 0; i < n; i++) {
++				unsigned long o = i * PAGE_SIZE;
++
++				__free_page(virt_to_page((void *)(r->lisa_split && o >= r->lisa_split ?
++						r->lisa_phys2 + o - r->lisa_split : base + o)));
++			}
++			r->lisa_split = r->lisa_phys2 = 0;
 +			goto wait;
 +		}
 +		slots_put(r->lisa_slot - 1, n);
@@ -3491,6 +3643,7 @@ index 000000000..ebf30399c
 +	for_each_vma(vmi, vma)
 +		if (is_windowed(vma))
 +			lisa_window_set(mm, vma->vm_start, vma_phys(vma),
++					vma->vm_region->lisa_split, vma->vm_region->lisa_phys2,
 +					vma->vm_end - vma->vm_start,
 +					vma->vm_flags & VM_WRITE);
 +	w->swapped = false;
@@ -3536,7 +3689,7 @@ index 000000000..ebf30399c
 +late_initcall(lisaswap_proc);
 diff --git a/arch/m68k/68000/lisa/windows.h b/arch/m68k/68000/lisa/windows.h
 new file mode 100644
-index 000000000..265b080b4
+index 000000000..404d45c41
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/windows.h
 @@ -0,0 +1,31 @@
@@ -3563,7 +3716,7 @@ index 000000000..265b080b4
 +
 +/* a window set again where it was (after swap-in), and the MMU told */
 +void lisa_window_set(struct mm_struct *mm, unsigned long addr, unsigned long phys,
-+		     unsigned long len, bool write);
++		     unsigned long split, unsigned long phys2, unsigned long len, bool write);
 +void lisa_windows_hide(struct mm_struct *mm);	/* swapped out: none in the MMU */
 +void lisa_windows_show(struct mm_struct *mm);	/* back */
 +
@@ -8388,10 +8541,10 @@ index 000000000..ce56e049f
 +#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
 new file mode 100644
-index 000000000..4e78814c6
+index 000000000..70bad2abf
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa_mmu.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,78 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
@@ -8403,7 +8556,36 @@ index 000000000..4e78814c6
 +#ifndef _ASM_M68K_LISA_MMU_H
 +#define _ASM_M68K_LISA_MMU_H
 +
++#include <linux/mm_types.h>
++
 +struct mm_struct;
++
++/*
++ * A private mapping's memory may be two runs of RAM (no run long enough
++ * for it): the first at vm_start, lisa_split bytes, the rest at
++ * lisa_phys2, its window making them one -- the first run at the top of a
++ * segment (a stack segment, which reaches a segment's last pages), the
++ * rest from the start of the next. Where offset off of a region is in RAM:
++ */
++static inline unsigned long lisa_region_phys(struct vm_region *r, unsigned long off)
++{
++	if (r->lisa_split && off >= r->lisa_split)
++		return r->lisa_phys2 + off - r->lisa_split;
++	return r->vm_start + off;
++}
++
++/* the MMU's windows are in use (else a mapping must be one run) */
++bool lisa_windows_on(void);
++/*
++ * n pages for region r: one run, or (split) two, the first k pages (k 0:
++ * as long as can be, at most a segment's; r's lisa_split and lisa_phys2
++ * set) -- no compaction or swapping; NULL if neither's there
++ */
++void *lisa_take_runs(unsigned long n, unsigned long k, bool split, struct vm_region *r);
++/* a mapping of phys (and, split, phys2 after split bytes) in a window */
++unsigned long lisa_window_map2(struct mm_struct *mm, unsigned long phys,
++			       unsigned long split, unsigned long phys2,
++			       unsigned long len, bool write);
 +
 +/* the address the mapping is to have: a window's, or phys if the MMU isn't
 + * in use; 0 if no window is free */
@@ -11205,16 +11387,20 @@ index 872bc53f3..6374d66e2 100644
  
  void free_pages_exact(void *virt, size_t size);
 diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
-index f3e5a2fad..07f1ee1f8 100644
+index f3e5a2fad..f3578b13d 100644
 --- a/include/linux/mm_types.h
 +++ b/include/linux/mm_types.h
-@@ -717,6 +717,10 @@ struct vm_region {
+@@ -717,6 +717,14 @@ struct vm_region {
  	int		vm_usage;	/* region usage count (access under nommu_region_sem) */
  	bool		vm_icache_flushed : 1; /* true if the icache has been flushed for
  						* this region */
 +#ifdef CONFIG_LISA
 +	unsigned int	lisa_slot;	/* swapped out (arch/m68k/68000/lisa/swap.c):
 +					 * its first slot + 1; vm_start is 0 */
++	unsigned long	lisa_split;	/* in two runs of RAM (its window joins
++					 * them): the first's bytes, from vm_start,
++					 * the rest at lisa_phys2; 0, one run */
++	unsigned long	lisa_phys2;
 +#endif
  };
  
@@ -11783,14 +11969,17 @@ index 4f58ad22a..85d7779eb 100644
  				get_page(pages[i]);
  		}
 diff --git a/mm/internal.h b/mm/internal.h
-index 526ad50e3..49b1cd82f 100644
+index 526ad50e3..8596045b1 100644
 --- a/mm/internal.h
 +++ b/mm/internal.h
-@@ -1169,6 +1169,30 @@ static inline void mlock_new_folio(struct folio *folio) { }
+@@ -1169,6 +1169,34 @@ static inline void mlock_new_folio(struct folio *folio) { }
  static inline bool need_mlock_drain(int cpu) { return false; }
  static inline void mlock_drain_local(void) { }
  static inline void mlock_drain_remote(int cpu) { }
 +
++#ifdef CONFIG_LISA
++#include <asm/lisa_mmu.h>
++#endif
 +/*
 + * Where an address in a mapping is in memory: the address itself, but on
 + * the Lisa a mapping may be shown to its process through a window of the
@@ -11802,10 +11991,11 @@ index 526ad50e3..49b1cd82f 100644
 +#ifdef CONFIG_LISA
 +	struct vm_region *r = vma->vm_region;
 +
-+	/* (for a mapping without a window, the address itself again) */
++	/* (for a mapping without a window, the address itself again; its
++	 * memory may be two runs: lisa_region_phys) */
 +	if (r)
-+		return r->vm_start + ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT) +
-+		       (addr - vma->vm_start);
++		return lisa_region_phys(r, ((vma->vm_pgoff - r->vm_pgoff) << PAGE_SHIFT) +
++					(addr - vma->vm_start));
 +#endif
 +	return addr;
 +}
@@ -11818,7 +12008,7 @@ index 526ad50e3..49b1cd82f 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..6797008ee 100644
+index 6e0f9c7da..d77dc2069 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -41,6 +41,9 @@
@@ -11831,7 +12021,30 @@ index 6e0f9c7da..6797008ee 100644
  
  unsigned long highest_memmap_pfn;
  int heap_stack_gap = 0;
-@@ -533,6 +536,17 @@ static void __put_nommu_region(struct vm_region *region)
+@@ -521,6 +524,22 @@ static void free_page_series(unsigned long from, unsigned long to)
+ 	}
+ }
+ 
++#ifdef CONFIG_LISA
++/* a private copy's pages given back: one run, or its two (lisa_split) */
++static void region_free_pages(struct vm_region *r)
++{
++	if (r->lisa_split) {
++		free_page_series(r->vm_start, r->vm_start + r->lisa_split);
++		free_page_series(r->lisa_phys2,
++				 r->lisa_phys2 + (r->vm_top - r->vm_start) - r->lisa_split);
++		r->lisa_split = r->lisa_phys2 = 0;
++	} else
++		free_page_series(r->vm_start, r->vm_top);
++}
++#else
++#define region_free_pages(r)	free_page_series((r)->vm_start, (r)->vm_top)
++#endif
++
+ /*
+  * release a reference to a region
+  * - the caller must hold the region semaphore for writing, which this releases
+@@ -533,6 +552,17 @@ static void __put_nommu_region(struct vm_region *region)
  	BUG_ON(!nommu_region_tree.rb_node);
  
  	if (--region->vm_usage == 0) {
@@ -11849,7 +12062,15 @@ index 6e0f9c7da..6797008ee 100644
  		if (region->vm_top > region->vm_start)
  			delete_nommu_region(region);
  		up_write(&nommu_region_sem);
-@@ -550,6 +564,42 @@ static void __put_nommu_region(struct vm_region *region)
+@@ -543,13 +573,49 @@ static void __put_nommu_region(struct vm_region *region)
+ 		/* IO memory and memory shared directly out of the pagecache
+ 		 * from ramfs/tmpfs mustn't be released here */
+ 		if (region->vm_flags & VM_MAPPED_COPY)
+-			free_page_series(region->vm_start, region->vm_top);
++			region_free_pages(region);
+ 		kmem_cache_free(vm_region_jar, region);
+ 	} else {
+ 		up_write(&nommu_region_sem);
  	}
  }
  
@@ -11863,7 +12084,7 @@ index 6e0f9c7da..6797008ee 100644
 +void nommu_region_release(struct vm_region *r)
 +{
 +	delete_nommu_region(r);
-+	free_page_series(r->vm_start, r->vm_top);
++	region_free_pages(r);		/* (back as one run, or as fits: swap.c) */
 +	r->vm_end -= r->vm_start;
 +	r->vm_top -= r->vm_start;
 +	r->vm_start = 0;
@@ -11892,7 +12113,7 @@ index 6e0f9c7da..6797008ee 100644
  /*
   * release a reference to a region
   */
-@@ -618,6 +668,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
+@@ -618,6 +684,10 @@ static void delete_vma(struct mm_struct *mm, struct vm_area_struct *vma)
  	vma_close(vma);
  	if (vma->vm_file)
  		fput(vma->vm_file);
@@ -11903,7 +12124,7 @@ index 6e0f9c7da..6797008ee 100644
  	put_nommu_region(vma->vm_region);
  	vm_area_free(vma);
  }
-@@ -956,7 +1010,39 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -956,7 +1026,44 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
@@ -11923,7 +12144,12 @@ index 6e0f9c7da..6797008ee 100644
 +	 * goes to the ProFile (lisa_get_run, swap.c).
 +	 */
 +	total = point;
-+	base = lisa_get_run(total, current->mm);
++	region->lisa_split = region->lisa_phys2 = 0;
++	/* (two runs will do, if there's no one -- quicker than moving or
++	 * swapping others to make one; a file's copy is read into both) */
++	base = lisa_take_runs(total, 0, true, region);
++	if (!base)
++		base = lisa_get_run(total, current->mm);
 +#else
 +	/*
 +	 * The Plus: if there's no aligned block for it, any run of free pages
@@ -11943,14 +12169,57 @@ index 6e0f9c7da..6797008ee 100644
  	if (!base)
  		goto enomem;
  
-@@ -990,6 +1076,16 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -978,6 +1085,35 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 		fpos = vma_start_pgoff(vma);
+ 		fpos <<= PAGE_SHIFT;
+ 
++#ifdef CONFIG_LISA
++		if (region->lisa_split && len > region->lisa_split) {
++			/* (in two runs: read into each) */
++			unsigned long sp = region->lisa_split;
++
++			ret = kernel_read(vma->vm_file, base, sp, &fpos);
++			if (ret < 0)
++				goto error_free;
++			if (ret == sp) {
++				ssize_t r2 = kernel_read(vma->vm_file, (void *)region->lisa_phys2,
++							 len - sp, &fpos);
++
++				if (r2 < 0) {
++					ret = r2;
++					goto error_free;
++				}
++				ret += r2;
++			}
++			/* clear the last little bit, in whichever run it is */
++			if (ret < sp)
++				memset(base + ret, 0, sp - ret);
++			if (ret < len) {
++				unsigned long from = max_t(unsigned long, ret, sp) - sp;
++
++				memset((void *)region->lisa_phys2 + from, 0, len - sp - from);
++			}
++		} else
++#endif
++		{
+ 		ret = kernel_read(vma->vm_file, base, len, &fpos);
+ 		if (ret < 0)
+ 			goto error_free;
+@@ -985,15 +1121,27 @@ static int do_mmap_private(struct vm_area_struct *vma,
+ 		/* clear the last little bit */
+ 		if (ret < len)
+ 			memset(base + ret, 0, len - ret);
++		}
+ 
+ 	} else {
  		vma_set_anonymous(vma);
  	}
  
 +#ifdef CONFIG_LISA
 +	/* its window: where the process sees it */
-+	vma->vm_start = lisa_window_map(current->mm, region->vm_start, len,
-+					vma->vm_flags & VM_WRITE);
++	vma->vm_start = lisa_window_map2(current->mm, region->vm_start,
++					 region->lisa_split, region->lisa_phys2, len,
++					 vma->vm_flags & VM_WRITE);
 +	if (!vma->vm_start) {
 +		ret = -ENOMEM;
 +		goto error_free;
@@ -11960,7 +12229,12 @@ index 6e0f9c7da..6797008ee 100644
  	return 0;
  
  error_free:
-@@ -1124,9 +1220,22 @@ unsigned long do_mmap(struct file *file,
+-	free_page_series(region->vm_start, region->vm_top);
++	region_free_pages(region);
+ 	region->vm_start = vma->vm_start = 0;
+ 	region->vm_end   = vma->vm_end = 0;
+ 	region->vm_top   = 0;
+@@ -1124,9 +1272,36 @@ unsigned long do_mmap(struct file *file,
  			vma->vm_start = start;
  			vma->vm_end = start + len;
  
@@ -11969,8 +12243,22 @@ index 6e0f9c7da..6797008ee 100644
  				vm_flags_set(vma, VM_MAPPED_COPY);
 -			else {
 +#ifdef CONFIG_LISA
-+				start = lisa_window_map(current->mm, start, len,
-+							vma->vm_flags & VM_WRITE);
++				{
++					/* (its memory may be two runs: the window
++					 * joins what of them this maps) */
++					unsigned long o = (pgoff - pregion->vm_pgoff) << PAGE_SHIFT;
++					unsigned long sp = pregion->lisa_split;
++
++					if (sp && o < sp && o + len > sp)
++						start = lisa_window_map2(current->mm,
++									 pregion->vm_start + o, sp - o,
++									 pregion->lisa_phys2, len,
++									 vma->vm_flags & VM_WRITE);
++					else
++						start = lisa_window_map(current->mm,
++									lisa_region_phys(pregion, o), len,
++									vma->vm_flags & VM_WRITE);
++				}
 +				if (!start) {
 +					ret = -ENOMEM;
 +					vma->vm_region = NULL;
@@ -11985,7 +12273,7 @@ index 6e0f9c7da..6797008ee 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1183,9 +1292,15 @@ unsigned long do_mmap(struct file *file,
+@@ -1183,12 +1358,26 @@ unsigned long do_mmap(struct file *file,
  	if (ret < 0)
  		goto error_just_free;
  
@@ -11998,12 +12286,24 @@ index 6e0f9c7da..6797008ee 100644
 +	 */
  	if (!vma->vm_file &&
 -	    (!IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
+-	     !(flags & MAP_UNINITIALIZED)))
 +	    (!(IS_ENABLED(CONFIG_MMAP_ALLOW_UNINITIALIZED) ||
 +	       (IS_ENABLED(CONFIG_NUGGET) && current->in_execve)) ||
- 	     !(flags & MAP_UNINITIALIZED)))
++	     !(flags & MAP_UNINITIALIZED))) {
++#ifdef CONFIG_LISA
++		if (region->lisa_split) {	/* (its two runs) */
++			memset((void *)region->vm_start, 0, region->lisa_split);
++			memset((void *)region->lisa_phys2, 0,
++			       region->vm_end - region->vm_start - region->lisa_split);
++		} else
++#endif
  		memset((void *)region->vm_start, 0,
  		       region->vm_end - region->vm_start);
-@@ -1197,6 +1312,22 @@ unsigned long do_mmap(struct file *file,
++	}
+ 
+ 	/* okay... we have a mapping; now we have to register it */
+ 	result = vma->vm_start;
+@@ -1197,6 +1386,22 @@ unsigned long do_mmap(struct file *file,
  
  share:
  	BUG_ON(!vma->vm_region);
@@ -12026,7 +12326,7 @@ index 6e0f9c7da..6797008ee 100644
  	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
  	if (vma_iter_prealloc(&vmi, vma))
  		goto error_vma_iter_prealloc;
-@@ -1250,6 +1381,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1250,6 +1455,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -12037,7 +12337,7 @@ index 6e0f9c7da..6797008ee 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1630,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1704,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -12046,20 +12346,36 @@ index 6e0f9c7da..6797008ee 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1737,11 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1811,13 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
 +#ifdef CONFIG_LISA
++	/* (in two runs: not in place -- realloc copies it) */
 +	if (nommu_vma_windowed(vma) &&
-+	    lisa_window_resize(current->mm, vma->vm_start, old_len, new_len))
++	    (vma->vm_region->lisa_split ||
++	     lisa_window_resize(current->mm, vma->vm_start, old_len, new_len)))
 +		return (unsigned long) -ENOMEM;
 +#endif
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1688,12 +1830,21 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1686,14 +1904,35 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+ 		/* don't overrun this mapping */
+ 		if (addr + len >= vma->vm_end)
  			len = vma->vm_end - addr;
++#ifdef CONFIG_LISA
++		/* nor its first run, if it's in two (the caller asks again) */
++		if (vma->vm_region && vma->vm_region->lisa_split &&
++		    !vma->vm_region->lisa_slot) {
++			unsigned long off = ((vma->vm_pgoff - vma->vm_region->vm_pgoff) << PAGE_SHIFT) +
++					    (addr - vma->vm_start);
++
++			if (off < vma->vm_region->lisa_split &&
++			    off + len > vma->vm_region->lisa_split)
++				len = vma->vm_region->lisa_split - off;
++		}
++#endif
  
  		/* only read or write mappings where it is permitted */
 +#ifdef CONFIG_LISA
@@ -12082,7 +12398,7 @@ index 6e0f9c7da..6797008ee 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +1923,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +2011,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
@@ -12091,7 +12407,7 @@ index 6e0f9c7da..6797008ee 100644
  		if (ret < 0)
  			ret = len - 1;
  	}
-@@ -1931,3 +2082,23 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+@@ -1931,3 +2170,93 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
  	mmap_write_unlock(oldmm);
  	return 0;
  }
@@ -12103,6 +12419,76 @@ index 6e0f9c7da..6797008ee 100644
 + * memory: a run of free pages, else sleeping processes to the ProFile
 + * until there is one. NULL if none.
 + */
++/*
++ * n pages for region r, quickly (no compaction, no swapping): one run, or
++ * if there's none and split, two -- the first k pages long (0: the
++ * longest that's there and fits a segment), the rest anywhere. Its first
++ * run must be where its window's stack segment can start: 128 KB below it
++ * less its own length, at or above 0.
++ *
++ * lisa_split=force on the kernel's command line (testing): every
++ * anonymous mapping of two pages or more in two, as near halves as fit.
++ */
++static bool lisa_split_force;
++unsigned long lisa_splits;		/* (how many: /proc/lisaswap) */
++
++static int __init lisa_split_param(char *s)
++{
++	lisa_split_force = s && !strcmp(s, "force");
++	return 0;
++}
++early_param("lisa_split", lisa_split_param);
++
++static void free_run(void *p, unsigned long n)
++{
++	unsigned long i;
++
++	for (i = 0; i < n; i++)
++		__free_page(virt_to_page(p + i * PAGE_SIZE));
++}
++
++void *lisa_take_runs(unsigned long n, unsigned long k, bool split, struct vm_region *r)
++{
++	unsigned long seg = SZ_128K >> PAGE_SHIFT, hi, lo;
++	void *a, *b;
++
++	r->lisa_split = r->lisa_phys2 = 0;
++	split = split && n >= 2 && lisa_windows_on();
++	if (!(split && lisa_split_force && !k)) {
++		a = alloc_pages_run(n);
++		if (a || !split)
++			return a;
++	}
++	if (k) {
++		if (k >= n || k > seg)
++			return NULL;
++		hi = lo = k;
++	} else {
++		hi = min(n - 1, seg);
++		if (lisa_split_force)
++			hi = min(hi, (n + 1) / 2);
++		lo = 1;
++	}
++	for (k = hi; k >= lo; k--) {
++		a = alloc_pages_run(k);
++		if (!a)
++			continue;
++		if ((unsigned long)a < SZ_128K - (k << PAGE_SHIFT)) {
++			free_run(a, k);
++			continue;
++		}
++		b = alloc_pages_run(n - k);
++		if (b) {
++			r->lisa_split = k << PAGE_SHIFT;
++			r->lisa_phys2 = (unsigned long)b;
++			lisa_splits++;
++			return a;
++		}
++		free_run(a, k);
++	}
++	return NULL;
++}
++
 +void *lisa_alloc_run(unsigned long nr)
 +{
 +	void *p = alloc_pages_run(nr);
