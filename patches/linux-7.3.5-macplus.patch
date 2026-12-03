@@ -3791,10 +3791,10 @@ index 000000000..e1dc130be
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..b384681d8
+index 000000000..4283fc1e0
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,297 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -3818,6 +3818,16 @@ index 000000000..b384681d8
 + * each vertical blank the steps move it, with Nano-X's acceleration, and
 + * it's redrawn there unless the server is drawing. The server finds it
 + * through /dev/kcursor.
++ *
++ * Emulators can also give the mouse's position outright, as they do to
++ * Mac OS: Snow's absolute mouse mode writes the host's pointer position
++ * into Mac OS's low memory globals MTemp and RawMouse and sets CrsrNew,
++ * where the Mac OS cursor code picks it up at each vertical blank. Under
++ * Linux nothing else uses those bytes (they're below the kernel, which
++ * starts at CONFIG_KERNELBASE, 0x1000, and that memory is never allocated),
++ * so we do the same: when CrsrNew is set, the cursor goes to MTemp, and the
++ * move is reported as relative steps like any other. On a real Mac nothing
++ * writes them.
 + */
 +#include <linux/fs.h>
 +#include <linux/init.h>
@@ -3835,11 +3845,20 @@ index 000000000..b384681d8
 +#define PB_Y2		0x20
 +#define RR0_DCD		0x08
 +
++/* Mac OS low memory globals for the mouse (Inside Macintosh) */
++#define LM_MTEMP_Y	(*(volatile s16 *)0x828)	/* the new position */
++#define LM_MTEMP_X	(*(volatile s16 *)0x82A)
++#define LM_RAWMOUSE_Y	(*(volatile s16 *)0x82C)	/* the current one */
++#define LM_RAWMOUSE_X	(*(volatile s16 *)0x82E)
++#define LM_CRSRNEW	(*(volatile u8 *)0x8CE)		/* set: MTemp is new */
++#define LM_CRSRCOUPLE	(*(volatile u8 *)0x8CF)		/* cursor follows mouse */
++
 +static struct input_dev *mouse_dev;
 +static s16 mouse_dx, mouse_dy;		/* steps not yet reported */
 +static bool mouse_down;
 +static bool dcd_a, dcd_b;		/* X1 and Y1 as last seen */
 +static struct macplus_cursor kcur;
++static s16 abs_x, abs_y;		/* the last absolute position */
 +
 +/* Nano-X's acceleration: steps beyond thresh count scale times */
 +static int accel(int d)
@@ -3901,6 +3920,7 @@ index 000000000..b384681d8
 +{
 +	unsigned short sr;
 +	bool down = !(VIA_ORB & PB_BUTTON);
++	bool abs_moved = false;
 +	s16 dx, dy;
 +
 +	VIA_IFR = VIA_INT_CA1;
@@ -3913,11 +3933,35 @@ index 000000000..b384681d8
 +	mouse_dx = mouse_dy = 0;
 +	macplus_hard_irq_restore(sr);
 +
++	if (LM_CRSRNEW) {			/* an absolute position (above) */
++		s16 x = LM_MTEMP_X, y = LM_MTEMP_Y;
++
++		LM_CRSRNEW = 0;
++		LM_RAWMOUSE_X = x;
++		LM_RAWMOUSE_Y = y;
++		if (KCURSOR && kcur.on) {
++			/* straight there, no acceleration; the steps of
++			 * the move tell the server */
++			x = clamp(x, kcur.minx, kcur.maxx);
++			y = clamp(y, kcur.miny, kcur.maxy);
++			dx += x - kcur.x;
++			dy += y - kcur.y;
++			kcur.x = x;
++			kcur.y = y;
++			abs_moved = true;
++		} else {
++			dx += x - abs_x;
++			dy += y - abs_y;
++		}
++		abs_x = x;
++		abs_y = y;
++	}
++
 +	if (KCURSOR && kcur.on) {
 +		static s16 held_dx, held_dy;
 +		static u8 held;
 +
-+		kcursor_vbl(dx, dy);
++		kcursor_vbl(abs_moved ? 0 : dx, abs_moved ? 0 : dy);
 +		/*
 +		 * The cursor's moved already: tell the server about motion (a
 +		 * wakeup, five system calls) only every 4th frame, unless the
@@ -4032,6 +4076,16 @@ index 000000000..b384681d8
 +		return ret;
 +	}
 +	mouse_dev = dev;
++	/*
++	 * As Mac OS starts the mouse: at 15, 15, not moved, and the cursor
++	 * coupled to it. (Snow waits for RawMouse to be 15, 15 before it
++	 * writes positions; Mini vMac sets CrsrNew from CrsrCouple. Mac OS
++	 * may have left anything there.)
++	 */
++	LM_MTEMP_X = LM_MTEMP_Y = LM_RAWMOUSE_X = LM_RAWMOUSE_Y = 15;
++	abs_x = abs_y = 15;
++	LM_CRSRNEW = 0;
++	LM_CRSRCOUPLE = 0xFF;
 +#if KCURSOR
 +	misc_register(&kcursor_dev);
 +#endif
