@@ -1616,3 +1616,49 @@ change are drawn (on the screen itself, NUG_DIRECT). The Plus would show a
   as the first column's).
 - LisaQuest: the number keys too (8 4 6 2, 7 9 1 3, 5 rests).
 
+### The desktop as a Finder (2026-12-02, tested in MAME)
+
+nugdesk.c's FINDER (the Lisa's; the Plus's disk is full: 2 KB free):
+- Folder cells 84 x 66 (were 72 x 54): "Applications" on a line, and a
+  name on two lines past that (wrap2: at a space in the first line's room,
+  else where it's full; the second cut with ".."). The desktop's icons
+  too, in the same rows (84 wide), so the test scripts' clicks there hold;
+  the Games window's moved (facets, games, lisaquest scripts).
+- A View menu: as Icons, as List (check marks: mitem.check); by Name,
+  Size, Kind. A list: a fixed header (the sorted column underlined; a
+  click on one sorts by it), a row each, a small picture, the name, the
+  size (the ProFile's from its listing, the RAM disk's by stat), the kind.
+- Renaming: a click on the name of what's selected, and no second click
+  within the double click's time (800 ms) nor a drag, puts a box there,
+  the name selected (a key replaces it); Return or a click elsewhere takes
+  it, Escape doesn't. Files on the RAM disk (rename()), the ProFile (pfs
+  r); not Nugget's, nor the ProFile's Applications, Games and NugPrefs
+  (the desktop finds them by name). The disks: Nugget's and the RAM disk's
+  names are the desktop's (kept), the ProFile's its own: pfs n NAME (the
+  superblock's; pfs ignores the name in paths, so nothing else changes);
+  the open folders' paths and titles follow.
+- Kept on the ProFile, NugPrefs:Desktop (the Wallpaper's pattern's file):
+  "pattern=", "name0=", "name1=", "p\tN\tX\tY" (where each disk and the
+  Trash are), "s\tVOL\tX\tY\tKIND\tNAME\tPATH" (each shortcut). Written
+  whole each time (prefs_text; the buffers malloc'd: three static ones
+  took the per-process block from 23 to 28 KB of its 31).
+- Desktop icons dragged to an empty place stay there. Something dragged
+  from a folder to the desktop makes a shortcut there (8 at most): its
+  icon with an arrow in the corner; double-clicked, it opens what it's to
+  (a folder, a file, an app: open_fi, open_item's, on a made-up folder and
+  item); renamed as a disk is; dragged to the Trash, it's gone.
+- The Trash keeps: what's dropped on it (or in its window) goes to its
+  disk's .Trash (/tmp/.Trash; "ProFile:.Trash", hidden: the ProFile's
+  listings leave out names with a dot), a same name there as "name 2" on
+  the RAM disk, the ProFile's old one out first. Its icon full (I_TRASHFULL:
+  the lid up, papers) while anything's in either. Double-clicked: a window
+  of both (each item knows its disk: item.vol); dragged out, from where it
+  really is. Empty Trash... in the triangle menu, asked first. The RAM
+  disk's Trash goes at a restart, as the RAM disk does.
+- A disk's top folder minimized shows the disk's icon on its tile; the
+  clock double-clicked opens Settings (its date and time).
+- 101 -> 107 KB of code, the block 23.2 -> 25.5 KB.
+- make-floppy.sh: a failed userland build stopped nothing (its output went
+  through grep, whose status the pipeline had): a Plus disk was written
+  without the desktop. Now it stops (pipefail, there).
+

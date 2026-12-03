@@ -43,7 +43,7 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e NUGDESK=${NUGDESK:-} -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
-  /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING"
+  (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
   /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
   W=/home/build/work
   if [ -n "$NET" ]; then

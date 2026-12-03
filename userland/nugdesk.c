@@ -107,6 +107,9 @@ typedef unsigned short GR_BITMAP;
 #define MACHINE	"Lisa"
 #define MACDISK	1		/* the ProFile's files: pfs (lisa/pfs.c), as hfsd, */
 #define PROFILE	1		/*  its disk drive 0 */
+#define FINDER	1		/* the Finder's ways: names on two lines, a View menu,
+				 * renaming, a Trash that keeps, icons moved and
+				 * shortcuts on the desktop (the Plus's disk is full) */
 #endif
 #if defined(MACDISK) && !defined(PROFILE)
 #define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
@@ -958,7 +961,8 @@ static void ptr_set(int x, int y)
 
 /* ---- icons: 32x32, a bitmap and its mask (nxfiles' shapes) ---- */
 
-enum { I_FOLDER, I_DOC, I_TEXT, I_APP, I_FLOPPY, I_BADDISK, I_HD, I_RAM, I_TRASH, I_COUNT };
+enum { I_FOLDER, I_DOC, I_TEXT, I_APP, I_FLOPPY, I_BADDISK, I_HD, I_RAM, I_TRASH, I_TRASHFULL,
+       I_COUNT };
 
 typedef struct {
 	u16 bits[64];
@@ -1099,6 +1103,20 @@ static void make_icons(void)
 	ifill(ic->mask, 13, 2, 18, 5);
 	ifill(ic->mask, 6, 5, 25, 8);
 	ifill(ic->mask, 8, 8, 23, 30);
+#ifdef FINDER
+	ic = &icons[I_TRASHFULL];	/* full: its lid up, papers showing */
+	ibox(ic->bits, 12, 0, 17, 2);
+	ibox(ic->bits, 5, 2, 24, 5);
+	ibox(ic->bits, 9, 5, 14, 10);
+	ibox(ic->bits, 16, 6, 21, 10);
+	ibox(ic->bits, 8, 10, 23, 30);
+	for (i = 12; i <= 20; i += 4)
+		ivline(ic->bits, i, 13, 27);
+	ifill(ic->mask, 12, 0, 17, 2);
+	ifill(ic->mask, 5, 2, 24, 5);
+	ifill(ic->mask, 9, 5, 21, 10);
+	ifill(ic->mask, 8, 10, 23, 30);
+#endif
 }
 
 /* an icon (from I_COUNT on, an app's own: wm_icons[icon - I_COUNT]): on
@@ -1134,6 +1152,13 @@ static int app_icon(const char *name)
 }
 
 /* ---- windows ---- */
+
+/* a double click's time: the Lisa, slower, may come to the second late */
+#ifdef MACPLUS
+#define DBL_MS	500
+#else
+#define DBL_MS	800
+#endif
 
 #define MBH		20	/* the menu bar */
 #define CYCAPTION	19
@@ -1331,19 +1356,35 @@ static void tray_check(void);
 
 /* ---- the desktop's icons: the volumes, the Trash ---- */
 
+#ifdef FINDER
+#define DIW	84
+#define DIH	58		/* (a name on two lines, in the same rows) */
+#else
 #define DIW	72
 #define DIH	50
+#endif
 #define DIX	(SW - DIW - 2)
+#ifdef FINDER
+#define NSHORT	8		/* shortcuts on the desktop, after the disks and the Trash */
+#define NDICONS	(5 + NSHORT)
+#else
 #define NDICONS	5
+#endif
 #define TRASH	4
 
 /* the volumes (a floppy in each drive: 2 internal, 3 external), the Trash */
-enum { VS_EMPTY, VS_LOOK, VS_UNIX, VS_HFS, VS_NUGGET, VS_OTHER };
+enum { VS_EMPTY, VS_LOOK, VS_UNIX, VS_HFS, VS_NUGGET, VS_OTHER, VS_SHORT };
 
 static struct dicon {
 	char name[32];
 	const char *path;		/* a Unix volume's folder */
 	int icon, state, locked;
+#ifdef FINDER
+	int x, y;			/* where it is (moved by dragging: kept) */
+	int tvol;			/* a shortcut's: what it opens (VS_SHORT) */
+	u8 tkind;
+	char tpath[100];
+#endif
 } dicons[NDICONS] = {
 	{ "Nugget", "/", I_HD, VS_UNIX },
 	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
@@ -1353,9 +1394,29 @@ static struct dicon {
 };
 static int dsel = -1;
 
+#ifdef FINDER
+/* a name being typed in place of an icon's label (a file's, a disk's) */
+static struct {
+	int on, pend, fresh;		/* typing; or to start, at `at` (a slow second click);
+					 * fresh: all of it selected (a key replaces it) */
+	long long at;
+	int serial, item, desk;		/* a folder window's item, or a desktop icon */
+	char buf[32];
+} ren = { 0, 0, 0, 0, 0, -1, -1, "" };
+
+static void ren_box(int cx, int y, int left);
+#endif
+
 static int shown(int i) { return dicons[i].state != VS_EMPTY && dicons[i].state != VS_LOOK; }
 
 static int desk_y(int i) { return i == TRASH ? SH - DIH - 4 : 26 + i * 58; }
+#ifdef FINDER
+#define dix(i)	(dicons[i].x)
+#define diy(i)	(dicons[i].y)
+#else
+#define dix(i)	DIX
+#define diy(i)	desk_y(i)
+#endif
 
 /* a name cut to fit w (into out, 16 long) */
 static void fit(char *out, const char *name, int w)
@@ -1370,9 +1431,59 @@ static void fit(char *out, const char *name, int w)
 	out[n] = 0;
 }
 
+/* a name cut to w on one line (out: 16), ".." at its end if it's cut */
+static void cut_to(char *out, const char *s, int w)
+{
+	int n = strlen(s), all = n;
+
+	if (n > 15)
+		n = 15;
+	while (n > 1 && text_w(s, n) > w)
+		n--;
+	memcpy(out, s, n);
+	out[n] = 0;
+	if (n < all && n > 2)
+		out[n - 1] = out[n - 2] = '.';
+}
+
+#ifdef FINDER
+/* a name on two lines of w: broken at a space if there's one in the first
+ * line's room, else where it's full; the second cut, if it must be */
+static void wrap2(const char *s, int w, char *l1, char *l2)
+{
+	int n = strlen(s), k = n > 15 ? 15 : n, b;
+
+	while (k > 1 && text_w(s, k) > w)
+		k--;
+	l2[0] = 0;
+	if (k >= n) {
+		strcpy(l1, s);
+		return;
+	}
+	for (b = k; b > 0 && s[b] != ' '; b--)
+		;
+	if (b > 0) {
+		memcpy(l1, s, b);
+		l1[b] = 0;
+		cut_to(l2, s + b + 1, w);
+	} else {
+		memcpy(l1, s, k);
+		l1[k] = 0;
+		cut_to(l2, s + k, w);
+	}
+}
+#endif
+
 static int mac_ready(void);
 static int has_settings(void);
 static void settings_open(void);
+#ifdef FINDER
+static void view_menu(void);
+static void view_do(int action, int arg);
+static int trash_full(void);
+static void empty_trash(void);
+static void trash_look(void);
+#endif
 static int front_editor(int *sel);
 static void editor_edit(int copy);
 static void close_editors(void (*k)(void));
@@ -1381,9 +1492,13 @@ static int drag_hl(void);
 /* ---- the menu bar ---- */
 
 #define MITEM_H		16
+#ifdef FINDER
+#define NMENUS		5
+#else
 #define NMENUS		4
+#endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
-       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB };
+       A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -1412,9 +1527,14 @@ struct mitem {
 	char label[32];
 	u8 action, arg, enabled;
 	char key;			/* its Command-key, shown at the right */
+	u8 check;			/* (a check mark at its left) */
 };
 
+#ifdef FINDER
+static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };	/* 0: the triangle */
+#else
 static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 0: the triangle */
+#endif
 static int mtitle_x[NMENUS], mtitle_w[NMENUS];
 static struct mitem mitems[12];
 static int menu_n, menu_x, menu_y = MBH - 1, menu_w, menu_h;
@@ -1486,6 +1606,7 @@ static void add_mitem(const char *label, int action, int arg, int enabled)
 	m->arg = arg;
 	m->enabled = enabled;
 	m->key = 0;
+	m->check = 0;
 }
 
 static void build_menu(int which)
@@ -1497,6 +1618,10 @@ static void build_menu(int which)
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 		add_mitem("", A_NONE, 0, 0);
+#ifdef FINDER
+		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
+		add_mitem("", A_NONE, 0, 0);
+#endif
 		add_mitem("Restart", A_RESTART, 0, 1);
 		add_mitem("Shut Down", A_SHUTDOWN, 0, 1);
 		add_mitem("", A_NONE, 0, 0);
@@ -1574,6 +1699,10 @@ static void build_menu(int which)
 #endif
 		if (!menu_n)
 			add_mitem("No Disk Drives", A_NONE, 0, 0);
+#ifdef FINDER
+	} else if (which == 4) {	/* View: the folder in front's */
+		view_menu();
+#endif
 	} else {
 		int sel = 0, ed = front_editor(&sel);
 
@@ -1648,17 +1777,35 @@ static void draw_menubar(void)
 
 /* ---- the desktop: its grey, its icons, the tiles ---- */
 
-static struct rect dicon_rect(int i) { return R(DIX, desk_y(i), DIX + DIW, desk_y(i) + DIH); }
+static struct rect dicon_rect(int i) { return R(dix(i), diy(i), dix(i) + DIW, diy(i) + DIH); }
 
 static void draw_desk_icon(int i)
 {
-	char l[16];
-
-	fit(l, dicons[i].name, DIW - 6);
+	char l[16], l2[16];
 	int sel = i == dsel || i == drag_hl();
 
-	draw_icon(DIX + (DIW - 32) / 2, desk_y(i), dicons[i].icon, sel, 0);
-	draw_label(DIX + DIW / 2, desk_y(i) + 34, l, sel);
+#ifdef FINDER
+	wrap2(dicons[i].name, DIW - 6, l, l2);
+#else
+	fit(l, dicons[i].name, DIW - 6);
+	l2[0] = 0;
+#endif
+	draw_icon(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon, sel, 0);
+#ifdef FINDER
+	if (dicons[i].state == VS_SHORT) {	/* a shortcut: an arrow in its corner */
+		static const u16 arrow[9] = { 0xff80, 0x8080, 0x8f80, 0x8780, 0x8b80, 0x9180,
+					      0xa080, 0x8080, 0xff80 };
+
+		blit(dix(i) + (DIW - 32) / 2, diy(i) + 23, 9, 9, arrow, P_COPY);
+	}
+	if (ren.on && ren.serial == 0 && ren.desk == i) {
+		ren_box(dix(i) + DIW / 2, diy(i) + 34, 0);
+		return;
+	}
+#endif
+	draw_label(dix(i) + DIW / 2, diy(i) + 34, l, sel);
+	if (l2[0])
+		draw_label(dix(i) + DIW / 2, diy(i) + 35 + font_h, l2, sel);
 }
 
 static void draw_desktop(void)
@@ -3180,16 +3327,23 @@ static void eyes(void)
 
 /* ---- folders: a directory's files, as icons ---- */
 
+#ifdef FINDER
+#define CELLW	84		/* ("Applications" and more on a line) */
+#define CELLH	66		/* (a name on two lines) */
+#else
 #define CELLW	72
 #define CELLH	54
+#endif
 #define SBW	16
 
 enum { K_FOLDER, K_APP, K_TEXT, K_FILE, K_MACAPP };
 
 struct item {
 	char name[32];
-	char label[16];			/* as shown: cut to fit its cell */
+	char label[16], label2[16];	/* as shown: cut to fit its cell (two lines) */
 	u8 kind;
+	u8 vol;				/* its disk (the Trash's window: each its own) */
+	long size;			/* (-1: a folder's, or not known) */
 };
 
 struct folder {
@@ -3199,6 +3353,7 @@ struct folder {
 	int n, cap, scroll, sel;	/* scroll: in pixels */
 	int serial, loading;		/* (a Mac folder's listing, as it comes) */
 	int hl;				/* shown taking a drop */
+	u8 list, sortby;		/* (FINDER) a list, not icons; by name, size, kind */
 };
 
 static int is_mac(int vol) { return vol == 2 || vol == 3; }
@@ -3227,6 +3382,12 @@ static int is_text(const char *path, const struct stat *st)
 static void make_label(struct item *it)
 {
 	int n = strlen(it->name);
+
+#ifdef FINDER
+	wrap2(it->name, CELLW - 6, it->label, it->label2);
+	return;
+#endif
+	it->label2[0] = 0;
 
 	if (n > (int)sizeof(it->label) - 1)
 		n = sizeof(it->label) - 1;
@@ -3281,8 +3442,34 @@ static struct item *add_item(struct folder *f, const char *name, int kind)
 	memset(it, 0, sizeof(*it));
 	strncpy(it->name, name, sizeof(it->name) - 1);
 	it->kind = kind;
+	it->size = -1;
+	it->vol = f->vol;
 	make_label(it);
 	return it;
+}
+
+#ifdef FINDER
+static const char *kind_name(const struct item *it)
+{
+	return it->kind == K_FOLDER ? "folder" : it->kind == K_APP || it->kind == K_MACAPP ?
+	       "application" : it->kind == K_TEXT ? "text" : "document";
+}
+#endif
+
+/* a before b? (by name; or as the View menu says) */
+static int item_after(struct folder *f, const struct item *a, const struct item *b)
+{
+#ifdef FINDER
+	if (f->sortby == 1 && a->size != b->size)	/* the biggest first, folders last */
+		return a->size < b->size;
+	if (f->sortby == 2) {
+		int k = strcmp(kind_name(a), kind_name(b));
+
+		if (k)
+			return k > 0;
+	}
+#endif
+	return strcasecmp(a->name, b->name) > 0;
 }
 
 static void sort_items(struct folder *f)
@@ -3290,7 +3477,7 @@ static void sort_items(struct folder *f)
 	int i, j;
 
 	for (i = 1; i < f->n; i++)		/* by name, as the Mac's */
-		for (j = i; j > 0 && strcasecmp(f->items[j - 1].name, f->items[j].name) > 0; j--) {
+		for (j = i; j > 0 && item_after(f, &f->items[j - 1], &f->items[j]); j--) {
 			struct item t = f->items[j];
 
 			f->items[j] = f->items[j - 1];
@@ -3299,6 +3486,10 @@ static void sort_items(struct folder *f)
 }
 
 static void mac_list(struct folder *f);
+
+#ifdef FINDER
+static void trash_load(struct folder *f);
+#endif
 
 static void folder_load(struct folder *f)
 {
@@ -3311,6 +3502,12 @@ static void folder_load(struct folder *f)
 		     !strcmp(f->path, "/apps");
 
 	f->n = 0;
+#ifdef FINDER
+	if (f->vol == TRASH) {		/* the Trash: the RAM disk's, then the ProFile's */
+		trash_load(f);
+		return;
+	}
+#endif
 	if (is_mac(f->vol)) {
 		mac_list(f);
 		return;
@@ -3341,6 +3538,10 @@ static void folder_load(struct folder *f)
 		}
 		if (!add_item(f, de->d_name, kind))
 			break;
+		if (kind != K_FOLDER) {		/* (its size, for a list) */
+			child(full, f->path, de->d_name);
+			f->items[f->n - 1].size = stat(full, &st) == 0 ? st.st_size : -1;
+		}
 	}
 	closedir(d);
 	sort_items(f);
@@ -3353,11 +3554,23 @@ static int cols_of(struct win *w)
 	return c < 1 ? 1 : c;
 }
 
+#ifdef FINDER
+#define LHDR	16		/* a list: its header, a row */
+#define LROW	14
+#define is_list(w) (((struct folder *)(w)->data)->list)
+#else
+#define is_list(w) 0
+#define LHDR	0
+#define LROW	1
+#endif
+
 static int content_h(struct win *w)
 {
 	struct folder *f = w->data;
 	int c = cols_of(w);
 
+	if (is_list(w))
+		return LHDR + f->n * LROW + 4;
 	return ((f->n + c - 1) / c) * CELLH + 4;
 }
 
@@ -3390,6 +3603,11 @@ static void item_pos(struct win *w, int i, int *x, int *y)
 	struct folder *f = w->data;
 	int c = cols_of(w);
 
+	if (is_list(w)) {
+		*x = w->x;
+		*y = w->y + LHDR + 2 + i * LROW - f->scroll;
+		return;
+	}
 	*x = w->x + (i % c) * CELLW;
 	*y = w->y + (i / c) * CELLH + 4 - f->scroll;
 }
@@ -3416,11 +3634,81 @@ static void draw_scrollbar(struct win *w)
 	}
 }
 
+#ifdef FINDER
+/* a list's columns: the name's, the size's right edge, the kind's */
+#define LNAME	22
+static int lsize_x(struct win *w) { return w->w - SBW - 96; }
+static int lkind_x(struct win *w) { return w->w - SBW - 88; }
+
+/* small pictures for a list: a folder, a document, an application */
+static const u16 mini[3][11] = {
+	{ 0x7000, 0x8800, 0xfff0, 0x8010, 0x8010, 0x8010, 0x8010, 0x8010, 0xfff0, 0, 0 },
+	{ 0x7f00, 0x4180, 0x41c0, 0x4040, 0x4040, 0x4040, 0x4040, 0x4040, 0x4040, 0x7fc0, 0 },
+	{ 0x1e00, 0x2100, 0x4c80, 0x9e40, 0x9e40, 0x4c80, 0x2100, 0x1e00, 0, 0, 0 },
+};
+
+static void list_draw(struct win *w, struct rect r)
+{
+	struct folder *f = w->data;
+	struct rect oc = clip;
+	static const char *const hd[3] = { "Name", "Size", "Kind" };
+	int i, hx[3] = { LNAME, lsize_x(w) - 30, lkind_x(w) };
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	for (i = 0; i < 3; i++) {	/* the header: the sorted column's underlined */
+		text(w->x + hx[i], w->y + 2, hd[i], BLACK);
+		if (i == f->sortby)
+			fill(w->x + hx[i], w->y + 3 + font_h, w->x + hx[i] + str_w(hd[i]),
+			     w->y + 4 + font_h, BLACK);
+	}
+	fill(w->x, w->y + LHDR - 1, w->x + w->w - SBW, w->y + LHDR, BLACK);
+	clip = r_and(clip, R(w->x, w->y + LHDR, w->x + w->w - SBW, w->y + w->h));
+	for (i = 0; i < f->n; i++) {
+		struct item *it = &f->items[i];
+		int x, y, sel = i == f->sel || i == f->hl, n = strlen(it->name);
+		char sz[12], nm[32];
+
+		item_pos(w, i, &x, &y);
+		if (y >= r.y1 || y + LROW <= r.y0)
+			continue;
+		blit(x + 4, y + 1, 12, 11, mini[it->kind == K_FOLDER ? 0 :
+					     it->kind == K_APP || it->kind == K_MACAPP ? 2 : 1], P_SET);
+		while (n > 1 && text_w(it->name, n) > lsize_x(w) - 40 - LNAME)
+			n--;
+		if (ren.on && ren.serial == f->serial && ren.item == i)
+			ren_box(x + LNAME - 3, y - 1, 1);
+		else {
+		if (sel)
+			fill(x + LNAME - 2, y, x + LNAME + text_w(it->name, n) + 2, y + LROW - 1, BLACK);
+		memcpy(nm, it->name, n);
+		nm[n] = 0;
+		text(x + LNAME, y + (LROW - 1 - font_h) / 2, nm, sel ? WHITE : BLACK);
+		}
+		if (it->size >= 0) {		/* bytes, or K */
+			strcpy(put_num(sz, it->size < 1024 ? it->size : (it->size + 1023) / 1024, 0),
+			       it->size < 1024 ? " B" : "K");
+			text(x + lsize_x(w) - str_w(sz), y + (LROW - 1 - font_h) / 2, sz, BLACK);
+		} else
+			text(x + lsize_x(w) - str_w("--"), y + (LROW - 1 - font_h) / 2, "--", BLACK);
+		text(x + lkind_x(w), y + (LROW - 1 - font_h) / 2, kind_name(it), BLACK);
+	}
+	clip = oc;
+	if (r.x1 > w->x + w->w - SBW)
+		draw_scrollbar(w);
+}
+#endif
+
 static void folder_draw(struct win *w, struct rect r)
 {
 	struct folder *f = w->data;
 	int i;
 
+#ifdef FINDER
+	if (f->list) {
+		list_draw(w, r);
+		return;
+	}
+#endif
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	for (i = 0; i < f->n; i++) {
 		int x, y, sel = i == f->sel || i == f->hl;
@@ -3429,7 +3717,15 @@ static void folder_draw(struct win *w, struct rect r)
 		if (x >= r.x1 || x + CELLW <= r.x0 || y >= r.y1 || y + CELLH <= r.y0)
 			continue;
 		draw_icon(x + (CELLW - 32) / 2, y, item_icon(&f->items[i]), sel, 1);
+#ifdef FINDER
+		if (ren.on && ren.serial == f->serial && ren.item == i) {
+			ren_box(x + CELLW / 2, y + 34, 0);
+			continue;
+		}
+#endif
 		draw_label(x + CELLW / 2, y + 34, f->items[i].label, sel);
+		if (f->items[i].label2[0])
+			draw_label(x + CELLW / 2, y + 35 + font_h, f->items[i].label2, sel);
 	}
 	if (r.x1 > w->x + w->w - SBW)
 		draw_scrollbar(w);
@@ -3442,7 +3738,10 @@ static void folder_cell_redraw(struct win *w, int i)
 	if (i < 0 || quiet())
 		return;
 	item_pos(w, i, &x, &y);
-	repaint(r_and(R(x, y, x + CELLW, y + CELLH), w_content(w)));
+	if (is_list(w))
+		repaint(r_and(R(x, max(y, w->y + LHDR), x + w->w - SBW, y + LROW), w_content(w)));
+	else
+		repaint(r_and(R(x, y, x + CELLW, y + CELLH), w_content(w)));
 }
 
 /* the selection: item i of w (or desktop icon d), nothing else */
@@ -3510,10 +3809,64 @@ static int is_nugdesk(const char *path)
 	       a.st_dev == b.st_dev;
 }
 
+static void open_fi(struct folder *f, struct item *it);
+
+static void trash_dir(int vol, char *out);
+
 static void open_item(struct win *w, int i)
 {
 	struct folder *f = w->data;
-	struct item *it = &f->items[i];
+
+#ifdef FINDER
+	if (f->vol == TRASH) {		/* (where it is: its disk's Trash) */
+		struct folder tf;
+
+		memset(&tf, 0, sizeof(tf));
+		tf.vol = f->items[i].vol;
+		trash_dir(tf.vol, tf.path);
+		open_fi(&tf, &f->items[i]);
+		return;
+	}
+#endif
+	open_fi(f, &f->items[i]);
+}
+
+#ifdef FINDER
+/* a shortcut opened: what it's to (a folder, a file, an app) */
+static void short_open(int i)
+{
+	struct dicon *d = &dicons[i];
+	struct folder tf;
+	struct item ti;
+	char *e = strrchr(d->tpath, is_mac(d->tvol) ? ':' : '/');
+	struct stat st;
+
+	if (!is_mac(d->tvol) && stat(d->tpath, &st) < 0) {
+		alert("What this shortcut opens isn't there any more.", "OK", NULL, NULL);
+		return;
+	}
+	if (d->tkind == K_FOLDER) {
+		folder_open(d->tvol, d->tpath, d->name);
+		return;
+	}
+	memset(&tf, 0, sizeof(tf));
+	memset(&ti, 0, sizeof(ti));
+	tf.vol = d->tvol;
+	if (e) {
+		int n = e - d->tpath;
+
+		memcpy(tf.path, d->tpath, n < (int)sizeof(tf.path) ? n : (int)sizeof(tf.path) - 1);
+		if (!n || (is_mac(d->tvol) && !strchr(tf.path, ':')))
+			strcat(tf.path, is_mac(d->tvol) ? ":" : "/");
+		strncpy(ti.name, e + 1, sizeof(ti.name) - 1);
+	}
+	ti.kind = d->tkind;
+	open_fi(&tf, &ti);
+}
+#endif
+
+static void open_fi(struct folder *f, struct item *it)
+{
 	const struct app *a;
 	char full[170];
 
@@ -3555,6 +3908,16 @@ static int hit_item(struct win *w, int x, int y)
 	struct folder *f = w->data;
 	int c = cols_of(w), col = x / CELLW, row, i, ix, iy;
 
+#ifdef FINDER
+	if (is_list(w)) {		/* a row: its name's part */
+		if (x >= w->w - SBW || y < LHDR)
+			return -1;
+		i = (y + f->scroll - LHDR - 2) / LROW;
+		if (y + f->scroll - LHDR - 2 < 0 || i < 0 || i >= f->n || x >= lkind_x(w) + 70)
+			return -1;
+		return i;
+	}
+#endif
 	if (x >= w->w - SBW || col >= c)
 		return -1;
 	row = (y + f->scroll - 4) / CELLH;
@@ -3565,7 +3928,7 @@ static int hit_item(struct win *w, int x, int y)
 	ix -= w->x;
 	iy -= w->y;
 	if ((y - iy < 33 && x - ix >= (CELLW - 32) / 2 && x - ix < (CELLW + 32) / 2) ||
-	    (y - iy >= 33 && y - iy < 34 + font_h + 1))
+	    (y - iy >= 33 && y - iy < 34 + (font_h + 1) * (f->items[i].label2[0] ? 2 : 1)))
 		return i;
 	return -1;
 }
@@ -3593,11 +3956,36 @@ static void folder_click(struct win *w, int x, int y, int dbl)
 			win_redraw(w);
 		return;
 	}
+#ifdef FINDER
+	if (f->list && y < LHDR) {		/* a column's heading: sorted by it */
+		view_do(A_SORT, x >= lkind_x(w) ? 2 : x >= lsize_x(w) - 40 ? 1 : 0);
+		return;
+	}
+#endif
 	i = hit_item(w, x, y);
 	if (dbl && i >= 0 && i == f->sel) {
+#ifdef FINDER
+		ren.pend = 0;
+#endif
 		open_item(w, i);
 		return;
 	}
+#ifdef FINDER
+	/* a click on the name of what's selected: renamed, a moment later
+	 * (if it's not a double click, or a drag) */
+	if (!dbl && i >= 0 && i == f->sel) {
+		int ix, iy;
+
+		item_pos(w, i, &ix, &iy);
+		if (f->list ? x >= LNAME - 2 : y - (iy - w->y) >= 33) {
+			ren.pend = 1;
+			ren.at = now_ms() + DBL_MS;
+			ren.serial = f->serial;
+			ren.item = i;
+			ren.desk = -1;
+		}
+	}
+#endif
 	select_only(w, i, -1);
 	if (i >= 0)
 		drag_start(w, i, -1);
@@ -3630,6 +4018,49 @@ static void folder_resized(struct win *w)
 
 static const struct win_ops folder_ops = { folder_draw, folder_key, folder_close, folder_click,
 					   NULL, folder_resized };
+
+#ifdef FINDER
+static struct folder *front_folder(void)
+{
+	struct win *w = front();
+
+	return w && w->ops == &folder_ops ? w->data : NULL;
+}
+
+static void view_menu(void)
+{
+	struct folder *f = front_folder();
+	static const char *const v[5] = { "as Icons", "as List", "by Name", "by Size", "by Kind" };
+	int i;
+
+	for (i = 0; i < 5; i++) {
+		if (i == 2)
+			add_mitem("", A_NONE, 0, 0);
+		add_mitem(v[i], i < 2 ? A_VIEW : A_SORT, i < 2 ? i : i - 2, f != NULL);
+		mitems[menu_n - 1].check = f && (i < 2 ? f->list == i : f->sortby == i - 2);
+	}
+}
+
+/* the folder in front: icons or a list; sorted by name, size or kind */
+static void view_do(int action, int arg)
+{
+	struct win *w = front();
+	struct folder *f;
+
+	if (!w || w->ops != &folder_ops)
+		return;
+	f = w->data;
+	if (action == A_VIEW)
+		f->list = arg;
+	else {
+		f->sortby = arg;
+		sort_items(f);
+	}
+	f->sel = -1;
+	f->scroll = 0;
+	win_redraw(w);
+}
+#endif
 
 static int folder_serial;
 
@@ -3664,6 +4095,10 @@ static void folder_open(int vol, const char *path, const char *name)
 	folder_load(f);
 	w->flags = WF_GROW;
 	w->icon = I_COUNT + WMI_FOLDER;
+	/* (a disk's top folder: the disk's icon on its tile) */
+	if ((!is_mac(vol) && dicons[vol].path && !strcmp(path, dicons[vol].path)) ||
+	    (is_mac(vol) && strchr(path, ':') == path + strlen(path) - 1) || vol == TRASH)
+		w->icon = dicons[vol].icon;
 	w->minw = CELLW + SBW;
 	w->minh = 3 * SBW + 8;
 	place(w);
@@ -3917,6 +4352,9 @@ static void mounted(const char *a, int d)
 #endif
 #if defined(EDITOR) || defined(PROFILE)
 		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
+#ifdef FINDER
+		trash_look();		/* (its Trash: full or not) */
+#endif
 #endif
 #ifdef PROFILE
 		pf_apps_scan();		/* (its Applications: the Apps menu's) */
@@ -4135,10 +4573,27 @@ static void listed(const char *a, int serial)
 		return;
 	f = w->data;
 	if (a[0] == 'e') {
+		struct item *it;
+		char sz[12];
+
 		field(a, 1, k, sizeof(k));
 		field(a, 5, name, sizeof(name));
-		add_item(f, name, k[0] == 'd' ? K_FOLDER : k[0] == 't' ? K_TEXT :
-			 k[0] == 'a' ? K_MACAPP : K_FILE);
+#ifdef FINDER
+		if (name[0] == '.')		/* (the Trash's own folder, and such) */
+			return;
+#endif
+		it = add_item(f, name, k[0] == 'd' ? K_FOLDER : k[0] == 't' ? K_TEXT :
+			      k[0] == 'a' ? K_MACAPP : K_FILE);
+		if (it && f->vol == TRASH)
+			it->vol = 2;		/* (the ProFile's Trash) */
+		field(a, 4, sz, sizeof(sz));
+		if (it && k[0] != 'd' && sz[0] >= '0' && sz[0] <= '9') {
+			int q;
+
+			it->size = 0;
+			for (q = 0; sz[q] >= '0' && sz[q] <= '9'; q++)
+				it->size = it->size * 10 + sz[q] - '0';
+		}
 		return;
 	}
 	f->loading = 0;
@@ -4751,8 +5206,8 @@ static void drag_start(struct win *w, int item, int desk)
 		drag.ox = x + (CELLW - 32) / 2 - mx;
 		drag.oy = y - my;
 	} else {
-		drag.ox = DIX + (DIW - 32) / 2 - mx;
-		drag.oy = desk_y(desk) - my;
+		drag.ox = dix(desk) + (DIW - 32) / 2 - mx;
+		drag.oy = diy(desk) - my;
 	}
 }
 
@@ -4784,6 +5239,10 @@ static int takes(int i)
 {
 	struct folder *f = drag_folder();
 
+#ifdef FINDER
+	if (i == TRASH && !f && drag.desk >= 5)	/* (a shortcut: taken away) */
+		return 1;
+#endif
 	if (i == TRASH)			/* deletes a file, ejects a floppy */
 #ifdef PROFILE
 		return f ? f->vol != 0 && writable(f->vol) : 0;
@@ -4831,6 +5290,9 @@ static void drag_moved(void)
 		if (mx - drag.x0 < 4 && drag.x0 - mx < 4 && my - drag.y0 < 4 && drag.y0 - my < 4)
 			return;
 		drag.moving = 1;
+#ifdef FINDER
+		ren.pend = 0;
+#endif
 	} else
 		outline(drag.lx, drag.ly, 32, 32);	/* (erased) */
 	/* what would take it, shown selected */
@@ -4868,7 +5330,7 @@ static void after_change(int vol, int vol2)
 		if (wins[i]->ops == &folder_ops) {
 			struct folder *f = wins[i]->data;
 
-			if (f->vol != vol && f->vol != vol2)
+			if (f->vol != vol && f->vol != vol2 && f->vol != TRASH)
 				continue;
 			f->n = 0;
 			f->sel = -1;
@@ -5045,6 +5507,249 @@ static void there_mac(const char *a, int ctx)
 	there(a[2] == 'd' || a[2] == 'f');
 }
 
+#ifdef FINDER
+/* ---- the Trash: what's put in it kept in its disk's .Trash, till it's emptied ---- */
+
+static int trash_ram, trash_pf;		/* how many in each */
+
+static void trash_dir(int vol, char *out)
+{
+	if (vol == 1)
+		strcpy(out, "/tmp/.Trash");
+	else {
+		strcpy(out, dicons[2].name);
+		strcat(out, ":.Trash");
+	}
+}
+
+/* the Trash's icon: full or not */
+static void trash_icon(void)
+{
+	int want = trash_ram + trash_pf ? I_TRASHFULL : I_TRASH;
+
+	if (dicons[TRASH].icon != want) {
+		dicons[TRASH].icon = want;
+		repaint(dicon_rect(TRASH));
+	}
+}
+
+static int trash_counting;
+
+static void trash_listed(const char *a, int ctx)
+{
+	if (a[0] == 'e') {
+		trash_counting++;
+		return;
+	}
+	trash_pf = ok(a) ? trash_counting : 0;
+	trash_icon();
+}
+
+/* how many are in the Trash: the RAM disk's at once, the ProFile's asked */
+static void trash_look(void)
+{
+	DIR *d = opendir("/tmp/.Trash");
+	struct dirent *de;
+	char loc[60] = "@0";
+
+	trash_ram = 0;
+	while (d && (de = readdir(d)))
+		trash_ram += de->d_name[0] != '.';
+	if (d)
+		closedir(d);
+	trash_icon();
+	if (dicons[2].state == VS_HFS) {
+		trash_dir(2, loc + 2);
+		trash_counting = 0;
+		hfs_ask(trash_listed, 0, "l", loc, NULL);
+	}
+}
+
+/* the Trash's window: both disks' */
+static void trash_load(struct folder *f)
+{
+	DIR *d = opendir("/tmp/.Trash");
+	struct dirent *de;
+	struct stat st;
+	char full[170], loc[60] = "@0";
+
+	while (d && (de = readdir(d))) {
+		struct item *it;
+
+		if (de->d_name[0] == '.')
+			continue;
+		child(full, "/tmp/.Trash", de->d_name);
+		if (lstat(full, &st) < 0)
+			continue;
+		it = add_item(f, de->d_name, S_ISDIR(st.st_mode) ? K_FOLDER : st.st_mode & 0111 ?
+			      K_APP : is_text(full, &st) ? K_TEXT : K_FILE);
+		if (!it)
+			break;
+		it->vol = 1;
+		if (!S_ISDIR(st.st_mode))
+			it->size = st.st_size;
+	}
+	if (d)
+		closedir(d);
+	sort_items(f);
+	if (dicons[2].state == VS_HFS) {
+		trash_dir(2, loc + 2);
+		f->loading = 1;
+		hfs_ask(listed, f->serial, "l", loc, NULL);
+	}
+}
+
+static void trashed(const char *a, int vol)
+{
+	if (!ok(a)) {
+		char w[80], m[120];
+
+		m[0] = 0;
+		cat(m, sizeof(m), "It couldn't be put in the Trash (", field(a, 2, w, sizeof(w)), ").",
+		    (char *)0);
+		alert(m, "OK", NULL, NULL);
+	}
+	after_change(vol, vol);
+	trash_look();
+}
+
+/* dp's file to its disk's Trash (one of the same name there before it: out) */
+static void to_trash(void)
+{
+	char to[180], lf[190], lt[190];
+
+	if (!writable(dp.fvol)) {
+		alert("That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
+		return;
+	}
+	{				/* (the ProFile's folders the desktop needs) */
+		char *c = strchr(dp.from, ':');
+
+		if (dp.fvol == 2 && c && !strchr(c + 1, ':') &&
+		    (!strcmp(c + 1, "Applications") || !strcmp(c + 1, "Games") ||
+		     !strcmp(c + 1, "NugPrefs"))) {
+			alert("The desktop needs this folder: it can't go in the Trash.", "OK", NULL, NULL);
+			return;
+		}
+	}
+	trash_dir(dp.fvol, to);
+	if (dp.fvol == 1) {
+		struct stat st;
+		int n = 2;
+
+		mkdir(to, 0755);
+		child(to, "/tmp/.Trash", dp.name);
+		while (lstat(to, &st) == 0 && n < 100) {	/* (as the Mac: "name 2") */
+			char nn[40], k[8];
+
+			put_num(k, n++, 0)[0] = 0;
+			nn[0] = 0;
+			cat(nn, sizeof(nn), dp.name, " ", k, (char *)0);
+			child(to, "/tmp/.Trash", nn);
+		}
+		trashed(rename(dp.from, to) == 0 ? "r\tok" : "r\terr\tit couldn't be moved", 1);
+		return;
+	}
+	loc_of(2, to, lt);
+	hfs_ask(NULL, 0, "k", lt, NULL);
+	{
+		char in[180];
+
+		child_of(2, in, to, dp.name);
+		loc_of(2, in, lt);
+	}
+	hfs_ask(NULL, 0, "x", lt, NULL);
+	loc_of(2, dp.from, lf);
+	hfs_ask(trashed, 2, "r", lf, lt);
+}
+
+static int trash_full(void) { return trash_ram + trash_pf > 0; }
+static void emptied_ram(int ok_) { after_change(1, 1); trash_look(); }
+static void emptied_pf(const char *a, int ctx) { after_change(2, 2); trash_look(); }
+
+static void empty_ok(int yes)
+{
+	char loc[60] = "@0";
+
+	if (!yes)
+		return;
+	if (trash_ram && job_run(emptied_ram, "/bin/rm", "-rf", "/tmp/.Trash", NULL) < 0)
+		emptied_ram(0);
+	if (trash_pf) {
+		trash_dir(2, loc + 2);
+		hfs_ask(emptied_pf, 0, "x", loc, NULL);
+	}
+}
+
+static void empty_trash(void)
+{
+	char m[100], k[12];
+
+	put_num(k, trash_ram + trash_pf, 0)[0] = 0;
+	m[0] = 0;
+	cat(m, sizeof(m), "Permanently delete what's in the Trash (", k,
+	    trash_ram + trash_pf == 1 ? " item" : " items", ")?", (char *)0);
+	alert(m, "Cancel", "Empty Trash", empty_ok);
+}
+
+static int over_win(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (!wins[i]->tile && r_in(w_outer(wins[i]), x, y))
+			return 1;
+	return 0;
+}
+
+static void prefs_save(void);
+
+/* desktop icon i to x, y (its cell's corner), kept */
+static void desk_move(int i, int x, int y)
+{
+	struct rect was = dicon_rect(i);
+
+	x = max(0, min(x, SW - DIW));
+	y = max(MBH + 2, min(y, SH - DIH));
+	if (x == dix(i) && y == diy(i))
+		return;
+	dicons[i].x = x;
+	dicons[i].y = y;
+	repaint(was);
+	repaint(dicon_rect(i));
+	prefs_save();
+}
+
+static int item_icon(const struct item *it);
+
+/* a shortcut to item it of folder f, at x, y: a desktop icon that opens it */
+static void short_make(struct folder *f, struct item *it, int x, int y)
+{
+	struct dicon *d;
+	int i;
+
+	for (i = 5; i < NDICONS && dicons[i].state == VS_SHORT; i++)
+		;
+	if (i == NDICONS) {
+		alert("There's no room for more shortcuts on the desktop.\nDrag one to the Trash first.",
+		      "OK", NULL, NULL);
+		return;
+	}
+	d = &dicons[i];
+	memset(d, 0, sizeof(*d));
+	strcpy(d->name, it->name);
+	d->tvol = f->vol;
+	d->tkind = it->kind;
+	child_of(f->vol, d->tpath, f->path, it->name);
+	d->icon = item_icon(it);
+	d->state = VS_SHORT;
+	d->x = dicons[0].x;		/* (then where it was let go) */
+	d->y = dicons[0].y;
+	desk_move(i, x, y);
+	repaint(dicon_rect(i));
+}
+#endif
+
 static void do_drop(void)
 {
 	struct folder *f = drag_folder();
@@ -5057,6 +5762,23 @@ static void do_drop(void)
 #endif
 
 	w = drop_window(mx, my, &desk);
+#ifdef FINDER
+	if (!f && drag.desk >= 5 && desk == TRASH) {	/* a shortcut: gone */
+		dicons[drag.desk].state = VS_EMPTY;
+		repaint(dicon_rect(drag.desk));
+		dsel = -1;
+		prefs_save();
+		return;
+	}
+	if (!f && drag.desk >= 0 && !w && desk < 0 && !over_win(mx, my)) {	/* moved */
+		desk_move(drag.desk, mx + drag.ox - (DIW - 32) / 2, my + drag.oy);
+		return;
+	}
+	if (f && f->vol != TRASH && !w && desk < 0 && !over_win(mx, my)) {	/* a shortcut to it */
+		short_make(f, &f->items[drag.item], mx + drag.ox - (DIW - 32) / 2, my + drag.oy);
+		return;
+	}
+#endif
 	if (!f) {			/* a floppy dragged: to the Trash, ejected */
 #ifdef MACDISK
 		if (desk == TRASH && is_mac(drag.desk))
@@ -5071,6 +5793,23 @@ static void do_drop(void)
 	strncpy(dp.name, f->items[drag.item].name, sizeof(dp.name) - 1);
 	dp.kind = f->items[drag.item].kind;
 	child_of(f->vol, dp.from, f->path, dp.name);
+#ifdef FINDER
+	if (f->vol == TRASH) {		/* (from the Trash: from where it really is) */
+		char td[60];
+
+		dp.fvol = f->items[drag.item].vol;
+		trash_dir(dp.fvol, td);
+		child_of(dp.fvol, dp.from, td, dp.name);
+	}
+	if ((!w && desk == TRASH) || (w && ((struct folder *)w->data)->vol == TRASH)) {
+		if (f->vol == TRASH)
+			return;			/* (in the Trash already) */
+		if (dp.fvol == 1 || dp.fvol == 2) {	/* the RAM disk's, the ProFile's: kept */
+			to_trash();
+			return;
+		}
+	}
+#endif
 	if (!w && desk == TRASH) {
 		dp.tvol = dp.fvol;
 		if (!writable(dp.fvol)) {
@@ -5151,6 +5890,246 @@ static void drag_up(void)
 	set_highlight(-1, 0, -1);
 	do_drop();
 }
+
+#ifdef FINDER
+/* ---- renaming in place ---- */
+
+#define REN_W	150		/* (the most the box is redrawn across) */
+
+/* the box: the name typed so far, a caret after it; centred at cx (or
+ * from cx, left), its top at y */
+static void ren_box(int cx, int y, int left)
+{
+	int w = max(str_w(ren.buf) + 8, 30), x = left ? cx : cx - w / 2;
+
+	fill(x, y, x + w, y + font_h + 3, WHITE);
+	rect(x, y, w, font_h + 3, BLACK);
+	if (ren.fresh) {		/* (all selected: inverted) */
+		fill(x + 3, y + 1, x + 5 + str_w(ren.buf), y + font_h + 2, BLACK);
+		text(x + 4, y + 1, ren.buf, WHITE);
+		return;
+	}
+	text(x + 4, y + 1, ren.buf, BLACK);
+	fill(x + 4 + str_w(ren.buf), y + 2, x + 5 + str_w(ren.buf), y + font_h + 1, BLACK);
+}
+
+/* where the box is: centre (or left), top; 0 if it isn't shown */
+static int ren_where(int *cx, int *y, int *left)
+{
+	*left = 0;
+	if (ren.serial) {
+		struct win *w = folder_by_serial(ren.serial);
+		struct folder *f;
+		int x;
+
+		if (!w || w->tile)
+			return 0;
+		f = w->data;
+		if (ren.item >= f->n)
+			return 0;
+		item_pos(w, ren.item, &x, y);
+		if (f->list) {
+			*cx = x + LNAME - 3;
+			*y -= 1;
+			*left = 1;
+		} else {
+			*cx = x + CELLW / 2;
+			*y += 34;
+		}
+		return 1;
+	}
+	*cx = dix(ren.desk) + DIW / 2;
+	*y = diy(ren.desk) + 34;
+	return 1;
+}
+
+static void ren_redraw(void)
+{
+	int cx, y, left;
+
+	if (ren_where(&cx, &y, &left))
+		repaint(R(left ? cx : cx - REN_W / 2, y, (left ? cx : cx - REN_W / 2) + REN_W,
+			  y + 2 * (font_h + 1) + 2));
+}
+
+static int ren_hit(int x, int y)
+{
+	int cx, ty, left, w = max(str_w(ren.buf) + 8, 30);
+
+	if (!ren_where(&cx, &ty, &left))
+		return 0;
+	if (!left)
+		cx -= w / 2;
+	return x >= cx && x < cx + w && y >= ty && y < ty + font_h + 3;
+}
+
+static void ren_start(void)
+{
+	const char *name = NULL;
+
+	if (ren.serial) {
+		struct win *w = folder_by_serial(ren.serial);
+		struct folder *f = w ? w->data : NULL;
+
+		if (!f || f->sel != ren.item || ren.item >= f->n || f->vol == 0 || f->vol == TRASH)
+			return;			/* (Nugget's can't be changed; the Trash's, no) */
+		name = f->items[ren.item].name;
+		/* (the ProFile's folders the desktop looks for by name) */
+		if (f->vol == 2 && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
+		    (!strcmp(name, "Applications") || !strcmp(name, "Games") ||
+		     !strcmp(name, "NugPrefs"))) {
+			alert("The desktop needs this folder's name as it is.", "OK", NULL, NULL);
+			return;
+		}
+	} else {
+		if (dsel != ren.desk || (ren.desk == 2 && dicons[2].state != VS_HFS))
+			return;
+		name = dicons[ren.desk].name;
+	}
+	strncpy(ren.buf, name, sizeof(ren.buf) - 1);
+	ren.buf[sizeof(ren.buf) - 1] = 0;
+	ren.on = 1;
+	ren.fresh = 1;
+	ren_redraw();
+}
+
+static void ren_tick(void)
+{
+	if (ren.pend && !button && now_ms() >= ren.at) {
+		ren.pend = 0;
+		ren_start();
+	}
+}
+
+static void prefs_save(void);
+static void ren_vol_done(const char *a, int ctx);
+static void ren_file_done(const char *a, int vol);
+
+/* the typing over: the name taken (keep), or not */
+static void ren_end(int keep)
+{
+	char name[32];
+
+	if (!ren.on)
+		return;
+	ren.on = 0;
+	strcpy(name, ren.buf);
+	ren_redraw();
+	if (!keep || !name[0])
+		return;
+	if (!ren.serial) {			/* a disk */
+		if (!strcmp(name, dicons[ren.desk].name))
+			return;
+		if (ren.desk == 2) {		/* the ProFile's own name (pfs) */
+			hfs_ask(ren_vol_done, 0, "n", name, NULL);
+			strcpy(ren.buf, name);
+			return;
+		}
+		strcpy(dicons[ren.desk].name, name);	/* (Nugget's, the RAM disk's: ours) */
+		repaint(dicon_rect(ren.desk));
+		prefs_save();
+		return;
+	}
+	{
+		struct win *w = folder_by_serial(ren.serial);
+		struct folder *f = w ? w->data : NULL;
+		char from[180], to[180], lf[190], lt[190];
+		struct stat st;
+
+		if (!f || ren.item >= f->n || !strcmp(name, f->items[ren.item].name))
+			return;
+		child_of(f->vol, from, f->path, f->items[ren.item].name);
+		child_of(f->vol, to, f->path, name);
+		if (is_mac(f->vol)) {
+			loc_of(f->vol, from, lf);
+			loc_of(f->vol, to, lt);
+			hfs_ask(ren_file_done, f->vol, "r", lf, lt);
+			return;
+		}
+		if (lstat(to, &st) == 0)
+			alert("That name is taken: there's one there already.", "OK", NULL, NULL);
+		else if (rename(from, to) < 0)
+			alert("It couldn't be renamed.", "OK", NULL, NULL);
+		after_change(f->vol, f->vol);
+	}
+}
+
+static void ren_file_done(const char *a, int vol)
+{
+	if (!ok(a)) {
+		char w[80], m[120];
+
+		m[0] = 0;
+		cat(m, sizeof(m), "It couldn't be renamed (", field(a, 2, w, sizeof(w)), ").", (char *)0);
+		alert(m, "OK", NULL, NULL);
+	}
+	after_change(vol, vol);
+}
+
+/* the ProFile renamed: its name in the folders open on it too */
+static void ren_vol_done(const char *a, int ctx)
+{
+	int i, n = strlen(dicons[2].name);
+
+	if (!ok(a)) {
+		alert("The ProFile couldn't be renamed.", "OK", NULL, NULL);
+		return;
+	}
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &folder_ops) {
+			struct folder *f = wins[i]->data;
+			char p[120];
+
+			if (f->vol != 2 || strncmp(f->path, dicons[2].name, n) || f->path[n] != ':')
+				continue;
+			strcpy(p, ren.buf);
+			strncat(p, f->path + n, sizeof(p) - strlen(p) - 1);
+			strcpy(f->path, p);
+			if (!strcmp(wins[i]->title, dicons[2].name)) {
+				strncpy(wins[i]->title, ren.buf, sizeof(wins[i]->title) - 1);
+				if (!wins[i]->tile)
+					repaint(w_outer(wins[i]));
+			}
+		}
+	strcpy(dicons[2].name, ren.buf);
+	repaint(dicon_rect(2));
+}
+
+static void ren_keys(const char *s, int n)
+{
+	int l = strlen(ren.buf), i;
+
+	for (i = 0; i < n; i++) {
+		unsigned char c = s[i];
+
+		if (c == 033) {			/* Escape (alone): as it was */
+			if (n == 1)
+				ren_end(0);
+			return;			/* (an arrow, or Option-: nothing) */
+		}
+		if (c == '\r' || c == '\n') {
+			ren_end(1);
+			return;
+		}
+		if (ren.fresh && (c == 8 || c == 127 || (c >= 32 && c < 127))) {
+			l = 0;			/* (all of it replaced) */
+			ren.buf[0] = 0;
+			ren.fresh = 0;
+			if (c == 8 || c == 127)
+				continue;
+		}
+		ren.fresh = 0;
+		if ((c == 8 || c == 127) && l > 0)
+			ren.buf[--l] = 0;
+		else if (c >= 32 && c < 127 && c != '/' && c != ':' && l < (int)sizeof(ren.buf) - 1 &&
+			 text_w(ren.buf, l) < REN_W - 16) {
+			ren.buf[l++] = c;
+			ren.buf[l] = 0;
+		}
+	}
+	ren_redraw();
+}
+#endif
 
 #ifdef MACPLUS
 /* ---- NuggetInstall: Nugget Linux onto blank floppies ---- */
@@ -10231,33 +11210,194 @@ static void hex8(const u8 *p, char *h)
 }
 
 
+#ifdef FINDER
+#define PREFS_MAX	1600
+static int atoi_(const char *s);
+static int item_icon(const struct item *it);
+/* the rest of NugPrefs:Desktop: Nugget's and the RAM disk's names */
+static void prefs_more(const char *b)
+{
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		char k[8] = "name0=", *p;
+		int n = 0;
+
+		k[4] = '0' + i;
+		if (!(p = strstr(b, k)))
+			continue;
+		p += 6;
+		while (p[n] && p[n] != '\n' && n < 31)
+			n++;
+		if (!n)
+			continue;
+		memcpy(dicons[i].name, p, n);
+		dicons[i].name[n] = 0;
+		repaint(dicon_rect(i));
+	}
+	/* "p N X Y": where disk or Trash N is; "s VOL X Y KIND NAME PATH": a
+	 * shortcut (tabs between) */
+	for (; *b; b += strcspn(b, "\n"), b += *b == '\n') {
+		char f[7][100];
+		int k, j = 0, v, x, y;
+
+		if ((b[0] != 'p' && b[0] != 's') || b[1] != '\t')
+			continue;
+		for (k = 0; k < 7; k++) {
+			int m = 0;
+
+			while (b[j] && b[j] != '\t' && b[j] != '\n') {
+				if (m < 99)
+					f[k][m++] = b[j];
+				j++;
+			}
+			f[k][m] = 0;
+			if (b[j] == '\t')
+				j++;
+			else
+				break;
+		}
+		if (k < (b[0] == 'p' ? 3 : 6))
+			continue;
+		v = atoi_(f[1]);
+		x = atoi_(f[2]);
+		y = atoi_(f[3]);
+		if (b[0] == 'p' && v >= 0 && v < 5) {
+			repaint(dicon_rect(v));
+			dicons[v].x = x;
+			dicons[v].y = y;
+			repaint(dicon_rect(v));
+		} else if (b[0] == 's') {
+			struct item ti;
+
+			for (i = 5; i < NDICONS && dicons[i].state == VS_SHORT; i++)
+				;
+			if (i == NDICONS)
+				continue;
+			memset(&dicons[i], 0, sizeof(dicons[i]));
+			strncpy(dicons[i].name, f[5], 31);
+			strncpy(dicons[i].tpath, f[6], sizeof(dicons[i].tpath) - 1);
+			dicons[i].tvol = v;
+			dicons[i].tkind = atoi_(f[4]);
+			dicons[i].x = x;
+			dicons[i].y = y;
+			memset(&ti, 0, sizeof(ti));
+			strcpy(ti.name, dicons[i].name);
+			ti.kind = dicons[i].tkind;
+			dicons[i].icon = item_icon(&ti);
+			dicons[i].state = VS_SHORT;
+			repaint(dicon_rect(i));
+		}
+	}
+}
+
+static int atoi_(const char *s)
+{
+	int n = 0, neg = *s == '-';
+
+	for (s += neg; *s >= '0' && *s <= '9'; s++)
+		n = n * 10 + *s - '0';
+	return neg ? -n : n;
+}
+
+/* all that's kept, as NugPrefs:Desktop's lines: into b, its length */
+static int prefs_text(char *b)
+{
+	char h[17], *q = b;
+	int i;
+
+	hex8(desk_pat, h);
+	q = put_str(put_str(q, "pattern="), h);
+	*q++ = '\n';
+	for (i = 0; i < 2; i++) {
+		char k[8] = "name0=";
+
+		k[4] = '0' + i;
+		q = put_str(put_str(q, k), dicons[i].name);
+		*q++ = '\n';
+	}
+	for (i = 0; i < NDICONS; i++) {	/* where each is; the shortcuts */
+		if (i >= 5 && dicons[i].state != VS_SHORT)
+			continue;
+		q = put_str(q, i < 5 ? "p\t" : "s\t");
+		q = put_num(q, i < 5 ? i : dicons[i].tvol, 0);
+		*q++ = '\t';
+		q = put_num(q, dix(i), 0);
+		*q++ = '\t';
+		q = put_num(q, diy(i), 0);
+		if (i >= 5) {
+			*q++ = '\t';
+			q = put_num(q, dicons[i].tkind, 0);
+			q = put_str(put_str(put_str(put_str(q, "\t"), dicons[i].name), "\t"),
+				    dicons[i].tpath);
+		}
+		*q++ = '\n';
+	}
+	return q - b;
+}
+
+static void prefs_saved(const char *a, int d) { }
+
+/* what's kept, onto the ProFile (if it's there, and can be written) */
+static void prefs_save(void)
+{
+	char loc[80] = "@0", *b;
+	int fd, n;
+
+	if (dicons[2].state != VS_HFS || dicons[2].locked || !(b = malloc(PREFS_MAX)))
+		return;
+	n = prefs_text(b);
+	fd = open("/tmp/.prefsave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd < 0 || write(fd, b, n) != n) {
+		if (fd >= 0)
+			close(fd);
+		free(b);
+		return;
+	}
+	close(fd);
+	free(b);
+	cat(loc, sizeof(loc), dicons[2].name, ":NugPrefs", (char *)0);
+	hfs_ask(NULL, 0, "k", loc, NULL);
+	strcat(loc, ":Desktop");
+	hfs_ask(NULL, 0, "x", loc, NULL);
+	hfs_ask(prefs_saved, 0, "c", "/tmp/.prefsave", loc);
+}
+#else
+#define PREFS_MAX	64
+#endif
+
 /* a Mac disk put in: its NugPrefs:Desktop's pattern on the desktop */
 static void prefs_read(const char *a, int d)
 {
-	char b[64], *p;
+	char *b, *p;
 	int fd, n = 0, i;
 	u8 pat[8];
 
-	if (!ok(a))
+	if (!ok(a) || !(b = malloc(PREFS_MAX)))	/* (not kept: a moment's) */
 		return;
 	fd = open("/tmp/.prefs", O_RDONLY);
 	if (fd >= 0) {
-		n = read(fd, b, sizeof(b) - 1);
+		n = read(fd, b, PREFS_MAX - 1);
 		close(fd);
 	}
 	unlink("/tmp/.prefs");
 	b[n > 0 ? n : 0] = 0;
-	if (!(p = strstr(b, "pattern=")))
-		return;
-	p += 8;
-	for (i = 0; i < 8; i++) {
-		int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
+#ifdef FINDER
+	prefs_more(b);
+#endif
+	if ((p = strstr(b, "pattern="))) {
+		p += 8;
+		for (i = 0; i < 8; i++) {
+			int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
 
-		if (hi < 0 || lo < 0)
-			return;
-		pat[i] = hi << 4 | lo;
+			if (hi < 0 || lo < 0)
+				break;
+			pat[i] = hi << 4 | lo;
+		}
+		if (i == 8)
+			set_desk_pattern(pat);
 	}
-	set_desk_pattern(pat);
+	free(b);
 }
 
 
@@ -10291,25 +11431,36 @@ static void pat_saved(const char *a, int d)
 
 static void desk_save(struct appc *c, const u8 *pat)
 {
-	char loc[80] = "@0", h[17], line[32], *q;
-	int fd;
+	char loc[80] = "@0", h[17], line[32], *b = line;
+	int fd, n;
 
 	set_desk_pattern(pat);
 	if (dicons[2].state != VS_HFS || dicons[2].locked || pat_app) {
 		app_done(c, 0);
 		return;
 	}
-	hex8(pat, h);
-	q = put_str(put_str(line, "pattern="), h);
-	*q++ = '\n';
-	fd = open("/tmp/.wallpaper", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	if (fd < 0 || write(fd, line, q - line) != q - line) {
-		if (fd >= 0)
-			close(fd);
+#ifdef FINDER
+	if (!(b = malloc(PREFS_MAX))) {	/* (the pattern's set: kept with the rest) */
 		app_done(c, 0);
 		return;
 	}
-	close(fd);
+	n = prefs_text(b);
+	(void)h;
+#else
+	hex8(pat, h);
+	n = put_str(put_str(line, "pattern="), h) - line;
+	line[n++] = '\n';
+#endif
+	fd = open("/tmp/.wallpaper", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	n = fd >= 0 && write(fd, b, n) == n;
+	if (fd >= 0)
+		close(fd);
+	if (b != line)
+		free(b);
+	if (!n) {
+		app_done(c, 0);
+		return;
+	}
 	pat_app = c;
 	/* (in order: the folder, made if it isn't there; the old one out; the new in) */
 	cat(loc, sizeof(loc), dicons[2].name, ":NugPrefs", (char *)0);
@@ -12883,28 +14034,61 @@ static void apps_stop(void)
 
 /* ---- the desktop's icons: a click, a double click ---- */
 
+#ifdef FINDER
+static void short_open(int i);
+#endif
+
 static void desk_click(int dbl)
 {
 	int i;
 
 	for (i = 0; i < NDICONS; i++) {
 		struct rect r = dicon_rect(i);
-		int ix = DIX + (DIW - 32) / 2, cx = DIX + DIW / 2, lw;
-		char l[16];
+		int ix = dix(i) + (DIW - 32) / 2, cx = dix(i) + DIW / 2, lw;
+		char l[16], l2[16];
 
 		if (!shown(i))
 			continue;
+#ifdef FINDER
+		wrap2(dicons[i].name, DIW - 6, l, l2);
+		lw = max(str_w(l), str_w(l2));
+#else
 		fit(l, dicons[i].name, DIW - 6);
+		l2[0] = 0;
 		lw = str_w(l);
+#endif
 
 		/* the icon, or its label */
 		if ((r_in(R(ix, r.y0, ix + 32, r.y0 + 33), mx, my)) ||
-		    r_in(R(cx - lw / 2 - 2, r.y0 + 34, cx - lw / 2 + lw + 2, r.y0 + 35 + font_h), mx, my))
+		    r_in(R(cx - lw / 2 - 2, r.y0 + 34, cx - lw / 2 + lw + 2,
+			   r.y0 + 35 + font_h + (l2[0] ? font_h + 1 : 0)), mx, my))
 			break;
 	}
 	if (i == NDICONS)
 		i = -1;
+#ifdef FINDER
+	if (!dbl && i >= 0 && i == dsel && (i <= 2 || dicons[i].state == VS_SHORT) &&
+	    my >= diy(i) + 34) {	/* (a disk's name, a shortcut's) */
+		ren.pend = 1;
+		ren.at = now_ms() + DBL_MS;
+		ren.serial = 0;
+		ren.item = -1;
+		ren.desk = i;
+	}
+	if (dbl)
+		ren.pend = 0;
+#endif
 	if (dbl && i >= 0 && i == dsel) {
+#ifdef FINDER
+		if (dicons[i].state == VS_SHORT) {
+			short_open(i);
+			return;
+		}
+		if (i == TRASH) {
+			folder_open(TRASH, "", "Trash");
+			return;
+		}
+#endif
 		if (dicons[i].path)
 			folder_open(i, dicons[i].path, dicons[i].name);
 #ifdef MACDISK
@@ -12920,8 +14104,13 @@ static void desk_click(int dbl)
 		return;
 	}
 	select_only(NULL, -1, i);
+#ifdef FINDER
+	if (i >= 0)			/* (moved about the desktop, or a shortcut trashed) */
+		drag_start(NULL, 0, i);
+#else
 	if (is_mac(i))
 		drag_start(NULL, 0, i);
+#endif
 }
 
 /* ---- the menus ---- */
@@ -12952,6 +14141,11 @@ static void draw_mitem(int i, int hot)
 	}
 	fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, hot ? BLACK : WHITE);
 	text(menu_x + 14, y + (MITEM_H - font_h) / 2, m->label, hot ? WHITE : BLACK);
+	if (m->check) {			/* a check mark */
+		static const u16 tick[7] = { 0x0200, 0x0600, 0x0c00, 0x9800, 0xf000, 0x6000, 0x2000 };
+
+		blit(menu_x + 3, y + (MITEM_H - 7) / 2, 7, 7, tick, hot ? P_CLR : P_SET);
+	}
 	if (m->key) {			/* the Command key's cloverleaf, the key */
 		static const u16 clover[9] = {
 			0x6300, 0x9480, 0x9480, 0x7F00, 0x1400, 0x7F00, 0x9480, 0x9480, 0x6300
@@ -13299,6 +14493,15 @@ static void do_mitem(int i)
 		pf_app_open(pf_apps[m.arg]);
 		break;
 #endif
+#ifdef FINDER
+	case A_VIEW:
+	case A_SORT:
+		view_do(m.action, m.arg);
+		break;
+	case A_EMPTY:
+		empty_trash();
+		break;
+#endif
 #ifdef MACDISK
 	case A_EJECT:
 		eject(m.arg);
@@ -13341,12 +14544,6 @@ static struct rect grow_box(struct win *w)
 	return R(o.x1 - 1 - CXGROW, o.y1 - 1 - CYGROW, o.x1 - 1, o.y1 - 1);
 }
 
-/* a double click's time: the Lisa, slower, may come to the second late */
-#ifdef MACPLUS
-#define DBL_MS	500
-#else
-#define DBL_MS	800
-#endif
 
 /* a second click soon after one, at the same place, on the same thing */
 static int double_click(void *on, int ms)
@@ -13364,14 +14561,36 @@ static int double_click(void *on, int ms)
 	return dbl;
 }
 
+#ifdef FINDER
+static void ren_end(int keep);
+static int ren_hit(int x, int y);
+#endif
+
 static void mouse_down(void)
 {
 	struct win *m = modal();
 	int i, t;
 
+#ifdef FINDER
+	ren.pend = 0;
+	if (ren.on) {
+		if (ren_hit(mx, my))
+			return;			/* (in its box: nothing) */
+		ren_end(1);			/* (elsewhere: the name taken) */
+	}
+#endif
+
 #ifdef EDITOR
 	if (!m && my < MBH && mx >= TRAY_X - 2 && mx < TRAY_X + TRAY_W + 2) {
 		network();
+		return;
+	}
+#endif
+#ifdef FINDER
+	/* the clock: a double click, Settings (its date and time) */
+	if (!m && my < MBH && mx >= SW - 16 - str_w(clock_text)) {
+		if (double_click((void *)clock_text, DBL_MS) && has_settings())
+			settings_open();
 		return;
 	}
 #endif
@@ -13679,6 +14898,10 @@ static void script_load(const char *file)
 }
 
 static void keys_to_front(const char *s, int n);
+#ifdef FINDER
+static void ren_keys(const char *s, int n);
+static void ren_tick(void);
+#endif
 
 static void script_step(void)
 {
@@ -13783,6 +15006,12 @@ static void keys_to_front(const char *s, int n)
 
 	if (open_menu >= 0)
 		return;
+#ifdef FINDER
+	if (ren.on) {
+		ren_keys(s, n);
+		return;
+	}
+#endif
 	/* Option-N, -W, -Q (the console's Escape and the key) */
 	if (!modal() && n == 2 && s[0] == 033 && (s[1] == 'n' || s[1] == 'N'))
 		new_terminal();
@@ -13909,6 +15138,12 @@ int main(int argc, char **argv)
 #ifdef MACDISK
 	hfsd_start();
 #endif
+#ifdef FINDER
+	for (i = 0; i < 5; i++) {	/* (the icons' places, till the ProFile says) */
+		dicons[i].x = DIX;
+		dicons[i].y = desk_y(i);
+	}
+#endif
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
 	ptr_show();
@@ -13944,6 +15179,12 @@ int main(int argc, char **argv)
 				tv.tv_sec = 0;
 				tv.tv_usec = EYES_MS * 1000;
 			}
+#ifdef FINDER
+		if (ren.pend) {			/* (a rename to start soon) */
+			tv.tv_sec = 0;
+			tv.tv_usec = 100000;
+		}
+#endif
 		if (script) {
 			long long d = script_at - now_ms();
 
@@ -14028,6 +15269,9 @@ int main(int argc, char **argv)
 			if (wins[i]->ops->tick)
 				wins[i]->ops->tick(wins[i]);
 		script_step();
+#ifdef FINDER
+		ren_tick();
+#endif
 		clock_tick();
 #ifdef MACDISK
 		floppy_tick();

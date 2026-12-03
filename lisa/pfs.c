@@ -949,6 +949,16 @@ static void request(char *line)
 	case 'v':
 		answer('v', format(f[2] && f[2][0] ? f[2] : "ProFile"));
 		break;
+	case 'n':			/* n NAME: the ProFile's own name (the desktop's) */
+		if (!f[1] || !f[1][0] || strlen(f[1]) > 27 || strchr(f[1], ':')) {
+			say("n", "err", "that name won't do", NULL);
+			break;
+		}
+		memset(sb.name, 0, sizeof(sb.name));
+		strcpy(sb.name, f[1]);
+		sb.gen++;
+		answer('n', sb_write());
+		break;
 	default:
 		say(k, "err", "what?", NULL);
 	}
