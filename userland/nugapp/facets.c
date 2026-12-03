@@ -3,7 +3,7 @@
  * own, which on the Lisa lives in the ProFile's Games folder.
  *
  * Swap two gems side by side (click one, then the other; or drag one onto
- * its neighbour) to make a row or column of three or more of a kind: they
+ * its neighbor) to make a row or column of three or more of a kind: they
  * go, those above fall, and new ones drop in -- and what falls may make
  * more (each chain worth more). A swap that makes none is undone. H (or
  * Hint) shows a move; when there's none, the gems are shuffled. N (or New
@@ -11,7 +11,7 @@
  * and -W close.
  *
  * Black and white: seven gems, told apart by their shape and their fill
- * (solid, grey, outline), made from their shapes at the start for the
+ * (solid, gray, outline), made from their shapes at the start for the
  * screen's pixels (the Lisa's are tall). Drawn on the screen itself when
  * the desktop lets it (NUG_DIRECT), else through it, a step at a time
  * (nug_sync).
@@ -56,7 +56,7 @@ static int in_shape(int k, long x, long y)
 	}
 }
 
-/* each kind's fill: 0 solid, 1 grey inside a black edge, 2 an outline */
+/* each kind's fill: 0 solid, 1 gray inside a black edge, 2 an outline */
 static const unsigned char fills[KINDS] = { 0, 1, 2, 0, 1, 0, 0 };	/* (the cross: too thin to outline) */
 
 static void make_gems(void)
@@ -80,7 +80,7 @@ static void make_gems(void)
 
 				if (!on)
 					continue;
-				if (fills[k] == 1)	/* (grey: every other pixel, the edge black) */
+				if (fills[k] == 1)	/* (gray: every other pixel, the edge black) */
 					on = edge || ((r + c) & 1);
 				else if (fills[k] == 2)	/* (an outline, two pixels across) */
 					on = edge || !in[y - 2][x] || !in[y + 2][x] || !in[y][x - 2] || !in[y][x + 2];
@@ -519,7 +519,7 @@ int main(void)
 				click(r, c);
 			}
 			break;
-		case NUG_DRAG:			/* (dragged half a gem: onto its neighbour) */
+		case NUG_DRAG:			/* (dragged half a gem: onto its neighbor) */
 			if (down_r >= 0 && !dragged) {
 				int dx = e.x - down_x, dy = e.y - down_y;
 

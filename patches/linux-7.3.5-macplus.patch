@@ -6834,7 +6834,7 @@ index 000000000..660cce137
 + * Mac Plus floppy: the loops that must keep pace with the disk.
 + * The IWM delivers or takes one byte every ~16 us (~125 CPU clocks).
 + * Both run with every interrupt masked; the C side decodes and encodes
-+ * the GCR outside them. Modelled on NetBSD's mac68k iwm.s (Hauke Fath).
++ * the GCR outside them. Modeled on NetBSD's mac68k iwm.s (Hauke Fath).
 + *
 + * IWM lines: base + n * 0x200; even n = line off, odd n = line on.
 + */
@@ -12590,7 +12590,7 @@ index 8714425ff..7f1e1e1fb 100644
 +/*
 + * nr pages in a row, anywhere -- not the aligned power of two
 + * alloc_pages_exact needs, so free blocks side by side that the buddy
-+ * allocator can't join (neighbours of different parents) still make room.
++ * allocator can't join (neighbors of different parents) still make room.
 + * The Lisa's windows (arch/m68k/68000/lisa/mmu.c) start anywhere, and so
 + * does a nommu program's memory on the Plus. Of the runs of free blocks
 + * long enough, the shortest (to leave the long ones). NULL if none.

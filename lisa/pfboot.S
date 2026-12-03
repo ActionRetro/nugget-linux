@@ -7,7 +7,7 @@
 | which start the machine over:
 |   - a mark (16 pixels) at the top left of the screen for each block read
 |   - any exception: vertical stripes, and stop
-|   - a block that won't read: grey, a bar for the error number (1-7: as
+|   - a block that won't read: gray, a bar for the error number (1-7: as
 |     pf.h's -1..-7), and stop
 #include "layout.h"
 
@@ -66,7 +66,7 @@ next:	moveq	#4, %d4				| tries
 	move.b	#S2_DEV_PROFILE, STAGE2_ADDR + S2_DRIVE
 	jmp	STAGE2_ADDR + S2_ENTRY
 
-| d0: -1..-7. Grey below the marks, then -d0 black bars
+| d0: -1..-7. Gray below the marks, then -d0 black bars
 failed:	neg.l	%d0
 	move.l	#0x55555555, %d1
 	jbsr	fill

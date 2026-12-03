@@ -15,7 +15,7 @@ import zlib
 
 
 def load(path):
-    """8-bit RGB/RGBA/grey PNG, not interlaced -> w, h, rows of ink (0/1)"""
+    """8-bit RGB/RGBA/gray PNG, not interlaced -> w, h, rows of ink (0/1)"""
     d = open(path, 'rb').read()
     i, idat, w, h, ct = 8, b'', 0, 0, 0
     while i < len(d):
@@ -55,8 +55,8 @@ def load(path):
         for x in range(w):
             px = r[x * bpp:(x + 1) * bpp]
             alpha = px[-1] if bpp in (2, 4) else 255
-            grey = px[0] if bpp <= 2 else (px[0] + px[1] + px[2]) // 3
-            row.append(1 if alpha > 128 and grey < 128 else 0)
+            gray = px[0] if bpp <= 2 else (px[0] + px[1] + px[2]) // 3
+            row.append(1 if alpha > 128 and gray < 128 else 0)
         out.append(row)
     return w, h, out
 

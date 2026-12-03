@@ -9,7 +9,7 @@
  *   - windows framed as on the Lisa: a white caption, the front window's
  *     title white in a black box between bars, a close box at the left, a
  *     grow strip under the ones that resize; an outline while one's
- *     dragged or sized, through the desktop's grey; double-click a title
+ *     dragged or sized, through the desktop's gray; double-click a title
  *     bar and the window's a tile at the bottom left (NeXTSTEP's
  *     miniwindows) until the tile's clicked
  *   - the desktop's icons down the right (Nugget, the RAM disk, the
@@ -302,7 +302,7 @@ static int r_in(struct rect r, int x, int y)
 	return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
 }
 
-/* the desktop's pattern, lined up with the screen: the Mac's 50% grey,
+/* the desktop's pattern, lined up with the screen: the Mac's 50% gray,
  * unless Wallpaper's changed it */
 static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 static const u8 *fill_pat;		/* PAT's, its top left at fill_ox, fill_oy */
@@ -1215,7 +1215,7 @@ static void draw_icon(int x, int y, int icon, int sel, int on_white)
 	blit(x, y, 32, 32, bits, sel ? P_CLR : P_SET);
 }
 
-/* a label centred at cx, its top at y: a white box (black, selected) */
+/* a label centered at cx, its top at y: a white box (black, selected) */
 static void draw_label(int cx, int y, const char *s, int sel)
 {
 	int w = str_w(s);
@@ -1882,7 +1882,7 @@ static void draw_title(int i, int inv)
 
 static char clock_text[12];
 
-/* the network: an Ethernet socket left of the clock, grey when nothing's
+/* the network: an Ethernet socket left of the clock, gray when nothing's
  * connected (the set's: it has networking); a click opens Network */
 #define TRAY_X	(SW - 90 - 22)
 #define TRAY_W	16
@@ -1916,7 +1916,7 @@ static void draw_menubar(void)
 	draw_tray();
 }
 
-/* ---- the desktop: its grey, its icons, the tiles ---- */
+/* ---- the desktop: its gray, its icons, the tiles ---- */
 
 static struct rect dicon_rect(int i) { return R(dix(i), diy(i), dix(i) + DIW, diy(i) + DIH); }
 
@@ -2066,8 +2066,8 @@ static void place(struct win *w)
 	w->y = y + TOP;
 }
 
-/* centred, as the desktop's dialogs */
-static void centre(struct win *w)
+/* centered, as the desktop's dialogs */
+static void center(struct win *w)
 {
 	w->x = ((SW - w->w - 2) / 2 + 1 + 4) & ~7;
 	w->y = (SH - w->h - 22) / 2 + TOP;
@@ -2366,7 +2366,7 @@ static void plain_close(struct win *w)
 /* ---- the outline: dragging and sizing, as the Mac's ---- */
 
 /*
- * A 1-pixel rectangle inverted through the desktop's grey: solid over the
+ * A 1-pixel rectangle inverted through the desktop's gray: solid over the
  * desktop, dotted over a window. Drawn twice, it's gone.
  */
 static void outline(int x, int y, int w, int h)
@@ -2574,7 +2574,7 @@ static void alert(const char *msg, const char *b0, const char *b1, void (*done)(
 	}
 	w->data = a;
 	w->flags = WF_NOMOVE | WF_MODAL;
-	centre(w);
+	center(w);
 	win_add(w);
 }
 
@@ -3141,7 +3141,7 @@ static void about(void)
 		return;
 	}
 	w->data = a;
-	centre(w);
+	center(w);
 	win_add(w);
 }
 
@@ -3313,7 +3313,7 @@ static void nugmon(void)
 struct eyepair {
 	int ew, eh, ring, pr;		/* an eye's size, its outline, the pupil */
 	int x0, y0, gap;		/* the first eye from the corner, the gap */
-	int px[2], py[2];		/* the pupils, from the eyes' centres */
+	int px[2], py[2];		/* the pupils, from the eyes' centers */
 	u16 white[MAXEH * 2];		/* an eye without its pupil */
 };
 
@@ -3766,7 +3766,7 @@ static void draw_scrollbar(struct win *w)
 		fill(x + 8 - i, y + 4 + i, x + 9 + i, y + 5 + i, BLACK);
 		fill(x + 8 - i, y + w->h - 5 - i, x + 9 + i, y + w->h - 4 - i, BLACK);
 	}
-	if (ch > w->h && track > SBW) {		/* scrollable: grey, the thumb */
+	if (ch > w->h && track > SBW) {		/* scrollable: gray, the thumb */
 		int ty = y + SBW + (track - SBW) * f->scroll / (ch - w->h);
 
 		fill(x + 1, y + SBW, x + SBW, y + SBW + track, GRAY);
@@ -6110,7 +6110,7 @@ static void drag_up(void)
 
 #define REN_W	150		/* (the most the box is redrawn across) */
 
-/* the box: the name typed so far, a caret after it; centred at cx (or
+/* the box: the name typed so far, a caret after it; centered at cx (or
  * from cx, left), its top at y */
 static void ren_box(int cx, int y, int left)
 {
@@ -6127,7 +6127,7 @@ static void ren_box(int cx, int y, int left)
 	fill(x + 4 + str_w(ren.buf), y + 2, x + 5 + str_w(ren.buf), y + font_h + 1, BLACK);
 }
 
-/* where the box is: centre (or left), top; 0 if it isn't shown */
+/* where the box is: center (or left), top; 0 if it isn't shown */
 static int ren_where(int *cx, int *y, int *left)
 {
 	*left = 0;
@@ -7630,7 +7630,7 @@ static const u16 ring_bits[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x801
 static const u16 dot_bits[12] = { 0, 0, 0, 0x0F00, 0x1F80, 0x1F80, 0x1F80, 0x1F80,
 	0x0F00, 0, 0, 0 };
 
-/* a radio button: a ring, a dot in it when on (greyed: no such drive) */
+/* a radio button: a ring, a dot in it when on (grayed: no such drive) */
 static void radio(int x, int y, int on, const char *label, int en)
 {
 	fill(x, y, x + 90, y + 14, WHITE);
@@ -9052,7 +9052,7 @@ static void rrect(int x, int y, int w, int h)
 	fill(x + w - 2, y + h - 2, x + w - 1, y + h - 1, BLACK);
 }
 
-/* a button: rounded, the default ringed; down: inverted; greyed (en 0) */
+/* a button: rounded, the default ringed; down: inverted; grayed (en 0) */
 static void rbutton(int x, int y, int w, int h, const char *t, int def, int down, int en)
 {
 	fill(x + 1, y + 1, x + w - 1, y + h - 1, down ? BLACK : WHITE);
@@ -9192,7 +9192,7 @@ static void ne_alert(const char *msg, const char *b0, const char *b1, const char
 	}
 	w->data = a;
 	w->flags = WF_NOMOVE | WF_MODAL;
-	centre(w);
+	center(w);
 	win_add(w);
 }
 
@@ -9799,7 +9799,7 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 			fd_load();
 	} else
 		fd_set_vol(0);
-	centre(w);
+	center(w);
 	win_add(w);
 }
 
@@ -9930,7 +9930,7 @@ static void ask_text(const char *title, const char *prompt, const char *okb, con
 	}
 	w->data = a;
 	w->flags = WF_NOMOVE | WF_MODAL;
-	centre(w);
+	center(w);
 	win_add(w);
 }
 
@@ -10699,7 +10699,7 @@ static void close_editors(void (*k)(void))
 static void close_next(struct win *w, int ok_)
 {
 	if (!ok_)
-		return;			/* (cancelled: the desktop stays) */
+		return;			/* (canceled: the desktop stays) */
 	E->saved_at = E->curop;
 	close_editors(closing_then);
 }
@@ -10864,7 +10864,7 @@ static void db_draw(struct win *w, struct rect r)
 	     "New Game", BLACK);
 	if (d->held)
 		fill(w->x + DB_BTNX, w->y + 4, w->x + DB_BTNX + DB_BTNW, w->y + DB_TOP - 4, INVERT);
-	/* the board: grey between its squares */
+	/* the board: gray between its squares */
 	fill(w->x, w->y + DB_TOP, w->x + DB_W, w->y + DB_TOP + DB_W, GRAY);
 	for (i = 0; i < DB_N; i++)
 		for (j = 0; j < DB_N; j++) {
@@ -14688,7 +14688,7 @@ static void draw_mitem(int i, int hot)
 			fill(menu_x + menu_w - 16 + k, y + MITEM_H / 2 - 4 + k, menu_x + menu_w - 15 + k,
 			     y + MITEM_H / 2 + 4 - k, hot ? WHITE : BLACK);
 	}
-	if (!m->enabled)			/* greyed: half its pixels out */
+	if (!m->enabled)			/* grayed: half its pixels out */
 		fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, DIM);
 }
 

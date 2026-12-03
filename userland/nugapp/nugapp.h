@@ -41,7 +41,7 @@ enum { NUG_WHITE, NUG_BLACK, NUG_GRAY, NUG_INVERT, NUG_DIM };
  * the terminal's fixed 6x13 */
 enum { NUG_SYSTEM, NUG_MONO };
 
-/* text colours: the system font's draws only its glyphs' pixels (white or
+/* text colors: the system font's draws only its glyphs' pixels (white or
  * black); the fixed font's paints whole cells (black on white, or white
  * on black) */
 enum { NUG_TEXT_WHITE, NUG_TEXT_BLACK, NUG_CELLS, NUG_CELLS_INVERSE };
@@ -131,7 +131,7 @@ int nug_text_w(int font, const char *s, int n);
  * open, to switch to, and Quit, Command-Q: all your windows, as their close
  * boxes), then yours: File, Edit, and any you add. Every app has File, with
  * Close (Command-W: your window in front, as its close box), and Edit,
- * with Undo, Cut, Copy, Paste and Clear, grey till you turn them on.
+ * with Undo, Cut, Copy, Paste and Clear, gray till you turn them on.
  *
  * nug_item adds an item to a menu (NUG_FILE: above Close; NUG_EDIT:
  * below the standard ones), with an id of yours (1 to 0x7fef) that comes

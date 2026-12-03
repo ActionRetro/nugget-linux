@@ -11,5 +11,5 @@ userland/nugapp/mkquestart.py):
   (doomsphere/LICENSE.txt): the hero and the monsters, each its first
   frame (squashed to the Lisa's tall pixels)
 
-The potion, scroll, weapon, armour and the Golden Twiggy are LisaQuest's
+The potion, scroll, weapon, armor and the Golden Twiggy are LisaQuest's
 own, drawn in lisaquest.c.

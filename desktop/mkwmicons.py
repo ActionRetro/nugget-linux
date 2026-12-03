@@ -406,7 +406,7 @@ def generic():
 
 
 def read_png(path):
-    """a 32x32 PNG as an Icon: anything darker than mid-grey is black"""
+    """a 32x32 PNG as an Icon: anything darker than mid-gray is black"""
     d = open(path, 'rb').read()
     assert d[:8] == b'\x89PNG\r\n\x1a\n', path
     i, idat, plte = 8, b'', None

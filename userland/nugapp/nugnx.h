@@ -8,7 +8,7 @@
  * rectangles, horizontal and vertical lines, the fixed 6x13 font, bitmaps
  * (Nano-X's: rows of 16-bit words, the high bit leftmost), copies within a
  * window, the mouse's button and drags, keys, and fds to wait on. What
- * there isn't: colours (anything not white draws black), undecorated
+ * there isn't: colors (anything not white draws black), undecorated
  * windows (GrNewWindowEx gives 0, which draws nothing), cursors, focus,
  * the mouse's moves with no button held, other fonts.
  *

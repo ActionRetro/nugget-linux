@@ -32,7 +32,7 @@
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
 enum { B_NET, B_WALL, B_SET, NB, B_UP = NB, B_DOWN };
-/* (the Plus's three; Network greyed: the Lisa has no network) */
+/* (the Plus's three; Network grayed: the Lisa has no network) */
 static const int st_bx[NB] = { 12, 12 + SBTN_W + 10, ST_W - 12 - SBTN_W };
 static const char *const st_blab[NB] = { "Network...", "Wallpaper...", "Set Clock" };
 #define BTN_ON(i)	((i) != B_NET)

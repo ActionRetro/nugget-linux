@@ -30,7 +30,7 @@ struct eyes {
 	int x0, y0, gap;		/* the first eye in its window, the gap */
 	GR_WINDOW_ID wid;
 	int sx, sy;			/* the window on the screen */
-	int px[2], py[2];		/* the pupils, from the eyes' centres */
+	int px[2], py[2];		/* the pupils, from the eyes' centers */
 	GR_BITMAP white[MAXH * 2];	/* an eye without its pupil */
 };
 
@@ -50,7 +50,7 @@ static void dot(GR_BITMAP *b, int w, int x, int y)
 	b[y * w + (x >> 4)] |= 0x8000 >> (x & 15);
 }
 
-/* inside the ellipse with these radii (doubled: centred between pixels) */
+/* inside the ellipse with these radii (doubled: centered between pixels) */
 static int inside(int x2, int y2, int a2, int b2)
 {
 	return (long)x2 * x2 * b2 * b2 + (long)y2 * y2 * a2 * a2 <= (long)a2 * a2 * b2 * b2;

@@ -28,7 +28,7 @@ static unsigned char used[NP_MAXWIN + 1];
  * Drawing on the screen itself (NUG_DIRECT): while the desktop leases the
  * window (NE_DIRECT 1), fills, patterns, frames and bitmaps go straight
  * into /dev/fb0 here, as the desktop would draw them (the same pixels: its
- * grey lined up with the screen), cut to the window's content. NE_DIRECT
+ * gray lined up with the screen), cut to the window's content. NE_DIRECT
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];

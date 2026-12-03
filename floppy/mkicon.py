@@ -50,19 +50,19 @@ def load_png(path):
         prev = bytes(line)
         row = []
         for x in range(w):
-            if depth < 8:		# grey or palette index, packed MSB first
+            if depth < 8:		# gray or palette index, packed MSB first
                 v = line[x * depth // 8] >> (8 - depth - x * depth % 8) & ((1 << depth) - 1)
                 px = bytes([v * 255 // ((1 << depth) - 1)]) if ctype == 0 else bytes([v])
             else:
                 px = line[x * bpp:(x + 1) * bpp]
             if ctype == 3:
                 i = px[0]
-                grey, alpha = sum(pal[i]) / 3, trns[i] if i < len(trns) else 255
-                row.append(alpha >= 128 and grey < 128)
+                gray, alpha = sum(pal[i]) / 3, trns[i] if i < len(trns) else 255
+                row.append(alpha >= 128 and gray < 128)
                 continue
-            grey = sum(px[:3]) / 3 if ctype in (2, 6) else px[0]
+            gray = sum(px[:3]) / 3 if ctype in (2, 6) else px[0]
             alpha = px[-1] if ctype in (4, 6) else 255
-            row.append(alpha >= 128 and grey < 128)
+            row.append(alpha >= 128 and gray < 128)
         out.append(row)
     return w, h, out
 

@@ -4,18 +4,23 @@
  *
  * Ten levels down, each made new: rooms and the corridors between them.
  * The Golden Twiggy lies on the tenth, and a dragon keeps it. Walk into a
- * monster to fight it; things you walk onto are picked up (a better weapon
- * or armour is worn at once). Each move is a turn: the monsters move too.
+ * monster to fight it; things you walk onto go in your pack (the first
+ * weapon, armor, shield, helm or ring of its kind is put on at once). Each
+ * move is a turn: the monsters move too.
  *
  *   arrows, W A S D, h j k l (and y u b n, the diagonals), or the number
  *   pad's 8 4 6 2 (7 9 1 3; 5 rests): move or fight
  *   a click: a step toward it (on yourself: rest, or down the stairs)
  *   . or space: rest a turn          > (or Return): down the stairs
- *   q: drink a potion                r: read a scroll
+ *   i: the inventory (what you carry: wield, wear, drink, read, drop)
+ *   c: the character (level, experience, health, attack, defense, gear)
+ *   q: drink a potion, r: read a scroll (the inventory, at the first)
  *   x: explore (walks on by itself to what you haven't seen, then to the
  *      stairs; stops when a monster comes into view; a key stops it)
- *   N: a new game                    Command-Q, -W: close
- *   c: the art's credits
+ *   N: a new game
+ * The menu bar's Hero menu has them too, and File's About the credits.
+ * The inventory, the character and About are dialogs over the map, as the
+ * Mac's: play waits while one's open.
  *
  * A cell is 32 by 22 on the Lisa (its pixels are tall: square, so). The
  * hero and the monsters are 32 x 32 characters (the Doomsphere set, CC0),
@@ -44,7 +49,8 @@ enum {
 	P_FLOOR, P_CORR, P_WALL, P_DOOR, P_STAIRS,	/* (tiles: lisaquest_art.h) */
 	P_HERO, P_GOBLIN, P_SKELETON, P_DARKELF, P_ORC, P_GHOUL, P_SKNIGHT, P_WEREWOLF,
 	P_VAMPIRE, P_OWLBEAR, P_DRAGON,		/* (qa_mon's, in its order) */
-	P_POTION, P_SCROLL, P_WEAPON, P_ARMOR, P_GOLD, P_TWIGGY, NPICS
+	P_POTION, P_SCROLL, P_WEAPON, P_ARMOR, P_GOLD, P_TWIGGY, P_SHIELD, P_HELM, P_RING,
+	NPICS
 };
 
 /* (the things: '#' ink; short rows are white to the end) */
@@ -142,6 +148,48 @@ static const char *const art[NPICS][16] = {
 		".##############.",
 		"#..#..#..#..#..#",
 		"" },
+	[P_SHIELD] = {
+		"",
+		"..############..",
+		"..#....##....#..",
+		"..#....##....#..",
+		"..#....##....#..",
+		"..############..",
+		"..#....##....#..",
+		"..#....##....#..",
+		"...#...##...#...",
+		"...#...##...#...",
+		"....#..##..#....",
+		".....#.##.#.....",
+		"......####......",
+		".......##.......",
+		"", "" },
+	[P_HELM] = {
+		"", "", "",
+		".....######.....",
+		"...##########...",
+		"..############..",
+		".##############.",
+		".##############.",
+		".###........###.",
+		".##############.",
+		".#####.##.#####.",
+		".####..##..####.",
+		".###...##...###.",
+		"", "", "" },
+	[P_RING] = {
+		"", "", "",
+		".......##.......",
+		"......#..#......",
+		".......##.......",
+		".....######.....",
+		"....##....##....",
+		"...##......##...",
+		"...#........#...",
+		"...##......##...",
+		"....##....##....",
+		".....######.....",
+		"", "", "" },
 };
 
 static int tw = 32, th = 22;		/* a cell (the Lisa's) */
@@ -250,20 +298,88 @@ static const struct kind kinds[] = {
 static struct mon { int k, x, y, hp, awake; } mons[MAXMON];
 static int nmons;
 
-enum { I_NONE, I_POTION, I_SCROLL, I_WEAPON, I_ARMOR, I_GOLD, I_TWIGGY };
+/* the things: on the floor (items), or carried (the pack) */
+enum { I_NONE, I_POTION, I_SCROLL, I_WEAPON, I_ARMOR, I_SHIELD, I_HELM, I_RING, I_GOLD,
+       I_TWIGGY };
 #define MAXITEM	16
-static struct item { int t, x, y, v; } items[MAXITEM];
+static struct item { int t, x, y, v, plus; } items[MAXITEM];	/* (v: its kind; gold's sum) */
 static int nitems;
 
+/* the gear, each kind's bonus (to attack, or to defense), and the depth
+ * it's found from */
+struct gear { const char *name; int bonus, lo; };
+static const struct gear wtab[] = {
+	{ "dagger", 1, 1 }, { "mace", 2, 2 }, { "sword", 3, 4 }, { "battle axe", 4, 6 },
+	{ "war hammer", 5, 8 } };
+static const struct gear atab[] = {
+	{ "leather armor", 1, 1 }, { "scale mail", 2, 3 }, { "chain mail", 3, 5 },
+	{ "plate armor", 4, 8 } };
+static const struct gear stab[] = { { "buckler", 1, 1 }, { "tower shield", 2, 5 } };
+static const struct gear htab[] = { { "leather cap", 1, 1 }, { "iron helm", 2, 5 } };
+static const struct gear rtab[] = {
+	{ "ring of strength", 2, 3 },	/* attack +2 */
+	{ "ring of warding", 2, 3 },	/* defense +2 */
+	{ "ring of mending", 0, 3 } };	/* health back three times as fast */
+enum { R_STRENGTH, R_WARDING, R_MENDING };
+static const char *const potion_n[] = { "healing", "strength", "vigor", "insight" };
+static const char *const scroll_n[] = { "mapping", "teleportation", "enchant weapon",
+					"enchant armor" };
+enum { PO_HEAL, PO_STRENGTH, PO_VIGOR, PO_INSIGHT, NPOTION };
+enum { SC_MAP, SC_TELEPORT, SC_WEAPON, SC_ARMOR, NSCROLL };
+
+static const struct gear *gear_of(int t, int *n)
+{
+	const struct gear *g = t == I_WEAPON ? wtab : t == I_ARMOR ? atab : t == I_SHIELD ? stab :
+			       t == I_HELM ? htab : rtab;
+
+	*n = g == wtab ? 5 : g == atab ? 4 : g == rtab ? 3 : 2;
+	return g;
+}
+
+/* the pack: potions and scrolls of a kind in one place (n), gear one each;
+ * eq: wielded, worn or on a finger (one of each sort at once) */
+#define PACK	12
+static struct pk { unsigned char t, v, n, eq; signed char plus; } pack[PACK];
+static int npack, pack_max = PACK;
+
 /* the hero */
-static int hx, hy, hp, maxhp, lvl, xp, gold, depth, weapon, armour, potions, scrolls;
+static int hx, hy, hp, maxhp, lvl, xp, gold, depth, deepest, might, turns, kills;
 static int dead, won;
-static const char *const weapons[] = { "fists", "dagger", "sword", "axe" };
-static const char *const armours[] = { "nothing", "leather", "chain mail", "plate" };
 
 static int rnd(int n) { return n > 0 ? rand() % n : 0; }
-static int att(void) { return 2 + weapon + lvl; }
-static int def(void) { return armour + lvl / 2; }
+
+/* what the hero has on of sort t: its place in the pack, or -1 */
+static int worn(int t)
+{
+	int i;
+
+	for (i = 0; i < npack; i++)
+		if (pack[i].t == t && pack[i].eq)
+			return i;
+	return -1;
+}
+
+static int gear_bonus(int t)
+{
+	int i = worn(t), n;
+
+	return i < 0 ? 0 : gear_of(t, &n)[pack[i].v].bonus + pack[i].plus;
+}
+
+static int ring_is(int k)
+{
+	int i = worn(I_RING);
+
+	return i >= 0 && pack[i].v == k;
+}
+
+static int att(void) { return 2 + lvl + might + gear_bonus(I_WEAPON) + (ring_is(R_STRENGTH) ? 2 : 0); }
+static int def(void)
+{
+	return lvl / 2 + gear_bonus(I_ARMOR) + gear_bonus(I_SHIELD) + gear_bonus(I_HELM) +
+	       (ring_is(R_WARDING) ? 2 : 0);
+}
+static int next_xp(void) { return lvl * lvl * 10; }
 
 static int walkable(int x, int y)
 {
@@ -357,6 +473,7 @@ static void add_item(int t, int v, int r)
 		return;
 	items[nitems].t = t;
 	items[nitems].v = v;
+	items[nitems].plus = 0;
 	free_spot(r, &items[nitems].x, &items[nitems].y);
 	nitems++;
 }
@@ -373,7 +490,7 @@ static void add_mon(int k, int r)
 }
 
 /* a new level: nine rooms in a three by three, each joined to its
- * neighbours; the hero in one, the stairs (or the Twiggy) in another */
+ * neighbors; the hero in one, the stairs (or the Twiggy) in another */
 static void make_level(void)
 {
 	int i, j, r, start, n;
@@ -388,7 +505,7 @@ static void make_level(void)
 			struct room *ro = &rooms[nrooms];
 			int w = 6 + rnd(6), h = 3 + rnd(2), x, y;
 
-			/* (in its sector, a row or column of rock to its neighbours) */
+			/* (in its sector, a row or column of rock to its neighbors) */
 			ro->x0 = i * 13 + 1 + rnd(13 - w - 1);
 			ro->y0 = j * 6 + 1 + rnd(6 - h - 1);
 			ro->x1 = ro->x0 + w;
@@ -433,19 +550,34 @@ static void make_level(void)
 	}
 	n = 3 + rnd(4);
 	while (n--) {
-		int t = rnd(10);
+		int t = rnd(20);
 
 		r = rnd(nrooms);
-		if (t < 3)
+		if (t < 6)
 			add_item(I_GOLD, 5 + rnd(10 * depth), r);
-		else if (t < 6)
-			add_item(I_POTION, 0, r);
-		else if (t < 8)
-			add_item(I_SCROLL, 0, r);
-		else if (t < 9)
-			add_item(I_WEAPON, depth < 4 ? 1 : depth < 7 ? 2 : 3, r);
-		else
-			add_item(I_ARMOR, depth < 4 ? 1 : depth < 7 ? 2 : 3, r);
+		else if (t < 11)		/* (healing the likeliest) */
+			add_item(I_POTION, rnd(2) ? PO_HEAL : rnd(NPOTION), r);
+		else if (t < 14)
+			add_item(I_SCROLL, rnd(NSCROLL), r);
+		else {
+			static const unsigned char sorts[] = { I_WEAPON, I_WEAPON, I_ARMOR, I_SHIELD,
+							       I_HELM, I_RING };
+			const struct gear *g;
+			int s = sorts[t - 14], m, k;
+
+			if (s == I_RING && depth < 3)
+				s = I_HELM;
+			g = gear_of(s, &m);
+			while (m > 1 && g[m - 1].lo > depth)
+				m--;		/* (the kinds found this deep) */
+			k = rnd(m);
+			if (s != I_RING && (r = rnd(m)) > k)
+				k = r;		/* (the better of two: likelier) */
+			r = rnd(nrooms);
+			add_item(s, k, r);
+			if (s != I_RING && rnd(6) == 0 && nitems)
+				items[nitems - 1].plus = 1 + rnd(1 + depth / 4);
+		}
 	}
 }
 
@@ -608,13 +740,14 @@ static void draw_text_lines(int all)
 		strcpy(shown_msg, msg);
 	}
 	p = num(strcpy(s, "Depth ") + 6, depth);
-	p = num(strcpy(p, "   HP ") + 6, hp > 0 ? hp : 0);
+	p = num(strcpy(p, "   Health ") + 10, hp > 0 ? hp : 0);
 	p = num(strcpy(p, "/") + 1, maxhp);
 	p = num(strcpy(p, "   Level ") + 9, lvl);
-	p = num(strcpy(p, "   Gold ") + 8, gold);
-	p = num(strcpy(p, "   Potions ") + 11, potions);
-	p = num(strcpy(p, "   Scrolls ") + 11, scrolls);
-	strcpy(strcpy(p, "   ") + 3, weapons[weapon]);
+	p = num(strcpy(p, "   Exp ") + 7, xp);
+	p = num(strcpy(p, "/") + 1, next_xp());
+	p = num(strcpy(p, "   Attack ") + 10, att());
+	p = num(strcpy(p, "   Defense ") + 11, def());
+	num(strcpy(p, "   Gold ") + 8, gold);
 	if (all || strcmp(s, shown_stat)) {
 		int y = my0 + vh * th + 1;
 
@@ -727,28 +860,63 @@ static void draw_map(int all)
 	draw_text_lines(all);
 }
 
+static int dlg;				/* a dialog open over the map (D_...) */
+static int pending_menu;		/* (chosen while exploring: done after) */
+static void dlg_draw(void);
+
 static void draw_all(void)
 {
 	nug_fill(win, 0, 0, ww, wh, NUG_WHITE);
 	nug_fill(win, mx0 - 1, my0 - 1, mx0 + vw * tw + 1, my0 + vh * th + 1, NUG_BLACK);
 	draw_map(1);
+	if (dlg)
+		dlg_draw();
 }
 
 /* ---- playing ---- */
 
+/* a thing's name: "sword +1", "2 potions of healing" */
+static void name_of(int t, int v, int plus, int n, char *s)
+{
+	int m;
+
+	*s = 0;
+	if (t == I_POTION || t == I_SCROLL) {
+		if (n > 1)
+			strcat(num(s, n), " ");
+		strcat(s, t == I_POTION ? "potion" : "scroll");
+		strcat(s, n > 1 ? "s of " : " of ");
+		strcat(s, t == I_POTION ? potion_n[v] : scroll_n[v]);
+		return;
+	}
+	strcpy(s, gear_of(t, &m)[v].name);
+	if (plus) {
+		strcat(s, " +");
+		num(s + strlen(s), plus);
+	}
+}
+
+static void pk_name(int i, char *s)
+{
+	name_of(pack[i].t, pack[i].v, pack[i].plus, pack[i].n, s);
+}
+
 static void new_game(void)
 {
-	depth = 1;
+	depth = deepest = 1;
 	lvl = 1;
-	xp = 0;
+	xp = might = turns = kills = 0;
 	maxhp = hp = 15;
-	gold = weapon = armour = 0;
-	potions = 1;
-	scrolls = 0;
+	gold = 0;
+	npack = 1;			/* (a potion of healing to start) */
+	memset(pack, 0, sizeof(pack));
+	pack[0].t = I_POTION;
+	pack[0].v = PO_HEAL;
+	pack[0].n = 1;
 	dead = won = 0;
 	make_level();
 	look();
-	say("You enter the dungeon. Find the Golden Twiggy, ten levels down. (c: credits)",
+	say("You enter the dungeon. Find the Golden Twiggy, ten levels down. (i, c: you)",
 	    NULL, NULL);
 }
 
@@ -766,7 +934,7 @@ static int hits(int a, int d)
 static void gain(int n)
 {
 	xp += n;
-	while (xp >= lvl * lvl * 10) {
+	while (xp >= next_xp()) {
 		lvl++;
 		maxhp += 5;
 		hp = maxhp;
@@ -791,13 +959,15 @@ static void fight(struct mon *m)
 		return;
 	}
 	say("You kill the ", k->name, "!");
+	kills++;
 	gain(k->xp);
 }
 
 static void pick_up(void)
 {
 	struct item *it = item_at(hx, hy);
-	char n[12];
+	char n[40];
+	int i;
 
 	if (!it)
 		return;
@@ -807,35 +977,33 @@ static void pick_up(void)
 		num(n, it->v);
 		say("You find ", n, " gold pieces.");
 		break;
-	case I_POTION:
-		potions++;
-		say("You find a potion (q to drink it).", NULL, NULL);
-		break;
-	case I_SCROLL:
-		scrolls++;
-		say("You find a scroll (r to read it).", NULL, NULL);
-		break;
-	case I_WEAPON:
-		if (it->v > weapon) {
-			weapon = it->v;
-			say("You take up the ", weapons[weapon], ".");
-		} else {
-			say("A ", weapons[it->v], ": no better than yours.");
-			return;
-		}
-		break;
-	case I_ARMOR:
-		if (it->v > armour) {
-			armour = it->v;
-			say("You put on the ", armours[armour], ".");
-		} else {
-			say("Some ", armours[it->v], ": no better than yours.");
-			return;
-		}
-		break;
 	case I_TWIGGY:
 		won = 1;
 		say("You hold the Golden Twiggy! You win. (N for a new game)", NULL, NULL);
+		break;
+	default:
+		name_of(it->t, it->v, it->plus, 1, n);
+		for (i = 0; i < npack; i++)	/* (potions and scrolls: with their kind) */
+			if ((it->t == I_POTION || it->t == I_SCROLL) && pack[i].t == it->t &&
+			    pack[i].v == it->v)
+				break;
+		if (i == npack) {
+			if (npack >= pack_max) {
+				say("Your pack is full: a ", n, " lies here.");
+				return;
+			}
+			memset(&pack[i], 0, sizeof(pack[i]));
+			pack[i].t = it->t;
+			pack[i].v = it->v;
+			pack[i].plus = it->plus;
+			npack++;
+		}
+		pack[i].n++;
+		if (it->t >= I_WEAPON && worn(it->t) < 0) {	/* (nothing of its sort on) */
+			pack[i].eq = 1;
+			say(it->t == I_WEAPON ? "You wield the " : "You put on the ", n, ".");
+		} else
+			say("You find a ", n, " (i: your inventory).");
 		break;
 	}
 	it->t = I_NONE;
@@ -905,7 +1073,8 @@ static void turn(void)
 {
 	monsters();
 	look();
-	if (hp > 0 && hp < maxhp && rnd(8) == 0)
+	turns++;
+	if (hp > 0 && hp < maxhp && rnd(ring_is(R_MENDING) ? 3 : 8) == 0)
 		hp++;			/* (rest mends) */
 }
 
@@ -940,6 +1109,8 @@ static void descend(void)
 		return;
 	}
 	depth++;
+	if (depth > deepest)
+		deepest = depth;
 	make_level();
 	look();
 	say(depth == DEEPEST ? "The air is hot here. Something guards the Twiggy." :
@@ -948,40 +1119,127 @@ static void descend(void)
 	draw_all();
 }
 
-static void drink(void)
+/* the pack's thing i taken out (one of a stack) */
+static void pk_take(int i)
 {
-	if (!potions) {
-		say("You have no potions.", NULL, NULL);
+	if (--pack[i].n > 0)
 		return;
-	}
-	potions--;
-	hp += 10 + 2 * lvl;
-	if (hp > maxhp)
-		hp = maxhp;
-	say("You drink a potion. You feel better.", NULL, NULL);
+	memmove(&pack[i], &pack[i + 1], (npack - i - 1) * sizeof(pack[0]));
+	npack--;
+}
+
+/* a potion drunk or a scroll read: a turn */
+static void use_item(int i)
+{
+	int t = pack[i].t, v = pack[i].v, w, x, y;
+	char n[40];
+
+	pk_take(i);
+	if (t == I_POTION)
+		switch (v) {
+		case PO_HEAL:
+			hp += 10 + 2 * lvl;
+			if (hp > maxhp)
+				hp = maxhp;
+			say("You drink a potion of healing. You feel better.", NULL, NULL);
+			break;
+		case PO_STRENGTH:
+			might++;
+			say("You drink a potion of strength. You feel mighty: attack +1.", NULL, NULL);
+			break;
+		case PO_VIGOR:
+			maxhp += 5;
+			hp = maxhp;
+			say("You drink a potion of vigor. You feel hale: health +5.", NULL, NULL);
+			break;
+		default:
+			say("You drink a potion of insight. Your mind clears.", NULL, NULL);
+			gain(next_xp() - xp);
+			break;
+		}
+	else
+		switch (v) {
+		case SC_MAP:
+			for (y = 0; y < MH; y++)
+				for (x = 0; x < MW; x++)
+					if (map[y][x] != T_ROCK)
+						seen[y][x] = 1;
+			say("A map of this level appears in your mind.", NULL, NULL);
+			break;
+		case SC_TELEPORT:
+			free_spot(rnd(nrooms), &hx, &hy);
+			say("You are somewhere else.", NULL, NULL);
+			break;
+		case SC_WEAPON:
+			if ((w = worn(I_WEAPON)) < 0) {
+				say("Your hands tingle, then nothing.", NULL, NULL);
+				break;
+			}
+			pack[w].plus++;
+			name_of(I_WEAPON, pack[w].v, 0, 1, n);
+			say("Your ", n, " glows blue for a moment.");
+			break;
+		default:
+			if ((w = worn(I_ARMOR)) < 0 && (w = worn(I_SHIELD)) < 0 &&
+			    (w = worn(I_HELM)) < 0) {
+				say("Your skin tingles, then nothing.", NULL, NULL);
+				break;
+			}
+			pack[w].plus++;
+			name_of(pack[w].t, pack[w].v, 0, 1, n);
+			say("Your ", n, " glows silver for a moment.");
+			break;
+		}
 	turn();
 }
 
-static void read_scroll(void)
+/* gear put on, or taken off (no turn: the Lisa's dungeon is kind) */
+static void equip(int i)
 {
-	int x, y;
+	char n[40];
+	int j;
 
-	if (!scrolls) {
-		say("You have no scrolls.", NULL, NULL);
+	pk_name(i, n);
+	if (pack[i].eq) {
+		pack[i].eq = 0;
+		say(pack[i].t == I_WEAPON ? "You put away the " : "You take off the ", n, ".");
 		return;
 	}
-	scrolls--;
-	if (rnd(2)) {
-		for (y = 0; y < MH; y++)
-			for (x = 0; x < MW; x++)
-				if (map[y][x] != T_ROCK)
-					seen[y][x] = 1;
-		say("A map of this level appears in your mind.", NULL, NULL);
-	} else {
-		free_spot(rnd(nrooms), &hx, &hy);
-		say("You are somewhere else.", NULL, NULL);
+	for (j = 0; j < npack; j++)
+		if (pack[j].t == pack[i].t)
+			pack[j].eq = 0;
+	pack[i].eq = 1;
+	say(pack[i].t == I_WEAPON ? "You wield the " : "You put on the ", n, ".");
+}
+
+/* one of the pack's thing i left on the floor here: 0 if there's no room */
+static int drop(int i)
+{
+	char n[40];
+	int j;
+
+	if (item_at(hx, hy)) {
+		say("There's something here already.", NULL, NULL);
+		return 0;
 	}
-	turn();
+	for (j = 0; j < nitems && items[j].t != I_NONE; j++)
+		;
+	if (j == MAXITEM) {
+		say("There's no room for it here.", NULL, NULL);
+		return 0;
+	}
+	if (j == nitems)
+		nitems++;
+	items[j].t = pack[i].t;
+	items[j].v = pack[i].v;
+	items[j].plus = pack[i].plus;
+	items[j].x = hx;
+	items[j].y = hy;
+	name_of(pack[i].t, pack[i].v, pack[i].plus, 1, n);
+	say("You drop the ", n, ".");
+	pack[i].eq = 0;
+	pk_take(i);
+	return 1;
 }
 
 /* a click: a step toward it */
@@ -1038,6 +1296,10 @@ static void explore(void)
 		if (nug_event(&e, 60) > 0) {	/* (a key or a click: stop) */
 			if (e.type == NUG_KEY || e.type == NUG_DOWN)
 				return;
+			if (e.type == NUG_MENU) {
+				pending_menu = e.x;
+				return;
+			}
 			if (e.type == NUG_EXPOSE)
 				draw_map(1);
 			if (e.type == NUG_CLOSED)
@@ -1046,6 +1308,482 @@ static void explore(void)
 	}
 	if (n == 1)
 		say("Nothing more to explore here.", NULL, NULL);
+}
+
+
+/* ---- the dialogs: the inventory, the character, About ---- */
+
+/*
+ * As the Mac's modal dialogs: a box over the map with a double border,
+ * buttons with round corners (the default one ringed: Return), and play
+ * waiting till it's closed. (Fills go to the screen at once, text through
+ * the desktop after: so a row picked is drawn black, then its text white
+ * -- never a fill over text.)
+ */
+enum { D_NONE, D_INV, D_CHAR, D_ABOUT };
+enum { B_DONE = 1, B_USE, B_DROP };
+static int dx, dy, dw, dh, rowh, sel, lx, ly, lw;
+static struct btn { int x, y, w, h, act; } btns[3];
+static int nbtn;
+
+static void textc(int x, int y, const char *s, int white)
+{
+	nug_text(win, x, y, NUG_SYSTEM, white ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, s, strlen(s));
+}
+
+static int tw_of(const char *s) { return nug_text_w(NUG_SYSTEM, s, strlen(s)); }
+
+static void bold(int x, int y, const char *s)
+{
+	text(x, y, s);
+	text(x + 1, y, s);
+}
+
+static void button(int x, int y, int w, const char *label, int act, int def)
+{
+	struct btn *b = &btns[nbtn++];
+	int h = fh + 8;
+
+	b->x = x, b->y = y, b->w = w, b->h = h, b->act = act;
+	nug_fill(win, x - 4, y - 4, x + w + 4, y + h + 4, NUG_WHITE);
+	nug_frame(win, x, y, x + w, y + h);
+	nug_fill(win, x, y, x + 1, y + 1, NUG_WHITE);	/* (round corners) */
+	nug_fill(win, x + w - 1, y, x + w, y + 1, NUG_WHITE);
+	nug_fill(win, x, y + h - 1, x + 1, y + h, NUG_WHITE);
+	nug_fill(win, x + w - 1, y + h - 1, x + w, y + h, NUG_WHITE);
+	if (def) {
+		nug_frame(win, x - 4, y - 3, x + w + 4, y + h + 3);
+		nug_frame(win, x - 3, y - 2, x + w + 3, y + h + 2);
+	}
+	text(x + (w - tw_of(label)) / 2, y + 4, label);
+}
+
+static int button_at(int x, int y)
+{
+	int i;
+
+	for (i = 0; i < nbtn; i++)
+		if (x >= btns[i].x && x < btns[i].x + btns[i].w && y >= btns[i].y &&
+		    y < btns[i].y + btns[i].h)
+			return btns[i].act;
+	return 0;
+}
+
+/* the box, its title, in the middle of the window */
+static void dlg_box(const char *title)
+{
+	dx = (ww - dw) / 2;
+	dy = (wh - dh) / 2;
+	nug_fill(win, dx, dy, dx + dw, dy + dh, NUG_BLACK);
+	nug_fill(win, dx + 1, dy + 1, dx + dw - 1, dy + dh - 1, NUG_WHITE);
+	nug_fill(win, dx + 3, dy + 3, dx + dw - 3, dy + dh - 3, NUG_BLACK);
+	nug_fill(win, dx + 5, dy + 5, dx + dw - 5, dy + dh - 5, NUG_WHITE);
+	bold(dx + (dw - tw_of(title)) / 2, dy + 10, title);
+	nbtn = 0;
+}
+
+/* a bar: v of m, w wide */
+static void bar(int x, int y, int w, int v, int m)
+{
+	int f = m > 0 ? (w - 2) * (v < 0 ? 0 : v > m ? m : v) / m : 0;
+
+	nug_frame(win, x, y, x + w, y + 7);
+	nug_fill(win, x + 1, y + 1, x + 1 + f, y + 6, NUG_BLACK);
+}
+
+/* -- the inventory -- */
+
+static void inv_row(int i)
+{
+	int y = ly + i * rowh, on = i == sel && i < npack;
+	char n[40];
+
+	nug_fill(win, lx, y, lx + lw, y + rowh, on ? NUG_BLACK : NUG_WHITE);
+	if (i >= npack) {
+		if (!i)
+			textc(lx + 24, y + (rowh - fh) / 2, "Your pack is empty.", 0);
+		return;
+	}
+	nug_bits(win, lx + 4, y + (rowh - TH) / 2, 16, TH, pic[item_pic(pack[i].t)],
+		 on ? NUG_CLEAR : NUG_OR);
+	pk_name(i, n);
+	textc(lx + 24, y + (rowh - fh) / 2, n, on);
+	if (pack[i].eq) {
+		const char *st = pack[i].t == I_WEAPON ? "in hand" :
+				 pack[i].t == I_RING ? "on finger" : "worn";
+
+		textc(lx + lw - 6 - tw_of(st), y + (rowh - fh) / 2, st, on);
+	}
+}
+
+/* what the thing picked does, and the hero's attack and defense now */
+static void inv_detail(void)
+{
+	char s[60], *p;
+	int y = ly + pack_max * rowh + 8, t = sel < npack ? pack[sel].t : I_NONE, m;
+	static const char *const pd[] = { "Mends wounds.", "Attack +1, for good.",
+					  "Health +5, for good, and mended.",
+					  "Experience: to the next level." };
+	static const char *const sd[] = { "Shows this level's map.", "Takes you elsewhere.",
+					  "Your weapon +1.", "Your armor (or shield, or helm) +1." };
+	static const char *const rd[] = { "Attack +2.", "Defense +2.",
+					  "Wounds mend three times as fast." };
+
+	nug_fill(win, dx + 8, y - 2, dx + dw - 8, y + fh + 2, NUG_WHITE);
+	s[0] = 0;
+	if (t == I_POTION)
+		strcpy(s, pd[pack[sel].v]);
+	else if (t == I_SCROLL)
+		strcpy(s, sd[pack[sel].v]);
+	else if (t == I_RING)
+		strcpy(s, rd[pack[sel].v]);
+	else if (t != I_NONE) {
+		strcpy(s, t == I_WEAPON ? "Attack +" : "Defense +");
+		num(s + strlen(s), gear_of(t, &m)[pack[sel].v].bonus + pack[sel].plus);
+		strcat(s, ".");
+	}
+	textc(lx, y, s, 0);
+	p = num(strcpy(s, "Attack ") + 7, att());
+	num(strcpy(p, "   Defense ") + 11, def());
+	textc(dx + dw - 14 - tw_of(s), y, s, 0);
+}
+
+static void inv_buttons(void)
+{
+	int bx = lx + lw + 18, bw = dx + dw - 14 - bx, by = ly + 4, t;
+	const char *l = NULL;
+
+	nug_fill(win, bx - 4, ly - 4, dx + dw - 6, ly + pack_max * rowh + 4, NUG_WHITE);
+	nbtn = 0;
+	if (sel < npack) {
+		t = pack[sel].t;
+		l = t == I_POTION ? "Drink" : t == I_SCROLL ? "Read" :
+		    t == I_WEAPON ? (pack[sel].eq ? "Put Away" : "Wield") :
+		    pack[sel].eq ? "Take Off" : t == I_RING ? "Put On" : "Wear";
+		button(bx, by, bw, l, B_USE, 1);
+		button(bx, by + fh + 16, bw, "Drop", B_DROP, 0);
+	}
+	button(bx, ly + pack_max * rowh - fh - 8, bw, "Done", B_DONE, !l);
+}
+
+static void inv_draw(void)
+{
+	int i;
+
+	dlg_box("Inventory");
+	nug_frame(win, lx - 1, ly - 1, lx + lw + 1, ly + pack_max * rowh + 1);
+	for (i = 0; i < pack_max; i++)
+		inv_row(i);
+	inv_buttons();
+	inv_detail();
+}
+
+/* -- the character -- */
+
+static void line(int x, int y, const char *a, long v, const char *b, long w)
+{
+	char s[60], *p = strcpy(s, a) + strlen(a);
+
+	p = num(p, v);
+	if (b)
+		num(strcpy(p, b) + strlen(b), w);
+	text(x, y, s);
+}
+
+static void char_draw(void)
+{
+	static const char *const sorts[] = { "Weapon", "Armor", "Shield", "Helm", "Ring" };
+	int lh = fh + 5, x = dx + 60, y = dy + fh + 22, x2 = dx + dw / 2 + 20, i, j;
+	char s[60];
+
+	dlg_box("Character");
+	nug_bits(win, dx + 16, y, 32, QA_MH, big[P_HERO], NUG_OR);
+	line(x, y, "Level ", lvl, NULL, 0);
+	line(x, y + lh, "Experience ", xp, " of ", next_xp());
+	bar(x, y + 2 * lh, 110, xp - (lvl - 1) * (lvl - 1) * 10,
+	    next_xp() - (lvl - 1) * (lvl - 1) * 10);
+	line(x, y + 2 * lh + 10, "Health ", hp > 0 ? hp : 0, " of ", maxhp);
+	bar(x, y + 3 * lh + 10, 110, hp, maxhp);
+	line(x, y + 3 * lh + 20, "Attack ", att(), NULL, 0);
+	line(x, y + 4 * lh + 20, "Defense ", def(), NULL, 0);
+	if (might)
+		line(x, y + 5 * lh + 20, "Strength +", might, NULL, 0);
+	for (i = 0; i < 5; i++) {
+		text(x2, y + i * lh, sorts[i]);
+		j = worn(I_WEAPON + i);
+		if (j >= 0)
+			pk_name(j, s);
+		else
+			strcpy(s, "none");
+		text(x2 + 52, y + i * lh, s);
+	}
+	y = dy + dh - fh - 22;
+	line(dx + 16, y, "Depth ", depth, ", deepest ", deepest);
+	line(dx + 16, y + lh, "Gold ", gold, NULL, 0);
+	line(dx + 110, y + lh, "Turns ", turns, NULL, 0);
+	line(dx + 210, y + lh, "Slain ", kills, NULL, 0);
+	button(dx + dw - 90, dy + dh - fh - 22, 70, "OK", B_DONE, 1);
+}
+
+static void about_draw(void)
+{
+	static const char *const ls[] = {
+		"A dungeon crawl for Nugget Linux. Find the Golden",
+		"Twiggy, ten levels down; a dragon keeps it.",
+		"",
+		"Move: the arrows, W A S D, h j k l, or the number pad.",
+		"x explores, > takes the stairs, . rests a turn;",
+		"i your inventory, c your character, q drink, r read.",
+		"",
+		"Tiles: \"Tileset 1bit Color\", Clint Bellanger (CC-BY 3.0).",
+		"Characters: the Doomsphere character set (CC0).",
+	};
+	int i, lh = fh + 3;
+
+	dlg_box("LisaQuest");
+	for (i = 0; i < (int)(sizeof(ls) / sizeof(ls[0])); i++)
+		text(dx + 18, dy + fh + 22 + i * lh, ls[i]);
+	button(dx + dw - 90, dy + dh - fh - 22, 70, "OK", B_DONE, 1);
+}
+
+static void dlg_draw(void)
+{
+	if (dlg == D_INV)
+		inv_draw();
+	else if (dlg == D_CHAR)
+		char_draw();
+	else if (dlg == D_ABOUT)
+		about_draw();
+}
+
+static void dlg_open(int d, int at)
+{
+	int lh = fh + 5;
+
+	dlg = d;
+	dw = ww - 16 < 460 ? ww - 16 : 460;
+	if (d == D_INV) {
+		sel = at;
+		dh = (fh + 22) + pack_max * rowh + fh + 22;
+		dx = (ww - dw) / 2;
+		dy = (wh - dh) / 2;
+		lx = dx + 14;
+		ly = dy + fh + 20;
+		lw = dw - 14 - 130;
+	} else if (d == D_CHAR)
+		dh = fh + 22 + 6 * lh + 30 + 2 * lh + fh + 16;
+	else
+		dh = fh + 22 + 9 * (fh + 3) + fh + 34;
+	if (dh > wh - 4)
+		dh = wh - 4;
+	dlg_draw();
+}
+
+/* closed: only what was under it drawn again (its cells; the whole window
+ * if it reached past the map) */
+static void dlg_close(void)
+{
+	int x, y, fx0 = mx0 - 1, fy0 = my0 - 1, fx1 = mx0 + vw * tw + 1, fy1 = my0 + vh * th + 1;
+
+	dlg = D_NONE;
+	if (dx < fx0 || dy < fy0 || dx + dw > fx1 || dy + dh > fy1) {
+		draw_all();
+		return;
+	}
+	nug_fill(win, dx, dy, dx + dw, dy + dh, NUG_BLACK);	/* (the map's frame) */
+	for (y = vy; y < vy + vh; y++)
+		for (x = vx; x < vx + vw; x++) {
+			int cx = mx0 + (x - vx) * tw, cy = my0 + (y - vy) * th;
+
+			if (cx < dx + dw && cx + tw > dx && cy < dy + dh && cy + th > dy)
+				shown[y][x] = -1;
+		}
+	draw_map(0);
+}
+
+/* the first of the pack's things of sort t, or -1 */
+static int first_of(int t)
+{
+	int i;
+
+	for (i = 0; i < npack; i++)
+		if (pack[i].t == t)
+			return i;
+	return -1;
+}
+
+static void inv_pick(int i)
+{
+	int old = sel;
+
+	if (i < 0 || i >= npack || i == sel)
+		return;
+	sel = i;
+	inv_row(old);
+	inv_row(sel);
+	inv_buttons();
+	inv_detail();
+}
+
+static void inv_act(int a)
+{
+	int i;
+
+	if (a == B_DONE) {
+		dlg_close();
+		return;
+	}
+	if (sel >= npack || dead || won) {
+		nug_beep();
+		return;
+	}
+	if (a == B_USE && pack[sel].t <= I_SCROLL) {	/* (a turn: back to the map) */
+		use_item(sel);
+		dlg_close();
+		return;
+	}
+	if (a == B_USE)
+		equip(sel);
+	else if (!drop(sel)) {
+		nug_beep();
+		return;
+	}
+	if (sel >= npack && sel)
+		sel = npack - 1;
+	for (i = 0; i < pack_max; i++)
+		inv_row(i);
+	inv_buttons();
+	inv_detail();
+	draw_text_lines(0);
+}
+
+static void dlg_event(struct nug_event *e)
+{
+	int i, a;
+
+	if (e->type == NUG_DOWN) {
+		if ((a = button_at(e->x, e->y))) {
+			if (dlg == D_INV)
+				inv_act(a);
+			else
+				dlg_close();
+			return;
+		}
+		if (dlg == D_INV && e->x >= lx && e->x < lx + lw && e->y >= ly &&
+		    e->y < ly + pack_max * rowh) {
+			i = (e->y - ly) / rowh;
+			inv_pick(i);
+			if (e->clicks == 2 && i == sel && i < npack)
+				inv_act(B_USE);
+			return;
+		}
+		if (e->x < dx || e->y < dy || e->x >= dx + dw || e->y >= dy + dh)
+			nug_beep();
+		return;
+	}
+	if (e->type != NUG_KEY)
+		return;
+	for (i = 0; i < e->n && dlg; i++) {
+		char k = e->key[i];
+
+		if (k == 033 && i + 2 < e->n && e->key[i + 1] == '[') {
+			k = e->key[i + 2] == 'A' ? 'k' : e->key[i + 2] == 'B' ? 'j' : 0;
+			i += 2;
+		}
+		if (dlg != D_INV) {
+			if (k == '\r' || k == 033 || k == ' ' || k == 'c' || k == 'i')
+				dlg_close();
+			continue;
+		}
+		switch (k) {
+		case 'k': case 'w': case '8': inv_pick(sel - 1); break;
+		case 'j': case 's': case '2': inv_pick(sel + 1); break;
+		case '\r': inv_act(sel < npack ? B_USE : B_DONE); break;
+		case 'd': inv_act(B_DROP); break;
+		case 033: case 'i': case ' ': inv_act(B_DONE); break;
+		}
+	}
+}
+
+/* -- the menus: File's New Game and About, and the Hero menu -- */
+
+enum { M_NEW = 1, M_ABOUT, M_INV, M_CHAR, M_DRINK, M_READ, M_REST, M_EXPLORE, M_DOWN };
+
+static void menus_make(void)
+{
+	int h;
+
+	nug_item(NUG_FILE, "New Game", M_NEW, 'N');
+	nug_item(NUG_FILE, "About LisaQuest...", M_ABOUT, 0);
+	nug_item(NUG_FILE, "-", 0, 0);
+	h = nug_menu("Hero");
+	nug_item(h, "Inventory...", M_INV, 'I');
+	nug_item(h, "Character...", M_CHAR, 'L');
+	nug_item(h, "-", 0, 0);
+	nug_item(h, "Drink a Potion...", M_DRINK, 0);
+	nug_item(h, "Read a Scroll...", M_READ, 0);
+	nug_item(h, "-", 0, 0);
+	nug_item(h, "Rest", M_REST, 0);
+	nug_item(h, "Explore", M_EXPLORE, 'E');
+	nug_item(h, "Go Down the Stairs", M_DOWN, 'D');
+}
+
+/* (before each wait: what can be done now) */
+static void menus_now(void)
+{
+	int play = !dlg && !dead && !won;
+
+	nug_item_enable(M_DRINK, play && first_of(I_POTION) >= 0);
+	nug_item_enable(M_READ, play && first_of(I_SCROLL) >= 0);
+	nug_item_enable(M_REST, play);
+	nug_item_enable(M_EXPLORE, play);
+	nug_item_enable(M_DOWN, play && map[hy][hx] == T_STAIRS);
+}
+
+
+static void rest(void)
+{
+	if (!dead && !won) {
+		msg[0] = 0;
+		turn();
+	}
+}
+
+/* q, r: the inventory at the first potion (scroll) */
+static void inv_at(int t, const char *none)
+{
+	int i = first_of(t);
+
+	if (i < 0)
+		say(none, NULL, NULL);
+	else
+		dlg_open(D_INV, i);
+}
+
+static void menu_chosen(int id)
+{
+	if (dlg && id != M_NEW && id != M_ABOUT && id != M_INV && id != M_CHAR)
+		return;
+	if (dlg && id != M_NEW)
+		dlg_close();
+	switch (id) {
+	case M_NEW:
+		dlg = D_NONE;
+		new_game();
+		memset(shown, -1, sizeof(shown));
+		draw_all();
+		break;
+	case M_ABOUT: dlg_open(D_ABOUT, 0); break;
+	case M_INV: dlg_open(D_INV, 0); break;
+	case M_CHAR: dlg_open(D_CHAR, 0); break;
+	case M_DRINK: inv_at(I_POTION, "You have no potions."); break;
+	case M_READ: inv_at(I_SCROLL, "You have no scrolls."); break;
+	case M_REST: rest(); break;
+	case M_EXPLORE: explore(); break;
+	case M_DOWN: descend(); break;
+	}
+	if (!dlg)
+		draw_map(0);
 }
 
 int main(void)
@@ -1069,24 +1807,48 @@ int main(void)
 	ww = mx0 + vw * tw + 8;
 	wh = my0 + vh * th + fh + 9;
 	make_pics();
+	rowh = (fh > TH ? fh : TH) + 3;	/* (the inventory's rows: as many as fit) */
+	while (pack_max > 6 && 2 * fh + 44 + pack_max * rowh > wh - 4)
+		pack_max--;
 	srand(time(NULL) ^ getpid());
 	new_game();
 	memset(shown, -1, sizeof(shown));
-	/* (the menu bar's File: New Game, its N key) */
-	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
-	nug_item(NUG_FILE, "-", 0, 0);
+	menus_make();
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "LisaQuest")) < 0)
 		return 1;
-	while (nug_event(&e, -1) >= 0) {
+	for (;;) {
 		int acted = 0;
 
+		menus_now();
+		if (pending_menu) {
+			e.type = NUG_MENU;
+			e.x = pending_menu;
+			pending_menu = 0;
+		} else if (nug_event(&e, -1) < 0)
+			break;
+		if (e.type == NUG_EXPOSE) {
+			nug_clip(win, e.x, e.y, e.x1, e.y1);
+			draw_all();
+			nug_clip_off();
+			continue;
+		}
+		if (e.type == NUG_CLOSED)
+			return 0;
+		if (e.type == NUG_MENU) {
+			menu_chosen(e.x);
+			continue;
+		}
+		if (dlg) {
+			dlg_event(&e);
+			continue;
+		}
 		switch (e.type) {
 		case NUG_DOWN:
 			click(e.x, e.y);
 			acted = 1;
 			break;
 		case NUG_KEY:
-			for (i = 0; i < e.n; i++) {
+			for (i = 0; i < e.n && !dlg; i++) {
 				char k = e.key[i];
 
 				acted = 1;
@@ -1105,41 +1867,25 @@ int main(void)
 				case 'u': case '9': step_to(1, -1); break;
 				case 'b': case '1': step_to(-1, 1); break;
 				case 'n': case '3': step_to(1, 1); break;
-				case '.': case ' ': case '5':
-					if (!dead && !won) {
-						msg[0] = 0;
-						turn();
-					}
-					break;
+				case '.': case ' ': case '5': rest(); break;
 				case '>': case '\r': descend(); break;
-				case 'x':
-					explore();
+				case 'x': explore(); break;
+				case 'i': dlg_open(D_INV, 0); break;
+				case 'c': dlg_open(D_CHAR, 0); break;
+				case 'q':
+					if (!dead && !won)
+						inv_at(I_POTION, "You have no potions.");
 					break;
-				case 'q': if (!dead && !won) drink(); break;
-				case 'r': if (!dead && !won) read_scroll(); break;
-				case 'c':	/* (the art's credits: art/CREDITS.txt) */
-					say("Tiles: Clint Bellanger (CC-BY 3.0). Characters: Doomsphere (CC0).",
-					    NULL, NULL);
+				case 'r':
+					if (!dead && !won)
+						inv_at(I_SCROLL, "You have no scrolls.");
 					break;
-				case 'N':
-					new_game();
-					memset(shown, -1, sizeof(shown));
-					draw_all();
-					break;
-				case 'Q' - '@': case 'W' - '@':
-					return 0;
+				case 'N': menu_chosen(M_NEW); break;
 				}
 			}
 			break;
-		case NUG_EXPOSE:
-			nug_clip(win, e.x, e.y, e.x1, e.y1);
-			draw_all();
-			nug_clip_off();
-			break;
-		case NUG_CLOSED:
-			return 0;
 		}
-		if (acted)
+		if (acted && !dlg)
 			draw_map(0);
 	}
 	return 0;

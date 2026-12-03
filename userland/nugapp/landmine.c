@@ -6,7 +6,7 @@
  *
  * Walk from the top left corner of the board to the bottom right. Each
  * cell you've stood on shows how many mines are next to it (of its eight
- * neighbours); you may step onto any cell next to one you've stood on.
+ * neighbors); you may step onto any cell next to one you've stood on.
  * Step on a mine and it takes a leg (and is gone); lose both and the game
  * is lost. There is always a way through, and none next to the start.
  *
@@ -150,7 +150,7 @@ static void draw_cell(int pos)
 	int x0, y0, c = cell[pos];
 
 	cell_box(pos, &x0, &y0);
-	/* (not stood on: a light dotted grey, so the numbers stand out) */
+	/* (not stood on: a light dotted gray, so the numbers stand out) */
 	static const unsigned char dots[8] = { 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00 };
 
 	if (c & C_OLD)

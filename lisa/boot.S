@@ -25,7 +25,7 @@ next:
 	beq.s	2f
 	subq.w	#1, %d4
 	bne.s	1b
-	move.l	#0x55555555, %d0		| failed: grey screen
+	move.l	#0x55555555, %d0		| failed: gray screen
 	bra.s	halt
 2:	addq.w	#1, %d6
 	dbra	%d5, next

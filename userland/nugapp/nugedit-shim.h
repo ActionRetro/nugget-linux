@@ -51,7 +51,7 @@ static struct rect r_and(struct rect a, struct rect b)
 	return R(max(a.x0, b.x0), max(a.y0, b.y0), min(a.x1, b.x1), min(a.y1, b.y1));
 }
 
-/* fills (DIM: every other pixel cleared, a disabled thing's grey) */
+/* fills (DIM: every other pixel cleared, a disabled thing's gray) */
 enum { WHITE, BLACK, GRAY, INVERT, DIM };
 enum { P_SET, P_CLR };
 enum { A_NONE };
@@ -103,7 +103,7 @@ static int w_clear(struct win *w) { return 1; }	/* (NUG_REDRAWS: the desktop cli
 static struct rect w_content(struct win *w) { return R(0, 0, w->w, w->h); }
 static void ptr_hide_r(struct rect r) { }
 static void place(struct win *w) { }
-static void centre(struct win *w) { }
+static void center(struct win *w) { }
 static void refresh_vol(int v) { }
 
 static long long now_ms(void)

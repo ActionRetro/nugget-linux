@@ -189,10 +189,14 @@ or the two Options held; A plays itself, F shows the frame rate) and
 more; seven gems told apart by shape and fill; H a hint, A plays itself).
 And `lisaquest.c`, a dungeon crawl: ten levels of rooms and corridors, the
 Golden Twiggy on the tenth with a dragon keeping it; nine kinds of monster,
-potions, scrolls, weapons and armour, drawn as 16 x 16 pictures (16 x 11
-on the Lisa); arrows, WASD, hjkl or the number keys; X explores by
-itself. Solitaire, as a
-card's dragged over where it may go, lights that up (inverted).
+drawn as 16 x 16 pictures (16 x 11 on the Lisa); arrows, WASD, hjkl or
+the number keys; X explores by itself. What you find goes in a pack of 12:
+five weapons, four armors, shields, helms, three rings, four potions and
+four scrolls, worn and used from the Inventory (I), with the Character (C)
+showing level, experience, health, attack, defense and gear: modal dialogs
+over the map, from its Hero menu too -- an example of an app's own menus
+and dialogs. Solitaire, as a card's dragged over where it may go, lights
+that up (inverted).
 
 ## The apps on the Lisa's ProFile
 
@@ -216,7 +220,7 @@ is sent SIGTERM).
 
 Every app has, without asking:
 - File: Close (Command-W: its window in front, as the close box).
-- Edit: Undo, Cut, Copy, Paste and Clear, grey until it turns them on.
+- Edit: Undo, Cut, Copy, Paste and Clear, gray until it turns them on.
 
 The calls (`nugapp.h` says more):
 - `nug_item(menu, label, id, key)`: an item in `NUG_FILE` (above Close),
@@ -224,7 +228,7 @@ The calls (`nugapp.h` says more):
   (`nug_menu(title)`, after Edit). Chosen, it comes as `NUG_MENU`, its id
   (1 to 0x7fef) in `e.x`. `key` a letter, `'N'` for Command-N: that key
   then chooses it, rather than coming as a key. A label `"-"` is a line.
-- `nug_item_enable(id, on)`, `nug_item_check(id, on)`: grey or not, a
+- `nug_item_enable(id, on)`, `nug_item_check(id, on)`: gray or not, a
   check by it or not. The standard Edit items (`NUG_MUNDO`, `NUG_MCUT`,
   `NUG_MCOPY`, `NUG_MPASTE`, `NUG_MCLEAR`) come as `NUG_MENU` once turned
   on. To lay out Edit differently, `nug_item` them in with their ids: the
@@ -234,7 +238,7 @@ The calls (`nugapp.h` says more):
   games' New Game is `nug_item_keys(NUG_FILE, "New Game", 'N', "N")`.
 
 The menus go to the desktop as they change, at the next `nug_event`: an
-app can set what's grey just before it waits (Scribble's `menus_now`), and
+app can set what's gray just before it waits (Scribble's `menus_now`), and
 only what changed is sent. The desktop draws and tracks the menus itself,
 so a menu opened costs the app nothing until an item is chosen.
 

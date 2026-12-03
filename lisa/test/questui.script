@@ -1,0 +1,44 @@
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 147 85
+dbl
+wait 10000
+move 418 85
+dbl
+wait 40000
+key x
+wait 15000
+key x
+wait 15000
+key i
+wait 10000
+key j
+wait 4000
+key \r
+wait 8000
+key \e
+wait 8000
+key c
+wait 10000
+key \r
+wait 6000
+move 200 8
+down
+move 210 25
+wait 6000
+move 210 29
+wait 1500
+up
+wait 10000
+key \e
+wait 4000
+move 120 8
+down
+move 125 45
+wait 6000
+up
+wait 10000
+key \r
+wait 5000

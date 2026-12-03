@@ -196,7 +196,7 @@ static void text_at(int y, const char *s)
 		const u8 *g = (const u8 *)font_vga_6x11.data + 11 * (u8)s[i];
 
 		for (r = 0; r < 11; r++) {
-			u16 w = doubled(g[r]) >> 2;	/* (12 of 16: centred) */
+			u16 w = doubled(g[r]) >> 2;	/* (12 of 16: centered) */
 			volatile u8 *p = SCREEN_P + (y + r) * ROWBYTES + x;
 
 			p[0] = w >> 8;

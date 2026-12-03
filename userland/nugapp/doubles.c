@@ -179,7 +179,7 @@ static void draw_all(void)
 	int i, j;
 
 	draw_top();
-	/* the board: grey between its squares */
+	/* the board: gray between its squares */
 	nug_fill(win, 0, TOP, W, TOP + W, NUG_GRAY);
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)

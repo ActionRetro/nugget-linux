@@ -260,7 +260,7 @@ static void draw_card(int x, int y, int c, int face)
 	corners(x, y);
 }
 
-/* an empty place: a grey outline */
+/* an empty place: a gray outline */
 static void empty_place(int x, int y)
 {
 	nug_fill(win, x, y, x + cw, y + 1, NUG_GRAY);

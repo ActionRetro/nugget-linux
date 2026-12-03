@@ -6,7 +6,7 @@ echoed while E1 (as it starts), results as "\\r\\nOK\\r\\n"; ATDThost:port
 makes a real TCP connection ("\\r\\nCONNECT 9600\\r\\n"), and data passes
 both ways until the far end closes ("\\r\\nNO CARRIER (00:00:01)\\r\\n") or
 +++ with a second's quiet either side (then OK; ATH hangs up). Speeds
-aren't modelled (the null modem's rate is the line's).
+aren't modeled (the null modem's rate is the line's).
 
   fakemodem.py [--port 5550] [--log FILE]
 """

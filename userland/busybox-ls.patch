@@ -41,9 +41,9 @@
  		}
  		fullname = concat_path_file(path, entry->d_name);
 +		/* Nugget Linux: the type from readdir is all a listing of names
-+		 * (and its colours) needs; an lstat a name was most of what ls
++		 * (and its colors) needs; an lstat a name was most of what ls
 +		 * took on the Mac Plus (~5 ms each, ~25 the first time). A
-+		 * regular file still needs one for its colour (executable?). */
++		 * regular file still needs one for its color (executable?). */
 +		if (!(option_mask32 & ~(OPT_C|OPT_a|OPT_1|OPT_x|OPT_A|OPT_d|OPT_Q|OPT_X|OPT_r|OPT_v
 +					|OPT_w|OPT_T|OPT_H|OPT_dirs_first|OPT_color))
 +		 && entry->d_type != DT_UNKNOWN

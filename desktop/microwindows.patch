@@ -249,7 +249,7 @@ index 84538cc..627b8da 100644
 -            }
 -            idx++;
 -        }
-+/* a button: framed, its label centred (clear: its face painted first) */
++/* a button: framed, its label centered (clear: its face painted first) */
 +static void draw_button(int r, int c, int clear) {
 +    GR_RECT *rc = &btn_rects[r][c];
 +    int idx = r * COLS + c, tw, th, tb;
@@ -378,7 +378,7 @@ index 1c9acee..3114832 100644
  
 +#if NUGGET
 +/*
-+ * Mac Plus: 72x20 fits the screen; white, as there's no grey in 1 bpp.
++ * Mac Plus: 72x20 fits the screen; white, as there's no gray in 1 bpp.
 + * Started without a file (from the launcher) it edits /tmp/notes.txt:
 + * the root is read-only, /tmp is the writable place (in RAM). Command-S
 + * (Command is Ctrl) saves, and so does closing the window. The grow box
@@ -694,7 +694,7 @@ index 70ef4c7..2eba7c9 100755
 +static unsigned char (*txt)[TXC];   /* [TXR][TXC], allocated in main (nxapps: no
 +                                 * program keeps big buffers in static data) */
 +
-+static GR_COLOR tx_fg;          /* the GC's colour and mode, as last set */
++static GR_COLOR tx_fg;          /* the GC's color and mode, as last set */
 +static int tx_mode = GR_MODE_COPY;
 +extern GR_GC_INFO gi;
 +
@@ -716,7 +716,7 @@ index 70ef4c7..2eba7c9 100755
 +    memcpy(&txt[cy][cx], s, n);
 +}
 +
-+/* a fill in the background colour clears; the cursor (XOR) and others don't */
++/* a fill in the background color clears; the cursor (XOR) and others don't */
 +static void
 +tx_fill(int x, int y, int w, int h)
 +{
@@ -2192,8 +2192,8 @@ index c389e46..b9382a5 100644
 +#if NUGGET
 +/*
 + * The window manager's drag and resize outline, as on the Mac: a 1-pixel
-+ * rectangle inverted through the desktop's own 50% grey pattern, straight
-+ * onto the screen and over every window. Over the grey desktop that makes
++ * rectangle inverted through the desktop's own 50% gray pattern, straight
++ * onto the screen and over every window. Over the gray desktop that makes
 + * a solid line (a plain inverted line would only shift the checkerboard,
 + * which looks the same); over a white window, a dotted one. Drawing it
 + * twice in the same place erases it.
@@ -2244,7 +2244,7 @@ index c389e46..b9382a5 100644
 +#if NUGGET
 +/*
 + * Fill a rectangle with the desktop's pattern (nx_desk_pat: the Mac's 50%
-+ * grey, unless GrSetDesktopPattern changed it), lined up with the screen,
++ * gray, unless GrSetDesktopPattern changed it), lined up with the screen,
 + * through the clip rectangles, straight into a 1 bpp screen. Nugget
 + * Linux: the Mac Plus root window.
 + */
@@ -2252,7 +2252,7 @@ index c389e46..b9382a5 100644
 +extern MWCLIPRECT cliprects[];
 +extern MWCOORD clipminx;
 +
-+/* the desktop's pattern (GrSetDesktopPattern): the Mac's 50% grey at first */
++/* the desktop's pattern (GrSetDesktopPattern): the Mac's 50% gray at first */
 +unsigned char nx_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 +
 +void
@@ -2487,7 +2487,7 @@ index ee97b9f..8317ba3 100644
 +#if NUGGET
 +/*
 + * Nugget Linux: a black arrow with a 1-pixel white halo (# black, . white):
-+ * crisp on the desktop's 50-percent grey, where a black outline would merge
++ * crisp on the desktop's 50-percent gray, where a black outline would merge
 + * with the dither. Hot spot at the tip.
 + * ...
 + * .#..
@@ -3968,7 +3968,7 @@ index 9e40afe..d4e8661 100644
 +			bars = LISA_BARS_W;
 +			if (right - left < box + 2 * bars)
 +				bars = 0, solid = active;
-+			tx = x + (w - box) / 2;			/* centred in the window */
++			tx = x + (w - box) / 2;			/* centered in the window */
 +			if (tx - bars < left)
 +				tx = left + bars;		/* clear of the close box */
 +			if (tx + box + bars > right)
@@ -4038,7 +4038,7 @@ index 9e40afe..d4e8661 100644
 +		GrFillRect(id, gc, x, sy, w, CYGROW);
 +		GrSetGCForeground(gc, GR_RGB(0, 0, 0));
 +		GrLine(id, gc, gx, sy, gx, sy + CYGROW - 1);
-+		GrRect(id, gc, gx + 6, sy + 3, 7, 6);	/* centred in the box */
++		GrRect(id, gc, gx + 6, sy + 3, 7, 6);	/* centered in the box */
 +		GrRect(id, gc, gx + 4, sy + 1, 5, 5);
 +	}
 +	GrDestroyGC(gc);
@@ -4544,7 +4544,7 @@ index 3455994..aa9d6f9 100644
 +	/*
 +	 * An inverted rectangle on the desktop, over the windows: a drag or
 +	 * resize outline (the window manager's, the file manager's). Drawn as
-+	 * on the Mac, through the desktop's grey pattern (nx_outline).
++	 * on the Mac, through the desktop's gray pattern (nx_outline).
 +	 */
 +	if (id == GR_ROOT_WINDOW_ID) {
 +		GR_GC *gcp = GsFindGC(gc);
@@ -4913,7 +4913,7 @@ index 47260c5..c87f4bd 100644
  	/* Check for VT change every 50 ms: */
  	GdAddTimer(50, CheckVtChange, NULL);
  #endif
-+#if !NUGGET	/* (painted over at once by GsRedrawScreen: the desktop's grey) */
++#if !NUGGET	/* (painted over at once by GsRedrawScreen: the desktop's gray) */
  	psd->FillRect(psd, 0, 0, psd->xvirtres-1, psd->yvirtres-1,
  		GdFindColor(psd, wp->background));
 +#endif
@@ -5617,7 +5617,7 @@ index fae5bfa..f20fce3 100644
 -				if (!(wp->bgpixmapflags & GR_BACKGROUND_TRANS))
 +				if (!(wp->bgpixmapflags & GR_BACKGROUND_TRANS)) {
 +#if NUGGET
-+					/* the Mac desktop's grey */
++					/* the Mac desktop's gray */
 +					if (wp == rootwp && wp->psd->bpp == 1 && (wp->psd->flags & PSF_SCREEN))
 +						GdFillRectGray(wp->psd, wp->x + x, wp->y + y, width, height);
 +					else

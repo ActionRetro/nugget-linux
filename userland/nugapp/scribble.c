@@ -470,13 +470,13 @@ static void oval_into(int x0, int y0, int x1, int y1, int filled)
 }
 
 /*
- * The bucket: the region of the clicked pixel's colour, painted with the
- * pattern. First it's made the other colour (a scanline fill, which marks
+ * The bucket: the region of the clicked pixel's color, painted with the
+ * pattern. First it's made the other color (a scanline fill, which marks
  * where it's been); the pixels that changed from the undo copy are the
  * region, and get the pattern.
  *
  * On the canvas's bytes, a row's address once a row, and 8 pixels at a time
- * where a byte is all one colour: a pixel at a time (each a call, and a
+ * where a byte is all one color: a pixel at a time (each a call, and a
  * multiply for its row), filling a canvas took the 68000 a minute, with
  * nothing else done meanwhile -- not even quitting.
  */
@@ -516,7 +516,7 @@ again:
 			else
 				break;
 		}
-		/* l..r the other colour: the ends' bytes by masks, between whole */
+		/* l..r the other color: the ends' bytes by masks, between whole */
 		{
 			int bl = l >> 3, br = r >> 3;
 			unsigned char ml = 0xff >> (l & 7), mr = 0xff << (7 - (r & 7));
@@ -570,7 +570,7 @@ again:
 	}
 	/*
 	 * A seed that found the stack full: whatever of the region it led to,
-	 * found again -- each pixel of the colour beside one that's changed
+	 * found again -- each pixel of the color beside one that's changed
 	 * (from the undo copy) a seed -- till none's left (a busy region; it
 	 * was left half filled)
 	 */
@@ -1011,7 +1011,7 @@ static void layout(void)
 		pats_y = sizes_y + 3 * 14 + 6;
 }
 
-/* a scroll bar: its track (grey) and thumb (white, framed); n across or
+/* a scroll bar: its track (gray) and thumb (white, framed); n across or
  * down at x, y, for view v of total t from at */
 static void bar_thumb(int n, int t, int v, int at, int *t0, int *t1)
 {

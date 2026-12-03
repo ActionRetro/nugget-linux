@@ -65,7 +65,7 @@ Like the Plus's (floppy/), for a 400K disk:
 
 - `boot.S` (218 bytes): sector 0. Reads sectors 1-32 (stage 2) to
   STAGE2_ADDR ($1E0000) through the I/O board, notes the boot drive (from
-  the ROM's $535) in stage 2's header, jumps. Grey screen if it can't read.
+  the ROM's $535) in stage 2's header, jumps. Gray screen if it can't read.
 - `stage2.c`: clears the screen, "NUGGET LINUX" and a progress bar, reads
   the compressed image (from sector 33) so it ends at HEAP_ADDR ($1C0000),
   unpacks it to KERNEL_ADDR ($1000) with the kernel's zlib, jumps. Text in
@@ -108,7 +108,7 @@ in patches/linux-7.3.5-macplus.patch with the Plus's):
   more than one 400K floppy holds, so the floppy loader needs a disk 2.
 
 Build with the project's own gcc (Debian's ignores -mstrict-align when it
-initialises arrays and structs: odd-address long moves, address errors):
+initializes arrays and structs: odd-address long moves, address errors):
 
     docker run --rm -e LISA=1 -e CROSS=m68k-macplus-uclinux-uclibc- \
       -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
@@ -207,7 +207,7 @@ $1FFEC, bytes 4-5 $AAAA.
   handlers start the machine over: on the real Lisa, from the Selector, a
   loop of TESTING... screens) and shows what happens: a 16-pixel mark at
   the top left a block read; any exception, vertical stripes; a block
-  that won't read, grey with 1-7 black bars (pf.h's error -1..-7: 1 BSY
+  that won't read, gray with 1-7 black bars (pf.h's error -1..-7: 1 BSY
   never dropped, 2 the wrong handshake byte, 3 BSY never came back, 4 the
   drive busy at the start, 5/6 (unused here), 7 a status error).
   `LISA_POKE=secs:addr:word` in boot-linux.lua tested the stripes (ILLEGAL
@@ -265,7 +265,7 @@ showed that MAME didn't:
   it shows anyway, and ints.c reports a storm (200 interrupts at a level
   within one tick) instead of freezing quietly.
 - A white line at the bottom: fbcon's margin (33 rows of 11 = 363 of 364
-  lines) in its margin colour, 0, white on this screen: `fbcon=margin:1`,
+  lines) in its margin color, 0, white on this screen: `fbcon=margin:1`,
   as the Plus has.
 - Space and Backspace did nothing: dirty keyboard contacts (cleaned). The
   key table was right. cops.c now prints codes it doesn't know, and
@@ -434,7 +434,7 @@ ROM finding the ProFile on the next run ("Startup from" menu). Delete it.
 
 Memory a program gets is scattered among the kernel's in the 128 KB
 segments (uClibc's malloc grows its heap by small mmaps), so with RAM where
-it is, a segment can't show one process's memory without its neighbours'.
+it is, a segment can't show one process's memory without its neighbors'.
 So each private mapping (do_mmap_private in mm/nommu.c: a program's data
 and stack, each heap block, a copy of a file) is shown to its process
 through a window: logical segments from $200000 (past the RAM) to the I/O
@@ -556,7 +556,7 @@ power of two: with 160 KB free after swapping the largest block was 16 KB.
 The windows don't care where a mapping starts, so on the Lisa it's
 alloc_pages_run (mm/page_alloc.c): the shortest run of free blocks side by
 side that holds the pages, wherever it is (blocks the buddy allocator
-can't join, neighbours of different parents, still make one), the
+can't join, neighbors of different parents, still make one), the
 watermark checked for the pages wanted (__isolate_free_page's check of a
 whole block refused a 128 KB block for 28 KB).
 
@@ -887,7 +887,7 @@ the TCP connections itself, over the serial port:
   http://host/path` (-i: with the headers), `modem -s 300 speed 9600` (the
   modem starts at 300: AT$SB, then AT&W). $MODEM, $MODEM_BAUD (/dev/ttyS0,
   9600).
-- `test/fakemodem.py`: the firmware's behaviour as its source has it
+- `test/fakemodem.py`: the firmware's behavior as its source has it
   (echo, CRLF results, CONNECT 9600, NO CARRIER (time), +++, NO ANSWER),
   making real TCP connections. `LISA_TEST=test/modem.sh`, then
   `test/modem-run.sh` (a web server of its own on 127.0.0.1:8080): ATI, a
@@ -1110,7 +1110,7 @@ screen's share of RAM taking the rest, so nothing else was eating the CPU.
   as before.
 - binfmt_flat's relocation table read in place after one access_ok (a
   get_user each was a walk of the windows), and the data's mapping not
-  cleared before it's read over (MAP_UNINITIALIZED, honoured only in exec:
+  cleared before it's read over (MAP_UNINITIALIZED, honored only in exec:
   mm/nommu.c), the bss and stack cleared after: busybox true 0.71 to 0.66.
 - Left: ~0.4 s an empty program, spread thin -- vfork ~50 ms, the child up
   to exec ~45, exec ~140, the C library ~40, exit to the parent ~50, the
@@ -1152,7 +1152,7 @@ picture in the desktop).
   written sets the system time and the clock, read gives the clock's; the
   system time from it at boot ("Lisa: clock ..." or "the clock isn't
   set"). `test/rtc.sh`: set, read back, ticking with the system time.
-- (A screenshot shrunk for viewing shows the grey desktop as stripes:
+- (A screenshot shrunk for viewing shows the gray desktop as stripes:
   moire, not the pattern. Read the pixels before chasing it.)
 - NugEdit (54 KB on the ProFile): nugdesk.c's own editor, made an app by
   userland/nugapp/mknugedit.py at build time (mkrootfs.sh), so the two
@@ -1190,7 +1190,7 @@ picture in the desktop).
   and its minimized window's). The Apps menu: the built-in apps, /apps'
   and the ProFile's, by name (pf_apps_scan when the ProFile mounts);
   Settings... in the triangle menu opens the Settings app, whose
-  Wallpaper... opens Wallpaper (nug_launch: NP_LAUNCH), Network... greyed
+  Wallpaper... opens Wallpaper (nug_launch: NP_LAUNCH), Network... grayed
   (the Lisa has none). One way to run a ProFile program: pf_run.
 - An app that ends badly is told of (app_reaped: its pid kept from
   app_gone): killed before it had a window, "couldn't start: there isn't
@@ -1456,7 +1456,7 @@ Ruled out on the way, with tools kept for next time:
   /dev/fb0. No kernel change was needed: any process may map the screen,
   and the MMU windows do it for programs as for the desktop. The SDK then
   draws fills, patterns, frames and bitmaps itself, the same pixels as
-  the desktop's (grey lined up with the screen, a pattern from the fill's
+  the desktop's (gray lined up with the screen, a pattern from the fill's
   corner). Text still goes through the desktop.
 - **Taking it back (scr_touch).** Anything the desktop draws is preceded
   by ptr_hide_r(rect), so the guard lives there. Touching a leased rect
@@ -1497,13 +1497,13 @@ the Lisa's already).
 
 A match-three game in the Games folder (facets.c, 15.5 KB). An 8 x 8
 board; swap two gems side by side (a click on each, or a drag onto the
-neighbour) to line up three or more. They flash and go, those above fall
+neighbor) to line up three or more. They flash and go, those above fall
 a row at a time and new ones come in at the top, and what falls may make
 more: each chain step worth more. A swap that makes nothing is undone,
 with a beep. H (or Hint) flashes a move; with none left, the board is
 shuffled. N deals again, A plays itself (the hint's moves). Seven gems,
 told apart by shape and fill: a solid disc, triangle, cross and ring, a
-grey diamond and octagon, an outlined square, made from shape tests at
+gray diamond and octagon, an outlined square, made from shape tests at
 the start (24 x 16 on the Lisa, 24 x 24 on the Plus). It draws on the
 screen itself (NUG_DIRECT), or through the desktop a step at a time
 (nug_sync).
@@ -1522,7 +1522,7 @@ A dungeon crawl in the Games folder (lisaquest.c, 26 KB, an 8 KB stack).
 Ten levels, each made new: nine rooms in a 3 x 3 grid joined by
 corridors, the stairs in one; the Golden Twiggy on the tenth, kept by a
 dragon. Monsters (rat, bat, snake, goblin, slime, skeleton, orc, ghost,
-troll) by depth; potions, scrolls, gold, weapons and armour (the better
+troll) by depth; potions, scrolls, gold, weapons and armor (the better
 worn at once). Walk into a monster to fight. X explores: the shortest way
 over what's been seen to the nearest unknown, then to the stairs, a step
 at a time, stopping when a monster comes into view. The pictures are 16 x
@@ -1766,7 +1766,7 @@ The oval tool lagged, and a fill inside an oval took the CPU for good
   width, a flood from the middle): 0 of 10806 ovals leak.
 - The fill was a pixel at a time (a call and a row multiply each): the
   whole canvas took the 68000 about a minute, with no events meanwhile.
-  Now on the canvas's bytes (8 at a time where a byte's all one colour),
+  Now on the canvas's bytes (8 at a time where a byte's all one color),
   a row's address once a row, the pattern pass on the rows it touched
   without a divide. A dropped seed (the stack full: a busy region was
   left half filled, before as well) now brings a rescan of the pixels
@@ -1863,7 +1863,7 @@ called through wrappers (lisa_mmu_get and the rest).
   Clint Bellanger (CC-BY 3.0, OpenGameArt), a 16 x 16 tile to a cell,
   twice as wide and its rows to 22. (Two by two at full detail looked
   busy, and made four little doors of a door.) Gold is its chest, 16 x 11
-  as a thing; the potion, scroll, weapon, armour and Twiggy are still
+  as a thing; the potion, scroll, weapon, armor and Twiggy are still
   LisaQuest's own.
 - Cells 32 x 22 (were 16 x 11): the 40 x 20 map no longer fits; the view
   (21 x 12 cells) moves as the hero nears its edge -- the code the Plus's
@@ -1920,11 +1920,11 @@ then File, Edit and the app's own. With the desktop in front: the triangle,
 Nugget (the same menu, without Quit), Apps, Disk, Edit, View.
 - The protocol (nugproto.h): NP_MENUS, all of an app's menus in one
   message (a menu: 0xff, len, title; an item: id, key, flags, len, label;
-  len 0 a line), and NP_MENUITEM, one item's grey or check changed. The
+  len 0 a line), and NP_MENUITEM, one item's gray or check changed. The
   desktop sends NE_MENU, the id, to the window in front.
 - The SDK gives every app File (Close Cmd-W, which the desktop does itself,
   as the close box; Quit, the application menu's, the same for all) and Edit (Undo, Cut, Copy, Paste, Clear,
-  grey until turned on). userland/nugapp/README.md has the calls.
+  gray until turned on). userland/nugapp/README.md has the calls.
 - nugdesk (APPMENUS, the Lisa's): the bar's titles from bar_k[] (the
   desktop's menus, the app's, the switcher), set again by bar_check() in
   the main loop when the app in front or its menus change (and no menu is
@@ -1932,8 +1932,34 @@ Nugget (the same menu, without Quit), Apps, Disk, Edit, View.
   enabled item goes on to the app as a key.
 - Scribble and NugEdit: their menus moved from the strip in their windows
   to the bar (16 pixels more of the window for the picture or the text);
-  each sets what's grey just before it waits. The games have File: New
+  each sets what's gray just before it waits. The games have File: New
   Game (Cmd-N, sent as their N key).
 - The tests that used the strip (paint, canvas, clip, folders, nugedit)
   choose from the bar now, and the window's clicks are 16 higher; all
   pass, and games.
+
+### LisaQuest's inventory and character (2026-12-03, tested in MAME)
+
+LisaQuest has a pack now (12 things; fewer on a smaller screen, as many rows
+as fit): five weapons (dagger to war hammer), four armors, two shields, two
+helms, three rings (strength, warding, mending), four potions (healing,
+strength, vigor, insight) and four scrolls (mapping, teleportation, enchant
+weapon, enchant armor); the better kinds deeper down, now and then a +1.
+The first of each sort found is put on at once; the rest wait in the pack.
+- Its menus: File (New Game, About LisaQuest...: the credits and the keys),
+  and Hero (Inventory... Cmd-I, Character... Cmd-L, Drink, Read, Rest,
+  Explore Cmd-E, Go Down Cmd-D), grayed as they can't be done.
+- The Inventory, the Character and About are modal dialogs over the map, as
+  the Mac's: a double border, round buttons, the default ringed (Return),
+  Escape to close. The inventory: a row picked (arrows, a click; a double
+  click uses it), Wield/Wear/Put On/Take Off (no turn), Drink/Read (a
+  turn: back to the map), Drop; what it does and the hero's attack and
+  defense under it. Closed, only the cells under it are drawn again.
+- With NUG_DIRECT fills reach the screen at once and text comes after,
+  through the desktop: so a picked row is filled black, then its text white,
+  never a fill over text (an invert would land under the text).
+- test/questui.sh: the inventory, a cap taken off, the character, the Hero
+  menu, About.
+- American spellings everywhere in the project now (the user's wish):
+  gray, color, center, armor, defense... (only our own lines in the
+  patches, and the same in src/linux and desktop/microwindows).

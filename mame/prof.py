@@ -1,4 +1,4 @@
-"""Summarise mame/pcprof.txt against System.map-mame.
+"""Summarize mame/pcprof.txt against System.map-mame.
   prof.py [N]            flat profile, top N functions
   prof.py callers FUNC   for samples in FUNC: first kernel-text return addresses on the stack"""
 import bisect, collections, sys
