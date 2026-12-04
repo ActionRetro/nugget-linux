@@ -146,7 +146,7 @@ int nug_text_w(int font, const char *s, int n);
 #define NUG_FILE	0
 #define NUG_EDIT	1
 enum { NUG_MCLOSE = 0x7ff0, NUG_MQUIT, NUG_MUNDO, NUG_MCUT, NUG_MCOPY, NUG_MPASTE,
-       NUG_MCLEAR, NUG_MSELALL };	/* (the standard items' ids) */
+       NUG_MCLEAR, NUG_MSELALL, NUG_MHELP, NUG_MABOUT };	/* (the standard items' ids) */
 int nug_menu(const char *title);	/* a menu of yours, after Edit: its number */
 void nug_item(int menu, const char *label, int id, char key);
 void nug_item_enable(int id, int on);	/* (on by default; the standard Edit ones off) */
@@ -155,12 +155,44 @@ void nug_item_check(int id, int on);	/* a check mark by it, or not */
  * that already does it with a key ("N" for New Game) needs no more */
 void nug_item_keys(int menu, const char *label, char key, const char *sends);
 
+/*
+ * Help: a Help menu, the bar's last, with "NAME Help...": chosen, the SDK
+ * opens a window of its own, titled "NAME Help", with text in it (lines
+ * apart at '\n'; the first, bold, a heading) and an OK button, and closes
+ * it again (OK, Return, Escape, its close box) -- its events never reach
+ * you. You get NUG_MENU with NUG_MHELP as it opens (a game pauses). text
+ * is kept, not copied: a string that stays.
+ */
+void nug_help(const char *name, const char *text);
+
+/*
+ * About: the application menu's first item (the desktop's: "About NAME...")
+ * opens a box of the SDK's, as Help's, with text (its first line a bold
+ * heading: the name). Without nug_about: the name, and "An app for Nugget
+ * Linux." You get NUG_MENU with NUG_MABOUT as it opens.
+ */
+void nug_about(const char *text);
+
 /* the next event: 1, or 0 when timeout_ms (-1: forever) passed first, or
  * -1 when the desktop's gone (quit then) */
 int nug_event(struct nug_event *e, int timeout_ms);
 /* 1: another event's already waiting (a drag can be passed over for the
  * next one: a slow app keeps up with the pointer) */
 int nug_queued(void);
+
+/*
+ * The mouse read here, not through the desktop (a game in play, its
+ * window NUG_DIRECT and NUG_NOPOINTER): no desktop woken for each report,
+ * the moves as they come (~46 a second on the Lisa). Asked for: given
+ * while the window is in front, leased and the pointer over it; the same
+ * NUG_MOVE (or NUG_DRAG), NUG_DOWN and NUG_UP come, kept inside the
+ * window. nug_capture(win, 0) gives it back, the pointer where it got to.
+ * Taken back by the desktop when the window isn't so any more (another in
+ * front, a menu's Command-key's window...): nug_captured says. Not on the
+ * Plus (refused there: the moves come from the desktop as before).
+ */
+void nug_capture(int win, int on);
+int nug_captured(int win);	/* 1: the mouse is read here now */
 
 /* the keys held that change others (the Lisa's console says), as bits:
  * Shift, Command, and the two Options apart (a game's keys to hold) */

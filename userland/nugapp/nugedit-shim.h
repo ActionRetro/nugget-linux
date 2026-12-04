@@ -104,6 +104,7 @@ static struct rect w_content(struct win *w) { return R(0, 0, w->w, w->h); }
 static void ptr_hide_r(struct rect r) { }
 static void place(struct win *w) { }
 static void center(struct win *w) { }
+static void center_new(struct win *w) { }
 static void refresh_vol(int v) { }
 
 static long long now_ms(void)

@@ -32,6 +32,7 @@ static unsigned char used[NP_MAXWIN + 1];
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
+static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
 static unsigned char *scr;		/* (mapped at the first lease) */
 static int scr_stride;
 
@@ -56,6 +57,13 @@ static const unsigned short arrow_mask[16] = {
 static int p_win, p_x, p_y;		/* (the window it's over, where: its terms) */
 static int p_drawn, p_bx, p_sy;		/* (drawn: from byte p_bx, row p_sy) */
 static int p_dirty, p_wait;		/* (the desktop to draw for us: not yet) */
+/* (text and scrolls sent, not yet drawn: see pend_note) */
+#define NPEND	16
+static struct { short win, x0, y0, x1, y1; } tpend[NPEND];
+static int ntpend, tpend_full;		/* (full: more than NPEND, any fill waits) */
+static unsigned tseq, tseq_sent;
+static int t6_out;
+static void pend_clear(void);
 static unsigned char p_under[16][3], p_m[16][3];
 
 static void ptr_off(void)
@@ -181,6 +189,8 @@ static struct nm_item {
 	char sends[4];			/* (nug_item_keys: chosen, these come as typed) */
 } nm_items[NM_ITEMS];
 static int nm_n, nm_dirty, nm_sent;
+static int help_menu = -1;		/* (nug_help's Help menu) */
+static char about_name[32];		/* (the app's name: the desktop's, with About) */
 static void msg(int op, int win, const short *f, int nf, const void *data, int len);
 
 static struct nm_item *nm_find(int id)
@@ -296,10 +306,14 @@ static void nm_defaults(void)
 static void nm_send(void)
 {
 	static unsigned char b[1024];
-	int m, pass, i, n = 0;
+	int m, pass, i, n = 0, k;
 
-	for (m = 0; m < nm_menus; m++) {
-		int tl = strlen(nm_title[m]);
+	for (k = 0; k < nm_menus; k++) {
+		int tl;
+
+		/* (Help, nug_help's, the last) */
+		m = help_menu < 0 || k < help_menu ? k : k < nm_menus - 1 ? k + 1 : help_menu;
+		tl = strlen(nm_title[m]);
 
 		if (n + 2 + tl > (int)sizeof(b))
 			break;
@@ -424,6 +438,12 @@ static int parse(struct nug_event *e)
 
 		e->type = NUG_MENU;
 		e->x = field(in, 0);
+		if (e->x == NPM_ABOUT && len > 6) {	/* (About: the app's name, the desktop's) */
+			int n = len - 6 < (int)sizeof(about_name) - 1 ? len - 6 : (int)sizeof(about_name) - 1;
+
+			memcpy(about_name, in + 6, n);
+			about_name[n] = 0;
+		}
 		if (it && it->sends[0]) {	/* (nug_item_keys's: as typed) */
 			e->type = NUG_KEY;
 			e->n = strlen(it->sends);
@@ -492,6 +512,12 @@ static int parse(struct nug_event *e)
 			if (p_wait)
 				p_wait--;
 		}
+		if (e->x == 6) {		/* (ours: the text sent then's drawn) */
+			e->type = -1;
+			t6_out = 0;
+			if (tseq_sent == tseq)
+				pend_clear();
+		}
 		if (e->x == 5) {		/* (ours: a lease's start, see NE_DIRECT) */
 			int w;
 
@@ -506,6 +532,10 @@ static int parse(struct nug_event *e)
 					p_y = dr[w].py;
 				}
 		}
+		break;
+	case NE_CAPTURE:
+		e->type = -1;			/* (the SDK's own) */
+		cap_answer(e->win, field(in, 0), field(in, 1), field(in, 2));
 		break;
 	case NE_DIRECT:
 		e->type = -1;			/* (the SDK's own) */
@@ -568,15 +598,312 @@ static int parse(struct nug_event *e)
 	return 1;
 }
 
+/*
+ * Reading the desktop's messages: nb, without waiting. A look for events
+ * without a wait was a poll and then a read, two system calls, each turn
+ * of a game's loop; now the pipe's left non-blocking while the looks go
+ * on (one fcntl when it changes, not each time) and the read alone looks.
+ */
+static int nb_on;
+
+static int rd(int nb)
+{
+	int n;
+
+	if (nb != nb_on) {
+		fcntl(NP_FROM, F_SETFL, nb ? O_NONBLOCK : 0);
+		nb_on = nb;
+	}
+	n = read(NP_FROM, in + nin, NP_MAX - nin);
+	if (n < 0 && errno == EAGAIN)
+		return -2;			/* (nothing there) */
+	return n;
+}
+
+/*
+ * The mouse read here (nug_capture): its PS/2 packets (mousedev's: the
+ * button, dx, dy up), moved as the desktop moves its pointer (one for
+ * one), kept inside the window; made the events the desktop would send,
+ * a few at a time in cap_q (a button's change first where it was, then
+ * the moves after it as one).
+ */
+static int cap_fd = -1, cap_win, cap_want, cap_x, cap_y, cap_b, cap_n, cap_moved;
+static unsigned char cap_pk[3];
+static struct nug_event cap_q[6];
+static int cap_qn;
+
+static void cap_push(int type)
+{
+	struct nug_event *q;
+
+	if (type == NUG_MOVE || type == NUG_DRAG) {	/* (one move: the last) */
+		if (cap_qn && (cap_q[cap_qn - 1].type == NUG_MOVE || cap_q[cap_qn - 1].type == NUG_DRAG)) {
+			cap_q[cap_qn - 1].x = cap_x, cap_q[cap_qn - 1].y = cap_y;
+			return;
+		}
+	}
+	if (cap_qn == (int)(sizeof(cap_q) / sizeof(cap_q[0])))
+		return;
+	q = &cap_q[cap_qn++];
+	memset(q, 0, sizeof(*q));
+	q->type = type;
+	q->win = cap_win;
+	q->x = cap_x, q->y = cap_y;
+	q->clicks = type == NUG_DOWN;
+}
+
+static void cap_read(void)
+{
+	unsigned char b[48];
+	int n, i;
+
+	if (!cap_win || cap_fd < 0)
+		return;
+	while ((n = read(cap_fd, b, sizeof(b))) > 0) {
+		for (i = 0; i < n; i++) {
+			if (cap_n == 0 && !(b[i] & 8))
+				continue;	/* (not a packet's start) */
+			cap_pk[cap_n++] = b[i];
+			if (cap_n < 3)
+				continue;
+			cap_n = 0;
+			if ((cap_pk[0] & 1) != cap_b) {
+				if (cap_moved)
+					cap_push(cap_b ? NUG_DRAG : NUG_MOVE);
+				cap_moved = 0;
+				cap_b = cap_pk[0] & 1;
+				cap_push(cap_b ? NUG_DOWN : NUG_UP);
+			}
+			cap_x += (signed char)cap_pk[1];
+			cap_y -= (signed char)cap_pk[2];
+			if (cap_x < 0)
+				cap_x = 0;
+			if (cap_x >= dr[cap_win].w)
+				cap_x = dr[cap_win].w - 1;
+			if (cap_y < 0)
+				cap_y = 0;
+			if (cap_y >= dr[cap_win].h)
+				cap_y = dr[cap_win].h - 1;
+			cap_moved = 1;
+		}
+		if (n < (int)sizeof(b))
+			break;
+	}
+	if (cap_moved)
+		cap_push(cap_b ? NUG_DRAG : NUG_MOVE);
+	cap_moved = 0;
+}
+
+static void cap_send(int win, int on)
+{
+	short f[3] = { on, cap_x, cap_y };
+
+	msg(NP_CAPTURE, win, f, on ? 1 : 3, NULL, 0);
+	nug_show();
+}
+
+void nug_capture(int win, int on)
+{
+	if (on) {
+		if (cap_win == win || !nug_direct(win))
+			return;
+		if (cap_fd < 0)
+			cap_fd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
+		if (cap_fd < 0)
+			return;
+		cap_want = win;
+		cap_send(win, 1);
+		return;
+	}
+	cap_want = 0;
+	if (cap_win == win) {
+		cap_send(win, 0);
+		cap_win = 0;
+		cap_qn = 0;
+	}
+}
+
+int nug_captured(int win) { return win && cap_win == win; }
+
+/* NE_CAPTURE: given (from x, y), or not, or taken back */
+static void cap_answer(int win, int on, int x, int y)
+{
+	unsigned char b[48];
+
+	if (!on) {
+		if (cap_win == win)
+			cap_win = 0, cap_qn = 0;
+		return;
+	}
+	if (cap_want != win) {		/* (not wanted by now: back at once) */
+		cap_x = x, cap_y = y;
+		cap_send(win, 0);
+		return;
+	}
+	while (read(cap_fd, b, sizeof(b)) > 0)	/* (the reports before it) */
+		;
+	cap_win = win;
+	cap_x = x, cap_y = y;
+	cap_b = cap_n = cap_moved = cap_qn = 0;
+}
+
 /* 1: another event's waiting (a whole message here, or more to read): a
  * drag can be passed over for the next, as a slow app keeps up */
 int nug_queued(void)
 {
-	struct pollfd p = { NP_FROM, POLLIN, 0 };
+	int n;
 
 	if (nin >= 4 && nin >= (in[0] << 8 | in[1]))
 		return 1;
-	return poll(&p, 1, 0) > 0;
+	if (cap_qn)
+		return 1;
+	if (nin >= NP_MAX)
+		return 0;
+	n = rd(1);			/* (what's there, read now: kept) */
+	if (n > 0)
+		nin += n;
+	else if (n == 0)
+		gone = 1;
+	return n > 0;
+}
+
+/* ---- Help and About: nug_help's menu, and a window of ours for each ---- */
+
+static const char *help_text, *about_text;
+static char help_name[40], about_dflt[80];
+static const char *info_text;		/* (the one open: help's, or about's) */
+static int help_win, help_w, help_h, help_bx, help_by;
+#define HELP_BW	64
+
+void nug_help(const char *name, const char *text)
+{
+	char l[40];
+
+	help_text = text;
+	strncpy(help_name, name, 30);
+	help_name[30] = 0;
+	if (help_menu < 0)
+		help_menu = nug_menu("Help");
+	strcpy(l, help_name);
+	strcat(l, " Help...");
+	nug_item(help_menu, l, NUG_MHELP, 0);
+}
+
+void nug_about(const char *text) { about_text = text; }
+
+static void help_draw(void)
+{
+	const char *p = info_text, *q;
+	int fh = nug_font_h(NUG_SYSTEM), y = 12, first = 1;
+
+	nug_fill(help_win, 0, 0, help_w, help_h, NUG_WHITE);
+	for (; *p; p = *q ? q + 1 : q, first = 0) {
+		q = strchr(p, '\n');
+		if (!q)
+			q = p + strlen(p);
+		nug_text(help_win, 16, y, NUG_SYSTEM, NUG_TEXT_BLACK, p, q - p);
+		if (first)		/* (the heading: bold) */
+			nug_text(help_win, 17, y, NUG_SYSTEM, NUG_TEXT_BLACK, p, q - p);
+		y += q == p ? fh / 2 + 1 : fh + 2;	/* (an empty line: half) */
+		if (first)
+			y += fh / 2;
+	}
+	/* OK, the default: ringed */
+	nug_frame(help_win, help_bx, help_by, help_bx + HELP_BW, help_by + fh + 8);
+	nug_frame(help_win, help_bx - 4, help_by - 3, help_bx + HELP_BW + 4, help_by + fh + 11);
+	nug_frame(help_win, help_bx - 3, help_by - 2, help_bx + HELP_BW + 3, help_by + fh + 10);
+	nug_text(help_win, help_bx + (HELP_BW - nug_text_w(NUG_SYSTEM, "OK", 2)) / 2, help_by + 4,
+		 NUG_SYSTEM, NUG_TEXT_BLACK, "OK", 2);
+}
+
+static void help_close(void)
+{
+	nug_close(help_win);
+	help_win = 0;
+}
+
+/* the window, sized to the text; drawn when the desktop exposes it (once:
+ * drawn here too, it came twice) */
+static void info_open(const char *title, const char *text)
+{
+	const char *p, *q;
+	int fh = nug_font_h(NUG_SYSTEM), w = 200, h = 12 + fh / 2, t;
+
+	if (help_win)
+		help_close();
+	if (!text)
+		return;
+	info_text = text;
+	for (p = text; *p; p = *q ? q + 1 : q) {
+		q = strchr(p, '\n');
+		if (!q)
+			q = p + strlen(p);
+		if ((t = nug_text_w(NUG_SYSTEM, p, q - p) + 1) > w)
+			w = t;
+		h += q == p ? fh / 2 + 1 : fh + 2;
+	}
+	help_w = w + 32;
+	help_bx = help_w - 16 - HELP_BW;
+	help_by = h + 10;
+	help_h = help_by + fh + 8 + 14;
+	if ((help_win = nug_window(help_w, help_h, NUG_REDRAWS, title)) < 0)
+		help_win = 0;
+}
+
+static void help_open(void)
+{
+	char title[48];
+
+	strcpy(title, help_name);
+	strcat(title, " Help");
+	info_open(title, help_text);
+}
+
+static void about_open(void)
+{
+	char title[48] = "About ";
+
+	strcat(title, about_name);
+	if (!about_text) {
+		strcpy(about_dflt, about_name);
+		strcat(about_dflt, "\nAn app for Nugget Linux.");
+	}
+	info_open(title, about_text ? about_text : about_dflt);
+}
+
+/* 1: the window's (taken care of here, not the app's) */
+static int help_event(struct nug_event *e)
+{
+	if (e->type == NUG_MENU) {
+		if (e->x == NUG_MHELP)
+			help_open();	/* (and the app's: a game pauses) */
+		else if (e->x == NUG_MABOUT)
+			about_open();
+		return 0;
+	}
+	if (!help_win || e->win != help_win)
+		return 0;
+	switch (e->type) {
+	case NUG_EXPOSE:
+		nug_clip(help_win, e->x, e->y, e->x1, e->y1);
+		help_draw();
+		nug_clip_off();
+		break;
+	case NUG_DOWN:
+		if (e->x >= help_bx && e->x < help_bx + HELP_BW && e->y >= help_by &&
+		    e->y < help_by + nug_font_h(NUG_SYSTEM) + 8)
+			help_close();
+		break;
+	case NUG_KEY:
+		if (e->n >= 1 && (e->key[0] == '\r' || e->key[0] == '\n' || e->key[0] == ' ' ||
+				  (e->key[0] == 033 && e->n == 1)))
+			help_close();
+		break;
+	case NUG_CLOSED:
+		help_win = 0;
+		break;
+	}
+	return 1;
 }
 
 int nug_event(struct nug_event *e, int timeout_ms)
@@ -585,8 +912,20 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		int n;
 
 		while (parse(e))
-			if (e->type >= 0)
+			if (e->type >= 0 && !help_event(e))
 				return 1;
+		if (cap_qn) {			/* (the mouse, read here: nug_capture) */
+			*e = cap_q[0];
+			memmove(cap_q, cap_q + 1, --cap_qn * sizeof(cap_q[0]));
+			return 1;
+		}
+		if ((ntpend || tpend_full) && !t6_out) {	/* (the text pending: told when drawn) */
+			short f6[1] = { 6 };
+
+			msg(NP_SYNC, 0, f6, 1, NULL, 0);
+			t6_out = 1;
+			tseq_sent = tseq;
+		}
 		if (p_dirty) {			/* (told when the desktop's drawn it) */
 			short f[1] = { 3 };
 
@@ -602,18 +941,44 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		 * is another system call each time; with one, poll: lighter than
 		 * select. A round trip on the Lisa: 42 ms through select, 37
 		 * through poll, 33 through a read alone, lisa/test/rtt.sh) */
-		if (timeout_ms >= 0) {
-			struct pollfd p = { NP_FROM, POLLIN, 0 };
+		if (timeout_ms == 0) {		/* (a look: the read alone) */
+			cap_read();
+			if (cap_qn)
+				continue;
+			n = rd(1);
+			if (n == -2) {
+				e->type = NUG_NONE;
+				return 0;
+			}
+			if (n < 0 && errno == EINTR)
+				continue;
+			if (n <= 0) {
+				gone = 1;
+				return -1;
+			}
+			nin += n;
+			continue;
+		}
+		if (timeout_ms > 0 || cap_win) {	/* (the mouse too, when it's ours) */
+			struct pollfd p[2] = { { NP_FROM, POLLIN, 0 }, { cap_fd, POLLIN, 0 } };
 
-			n = poll(&p, 1, timeout_ms);
+			n = poll(p, cap_win ? 2 : 1, timeout_ms);
 			if (n < 0 && errno == EINTR)
 				continue;
 			if (n == 0) {
 				e->type = NUG_NONE;
 				return 0;
 			}
+			if (cap_win && (p[1].revents & POLLIN)) {
+				cap_read();
+				if (!(p[0].revents & POLLIN))
+					continue;
+			}
 		}
-		n = read(NP_FROM, in + nin, NP_MAX - nin);
+		/* (after a poll's yes, as the pipe is: something's there) */
+		n = rd(timeout_ms > 0 || cap_win ? nb_on : 0);
+		if (n == -2)			/* (nothing after all) */
+			continue;
 		if (n <= 0 && !(n < 0 && errno == EINTR)) {
 			gone = 1;
 			return -1;
@@ -663,12 +1028,47 @@ int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx)
 		}
 		if (gone || nin == NP_MAX)
 			return -1;
-		n = read(NP_FROM, in + nin, NP_MAX - nin);
+		n = rd(0);
 		if (n < 0 && errno == EINTR)
 			continue;
 		if (n <= 0) {
 			gone = 1;
 			return -1;
+		}
+		nin += n;
+	}
+}
+
+/* NE_DONE code: waited for, the others meanwhile kept, in order */
+static void wait_done(int code)
+{
+	for (;;) {
+		int p = 0, n;
+
+		while (p + 4 <= nin) {
+			int len = in[p] << 8 | in[p + 1];
+
+			if (len < 4 || len > NP_MAX) {
+				nin = 0;
+				return;
+			}
+			if (p + len > nin)
+				break;
+			if (in[p + 2] == NE_DONE && len >= 6 && (in[p + 4] << 8 | in[p + 5]) == code) {
+				memmove(in + p, in + p + len, nin - p - len);
+				nin -= len;
+				return;
+			}
+			p += len;
+		}
+		if (gone || nin == NP_MAX)
+			return;
+		n = rd(0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			gone = 1;
+			return;
 		}
 		nin += n;
 	}
@@ -681,36 +1081,7 @@ void nug_room(void)
 	msg(NP_ROOM, 0, NULL, 0, NULL, 0);
 	msg(NP_SYNC, 0, f, 1, NULL, 0);	/* (NE_DONE 4 once it's done) */
 	nug_show();
-	for (;;) {			/* (the others meanwhile kept, in order) */
-		int p = 0, n;
-
-		while (p + 4 <= nin) {
-			int len = in[p] << 8 | in[p + 1];
-
-			if (len < 4 || len > NP_MAX) {
-				nin = 0;
-				return;
-			}
-			if (p + len > nin)
-				break;
-			if (in[p + 2] == NE_DONE && len >= 6 && (in[p + 4] << 8 | in[p + 5]) == 4) {
-				memmove(in + p, in + p + len, nin - p - len);
-				nin -= len;
-				return;
-			}
-			p += len;
-		}
-		if (gone || nin == NP_MAX)
-			return;
-		n = read(NP_FROM, in + nin, NP_MAX - nin);
-		if (n < 0 && errno == EINTR)
-			continue;
-		if (n <= 0) {
-			gone = 1;
-			return;
-		}
-		nin += n;
-	}
+	wait_done(4);
 }
 
 int nug_init(void)
@@ -734,7 +1105,7 @@ int nug_init(void)
 
 		if (parse(&e))
 			continue;
-		n = read(NP_FROM, in + nin, NP_MAX - nin);
+		n = rd(0);
 		if (n <= 0)
 			return -1;
 		nin += n;
@@ -806,6 +1177,53 @@ static int outside(int win, int x0, int y0, int x1, int y1)
 }
 
 /* (a fill cut to the clip: 0 if nothing's left) */
+/*
+ * Leased, fills and bitmaps go to the screen at once, while text and
+ * scrolls go through the desktop, a moment later: a fill over text not yet
+ * drawn went first, and the text landed on top of what replaced it (two
+ * button labels on one button). So what's sent is noted till the desktop
+ * says it's drawn (NP_SYNC 6, sent as nug_event waits), and a fill over any
+ * of it first waits for that (NP_SYNC 7: a round trip, only then).
+ */
+
+static void pend_note(int win, int x0, int y0, int x1, int y1)
+{
+	if (!nug_direct(win))
+		return;
+	tseq++;
+	if (ntpend == NPEND) {
+		tpend_full = 1;
+		return;
+	}
+	tpend[ntpend].win = win;
+	tpend[ntpend].x0 = x0, tpend[ntpend].y0 = y0;
+	tpend[ntpend].x1 = x1, tpend[ntpend].y1 = y1;
+	ntpend++;
+}
+
+static void pend_clear(void)
+{
+	ntpend = 0;
+	tpend_full = 0;
+}
+
+/* a direct drawing at x0, y0 to x1, y1: after what's pending under it */
+static void pend_wait(int win, int x0, int y0, int x1, int y1)
+{
+	int i, hit = tpend_full;
+	short f[1] = { 7 };
+
+	for (i = 0; i < ntpend && !hit; i++)
+		hit = tpend[i].win == win && x0 < tpend[i].x1 && tpend[i].x0 < x1 &&
+		      y0 < tpend[i].y1 && tpend[i].y0 < y1;
+	if (!hit)
+		return;
+	msg(NP_SYNC, 0, f, 1, NULL, 0);
+	nug_show();
+	wait_done(7);
+	pend_clear();
+}
+
 static int cut(int win, int *x0, int *y0, int *x1, int *y1)
 {
 	if (clip_on && win == cwin) {
@@ -882,6 +1300,7 @@ void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
 	if (nug_direct(win)) {
+		pend_wait(win, x0, y0, x1, y1);
 		if (scr_cut(win, &x0, &y0, &x1, &y1))
 			scr_fill(x0, y0, x1, y1, pat, NULL, 0, 0);
 		return;
@@ -903,6 +1322,7 @@ void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char p
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
 	if (nug_direct(win)) {		/* (its corner where it was: the screen's) */
+		pend_wait(win, x0, y0, x1, y1);
 		int px = ox + dr[win].x, py = oy + dr[win].y;
 
 		if (scr_cut(win, &x0, &y0, &x1, &y1))
@@ -932,6 +1352,7 @@ void nug_frame(int win, int x0, int y0, int x1, int y1)
 	if (x0 >= x1 || y0 >= y1 || outside(win, x0, y0, x1, y1))
 		return;
 	if (nug_direct(win)) {		/* (as the desktop: four lines) */
+		pend_wait(win, x0, y0, x1, y1);
 		int s0, s1, s2, s3;
 
 		s0 = x0, s1 = y0, s2 = x1, s3 = y0 + 1;
@@ -960,6 +1381,7 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 	if (clip_on && outside(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font)))
 		return;
 	ptr_desk(win);
+	pend_note(win, x, y, x + nug_text_w(font, s, n), y + nug_font_h(font));
 	msg(NP_TEXT, win, f, 4, s, n);
 }
 
@@ -971,6 +1393,7 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
 	if (nug_direct(win)) {		/* (a word of 16 at a time, cut to the window) */
+		pend_wait(win, x, y, x + w, y + h);
 		int r, c;
 
 		ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
@@ -1077,6 +1500,7 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 	short f[6] = { x0, y0, x1, y1, dx, dy };
 
 	ptr_desk(win);
+	pend_note(win, x0, y0, x1, y1);
 	msg(NP_SCROLL, win, f, 6, NULL, 0);
 }
 

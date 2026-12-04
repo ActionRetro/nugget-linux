@@ -1,8 +1,9 @@
+cascade
 wait 15000
-move 109 8
+move 56 8
 down
-move 113 20
-move 113 27
+move 60 20
+move 60 27
 wait 1500
 up
 wait 40000

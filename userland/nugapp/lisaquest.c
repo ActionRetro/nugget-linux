@@ -11,16 +11,19 @@
  *   arrows, W A S D, h j k l (and y u b n, the diagonals), or the number
  *   pad's 8 4 6 2 (7 9 1 3; 5 rests): move or fight
  *   a click: a step toward it (on yourself: rest, or down the stairs)
- *   . or space: rest a turn          > (or Return): down the stairs
+ *   . or space: rest a turn          Return/Enter (or >): down the stairs
  *   i: the inventory (what you carry: wield, wear, drink, read, drop)
  *   c: the character (level, experience, health, attack, defense, gear)
  *   q: drink a potion, r: read a scroll (the inventory, at the first)
  *   x: explore (walks on by itself to what you haven't seen, then to the
  *      stairs; stops when a monster comes into view; a key stops it)
  *   N: a new game
- * The menu bar's Hero menu has them too, and File's About the credits.
- * The inventory, the character and About are dialogs over the map, as the
- * Mac's: play waits while one's open.
+ * The menu bar's Hero menu has them too; the application menu's About,
+ * the credits. Taking the stairs shows the level cleared first: how much of
+ * the floor was explored, the enemies defeated, the things found (a bonus,
+ * experience and gold, for each at 100%), what the floor gave. The
+ * inventory, the character and the level cleared are dialogs over the map,
+ * as the Mac's: play waits while one's open.
  *
  * A cell is 32 by 22 on the Lisa (its pixels are tall: square, so). The
  * hero and the monsters are 32 x 32 characters (the Doomsphere set, CC0),
@@ -207,26 +210,27 @@ static int ink(int p, int r, int c)	/* a thing's 16 x 16 */
 /* a mask: the picture's ink, and a pixel round it (w 16 or 32 wide, h rows) */
 static void make_mask(const unsigned short *pc, unsigned short *mk, int words, int h)
 {
-	int r, c, i, j, w = words * 16;
+	/* (a row at once, as a long: its ink spread a pixel left and right,
+	 * then each row the rows above and below it too -- a pixel at a time,
+	 * nine looks each, it was most of the wait before the window opened) */
+	unsigned long wide[QA_MH], top = words == 2 ? 0xffffffffUL : 0xffff0000UL;
+	int r;
 
-	for (r = 0; r < h; r++)
-		for (i = 0; i < words; i++)
-			mk[r * words + i] = 0;
-	for (r = 0; r < h; r++)
-		for (c = 0; c < w; c++) {
-			int near = 0;
+	for (r = 0; r < h; r++) {
+		unsigned long v = words == 2 ? (unsigned long)pc[r * 2] << 16 | pc[r * 2 + 1] :
+					       (unsigned long)pc[r] << 16;
 
-			for (i = -1; i <= 1 && !near; i++)
-				for (j = -1; j <= 1 && !near; j++) {
-					int rr = r + i, cc = c + j;
+		wide[r] = (v | v << 1 | v >> 1) & top;
+	}
+	for (r = 0; r < h; r++) {
+		unsigned long m = wide[r] | (r ? wide[r - 1] : 0) | (r + 1 < h ? wide[r + 1] : 0);
 
-					if (rr >= 0 && rr < h && cc >= 0 && cc < w &&
-					    (pc[rr * words + cc / 16] & (0x8000 >> (cc & 15))))
-						near = 1;
-				}
-			if (near)
-				mk[r * words + c / 16] |= 0x8000 >> (c & 15);
-		}
+		if (words == 2) {
+			mk[r * 2] = m >> 16;
+			mk[r * 2 + 1] = m;
+		} else
+			mk[r] = m >> 16;
+	}
 }
 
 /*
@@ -302,7 +306,8 @@ static int nmons;
 enum { I_NONE, I_POTION, I_SCROLL, I_WEAPON, I_ARMOR, I_SHIELD, I_HELM, I_RING, I_GOLD,
        I_TWIGGY };
 #define MAXITEM	16
-static struct item { int t, x, y, v, plus; } items[MAXITEM];	/* (v: its kind; gold's sum) */
+static struct item { int t, x, y, v, plus, orig; } items[MAXITEM];	/* (v: its kind; gold's sum;
+							 * orig: the level's own, not dropped) */
 static int nitems;
 
 /* the gear, each kind's bonus (to attack, or to defense), and the depth
@@ -344,6 +349,9 @@ static int npack, pack_max = PACK;
 
 /* the hero */
 static int hx, hy, hp, maxhp, lvl, xp, gold, depth, deepest, might, turns, kills;
+/* this level's: its monsters and things at the start, those killed and
+ * found, the experience and gold when it began (the level-clear screen) */
+static int lv_mons, lv_items, lv_kills, lv_found, lv_xp0, lv_gold0;
 static int dead, won;
 
 static int rnd(int n) { return n > 0 ? rand() % n : 0; }
@@ -474,6 +482,7 @@ static void add_item(int t, int v, int r)
 	items[nitems].t = t;
 	items[nitems].v = v;
 	items[nitems].plus = 0;
+	items[nitems].orig = 1;
 	free_spot(r, &items[nitems].x, &items[nitems].y);
 	nitems++;
 }
@@ -579,6 +588,16 @@ static void make_level(void)
 				items[nitems - 1].plus = 1 + rnd(1 + depth / 4);
 		}
 	}
+}
+
+/* (make_level's last: the level's own counts) */
+static void level_counts(void)
+{
+	lv_mons = nmons;
+	lv_items = nitems;
+	lv_kills = lv_found = 0;
+	lv_xp0 = xp;
+	lv_gold0 = gold;
 }
 
 /* what the hero sees: the room he's in, lit, and what's next to him */
@@ -915,6 +934,7 @@ static void new_game(void)
 	pack[0].n = 1;
 	dead = won = 0;
 	make_level();
+	level_counts();
 	look();
 	say("You enter the dungeon. Find the Golden Twiggy, ten levels down. (i, c: you)",
 	    NULL, NULL);
@@ -960,6 +980,7 @@ static void fight(struct mon *m)
 	}
 	say("You kill the ", k->name, "!");
 	kills++;
+	lv_kills++;
 	gain(k->xp);
 }
 
@@ -1006,6 +1027,8 @@ static void pick_up(void)
 			say("You find a ", n, " (i: your inventory).");
 		break;
 	}
+	if (it->orig)
+		lv_found++;
 	it->t = I_NONE;
 }
 
@@ -1097,21 +1120,30 @@ static void step_to(int dx, int dy)
 	hx = nx, hy = ny;
 	msg[0] = 0;
 	if (map[hy][hx] == T_STAIRS)
-		say("Stairs down (> to take them).", NULL, NULL);
+		say("Stairs down (Return/Enter to take them).", NULL, NULL);
 	pick_up();
 	turn();
 }
 
+static int dlg_open_clear(void);
+
+/* the stairs: first the level-clear screen (go_down when it's closed) */
 static void descend(void)
 {
 	if (dead || won || map[hy][hx] != T_STAIRS) {
 		say("There are no stairs here.", NULL, NULL);
 		return;
 	}
+	dlg_open_clear();
+}
+
+static void go_down(void)
+{
 	depth++;
 	if (depth > deepest)
 		deepest = depth;
 	make_level();
+	level_counts();
 	look();
 	say(depth == DEEPEST ? "The air is hot here. Something guards the Twiggy." :
 	    "You go down the stairs.", NULL, NULL);
@@ -1233,6 +1265,7 @@ static int drop(int i)
 	items[j].t = pack[i].t;
 	items[j].v = pack[i].v;
 	items[j].plus = pack[i].plus;
+	items[j].orig = 0;
 	items[j].x = hx;
 	items[j].y = hy;
 	name_of(pack[i].t, pack[i].v, pack[i].plus, 1, n);
@@ -1320,7 +1353,7 @@ static void explore(void)
  * the desktop after: so a row picked is drawn black, then its text white
  * -- never a fill over text.)
  */
-enum { D_NONE, D_INV, D_CHAR, D_ABOUT };
+enum { D_NONE, D_INV, D_CHAR, D_CLEAR };
 enum { B_DONE = 1, B_USE, B_DROP };
 static int dx, dy, dw, dh, rowh, sel, lx, ly, lw;
 static struct btn { int x, y, w, h, act; } btns[3];
@@ -1493,10 +1526,11 @@ static void line(int x, int y, const char *a, long v, const char *b, long w)
 static void char_draw(void)
 {
 	static const char *const sorts[] = { "Weapon", "Armor", "Shield", "Helm", "Ring" };
-	int lh = fh + 5, x = dx + 60, y = dy + fh + 22, x2 = dx + dw / 2 + 20, i, j;
+	int lh = fh + 5, x, y, x2, i, j;
 	char s[60];
 
-	dlg_box("Character");
+	dlg_box("Character");		/* (where it is: dx, dy, from here on) */
+	x = dx + 60, y = dy + fh + 22, x2 = dx + dw / 2 + 20;
 	nug_bits(win, dx + 16, y, 32, QA_MH, big[P_HERO], NUG_OR);
 	line(x, y, "Level ", lvl, NULL, 0);
 	line(x, y + lh, "Experience ", xp, " of ", next_xp());
@@ -1525,25 +1559,74 @@ static void char_draw(void)
 	button(dx + dw - 90, dy + dh - fh - 22, 70, "OK", B_DONE, 1);
 }
 
-static void about_draw(void)
-{
-	static const char *const ls[] = {
-		"A dungeon crawl for Nugget Linux. Find the Golden",
-		"Twiggy, ten levels down; a dragon keeps it.",
-		"",
-		"Move: the arrows, W A S D, h j k l, or the number pad.",
-		"x explores, > takes the stairs, . rests a turn;",
-		"i your inventory, c your character, q drink, r read.",
-		"",
-		"Tiles: \"Tileset 1bit Color\", Clint Bellanger (CC-BY 3.0).",
-		"Characters: the Doomsphere character set (CC0).",
-	};
-	int i, lh = fh + 3;
+/* -- the level cleared: how much of it, the bonuses for all of it -- */
 
-	dlg_box("LisaQuest");
-	for (i = 0; i < (int)(sizeof(ls) / sizeof(ls[0])); i++)
-		text(dx + 18, dy + fh + 22 + i * lh, ls[i]);
-	button(dx + dw - 90, dy + dh - fh - 22, 70, "OK", B_DONE, 1);
+static int cl_pct[3], cl_bxp[3], cl_bgold[3], cl_xp, cl_gold;
+
+static int pct(int a, int b) { return b <= 0 ? 100 : a >= b ? 100 : a * 100 / b; }
+
+/* the level's counts made percentages, a bonus for each at 100% (the
+ * deeper, the more); the bonuses given */
+static void clear_stats(void)
+{
+	int x, y, all = 0, seen_n = 0, i;
+
+	for (y = 0; y < MH; y++)
+		for (x = 0; x < MW; x++)
+			if (map[y][x] != T_ROCK) {
+				all++;
+				seen_n += seen[y][x];	/* (a scroll of mapping: all of it) */
+			}
+	cl_pct[0] = pct(seen_n, all);
+	cl_pct[1] = pct(lv_kills, lv_mons);
+	cl_pct[2] = pct(lv_found, lv_items);
+	cl_xp = xp - lv_xp0;
+	cl_gold = gold - lv_gold0;
+	for (i = 0; i < 3; i++) {
+		cl_bxp[i] = cl_pct[i] == 100 ? 5 * depth : 0;
+		cl_bgold[i] = cl_pct[i] == 100 ? 10 * depth : 0;
+		gold += cl_bgold[i];
+	}
+	gain(cl_bxp[0] + cl_bxp[1] + cl_bxp[2]);
+}
+
+static void clear_draw(void)
+{
+	static const char *const what[3] = { "Floor explored", "Enemies defeated", "Items found" };
+	int lh = fh + 6, y, x, i, bx_, b;
+	char s[60], *p;
+
+	num(strcpy(s, "Level ") + 6, depth);
+	strcat(s, " Cleared");
+	dlg_box(s);			/* (where it is: dx, dy, from here on) */
+	y = dy + fh + 24, x = dx + 18, bx_ = dx + 140;
+	for (i = 0; i < 3; i++, y += lh) {
+		text(x, y, what[i]);
+		bar(bx_, y + (fh - 7) / 2, 100, cl_pct[i], 100);
+		p = num(s, cl_pct[i]);
+		strcpy(p, "%");
+		text(bx_ + 108, y, s);
+		if (cl_bxp[i]) {
+			p = num(strcpy(s, "Bonus! +") + 8, cl_bxp[i]);
+			p = num(strcpy(p, " exp, +") + 7, cl_bgold[i]);
+			strcpy(p, " gold");
+			bold(bx_ + 146, y, s);
+		}
+	}
+	y += 8;
+	p = num(strcpy(s, "On this floor: ") + 15, cl_xp);
+	p = num(strcpy(p, " experience, ") + 13, cl_gold);
+	strcpy(p, " gold.");
+	text(x, y, s);
+	b = cl_bxp[0] + cl_bxp[1] + cl_bxp[2];
+	if (b) {
+		p = num(strcpy(s, "Bonuses: ") + 9, b);
+		p = num(strcpy(p, " experience, ") + 13, cl_bgold[0] + cl_bgold[1] + cl_bgold[2]);
+		strcpy(p, " gold.");
+	} else
+		strcpy(s, "Bonuses for 100% completion.");
+	text(x, y + lh, s);
+	button(dx + dw - 120, dy + dh - fh - 22, 100, "Continue", B_DONE, 1);
 }
 
 static void dlg_draw(void)
@@ -1552,8 +1635,8 @@ static void dlg_draw(void)
 		inv_draw();
 	else if (dlg == D_CHAR)
 		char_draw();
-	else if (dlg == D_ABOUT)
-		about_draw();
+	else if (dlg == D_CLEAR)
+		clear_draw();
 }
 
 static void dlg_open(int d, int at)
@@ -1573,7 +1656,7 @@ static void dlg_open(int d, int at)
 	} else if (d == D_CHAR)
 		dh = fh + 22 + 6 * lh + 30 + 2 * lh + fh + 16;
 	else
-		dh = fh + 22 + 9 * (fh + 3) + fh + 34;
+		dh = fh + 24 + 5 * (fh + 6) + 8 + fh + 30;
 	if (dh > wh - 4)
 		dh = wh - 4;
 	dlg_draw();
@@ -1585,6 +1668,11 @@ static void dlg_close(void)
 {
 	int x, y, fx0 = mx0 - 1, fy0 = my0 - 1, fx1 = mx0 + vw * tw + 1, fy1 = my0 + vh * th + 1;
 
+	if (dlg == D_CLEAR) {		/* (Continue: down the stairs) */
+		dlg = D_NONE;
+		go_down();
+		return;
+	}
 	dlg = D_NONE;
 	if (dx < fx0 || dy < fy0 || dx + dw > fx1 || dy + dh > fy1) {
 		draw_all();
@@ -1599,6 +1687,14 @@ static void dlg_close(void)
 				shown[y][x] = -1;
 		}
 	draw_map(0);
+}
+
+static int dlg_open_clear(void)
+{
+	clear_stats();
+	dlg_open(D_CLEAR, 0);
+	draw_text_lines(0);
+	return 0;
 }
 
 /* the first of the pack's things of sort t, or -1 */
@@ -1691,14 +1787,15 @@ static void dlg_event(struct nug_event *e)
 			i += 2;
 		}
 		if (dlg != D_INV) {
-			if (k == '\r' || k == 033 || k == ' ' || k == 'c' || k == 'i')
+			if (k == '\r' || k == '\n' || k == 033 || k == ' ' ||
+			    (dlg != D_CLEAR && (k == 'c' || k == 'i')))
 				dlg_close();
 			continue;
 		}
 		switch (k) {
 		case 'k': case 'w': case '8': inv_pick(sel - 1); break;
 		case 'j': case 's': case '2': inv_pick(sel + 1); break;
-		case '\r': inv_act(sel < npack ? B_USE : B_DONE); break;
+		case '\r': case '\n': inv_act(sel < npack ? B_USE : B_DONE); break;
 		case 'd': inv_act(B_DROP); break;
 		case 033: case 'i': case ' ': inv_act(B_DONE); break;
 		}
@@ -1707,14 +1804,13 @@ static void dlg_event(struct nug_event *e)
 
 /* -- the menus: File's New Game and About, and the Hero menu -- */
 
-enum { M_NEW = 1, M_ABOUT, M_INV, M_CHAR, M_DRINK, M_READ, M_REST, M_EXPLORE, M_DOWN };
+enum { M_NEW = 1, M_INV, M_CHAR, M_DRINK, M_READ, M_REST, M_EXPLORE, M_DOWN };
 
 static void menus_make(void)
 {
 	int h;
 
 	nug_item(NUG_FILE, "New Game", M_NEW, 'N');
-	nug_item(NUG_FILE, "About LisaQuest...", M_ABOUT, 0);
 	nug_item(NUG_FILE, "-", 0, 0);
 	h = nug_menu("Hero");
 	nug_item(h, "Inventory...", M_INV, 'I');
@@ -1726,6 +1822,24 @@ static void menus_make(void)
 	nug_item(h, "Rest", M_REST, 0);
 	nug_item(h, "Explore", M_EXPLORE, 'E');
 	nug_item(h, "Go Down the Stairs", M_DOWN, 'D');
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("LisaQuest",
+		 "LisaQuest\n"
+		 "Find the Golden Twiggy, ten levels down; a dragon keeps it.\n"
+		 "Walk into a monster to fight it. What you walk over goes in\n"
+		 "your pack; the first weapon, armor, shield, helm or ring of\n"
+		 "its kind is put on at once. Each move is a turn.\n"
+		 "Leaving a floor shows how much of it you explored, and the\n"
+		 "enemies and items you found: all of any one earns a bonus.\n"
+		 "\n"
+		 "Move with the arrows, W A S D, h j k l, or the number pad\n"
+		 "(y u b n or 7 9 1 3 go diagonally); a click steps toward it.\n"
+		 "Space or . rests a turn; Return/Enter takes the stairs down.\n"
+		 "x explores by itself until a monster comes into view.\n"
+		 "\n"
+		 "i  your inventory: wield, wear, drink, read, drop.\n"
+		 "c  your character: level, experience, health and gear.\n"
+		 "q  drinks a potion, r reads a scroll. N starts a new game.");
 }
 
 /* (before each wait: what can be done now) */
@@ -1762,7 +1876,7 @@ static void inv_at(int t, const char *none)
 
 static void menu_chosen(int id)
 {
-	if (dlg && id != M_NEW && id != M_ABOUT && id != M_INV && id != M_CHAR)
+	if (dlg && id != M_NEW && id != M_INV && id != M_CHAR)
 		return;
 	if (dlg && id != M_NEW)
 		dlg_close();
@@ -1773,7 +1887,6 @@ static void menu_chosen(int id)
 		memset(shown, -1, sizeof(shown));
 		draw_all();
 		break;
-	case M_ABOUT: dlg_open(D_ABOUT, 0); break;
 	case M_INV: dlg_open(D_INV, 0); break;
 	case M_CHAR: dlg_open(D_CHAR, 0); break;
 	case M_DRINK: inv_at(I_POTION, "You have no potions."); break;
@@ -1793,6 +1906,13 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("LisaQuest\n"
+		  "A dungeon crawl: find the Golden Twiggy,\n"
+		  "ten levels down. Part of Nugget Linux.\n"
+		  "\n"
+		  "Tiles: \"Tileset 1bit Color\", Clint Bellanger (CC-BY 3.0).\n"
+		  "Characters: the Doomsphere character set (CC0).");
 	fh = nug_font_h(NUG_SYSTEM);
 	/* (the pictures are the Lisa's, for its tall pixels: 32 x 22 cells,
 	 * the view of the map moving with the hero) */
@@ -1868,7 +1988,7 @@ int main(void)
 				case 'b': case '1': step_to(-1, 1); break;
 				case 'n': case '3': step_to(1, 1); break;
 				case '.': case ' ': case '5': rest(); break;
-				case '>': case '\r': descend(); break;
+				case '>': case '\r': case '\n': descend(); break;
 				case 'x': explore(); break;
 				case 'i': dlg_open(D_INV, 0); break;
 				case 'c': dlg_open(D_CHAR, 0); break;

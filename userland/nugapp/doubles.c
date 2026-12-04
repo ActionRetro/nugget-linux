@@ -219,12 +219,27 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Doubles\n"
+		  "Slide the tiles; two the same join, doubled.\n"
+		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	srand(time(NULL) ^ getpid());
 	new_game();
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Doubles",
+		 "Doubles\n"
+		 "Slide the tiles with the arrow keys, or drag across the board.\n"
+		 "Every tile moves as far as it can that way. Two that meet\n"
+		 "with the same number become one, doubled, and add to your\n"
+		 "score. A new tile appears after each move.\n"
+		 "\n"
+		 "The game ends when no move is left. How high can you go?\n"
+		 "\n"
+		 "N starts a new game.");
 	if ((win = nug_window(W, TOP + W, NUG_REDRAWS, "Doubles")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {

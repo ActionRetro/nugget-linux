@@ -1990,3 +1990,182 @@ it. Levels: more rows, up to six kinds.
 - test/bubbles.sh: shots aimed by the mouse and the keys, pops, falls, the
   guide off and on, a pause, a pushed-in row. Game over was seen with a row
   pushed every shot (a test build).
+
+### Help menus (2026-12-03, tested in MAME)
+
+Every game has a Help menu now, the bar's last, with "NAME Help...": a
+quick guide (the goal, the rules, the keys) in a window of its own.
+- The SDK's nug_help(name, text): the menu and the window both the SDK's.
+  nug_event takes the window's events itself (its expose, OK, Return,
+  Escape, its close box) and gives the app only NUG_MENU with NUG_MHELP as
+  it opens (Bricks pauses then). A window, not a dialog in the game's own:
+  the game's drawing (leased, direct) is left alone, and when the help
+  closes the desktop exposes what it covered.
+- LisaQuest's About keeps the credits; its keys moved to its Help.
+- build-app.sh's check for gcc's GOT bug took Solitaire's help ("Build
+  the four...": 0x4275, clr.w with a5 memory indirect) for the bug: now
+  a5@(n)@(m), the 68020's memory indirect, never our code, is passed over.
+- test/help.sh: Bubbles', LisaQuest's and Bricks' help opened from the bar
+  and closed by Return.
+
+### The bar, About boxes, centered windows, smoother games (2026-12-03, tested in MAME)
+
+- The application menu: About NAME..., Minimize (Cmd-M), Quit NAME (Cmd-Q);
+  the switcher's gone. The desktop has no application menu (triangle,
+  Apps, Disk, Edit, View). About comes to the app as NE_MENU NPM_ABOUT with
+  its name; the SDK opens its box (nug_about's text; every app has one).
+  LisaQuest's own About (File) went: its credits are in its About box.
+- A Terminal in front: its own bar (Terminal: About, Minimize, Quit
+  Terminal -- every terminal; File: New Terminal, Close; Edit: Copy Screen,
+  Paste, typed). No Command-keys there: Command is the shell's Control.
+- New windows of apps (the SDK's, a dialog too, the Terminal, NugEdit,
+  Calculator, Settings...) open centered (one already there: down and to
+  the right of it); Eyes, NugMon and folders as before.
+- The Wait box stays from the copy till the app's first window (or it
+  ends, or 40 s): LisaQuest's pictures took a while, nothing on the screen.
+  And LisaQuest's masks are made a row at a time (the same masks: a pixel
+  at a time, nine looks each, was most of that while).
+- A live tile with a window over it: only its parts that show drawn,
+  clipped (through repaint the desktop's gray came first, over the window).
+- Apps run at nice 4: a game busy every frame leaves the desktop the
+  pointer. Bricks draws at most once in 30 ms, not for each event (a mouse
+  moved by hand: dozens a second). test/brickload.sh: "sweep X0 X1 Y MS" in
+  a desk script moves the pointer as a hand does (4 pixels each 16 ms).
+- Bubbles: the field kept in memory, a change's rows copied; the shot in
+  flight a strip of it with the shot put in, many small steps a tick (the
+  clock moves in 40 ms ticks: by the time gone by it was 25 jumps a
+  second); the panel only what changed.
+- Landmine drawn on the screen itself (NUG_DIRECT): its grid was a message
+  a fill. Help and About windows drawn once (on the expose, not before).
+- The SDK: a direct fill over text not yet drawn waits for it (two button
+  labels landed on one, in LisaQuest's inventory, flipped through fast).
+- LisaQuest: "Stairs down (Return/Enter to take them)"; taking them shows
+  the level cleared: floor explored (a scroll of mapping counts), enemies
+  defeated, items found, as bars and percentages, each at 100% a bonus of
+  5 x depth experience and 10 x depth gold, and what the floor gave.
+- test/batch.sh: the desktop's bar, Calculator centered, its application
+  menu, the Wait box, LisaQuest's About, explored, Return at the stairs.
+- The tests written before windows were centered start with "cascade" (a
+  desk script's first line): their clicks in apps' windows were made for
+  the old placement. batch and brickload don't: centering's theirs to see.
+
+### Bricks' lag: where the processor went (2026-12-03, profiled in MAME)
+
+With the mouse moved as by hand (test/brickload.sh's sweep) the machine
+was all kernel: ~66% (switches, polls, the scheduler's sums, the clock),
+Bricks 18%, the desktop 12%, idle ~3%. What came of it:
+- sched_yield() cost a turn up to a whole slice (the kernel's 100 ms, for
+  the real 68000's livelock): Bricks' smooth play went 8 steps a second
+  with it. No yields in play now (Bricks, Bubbles' shot).
+- (Taken out again: the desktop's slice set to 30 ms with sched_setattr,
+  so that woken it took the processor from a game at once (EEVDF's
+  PREEMPT_SHORT). MAME was fine; the real Lisa froze in Bubbles -- the
+  pointer, the power key, everything: a slice under the 40 ms tick is the
+  livelock the kernel's 100 ms base slice prevents (a switch and the tick
+  it delays outlast a tick on the real 68000). No slice under a tick, for
+  any task.)
+- A NUG_NOPOINTER window gets NE_MOVE at most each 30 ms (the last where
+  it stopped); the mouse is read in one read, not a byte a system call
+  (four a packet), and the packets waiting make one move; the desktop's
+  loop reads the clock once a turn (loop_ms) for its ticks, the clock in
+  the bar (once a second now), the drives and the tray.
+- Bricks in play, leased: a small step drawn each turn, the tick's time
+  shared over the last tick's turns and kept to the real clock (a slow
+  turn caught up); the events and the clock looked at each third turn.
+  ~90 steps a second with the mouse still, ~20-27 while it moves (in
+  MAME; the sweep goes through the test script's own clock reads).
+- Bubbles' shot the same way, at its old speed and a fifth faster; no
+  yield.
+- Closing a leased window takes its lease back first, waiting for the app:
+  Bricks closed left its last frames on the desktop.
+- Scribble asks the disk helper for the ProFile's name when first needed,
+  not before its window opens.
+- The mouse's order: /dev/input/mice (mousedev; no evdev on the Lisa)
+  starts a packet as the button changes and adds the moves after it to
+  that packet. Read late (the desktop drawing a menu), a click on a menu's
+  title then a move down came as one packet: moved, then let go -- over
+  an item, chosen. Now a packet's button change is made first, where the
+  pointer was, then its moves (drivers/input/mousedev.c,
+  mousedev_notify_readers).
+- Bricks: the ball and the paddle drawn where they are first, then only
+  the strips of where they were that the new doesn't cover taken off (off
+  first, each was gone a moment every step: at ~90 a second, flicker).
+
+### A clock between ticks (2026-12-03, tested in MAME)
+
+The time of day moved in 40 ms steps (the jiffies clocksource): a game
+timing itself by it moved in jumps, or guessed between ticks and ran
+unevenly (Bricks' ball sped up and slowed down as bricks went or the
+paddle moved). config.c registers "via2-t1": the ticks' counts so far plus
+how far VIA 2's timer 1 has counted down in this one, its high byte (the
+low byte's read clears the tick's flag): 256 counts, 0.2 ms, at 1.27 MHz;
+a tick due but not yet taken (its flag up) counted, the counter read
+again. sched_clock stays jiffies. The desktop's clock keeps time as before
+(12:02 at the same MAME second). Bricks and Bubbles move by the time gone
+by again, a step drawn each turn, no guessing.
+- fetch's Lisa: a floppy drive in the faceplate's bottom right, for the
+  circle.
+
+## The 68000's helpers by hand (2026-12-03, tested in MAME)
+
+`arch/m68k/lib/lib68000.S` (68000 kernels only, so the Plus's too):
+`__muldi3`, `__lshrdi3`, `__ashrdi3`, `__ashldi3` and `memcpy` in
+assembly, and `asm/mul68000.h`'s `mul_u32_u32`, always inline. The
+generic C ones were called on every clock read (`ns = cycles * mult >>
+shift`) and every task switch (EEVDF's sums); `__muldi3` called `__mulsi3`
+twice more, `mul_u32_u32` was out of line under -Os, and `memcpy` copied
+mismatched parities a byte at a time through an indexed loop. Now: no
+calls inside, registers only, `memcpy` 32 bytes a turn with `move.l
+(An)+,(An)+` (and 4 bytes a turn when the parities differ).
+
+- Checked on the machine: `LISA_TEST=test/asmtest.sh` runs
+  `test/asmtest.c` against libgcc and a byte loop (the kernel's own .S,
+  built with ASMTEST): 8000 multiplies, 96000 shifts, 1392 copies (all
+  sixteen alignments, lengths 0-260), none wrong. mkrootfs.sh builds a
+  test's `NAME.S` with its `NAME.c`.
+- Bricks playing itself (`test/brickload.sh`): the helpers 111 samples of
+  878 -> 53; 14 frames a second -> 17-20 with the mouse still.
+- Then fewer and lighter trips into the kernel:
+  - The SDK's look for events without a wait (`nug_event(e, 0)`,
+    `nug_queued`) was a poll and then a read; now the read alone, the pipe
+    left non-blocking while the looks go on (one fcntl when that changes).
+  - `access_ok` (every system call with a pointer) walked all of a
+    program's segments from the pointer to its memory's end; now
+    `lisa_user_ok` stops once the size fits (`lisa_user_room`, the whole
+    answer, still for the string copies). 33 samples of 878 -> 7.
+  - Bricks playing itself: 24-34 frames a second with the mouse still
+    (17-20 before these two, 14 before the assembly), 15 with it moving.
+  - A syscall-free clock (a page the kernel keeps the time in) isn't
+    possible here: the fine time is the VIA timer's, out of a program's
+    reach, and the tick's alone is the 40 ms steps that made Bricks' ball
+    uneven.
+
+## The mouse: its rate, and a game reading it itself (2026-12-03)
+
+- `/proc/lisa_mouse` (cops.c): the COPS's mouse reports counted, and how
+  far apart while it moves; `$70`-`$7F` written to it are sent to the COPS
+  (nothing else: no power off by mistake). On the real Lisa: `$70` turns
+  the mouse off (LisaEm's cops.c has it so), `$78 + n` on, a report each
+  ~4n + 5 ms -- `$7C` 21 ms, `$7F` 34 ms; as it starts, 24 ms (42 a
+  second). Left as it starts: `$7C` would gain nothing, `$7F` ~30% fewer
+  for a coarser pointer.
+- `nug_capture` (NP_CAPTURE / NE_CAPTURE): a game in play reads
+  `/dev/input/mice` itself (mousedev gives each reader every report) and
+  the desktop doesn't read it at all; given while the window is in front,
+  leased, with no pointer, and the pointer over it; taken back (the app
+  told) by `capture_check` each loop when that isn't so any more; the
+  reports left meanwhile dropped. Bricks takes it while the ball moves
+  (not between balls: the pointer was kept from the menus then) and gives
+  it back paused (P, Escape) or the ball lost: the pointer where the
+  paddle was.
+- `LISA_MOUSE=from,to` (boot-linux.lua): MAME's own mouse swept, through
+  the real COPS code -- the desktop's script `move`s are its own, and
+  never reach /dev/input/mice. `test/mousedrive.sh` counts the reports
+  (4802, 21.6 ms apart); `test/brickcap2.sh` (Bricks playing itself with
+  the mouse its own: BRICKS_CAPTEST) against `brickcap3.sh` (through the
+  desktop): 28-32 frames a second against 8-13 while it moves, 81-83 both
+  with it still.
+- The machine is still all busy while the mouse moves: each report is
+  three COPS interrupts (a byte each), the input core and mousedev, and
+  the entropy pool's mixing (`fast_mix`, `add_interrupt_randomness`) --
+  ~16% of the time in the profile.

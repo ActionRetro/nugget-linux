@@ -27,10 +27,10 @@ index 000000000..0ddacf42d
 +obj-$(CONFIG_LISA_SCC) += scc.o
 diff --git a/arch/m68k/68000/lisa/config.c b/arch/m68k/68000/lisa/config.c
 new file mode 100644
-index 000000000..71b8c5b42
+index 000000000..0589d0486
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/config.c
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,275 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Lisa 2/10 board setup: the MMU as the boot ROM left it, the timer,
@@ -48,6 +48,7 @@ index 000000000..71b8c5b42
 +#include <linux/pm.h>
 +#include <linux/delay.h>
 +#include <linux/string.h>
++#include <linux/clocksource.h>
 +#include <asm/machdep.h>
 +#include <asm/lisa.h>
 +
@@ -58,6 +59,45 @@ index 000000000..71b8c5b42
 +
 +/* VIA 2's timer 1, free running, is the tick (level 1). */
 +#define T1_LATCH	(LISA_VIA_HZ / HZ - 2)
++#define T1_PERIOD	(T1_LATCH + 2)		/* (counts a tick: N + 2) */
++
++/*
++ * The clock between ticks: the ticks' counts so far, and how far timer 1
++ * has counted down in this one -- its high byte (the low byte's read
++ * clears the tick's flag), so to 256 counts, 0.2 ms. Without it the time
++ * of day moved in 40 ms steps: a game timing its frames by it ran on in
++ * jumps, or guessed between them and drifted. A tick due but not yet
++ * taken (its flag up, interrupts off): its count added, the counter read
++ * again (reloaded by then).
++ */
++static u32 lisa_clk_ticks;
++
++static u64 lisa_read_clk(struct clocksource *cs)
++{
++	unsigned long flags;
++	u32 t;
++	u8 hi;
++
++	local_irq_save(flags);
++	hi = VIA1_REG(VIA_T1CH);
++	t = lisa_clk_ticks;
++	if (VIA1_REG(VIA_IFR) & VIA_INT_T1) {
++		hi = VIA1_REG(VIA_T1CH);
++		t += T1_PERIOD;
++	}
++	local_irq_restore(flags);
++	if (hi > (T1_LATCH >> 8))
++		hi = T1_LATCH >> 8;
++	return t + (((T1_LATCH >> 8) - hi) << 8);
++}
++
++static struct clocksource lisa_clk = {
++	.name	= "via2-t1",
++	.rating	= 250,
++	.read	= lisa_read_clk,
++	.mask	= CLOCKSOURCE_MASK(32),
++	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
++};
 +
 +/* a floppy controller command; false if it doesn't take it in time */
 +static bool lisa_fdc_cmd(u8 cmd, u8 func)
@@ -84,6 +124,7 @@ index 000000000..71b8c5b42
 +	}
 +	if (ifr & VIA_INT_T1) {
 +		(void)VIA1_REG(VIA_T1CL);	/* reading T1C-L clears the flag */
++		lisa_clk_ticks += T1_PERIOD;
 +		lisa_irq_tick();
 +		if (lisa_scc_kick)
 +			lisa_scc_kick();	/* serial work the SCC deferred */
@@ -111,6 +152,7 @@ index 000000000..71b8c5b42
 +	if (ret)
 +		pr_err("Lisa: cannot get the level 1 interrupt: %d\n", ret);
 +	VIA1_REG(VIA_IER) = VIA_IER_SET | VIA_INT_T1;
++	clocksource_register_hz(&lisa_clk, LISA_VIA_HZ);
 +}
 +
 +/*
@@ -266,10 +308,10 @@ index 000000000..71b8c5b42
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..660979617
+index 000000000..d6833113b
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,462 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's keyboard and mouse through the COPS: the I/O
@@ -386,6 +428,8 @@ index 000000000..660979617
 +	input_sync(kbd_dev);
 +}
 +
++static void mouse_count(void);	/* (below, with /proc/lisa_mouse) */
++
 +static void cops_byte(u8 b)
 +{
 +	if (cops_log)
@@ -429,6 +473,7 @@ index 000000000..660979617
 +		return;
 +	case S_MOUSE_Y:
 +		state = S_IDLE;
++		mouse_count();
 +		if (mouse_dev) {
 +			input_report_rel(mouse_dev, REL_X, mouse_dx);
 +			input_report_rel(mouse_dev, REL_Y, (s8)b);
@@ -470,6 +515,79 @@ index 000000000..660979617
 +		mouse_dev = NULL;
 +	}
 +}
++
++/*
++ * /proc/lisa_mouse: how often the COPS reports the mouse (read: the
++ * reports, and how far apart while it moves: those under 100 ms), and its
++ * mouse commands, $70-$7F, to send (written as hex: "7c"). Each report
++ * is an interrupt, an input event and the desktop woken; fewer, with the
++ * same motion in each, cost less. Measured on the real Lisa (2026-12-03):
++ * $70 the mouse off; $78 + n on, a report each ~4n + 5 ms while it moves
++ * -- $7C 21 ms apart (46 a second), $7F 34 ms (29); and as the COPS
++ * starts, 24 ms (42). Left so: $7C would gain nothing, $7F a pointer
++ * visibly coarser for ~30% fewer (and a game in play reads the mouse
++ * itself, nug_capture: the desktop isn't woken for them then).
++ */
++static u32 mouse_reports, mouse_gaps, mouse_gap_us;
++static u64 mouse_last_ns;
++
++static void mouse_count(void)
++{
++	u64 now = ktime_get_ns(), gap = now - mouse_last_ns;
++
++	mouse_reports++;
++	if (mouse_last_ns && gap < 100 * NSEC_PER_MSEC) {
++		mouse_gaps++;
++		mouse_gap_us += (u32)gap / 1000;
++	}
++	mouse_last_ns = now;
++}
++
++static ssize_t mouse_proc_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	char s[120];
++	u32 avg = mouse_gaps ? mouse_gap_us / mouse_gaps : 0;
++	int len;
++
++	len = scnprintf(s, sizeof(s), "%u reports; moving: %u, %u.%u ms apart (%u a second)\n",
++			mouse_reports, mouse_gaps, avg / 1000, avg % 1000 / 100,
++			avg ? 1000000 / avg : 0);
++	return simple_read_from_buffer(buf, n, pos, s, len);
++}
++
++static ssize_t mouse_proc_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	char s[8];
++	unsigned long flags;
++	u8 cmd;
++	int err;
++
++	if (n >= sizeof(s))
++		return -EINVAL;
++	if (copy_from_user(s, buf, n))
++		return -EFAULT;
++	s[n] = 0;
++	if (kstrtou8(strim(s), 16, &cmd) || cmd < 0x70 || cmd > 0x7f)
++		return -EINVAL;		/* (only the mouse's: no power off here) */
++	local_irq_save(flags);
++	err = lisa_cops_cmd(cmd);
++	mouse_reports = mouse_gaps = mouse_gap_us = 0;	/* (counted afresh) */
++	mouse_last_ns = 0;
++	local_irq_restore(flags);
++	return err ? -EIO : n;
++}
++
++static const struct proc_ops mouse_proc_ops = {
++	.proc_read = mouse_proc_read,
++	.proc_write = mouse_proc_write,
++};
++
++static int __init lisa_mouse_proc(void)
++{
++	proc_create("lisa_mouse", 0600, NULL, &mouse_proc_ops);
++	return 0;
++}
++late_initcall(lisa_mouse_proc);
 +
 +static irqreturn_t cops_isr(int irq, void *dev_id)
 +{
@@ -1263,10 +1381,10 @@ index 000000000..f414109d9
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..c02d31fa5
+index 000000000..35d1d15a6
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,862 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -1935,7 +2053,7 @@ index 000000000..c02d31fa5
 + */
 +unsigned long lisa_user_wbase;
 +
-+unsigned long lisa_user_room(unsigned long a)
++static unsigned long user_room(unsigned long a, unsigned long need)
 +{
 +	struct mm_struct *mm = current->mm;
 +	struct lisa_windows *w;
@@ -1968,11 +2086,27 @@ index 000000000..c02d31fa5
 +		if (off < lo || off >= len)
 +			break;
 +		room += len - off;
-+		if (len < SZ_128K)
++		if (len < SZ_128K || room >= need)
 +			break;
 +		off = 0;
 +	}
 +	return room;
++}
++
++unsigned long lisa_user_room(unsigned long a)
++{
++	return user_room(a, ULONG_MAX);
++}
++
++/*
++ * access_ok's question: size bytes there, from a? The segments looked at
++ * only till they make size (not all the way to its memory's end: every
++ * system call with a pointer asks, and a program's windows are several
++ * 128 KB segments).
++ */
++bool lisa_user_ok(unsigned long a, unsigned long size)
++{
++	return user_room(a, size) >= size;
 +}
 +
 +/* (the scheduler's switch_mm, and exec's activate_mm) */
@@ -6825,7 +6959,7 @@ index 000000000..f4c12a616
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..660cce137
+index 000000000..9e6a08c60
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
 @@ -0,0 +1,322 @@
@@ -7894,14 +8028,20 @@ index 000000000..d239981cd
 +}
 +device_initcall(macplus_prof_init);
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
-index 11835eb59..63d4c074e 100644
+index 11835eb59..b131af4a2 100644
 --- a/arch/m68k/Kconfig
 +++ b/arch/m68k/Kconfig
-@@ -23,7 +23,7 @@ config M68K
- 	select GENERIC_LIB_ASHLDI3
- 	select GENERIC_LIB_ASHRDI3
- 	select GENERIC_LIB_LSHRDI3
+@@ -20,10 +20,10 @@ config M68K
+ 	select GENERIC_CPU_DEVICES
+ 	select GENERIC_IOMAP if HAS_IOPORT && MMU && !COLDFIRE
+ 	select GENERIC_IRQ_SHOW
+-	select GENERIC_LIB_ASHLDI3
+-	select GENERIC_LIB_ASHRDI3
+-	select GENERIC_LIB_LSHRDI3
 -	select GENERIC_LIB_MULDI3
++	select GENERIC_LIB_ASHLDI3 if !M68000
++	select GENERIC_LIB_ASHRDI3 if !M68000
++	select GENERIC_LIB_LSHRDI3 if !M68000
 +	select GENERIC_LIB_MULDI3 if !CPU_HAS_NO_MULDIV64
  	select GENERIC_PCI_IOMAP if PCI
  	select HAS_IOPORT if PCI || ISA || ATARI_ROM_ISA
@@ -8277,35 +8417,19 @@ index 000000000..167532e12
 +# set up and took down a wait on every fd, each time
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
-index df1f6b450..b0b630047 100644
+index df1f6b450..363ce08db 100644
 --- a/arch/m68k/include/asm/div64.h
 +++ b/arch/m68k/include/asm/div64.h
-@@ -3,6 +3,33 @@
+@@ -3,6 +3,17 @@
  #define _M68K_DIV64_H
  
  #ifdef CONFIG_CPU_HAS_NO_MULDIV64
 +#include <linux/types.h>
 +
-+/*
-+ * 32x32->64 from four 16x16->32 mulu.w. The generic version is
-+ * (u64)a * b, which on a 68000 becomes a full 64x64 __muldi3 built from
-+ * about six __mulsi3 calls. PELT and timekeeping do several of these
-+ * every tick.
-+ */
-+static inline u64 mul_u32_u32(u32 a, u32 b)
-+{
-+	u16 al = a, ah = a >> 16, bl = b, bh = b >> 16;
-+	u32 ll = (u32)al * bl, lh = (u32)al * bh;
-+	u32 hl = (u32)ah * bl, hh = (u32)ah * bh;
-+	u32 mid = lh + hl;
-+	u32 lo = ll + (mid << 16);
-+
-+	hh += (mid >> 16) + (lo < ll);
-+	if (mid < lh)			/* carry out of the middle sum */
-+		hh += 0x10000;
-+	return ((u64)hh << 32) | lo;
-+}
-+#define mul_u32_u32 mul_u32_u32
++#ifdef CONFIG_M68000
++#include <linux/compiler.h>
++#include <asm/mul68000.h>
++#endif
 +
 +/* a 68000 version, quick for 16-bit divisors (arch/m68k/lib/div64.c) */
 +extern uint32_t __div64_32(uint64_t *dividend, uint32_t divisor);
@@ -9093,11 +9217,56 @@ index 141bbdfad..08cfd7e64 100644
  #else /* !CONFIG_MMU */
  
  #include <asm-generic/nommu_context.h>
+diff --git a/arch/m68k/include/asm/mul68000.h b/arch/m68k/include/asm/mul68000.h
+new file mode 100644
+index 000000000..78d4393a6
+--- /dev/null
++++ b/arch/m68k/include/asm/mul68000.h
+@@ -0,0 +1,39 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _M68K_MUL68000_H
++#define _M68K_MUL68000_H
++/*
++ * 32x32->64 on the 68000, from four mulu.w (16x16->32), always inline
++ * (Nugget Linux). The C version was out of line under -Os: a call, four
++ * registers saved and restored, for each of the scheduler's sums. Needs
++ * u32, u64 and __always_inline (lisa/test/asmtest.c includes it alone).
++ */
++static __always_inline u64 mul_u32_u32(u32 a, u32 b)
++{
++	u32 hi, lo, t;
++
++	asm("move.l	%3,%1\n\t"	/* lo = al * bl */
++	    "mulu.w	%4,%1\n\t"
++	    "move.l	%3,%2\n\t"
++	    "swap	%2\n\t"		/* (t.w: ah) */
++	    "swap	%4\n\t"		/* (b.w: bh) */
++	    "move.l	%2,%0\n\t"	/* hi = ah * bh */
++	    "mulu.w	%4,%0\n\t"
++	    "mulu.w	%4,%3\n\t"	/* a = al * bh */
++	    "swap	%4\n\t"		/* (b.w: bl) */
++	    "mulu.w	%4,%2\n\t"	/* t = ah * bl */
++	    "add.l	%2,%3\n\t"	/* the middle sum, */
++	    "jcc	1f\n\t"
++	    "add.l	#0x10000,%0\n"	/* (its carry) */
++	    "1:\tswap	%3\n\t"
++	    "moveq	#0,%2\n\t"
++	    "move.w	%3,%2\n\t"	/* >> 16 to hi */
++	    "clr.w	%3\n\t"		/* << 16 to lo */
++	    "add.l	%3,%1\n\t"
++	    "addx.l	%2,%0"
++	    : "=&d" (hi), "=&d" (lo), "=&d" (t), "+d" (a), "+d" (b)
++	    : : "cc");
++	return ((u64)hi << 32) | lo;
++}
++#define mul_u32_u32 mul_u32_u32
++
++#endif
 diff --git a/arch/m68k/include/asm/uaccess.h b/arch/m68k/include/asm/uaccess.h
-index 31d133faa..0284b5b5b 100644
+index 31d133faa..59828b3a1 100644
 --- a/arch/m68k/include/asm/uaccess.h
 +++ b/arch/m68k/include/asm/uaccess.h
-@@ -445,6 +445,21 @@ unsigned long __clear_user(void __user *to, unsigned long n);
+@@ -445,6 +445,22 @@ unsigned long __clear_user(void __user *to, unsigned long n);
  #define clear_user	__clear_user
  
  #else /* !CONFIG_MMU */
@@ -9109,10 +9278,11 @@ index 31d133faa..0284b5b5b 100644
 + * with the MMU off).
 + */
 +unsigned long lisa_user_room(unsigned long addr);
++bool lisa_user_ok(unsigned long addr, unsigned long size);	/* (quicker) */
 +
 +static inline int __access_ok(const void __user *ptr, unsigned long size)
 +{
-+	return !size || size <= lisa_user_room((unsigned long)ptr);
++	return !size || lisa_user_ok((unsigned long)ptr, size);
 +}
 +#define __access_ok __access_ok
 +#endif
@@ -9213,14 +9383,29 @@ index e628b859e..66a757d42 100644
  	    test_thread_flag(TIF_SIGPENDING))
  		do_signal(regs);
 diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
-index 15278a952..1697b0961 100644
+index 15278a952..aa77c01c0 100644
 --- a/arch/m68k/lib/Makefile
 +++ b/arch/m68k/lib/Makefile
-@@ -9,6 +9,7 @@ lib-y	:= memcpy.o memset.o memmove.o
+@@ -4,11 +4,21 @@
+ # Makefile for m68k-specific library files..
+ #
+ 
+-lib-y	:= memcpy.o memset.o memmove.o
++lib-y	:= memset.o memmove.o
++# (the 68000's own memcpy, with its 64-bit helpers, in lib68000.S)
++ifndef CONFIG_M68000
++lib-y	+= memcpy.o
++endif
+ 
  lib-$(CONFIG_MMU) += uaccess.o
  lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += mulsi3.o divsi3.o udivsi3.o
  lib-$(CONFIG_CPU_HAS_NO_MULDIV64) += modsi3.o umodsi3.o
-+obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += muldi3.o div64.o
++obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += div64.o
++ifdef CONFIG_M68000
++obj-y	+= lib68000.o
++else
++obj-$(CONFIG_CPU_HAS_NO_MULDIV64) += muldi3.o
++endif
  
  ifndef CONFIG_GENERIC_CSUM
  lib-y	+= checksum.o
@@ -9295,6 +9480,262 @@ index 000000000..47556d27d
 +	}
 +}
 +EXPORT_SYMBOL(__div64_32);
+diff --git a/arch/m68k/lib/lib68000.S b/arch/m68k/lib/lib68000.S
+new file mode 100644
+index 000000000..713103db3
+--- /dev/null
++++ b/arch/m68k/lib/lib68000.S
+@@ -0,0 +1,250 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The 68000's 64-bit helpers and memcpy, by hand (Nugget Linux).
++ *
++ * The 68000 has 32-bit registers but only 16x16 multiplies and no 64-bit
++ * shifts, so GCC calls these for u64 arithmetic -- the scheduler's sums at
++ * every switch, the clock at every read (nanoseconds = cycles * mult >>
++ * shift). In C they were short, but each call saved registers on the stack
++ * and __muldi3 called __mulsi3 twice more. Here: registers only, no calls.
++ *
++ * memcpy: 32 bytes a turn with move.l (An)+,(An)+ (5 cycles a byte, the C
++ * version's d16(An) moves ~8), and, when the two addresses differ in
++ * parity (no word moves possible: the 68000 faults on odd ones), 4 bytes
++ * a turn with move.b (An)+,(An)+ rather than an indexed byte loop.
++ *
++ * Shift counts from a data register go modulo 64 on the 68000: a shift
++ * by 32 leaves 0 (lsl, lsr) or the sign (asr), which the code relies on.
++ *
++ * Only for the 68000 (arch/m68k/lib/Makefile): ColdFire has none of
++ * cmp.w, dbra or movem's -(sp).
++ *
++ * ASMTEST: built into lisa/test/asmtest (each name with "test" in front),
++ * to check against libgcc's on the machine itself.
++ */
++#ifdef ASMTEST
++#define FN(x) test##x
++#define EXPORT_SYMBOL(x)
++#else
++#include <linux/linkage.h>
++#include <linux/export.h>
++#define FN(x) x
++#endif
++
++	.text
++
++/*
++ * long long __muldi3(long long u, long long v): the low 64 bits of u * v.
++ * u: hi 4(sp), lo 8(sp); v: hi 12(sp), lo 16(sp). Result in d0:d1.
++ * ul * vl in full (four mulu.w), then the low 32 bits of ul * vh and of
++ * uh * vl added to the top (three each, skipped when a top half is 0,
++ * the usual case).
++ */
++	.globl	FN(__muldi3)
++FN(__muldi3):
++	movem.l	%d2-%d5,-(%sp)		/* (the arguments now from 20(sp)) */
++	move.l	24(%sp),%d2		/* ul */
++	move.l	32(%sp),%d3		/* vl */
++	move.l	%d2,%d1
++	mulu.w	%d3,%d1			/* ul.l * vl.l */
++	move.l	%d2,%d4
++	swap	%d4			/* (d4.w: ul.h) */
++	move.l	%d4,%d0
++	swap	%d3			/* (d3.w: vl.h) */
++	mulu.w	%d3,%d0			/* ul.h * vl.h */
++	move.l	%d2,%d5
++	mulu.w	%d3,%d5			/* ul.l * vl.h */
++	swap	%d3			/* (d3: vl again) */
++	mulu.w	%d3,%d4			/* ul.h * vl.l */
++	add.l	%d4,%d5			/* the middle sum */
++	jcc	1f
++	add.l	#0x10000,%d0		/* (its carry) */
++1:	swap	%d5
++	moveq	#0,%d4
++	move.w	%d5,%d4			/* middle >> 16 */
++	clr.w	%d5			/* middle << 16 */
++	add.l	%d5,%d1
++	addx.l	%d4,%d0
++	move.l	28(%sp),%d4		/* vh: d0 += ul * vh (low 32) */
++	jeq	2f
++	move.l	%d2,%d5
++	mulu.w	%d4,%d5			/* ul.l * vh.l */
++	add.l	%d5,%d0
++	move.l	%d2,%d5
++	swap	%d5
++	mulu.w	%d4,%d5			/* ul.h * vh.l */
++	swap	%d4
++	mulu.w	%d2,%d4			/* vh.h * ul.l */
++	add.l	%d5,%d4
++	swap	%d4
++	clr.w	%d4
++	add.l	%d4,%d0
++2:	move.l	20(%sp),%d4		/* uh: d0 += uh * vl (low 32) */
++	jeq	3f
++	move.l	%d4,%d5
++	mulu.w	%d3,%d5			/* uh.l * vl.l */
++	add.l	%d5,%d0
++	move.l	%d4,%d5
++	swap	%d5
++	mulu.w	%d3,%d5			/* uh.h * vl.l */
++	swap	%d3
++	mulu.w	%d3,%d4			/* uh.l * vl.h */
++	add.l	%d5,%d4
++	swap	%d4
++	clr.w	%d4
++	add.l	%d4,%d0
++3:	movem.l	(%sp)+,%d2-%d5
++	rts
++	EXPORT_SYMBOL(__muldi3)
++
++/*
++ * The shifts: (u64 a, int n), a: hi 4(sp), lo 8(sp); n (0..63) 12(sp).
++ * Result in d0:d1. d2 and d3 kept in a0 and a1 (no stack).
++ * n < 32: the bits crossing the halves shifted the other way by 32 - n
++ * (by 32 when n is 0: none cross).
++ */
++	.globl	FN(__lshrdi3)
++FN(__lshrdi3):
++	move.l	%d2,%a0
++	move.l	%d3,%a1
++	movem.l	4(%sp),%d0-%d1
++	move.l	12(%sp),%d2
++	cmp.w	#32,%d2
++	jcc	1f
++	lsr.l	%d2,%d1
++	move.l	%d0,%d3
++	lsr.l	%d2,%d0
++	neg.w	%d2
++	add.w	#32,%d2
++	lsl.l	%d2,%d3			/* (hi's low n bits, to the top) */
++	or.l	%d3,%d1
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++1:	sub.w	#32,%d2			/* n >= 32: lo = hi >> (n - 32) */
++	move.l	%d0,%d1
++	lsr.l	%d2,%d1
++	moveq	#0,%d0
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++	EXPORT_SYMBOL(__lshrdi3)
++
++	.globl	FN(__ashrdi3)
++FN(__ashrdi3):
++	move.l	%d2,%a0
++	move.l	%d3,%a1
++	movem.l	4(%sp),%d0-%d1
++	move.l	12(%sp),%d2
++	cmp.w	#32,%d2
++	jcc	1f
++	lsr.l	%d2,%d1
++	move.l	%d0,%d3
++	asr.l	%d2,%d0
++	neg.w	%d2
++	add.w	#32,%d2
++	lsl.l	%d2,%d3
++	or.l	%d3,%d1
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++1:	sub.w	#32,%d2			/* n >= 32: lo = hi >> (n - 32), hi its sign */
++	move.l	%d0,%d1
++	asr.l	%d2,%d1
++	add.l	%d0,%d0
++	subx.l	%d0,%d0
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++	EXPORT_SYMBOL(__ashrdi3)
++
++	.globl	FN(__ashldi3)
++FN(__ashldi3):
++	move.l	%d2,%a0
++	move.l	%d3,%a1
++	movem.l	4(%sp),%d0-%d1
++	move.l	12(%sp),%d2
++	cmp.w	#32,%d2
++	jcc	1f
++	lsl.l	%d2,%d0
++	move.l	%d1,%d3
++	lsl.l	%d2,%d1
++	neg.w	%d2
++	add.w	#32,%d2
++	lsr.l	%d2,%d3			/* (lo's top n bits, to the bottom) */
++	or.l	%d3,%d0
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++1:	sub.w	#32,%d2			/* n >= 32: hi = lo << (n - 32) */
++	move.l	%d1,%d0
++	lsl.l	%d2,%d0
++	moveq	#0,%d1
++	move.l	%a0,%d2
++	move.l	%a1,%d3
++	rts
++	EXPORT_SYMBOL(__ashldi3)
++
++/*
++ * void *memcpy(void *to, const void *from, size_t n): to 4(sp), from
++ * 8(sp), n 12(sp). Returned in d0 (and a0, as GCC's C version did).
++ */
++	.globl	FN(memcpy)
++FN(memcpy):
++	move.l	4(%sp),%a0
++	move.l	8(%sp),%a1
++	move.l	12(%sp),%d1
++	cmp.l	#8,%d1
++	jcs	8f			/* (short: bytes) */
++	move.l	%a1,%d0
++	add.l	%a0,%d0
++	btst	#0,%d0
++	jne	8f			/* (parities differ: bytes) */
++	move.l	%a1,%d0
++	btst	#0,%d0
++	jeq	1f
++	move.b	(%a1)+,(%a0)+		/* (both odd: one byte, then even) */
++	subq.l	#1,%d1
++1:	move.l	%d1,%d0
++	lsr.l	#5,%d0			/* 32 bytes a turn */
++	jeq	3f
++2:	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	move.l	(%a1)+,(%a0)+
++	subq.l	#1,%d0
++	jne	2b
++3:	move.w	%d1,%d0			/* then up to 7 longs */
++	lsr.w	#2,%d0
++	and.w	#7,%d0
++	jra	5f
++4:	move.l	(%a1)+,(%a0)+
++5:	dbra	%d0,4b
++	btst	#1,%d1
++	jeq	6f
++	move.w	(%a1)+,(%a0)+
++6:	btst	#0,%d1
++	jeq	7f
++	move.b	(%a1),(%a0)
++7:	move.l	4(%sp),%d0
++	move.l	%d0,%a0
++	rts
++8:	move.l	%d1,%d0			/* bytes: 4 a turn */
++	lsr.l	#2,%d0
++	jeq	10f
++9:	move.b	(%a1)+,(%a0)+
++	move.b	(%a1)+,(%a0)+
++	move.b	(%a1)+,(%a0)+
++	move.b	(%a1)+,(%a0)+
++	subq.l	#1,%d0
++	jne	9b
++10:	and.w	#3,%d1
++	jra	12f
++11:	move.b	(%a1)+,(%a0)+
++12:	dbra	%d1,11b
++	jra	7b
++	EXPORT_SYMBOL(memcpy)
 diff --git a/arch/m68k/lib/memcpy.c b/arch/m68k/lib/memcpy.c
 index c1e2dfb20..4f80b0ab9 100644
 --- a/arch/m68k/lib/memcpy.c
@@ -12579,7 +13020,7 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..7f1e1e1fb 100644
+index 8714425ff..4d046a0a3 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -3183,6 +3183,216 @@ int __isolate_free_page(struct page *page, unsigned int order)

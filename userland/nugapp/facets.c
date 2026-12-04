@@ -480,6 +480,10 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Facets\n"
+		  "Swap gems to line up three of a kind.\n"
+		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	if (nug_screen_h < nug_screen_w / 2 + 40) {	/* (the Lisa: tall pixels) */
 		ch = 20;
@@ -496,6 +500,18 @@ int main(void)
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Facets",
+		 "Facets\n"
+		 "Swap two gems side by side to line up three or more of a kind\n"
+		 "in a row or a column: click a gem, then its neighbor, or drag\n"
+		 "one onto its neighbor. The line goes, the gems above fall,\n"
+		 "and new ones drop in. A fall that makes another line is a\n"
+		 "chain, worth more. A swap that makes no line is undone.\n"
+		 "When no move is left, the gems are shuffled.\n"
+		 "\n"
+		 "H shows a hint. N starts a new game.\n"
+		 "A lets it play by itself (A again: you play).");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Facets")) < 0)
 		return 1;
 	while (!quit_now && (i = nug_event(&e, demo ? 800 : -1)) >= 0) {

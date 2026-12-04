@@ -153,7 +153,8 @@ if [ -n "$LISA_TEST" ]; then
     b=$R/bin/$(basename $c .c)
     ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
       -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-      -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $b $c
+      -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $b $c \
+      $(ls ${c%.c}.S 2>/dev/null)	# (and its assembly, if it has some)
     rm -f $b.gdb
     $FLTHDR -s 4096 $b >/dev/null
   done

@@ -444,6 +444,10 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Settings\n"
+		  "The date and time, and the Lisa's clock.\n"
+		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	date_of(time(NULL), &t);
 	if ((win = nug_window(ST_W, ST_H, NUG_REDRAWS, "Settings")) < 0)

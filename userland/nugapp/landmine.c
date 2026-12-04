@@ -357,6 +357,10 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Landmine\n"
+		  "Walk a minefield, corner to corner.\n"
+		  "After Microwindows' game, by David I. Bell.");
 	fh = nug_font_h(NUG_SYSTEM);
 	if (nug_screen_h < nug_screen_w / 2 + 40)	/* (the Lisa's 720 x 364: tall pixels) */
 		ch = 12;
@@ -370,7 +374,22 @@ int main(void)
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
-	if ((win = nug_window(ww, wh, NUG_REDRAWS, "Landmine")) < 0)
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Landmine",
+		 "Landmine\n"
+		 "Walk from the top left corner of the board to the bottom right.\n"
+		 "Each cell you've stood on shows how many mines are next to it.\n"
+		 "You may step onto any cell next to one you've stood on.\n"
+		 "Step on a mine and it takes a leg; lose both and the game is\n"
+		 "lost. There's always a way through, and no mine by the start.\n"
+		 "\n"
+		 "Shift-click (or click Mark, then a cell) marks a cell you think\n"
+		 "hides a mine, so you can't step there by mistake. Mark it again\n"
+		 "to take the mark off. At the end the mines are shown, and\n"
+		 "wrong marks are crossed out.\n"
+		 "\n"
+		 "N starts a new game.");
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Landmine")) < 0)
 		return 1;
 	while (!quit_now && nug_event(&e, -1) >= 0) {
 		switch (e.type) {

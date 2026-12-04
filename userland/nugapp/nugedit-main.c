@@ -130,6 +130,9 @@ int main(int argc, char **argv)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("NugEdit\n"
+		  "A text editor. Part of Nugget Linux.");
 	font_h = nug_font_h(NUG_SYSTEM);
 	/* a file to open -- a Unix path, or the ProFile's (ProFile:folder:name,
 	 * drive 0: through the desktop's helper) -- or a new document */

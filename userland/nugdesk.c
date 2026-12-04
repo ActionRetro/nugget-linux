@@ -52,6 +52,8 @@
 #include <linux/fb.h>
 #include <linux/kd.h>
 #include <sys/ioctl.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/select.h>
 #include <poll.h>
@@ -221,6 +223,13 @@ static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
 				FD_SET(pf[i].fd, rd);
 	return n;
 }
+
+/* the main loop's clock, read once a turn (after its wait): for what runs
+ * each turn and only wants roughly when -- the ticks, the clock, the
+ * drives, the tray. Each read is a system call, 1-2 ms on the Lisa, and a
+ * turn took five or six of them: a mouse moved by hand is ~60 turns a
+ * second, and that was most of the machine */
+static long long loop_ms;
 
 static long long now_ms(void)
 {
@@ -1589,7 +1598,7 @@ static int drag_hl(void);
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
-       A_APPITEM, A_APPSW };
+       A_APPITEM, A_APPSW, A_TERMITEM };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -1623,18 +1632,20 @@ struct mitem {
 
 #ifdef APPMENUS
 /*
- * The bar's titles, as what's in front has them: the triangle, then the
- * application menu (BK_SWITCH: the name of what's in front, bold; the apps
- * open, to switch to, and Quit), then the desktop's (1-4 its own, by those
- * numbers) or the front app's menus (BK_APP + its menu).
+ * The bar's titles, as what's in front has them: the triangle, then for an
+ * app (or a terminal) its application menu (BK_SWITCH: its name, bold:
+ * About, Minimize, Quit) and its menus (BK_APP + its menu; a terminal's
+ * BK_TERM + 0 File, 1 Edit) -- or for the desktop its own (1-4, by those
+ * numbers).
  */
 #define NBAR		10
 #define BK_APP		0x40
 #define BK_SWITCH	0x80
+#define BK_TERM		0x20
 static const char *const desk_titles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };
-static const char *mtitles[NBAR] = { NULL, "Nugget", "Apps", "Disk", "Edit", "View" };
-static u8 bar_k[NBAR] = { 0, BK_SWITCH, 1, 2, 3, 4 };
-static int nbar = NMENUS + 1;
+static const char *mtitles[NBAR] = { NULL, "Apps", "Disk", "Edit", "View" };
+static u8 bar_k[NBAR] = { 0, 1, 2, 3, 4 };
+static int nbar = NMENUS;
 #define NTITLES		nbar
 #elif defined(FINDER)
 static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit", "View" };	/* 0: the triangle */
@@ -1722,6 +1733,7 @@ static void add_mitem(const char *label, int action, int arg, int enabled)
 #ifdef APPMENUS
 static void app_menu_build(int m);
 static void switch_menu(void);
+static void term_menu_build(int m);
 #endif
 static void build_menu_desk(int which);
 
@@ -1735,6 +1747,10 @@ static void build_menu(int which)
 	}
 	if (bar_k[which] & BK_APP) {
 		app_menu_build(bar_k[which] & 0x3f);
+		return;
+	}
+	if (bar_k[which] & BK_TERM) {
+		term_menu_build(bar_k[which] & 0x1f);
 		return;
 	}
 	which = bar_k[which];
@@ -2073,6 +2089,34 @@ static void center(struct win *w)
 	w->y = (SH - w->h - 22) / 2 + TOP;
 }
 
+/* (a test script that starts "cascade": windows placed as before they were
+ * centered -- its clicks in them were written for that) */
+static int cascade_windows;
+
+/* an app's window, new: centered (not on top of one there already: down
+ * and right of it) */
+static void center_new(struct win *w)
+{
+	int i, moved = 1, n = 0;
+
+	if (cascade_windows) {
+		place(w);
+		return;
+	}
+	center(w);
+	while (moved && n++ < 8) {
+		moved = 0;
+		for (i = 0; i < nwins; i++)
+			if (wins[i]->x == w->x && wins[i]->y == w->y && !wins[i]->tile) {
+				w->x += 16;
+				w->y += 16;
+				moved = 1;
+			}
+	}
+	if (w->y + w->h + grow_h(w) > SH)
+		w->y = MBH + TOP;
+}
+
 static void win_add(struct win *w)
 {
 	struct win *was = front();
@@ -2320,12 +2364,48 @@ static int tile_clear(struct win *w)
 
 static int w_clear(struct win *w);
 
+/* a live tile's change, a window partly over it: only the parts that show,
+ * each clipped (through repaint, the desktop's gray came first, over the
+ * window too, for a moment) -- r less the windows from i on */
+static void tile_pieces(struct win *w, struct rect r, int i)
+{
+	struct rect o, t = tile_rect(w->tile - 1), old = clip;
+
+	for (; i < nwins; i++) {
+		if (wins[i]->tile)
+			continue;
+		o = w_outer(wins[i]);
+		if (r_empty(r_and(r, o)))
+			continue;
+		/* (above, below, left, right of it: what's left of r) */
+		if (o.y0 > r.y0)
+			tile_pieces(w, R(r.x0, r.y0, r.x1, o.y0), i + 1);
+		if (o.y1 < r.y1)
+			tile_pieces(w, R(r.x0, o.y1, r.x1, r.y1), i + 1);
+		if (o.x0 > r.x0)
+			tile_pieces(w, R(r.x0, max(r.y0, o.y0), o.x0, min(r.y1, o.y1)), i + 1);
+		if (o.x1 < r.x1)
+			tile_pieces(w, R(o.x1, max(r.y0, o.y0), r.x1, min(r.y1, o.y1)), i + 1);
+		return;
+	}
+	ptr_hide_r(r);
+	clip = r;
+	live_update = 1;
+	w->ops->tile(w, t.x0, t.y0);
+	live_update = 0;
+	clip = old;
+}
+
 static void live_redraw(struct win *w)
 {
 	struct rect r, old = clip;
 
 	if (quiet())
 		return;
+	if (w->tile && (w->flags & WF_LIVE) && w->ops->tile && !tile_clear(w)) {
+		tile_pieces(w, tile_rect(w->tile - 1), 0);
+		return;
+	}
 	if (w->tile ? !(w->flags & WF_LIVE) || !tile_clear(w) : !w_clear(w)) {
 		win_redraw(w);
 		return;
@@ -2909,7 +2989,7 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 			execl("/bin/sh", "-sh", (char *)0);
 		_exit(127);
 	}
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 
@@ -3270,9 +3350,9 @@ static void mon_tick(struct win *w)
 {
 	struct mon *m = w->data;
 
-	if (now_ms() - m->at < MON_MS)
+	if (loop_ms - m->at < MON_MS)
 		return;
-	m->at = now_ms();
+	m->at = loop_ms;
 	mon_sample(m);
 	live_redraw(w);
 }
@@ -3427,11 +3507,11 @@ static void eyes_tick(struct win *w)
 	struct eyes *e = w->data;
 	struct rect t;
 
-	if ((mx == e->lmx && my == e->lmy) || now_ms() - e->at < EYES_MS)
+	if ((mx == e->lmx && my == e->lmy) || loop_ms - e->at < EYES_MS)
 		return;
 	e->lmx = mx;
 	e->lmy = my;
-	e->at = now_ms();
+	e->at = loop_ms;
 	if (w->tile) {
 		t = tile_rect(w->tile - 1);
 		if (eyes_aim(&e->small, t.x0, t.y0))
@@ -4544,9 +4624,9 @@ static void floppy_tick(void)
 	static char dev[] = "/dev/fd0";
 	int d, fd, st;
 
-	if (hd_in < 0 || drives_held || hq_n || now_ms() - floppy_at < 2000)
+	if (hd_in < 0 || drives_held || hq_n || loop_ms - floppy_at < 2000)
 		return;
-	floppy_at = now_ms();
+	floppy_at = loop_ms;
 #ifdef PROFILE
 	if (have_drive[0] && dicons[2].state == VS_EMPTY)	/* (once, at the start) */
 		mount(0);
@@ -4795,6 +4875,20 @@ static char run_arg[170];		/* (for an app: a document for it to open) */
 static char run_loc[80];		/* (where on the ProFile it's from) */
 static int run_n, run_slot = -1, run_retry;
 static struct win *run_wait;
+/* the Wait box kept up from the copy till the app's first window opens
+ * (an app makes its pictures and the rest first: gone, it seemed to have
+ * crashed) */
+static struct win *pending_wait, *launch_wait;
+static struct appc *launch_app;
+static long long launch_t;
+
+static void launch_wait_done(void)
+{
+	if (launch_wait)
+		win_close(launch_wait);
+	launch_wait = NULL;
+	launch_app = NULL;
+}
 
 /*
  * The apps' copies, kept: an app's copy (/tmp/.runcK-Name) stays on the
@@ -4931,6 +5025,15 @@ static void ran(const char *a, int ctx)
 {
 	char w[100], m[200];
 
+	if (ok(a)) {			/* (its Wait box: the app's, if it starts) */
+		pending_wait = run_wait;
+		run_wait = NULL;
+		ran_go();
+		if (pending_wait)
+			win_close(pending_wait);
+		pending_wait = NULL;
+		return;
+	}
 	if (run_wait)
 		win_close(run_wait);
 	run_wait = NULL;
@@ -7983,7 +8086,7 @@ static void floppysaver(void)
 	strcpy(SV->name, "Untitled");
 	w->data = SV;
 	sv_win = w;
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 
@@ -10658,7 +10761,7 @@ static void nugedit_open(int drive, const char *path)
 	w->minw = 20 * FW + NE_SBW;
 	w->minh = NE_TY + 3 * FH + 3;
 	ne_geometry(w);
-	place(w);
+	center_new(w);
 	win_add(w);
 	ne_use(w);
 	if (path)
@@ -11001,7 +11104,7 @@ static void doubles(void)
 	srand(time(NULL) ^ getpid());
 	db_new(d);
 	w->data = d;
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 #endif
@@ -11393,7 +11496,7 @@ static void calculator(void)
 	}
 	strcpy(c->display, "0");
 	w->data = c;
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 #endif
@@ -12167,7 +12270,7 @@ static void settings(void)
 	s->at = now_ms();
 	w->data = s;
 	st_win = w;
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 
@@ -12520,7 +12623,7 @@ static void wallpaper(void)
 	strcpy(p->msg, "This is the current desktop pattern.");
 	w->data = p;
 	wp_win = w;
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 
@@ -13132,9 +13235,9 @@ static void tray_check(void)
 	static long long at;
 	int on;
 
-	if (now_ms() - at < 2000 && tray_shown >= 0)
+	if (loop_ms - at < 2000 && tray_shown >= 0)
 		return;
-	at = now_ms();
+	at = loop_ms;
 	on = net_up();
 	if (on != tray_shown) {
 		tray_shown = on;
@@ -13167,7 +13270,7 @@ static void network(void)
 		nw_load(d, 1);
 	} else
 		strcpy(NW.msg, "Not connected.");
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 #endif
@@ -13223,7 +13326,11 @@ struct awin {
 	struct rect lease;
 	int moves, noptr;		/* NPF_MOVES, NPF_NOPTR */
 	int mlx, mly;			/* (the last NE_MOVE's place) */
+	long long mt;			/* (when: see aw_tick) */
 };
+
+/* an NE_MOVE held back (aw_tick): the loop's wait short till it's sent */
+static int move_held;
 
 static struct appc appcs[NAPPC];
 #ifdef PROFILE
@@ -13260,6 +13367,19 @@ static int app_launch_pf(const char *path, const char *run)
 		strcpy(last_app->pfloc, run_loc);
 		strcpy(last_app->pfarg, run_arg);
 		last_app->retried = retried;
+		launch_wait_done();	/* (Wait, till its first window) */
+		if (pending_wait)
+			launch_wait = pending_wait;
+		else {
+			char m[60] = "Opening ";
+
+			strncat(m, last_app->name, 40);
+			strcat(m, "...");
+			launch_wait = wait_open(m);
+		}
+		pending_wait = NULL;
+		launch_app = last_app;
+		launch_t = now_ms();
 	}
 	return r;
 }
@@ -13365,10 +13485,20 @@ static void aw_resized(struct win *w)
 	app_send(a->c, NE_SIZE, a->id, f, 2, NULL, 0);
 }
 
+#ifndef MACPLUS
+static void lease_off(struct win *w);
+#endif
+
 static void aw_close(struct win *w)
 {
 	struct awin *a = w->data;
 
+#ifndef MACPLUS
+	/* (its lease back first, the app's answer waited for: closed and the
+	 * desktop drawn where it was, a game still drawing on the screen
+	 * itself left its last frames there) */
+	lease_off(w);
+#endif
 	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
 	free(a->pic);
 	free(a);
@@ -13433,6 +13563,18 @@ static void aw_tick(struct win *w)
 	 * draws the pointer itself, leased) */
 	if (!a->down && (f[0] != a->mlx || f[1] != a->mly) &&
 	    ((a->moves && nwins && wins[nwins - 1] == w) || (a->leased && !a->noptr))) {
+		/* (a game with no pointer over it -- Bricks' paddle -- draws a
+		 * frame at most each 40 ms: its moves at most each 30, the last
+		 * where it stopped. A hand's mouse is ~60 a second, each a wake
+		 * of the game and a switch to it and back: the machine was all
+		 * kernel, and the desktop's own pointer lagged) */
+		long long t = 0;
+
+		if (a->noptr && (t = loop_ms) - a->mt < 30) {
+			move_held = 1;
+			return;
+		}
+		a->mt = t;
 		a->mlx = f[0];
 		a->mly = f[1];
 		app_send(a->c, NE_MOVE, a->id, f, 2, NULL, 0);
@@ -13464,6 +13606,7 @@ static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_t
 /* ---- the menu bar: the front app's menus (its NP_MENUS), as on the Mac ---- */
 
 static struct appc *bar_app;		/* whose menus are in the bar (NULL: ours) */
+static int bar_term;			/* (a terminal's: the Terminal's menus) */
 static int bar_gen;
 static char bar_tbuf[NBAR][16];
 
@@ -13482,18 +13625,33 @@ static const u8 *am_next(const u8 *p)
 	return p + (p[0] == NPM_MENU ? 2 + p[1] : 5 + p[4]);
 }
 
+/* a terminal in front (the desktop not clicked since) */
+static int front_term(void)
+{
+	struct win *w = front();
+
+	return !desk_focused() && w && w->ops == &term_ops;
+}
+
 /* the titles for what's in front, and where they go */
 static void bar_set(void)
 {
 	struct appc *c = front_app();
-	int i, k = 0;
+	int i, k = 0, term = !c && front_term();
 
 	nbar = 0;
 	mtitles[nbar] = NULL;
 	bar_k[nbar++] = 0;
-	mtitles[nbar] = c ? c->name : "Nugget";
-	bar_k[nbar++] = BK_SWITCH;
-	if (c && c->menus) {
+	if (c || term) {
+		mtitles[nbar] = c ? c->name : "Terminal";
+		bar_k[nbar++] = BK_SWITCH;
+	}
+	if (term) {
+		mtitles[nbar] = "File";
+		bar_k[nbar++] = BK_TERM | 0;
+		mtitles[nbar] = "Edit";
+		bar_k[nbar++] = BK_TERM | 1;
+	} else if (c && c->menus) {
 		const u8 *p = c->menus, *e = p + c->menus_len;
 
 		for (; p < e && nbar < NBAR - 1; p = am_next(p))
@@ -13511,6 +13669,7 @@ static void bar_set(void)
 			bar_k[nbar++] = i;
 		}
 	bar_app = c;
+	bar_term = term;
 	bar_gen = c ? c->menus_gen : 0;
 	layout_bar();
 }
@@ -13521,7 +13680,8 @@ static void bar_check(void)
 	struct appc *c = front_app();
 	struct rect old = clip;
 
-	if (open_menu >= 0 || (c == bar_app && (!c || c->menus_gen == bar_gen)))
+	if (open_menu >= 0 || (c == bar_app && (!c || c->menus_gen == bar_gen) &&
+				(c || front_term() == bar_term)))
 		return;
 	bar_set();
 	ptr_hide_r(R(0, 0, SW, MBH));
@@ -13647,12 +13807,18 @@ static void title_flash(int t)
 	clip = old;
 }
 
-static void app_flash_quit(struct appc *c)
+static void app_minimize(struct appc *c);
+
+/* Command-Q, -M: the application menu's Quit, Minimize */
+static void app_flash_name(struct appc *c, int key)
 {
 	if (c != bar_app)
 		bar_set();
 	title_flash(1);
-	app_choose(c, NPM_QUIT);
+	if (key == 'Q')
+		app_choose(c, NPM_QUIT);
+	else
+		app_minimize(c);
 }
 
 /* a Command-key (Ctrl: the letter's control code) of the front app's items:
@@ -13679,60 +13845,140 @@ static int app_key(int ch)
 			return 1;
 		}
 	}
-	if (key == 'Q') {		/* Quit, in the application menu */
-		app_flash_quit(c);
+	if (key == 'Q' || key == 'M') {	/* Quit, Minimize: the application menu's */
+		app_flash_name(c, key);
 		return 1;
 	}
 	return 0;
 }
 
-/* the application menu: the apps open, and the desktop ("Nugget"), to
- * switch to; then Quit, the app in front's */
+/* the application menu: About, Minimize, Quit -- the app's in front, or
+ * the terminals' (no Command-keys there: Command is the shell's Control) */
 static void switch_menu(void)
+{
+	const char *name = bar_app ? bar_app->name : "Terminal";
+	char l[40];
+
+	strcpy(l, "About ");
+	strncat(l, name, sizeof(l) - 10);
+	strcat(l, "...");
+	add_mitem(l, A_APPSW, 0xfd, 1);
+	add_mitem("Minimize", A_APPSW, 0xfc, 1);
+	if (bar_app)
+		mitems[menu_n - 1].key = 'M';
+	add_mitem("", A_NONE, 0, 0);
+	strcpy(l, "Quit ");
+	strncat(l, name, sizeof(l) - 6);
+	add_mitem(l, A_APPSW, 0xfe, 1);
+	if (bar_app)
+		mitems[menu_n - 1].key = 'Q';
+}
+
+/* c's window in front, minimized */
+static void app_minimize(struct appc *c)
+{
+	struct win *w = app_top(c, 0);
+
+	if (w)
+		minimize(w);
+}
+
+static void term_about(void)
+{
+	/* (an alert: four lines, 47 characters each, at most) */
+	alert("Terminal\n"
+	      "Nugget Linux's own, built into the desktop:\n"
+	      "a shell (BusyBox's) in a window. Command-C\n"
+	      "stops a command (Command is the Control key).",
+	      "OK", NULL, NULL);
+}
+
+/* every terminal closed */
+static void term_quit_all(void)
 {
 	int i;
 
-	for (i = 0; i < NAPPC; i++)
-		if (appcs[i].pid && app_top(&appcs[i], 1)) {
-			add_mitem(appcs[i].name, A_APPSW, i, 1);
-			if (menu_n)
-				mitems[menu_n - 1].check = bar_app == &appcs[i];
-		}
-	if (menu_n)
-		add_mitem("", A_NONE, 0, 0);
-	add_mitem("Nugget", A_APPSW, 0xff, 1);
-	mitems[menu_n - 1].check = !bar_app;
-	if (bar_app) {
-		char q[40] = "Quit ";
-
-		strncat(q, bar_app->name, sizeof(q) - 6);
-		add_mitem("", A_NONE, 0, 0);
-		add_mitem(q, A_APPSW, 0xfe, 1);
-		mitems[menu_n - 1].key = 'Q';
-	}
+	for (i = nwins - 1; i >= 0; i--)
+		if (i < nwins && wins[i]->ops == &term_ops)
+			try_close(wins[i]);
 }
 
 static void app_switch(int i)
 {
 	struct win *w;
 
-	if (i == 0xfe) {		/* Quit */
+	if (i == 0xfd) {		/* About: the app's own box (the SDK's) */
+		if (bar_app) {
+			short f[1] = { NPM_ABOUT };
+
+			w = app_top(bar_app, 0);
+			app_send(bar_app, NE_MENU, w ? ((struct awin *)w->data)->id : 0, f, 1,
+				 bar_app->name, strlen(bar_app->name));
+		} else
+			term_about();
+	} else if (i == 0xfc) {		/* Minimize */
+		if (bar_app)
+			app_minimize(bar_app);
+		else if ((w = front()) && w->ops == &term_ops)
+			minimize(w);
+	} else if (i == 0xfe) {		/* Quit */
 		if (bar_app)
 			app_choose(bar_app, NPM_QUIT);
+		else
+			term_quit_all();
+	}
+}
+
+/* a terminal's menus: File (New Terminal, Close), Edit (Copy Screen, Paste) */
+static void term_menu_build(int m)
+{
+	if (m == 0) {
+		add_mitem("New Terminal", A_TERMITEM, 1, 1);
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("Close", A_TERMITEM, 2, 1);
+	} else {
+		add_mitem("Copy Screen", A_TERMITEM, 3, 1);
+		add_mitem("Paste", A_TERMITEM, 4, !access("/tmp/.clipboard", F_OK));
+	}
+}
+
+static void term_item(int i)
+{
+	struct win *w = front();
+	struct term *t;
+	int fd, r, c, n;
+	char b[256];
+
+	if (i == 1) {
+		new_terminal();
 		return;
 	}
-	if (i == 0xff) {		/* the desktop: in front, its menus */
-		desk_focus = 1;
-		desk_focus_w = front();
+	if (!w || w->ops != &term_ops)
 		return;
+	t = w->data;
+	if (i == 2)
+		try_close(w);
+	else if (i == 3) {		/* the screen's text, its lines' trailing spaces off */
+		if ((fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+			return;
+		for (r = 0; r < t->rows; r++) {
+			for (n = t->cols; n > 0 && t->cell[r][n - 1] == ' '; n--)
+				;
+			for (c = 0; c < n; c++)
+				b[c] = t->cell[r][c];
+			b[n++] = '\n';
+			write(fd, b, n);
+		}
+		close(fd);
+	} else if (i == 4 && (fd = open("/tmp/.clipboard", O_RDONLY)) >= 0) {
+		while ((n = read(fd, b, sizeof(b))) > 0) {	/* (typed: newlines as Return) */
+			for (c = 0; c < n; c++)
+				if (b[c] == '\n')
+					b[c] = '\r';
+			write(t->fd, b, n);
+		}
+		close(fd);
 	}
-	if (i >= NAPPC || !appcs[i].pid || !(w = app_top(&appcs[i], 1)))
-		return;
-	if (w->tile)
-		restore_tile(w);
-	else
-		win_raise(w);
-	desk_focus = 0;
 }
 #endif
 
@@ -13755,6 +14001,11 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	struct awin *a;
 	char t[32];
 	int n = len - 10, ww = fld(m, 0), hh = fld(m, 1);
+
+#ifdef PROFILE
+	if (c == launch_app)
+		launch_wait_done();
+#endif
 
 	if (id < 1 || id > NP_MAXWIN || aw_find(c, id))
 		return;
@@ -13798,7 +14049,7 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 		free(w);
 		return;
 	}
-	place(w);
+	center_new(w);
 	win_add(w);
 }
 
@@ -13998,6 +14249,11 @@ static void app_gone(struct appc *c)
 {
 	int i;
 
+#ifdef PROFILE
+	if (c == launch_app)
+		launch_wait_done();
+#endif
+
 	fd_unwatch(c->in);
 	close(c->in);
 	close(c->out);
@@ -14098,6 +14354,90 @@ static void app_reaped(pid_t p, int st)
 	}
 }
 
+/*
+ * A game's own mouse (NP_CAPTURE): while its window is in front, leased
+ * and wants no pointer (Bricks in play), the app reads /dev/input/mice
+ * itself and the desktop doesn't at all -- each report had woken it, and
+ * the switches to it and back were most of what a moving mouse cost a
+ * game. Taken back (and the app told) as soon as the window isn't so any
+ * more: another in front (Command-M, Command-Q, a launch), the lease
+ * gone, the window closed. Given back, the pointer is where the game left
+ * it; the reports the desktop didn't read meanwhile are dropped. Not on
+ * the Plus (its kernel moves the pointer itself).
+ */
+static struct win *cap_win;		/* the window whose app reads the mouse */
+static int cap_drain;			/* (the reports left meanwhile: to drop) */
+
+#ifndef MACPLUS
+static void pointer_to(int x, int y, int b);
+
+static int cap_ok(struct win *w)	/* (still in front, leased, no pointer) */
+{
+	struct awin *a;
+
+	if (!nwins || wins[nwins - 1] != w || w->ops != &aw_ops)
+		return 0;
+	a = w->data;
+	return a->c && a->leased && a->noptr;
+}
+
+static void capture_end(int x, int y, int tell)
+{
+	struct win *w = cap_win;
+	int i;
+
+	cap_win = NULL;
+	cap_drain = 1;
+	for (i = 0; i < nwins && wins[i] != w; i++)
+		;
+	if (i == nwins)			/* (closed: nothing to tell) */
+		return;
+	if (tell && w->ops == &aw_ops && ((struct awin *)w->data)->c) {
+		short f[3] = { 0, 0, 0 };
+
+		app_send(((struct awin *)w->data)->c, NE_CAPTURE, ((struct awin *)w->data)->id,
+			 f, 3, NULL, 0);
+	}
+	if (x >= 0)
+		pointer_to(x < 0 ? 0 : x >= SW ? SW - 1 : x, y < 0 ? 0 : y >= SH ? SH - 1 : y, button);
+}
+
+/* each loop: taken back if its window isn't so any more */
+static void capture_check(void)
+{
+	if (cap_win && !cap_ok(cap_win))
+		capture_end(-1, -1, 1);
+}
+#endif
+
+static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
+{
+	short f[3] = { 0, 0, 0 };
+
+#ifndef MACPLUS
+	if (!on) {
+		if (w && cap_win == w)
+			capture_end(x >= 0 ? x + w->x : -1, y + w->y, 0);
+		return;
+	}
+	if (w && (!cap_win || cap_win == w) && cap_ok(w)) {
+		struct rect *l = &((struct awin *)w->data)->lease;
+
+		if (mx >= l->x0 && mx < l->x1 && my >= l->y0 && my < l->y1) {
+			cap_win = w;
+			f[0] = 1;
+			f[1] = mx - w->x;
+			f[2] = my - w->y;
+		}
+	}
+#else
+	(void)x, (void)y;
+	if (!on)
+		return;
+#endif
+	app_send(c, NE_CAPTURE, w ? ((struct awin *)w->data)->id : 0, f, 3, NULL, 0);
+}
+
 static void app_read_(struct appc *c);
 
 static void app_read(struct appc *c)
@@ -14171,6 +14511,10 @@ static void app_read_(struct appc *c)
 				((struct awin *)w->data)->direct = 0;
 				((struct awin *)w->data)->leased = 0;
 			}
+			break;
+		case NP_CAPTURE:	/* (the mouse the app's, or given back) */
+			capture_msg(c, w, len >= 6 ? fld(m, 0) : 0,
+				    len >= 10 ? fld(m, 1) : -1, len >= 10 ? fld(m, 2) : -1);
 			break;
 		case NP_SYNC: {		/* (what came before is drawn: say so) */
 			short f[1] = { len >= 6 ? fld(m, 0) : 2 };
@@ -14455,6 +14799,9 @@ static int app_launch(const char *path, const char *run)
 			dup2(nul, 1);
 			dup2(nul, 2);
 		}
+		/* (a little behind the desktop: a game busy every frame still
+		 * leaves it the pointer and the menus at once) */
+		setpriority(PRIO_PROCESS, 0, 4);
 		execl(path, path, app_arg, (char *)0);
 		_exit(127);
 	}
@@ -15034,6 +15381,9 @@ static void do_mitem(int i)
 	case A_APPSW:
 		app_switch(m.arg);
 		break;
+	case A_TERMITEM:
+		term_item(m.arg);
+		break;
 #endif
 	case A_EMPTY:
 		empty_trash();
@@ -15412,6 +15762,11 @@ static void pointer_to(int x, int y, int b)
 #define SCRIPT_MAX	2048
 static char *script_buf, *script;	/* the next line, NULL: none */
 static long long script_at;	/* ms: when its next line is due */
+/* "sweep X0 X1 Y MS": the pointer back and forth along Y for MS, 4 pixels
+ * each 16 ms, as a mouse moved by hand (a "move" jumps: a game's sees
+ * none of a real mouse's stream) */
+static int sw_x0, sw_x1, sw_y, sw_x, sw_dir;
+static long long sw_end;
 
 static int num(char **p)
 {
@@ -15438,6 +15793,10 @@ static void script_load(const char *file)
 	if (n > 0) {
 		script_buf[n] = 0;
 		script = script_buf;
+		if (!strncmp(script, "cascade\n", 8)) {
+			cascade_windows = 1;
+			script += 8;
+		}
 	}
 }
 
@@ -15452,6 +15811,22 @@ static void script_step(void)
 	char out[128], *line, *p;
 	int n = 0, x;
 
+	if (sw_end) {			/* (a sweep on: its next step, when due) */
+		long long t = now_ms();
+
+		if (t < script_at)
+			return;
+		if (t >= sw_end) {
+			sw_end = 0;
+		} else {
+			sw_x += 4 * sw_dir;
+			if (sw_x >= sw_x1 || sw_x <= sw_x0)
+				sw_dir = -sw_dir;
+			pointer_to(sw_x, sw_y, button);
+			script_at = t + 16;
+			return;
+		}
+	}
 	if (script && !*script)
 		script = NULL;
 	while (script && *script && now_ms() >= script_at) {
@@ -15474,6 +15849,17 @@ static void script_step(void)
 			pointer_to(mx, my, 0);
 		} else if (!strncmp(line, "wait ", 5))
 			script_at = now_ms() + num(&p);
+		else if (!strncmp(line, "sweep ", 6)) {
+			p = line + 6;
+			sw_x0 = num(&p);
+			sw_x1 = num(&p);
+			sw_y = num(&p);
+			sw_end = now_ms() + num(&p);
+			sw_x = sw_x0;
+			sw_dir = 1;
+			script_at = now_ms();
+			break;
+		}
 		else if (!strncmp(line, "key ", 4)) {
 			for (p = line + 4, n = 0; *p && n < (int)sizeof(out); p++) {
 				if (*p == '\\' && p[1]) {
@@ -15494,8 +15880,14 @@ static void script_step(void)
 
 static void clock_tick(void)
 {
-	unsigned int m = (unsigned int)(time(NULL) % 86400) / 60, h = m / 60 % 12;
+	static long long at = -1000;
+	unsigned int m, h;
 	char s[12], *p;
+
+	if (loop_ms - at < 1000 && loop_ms >= at)	/* (once a second) */
+		return;
+	at = loop_ms;
+	m = (unsigned int)(time(NULL) % 86400) / 60, h = m / 60 % 12;
 
 	p = put_num(s, h ? h : 12, 0);
 	*p++ = ':';
@@ -15615,6 +16007,12 @@ static void keep_in(int on)
 	}
 }
 
+/*
+ * (No shorter scheduler slice for the desktop: one of 30 ms, under the 40
+ * ms tick, froze the real Lisa with Bubbles in play -- the livelock the
+ * kernel's 100 ms base slice is there to prevent; see lisa/NOTES.md.)
+ */
+
 int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
@@ -15715,10 +16113,21 @@ int main(int argc, char **argv)
 		int maxfd = 0, n;
 		char buf[256];
 
+#ifndef MACPLUS
+		capture_check();
+#endif
+		if (cap_drain && !cap_win && mice >= 0) {	/* (a game's had it) */
+			u8 junk[48];
+
+			while (read(mice, junk, sizeof(junk)) > 0)
+				;
+			mn = 0;
+			cap_drain = 0;
+		}
 		FD_ZERO(&rd);
 		if (keys)
 			FD_SET(0, &rd);
-		if (mice >= 0) {
+		if (mice >= 0 && !cap_win) {	/* (not while a game reads it) */
 			FD_SET(mice, &rd);
 			maxfd = mice;
 		}
@@ -15745,6 +16154,13 @@ int main(int argc, char **argv)
 			tv.tv_usec = 100000;
 		}
 #endif
+		if (move_held) {		/* (a move held back: sent soon) */
+			move_held = 0;
+			if (tv.tv_sec || tv.tv_usec > 30000) {
+				tv.tv_sec = 0;
+				tv.tv_usec = 30000;
+			}
+		}
 		if (script) {
 			long long d = script_at - now_ms();
 
@@ -15756,6 +16172,7 @@ int main(int argc, char **argv)
 			}
 		}
 		n = poll_set(maxfd, &rd, &tv);
+		loop_ms = now_ms();
 		if (going_down)
 			shutdown_notice();
 		if (n < 0 && errno != EINTR) {
@@ -15767,24 +16184,49 @@ int main(int argc, char **argv)
 			break;
 		}
 		if (n > 0 && mice >= 0 && FD_ISSET(mice, &rd)) {
-			u8 c;
+			u8 mb[48];
+			int k, j, x = mx, y = my, b = button, moved = 0;
 
-			/* PS/2 packets: buttons, dx, dy (up) */
-			while (read(mice, &c, 1) == 1) {
-				if (mn == 0 && !(c & 8))
-					continue;
-				mbuf[mn++] = c;
-				if (mn == 3) {
-					int x = mx + (signed char)mbuf[1], y = my - (signed char)mbuf[2];
+			/* PS/2 packets: buttons, dx, dy (up) -- all that's waiting
+			 * in one read (a byte a read was four system calls a
+			 * packet, ~6 ms on the Lisa), the pointer moved once to
+			 * where they end (but where the button changes: there) */
+			while ((k = read(mice, mb, sizeof(mb))) > 0) {
+				for (j = 0; j < k; j++) {
+					u8 c = mb[j];
 
+					if (mn == 0 && !(c & 8))
+						continue;
+					mbuf[mn++] = c;
+					if (mn < 3)
+						continue;
 					mn = 0;
+					/* (mousedev starts a packet as the button changes,
+					 * and adds the moves after it to that packet: the
+					 * change first, where the pointer was, then the
+					 * moves -- else a click on a menu's title, the mouse
+					 * moved on while it drew, let go over an item) */
+					if ((mbuf[0] & 1) != b) {
+						if (moved)
+							pointer_to(x, y, b);
+						b = mbuf[0] & 1;
+						pointer_to(mx, my, b);
+						x = mx, y = my;
+						moved = 0;
+					}
+					x += (signed char)mbuf[1];
+					y -= (signed char)mbuf[2];
 #ifdef MACPLUS
 					if (kc)		/* (the kernel's moved it already) */
 						x = kc->x, y = kc->y;
 #endif
-					pointer_to(x, y, mbuf[0] & 1);
+					moved = 1;
 				}
+				if (k < (int)sizeof(mb))
+					break;		/* (all of it: no read to find out) */
 			}
+			if (moved)
+				pointer_to(x, y, b);
 			ptr_show();	/* (at once: not after the rest of the loop) */
 		}
 		for (i = 0; n > 0 && i < NWATCH; i++)
@@ -15845,6 +16287,10 @@ int main(int argc, char **argv)
 #endif
 #ifdef APPMENUS
 		bar_check();
+#ifdef PROFILE
+		if (launch_wait && now_ms() - launch_t > 40000)
+			launch_wait_done();	/* (no window yet: not kept waiting) */
+#endif
 #endif
 		ptr_show();
 	}

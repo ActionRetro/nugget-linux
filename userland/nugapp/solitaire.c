@@ -523,6 +523,10 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Solitaire\n"
+		  "Klondike, dealt one card at a time.\n"
+		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	if (nug_screen_h < nug_screen_w / 2 + 40) {	/* (the Lisa: tall pixels) */
 		chh = 42;
@@ -545,6 +549,20 @@ int main(void)
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Solitaire",
+		 "Solitaire\n"
+		 "Build the four foundations (top right) up by suit, from Ace\n"
+		 "to King. In the seven columns, cards go down in rank, red on\n"
+		 "black and black on red. An empty column takes a King.\n"
+		 "\n"
+		 "Drag a card (and those on it) to move it. Click the deck (top\n"
+		 "left) to turn a card over; once it's used up, click it again\n"
+		 "to turn the pile back over. Double-click a card to send it to\n"
+		 "its foundation.\n"
+		 "\n"
+		 "Spades and clubs are solid; hearts and diamonds are outlined.\n"
+		 "Command-Z undoes the last move. N deals again.");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Solitaire")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {

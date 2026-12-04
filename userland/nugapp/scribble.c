@@ -1501,6 +1501,20 @@ static void find_profile(void)
 	pf_name[k] = 0;
 }
 
+/* the ProFile's name: asked of the desktop's disk helper when first needed
+ * (asked before the window opened, it was a round trip through the helper
+ * before Scribble showed: slower to open than the others) */
+static const char *pfn(void)
+{
+	static int asked;
+
+	if (!asked) {
+		asked = 1;
+		find_profile();
+	}
+	return pf_name;
+}
+
 static void title(void)
 {
 	char t[60] = "Scribble: ";
@@ -1528,10 +1542,10 @@ static int save_to(char where, const char *name)
 			return -1;
 		}
 		strcpy(req, "x\t@0");
-		strcat(strcat(strcat(strcat(req, pf_name), ":"), doc_dir), name);
+		strcat(strcat(strcat(strcat(req, pfn()), ":"), doc_dir), name);
 		nug_disk(req, NULL, NULL);	/* (the one there out: then the new) */
 		strcpy(req, "c\t");
-		strcat(strcat(strcat(strcat(strcat(strcat(req, tmp), "\t@0"), pf_name), ":"), doc_dir), name);
+		strcat(strcat(strcat(strcat(strcat(strcat(req, tmp), "\t@0"), pfn()), ":"), doc_dir), name);
 		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : 0;
 		unlink(tmp);
 		busy_end();
@@ -1556,7 +1570,7 @@ static int open_from(char where, const char *name)
 		r = load_pbm(p);
 	} else {
 		strcpy(req, "c\t@0");
-		strcat(strcat(strcat(strcat(strcat(strcat(req, pf_name), ":"), doc_dir), name), "\t"), tmp);
+		strcat(strcat(strcat(strcat(strcat(strcat(req, pfn()), ":"), doc_dir), name), "\t"), tmp);
 		if (win > 0)
 			busy("Opening ", name);
 		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : load_pbm(tmp);
@@ -1654,7 +1668,7 @@ static void list_vol(void)
 	} else {
 		char req[140] = "l\t@0";
 
-		strcat(strcat(strcat(req, pf_name), ":"), ddir);
+		strcat(strcat(strcat(req, pfn()), ":"), ddir);
 		if (ddir[0])
 			add_name("..", 2);
 		nug_disk(req, listed, NULL);
@@ -1732,14 +1746,14 @@ static void ddraw(void)
 		char where[120] = "", *w = where;
 
 		if (dvol) {		/* (ProFile:Folder: -- its end, if it's long) */
-			strcat(strcat(strcat(where, pf_name), ":"), ddir);
+			strcat(strcat(strcat(where, pfn()), ":"), ddir);
 			while (nug_text_w(NUG_SYSTEM, w, strlen(w)) > 132 && w[1])
 				w++;
 		} else
 			strcpy(where, "RAM Disk");
 		dtext(22, 8 + (18 - fh) / 2, w);
 	}
-	if (pf_name[0])
+	if (pfn()[0])
 		dtext(166, 8 + (18 - fh) / 2, "(click to change)");
 	nug_frame(dwin, 16, LY, DW - 16, LY + NL * LH + 2);
 	for (i = 0; i < NL && dtop + i < nnames; i++) {
@@ -1788,7 +1802,7 @@ static void dialog(int mode, int after)
 	if (dwin >= 0)
 		return;
 	if (mode != D_ASK) {
-		dvol = doc_where == 'p' && pf_name[0] ? 1 : 0;
+		dvol = doc_where == 'p' && pfn()[0] ? 1 : 0;
 		strcpy(ddir, dvol ? doc_dir : "");
 		list_vol();
 		if (mode == D_OPEN)
@@ -1900,7 +1914,7 @@ static void dclick(int x, int y, int clicks)
 {
 	int i;
 
-	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && pf_name[0]) {
+	if (dmode != D_ASK && y >= 8 && y < 26 && x < DW - 16 && pfn()[0]) {
 		dvol = !dvol;			/* the other disk */
 		ddir[0] = 0;
 		list_vol();
@@ -2506,6 +2520,9 @@ int main(int argc, char **argv)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Scribble\n"
+		  "A paint program. Part of Nugget Linux.");
 	/* the canvas: on whole u16s (Edit > Canvas Size, or a picture's own) */
 	cw = nug_screen_w >= 700 ? 400 : 352;
 	ch = nug_screen_h >= 360 ? 224 : 200;
@@ -2515,7 +2532,6 @@ int main(int argc, char **argv)
 	un = zalloc(cstride * ch);
 	if (!cv || !un)
 		return 1;
-	find_profile();
 	if (argc > 1) {			/* a picture to open: a path, or ProFile:name */
 		const char *s = strrchr(argv[1], ':'), *b = strrchr(argv[1], '/');
 

@@ -177,3 +177,29 @@ if poke then
 		end
 	end)
 end
+
+-- LISA_MOUSE=from,to: the real mouse (MAME's quadrature mouse, through
+-- the COPS) swept left and right, from MAME second from to second to: 4
+-- counts a frame, 2 s each way (not the desktop's script: its moves are
+-- the desktop's own, and a game that reads /dev/input/mice itself, as
+-- with nug_capture, needs the COPS's)
+local mouse = os.getenv("LISA_MOUSE")
+if mouse then
+	local from, to = mouse:match("^(%d+),(%d+)$")
+	from, to = tonumber(from), tonumber(to)
+	local fx
+	for tag, port in pairs(manager.machine.ioport.ports) do
+		for name, f in pairs(port.fields) do
+			if f.type == manager.machine.ioport:token_to_input_type("P1_MOUSE_X") then fx = f end
+		end
+	end
+	if not fx then print("LISA_MOUSE: no mouse X field") end
+	local v = 0
+	lisa_mouse_sub = emu.add_machine_frame_notifier(function()
+		local now = manager.machine.time:as_double()
+		if not fx or now < from or now > to then return end
+		local dir = (math.floor((now - from) / 2) % 2 == 0) and 4 or -4
+		v = v + dir
+		fx:set_value(v & 0xfff)
+	end)
+end

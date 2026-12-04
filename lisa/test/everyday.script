@@ -1,3 +1,4 @@
+cascade
 wait 6000
 move 682 160
 dbl
@@ -15,23 +16,23 @@ move 360 140
 wait 400
 up
 wait 15000
-move 109 8
+move 56 8
 down
-move 113 40
+move 60 40
 wait 400
-move 113 80
+move 60 80
 wait 400
-move 113 120
+move 60 120
 wait 400
-move 353 200
+move 300 200
 wait 400
 up
 wait 10000
-move 109 8
+move 56 8
 down
-move 113 100
+move 60 100
 wait 400
-move 113 139
+move 60 139
 wait 400
 wait 1000
 up

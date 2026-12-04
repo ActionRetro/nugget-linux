@@ -259,6 +259,10 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Wallpaper\n"
+		  "The desktop's pattern, chosen and kept.\n"
+		  "Part of Nugget Linux.");
 	memcpy(pat, nug_desk_pat, 8);	/* (the desktop's, from its hello) */
 	for (i = 0; i < NPAT; i++)
 		if (!memcmp(pat, pats[i], 8))

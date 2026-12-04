@@ -31,13 +31,13 @@
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#include <sched.h>
 #include "nugapp.h"
 
 #define NCOL	8			/* bubbles in a row (the rows between: 7) */
 #define NROW	12			/* rows on the field; one put in row NROW: over */
 #define NKIND	6
-#define FRAME	40			/* ms a frame, while a shot flies */
-#define SPEED	190			/* a shot's speed: 1/256 px a ms */
+#define SPEED	230			/* a shot's speed: 1/256 px a ms */
 #define STEP	3			/* ms a step of its flight */
 #define MAXBH	22
 
@@ -146,11 +146,6 @@ static void bubble_at(int x, int y, int k)
 {
 	nug_bits(win, x, y, bw, bh, bmask, NUG_CLEAR);
 	nug_bits(win, x, y, bw, bh, bpic[k], NUG_OR);
-}
-
-static void erase_cell(int r, int c)
-{
-	nug_bits(win, scr_x(cell_x(r, c)), scr_y(cell_y(r)), bw, bh, bmask, NUG_CLEAR);
 }
 
 /* the neighbors of r, c: six at most, into nr, nc */
@@ -335,70 +330,118 @@ static void guide_on(void)
 	}
 }
 
+/*
+ * The panel: drawn whole with the window; then only what changed (each a
+ * line of text for the desktop to draw: all of them, each shot, were a
+ * moment's wait for the next bubble).
+ */
+static long shown_score = -1;
+static int shown_level, shown_next = -1, shown_left = -1, shown_msg = -1;
+
+static int panel_lh(void) { return fh + 4; }
+
+static void panel_line(int y, const char *s)
+{
+	nug_fill(win, px, y, ww, y + fh + 1, NUG_WHITE);
+	if (s)
+		text(px, y, s);
+}
+
+static void panel_update(void)
+{
+	char s[40];
+	int y = fy, lh = panel_lh(), i, n = per_drop - shots, m;
+
+	if (score != shown_score) {
+		num(s, score);
+		panel_line(y + lh, s);
+		shown_score = score;
+	}
+	if (level != shown_level) {
+		num(strcpy(s, "Level ") + 6, level);
+		panel_line(y + 2 * lh + 6, s);
+		shown_level = level;
+	}
+	if (nxt != shown_next) {
+		bubble_at(px + 40, y + 3 * lh + 12 + (fh - bh) / 2, nxt);
+		shown_next = nxt;
+	}
+	if (n != shown_left) {			/* (the shots till it drops: boxes) */
+		int by = y + 6 * lh + 6;
+
+		nug_fill(win, px, by, ww, by + 10, NUG_WHITE);
+		for (i = 0; i < per_drop; i++) {
+			int bx = px + i * 10;
+
+			nug_frame(win, bx, by, bx + 8, by + (tall ? 6 : 8));
+			if (i < n)
+				nug_fill(win, bx + 2, by + 2, bx + 6, by + (tall ? 4 : 6), NUG_BLACK);
+		}
+		shown_left = n;
+	}
+	m = over ? 1 : cleared ? 2 : paused ? 3 : 0;
+	if (m != shown_msg) {
+		y += 8 * lh;
+		nug_fill(win, px, y, ww, y + 3 * lh, NUG_WHITE);
+		if (m == 1) {
+			text(px, y, "Game over.");
+			text(px, y + lh, "Click, or N:");
+			text(px, y + 2 * lh, "a new game.");
+		} else if (m == 2) {
+			text(px, y, "Cleared!");
+			text(px, y + lh, "Click for");
+			num(strcpy(s, "level ") + 6, level + 1);
+			text(px, y + 2 * lh, s);
+		} else if (m == 3) {
+			text(px, y, "Paused.");
+			text(px, y + lh, "P: play on.");
+		}
+		shown_msg = m;
+	}
+}
+
 static void draw_panel(void)
 {
-	static const char *const msg[] = { "Paused.", "P: play on." };
-	char s[40];
-	int y = fy, lh = fh + 4, i, n;
+	int y = fy, lh = panel_lh();
 
 	nug_fill(win, px, fy, ww, fy + fht, NUG_WHITE);
 	text(px, y, "Score");
-	num(s, score);
-	text(px, y + lh, s);
-	num(strcpy(s, "Level ") + 6, level);
-	text(px, y + 2 * lh + 6, s);
 	text(px, y + 3 * lh + 12, "Next");
-	bubble_at(px + 40, y + 3 * lh + 12 + (fh - bh) / 2, nxt);
 	text(px, y + 5 * lh + 6, "Ceiling");
-	n = per_drop - shots;			/* (the shots till it drops: boxes) */
-	for (i = 0; i < per_drop; i++) {
-		int bx = px + i * 10, by = y + 6 * lh + 6;
-
-		nug_frame(win, bx, by, bx + 8, by + (tall ? 6 : 8));
-		if (i < n)
-			nug_fill(win, bx + 2, by + 2, bx + 6, by + (tall ? 4 : 6), NUG_BLACK);
-	}
-	y += 8 * lh;
-	if (over) {
-		text(px, y, "Game over.");
-		text(px, y + lh, "Click, or N:");
-		text(px, y + 2 * lh, "a new game.");
-	} else if (cleared) {
-		text(px, y, "Cleared!");
-		text(px, y + lh, "Click for");
-		num(strcpy(s, "level ") + 6, level + 1);
-		text(px, y + 2 * lh, s);
-	} else if (paused) {
-		text(px, y, msg[0]);
-		text(px, y + lh, msg[1]);
-	}
+	shown_score = shown_next = shown_left = shown_msg = -1;
+	shown_level = -1;
+	panel_update();
 }
 
 /* the dotted line: below it, the game's over */
 static int line_y(void) { return fy + (int)((DEADN * bh / bw) >> 8); }
 
 /*
- * The whole field made in memory, then copied to the window at once: drawn
- * on the screen a bubble at a time, it was white for a moment, then filled
- * in row by row (a row pushed in moves them all).
+ * The field kept in memory as it is on the screen (but the guide and the
+ * shot): a change is made there, and the rows it touched copied to the
+ * window at once. The shot in flight: its rows, from the field, with it
+ * put in, copied each step -- a strip of the screen, no flicker.
  */
 #define FBW	16			/* (words a row, at most: 256 pixels) */
 #define FBH	260
-static unsigned short fbuf[FBW * FBH];
+#define TBH	48			/* (the shot's strip: rows at most) */
+static unsigned short fbuf[FBW * FBH], tbuf[FBW * TBH];
 
-static void buf_bubble(int x, int y, int k)	/* (the field's own x, y) */
+/* a bubble into buf (rows high), at the field's x and buf's y; erase: its
+ * mask cleared, nothing set */
+static void buf_bubble(unsigned short *buf, int rows, int x, int y, int k, int erase)
 {
 	int fwords = fw / 16, sh = x & 15, w0 = x >> 4, r;
 
 	for (r = 0; r < bh; r++) {
 		unsigned long m = (unsigned long)bmask[r * 2] << 16 | bmask[r * 2 + 1];
-		unsigned long p = (unsigned long)bpic[k][r * 2] << 16 | bpic[k][r * 2 + 1];
+		unsigned long p = erase ? 0 : (unsigned long)bpic[k][r * 2] << 16 | bpic[k][r * 2 + 1];
 		unsigned short mw[3], pw[3], *row;
 		int i;
 
-		if (y + r < 0 || y + r >= fht)
+		if (y + r < 0 || y + r >= rows)
 			continue;
-		row = fbuf + (y + r) * fwords;
+		row = buf + (y + r) * fwords;
 		mw[0] = (m >> sh) >> 16, mw[1] = m >> sh, mw[2] = sh ? m << (16 - sh) : 0;
 		pw[0] = (p >> sh) >> 16, pw[1] = p >> sh, pw[2] = sh ? p << (16 - sh) : 0;
 		for (i = 0; i < 3 && w0 + i < fwords; i++)
@@ -406,8 +449,24 @@ static void buf_bubble(int x, int y, int k)	/* (the field's own x, y) */
 	}
 }
 
-/* the field: the line, the bubbles, the launcher's -- no guide */
-static void field_blit(void)
+static int cx_of(int r, int c) { return scr_x(cell_x(r, c)) - fx; }
+static int cy_of(int r) { return scr_y(cell_y(r)) - fy; }
+static int lx_of(void) { return scr_x(LXN) - fx; }
+static int ly_of(void) { return scr_y(LYN) - fy; }
+
+/* the field's rows y0 to y1 (its own), to the window */
+static void blit_rows(int y0, int y1)
+{
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > fht)
+		y1 = fht;
+	if (y0 < y1)
+		nug_bits(win, fx, fy + y0, fw, y1 - y0, fbuf + y0 * (fw / 16), NUG_COPY);
+}
+
+/* the field made again, whole: the line, the bubbles, the launcher's */
+static void field_render(void)
 {
 	int fwords = fw / 16, r, c, ly = line_y() - fy;
 
@@ -417,16 +476,16 @@ static void field_blit(void)
 	for (r = 0; r <= NROW; r++)
 		for (c = 0; c < ncols(r); c++)
 			if (g[r][c])
-				buf_bubble(scr_x(cell_x(r, c)) - fx, scr_y(cell_y(r)) - fy, g[r][c] - 1);
+				buf_bubble(fbuf, fht, cx_of(r, c), cy_of(r), g[r][c] - 1, 0);
 	if (!over && !cleared && !flying)
-		buf_bubble(scr_x(LXN) - fx, scr_y(LYN) - fy, cur);
-	nug_bits(win, fx, fy, fw, fht, fbuf, NUG_COPY);
+		buf_bubble(fbuf, fht, lx_of(), ly_of(), cur, 0);
 }
 
 static void draw_field(void)
 {
 	ngd = 0;
-	field_blit();
+	field_render();
+	blit_rows(0, fht);
 	if (over)
 		nug_fill(win, fx, fy, fx + fw, line_y(), NUG_DIM);
 	guide_on();
@@ -496,11 +555,36 @@ static void push_row(void)
 			over = 1;
 }
 
+static int dirty0, dirty1;		/* (the field's rows changed, not yet shown) */
+
+static void dirty(int y0, int y1)
+{
+	if (y0 < dirty0)
+		dirty0 = y0;
+	if (y1 > dirty1)
+		dirty1 = y1;
+}
+
+static void dirty_show(void)
+{
+	blit_rows(dirty0, dirty1);
+	dirty0 = fht;
+	dirty1 = 0;
+}
+
+/* a cell gone: from the grid and the field's picture */
+static void cell_off(int r, int c)
+{
+	g[r][c] = 0;
+	buf_bubble(fbuf, fht, cx_of(r, c), cy_of(r), 0, 1);
+	dirty(cy_of(r), cy_of(r) + bh);
+}
+
 /* where the shot stopped: the nearest empty cell; then what pops, and
  * what falls */
 static void land(void)
 {
-	int r0 = (int)((sy - D / 2 + RS / 2) / RS), r, c, br = -1, bc = 0, n, i, j;
+	int r0 = (int)((sy - D / 2 + RS / 2) / RS), r, c, br = -1, bc = 0, n, i, j, pushed = 0;
 	long best = 0x7fffffffL;
 
 	for (r = r0 - 1; r <= r0 + 1; r++) {
@@ -513,18 +597,20 @@ static void land(void)
 				best = d, br = r, bc = c;
 		}
 	}
-	if (drawn_x >= 0)			/* (the shot, as last drawn: off) */
-		nug_bits(win, drawn_x, drawn_y, bw, bh, bmask, NUG_CLEAR);
+	dirty0 = fht;
+	dirty1 = 0;
+	if (drawn_x >= 0)			/* (the shot, as last drawn: its rows) */
+		dirty(drawn_y, drawn_y + bh);
 	drawn_x = -1;
-	flying = 1;				/* (no launcher, no guide yet) */
+	flying = 0;
 	if (br < 0) {				/* (nowhere: shouldn't be) */
-		flying = 0;
 		draw_field();
 		return;
 	}
 	g[br][bc] = cur + 1;
-	field_blit();				/* (and what the shot's picture nicked) */
-	flying = 0;
+	buf_bubble(fbuf, fht, cx_of(br, bc), cy_of(br), cur, 0);
+	dirty(cy_of(br), cy_of(br) + bh);
+	dirty_show();
 	memset(mark, 0, sizeof(mark));
 	n = flood(br, bc, cur + 1);
 	if (n >= 3) {
@@ -535,13 +621,11 @@ static void land(void)
 				if (mark[i][j])
 					nug_bits(win, scr_x(cell_x(i, j)), scr_y(cell_y(i)), bw, bh,
 						 bmask, NUG_XOR);
-		pause_ms(90);
+		pause_ms(70);
 		for (i = 0; i <= NROW; i++)
 			for (j = 0; j < NCOL; j++)
-				if (mark[i][j]) {
-					erase_cell(i, j);
-					g[i][j] = 0;
-				}
+				if (mark[i][j])
+					cell_off(i, j);
 		score += 10 * n;
 		/* what hangs from the ceiling stays; the rest falls */
 		memset(mark, 0, sizeof(mark));
@@ -551,14 +635,12 @@ static void land(void)
 		for (i = 0; i <= NROW; i++)
 			for (j = 0; j < NCOL; j++)
 				if (g[i][j] && !mark[i][j]) {
-					erase_cell(i, j);
-					g[i][j] = 0;
+					cell_off(i, j);
 					falls++;
 				}
-		if (falls) {
+		if (falls)
 			score += 10L << (falls > 10 ? 10 : falls);
-			pause_ms(60);
-		}
+		dirty_show();
 	}
 	if (!count()) {				/* the level cleared */
 		cleared = 1;
@@ -570,14 +652,21 @@ static void land(void)
 		if (!over && ++shots >= per_drop) {
 			shots = 0;
 			push_row();
+			pushed = 1;
 		}
 	}
 	if (!over && !cleared) {
 		cur = nxt;
 		nxt = pick();
 	}
-	draw_field();
-	draw_panel();
+	if (over || cleared || pushed)
+		draw_field();
+	else {					/* (the next, loaded) */
+		buf_bubble(fbuf, fht, lx_of(), ly_of(), cur, 0);
+		blit_rows(ly_of(), ly_of() + bh);
+		guide_on();
+	}
+	panel_update();
 }
 
 static void fire(void)
@@ -602,19 +691,24 @@ static void fire(void)
 	svy = -(long)sn(aim) * SPEED / 1024;
 	flying = 1;
 	last_t = now_ms();
-	nug_bits(win, scr_x(LXN), scr_y(LYN), bw, bh, bmask, NUG_CLEAR);
+	/* (the launcher's off the field's picture: the shot's first strip
+	 * takes it off the screen) */
+	buf_bubble(fbuf, fht, lx_of(), ly_of(), 0, 1);
+	drawn_x = lx_of();
+	drawn_y = ly_of();
 }
 
-/* the shot moved on by the time gone by; 1 if it stopped */
+/* the shot moved on ms; 1 if it stopped */
 static int fly(long ms)
 {
 	long right = ((long)fw << 8) - D / 2;
 
-	if (ms > 120)
-		ms = 120;
-	for (; ms > 0; ms -= STEP) {
-		sx += svx * STEP;
-		sy += svy * STEP;
+	while (ms > 0) {
+		long d = ms < STEP ? ms : STEP;
+
+		sx += svx * d;
+		sy += svy * d;
+		ms -= d;
 		if (sx < D / 2)
 			sx = D - sx, svx = -svx;
 		if (sx > right)
@@ -625,15 +719,30 @@ static int fly(long ms)
 	return 0;
 }
 
+/* the shot where it is now: its strip of the field, with it, at once */
 static void draw_shot(void)
 {
-	int x = scr_x(sx), y = scr_y(sy);
+	int x = scr_x(sx) - fx, y = scr_y(sy) - fy, y0 = y, y1 = y + bh, fwords = fw / 16;
 
 	if (!nug_direct(win))		/* (through the desktop: only where it lands) */
 		return;
-	if (drawn_x >= 0)
-		nug_bits(win, drawn_x, drawn_y, bw, bh, bmask, NUG_CLEAR);
-	bubble_at(x, y, cur);
+	if (drawn_x >= 0) {
+		if (drawn_y < y0)
+			y0 = drawn_y;
+		if (drawn_y + bh > y1)
+			y1 = drawn_y + bh;
+	}
+	if (y1 - y0 > TBH) {		/* (too far apart: the old one's rows first) */
+		blit_rows(drawn_y, drawn_y + bh);
+		y0 = y, y1 = y + bh;
+	}
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > fht)
+		y1 = fht;
+	memcpy(tbuf, fbuf + y0 * fwords, (y1 - y0) * fwords * 2);
+	buf_bubble(tbuf, y1 - y0, x, y - y0, cur, 0);
+	nug_bits(win, fx, fy + y0, fw, y1 - y0, tbuf, NUG_COPY);
 	drawn_x = x, drawn_y = y;
 }
 
@@ -682,6 +791,21 @@ static void menus_make(void)
 	m = nug_menu("Game");
 	nug_item(m, "Pause", M_PAUSE, 'P');
 	nug_item(m, "Aim Guide", M_GUIDE, 'G');
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Bubbles",
+		 "Bubbles\n"
+		 "Clear the bubbles hanging from the ceiling. Shoot one up: it\n"
+		 "bounces off the sides and sticks where it touches. Three or\n"
+		 "more of a kind joined together pop, and any left hanging by\n"
+		 "nothing fall, for a bonus.\n"
+		 "\n"
+		 "Every few shots a new row pushes in from the top (the boxes\n"
+		 "under Ceiling count down). A bubble below the dotted line\n"
+		 "ends the game. Clear them all for the next level.\n"
+		 "\n"
+		 "Aim with the mouse, or the left and right arrows.\n"
+		 "Click, Space or the up arrow shoots.\n"
+		 "G turns the aim guide on or off. P pauses. N starts again.");
 }
 
 static void menus_now(void)
@@ -698,7 +822,7 @@ static void toggle_pause(void)
 	paused = !paused;
 	if (!paused)
 		last_t = now_ms();
-	draw_panel();
+	panel_update();
 }
 
 static void toggle_guide(void)
@@ -725,9 +849,14 @@ int main(void)
 {
 	struct nug_event e;
 	int i, r;
+	long sim16 = 0;
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Bubbles\n"
+		  "A bubble shooter: pop three of a kind,\n"
+		  "and clear the ceiling. Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
 	bw = tall ? 28 : 20;
@@ -752,7 +881,7 @@ int main(void)
 		return 1;
 	for (;;) {
 		menus_now();
-		r = nug_event(&e, flying && !paused ? FRAME : -1);
+		r = nug_event(&e, flying && !paused ? 0 : -1);
 		if (r < 0)
 			break;
 		if (r > 0)
@@ -805,14 +934,26 @@ int main(void)
 			case NUG_CLOSED:
 				return 0;
 			}
+		/*
+		 * The shot: moved on the time gone by, to the millisecond (the
+		 * kernel's clock reads the tick timer between ticks), each turn
+		 * a step drawn -- as many as the processor allows. No yield: it
+		 * could cost a turn a whole slice, 100 ms here (the desktop's
+		 * slice is shorter: it takes the processor when it wakes).
+		 */
 		if (flying && !paused) {
 			long t = now_ms();
 
+			if (!sim16 || t - last_t > 200)	/* (a shot's start, or a stall) */
+				last_t = t;
+			sim16 = 1;
 			if (fly(t - last_t))
 				land();
 			else
 				draw_shot();
 			last_t = t;
+			if (!flying)
+				sim16 = 0;
 		}
 	}
 	return 0;

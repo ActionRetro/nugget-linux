@@ -161,6 +161,16 @@ through `select()`, 37 through `poll()` and 33 through `read()` alone
   `NUG_MOD_SHIFT`, `NUG_MOD_CMD`, and the Lisa's two Options apart
   (`NUG_MOD_LOPTION`, `NUG_MOD_ROPTION`). Bricks moves its paddle with
   them, held.
+- `nug_capture(win, 1)`: the mouse read by the app itself while a game
+  is in play (a `NUG_DIRECT | NUG_NOPOINTER` window, in front, the pointer
+  over it), not through the desktop: the same `NUG_MOVE`/`NUG_DRAG`,
+  `NUG_DOWN` and `NUG_UP` come, kept inside the window, without the
+  desktop woken for each of the mouse's reports. `nug_capture(win, 0)`
+  gives it back, the pointer where the game left it; the desktop takes it
+  back itself when the window isn't in front or leased any more
+  (`nug_captured(win)` says; ask again later). Bricks: 28-32 frames a
+  second with the mouse moving, 8-13 through the desktop (MAME, the real
+  mouse driven). Refused on the Plus.
 - `nug_room()`: short of memory, ask the desktop to let go of what it
   can (its kept copies of apps in the RAM disk, those running too: they're
   loaded), then try again. Scribble does, for a bigger canvas.
@@ -218,10 +228,11 @@ the SDK without rewriting it.
 While an app's window is in front, the menu bar is the app's, as on the
 Mac: the triangle menu, then the application menu, the app's name in bold,
 then the app's File and Edit and any menus it adds. The application menu
-has the apps open (a check by the one in front) and Nugget (the desktop,
-with its own menus: Apps, Disk, Edit, View) to switch to, and Quit
-(Command-Q: all the app's windows, as their close boxes; an app with none
-is sent SIGTERM).
+is the desktop's: About NAME... (the SDK's box, `nug_about`), Minimize
+(Command-M: its window in front, to a tile) and Quit NAME (Command-Q: all
+the app's windows, as their close boxes; an app with none is sent
+SIGTERM). With the desktop in front the bar is the desktop's own (Apps,
+Disk, Edit, View); with a Terminal, the Terminal's.
 
 Every app has, without asking:
 - File: Close (Command-W: its window in front, as the close box).
@@ -242,10 +253,30 @@ The calls (`nugapp.h` says more):
   keys typed (`NUG_KEY`): for an app that already does it with a key. The
   games' New Game is `nug_item_keys(NUG_FILE, "New Game", 'N', "N")`.
 
+- `nug_help(name, text)`: a Help menu, always the bar's last, with
+  "NAME Help...": chosen, the SDK opens a window of its own, "NAME Help",
+  with the text (lines split at `\n`, the first a bold heading, an empty
+  line half a line) and an OK button, and closes it on OK, Return, Escape
+  or its close box -- its events never reach the app. The app gets
+  `NUG_MENU` with `NUG_MHELP` as it opens (Bricks pauses). Every game has
+  one: what it's about and its keys.
+
+- `nug_about(text)`: the About box's text (its first line, the name, a
+  bold heading); without it: the name, and "An app for Nugget Linux".
+  Every app has one.
+
 The menus go to the desktop as they change, at the next `nug_event`: an
 app can set what's gray just before it waits (Scribble's `menus_now`), and
 only what changed is sent. The desktop draws and tracks the menus itself,
 so a menu opened costs the app nothing until an item is chosen.
+
+## Text, and drawing on the screen itself
+
+Leased (`NUG_DIRECT`), fills and bitmaps reach the screen at once, but
+text and scrolls go through the desktop and land a moment later. The SDK
+notes what it has sent and not yet seen drawn; a direct fill or bitmap
+over any of it waits for the desktop first (a round trip, only then): a
+button's label changed quickly, the old one no longer lands on the new.
 
 ## A compiler bug, fixed
 

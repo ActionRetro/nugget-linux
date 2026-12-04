@@ -54,6 +54,10 @@ enum {
 	NP_MENUS,	/* the app's menus, all of them (the menu bar's while it's
 			 * in front, as on the Mac): records, see NPM_ below */
 	NP_MENUITEM,	/* id flags: an item's NPM_ON, NPM_CHECK changed */
+	NP_CAPTURE,	/* on [x y]: 1, the mouse read by the app itself (a game in
+			 * play: no desktop woken for each report), answered
+			 * NE_CAPTURE; 0 x y, given back, the pointer left at x, y
+			 * (the window's terms) */
 };
 
 /*
@@ -69,7 +73,8 @@ enum {
 #define NPM_CHECK	2	/* a check mark by it */
 #define NPM_STD		0x7ff0
 enum { NPM_CLOSE = NPM_STD, NPM_QUIT, NPM_UNDO, NPM_CUT, NPM_COPY, NPM_PASTE,
-       NPM_CLEAR, NPM_SELALL };
+       NPM_CLEAR, NPM_SELALL,
+       NPM_HELP, NPM_ABOUT };
 
 /* nugdesk's */
 enum {
@@ -99,6 +104,9 @@ enum {
 			 * front; or the window leased: the pointer's there) */
 	NE_MENU,	/* id: an item of the app's menus chosen (from the bar, or
 			 * its Command-key), its window the app's in front */
+	NE_CAPTURE,	/* on x y: 1, the mouse is the app's (NP_CAPTURE), the
+			 * pointer at x, y; 0, not (refused, or taken back: the
+			 * window not in front or not leased any more) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */

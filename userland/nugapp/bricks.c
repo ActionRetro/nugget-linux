@@ -7,11 +7,10 @@
  * paddle: the paddle follows the mouse (no button needed; no pointer over
  * the field while it's drawn on the screen itself), or the arrow keys, or
  * the two Option keys held (left, right); a click or Space sends the ball
- * off. Where it hits the
- * paddle sets its angle. Higher rows are worth more. A cleared wall comes
- * back, the ball a little faster. Three balls; P pauses, N starts again,
- * F shows the frames a second, A has it play itself (again: you play),
- * Command-Q and -W close.
+ * off. Where it hits the paddle sets its angle. Higher rows are worth
+ * more. A cleared wall comes back, the ball a little faster. Three balls;
+ * P (or Escape) pauses, N starts again, F shows the frames a second, A has
+ * it play itself (again: you play), Command-Q and -W close.
  *
  * Drawn as it changes: each frame, only the ball, the paddle and a brick
  * that's hit (a frame is a few fills). In front, with nothing over it, it
@@ -54,6 +53,11 @@ static int in_flight;			/* (a frame sent, not yet on the screen) */
 static long flight_t;			/* (when) */
 static long fps_t;
 static long key_until;
+/* the mouse in play: the paddle glides to where it points (the moves come
+ * ~30 ms apart, each a jump of pixels; drawn each turn, a glide over the
+ * time between two of them looks like the hand's own motion) */
+static long glide_to = -1, glide_v;	/* (1/256 px; 1/256 px a ms) */
+static long glide_t;			/* (the last move's time) */
 
 static long now_ms(void)
 {
@@ -150,15 +154,38 @@ static void draw_status(void)
 	}
 }
 
+/*
+ * Moved: drawn where it is now first, then what's left of where it was
+ * taken off (the strips the new one doesn't cover) -- taken off first, it
+ * was gone from the screen a moment each step, and at ~90 steps a second
+ * the ball flickered.
+ */
+static void move_rect(int ox, int oy, int nx, int ny, int w, int h)
+{
+	int y0 = oy > ny ? oy : ny, y1 = oy + h < ny + h ? oy + h : ny + h;
+
+	nug_fill(win, nx, ny, nx + w, ny + h, NUG_BLACK);
+	if (ox < 0)
+		return;
+	if (oy < ny)			/* (above it) */
+		nug_fill(win, ox, oy, ox + w, oy + h < ny ? oy + h : ny, NUG_WHITE);
+	if (oy + h > ny + h)		/* (below it) */
+		nug_fill(win, ox, oy > ny + h ? oy : ny + h, ox + w, oy + h, NUG_WHITE);
+	if (y0 < y1) {			/* (beside it, in the rows they share) */
+		if (ox < nx)
+			nug_fill(win, ox, y0, ox + w < nx ? ox + w : nx, y1, NUG_WHITE);
+		if (ox + w > nx + w)
+			nug_fill(win, ox > nx + w ? ox : nx + w, y0, ox + w, y1, NUG_WHITE);
+	}
+}
+
 static void draw_paddle(void)
 {
 	int x = padx >> 8;
 
 	if (drawn_px == x)
 		return;
-	if (drawn_px >= 0)
-		nug_fill(win, drawn_px, py, drawn_px + pw, py + ph, NUG_WHITE);
-	nug_fill(win, x, py, x + pw, py + ph, NUG_BLACK);
+	move_rect(drawn_px, py, x, py, pw, ph);
 	drawn_px = x;
 }
 
@@ -168,9 +195,7 @@ static void draw_ball(void)
 
 	if (drawn_bx == x && drawn_by == y)
 		return;
-	if (drawn_bx >= 0)
-		nug_fill(win, drawn_bx, drawn_by, drawn_bx + ballw, drawn_by + ballh, NUG_WHITE);
-	nug_fill(win, x, y, x + ballw, y + ballh, NUG_BLACK);
+	move_rect(drawn_bx, drawn_by, x, y, ballw, ballh);
 	drawn_bx = x, drawn_by = y;
 }
 
@@ -366,6 +391,28 @@ static int step(void)			/* 1: off the paddle (the frame ends there) */
 	return 0;
 }
 
+static void paddle_to(int x);
+
+static void paddle_glide(int x, long t)	/* the mouse moved: toward x */
+{
+	long l = x - pw / 2, d = t - glide_t;
+
+	if (l < fx)
+		l = fx;
+	if (l > fx + fw - pw)
+		l = fx + fw - pw;
+	/* (over the time since the last move: the paddle keeps the hand's
+	 * pace, there when the next comes. A first move after a rest: a
+	 * move's usual 30 ms) */
+	if (d < 15 || d > 80)
+		d = d < 15 ? 15 : 30;
+	glide_t = t;
+	glide_to = l << 8;
+	glide_v = (glide_to - padx) / d;
+	if (!glide_v)
+		padx = glide_to, glide_to = -1;
+}
+
 static void paddle_to(int x)		/* its middle at x */
 {
 	int l = x - pw / 2;
@@ -375,6 +422,7 @@ static void paddle_to(int x)		/* its middle at x */
 	if (l > fx + fw - pw)
 		l = fx + fw - pw;
 	padx = (long)l << 8;
+	glide_to = -1;
 	if (!running && !over)
 		serve();
 }
@@ -385,10 +433,18 @@ int main(void)
 {
 	struct nug_event e;
 	long last, next = 0, carry = 0, t, status_t = 0;
-	int i, r, opt_dir = 0;
+	int i, r, opt_dir = 0, smooth, opt_m = 0, skip_poll = 0;
+	long drawn_t = 0, tick_t = 0, el, cap_t = -1000;
+	/* (a test's: the mouse taken while it plays itself, A -- its frames
+	 * with a real mouse moving, lisa/test/brickcap2.sh) */
+	int cap_test = getenv("BRICKS_CAPTEST") != NULL;
 
 	if (nug_init() < 0)
 		return 1;
+	/* (the application menu's About) */
+	nug_about("Bricks\n"
+		  "A ball, a paddle and a wall of bricks.\n"
+		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
 	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
 	bw = (fw - gapb) / COLS - gapb;
@@ -410,6 +466,24 @@ int main(void)
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
+	/* (the Help menu: a quick guide, in a window the SDK keeps) */
+	nug_help("Bricks",
+		 "Bricks\n"
+		 "Knock out every brick with the ball, and keep the ball\n"
+		 "from getting past your paddle. Higher rows score more.\n"
+		 "A cleared wall comes back, and the ball goes a little faster.\n"
+		 "You have three balls.\n"
+		 "\n"
+		 "Move the paddle with the mouse, the left and right arrows,\n"
+		 "or by holding the left and right Option keys.\n"
+		 "Click, or press Space, to send the ball off.\n"
+		 "Where the ball meets the paddle sets its angle.\n"
+		 "\n"
+		 "P or Escape pauses (and gives the pointer back while the\n"
+		 "ball's moving: the paddle has the mouse then).\n"
+		 "N starts a new game.\n"
+		 "A lets it play by itself (A again: you play).\n"
+		 "F shows the frame rate.");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES | NUG_NOPOINTER,
 			      "Bricks")) < 0)
 		return 1;
@@ -431,9 +505,12 @@ int main(void)
 		}
 		else if (w < 0 || w > FRAME) {
 			/* (late: no wait -- but the desktop, if it's waiting for
-			 * the processor, gets it first) */
+			 * the processor, gets it first. Not in smooth play: there
+			 * a yield could cost a whole slice of the scheduler's, 100
+			 * ms here, a turn: the ball went 8 steps a second) */
 			w = 0;
-			sched_yield();
+			if (!(running && !paused && nug_direct(win)))
+				sched_yield();
 		}
 		/* (nothing moving: wait for an event -- but in front, with the
 		 * ball to serve, a frame at a time: an Option key held moves the
@@ -441,7 +518,34 @@ int main(void)
 		if (!(running && !paused) && !key_dir && !demo &&
 		    (paused || over || running || !nug_direct(win)))
 			w = -1;
-		r = nug_event(&e, w);
+		/* (the ball in play, drawn on the screen itself: no wait -- a
+		 * small step each time round, the desktop let in between; see
+		 * below) */
+		smooth = running && !paused && nug_direct(win);
+		if (smooth)
+			w = 0;
+		/* (the ball moving, drawn on the screen itself: the mouse read
+		 * here, not through the desktop -- nug_capture; asked again each
+		 * second if refused or taken back. Paused (P, Escape), between
+		 * balls, over, playing itself: given back, the pointer where the
+		 * paddle was -- it was kept between balls too, and the pointer
+		 * couldn't leave the window for the menus or the close box) */
+		if (nug_direct(win) && running && !paused && (!demo || cap_test)) {
+			if (!nug_captured(win) && (t - cap_t >= 1000 || t < cap_t)) {
+				cap_t = t;
+				nug_capture(win, 1);
+			}
+		} else
+			nug_capture(win, 0);
+		/* (smooth: the events looked for each third turn -- each look a
+		 * system call, a few ms here, and a turn is a step drawn) */
+		if (smooth && ++skip_poll < 3) {
+			r = 0;
+			e.type = NUG_NONE;
+		} else {
+			skip_poll = 0;
+			r = nug_event(&e, w);
+		}
 		if (r < 0)
 			break;
 		if (r > 0)
@@ -453,7 +557,11 @@ int main(void)
 				break;
 			case NUG_DRAG:
 			case NUG_MOVE:		/* (the paddle follows the mouse) */
-				if (!demo)
+				if (demo)
+					;
+				else if (running && !paused && nug_direct(win))
+					paddle_glide(e.x, now_ms());
+				else
 					paddle_to(e.x);
 				break;
 			case NUG_KEY:
@@ -473,6 +581,12 @@ int main(void)
 						if (!over)
 							paused = !paused;
 						draw_status();
+					} else if (c == 033) {	/* (Escape alone: a pause, the
+								 * mouse given back) */
+						if (running && !paused) {
+							paused = 1;
+							draw_status();
+						}
 					} else if (c == 'n' || c == 'N') {
 						new_game();
 						draw_all();
@@ -493,6 +607,12 @@ int main(void)
 				draw_all();
 				nug_clip_off();
 				break;
+			case NUG_MENU:		/* (the help shown: paused) */
+				if ((e.x == NUG_MHELP || e.x == NUG_MABOUT) && running && !paused) {
+					paused = 1;
+					draw_status();
+				}
+				break;
 			case NUG_DONE:
 				if (e.x == 2)		/* (the last frame's drawn) */
 					in_flight = 0;
@@ -507,14 +627,37 @@ int main(void)
 			last = t;
 		if (t >= next)
 			next = t + FRAME;
-		opt_dir = 0;			/* the Options held: left, right */
-		if (nug_direct(win) && !paused && !over) {
-			int m = nug_mods();
+		/*
+		 * The time to move the game on by: the time gone by, to the
+		 * millisecond (the kernel's clock reads the tick timer between
+		 * ticks: it moved in 40 ms steps, and the game guessed between
+		 * them and ran unevenly). In play, drawn on the screen itself,
+		 * that's a small step each turn, as many as the processor allows.
+		 */
+		el = t - last;
+		if (t / 40 != tick_t) {		/* (each 40 ms: the Options looked at) */
+			tick_t = t / 40;
+			opt_m = 1;
+		}
+		if (!smooth)
+			opt_m = 1;
+		/* the Options held: left, right (asked each 40 ms: a system call) */
+		if (opt_m) {
+			opt_dir = 0;
+			if (nug_direct(win) && !paused && !over) {
+				int m = nug_mods();
 
-			opt_dir = (m & NUG_MOD_ROPTION ? 1 : 0) - (m & NUG_MOD_LOPTION ? 1 : 0);
+				opt_dir = (m & NUG_MOD_ROPTION ? 1 : 0) - (m & NUG_MOD_LOPTION ? 1 : 0);
+			}
+			opt_m = 0;
+		}
+		if (glide_to >= 0) {		/* (the mouse: on toward it) */
+			padx += glide_v * el;
+			if ((glide_v > 0) == (padx >= glide_to) || !(running && !paused))
+				padx = glide_to, glide_to = -1;
 		}
 		if (key_dir || opt_dir) {	/* an arrow: 0.3 px a ms while it repeats */
-			padx += (t - last) * 77 * (key_dir ? key_dir : opt_dir);
+			padx += el * 77 * (key_dir ? key_dir : opt_dir);
 			if (t > key_until)
 				key_dir = 0;
 			if ((padx >> 8) < fx)
@@ -525,7 +668,7 @@ int main(void)
 				serve();
 		}
 		if (running && !paused) {
-			long n = t - last + carry;
+			long n = el + carry;
 
 			if (n > 200)		/* (a long stall: not all at once) */
 				n = 200;
@@ -552,6 +695,14 @@ int main(void)
 			if (show_fps && running)
 				status_due = 1;
 		}
+		/* (drawn at most once in 3/4 of a frame, not for each event: a
+		 * mouse moved by hand sends dozens a second, and each was a frame
+		 * drawn -- the desktop, drawing the pointer, starved. Not "a
+		 * frame due": a wait comes back on the clock's tick, often just
+		 * before, and the frame was a tick late) */
+		if (!smooth && t - drawn_t < FRAME * 3 / 4)
+			continue;
+		drawn_t = t;
 		if (nug_direct(win))		/* (drawn on the screen itself: at once) */
 			in_flight = 0;
 		if (in_flight)			/* (not yet: the game goes on, unseen) */

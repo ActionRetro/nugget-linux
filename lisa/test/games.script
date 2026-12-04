@@ -1,3 +1,4 @@
+cascade
 wait 6000
 move 682 160
 dbl
@@ -56,17 +57,17 @@ wait 30000
 key f
 key a
 wait 20000
-move 109 8
+move 56 8
 down
-move 113 60
+move 60 60
 wait 400
-move 113 75
+move 60 75
 wait 1000
-move 203 75
+move 150 75
 wait 400
-move 203 125
+move 150 125
 wait 3000
-move 353 250
+move 300 250
 wait 400
 up
 wait 18000
@@ -92,15 +93,15 @@ key \e[C
 wait 6000
 key \cQ
 wait 6000
-move 109 8
+move 56 8
 down
-move 113 60
+move 60 60
 wait 400
-move 113 75
+move 60 75
 wait 1000
-move 203 75
+move 150 75
 wait 400
-move 203 125
+move 150 125
 wait 8000
 up
 wait 4000
