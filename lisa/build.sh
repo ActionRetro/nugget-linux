@@ -47,6 +47,21 @@ ${P}objcopy -O binary /tmp/li/memtest.elf $B/memtest.bin
 end=$(${P}nm /tmp/li/memtest.elf | awk '/ _end$/{print $1}')
 [ $((0x$end)) -le $((0x1E4000)) ] || { echo "the memory test is too big"; exit 1; }
 
+# the CPU test for emulators, in stage 2's place (nugget-cputest.image)
+${P}gcc $CF -c -o /tmp/li/cputest.o cputest.c
+${P}gcc -m68000 -DASMTEST -c -o /tmp/li/cputest-lib.o $K/arch/m68k/lib/lib68000.S
+${P}objcopy --redefine-sym test__muldi3=__muldi3 --redefine-sym test__lshrdi3=__lshrdi3 \
+  --redefine-sym test__ashrdi3=__ashrdi3 --redefine-sym test__ashldi3=__ashldi3 \
+  --redefine-sym testmemcpy=memcpy --redefine-sym testmemset=memset /tmp/li/cputest-lib.o
+${P}ld -T stage2.ld -o /tmp/li/cputest.elf /tmp/li/cputest.o /tmp/li/cputest-lib.o $(${P}gcc -print-libgcc-file-name)
+# (libgcc's 64-bit divides and multiply call through a GOT nothing fills in;
+# its 32-bit ones are leaves)
+! ${P}nm /tmp/li/cputest.elf | grep -qE " (__udivdi3|__divdi3|__umoddi3)$" || \
+  { echo "the CPU test links libgcc's 64-bit routines"; exit 1; }
+${P}objcopy -O binary /tmp/li/cputest.elf $B/cputest.bin
+end=$(${P}nm /tmp/li/cputest.elf | awk '/ _end$/{print $1}')
+[ $((0x$end)) -le $((0x1E4000)) ] || { echo "the CPU test is too big"; exit 1; }
+
 # the test kernel: 200 KB of random bytes (incompressible: they spread
 # over most of the disk) and their sum
 head -c 204800 /dev/urandom > $B/testdata.bin

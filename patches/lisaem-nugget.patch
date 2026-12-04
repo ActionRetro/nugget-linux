@@ -1,0 +1,235 @@
+LisaEm for Nugget Linux on the Lisa (patches/lisaem-nugget.patch)
+
+LisaEm runs the Lisa's own software well, but Nugget Linux leans on
+parts of the machine the Lisa OS uses differently, and under stock
+LisaEm it hangs at boot or soon after. This patch fixes that:
+
+  - 2 MB of RAM: the settings window offers it, and it's two full 1 MB
+    boards (as a 2 MB Lisa 2/10 has). Nugget Linux needs 2 MB.
+  - The VIA's timer 1: reading its counter's high byte no longer clears
+    its interrupt flag (a 6522 clears it on a low-byte read only), and a
+    timer due while its interrupt level is masked no longer fires (and
+    restarts) at once. The kernel's tick was lost to both.
+  - A VIA interrupts only for a flag it has enabled (bit 7 of IFR and IER
+    is no source).
+  - The COPS says a byte is waiting only when one is, or a mouse move is:
+    a driver that reads while the flag is up never got out.
+  - LISAEM_RELATIVE_MOUSE=1: the mouse as a real one, the host's moves
+    themselves. Without it, LisaEm steers by the Lisa OS's cursor in RAM,
+    which another system doesn't have there.
+  - The 68000 core computes every flag on every instruction. Its flag
+    skipping let a NEG.L skip setting X before a NEGX.L, so GCC's 64-bit
+    negate could be wrong by 2^32 (the Linux scheduler then hung).
+
+The Lisa OS should be unaffected by these, but they were tested with
+Nugget Linux only.
+
+Against LisaEm's source at https://github.com/arcanebyte/lisaem, commit
+43b476222f6d (January 2026):
+
+    git clone https://github.com/arcanebyte/lisaem.git
+    cd lisaem
+    git checkout 43b476222f6d
+    git apply /path/to/lisaem-nugget.patch
+    ./build.sh build
+
+(wx-config, from wxWidgets, on the PATH; see LisaEm's README.) Then, in
+LisaEm's settings: 2 MB of RAM, a ProFile on the parallel port with the
+Nugget Linux ProFile image in DiskCopy 4.2 form (lisa/mklisaem.py makes
+it). Start LisaEm with LISAEM_RELATIVE_MOUSE=1 set, for instance from a
+terminal:
+
+    LISAEM_RELATIVE_MOUSE=1 /path/to/LisaEm.app/Contents/MacOS/lisaem-*
+
+License: GPL-2.0, as LisaEm is.
+
+diff --git a/src/host/wxui/LisaConfigFrame.cpp b/src/host/wxui/LisaConfigFrame.cpp
+index 8a26ecb..018894a 100644
+--- a/src/host/wxui/LisaConfigFrame.cpp
++++ b/src/host/wxui/LisaConfigFrame.cpp
+@@ -24,6 +24,13 @@
+ *                                                                                      *
+ \**************************************************************************************/
+ 
++/* (Nugget Linux: 2 MB, two 1 MB boards, as a 2 MB Lisa 2/10 has) */
++#ifndef ALLOW2MBRAM
++#define ALLOW2MBRAM 1
++#endif
++#ifndef FULL2MBRAM
++#define FULL2MBRAM 1
++#endif
+ #include <wx/wx.h>
+ #include <wx/defs.h>
+ #include <wx/config.h>
+diff --git a/src/host/wxui/lisaem_wx.cpp b/src/host/wxui/lisaem_wx.cpp
+index 035635b..e7d9793 100644
+--- a/src/host/wxui/lisaem_wx.cpp
++++ b/src/host/wxui/lisaem_wx.cpp
+@@ -229,6 +229,13 @@ long emulation_time = 25;
+ extern "C"
+ {
+ #include <vars.h>
++/* (Nugget Linux: 2 MB, two 1 MB boards, as a 2 MB Lisa 2/10 has) */
++#ifndef ALLOW2MBRAM
++#define ALLOW2MBRAM 1
++#endif
++#ifndef FULL2MBRAM
++#define FULL2MBRAM 1
++#endif
+   int32 reg68k_external_execute(int32 clocks);
+   void unvars(void);
+   void on_lisa_exit(void);
+diff --git a/src/include/vars.h b/src/include/vars.h
+index c934e8a..09a5682 100644
+--- a/src/include/vars.h
++++ b/src/include/vars.h
+@@ -60,7 +60,9 @@
+ 
+ // If this is disabled the Generator CORE will calculate the status flags on every opcode
+ // hack for LisaEm to see if there are flag calculation issues.
+-#define NORMAL_GENERATOR_FLAGS 1
++// (off: with it, a NEG.L before a NEGX.L could skip X -- GCC's 64-bit negate went
++// wrong by 2^32 -- so every opcode computes every flag)
++// #define NORMAL_GENERATOR_FLAGS 1
+ 
+ // This forces each executed opcode to have it's IPC re-created - used to see if IPC cache
+ // isn't working properly, or if we're hitting self-modifying code  -- very slow, do not use
+diff --git a/src/lib/libGenerator/cpu68k/def68k.def b/src/lib/libGenerator/cpu68k/def68k.def
+index 05f6330..d32bdc9 100644
+--- a/src/lib/libGenerator/cpu68k/def68k.def
++++ b/src/lib/libGenerator/cpu68k/def68k.def
+@@ -111,7 +111,7 @@
+ 0011 FFF fff eee EEE	0 0	-----	-NZ00	MOVE.W     e(*),f(*,-Areg,-Imm,-PC)
+ 0011 FFF fff eee EEE	0 0	-----	-----	MOVEA.W    e(*),f(Areg)
+ 
+-0100 0000 zz eee EEE	0 0	-----	XNZVC	NEGX.z     e(*,-Areg,-Imm,-PC)
++0100 0000 zz eee EEE	0 0	X-Z--	XNZVC	NEGX.z     e(*,-Areg,-Imm,-PC)
+ 0100 0010 zz eee EEE	0 0	-0100	XNZVC	CLR.z      e(*,-Areg,-Imm,-PC)
+ 0100 0100 zz eee EEE	0 0	-----	XNZVC	NEG.z      e(*,-Areg,-Imm,-PC)
+ 0100 0110 zz eee EEE	0 0	-----	-NZ00	NOT.z      e(*,-Areg,-Imm,-PC)
+diff --git a/src/lisa/cpu_board/irq.c b/src/lisa/cpu_board/irq.c
+index 1009a19..182ba9c 100644
+--- a/src/lisa/cpu_board/irq.c
++++ b/src/lisa/cpu_board/irq.c
+@@ -637,7 +637,7 @@ void get_next_timer_event(void)
+             ////////////////////// timer 2/////////////////////////////////////////////////////////////
+             if (via[i].t2_e != (XTIMER)0xffffffffffffffff)
+             {
+-                if (via[i].t2_e > cpu68k_clocks && is_vector_available(via[i].irqnum))
++                if (via[i].t2_e > cpu68k_clocks) /* (not due yet, masked or not: a masked level's timer fired and reloaded at once) */
+                 {
+                     DEBUG_LOG(0, "via#%d t2_e:       :%016llx \t(diff:%016llx)", i, via[i].t2_e, via[i].t2_e - cpu68k_clocks);
+                     if (cpu68k_clocks_stop > via[i].t2_e) // same as above, only for timer 2
+@@ -660,7 +660,7 @@ void get_next_timer_event(void)
+             ////////////////////// timer 1 //////////////////////////////////////////////////////////////
+             if ((via[i].via[T1LH] | via[i].via[T1LL]) && (via[i].t1_e != (XTIMER)0xffffffffffffffff)) // 2020.11.06
+             {
+-                if (via[i].t1_e > cpu68k_clocks && is_vector_available(via[i].irqnum))
++                if (via[i].t1_e > cpu68k_clocks) /* (not due yet, masked or not: a masked level's timer fired and reloaded at once) */
+                 {
+                     DEBUG_LOG(0, "via#%d t1_e:       :%16llx \t(diff:%016llx)", i, via[i].t1_e, via[i].t1_e - cpu68k_clocks);
+                     if (cpu68k_clocks_stop > via[i].t1_e) // about to fire in this frame?
+@@ -673,7 +673,7 @@ void get_next_timer_event(void)
+                     flag_via_t1_irq(i); // cpu68k_clocks_stop=cpu68k_clocks+175; next_expired_timer=i;} }      // oops! it expired, but we missed it!
+             }
+ 
+-            if (!!(via[i].via[IER] & via[i].via[IFR]))
++            if (via[i].via[IER] & via[i].via[IFR] & 0x7f) /* (bit 7 is no source: with it, any flag at all interrupted) */
+                 reg68k_external_autovector(via[i].irqnum); // 2021.03.21 fire interrupt if IFR set to enabled bits
+         }
+ 
+diff --git a/src/lisa/io_board/cops.c b/src/lisa/io_board/cops.c
+index 6ab4e16..1d98bba 100644
+--- a/src/lisa/io_board/cops.c
++++ b/src/lisa/io_board/cops.c
+@@ -1410,6 +1410,40 @@ void seek_mouse_event(void)
+     DEBUG_LOG(0, "skipping seek_mouse_event because:%d,%d,%d\n", cops_mouse, contrast, mousequeuelen);
+     return;
+   }
++  {
++    /* LISAEM_RELATIVE_MOUSE=1: a plain relative mouse, the host's moves as a
++       real mouse sends them, for a system that isn't the Lisa OS (the seeking
++       below steers by the Lisa OS's cursor, in its RAM) */
++    static int rel = -1, rel_init;
++    static int16 rel_x, rel_y;
++    if (rel < 0)
++      rel = getenv("LISAEM_RELATIVE_MOUSE") && *getenv("LISAEM_RELATIVE_MOUSE") == '1';
++    if (rel)
++    {
++      int ndx, ndy, px = mouse_pending_x, py = mouse_pending_y;
++      if (!rel_init)
++      {
++        rel_x = mousequeue[1].x;
++        rel_y = mousequeue[1].y;
++        rel_init = 1;
++      }
++      ndx = px + (mousequeue[1].x - rel_x);
++      ndy = py + (mousequeue[1].y - rel_y);
++      if (ndx > 127) ndx = 127;
++      if (ndx < -127) ndx = -127;
++      if (ndy > 127) ndy = 127;
++      if (ndy < -127) ndy = -127;
++      if (ndx != px || ndy != py)
++      {
++        mouse_pending = -1;
++        mouse_pending_x = ndx;
++        mouse_pending_y = ndy;
++        rel_x += ndx - px;
++        rel_y += ndy - py;
++      }
++      goto rel_buttons;
++    }
++  }
+   if (!is_lisa_mouse_on())
+   {
+     DEBUG_LOG(0, "skipping because lisa isn't listening to the mouse");
+@@ -1473,6 +1507,7 @@ void seek_mouse_event(void)
+     DEBUG_LOG(0, "mouse dx,dy is (%d,%d) non zero, won't send it yet - still moving.", dx, dy);
+   }
+ 
++rel_buttons:
+   if (!(mouse_pending_x | mouse_pending_y) && mousequeuelen == 1 && copsqueuelen == 0)
+     mousequeuelen = 0; // 20200131 as reported by Tom Stepleton
+   // DEBUG_LOG(0,"mouse dx,dy is (%d,%d) button is %d so we might send it.",dx,dy,mousequeue[1].button);
+diff --git a/src/lisa/io_board/via6522.c b/src/lisa/io_board/via6522.c
+index 79eb530..0429004 100644
+--- a/src/lisa/io_board/via6522.c
++++ b/src/lisa/io_board/via6522.c
+@@ -1710,7 +1710,7 @@ uint8 lisa_rb_Oxdc00_cops_via1(uint32 addr)
+ 
+     case T1CH1: // Timer 1 High Order Counter
+         DEBUG_LOG(0, "T1CH1");
+-        VIA_CLEAR_IRQ_T1(1); // clear timer 1 interrupt on access
++        // (a 6522 clears T1's flag on a T1C-L read, not T1C-H: a clock reading T1C-H lost ticks)
+         via[1].via[T1CH] = get_via_timer_left_or_passed_from_te(via[1].t1_e, via[1].t1_set_cpuclk) >> 8;
+         via[1].last_port = port;
+         return via[1].via[T1CH];
+@@ -1751,7 +1751,9 @@ uint8 lisa_rb_Oxdc00_cops_via1(uint32 addr)
+         DEBUG_LOG(0, "IFR COPS: SRC: copsqueuelen=%d", copsqueuelen);
+         // via1_ifr bit1 (2) is data in cops queue indicator
+ 
+-        if (copsqueuelen > 0 || (mousequeuelen > 0 && cops_mouse > 0))
++        /* a byte only if there is one, or a mouse move to send: the COPS says nothing
++           while the mouse is still (a reader looping while CA1 is set never left) */
++        if (copsqueuelen > 0 || (cops_mouse > 0 && (mouse_pending_x | mouse_pending_y)))
+             via[1].via[IFR] |= VIA_IRQ_BIT_CA1;
+         else
+             via[1].via[IFR] &= ~VIA_IRQ_BIT_CA1;
+@@ -2454,7 +2456,7 @@ uint8 lisa_rb_Oxd800_par_via2(uint32 addr)
+ 
+     case T1CH2: // Timer 1 High Order Counter
+         DEBUG_LOG(0, "T1CH2");
+-        VIA_CLEAR_IRQ_T1(2); // clear timer 1 interrupt on access
++        // (a 6522 clears T1's flag on a T1C-L read, not T1C-H: a clock reading T1C-H lost ticks)
+         via[2].via[T1CH] = get_via_timer_left_or_passed_from_te(via[2].t1_e, via[2].t1_set_cpuclk) >> 8;
+         via[2].last_port = port;
+         return via[2].via[T1CH];
+@@ -2922,7 +2924,7 @@ uint8 lisa_rb_ext_2par_via(ViaType *V, uint32 addr)
+ 
+     case T1CH2: // Timer 1 High Order Counter
+         DEBUG_LOG(0, "T1CH2");
+-        VIA_CLEAR_IRQ_T1(V->vianum); // clear timer 1 interrupt on access
++        // (a 6522 clears T1's flag on a T1C-L read, not T1C-H: a clock reading T1C-H lost ticks)
+         V->via[T1CH] = get_via_timer_left_or_passed_from_te(V->t1_e, V->t1_set_cpuclk) >> 8;
+         V->last_port = port;
+         return V->via[T1CH];

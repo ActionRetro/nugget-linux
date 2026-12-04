@@ -308,10 +308,10 @@ index 000000000..0589d0486
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..391a0405b
+index 000000000..29d733417
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,496 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's keyboard and mouse through the COPS: the I/O
@@ -618,8 +618,14 @@ index 000000000..391a0405b
 +static irqreturn_t cops_isr(int irq, void *dev_id)
 +{
 +	irqreturn_t ret = IRQ_NONE;
++	int n = 0;
 +
-+	while (VIA0_REG(VIA_IFR) & VIA_INT_CA1) {
++	/*
++	 * At most 32 a time: more and the VIA's still asking, so we're back.
++	 * (LisaEm's COPS had a byte at every read; one that never stopped
++	 * kept us here for good, the tick shut out below us.)
++	 */
++	while (n++ < 32 && (VIA0_REG(VIA_IFR) & VIA_INT_CA1)) {
 +		cops_byte(VIA0_REG(VIA_ORA));	/* reading clears CA1 */
 +		ret = IRQ_HANDLED;
 +	}
@@ -792,9 +798,11 @@ index 000000000..391a0405b
 +	 * it to handshake) tells the COPS a byte was read, and it sends
 +	 * nothing more until one is. Clearing the flag without reading (as
 +	 * config_BSP quieting the VIA does) leaves it waiting for good.
++	 * At most 16: LisaEm's COPS has the next byte ready at each read
++	 * (its mouse's queue too), and cops_isr takes what's left.
 +	 */
 +	(void)VIA0_REG(VIA_ORA);
-+	while (VIA0_REG(VIA_IFR) & VIA_INT_CA1)
++	for (i = 0; i < 16 && (VIA0_REG(VIA_IFR) & VIA_INT_CA1); i++)
 +		(void)VIA0_REG(VIA_ORA);
 +	VIA0_REG(VIA_IER) = VIA_IER_SET | VIA_INT_CA1;
 +	return 0;

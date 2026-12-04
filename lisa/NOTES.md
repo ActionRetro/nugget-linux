@@ -2250,3 +2250,47 @@ its mouse mapping never reached the Lisa's mouse. So, for a screencast:
   in its SDL window): macOS doubles it, so under 720 across, sharp drops a
   column in five -- shrink a recording instead. `full` for full screen,
   DEMO_SIZE=WxH, DEMO_SMOOTH=1 (both scripts).
+
+## LisaEm: runs, with patches/lisaem-nugget.patch (2026-12-04)
+
+Nugget Linux boots in LisaEm to the desktop, apps and all, with
+`patches/lisaem-nugget.patch` (against LisaEm's source at 43b476222f6d,
+January 2026; the patch's header says how to build and run it). What
+stood in the way, in the order found (LisaEm built with debugging hooks
+of our own: the PC, registers, interrupt counts and memory on a signal):
+- Its "2048 KB" was 1.5 MB (2 MB only built with ALLOW2MBRAM and
+  FULL2MBRAM): the ROM mapped 12 segments, and the boot block's stack
+  (under $1F0000) and screen ($1F8000) weren't there -- a bus error on the
+  first jbsr, then on `caught`'s screen, the frames down into the code
+  ("realms of chaos", and its dump of one word: a bug of its own).
+- The kernel's tick was lost: a T1C-H read cleared T1's flag (our clock
+  reads T1C-H), and a timer due while its level was masked fired and
+  reloaded at once; and any VIA flag at all, enabled or not, interrupted
+  (IER & IFR with bit 7).
+- The COPS always had a byte: when its queue was empty, a read gave $00
+  and queued a mouse report behind it, and the flag came back while its
+  mouse queue wasn't empty (it steers by the Lisa OS's cursor in RAM, so
+  under Linux it rarely was). cops_isr reads while the flag's up: it never
+  left, the tick (a level below) shut out. cops_isr now takes at most 32 a
+  time, and lisa_cops_init's drain at most 16 (both harmless on the Lisa).
+- Its mouse steers by that cursor too: LISAEM_RELATIVE_MOUSE=1 sends the
+  host's moves themselves.
+- The 68000 core's flag skipping (NORMAL_GENERATOR_FLAGS) let a NEG.L skip
+  X before a NEGX.L: GCC's 64-bit negate wrong by 2^32, the scheduler's
+  avg_vruntime with it, and pick_task_fair looping for good (Calculator,
+  Bubbles or init hung). Found with lisa/cputest.c (below); every flag
+  computed now.
+- With Bubbles, Calculator and Bricks open at once, it swapped for a
+  minute and one quit for memory: 2 MB's limit, as on the Lisa.
+
+### lisa/cputest.c: checking an emulator's 68000 (nugget-cputest.image)
+
+In stage 2's place (make-lisa.sh builds nugget-cputest.image): 24 groups
+of 64- and 32-bit arithmetic as GCC compiles it (adds, negates, shifts,
+multiplies -- the kernel's own lib68000.S --, compares, divides), each over
+the same pseudo-random operands and edges, each folded to a checksum at
+$1000 ("CPUT" after them), and the 64-bit negate by hand at $1200. MAME
+(lisa/mame/cputest.lua, the patched MAME) gives the right ones (a Python
+model agrees); a group that differs elsewhere names the instructions.
+libgcc's 64-bit routines can't be in it: they're -msep-data's and call
+through a GOT nothing fills in here (build.sh checks).

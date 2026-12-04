@@ -31,3 +31,5 @@ python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/stage2.bin 
 head -c 512 /dev/zero > lisa/build/memtest-payload.bin
 python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/memtest.bin \
   lisa/build/memtest-payload.bin lisa/build/nugget-memtest.image
+python3 -I lisa/mklisa.py --profile lisa/build/pfboot.bin lisa/build/cputest.bin \
+  lisa/build/memtest-payload.bin lisa/build/nugget-cputest.image

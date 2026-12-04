@@ -95,7 +95,7 @@ case-sensitive volume.
 
 | Directory | What's in it |
 |---|---|
-| `patches/` | The kernel changes: the Mac Plus platform, the floppy (IWM), serial, SCSI Ethernet, keyboard, mouse and framebuffer drivers |
+| `patches/` | The kernel changes: the Mac Plus platform, the floppy (IWM), serial, SCSI Ethernet, keyboard, mouse and framebuffer drivers; and `lisaem-nugget.patch`, for running the Lisa port in the LisaEm emulator |
 | `floppy/` | The boot blocks, the second-stage loader, and the disk image writer |
 | `userland/` | The BusyBox configuration and patches, and our own commands (`nuggetinstall`, `eth-up`, `fetch` ...) |
 | `desktop/` | The desktop: our apps and our changes to Microwindows |

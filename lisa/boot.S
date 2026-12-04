@@ -2,7 +2,11 @@
 | floppy, tagged $AAAA) at $20000 and jumps here. It reads stage 2 (the next
 | 32 sectors) to STAGE2_ADDR through the I/O board's floppy controller,
 | notes the boot drive in its header, and jumps to it. On an error it fills
-| the screen with a pattern and stops.
+| the screen with a pattern and stops. An exception (till stage 2 sets its
+| own) shows three rows of 32 blocks, a bit each, the high bit first, black
+| for 1: the vector (2-11; 0 for any other), the PC, and for a bus or
+| address error the address -- read off a photo (LisaEm's error 75 was the
+| ROM's, catching one: where, it doesn't say).
 |
 | The controller (from the boot ROM): drive, side, sector and track go in
 | its shared memory, then command $81 (with function 0, read); when it's
@@ -15,6 +19,16 @@
 	.globl	_start
 _start:
 	move.w	#0x2700, %sr
+	lea	8, %a1				| vectors 2-11: stubs with their number
+	lea	stubs(%pc), %a0
+	moveq	#9, %d0
+0:	move.l	%a0, (%a1)+
+	addq.l	#8, %a0
+	dbra	%d0, 0b
+	lea	other(%pc), %a0			| 12-63: vector 0
+	moveq	#51, %d0
+0:	move.l	%a0, (%a1)+
+	dbra	%d0, 0b
 	move.b	BOOT_DRIVE_VAR, %d7		| the boot drive ($00 or $80)
 	lea	STAGE2_ADDR, %a2
 	moveq	#S2_SECTOR, %d6			| the logical sector
@@ -91,3 +105,59 @@ read_sector:
 	dbra	%d1, 11b
 	moveq	#0, %d0
 12:	rts
+
+| ---- an exception: shown, and stop ----
+	.set	vn, 2
+stubs:
+	.rept	10
+	move.w	#vn, -(%sp)
+	bra.w	caught
+	.set	vn, vn + 1
+	.endr
+other:	clr.w	-(%sp)
+caught:	move.w	(%sp)+, %d7			| the vector
+	moveq	#0, %d5				| the address (bus, address errors)
+	cmp.w	#3, %d7
+	bhi.s	1f
+	tst.w	%d7
+	beq.s	1f
+	move.l	2(%sp), %d5			| (their frame: fc, address, ir, sr, pc)
+	move.l	10(%sp), %d6
+	bra.s	2f
+1:	move.l	2(%sp), %d6			| (sr, pc)
+2:	move.b	#SCREEN >> 15, 0xFCE800		| our screen, white
+	lea	SCREEN, %a0
+	move.w	#(32768 / 4) - 1, %d1
+3:	clr.l	(%a0)+
+	dbra	%d1, 3b
+	lea	SCREEN + 40 * 90 + 8, %a1
+	moveq	#0, %d0
+	move.w	%d7, %d0
+	bsr.s	row
+	lea	SCREEN + 64 * 90 + 8, %a1
+	move.l	%d6, %d0
+	bsr.s	row
+	lea	SCREEN + 88 * 90 + 8, %a1
+	move.l	%d5, %d0
+	bsr.s	row
+4:	bra.s	4b
+
+| d0's 32 bits from a1: a byte each, 16 rows (black for 1, a frame for 0),
+| a byte apart, and one more after every fourth
+row:	moveq	#31, %d2
+5:	move.b	#0x81, %d4
+	btst	%d2, %d0
+	beq.s	6f
+	st	%d4
+6:	move.l	%a1, %a3
+	moveq	#15, %d3
+7:	move.b	%d4, (%a3)
+	add.w	#90, %a3
+	dbra	%d3, 7b
+	addq.l	#2, %a1
+	move.w	%d2, %d3
+	and.w	#3, %d3
+	bne.s	8f
+	addq.l	#1, %a1
+8:	dbra	%d2, 5b
+	rts
