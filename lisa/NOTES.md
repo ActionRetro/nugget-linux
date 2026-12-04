@@ -2404,3 +2404,25 @@ mouse the game reads), F frames a second. Help and About as the others.
 
 4-5 frames a second in MAME's demo (Bricks: 24-34); the profile has the
 desktop at 10-20% meanwhile, unexplained. Next: the speed, then opponents.
+
+## The kernel's code and the romfs, read-only to the kernel too (2026-12-04, tested in MAME)
+
+The kernel's context 0 had every segment of RAM read-write (as the boot
+ROM left it), so a stray write by the kernel landed anywhere: the real
+Lisa's panics of 2026-12-01 were memory corrupted nowhere in particular.
+Now (lisa_kro, mmu.c, after the limits are measured) the segments wholly
+inside the kernel's code and read-only data (from 0: the vectors, set at
+boot, then the code) and the romfs's middle are read-only in context 0
+too: 768 + 384 KB of the normal kernel (1152 KB of the verbose one).
+A segment has one mode, so the segments the romfs shares with the
+kernel's data and with free RAM stay writable. Nothing writes there after
+boot (no jump labels, ftrace or modules). A write there is a bus error at the
+write, and lisa_exception_c says what it was ("a write by the kernel to its
+own code or the romfs": pc is the culprit) -- on Serial B with a verbose
+kernel (LISA_SERCON=1 LISA_VERBOSE=1); a quiet one stops there. Checked at
+boot: a word of the code written back is refused, and read (else all left
+read-write, and said). lisa_kro=off on the command line: not.
+
+Tested: test/swapturns.sh with the verbose kernel (no false alarm through
+three apps swapping by turns), test/mmu.sh as before, test/reboot.sh (the
+ROM to its error 46 in MAME, as before).

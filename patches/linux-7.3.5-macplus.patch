@@ -1032,10 +1032,10 @@ index 000000000..cfe0090e4
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/lisa/ints.c b/arch/m68k/68000/lisa/ints.c
 new file mode 100644
-index 000000000..f414109d9
+index 000000000..ce4077ed2
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/ints.c
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,380 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Lisa interrupt and exception setup.
@@ -1054,6 +1054,7 @@ index 000000000..f414109d9
 +#include <linux/sched.h>
 +#include <linux/sched/signal.h>
 +#include <linux/mm_types.h>
++#include <asm/lisa_mmu.h>
 +#include <linux/ratelimit.h>
 +#include <linux/uaccess.h>
 +#include <asm/traps.h>
@@ -1302,6 +1303,8 @@ index 000000000..f414109d9
 +		pc = ((unsigned long)frame[5] << 16) | frame[6];
 +		pr_emerg("%s: access 0x%08lx fc=%x ir=%04x sr=%04x pc~0x%08lx\n",
 +			 exc_names[vec], addr, frame[0] & 0x1f, frame[3], sr, pc);
++		if (vec == 2 && (sr & 0x2000) && lisa_mmu_kernel_ro(addr))
++			pr_emerg("(a write by the kernel to its own code or the romfs, which are read-only: pc is the culprit)\n");
 +		if (vec == 2 && addr >= 0x200000 && addr < 0xfc0000) {	/* a window's */
 +			extern void lisa_mmu_explain(unsigned long addr);
 +
@@ -1415,10 +1418,10 @@ index 000000000..f414109d9
 +}
 diff --git a/arch/m68k/68000/lisa/mmu.c b/arch/m68k/68000/lisa/mmu.c
 new file mode 100644
-index 000000000..35d1d15a6
+index 000000000..61c1eedb8
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/mmu.c
-@@ -0,0 +1,862 @@
+@@ -0,0 +1,931 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's MMU: its segment registers from Linux, and a map of its own
@@ -2196,6 +2199,74 @@ index 000000000..35d1d15a6
 +		pr_info("%s\n", line);
 +}
 +
++/*
++ * The kernel's own code, and the romfs, read-only to the kernel too: its
++ * context 0 has every segment of RAM read-write as the boot ROM left it, so
++ * a stray write from the kernel lands anywhere (the real Lisa's panics:
++ * memory corrupted, nowhere in particular). Now one into its code, its
++ * read-only data, or the romfs is a bus error at the write, which says so
++ * (lisa_exception_c). A segment has one mode, so only the segments wholly
++ * inside them: from 0 (the vectors, set at boot; then the code) to the end
++ * of the read-only data, and the romfs's middle (its ends share segments
++ * with the kernel's data and free RAM). Nothing writes there after boot:
++ * no jump labels, no ftrace, no modules. lisa_kro=off: not.
++ */
++static bool kro_off __initdata;
++static unsigned long kro_lo[2], kro_hi[2];	/* (the read-only ranges) */
++
++static int __init lisa_kro_param(char *s)
++{
++	kro_off = !strcmp(s, "off");
++	return 1;
++}
++__setup("lisa_kro=", lisa_kro_param);
++
++bool lisa_mmu_kernel_ro(unsigned long a)
++{
++	return (a >= kro_lo[0] && a < kro_hi[0]) || (a >= kro_lo[1] && a < kro_hi[1]);
++}
++
++static void __init lisa_kro(void)
++{
++	unsigned long lo[2] = { 0, (unsigned long)__bss_stop }, hi[2] = { (unsigned long)__end_rodata, _ramstart };
++	unsigned long kb = 0;
++	int r, seg;
++
++	if (kro_off)
++		return;
++	for (r = 0; r < 2; r++) {
++		int first = DIV_ROUND_UP(lo[r], SZ_128K), end = hi[r] / SZ_128K;
++
++		for (seg = first; seg < end && seg < RAM_SEGS; seg++) {
++			u32 v = lisa_mmu_get(0, seg), slr = v >> 16;
++
++			if (SLR_MODE(slr) != MODE_RW)
++				break;
++			lisa_mmu_set(0, seg, SEG(MODE_RO << 8 | (slr & 0xff), v & 0xfff));
++		}
++		if (seg > first) {
++			kro_lo[r] = first * SZ_128K;
++			kro_hi[r] = seg * SZ_128K;
++			kb += (seg - first) * 128;
++		}
++	}
++	/* (a word of the code written back as it is: refused, and read) */
++	if (kro_hi[0] && (lisa_mmu_probe((volatile u16 *)(kro_hi[0] - 0x100), true) ||
++			  !lisa_mmu_probe((volatile u16 *)(kro_hi[0] - 0x100), false))) {
++		pr_err("Lisa MMU: the kernel's code could still be written; left read-write\n");
++		for (r = 0; r < 2; r++)
++			for (seg = kro_lo[r] / SZ_128K; seg < kro_hi[r] / SZ_128K; seg++) {
++				u32 v = lisa_mmu_get(0, seg);
++
++				lisa_mmu_set(0, seg, SEG(MODE_RW << 8 | ((v >> 16) & 0xff), v & 0xfff));
++			}
++		kro_lo[0] = kro_hi[0] = kro_lo[1] = kro_hi[1] = 0;
++		return;
++	}
++	pr_info("Lisa MMU: read-only to the kernel too: %08lx-%08lx (its code), %08lx-%08lx (the romfs), %lu KB\n",
++		kro_lo[0], kro_hi[0], kro_lo[1], kro_hi[1], kb);
++}
++
 +/* lisa_mmu=off: user programs as without an MMU (context 0, everything) */
 +static bool lisa_mmu_off __initdata;
 +
@@ -2225,6 +2296,7 @@ index 000000000..35d1d15a6
 +		pr_err("Lisa MMU: its limits aren't as expected; user programs stay in context 0\n");
 +		return 0;
 +	}
++	lisa_kro();
 +	if (!lisa_mmu_adder()) {
 +		pr_err("Lisa MMU: windows don't land where they should; user programs stay in context 0\n");
 +		return 0;
@@ -8906,10 +8978,10 @@ index 000000000..ce56e049f
 +#endif /* _ASM_M68K_LISA_H */
 diff --git a/arch/m68k/include/asm/lisa_mmu.h b/arch/m68k/include/asm/lisa_mmu.h
 new file mode 100644
-index 000000000..670bd0dd5
+index 000000000..b9aceb38a
 --- /dev/null
 +++ b/arch/m68k/include/asm/lisa_mmu.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,80 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Lisa's MMU and the memory of user programs (arch/m68k/68000/lisa/mmu.c):
@@ -8980,6 +9052,7 @@ index 000000000..670bd0dd5
 +void *lisa_get_run(unsigned long n, struct mm_struct *except);
 +void *lisa_alloc_run(unsigned long nr);	/* for the RAM disk (mm/nommu.c) */
 +void lisa_swap_drop(struct vm_region *r);
++bool lisa_mmu_kernel_ro(unsigned long a);	/* (mmu.c: the kernel's read-only segments) */
 +void lisa_swap_forget(struct vm_region *r, bool locked);	/* (its kept slots) */
 +int lisa_swap_read(struct vm_region *r, unsigned long off, void *buf, int len);
 +void lisa_swap_in_return(void);
