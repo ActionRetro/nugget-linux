@@ -25,6 +25,6 @@ wait 30000
 move 682 160
 dbl
 wait 8000
-move 165 100
+move 190 100
 dbl
 wait 50000

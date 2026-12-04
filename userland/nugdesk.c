@@ -5054,6 +5054,8 @@ static long mem_free(void)
 /* the unused ones kept to PFC_KEEP, and while MemAvailable stays over
  * PFC_FREE, the oldest deleted first */
 #define PFC_FREE	(32 * 1024)
+/* (an app started with less available than this uses its copy up: ran_go) */
+#define PFC_ROOMY	(160 * 1024)
 static void pfc_trim(void)
 {
 	long fr = mem_free();
@@ -5164,6 +5166,29 @@ static void ran_go(void)
 		if (slot >= 0)
 			pfc[slot].used = ++pfc_clock;
 		app_arg = run_arg[0] ? run_arg : NULL;
+#ifdef PROFILE		/* (the Lisa) */
+		/*
+		 * Short of memory, the copy is used up as the app starts (marked
+		 * with the sticky bit): its code becomes the app's own memory,
+		 * which the kernel can move and swap with it (the RAM disk's can
+		 * be neither: fs/ramfs/file-nommu.c), and the copy's deleted. A
+		 * second of it, or plenty of room, runs from the copy as before.
+		 */
+		{
+			long fr = mem_free();
+
+			if (fr >= 0 && fr < PFC_ROOMY && !pfc_busy(run_path) &&
+			    stat(run_path, &st) == 0 && chmod(run_path, (st.st_mode & 07777) | S_ISVTX) == 0) {
+				app_launch_pf(run_path, NULL);
+				unlink(run_path);
+				if (slot >= 0)
+					pfc[slot].loc[0] = 0;
+				run_arg[0] = 0;
+				pfc_trim();
+				return;
+			}
+		}
+#endif
 		if (app_launch_pf(run_path, slot >= 0 ? NULL : run_path) < 0 && slot < 0)
 			unlink(run_path);
 		run_arg[0] = 0;
@@ -13370,7 +13395,12 @@ static void network(void)
  * repaint. So a window uncovered is drawn at once, without the app, and
  * nothing here waits for it. The mouse and keys in its windows go to it.
  */
+#ifdef PROFILE
+#define NAPPC	5		/* (the Lisa: apps' memory, code too, moves and goes
+				 * to the ProFile when short, so more fit) */
+#else
 #define NAPPC	3
+#endif
 
 struct appc {
 	pid_t pid;

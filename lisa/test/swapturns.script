@@ -1,0 +1,68 @@
+cascade
+wait 20000
+move 56 8
+down
+move 60 20
+move 60 27
+wait 1500
+up
+wait 30000
+move 560 300
+down
+up
+wait 2000
+move 56 8
+down
+move 60 20
+move 60 75
+wait 800
+move 150 75
+move 150 91
+wait 1500
+up
+wait 40000
+move 560 300
+down
+up
+wait 2000
+move 56 8
+down
+move 60 20
+move 60 75
+wait 800
+move 150 75
+wait 1500
+up
+wait 40000
+key \e
+wait 3000
+move 100 30
+down
+up
+wait 15000
+key 12*34=
+wait 10000
+move 300 49
+down
+up
+wait 20000
+move 100 30
+down
+up
+wait 15000
+key 5+5=
+wait 10000
+move 300 49
+down
+up
+wait 20000
+move 100 30
+down
+up
+wait 15000
+key 7*6=
+wait 10000
+move 300 49
+down
+up
+wait 20000

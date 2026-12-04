@@ -2294,3 +2294,82 @@ $1000 ("CPUT" after them), and the 64-bit negate by hand at $1200. MAME
 model agrees); a group that differs elsewhere names the instructions.
 libgcc's 64-bit routines can't be in it: they're -msep-data's and call
 through a GOT nothing fills in here (build.sh checks).
+
+## Memory: the kernel's kept apart, apps' code that can move and swap (2026-12-04, tested in MAME)
+
+LisaEm's "Bubbles, Calculator and Bricks open at once, one quit for
+memory" (above), measured: `test/memapps.sh` (its script opens Calculator,
+Bubbles and Bricks, then NugEdit, types, uses Calculator again) with
+`test/memsnap.c` beside the desktop (no shell: the test's own sh, with its
+28 KB stack, had made every app fail) writing meminfo, buddyinfo,
+/proc/lisaswap, each process's regions and the new /proc/lisamap to Serial
+B, kept by `test/serb-run.sh` (build/serb/serb.txt).
+
+/proc/lisamap (swap.c): each page of RAM, 64 a line: `.` free, `#` slab,
+`=` a file's (the RAM disk), `+` the kernel's otherwise, a process's the
+first letter of its name (lower case: compaction could move it now); then
+the last 16 notes: allocations that failed (mmap, ramfs), swap that found
+nothing to take, compaction's reason for giving up, an app's code taken or
+copied. What it showed, and what changed:
+
+- Single slab pages everywhere among programs' memory: with 170 KB free,
+  no run of 14 pages without one, and compaction can't move slab. Now (the
+  Lisa) the kernel's pages come from the bottom of memory
+  (__rmqueue_smallest: the lowest free block big enough, of any order and
+  type), and programs' from the top (alloc_pages_run: the highest run, its
+  top pages); the per-CPU page lists are off (pcp_allowed_order), so each
+  page goes straight back and is taken lowest first. The largest free run
+  at the same point: 40 -> 72 KB.
+- Calculator was killed (the out-of-memory killer) while the RAM disk took
+  a copy of NugEdit: only programs' own allocations could swap. Now the
+  kernel's (the page cache, slab, a stack) swap a sleeping process out
+  first (lisa_swap_for_kernel, before __alloc_pages_may_oom; GFP_KERNEL
+  callers only, nommu_region_sem by trylock).
+- An app's code is its copy on the RAM disk, mapped in place: fixed for as
+  long as it runs, even swapped out (Calculator's 28 KB). Now, when
+  MemAvailable is under 160 KB as an app starts (PFC_ROOMY, nugdesk's
+  ran_go: on the Lisa nearly always), the desktop marks the copy (the
+  sticky bit), binfmt_flat reads the data first, and the code's pages are
+  taken out of the file to be the program's own private copy
+  (lisa_take_file_pages, mm/nommu.c; ramfs_lisa_consumable and
+  ramfs_lisa_drop, fs/ramfs/file-nommu.c: only in an exec, only a marked
+  ramfs file nothing else maps); the rest of the file dropped, and the
+  desktop deletes it. The code then moves and swaps with the app. Not in
+  one run (the copy was written as it came): copied instead, which needs
+  the room twice. With more free, the copy is kept as before (reopening is
+  quicker, two of an app share code).
+- Compaction can move the memory of the process asking too (pfs, making
+  an app's copy: its own pages were in the middle of what was free), not
+  in an exec, nor holding its mmap_lock (mmap: the trylock fails).
+- nugdesk: up to 5 apps (NAPPC; was 3, "No more apps can be open").
+
+Result: Calculator, Bubbles and Bricks open together; Calculator, swapped
+out, comes back and works (12*34 = 408). NugEdit as a fourth (60 KB of
+code, 28 of data) doesn't fit beside Bricks in view (it waits to serve a
+frame at a time, so it never sleeps to be swapped): 21 pages free with all
+else out, 22 wanted. Also run: test/swap.sh (the three back, their data
+the same), test/compact.sh (its mappings fit without compaction now),
+test/mmu.sh and test/split.sh (as before), test/nugedit.sh,
+test/games.sh, test/appcache.sh (a second Scribble with the picture; its
+double-click was left of the icon, moved). Not yet on the real Lisa or
+LisaEm.
+
+### An app's code: written to swap once (2026-12-04, tested in MAME)
+
+Code taken from its copy (above) is read-only, so its copy in swap stays
+good: a region that can't be written keeps its slots when it comes back
+(vm_region.lisa_kept, lisa_kept_n), and its next time out writes nothing,
+its pages just freed. The slots go when the region does
+(__put_nommu_region), or if it's written after all (access_remote_vm: a
+debugger's breakpoint), or comes back a different size. lisa_keep=0 on the
+command line: not kept (to compare). /proc/lisaswap has five more numbers:
+KB written out, KB that went out kept (nothing written), KB read back, ms
+going out, ms coming back.
+
+`test/swapturns.sh` (Calculator, Bubbles and Bricks, then Calculator and
+Bubbles brought to the front by turns, Calculator used each time), at the
+same point (10 out, 8 back) in both: 240 KB written with the copies kept,
+344 without (104 KB not written); going out 2.1 s against 2.9 in MAME. The
+real ProFile moves ~22 KB/s (pfs get), so ~5 s less of the disk there.
+Calculator right each time (408, 10, 42), Bubbles drawn again right;
+test/swap.sh as before.
