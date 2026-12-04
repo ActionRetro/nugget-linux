@@ -2244,3 +2244,9 @@ its mouse mapping never reached the Lisa's mouse. So, for a screencast:
   lets go of every key held at each $80 (a reset, an unplugging or a
   reply).
 - `lisa/play.sh` runs the normal image in a window, but MAME's keyboard.
+- The window: 720x546 by default (the Lisa's own 720 across, a column a
+  pixel, none doubled; 546 for 4:3), smoothing off (-nofilter). MAME's
+  window isn't drawn at the Retina display's own resolution (no high-DPI
+  in its SDL window): macOS doubles it, so under 720 across, sharp drops a
+  column in five -- shrink a recording instead. `full` for full screen,
+  DEMO_SIZE=WxH, DEMO_SMOOTH=1 (both scripts).
