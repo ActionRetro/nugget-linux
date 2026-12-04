@@ -13,10 +13,15 @@ W=/home/build/work
 CROSS=m68k-macplus-uclinux-uclibc-
 FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
 D=$(dirname "$0")
+# (memcpy, memmove, memset by hand, ahead of uClibc's: assembled apart,
+# without the app's CFLAGS -- FrogSurf's -include is C)
+STR=/tmp/str68000-$$.o
+${CROSS}gcc -m68000 -c -o $STR $D/../str68000.S
 ${CROSS}gcc --sysroot=$W/sysroot-bb -I$D $CFLAGS -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 \
-  -o "$OUT" "$@" $D/nugapp.c
+  -o "$OUT" "$@" $D/nugapp.c $STR
+rm -f $STR
 # A word or byte taken from a5@(n), a GOT slot of 4 bytes, is gcc's bug
 # (seen narrowing a pointer difference to a short: the slot's high word,
 # not its low): refuse the program rather than run it. (Only a slot's

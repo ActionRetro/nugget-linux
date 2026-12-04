@@ -521,6 +521,15 @@ zeros, ones, random; each read twice), counting the bits wrong on each
 data line, the errors in each 128 KB, the last four, and level 7 (parity)
 interrupts: ~2 minutes a pass.
 
+Solved 2026-12-03: not the RAM (new, and the memtest clean) but a poorly
+seated connection inside the Lisa. Warm, it had flipped screen pixels,
+garbled a menu item and killed apps (SIGSEGV, SIGBUS) -- with the kernel
+and apps of the last commit too, and during the boot loader's loading bar
+(our code unchanged there for days), so not software. Reseated, the
+latest image runs clean. A boot now and then showed the vertical retrace
+(diagonal lines) and garbage scanlines at the bottom: the video timing,
+on the same fault, it seems.
+
 ## Swap (2026-11-30: whole processes to the ProFile; the real Lisa too)
 
 Measured first (test/frag.sh, test/bigmap.c): three small programs in the
@@ -2169,3 +2178,33 @@ calls inside, registers only, `memcpy` 32 bytes a turn with `move.l
   three COPS interrupts (a byte each), the input core and mousedev, and
   the entropy pool's mixing (`fast_mix`, `add_interrupt_randomness`) --
   ~16% of the time in the profile.
+
+## More by hand: the programs' string routines, the desktop's rows (2026-12-03)
+
+A profile of test/batch.sh (every app opened and used; 63% idle) had the
+desktop's busy time in uClibc's memset and memcpy (generic C: memcpy
+saved eleven registers a call, both lined up to 4 bytes where the 68000
+needs 2), fill's rows, text and the pointer.
+
+- `userland/str68000.S`: memcpy, memmove, memset (32 bytes a turn with
+  move.l; 4 bytes a turn when the parities differ), linked into nugdesk
+  (lisa/mkrootfs.sh, userland/build-userland.sh) and every app
+  (build-app.sh, assembled apart: FrogSurf's CFLAGS -include C). Branches
+  only to local labels: memmove's `jls memcpy` (a global name) assembled
+  as an absolute jump the flat loader doesn't relocate in the code, and
+  Calculator died at 0x140, memcpy's unmoved place (seen with
+  LISA_VERBOSE=1's log: the desktop says "couldn't start: not enough
+  memory" for any signal before an app's first window).
+- The kernel's memset by hand too (lib68000.S).
+- `userland/draw68000.S`: fill_rows (a fill's rows: the masks, the
+  middle's layout and the pattern as eight longs worked out once in
+  fill, not each row; put, invert, dim) and text_row (a line of text's
+  scanline: the glyphs and widths looked up once a string). ptr_show
+  looks for a leased window near the pointer once, not at each of its 48
+  bytes.
+- Checked on the machine: test/asmtest.sh (with userland's, 20880 copies,
+  fills and moves: all alignments, lengths 0-260, overlapping both ways)
+  and test/drawtest.sh (the new fill and text rows against the C they
+  replaced, byte for byte on pretend screens: 2500 fills, 2000 rows).
+- test/batch.sh, the same 130 s: the desktop 628 samples busy -> 485;
+  uClibc's memset and memcpy 130 -> 18, fill ~150 -> 90, text 77 -> 48.

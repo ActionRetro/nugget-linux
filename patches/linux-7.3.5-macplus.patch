@@ -9383,7 +9383,7 @@ index e628b859e..66a757d42 100644
  	    test_thread_flag(TIF_SIGPENDING))
  		do_signal(regs);
 diff --git a/arch/m68k/lib/Makefile b/arch/m68k/lib/Makefile
-index 15278a952..aa77c01c0 100644
+index 15278a952..100f801b6 100644
 --- a/arch/m68k/lib/Makefile
 +++ b/arch/m68k/lib/Makefile
 @@ -4,11 +4,21 @@
@@ -9391,10 +9391,10 @@ index 15278a952..aa77c01c0 100644
  #
  
 -lib-y	:= memcpy.o memset.o memmove.o
-+lib-y	:= memset.o memmove.o
-+# (the 68000's own memcpy, with its 64-bit helpers, in lib68000.S)
++lib-y	:= memmove.o
++# (the 68000's own memcpy and memset, with its 64-bit helpers, in lib68000.S)
 +ifndef CONFIG_M68000
-+lib-y	+= memcpy.o
++lib-y	+= memcpy.o memset.o
 +endif
  
  lib-$(CONFIG_MMU) += uaccess.o
@@ -9482,19 +9482,21 @@ index 000000000..47556d27d
 +EXPORT_SYMBOL(__div64_32);
 diff --git a/arch/m68k/lib/lib68000.S b/arch/m68k/lib/lib68000.S
 new file mode 100644
-index 000000000..713103db3
+index 000000000..45b6bff7a
 --- /dev/null
 +++ b/arch/m68k/lib/lib68000.S
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,307 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
-+ * The 68000's 64-bit helpers and memcpy, by hand (Nugget Linux).
++ * The 68000's 64-bit helpers, memcpy and memset, by hand (Nugget Linux).
 + *
 + * The 68000 has 32-bit registers but only 16x16 multiplies and no 64-bit
 + * shifts, so GCC calls these for u64 arithmetic -- the scheduler's sums at
 + * every switch, the clock at every read (nanoseconds = cycles * mult >>
 + * shift). In C they were short, but each call saved registers on the stack
 + * and __muldi3 called __mulsi3 twice more. Here: registers only, no calls.
++ *
++ * memset: the byte made a long, 32 bytes a turn with move.l.
 + *
 + * memcpy: 32 bytes a turn with move.l (An)+,(An)+ (5 cycles a byte, the C
 + * version's d16(An) moves ~8), and, when the two addresses differ in
@@ -9736,6 +9738,61 @@ index 000000000..713103db3
 +12:	dbra	%d1,11b
 +	jra	7b
 +	EXPORT_SYMBOL(memcpy)
++
++/* void *memset(void *s, int c, size_t n): n kept in a1, d1 the tests and
++ * the turns */
++	.globl	FN(memset)
++FN(memset):
++	move.l	4(%sp),%a0
++	move.b	11(%sp),%d0		/* c, in all four bytes */
++	lsl.w	#8,%d0
++	move.b	11(%sp),%d0
++	move.w	%d0,%a1
++	swap	%d0
++	move.w	%a1,%d0
++	move.l	12(%sp),%a1
++	move.l	%a1,%d1
++	cmp.l	#8,%d1
++	jcs	8f			/* (short: bytes) */
++	move.l	%a0,%d1
++	btst	#0,%d1
++	jeq	1f
++	move.b	%d0,(%a0)+		/* (odd: one byte, then even) */
++	subq.l	#1,%a1
++1:	move.l	%a1,%d1
++	lsr.l	#5,%d1			/* 32 bytes a turn */
++	jeq	3f
++2:	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	move.l	%d0,(%a0)+
++	subq.l	#1,%d1
++	jne	2b
++3:	move.l	%a1,%d1			/* then up to 7 longs */
++	lsr.w	#2,%d1
++	and.w	#7,%d1
++	jra	5f
++4:	move.l	%d0,(%a0)+
++5:	dbra	%d1,4b
++	move.l	%a1,%d1
++	btst	#1,%d1
++	jeq	6f
++	move.w	%d0,(%a0)+
++6:	btst	#0,%d1
++	jeq	7f
++	move.b	%d0,(%a0)
++7:	move.l	4(%sp),%d0
++	move.l	%d0,%a0
++	rts
++8:	jra	10f			/* bytes (n < 8) */
++9:	move.b	%d0,(%a0)+
++10:	dbra	%d1,9b
++	jra	7b
++	EXPORT_SYMBOL(memset)
 diff --git a/arch/m68k/lib/memcpy.c b/arch/m68k/lib/memcpy.c
 index c1e2dfb20..4f80b0ab9 100644
 --- a/arch/m68k/lib/memcpy.c

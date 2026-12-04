@@ -81,6 +81,7 @@ static void keep_in(int on);
 
 typedef unsigned char u8;
 typedef unsigned short u16;
+typedef unsigned int u32;
 typedef unsigned short GR_BITMAP;
 
 #include "font6x11.h"		/* (the build makes these: the kernel's 6x11, */
@@ -317,6 +318,21 @@ static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 static const u8 *fill_pat;		/* PAT's, its top left at fill_ox, fill_oy */
 static int fill_ox, fill_oy;
 
+/* draw68000.S: a fill's rows, a line of text's scanline, by hand */
+void fill_rows(u8 *p, long stride, long h, long longs, long m0, long m1,
+	       const u32 *tab, long how);
+void text_row(u8 *row, const u16 *const *gp, const u8 *wid, long n, long nb,
+	      long r2, long white);
+
+/* the byte of pattern pat on row y */
+static u8 pat_byte(int pat, int y)
+{
+	return pat == BLACK ? 0xff : pat == GRAY ? ((y & 1) ? 0x55 : 0xAA) :
+	       pat == DIM ? ((y & 1) ? 0xAA : 0x55) : pat == DESK ? desk_pat[y & 7] :
+	       pat == PAT ? (u8)(fill_pat[(y - fill_oy) & 7] >> (fill_ox & 7) |
+				 fill_pat[(y - fill_oy) & 7] << (8 - (fill_ox & 7))) : 0;
+}
+
 static void fill(int x0, int y0, int x1, int y1, int pat)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
@@ -325,15 +341,59 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 
 	if (r_empty(r))
 		return;
+	/*
+	 * The rows by hand (fill_rows): what's the same on each -- the edges'
+	 * masks, the middle's bytes, words and longs, the pattern's eight
+	 * rows -- worked out once here, not each row. (The middle lines up the
+	 * same on every row only when the stride's even: else, as below.)
+	 */
+	if (!(stride & 1)) {
+		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, mid = b1 - b0 - 1, i,
+		    n = r.y1 - r.y0 < 8 ? r.y1 - r.y0 : 8;
+		long how = pat == INVERT ? 1 : pat == DIM ? 2 : 0, longs = 0;
+		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
+		u32 tab[8];
+
+		/* (the rows' bytes, as the longs the rows use: a solid fill's one
+		 * in all eight; else only the rows there are -- most fills are
+		 * small, and pat_byte for each of eight cost what the rows did) */
+		if (pat == WHITE || pat == BLACK || pat == INVERT) {
+			u32 v = pat == WHITE ? 0 : 0xffffffffu;
+
+			for (i = 0; i < 8; i++)
+				tab[i] = v;
+		} else
+			for (i = 0; i < n; i++) {
+				u8 v = pat_byte(pat, r.y0 + i);
+
+				tab[i] = (pat == DIM ? (u8)~v : v) * 0x01010101u;
+			}
+		row = fb + r.y0 * stride + b0;
+		if (b0 == b1)
+			m0 &= m1;
+		else {
+			how |= 0x800;			/* (a last byte, under m1) */
+			if (mid > 0) {
+				if ((long)(row + 1) & 1) {	/* (a byte first: then even) */
+					how |= 0x100;
+					mid--;
+				}
+				longs = mid >> 2;
+				if (mid & 2)
+					how |= 0x200;
+				if (mid & 1)
+					how |= 0x400;
+			}
+		}
+		fill_rows(row, stride, r.y1 - r.y0, longs, m0, m1, tab, how);
+		return;
+	}
 	for (y = r.y0, row = fb + r.y0 * stride; y < r.y1; y++, row += stride) {
 		u8 v;
 		int b0 = r.x0 >> 3, b1 = (r.x1 - 1) >> 3, b;
 		u8 m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 
-		v = pat == BLACK ? 0xff : pat == GRAY ? ((y & 1) ? 0x55 : 0xAA) :
-		    pat == DIM ? ((y & 1) ? 0xAA : 0x55) : pat == DESK ? desk_pat[y & 7] :
-		    pat == PAT ? (u8)(fill_pat[(y - fill_oy) & 7] >> (fill_ox & 7) |
-				      fill_pat[(y - fill_oy) & 7] << (8 - (fill_ox & 7))) : 0;
+		v = pat_byte(pat, y);
 		if (b0 == b1)
 			m0 &= m1;
 		if (pat == INVERT || pat == DIM) {
@@ -668,8 +728,25 @@ static void text_n(int x, int y, const char *s, int n, int color)
 	/* all of it showing (nearly always): a row of the whole string at a
 	 * time, the glyphs' bits gathered and put a byte at a time */
 	if (x >= clip.x0 && x >= 0 && x + w + 16 <= surf_w && x + w <= clip.x1) {
-		int r;
+		const u16 *gp[64];
+		u8 wd[64];
+		int r, m = 0;
+		const char *q = s;
 
+		/* (by hand, text_row: each glyph's bits and width looked up once
+		 * for the string, not on each of its rows) */
+		for (r = n; r-- > 0 && *q && m < 64; q++, m++) {
+			int c = ch_index(*q);
+
+			gp[m] = sf_bits + c * 16;
+			wd[m] = sf_w[c];
+		}
+		if (!(r >= 0 && *q)) {		/* (all of it: under 64) */
+			for (r = r0; r < r1; r++)
+				text_row(fb + (y + r) * stride + (x >> 3), gp, wd, m, x & 7, r * 2,
+					 color == WHITE);
+			return;
+		}
 		for (r = r0; r < r1; r++) {
 			u8 *row = fb + (y + r) * stride + (x >> 3);
 			unsigned long acc = 0;
@@ -906,6 +983,7 @@ static int under_px;			/* (its x, to the pixel, as drawn) */
 static void scr_touch(struct rect r);	/* (a leased window's: taken back first) */
 static int ptr_leased(void);		/* (the pointer over a leased window: not drawn) */
 static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
+static int lease_in(struct rect r);	/* (a leased window there at all) */
 #endif
 
 /* the pointer, if it's in r, taken off (the pointer's own moves: no lease
@@ -979,6 +1057,11 @@ static void ptr_show(void)
 		int old = ptr_on, ox = under_x, oy = under_y;
 		int top = old && oy < y ? oy : y, bot = (old && oy > y ? oy : y) + 16;
 		u8 nu[16][3], nm[16][3];
+#ifndef MACPLUS
+		/* (a leased window by it at all: else no window looked for at
+		 * each of its 48 bytes -- most of what drawing it cost) */
+		int near = lease_in(R(x - 8, top, x + 32, bot));
+#endif
 
 		memset(nm, 0, sizeof(nm));
 		for (row = top; row < bot; row++) {
@@ -1009,7 +1092,8 @@ static void ptr_show(void)
 					if (bx < 0 || bx >= STRIDE)
 						continue;
 #ifndef MACPLUS
-					bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
+					if (near)
+						bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
 #endif
 					p = fb + row * STRIDE + bx;
 					nu[r][b] = *p;
@@ -14687,6 +14771,18 @@ static int ptr_leased(void)
 		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased &&
 		    ((struct awin *)wins[i]->data)->noptr &&
 		    !r_empty(r_and(p, ((struct awin *)wins[i]->data)->lease)))
+			return 1;
+	return 0;
+}
+
+/* a leased window in r (the pointer's place: its bytes looked at then) */
+static int lease_in(struct rect r)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased &&
+		    !r_empty(r_and(r, ((struct awin *)wins[i]->data)->lease)))
 			return 1;
 	return 0;
 }

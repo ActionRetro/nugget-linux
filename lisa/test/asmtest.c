@@ -1,7 +1,8 @@
 /*
  * asmtest: the kernel's 68000 helpers (arch/m68k/lib/lib68000.S, built in
  * as test__muldi3 ...; asm/mul68000.h's mul_u32_u32) against libgcc's and
- * a plain byte loop, on the machine itself. Prints the failures and a
+ * plain byte loops, on the machine itself; and the programs' memcpy,
+ * memmove and memset (userland/str68000.S, built in as umemcpy ...). Prints the failures and a
  * count of each test (test/asmtest.sh)
  */
 #include <stdio.h>
@@ -18,6 +19,21 @@ unsigned long long test__lshrdi3(unsigned long long, int);
 long long test__ashrdi3(long long, int);
 long long test__ashldi3(long long, int);
 void *testmemcpy(void *, const void *, unsigned long);
+void *testmemset(void *, int, unsigned long);
+void *umemcpy(void *, const void *, unsigned long);
+void *umemmove(void *, const void *, unsigned long);
+void *umemset(void *, int, unsigned long);
+
+/* (plain ones, for what's right) */
+static void bset_(unsigned char *d, int c, int n) { while (n--) *d++ = c; }
+static void bcpy(unsigned char *d, const unsigned char *s, int n) { while (n--) *d++ = *s++; }
+static int bcmp_(const unsigned char *a, const unsigned char *b, int n)
+{
+	while (n--)
+		if (*a++ != *b++)
+			return 1;
+	return 0;
+}
 
 static u64 seed = 0x123456789abcdefULL;
 static u32 r32(void)
@@ -52,6 +68,7 @@ static u64 pick(int i)		/* edge values at both halves, then random */
 int main(void)
 {
 	static unsigned char src[300], dst[340], want[340];
+	/* (moves: within dst, up to 40 + 3 + 15 + 3 + 260 = 321 < 340) */
 	int i, n, s, d, len, mt = 0, st = 0, ct = 0;
 
 	for (i = 0; i < 4000; i++) {
@@ -78,16 +95,51 @@ int main(void)
 	for (s = 0; s < 4; s++)
 		for (d = 0; d < 4; d++)
 			for (len = 0; len <= 260; len += (len < 72 ? 1 : 13)) {
+				void *(*cp[2])(void *, const void *, unsigned long) = { testmemcpy, umemcpy };
+				void *(*st[2])(void *, int, unsigned long) = { testmemset, umemset };
+				static const int cs[3] = { 0x00, 0xff, 0x81 };
+				int k, v;
 				void *r;
 
-				memset(dst, 0xa5, sizeof(dst));
-				memset(want, 0xa5, sizeof(want));
-				for (i = 0; i < len; i++)
-					want[8 + d + i] = src[s + i];
-				r = testmemcpy(dst + 8 + d, src + s, len);
-				if (r != dst + 8 + d || memcmp(dst, want, sizeof(dst)))
-					fail("memcpy", s * 16 + d, len, 0, 0);
-				ct++;
+				for (k = 0; k < 2; k++) {	/* copies: the kernel's, ours */
+					bset_(dst, 0xa5, sizeof(dst));
+					bset_(want, 0xa5, sizeof(want));
+					bcpy(want + 8 + d, src + s, len);
+					r = cp[k](dst + 8 + d, src + s, len);
+					if (r != dst + 8 + d || bcmp_(dst, want, sizeof(dst)))
+						fail(k ? "umemcpy" : "memcpy", s * 16 + d, len, 0, 0);
+					ct++;
+				}
+				for (k = 0; k < 2; k++)		/* sets */
+					for (v = 0; v < 3; v++) {
+						bset_(dst, 0xa5, sizeof(dst));
+						bset_(want, 0xa5, sizeof(want));
+						bset_(want + 8 + d, cs[v], len);
+						r = st[k](dst + 8 + d, cs[v] | (s << 8), len);
+						if (r != dst + 8 + d || bcmp_(dst, want, sizeof(dst)))
+							fail(k ? "umemset" : "memset", d * 256 + cs[v], len, 0, 0);
+						ct++;
+					}
+				/* moves within one buffer: to before from, after it
+				 * (overlapping: backward), and apart */
+				for (k = -3; k <= 3; k++) {
+					int from = 40 + s, to = 40 + s + k * 5 + d;
+
+					bset_(dst, 0xa5, sizeof(dst));
+					bset_(want, 0xa5, sizeof(want));
+					bcpy(dst, src, sizeof(src));
+					bcpy(want, src, sizeof(src));
+					{
+						unsigned char tmp[300];
+
+						bcpy(tmp, want + from, len);
+						bcpy(want + to, tmp, len);
+					}
+					r = umemmove(dst + to, dst + from, len);
+					if (r != dst + to || bcmp_(dst, want, sizeof(dst)))
+						fail("umemmove", from * 256 + to, len, 0, 0);
+					ct++;
+				}
 			}
 	printf("asmtest: %d multiplies, %d shifts, %d copies, %d failed\n", mt, st, ct, bad);
 	return bad != 0;

@@ -100,7 +100,8 @@ fi
 /userland/nugdesk-fonts.sh /tmp
 ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -I/desktop -Os -m68000 -msep-data -fno-common \
   -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
-  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/nugdesk /userland/nugdesk.c \
+  /userland/str68000.S /userland/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
 mv -f $R/bin/nugdesk.gdb /lisa/build/nugdesk.gdb	# (its symbols: for the profiler)
 $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 # (its data, bss and stack: one block, under 32 KB, or a shell won't start)
