@@ -1,0 +1,20 @@
+cascade
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 147 85
+dbl
+wait 10000
+move 250 85
+dbl
+wait 40000
+move 300 300
+wait 1000
+key f
+wait 500
+key a
+wait 20000
+wait 30000
+key p
+wait 20000

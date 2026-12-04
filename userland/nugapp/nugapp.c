@@ -37,6 +37,7 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
+int nug_screen_x(int win) { return nug_direct(win) ? dr[win].x : 0; }
 
 /*
  * The pointer, while a window's leased: the desktop doesn't draw it over

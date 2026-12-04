@@ -6,7 +6,7 @@ wait 8000
 move 147 85
 dbl
 wait 10000
-move 334 85
+move 418 85
 dbl
 wait 35000
 key h

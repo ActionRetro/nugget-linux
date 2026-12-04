@@ -315,6 +315,24 @@ def bubbles():
     return ic
 
 
+def chuckapuck():
+    # Chuck-a-Puck: the table in perspective, its far goal, the puck and a
+    # paddle
+    ic = Icon()
+    ic.line(9, 3, 22, 3)                # the far end
+    ic.line(9, 3, 1, 29)                # the sides
+    ic.line(22, 3, 30, 29)
+    ic.line(1, 29, 30, 29)              # the near end
+    ic.hline(13, 18, 3, 0)              # the far goal (a gap)
+    for x in range(6, 26, 3):           # the middle line, dashed
+        ic.hline(x, x + 1, 13)
+    ic.disc(17.5, 9, 2.4, 1.4)          # the puck
+    ic.disc(12, 22, 5, 3)               # your paddle: a ring, a knob
+    ic.disc(12, 22, 3.6, 1.8, v=0)
+    ic.disc(12, 22, 1.4, 0.8)
+    return ic
+
+
 def facets():
     # Facets: a cut gem -- its table, its crown's facets, its point
     ic = Icon()
@@ -513,6 +531,7 @@ ICONS = [
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
+    ("CHUCKAPUCK", chuckapuck),
 ]
 
 
@@ -527,6 +546,7 @@ NAMES = [
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
     ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
+    ("chuck-a-puck", "CHUCKAPUCK"),
 ]
 
 

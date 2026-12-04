@@ -6,7 +6,7 @@ wait 8000
 move 147 85
 dbl
 wait 10000
-move 166 151
+move 250 151
 dbl
 wait 35000
 move 300 160
@@ -73,14 +73,14 @@ up
 wait 18000
 key \cQ
 wait 6000
-move 418 85
+move 82 151
 dbl
 wait 30000
 key n
 wait 5000
 key \cQ
 wait 6000
-move 250 85
+move 334 85
 dbl
 wait 30000
 key \e[A

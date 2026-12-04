@@ -2373,3 +2373,34 @@ same point (10 out, 8 back) in both: 240 KB written with the copies kept,
 real ProFile moves ~22 KB/s (pfs get), so ~5 s less of the disk there.
 Calculator right each time (408, 10, 42), Bubbles drawn again right;
 test/swap.sh as before.
+
+## Chuck-a-Puck (2026-12-04, tested in MAME; first look in LisaEm)
+
+A table game of our own (userland/nugapp/chuckapuck.c, in Games): a long
+table seen from a low angle at the near end, your paddle (the mouse, in
+your half) against the computer's at the far end; a goal in a gap at each
+end, first to 7. Keys: Escape or P pause, N a new game, A the computer
+plays your paddle too (the test's way: a script's pointer isn't the
+mouse the game reads), F frames a second. Help and About as the others.
+
+- The picture: rows of a perspective table (row_z, xm_z), a background
+  bitmap of the table (make_bg), and the puck and paddles as short
+  cylinders, each a cache of spans per size; a frame is drawn in tiles
+  (384 x 96): each row copied from the background, the pieces' spans put
+  on (span(), userland/nugapp/puckspan.S: the 68000's), then nug_bits.
+  Only the old and new boxes of what moved, each on its own (one box round
+  both grew with a slow frame, and the next was slower).
+- Steps of 8 ms, 16-bit multiplies by hand (-Os called __mulsi3); the
+  computer reacts late and aims a little wrong, and strikes from the side
+  when the puck sits at its end; paddle hits before the walls.
+- Through the desktop (not drawn direct) a frame waits for the last
+  (nug_sync), and coming back direct it's all drawn again: queued frames
+  drawn after direct ones had left ghosts.
+- SDK: nug_screen_x (the window's x on the screen, for byte-aligned
+  bitmaps: nug_bits' fast path). Icon: desktop/mkwmicons.py's CHUCKAPUCK.
+- It sorts third in Games, so the folder's clicks moved in the batch,
+  calcmem, facets, games, help, lisaquest and questui scripts.
+  test/chuckapuck.sh: opened, F, A, a while of play.
+
+4-5 frames a second in MAME's demo (Bricks: 24-34); the profile has the
+desktop at 10-20% meanwhile, unexplained. Next: the speed, then opponents.

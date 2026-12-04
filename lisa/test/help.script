@@ -19,7 +19,7 @@ key \r
 wait 5000
 key \cQ
 wait 6000
-move 82 151
+move 166 151
 dbl
 wait 40000
 move 245 8

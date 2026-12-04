@@ -94,6 +94,10 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
 int nug_direct(int win);	/* 1: drawn on the screen itself, now */
+/* (drawn on the screen itself) where its left edge is on the screen: a
+ * bitmap whose x plus this is a multiple of 8, w too, goes to the screen
+ * a row at a time (nug_bits), not a word at a time shifted; else 0 */
+int nug_screen_x(int win);
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does
