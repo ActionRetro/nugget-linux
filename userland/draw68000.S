@@ -218,3 +218,5 @@ FN(text_row):
 9:	movem.l	(%sp)+,%d2-%d5/%a2-%a3
 	rts
 	.size	FN(text_row), . - FN(text_row)
+
+	.section .note.GNU-stack,"",@progbits	/* (no executable stack: the linker asks) */

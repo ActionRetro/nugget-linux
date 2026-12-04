@@ -2208,3 +2208,39 @@ needs 2), fill's rows, text and the pointer.
   replaced, byte for byte on pretend screens: 2500 fills, 2000 rows).
 - test/batch.sh, the same 130 s: the desktop 628 samples busy -> 485;
   uClibc's memset and memcpy 130 -> 18, fill ~150 -> 90, text 77 -> 48.
+
+## MAME for showing it: lisa/demo.sh (2026-12-03)
+
+MAME's Lisa keyboard can't be typed on (a key each 1.5 s, see "Terminal
+and keyboard", and keys of its own: `5555...` at a shell), and in a window
+its mouse mapping never reached the Lisa's mouse. So, for a screencast:
+
+- `lisa/demo.sh build` makes `build/demo-base.image` (LISA_TEST=
+  test/demo.sh: the desktop at boot), then the normal image again;
+  `lisa/demo.sh` runs a copy (`build/demo.image`, kept between runs;
+  `fresh` for a new one) in the MAME built with lisa/mame-serial.patch,
+  in a window, Serial B a null modem to `lisa/keys.py` (with only Serial
+  B's, its socket is `-bitb1`). MAME's output: `mame.log` in the temporary
+  folder it prints, by `mouse.log`.
+- Keys: `lisa/mame/mackeys.lua` (boot-linux.lua's, with LISA_KEYS_FILE)
+  reads the Mac's keyboard while MAME's window has the focus and writes
+  what a terminal would send (Shift; Control or Command with a letter, its
+  control character; Option, Escape first; the arrows; repeating after
+  0.5 s); keys.py sends that, and what's typed in its own terminal, to
+  Serial B. On the Lisa, `demokeys` (test/demokeys.c) turns the console's
+  keyboard off (KDSKBMODE K_OFF: MAME's made-up keys go nowhere) and puts
+  Serial B's bytes in the console's input (TIOCSTI): the desktop, and the
+  shell after it, read them as typed.
+- The mouse: with LISA_HOSTMOUSE, mackeys.lua moves the Lisa's quadrature
+  mouse (and its button) by the Mac's (512 of MAME's units a pixel), as
+  LISA_MOUSE does.
+- Checked in MAME: Escape-n opened a Terminal and an `echo` ran; Escape-q
+  quit the desktop and `echo console ok` ran at the shell
+  (test/demodbg.sh: the relay alone). On the user's Mac: typing and the
+  mouse in the desktop.
+- A letter that repeated for good at boot (the real Lisa too, and MAME): a
+  key down whose up never came, repeated by the input layer (EV_REP);
+  MAME's keyboard sends $80 $FD (unplugged) after each key. cops.c now
+  lets go of every key held at each $80 (a reset, an unplugging or a
+  reply).
+- `lisa/play.sh` runs the normal image in a window, but MAME's keyboard.

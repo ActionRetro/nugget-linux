@@ -217,3 +217,5 @@ FN(memset):
 10:	dbra	%d1,9b
 	jra	7b
 	.size	FN(memset), . - FN(memset)
+
+	.section .note.GNU-stack,"",@progbits	/* (no executable stack: the linker asks) */

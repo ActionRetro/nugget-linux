@@ -63,6 +63,9 @@ end
 -- screenshots too (LISA_SHOTS), and a ProFile (LISA_PROFILE)
 dofile("shot.lua")
 dofile("profile.lua")
+-- the Mac's keyboard, made a terminal's keys for Serial B (LISA_KEYS_FILE:
+-- lisa/demo.sh)
+dofile("mackeys.lua")
 
 -- LISA_TYPE_AT=seconds LISA_TYPE=text: type it on the Lisa's keyboard
 -- (MAME's natural keyboard; \n is Return)

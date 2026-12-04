@@ -308,10 +308,10 @@ index 000000000..0589d0486
 +}
 diff --git a/arch/m68k/68000/lisa/cops.c b/arch/m68k/68000/lisa/cops.c
 new file mode 100644
-index 000000000..d6833113b
+index 000000000..391a0405b
 --- /dev/null
 +++ b/arch/m68k/68000/lisa/cops.c
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,488 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Lisa's keyboard and mouse through the COPS: the I/O
@@ -430,6 +430,30 @@ index 000000000..d6833113b
 +
 +static void mouse_count(void);	/* (below, with /proc/lisa_mouse) */
 +
++/*
++ * Every key the input layer thinks is down, let go. A key down with no up
++ * after it is repeated by the input layer (EV_REP) for good: a letter
++ * repeating on the screen, seen at boot on the real Lisa and in MAME
++ * (whose keyboard sends $80 $FD, unplugged, after each key: the key's up
++ * never comes). $80 starts every reset, unplugging and reply of the
++ * COPS's, so at each one, any key still down is taken as up.
++ */
++static void keys_up(void)
++{
++	unsigned int k;
++	bool any = false;
++
++	if (!kbd_dev)
++		return;
++	for_each_set_bit(k, kbd_dev->key, KEY_CNT) {
++		input_report_key(kbd_dev, k, 0);
++		any = true;
++	}
++	if (any)
++		input_sync(kbd_dev);
++	cmd_down = opt_down = false;
++}
++
 +static void cops_byte(u8 b)
 +{
 +	if (cops_log)
@@ -445,6 +469,7 @@ index 000000000..d6833113b
 +	 */
 +	if (b == 0x80 && (state == S_MOUSE_X || state == S_MOUSE_Y)) {
 +		state = S_RESET;
++		keys_up();
 +		return;
 +	}
 +	switch (state) {
@@ -481,9 +506,10 @@ index 000000000..d6833113b
 +		}
 +		return;
 +	}
-+	if (b == 0x80)
++	if (b == 0x80) {
 +		state = S_RESET;
-+	else if (b == 0x00)
++		keys_up();
++	} else if (b == 0x00)
 +		state = S_MOUSE_X;
 +	else if ((b & 0x7f) >= 0x20)
 +		key(b);
