@@ -13562,7 +13562,7 @@ static void wallpaper(void)
 /* ---- Network: the network settings (desktop/network.c's) ---- */
 
 /*
- * Ethernet (the EN/SC) or the serial port (SLIP: net-up): an address, the
+ * Ethernet (the EN/SC or a DaynaPORT) or the serial port (SLIP: net-up): an address, the
  * router (SLIP: the other end) and a name server, and for SLIP its speed.
  * Connect, Disconnect, and Save: onto a Mac floppy, "NugPrefs:Network".
  * A floppy with them, put in while nothing's connected, connects as they
@@ -13824,7 +13824,7 @@ static int eth_up(const char *a, const char *r, const char *d)
 	set_addr("lo", SIOCSIFADDR, "127.0.0.1");
 	set_flags("lo", 1);
 	if (set_addr("eth0", SIOCSIFADDR, a) < 0) {
-		strcpy(NW.msg, "No Ethernet: is the EN/SC on and connected?");
+		strcpy(NW.msg, "No Ethernet: is the SCSI adapter on and connected?");
 		return -1;
 	}
 	set_addr("eth0", SIOCSIFNETMASK, "255.255.255.0");

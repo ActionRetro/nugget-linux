@@ -14,9 +14,15 @@ small desktop with a mashup of Mac, Lisa and NeXT styling.
   with a message if there's less.
 - An 800K floppy drive. A second (external) drive makes installing easier;
   a Floppy Emu works as either drive.
-- For networking (optional), either:
-  - an Asante EN/SC SCSI Ethernet adapter, or
+- For networking (optional), one of:
+  - an Asante EN/SC SCSI Ethernet adapter,
+  - a DaynaPORT SCSI/Link Ethernet adapter, or what emulates one (a BlueSCSI
+    v2 in its network mode), or
   - SLIP over a serial cable on the printer port.
+
+It also runs in emulators: [Snow](https://snowemu.com) (its absolute mouse,
+its DaynaPORT, SLIP on its printer port), Mini vMac (its mouse and its disk:
+the hard disk image), and MAME.
 
 ## The disks
 
@@ -124,6 +130,8 @@ case-sensitive volume.
 
 - The 68000 port this started from is Colin Maykish's
   [Mackerel-08](https://github.com/crmaykish/mackerel-linux).
+- The DaynaPORT driver and the emulators' absolute mouse are from Benjamin
+  Herrenschmidt's ([ozbenh](https://github.com/ozbenh)) pull requests #5 and #7.
 - Linux, BusyBox, uClibc-ng, Microwindows (Nano-X) and hfsutils are the work of
   their authors, under their own licenses.
 

@@ -2598,3 +2598,27 @@ From the real Plus (HD20 image), in turn:
   its File and Edit, no strip); Mini vMac's disk is /dev/hd0 and its
   pointer (RawMouse) followed; libhfs's cache bigger than its chain (a copy
   now and then had another block's bytes).
+
+### Snow, and what GitHub brought (2026-12-05, tested in Snow 1.6.0)
+
+Snow (snowemu.com) is in snow/ (not in git: its app, our disks); run as
+`snow/Snow.app/Contents/MacOS/Snow --serial-bridge-a tcp:6510
+--serial-bridge-b tcp:1985 --floppy DISK1 minivmac/vMac.ROM`. Its Plus has
+one floppy drive (a second --floppy goes in the same one): disk 2 is
+inserted by hand from its menu. The modem port on TCP 6510 is our console
+(a script types into it and reads it back); the printer port on 1985 takes
+SLIP (slip/ gateway in Docker on 5555, a relay joining the two ports).
+- The absolute mouse (ozbenh's PR #7): MTemp with CrsrNew, set to 15, 15
+  at start as Mac OS does (Snow waits for that), as well as RawMouse alone
+  (Mini vMac's). The desktop follows Snow's pointer.
+- GitHub issue #10, SLIP froze in Snow at the first byte received: Snow's
+  SCC keeps a channel's Rx IP set in RR3 once a byte has come (only "int
+  on next Rx" clears it; Reset Highest IUS isn't there at all), and our
+  handler looped while RR3 showed anything. A receive bit with no
+  character waiting (RR0 bit 0) is now stale and ends the loop. SLIP pings
+  and DNS through the gateway in Snow.
+- The DaynaPORT SCSI/Link (ozbenh's PR #5: dayna.c, the shared 5380 layer
+  scsi.c, ensc.c on it): found at boot by INQUIRY (Snow: Drives > SCSI >
+  attach Ethernet, then reset the machine: the probe is at boot only). Its
+  NAT gateway is 10.0.0.1 on 10.0.0.0/8, no DNS: `eth-up 10.0.0.2 10.0.0.1
+  1.1.1.1 255.0.0.0`; example.com fetched with wget.
