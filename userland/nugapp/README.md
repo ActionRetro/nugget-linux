@@ -114,6 +114,21 @@ the window that show), and when part of it is uncovered you get
 `NUG_EXPOSE` for it, and draw it again. Draw from your own state, as a
 Nano-X or X program does.
 
+## Changes without flashing
+
+Nothing should flash white as it changes (a field typed in, a display, a
+count). Two rules:
+
+- Draw a change as one batch: the clear and what goes on it together,
+  with no `nug_event` or `nug_sync` between. A batch of fills, frames,
+  text and bitmaps is drawn off the screen by the desktop and put there
+  in one go (`app_read_` in nugdesk.c; the Lisa: within 128 rows), so the
+  clear never shows alone. The desktop's own windows are drawn the same
+  way (`repaint`).
+- Redraw only what changed: keep what you last drew (a field's text) and
+  clear and draw just the characters that differ, and the caret
+  (FrogSurf's `cells_update`), not the whole field or line.
+
 ## Animation
 
 The fastest way: open the window with `NUG_REDRAWS | NUG_DIRECT`. On the

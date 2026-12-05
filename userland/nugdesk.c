@@ -2158,37 +2158,64 @@ static int desk_only;		/* (repaint: the desktop only, the windows left as they a
 static struct rect rep_pend;
 
 /*
- * A small area (a text field, a button, a line of text) drawn off the
- * screen first, in a band of the screen's rows, and then put there in one
- * go: drawn on the screen itself, it showed blank (filled white) before
- * the text came back -- a field flashed at each key typed.
+ * Everything drawn off the screen first, in a band of the screen's rows,
+ * and then put there in one go: drawn on the screen itself, an area showed
+ * blank (filled white) before what's on it came back -- a field flashed at
+ * each key typed, a window was seen drawn again for any change. So only
+ * the pixels that change are ever seen to. (The Plus: the whole screen's
+ * height at once, 22 KB; the Lisa, short of memory: 128 rows at a time.)
  */
-#define BAND_ROWS	48
-static u8 *band_buf;
+#ifdef MACPLUS
+#define BATCH_ROWS	SH
+#else
+#define BATCH_ROWS	128
+#endif
+static u8 *band_buf;		/* BATCH_ROWS of the screen's */
 static int banding;
+static struct rect rep_after;
 
 static void repaint_draw(struct rect r);
 static void band_put(const u8 *band, struct rect r);
 
 static void repaint(struct rect r)
 {
-	int h;
+	int y, bx0, bx1;
 
 	r = r_and(r, R(0, 0, SW, SH));
-	h = r.y1 - r.y0;
-	if (r_empty(r) || open_menu >= 0 || banding || fb != scr_fb || stride != STRIDE ||
-	    h > BAND_ROWS || (!band_buf && !(band_buf = malloc(BAND_ROWS * STRIDE)))) {
+	if (banding) {			/* (asked for while drawing: after) */
+		if (!r_empty(r))
+			rep_after = r_empty(rep_after) ? r :
+				    R(min(rep_after.x0, r.x0), min(rep_after.y0, r.y0),
+				      max(rep_after.x1, r.x1), max(rep_after.y1, r.y1));
+		return;
+	}
+	if (r_empty(r) || open_menu >= 0 || fb != scr_fb || stride != STRIDE ||
+	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE)))) {
 		repaint_draw(r);
 		return;
 	}
 	ptr_hide_r(r);
-	memcpy(band_buf, scr_fb + r.y0 * STRIDE, h * STRIDE);
-	fb = band_buf - r.y0 * STRIDE;	/* (its rows y0..y1 in the band) */
-	banding = 1;
-	repaint_draw(r);
-	banding = 0;
-	fb = scr_fb;
-	band_put(band_buf, r);
+	bx0 = r.x0 >> 3;
+	bx1 = (r.x1 + 7) >> 3;
+	for (y = r.y0; y < r.y1; y += BATCH_ROWS) {
+		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + BATCH_ROWS));
+		int i;
+
+		for (i = s.y0; i < s.y1; i++)	/* (its columns only) */
+			memcpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
+			       bx1 - bx0);
+		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
+		banding = 1;
+		repaint_draw(s);
+		banding = 0;
+		fb = scr_fb;
+		band_put(band_buf, s);
+	}
+	if (!r_empty(rep_after)) {
+		r = rep_after;
+		rep_after = R(0, 0, 0, 0);
+		repaint(r);
+	}
 }
 
 /*
@@ -13607,10 +13634,57 @@ static struct {
 static struct win *nw_win;
 static int nw_sock = -1;
 
+/* what was last shown (nw_show): only what's changed since drawn again */
+static struct {
+	int valid, type, speed, focus, held;
+	char fld[NF][16], msg[96];
+} nw_was;
+
+static void nw_part(struct win *w, int x0, int y0, int x1, int y1);
+static void nw_field_part(struct win *w, int i);
+
+static void nw_mark(void)
+{
+	nw_was.valid = 1;
+	nw_was.type = NW.type;
+	nw_was.speed = NW.speed;
+	nw_was.focus = NW.focus;
+	nw_was.held = NW.held;
+	memcpy(nw_was.fld, NW.fld[NW.type], sizeof(nw_was.fld));
+	memcpy(nw_was.msg, NW.msg, sizeof(nw_was.msg));
+}
+
+/*
+ * The window brought up to date: the parts that changed (a field, the
+ * speed, the message, a button), not all of it -- opened, it was drawn
+ * again as the settings came from the disk, and again as it connected.
+ */
 static void nw_show(void)
 {
-	if (nw_win)
-		win_redraw(nw_win);
+	struct win *w = nw_win;
+	int i;
+
+	if (!w)
+		return;
+	if (!nw_was.valid || nw_was.type != NW.type) {
+		win_redraw(w);
+		nw_mark();
+		return;
+	}
+	for (i = 0; i < NF; i++)
+		if (strcmp(nw_was.fld[i], NW.fld[NW.type][i]) ||
+		    (nw_was.focus != NW.focus && (i == nw_was.focus || i == NW.focus)))
+			nw_field_part(w, i);
+	if (nw_was.speed != NW.speed && NW.type == SLIP)
+		nw_part(w, NFX - 2, 112, NFX + 166, 132);
+	if (strcmp(nw_was.msg, NW.msg))
+		nw_part(w, 12, 136, NW_W - 12, NBTN_Y - 4);
+	if (nw_was.held != NW.held)
+		for (i = 0; i < NNB; i++)
+			if (i == nw_was.held || i == NW.held)
+				nw_part(w, nw_bx[i] - 3, NBTN_Y - 3, nw_bx[i] + NBTN_W + 3,
+					NBTN_Y + NBTN_H + 3);
+	nw_mark();
 }
 
 static int if_up(const char *name, char *addr, char *peer)
@@ -14237,6 +14311,7 @@ static void network(void)
 		strcpy(NW.msg, "Not connected.");
 	center_new(w);
 	win_add(w);
+	nw_mark();		/* (as drawn) */
 }
 #endif
 
@@ -15491,6 +15566,52 @@ static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
 
 static void app_read_(struct appc *c);
 
+/*
+ * An app's batch of drawing, wholly in a few rows (a field typed in, a
+ * display, a line): drawn in the band (repaint's) and put on the screen
+ * in one go, not command by command -- a fill and then its text showed
+ * the fill alone, a flash at each key. Its rows on the screen, or an
+ * empty rect: drawn as it comes (a scroll, a window opened, anything but
+ * fills, frames, text and bitmaps of windows drawn on the screen).
+ */
+static struct rect batch_rows(struct appc *c, int p)
+{
+	struct rect bb = R(0, 0, 0, 0), none = R(0, 0, 0, 0);
+	int k = 0;
+
+	while (c->n - p >= 4) {
+		const u8 *m = (const u8 *)c->buf + p;
+		int len = m[0] << 8 | m[1], op = m[2];
+		struct win *w;
+		struct rect r;
+
+		if (len < 4 || len > NP_MAX || c->n - p < len)
+			break;
+		w = aw_find(c, m[3]);
+		if (!w || w->tile || ((struct awin *)w->data)->pic)
+			return none;
+		if (op == NP_FILL || op == NP_FRAME)
+			r = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
+		else if (op == NP_BITS)
+			r = R(fld(m, 0), fld(m, 1), fld(m, 0) + fld(m, 2), fld(m, 1) + fld(m, 3));
+		else if (op == NP_TEXT && len > 12)
+			r = fld(m, 2) == 1 ? R(fld(m, 0), fld(m, 1), fld(m, 0) + FW * (len - 12),
+					       fld(m, 1) + FH) :
+			    R(fld(m, 0), fld(m, 1), fld(m, 0) + text_w((const char *)m + 12, len - 12) + 16,
+			      fld(m, 1) + font_h);
+		else
+			return none;
+		r = r_and(R(r.x0 + w->x, r.y0 + w->y, r.x1 + w->x, r.y1 + w->y), w_content(w));
+		if (!r_empty(r))
+			bb = r_empty(bb) ? r : R(min(bb.x0, r.x0), min(bb.y0, r.y0),
+						 max(bb.x1, r.x1), max(bb.y1, r.y1));
+		k++;
+		p += len;
+	}
+	bb = r_and(bb, R(0, 0, SW, SH));
+	return k >= 2 && bb.y1 - bb.y0 <= BATCH_ROWS ? bb : none;
+}
+
 static void app_read(struct appc *c)
 {
 	c->reading++;
@@ -15502,6 +15623,7 @@ static void app_read_(struct appc *c)
 {
 	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i, p;
 	u8 *m = (u8 *)c->buf;
+	struct rect bb;
 
 	if (n <= 0) {
 		if (n < 0 && errno == EAGAIN)
@@ -15510,6 +15632,20 @@ static void app_read_(struct appc *c)
 		return;
 	}
 	c->n += n;
+	bb = R(0, 0, 0, 0);
+	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE &&
+	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE))))
+		bb = batch_rows(c, 0);
+	if (!r_empty(bb)) {
+		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
+
+		ptr_hide_r(bb);
+		for (y = bb.y0; y < bb.y1; y++)	/* (its columns only) */
+			memcpy(band_buf + (y - bb.y0) * STRIDE + bx0, scr_fb + y * STRIDE + bx0,
+			       bx1 - bx0);
+		fb = band_buf - bb.y0 * STRIDE;
+		banding = 1;
+	}
 	/*
 	 * The messages in turn, from where each starts (p); what's left of the
 	 * last to the buffer's start once, after. (Moved there after each one,
@@ -15657,8 +15793,15 @@ static void app_read_(struct appc *c)
 		}
 		p += len;
 		if (!c->buf)		/* (it went: app_gone) */
-			return;
+			break;
 	}
+	if (!r_empty(bb)) {
+		banding = 0;
+		fb = scr_fb;
+		band_put(band_buf, bb);
+	}
+	if (!c->buf)
+		return;
 	if (p) {
 		memmove(c->buf, (u8 *)c->buf + p, c->n - p);
 		c->n -= p;
