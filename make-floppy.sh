@@ -36,7 +36,7 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)

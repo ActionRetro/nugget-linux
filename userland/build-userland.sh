@@ -80,7 +80,7 @@ $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # "desktop" is its other name; /apps, its built-in apps.
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
-  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
     -Os -m68000 -msep-data -fno-common \
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \

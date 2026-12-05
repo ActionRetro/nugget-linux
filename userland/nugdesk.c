@@ -243,6 +243,37 @@ static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
  * second, and that was most of the machine */
 static long long loop_ms;
 
+#ifdef KEYLOG
+/*
+ * (A test build, NUGDESK_CFLAGS=-DKEYLOG: each key's time from read to
+ * drawn, to /tmp/keylog -- in the desktop's own window, at once; an app's,
+ * when its next drawing is on the screen.)
+ */
+static long long kl_t0;
+static int kl_app;
+int kl_frows;
+
+static long long kl_now(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return (long long)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
+static void kl_done(const char *where)
+{
+	FILE *f;
+
+	if (!kl_t0 || !(f = fopen("/tmp/keylog", "a")))
+		return;
+	fprintf(f, "%s %lld frows %d\n", where, (kl_now() - kl_t0) / 1000, kl_frows);
+	kl_frows = 0;
+	fclose(f);
+	kl_t0 = 0;
+}
+#endif
+
 static long long now_ms(void)
 {
 	static long base = -1;
@@ -838,6 +869,9 @@ static int cell_glyph(char ch)
 
 static void frow(int x, int y, const char *t, int n, int inv)
 {
+#ifdef KEYLOG
+	{ extern int kl_frows; kl_frows++; }
+#endif
 	int r, k, r0, r1, k0, k1, cx0, cx1;
 
 	if (n <= 0)
@@ -1293,41 +1327,56 @@ static void make_icons(void)
 			ic->bits[y * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
 	ibox(ic->bits, 12, 12, 19, 19);
 
-	ic = &icons[I_TRASH];
-	ibox(ic->bits, 13, 2, 18, 5);
-	ibox(ic->bits, 6, 5, 25, 8);
-	ibox(ic->bits, 8, 8, 23, 30);
-	for (i = 12; i <= 20; i += 4)
-		ivline(ic->bits, i, 11, 27);
-	ifill(ic->mask, 13, 2, 18, 5);
-	ifill(ic->mask, 6, 5, 25, 8);
-	ifill(ic->mask, 8, 8, 23, 30);
-#ifdef FINDER
-	ic = &icons[I_TRASHFULL];	/* full: its lid up, at 45 degrees */
+	/* the Trash: a can with a lid and a handle, four grooves; full, its
+	 * lid tipped up from the right, what's in it showing at the left */
 	{
-		static const unsigned int tb[32] = {
-			0x00038000, 0x00024000, 0x00012000, 0x00009000, 0x00004800, 0x00002400,
-			0x00001200, 0x00000900, 0x00000480, 0x00000240, 0x00000120, 0x0ffff090,
-			0x08001038, 0x09429000, 0x09429000, 0x097e9000, 0x09009000, 0x09249000,
-			0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000,
-			0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000, 0x09249000,
-			0x08001000, 0x0ffff000 };
-		static const unsigned int tm[32] = {
-			0x00038000, 0x0003c000, 0x0001e000, 0x0000f000, 0x00007800, 0x00003c00,
-			0x00001e00, 0x00000f00, 0x00000780, 0x000003c0, 0x000001e0, 0x0ffff0f0,
-			0x0ffff038, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
-			0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
-			0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000, 0x0ffff000,
-			0x0ffff000, 0x0ffff000 };
+		static const unsigned int eb[32] = {
+			0x00000000, 0x00000000, 0x0003c000, 0x00042000, 0x0ffffff0, 0x10000008,
+			0x10000008, 0x10000008, 0x0ffffff0, 0x03ffffc0, 0x02000040, 0x02000040,
+			0x02222240, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
+			0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
+			0x02444440, 0x02444440, 0x02444440, 0x02222240, 0x02000040, 0x02000040,
+			0x01ffff80, 0x00000000 };
+		static const unsigned int em[32] = {
+			0x00000000, 0x00000000, 0x0003c000, 0x0007e000, 0x0ffffff0, 0x1ffffff8,
+			0x1ffffff8, 0x1ffffff8, 0x0ffffff0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x01ffff80, 0x00000000 };
+#ifdef FINDER
+		static const unsigned int fb[32] = {
+			0x00000000, 0x0003c000, 0x0e042000, 0x11fc2000, 0x1007e000, 0x10001f80,
+			0x0e000070, 0x01f80008, 0x00ffe008, 0x03ffff88, 0x02000070, 0x02000040,
+			0x02222240, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
+			0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
+			0x02444440, 0x02444440, 0x02444440, 0x02222240, 0x02000040, 0x02000040,
+			0x01ffff80, 0x00000000 };
+		static const unsigned int fm[32] = {
+			0x00000000, 0x0003c000, 0x0fffe000, 0x1fffe000, 0x1fffe000, 0x1fffff80,
+			0x0ffffff0, 0x01fffff8, 0x00fffff8, 0x03fffff8, 0x03fffff0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x01ffff80, 0x00000000 };
+#endif
+#ifdef FINDER
+		static const unsigned int *const tt[2][2] = { { eb, em }, { fb, fm } };
+#else
+		static const unsigned int *const tt[1][2] = { { eb, em } };	/* (no full one) */
+#endif
+		int k;
 
-		for (y = 0; y < 32; y++) {
-			ic->bits[y * 2] = tb[y] >> 16;
-			ic->bits[y * 2 + 1] = tb[y];
-			ic->mask[y * 2] = tm[y] >> 16;
-			ic->mask[y * 2 + 1] = tm[y];
+		for (k = 0; k < (int)(sizeof(tt) / sizeof(tt[0])); k++) {
+			ic = &icons[k ? I_TRASHFULL : I_TRASH];
+			for (y = 0; y < 32; y++) {
+				ic->bits[y * 2] = tt[k][0][y] >> 16;
+				ic->bits[y * 2 + 1] = tt[k][0][y];
+				ic->mask[y * 2] = tt[k][1][y] >> 16;
+				ic->mask[y * 2 + 1] = tt[k][1][y];
+			}
 		}
 	}
-#endif
 }
 
 /* an icon (from I_COUNT on, an app's own: wm_icons[icon - I_COUNT]): on
@@ -1741,6 +1790,7 @@ static void pf_apps_scan(int d);
 static void pf_gone(int vol);
 static void pf_at(char *l);
 static int pf_has(const char *name);
+static int pf_find(const char *name);
 static void pfc_touched(const char *cmd);
 static int pfc_free_unused(const char *keep);
 static void pfc_trim(void);
@@ -1844,6 +1894,19 @@ static const struct app {
 };
 #define NAPPS	(int)(sizeof(apps) / sizeof(apps[0]))
 
+#if defined(MACPLUS) && defined(APPDISK)
+/* one of the desktop's own apps (the Apps menu: before a disk's copy) */
+static int builtin_app(const char *name)
+{
+	int i;
+
+	for (i = 0; i < NAPPS; i++)
+		if (!strcasecmp(apps[i].name, name))
+			return 1;
+	return 0;
+}
+#endif
+
 static int mitem_h(const struct mitem *m)
 {
 	return m->label[0] ? MITEM_H : 8;	/* "" is a separator */
@@ -1926,9 +1989,17 @@ static void build_menu_desk(int which)
 		for (i = 0; i < NAPPS; i++)
 			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK)) {
 #ifdef APPDISK
-				if (pf_has(apps[i].name))	/* (the disk's, in its place:
-								 * the Plus's Calculator...) */
+				/* (a game on the disk: in Games, not here. The Plus: its
+				 * own Calculator, NugEdit, not the disk's copies -- no
+				 * second program a key goes through, some 100 ms a key
+				 * in NugEdit against 20) */
+#ifdef MACPLUS
+				if (pf_find(apps[i].name) >= 0 && pf_dir[pf_find(apps[i].name)] == 1)
 					continue;
+#else
+				if (pf_has(apps[i].name))
+					continue;
+#endif
 #endif
 				l[n].name = apps[i].name, l[n].action = A_APP, l[n++].arg = i;
 			}
@@ -1938,7 +2009,11 @@ static void build_menu_desk(int which)
 #ifdef APPDISK
 		for (i = 0; i < npf && n < (int)(sizeof(l) / sizeof(l[0])); i++)
 			if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper") &&
-			    pf_dir[i] != 1)	/* (the games: Games, a menu of their own) */
+			    pf_dir[i] != 1	/* (the games: Games, a menu of their own) */
+#ifdef MACPLUS
+			    && !builtin_app(pf_apps[i])	/* (its own, above) */
+#endif
+			    )
 				l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n++].arg = i;
 		for (i = 0; i < npf; i++)
 			if (pf_dir[i] == 1) {
@@ -2084,6 +2159,18 @@ static void draw_menubar(void)
 
 static struct rect dicon_rect(int i) { return R(dix(i), diy(i), dix(i) + DIW, diy(i) + DIH); }
 
+#ifdef FINDER
+/* a shortcut's arrow, in the corner of its icon (at x, y): on the desktop,
+ * and in the Trash */
+static void short_arrow(int x, int y)
+{
+	static const u16 arrow[9] = { 0xff80, 0x8080, 0x9e80, 0x8680, 0x8a80, 0x9280,
+				      0xa080, 0x8080, 0xff80 };
+
+	blit(x, y + 23, 9, 9, arrow, P_COPY);
+}
+#endif
+
 static void draw_desk_icon(int i)
 {
 	char l[16], l2[16];
@@ -2098,12 +2185,8 @@ static void draw_desk_icon(int i)
 #endif
 	draw_icon(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon, sel, 0);
 #ifdef FINDER
-	if (dicons[i].state == VS_SHORT) {	/* a shortcut: an arrow in its corner */
-		static const u16 arrow[9] = { 0xff80, 0x8080, 0x9e80, 0x8680, 0x8a80, 0x9280,
-					      0xa080, 0x8080, 0xff80 };
-
-		blit(dix(i) + (DIW - 32) / 2, diy(i) + 23, 9, 9, arrow, P_COPY);
-	}
+	if (dicons[i].state == VS_SHORT)
+		short_arrow(dix(i) + (DIW - 32) / 2, diy(i));
 	if (ren.on && ren.serial == 0 && ren.desk == i) {
 		ren_box(dix(i) + DIW / 2, diy(i) + 34, 0);
 		return;
@@ -4229,6 +4312,8 @@ static void folder_draw(struct win *w, struct rect r)
 			continue;
 		draw_icon(x + (CELLW - 32) / 2, y, item_icon(&f->items[i]), sel, 1);
 #ifdef FINDER
+		if (f->items[i].kind == K_SHORT)
+			short_arrow(x + (CELLW - 32) / 2, y);
 		if (ren.on && ren.serial == f->serial && ren.item == i) {
 			ren_box(x + CELLW / 2, y + 34, 0);
 			continue;
@@ -9638,10 +9723,25 @@ static struct rect row_rect(int r)
 	return R(EW->x, EW->y + NE_TY + r * FH, EW->x + E->tw, EW->y + NE_TY + (r + 1) * FH);
 }
 
+/* the caret's column in row r inverted (on or off), straight if it can be */
+static void caret_xor(int r, int c)
+{
+	int cx = EW->x + (1 + c) * FW - 1, cy = EW->y + NE_TY + r * FH;
+	struct rect cr = R(cx, cy, cx + 1, cy + FH);
+
+	if (quiet() || EW->tile)
+		return;
+	if (w_clear(EW)) {
+		ptr_hide_r(cr);
+		fill(cx, cy, cx + 1, cy + FH, INVERT);
+	} else
+		ne_paint(cr);		/* (ne_draw: as caret_on says) */
+}
+
 /* the window brought up to date: the rows that differ from what's shown */
 static void ne_refresh(void)
 {
-	int r, k;
+	int r, k, oldr, oldc, newr, moved;
 
 	if (E->top > LEN)
 		E->top = LEN;
@@ -9690,6 +9790,22 @@ static void ne_refresh(void)
 				E->shown[r].valid = 0;
 	}
 	E->shown_top = E->top;
+	/*
+	 * The caret where it's to be first, so a row drawn again draws it
+	 * there; a row that isn't, only its caret's column inverted (it was
+	 * the row drawn three times a key: the text, the caret off, on).
+	 */
+	{
+		int want = EW == front() && E->cur == E->anchor;
+
+		oldr = E->caret_on ? E->caret_row : -1;
+		oldc = E->caret_col;
+		newr = want ? row_of(E->cur) : -1;
+		E->caret_on = newr >= 0;
+		E->caret_row = newr;
+		E->caret_col = newr >= 0 ? col_of(E->starts[newr], E->cur) : -1;
+		moved = oldr != newr || oldc != E->caret_col;
+	}
 	for (r = 0; r < E->rows; r++) {
 		char tt[NE_MAXC + 2];
 		int n, c0, c1;
@@ -9704,24 +9820,20 @@ static void ne_refresh(void)
 		E->shown[r].c1 = c1;
 		memcpy(E->shown[r].t, tt, n);
 		ne_paint(row_rect(r));
+		if (r == oldr)
+			oldr = -1;	/* (drawn without it) */
+		if (r == newr)
+			newr = -2;	/* (drawn with it) */
 	}
 	if (main_thumb() != E->thumb_drawn)
 		ne_paint(R(EW->x + E->tw, EW->y + NE_MB - 1, EW->x + EW->w, EW->y + EW->h));
-	/* the caret: off where it was, on where it is (if it's to be) */
-	{
-		int want = EW == front() && E->cur == E->anchor, nr = want ? row_of(E->cur) : -1;
-		int nc = nr >= 0 ? col_of(E->starts[nr], E->cur) : -1;
-		int old = E->caret_on ? E->caret_row : -1, oc = E->caret_col;
-
-		E->caret_on = nr >= 0;
-		E->caret_row = nr;
-		E->caret_col = nc;
-		if (old >= 0 && (old != nr || oc != nc))
-			ne_paint(row_rect(old));
-		if (nr >= 0 && (old != nr || oc != nc)) {
+	if (moved) {
+		if (oldr >= 0)
+			caret_xor(oldr, oldc);
+		if (newr >= 0)
+			caret_xor(newr, E->caret_col);
+		if (E->caret_on)
 			E->caret_at = now_ms();
-			ne_paint(row_rect(nr));
-		}
 	}
 }
 
@@ -11603,11 +11715,11 @@ static void ne_tick(struct win *w)
 		E->caret_on = !E->caret_on && E->caret_row >= 0;
 		E->caret_at = now_ms();
 		if (E->caret_row >= 0)
-			ne_paint(row_rect(E->caret_row));
+			caret_xor(E->caret_row, E->caret_col);	/* (on or off) */
 	} else if (w != front() && E->caret_on) {
 		E->caret_on = 0;
 		if (E->caret_row >= 0)
-			ne_paint(row_rect(E->caret_row));
+			caret_xor(E->caret_row, E->caret_col);
 	}
 }
 
@@ -14555,6 +14667,13 @@ static void app_disk_k(const char *a, int i)
 /* the close box (or Option-W): closed, or (WF_ASKCLOSE) its app asked */
 static void try_close(struct win *w)
 {
+#ifdef EDITOR
+	if (w->ops == &ne_ops) {	/* (a document: "Save changes?" first) */
+		ne_use(w);
+		may_close(then_close);
+		return;
+	}
+#endif
 	if (w->flags & WF_ASKCLOSE) {
 		struct awin *a = w->data;
 		short f[1] = { 1 };
@@ -14585,6 +14704,18 @@ static void aw_up(struct win *w, int x, int y)
 		return;
 	a->down = 0;
 	app_send(a->c, NE_UP, a->id, f, 2, NULL, 0);
+}
+
+/*
+ * Does an app's window need the loop's tick soon: an expose to send. (Not
+ * otherwise: with any app open the desktop woke every 150 ms for nothing,
+ * some 7% of the processor, typing's too. Its moves wake the loop anyway.)
+ */
+static int aw_due(struct win *w)
+{
+	struct awin *a = w->data;
+
+	return !a->pic && !r_empty(a->expose);
 }
 
 static void aw_tick(struct win *w)
@@ -15800,6 +15931,10 @@ static void app_read_(struct appc *c)
 		fb = scr_fb;
 		band_put(band_buf, bb);
 	}
+#ifdef KEYLOG
+	if (kl_app)
+		kl_done("app");
+#endif
 	if (!c->buf)
 		return;
 	if (p) {
@@ -17577,7 +17712,7 @@ int main(int argc, char **argv)
 				maxfd = max(maxfd, watch[i].fd);
 			}
 		for (i = 0; i < nwins; i++)
-			if (wins[i]->ops->tick) {
+			if (wins[i]->ops->tick && (wins[i]->ops != &aw_ops || aw_due(wins[i]))) {
 				tv.tv_sec = 0;
 				tv.tv_usec = EYES_MS * 1000;
 			}
@@ -17598,6 +17733,40 @@ int main(int argc, char **argv)
 				tv.tv_usec = 30000;
 			}
 		}
+#ifdef KEYLOG
+		/* (NUGDESK_TESTKEYS="AT EVERY TEXT": typed here, from second AT
+		 * on, a key every EVERY ms) */
+		{
+			static const char *tk;
+			static long long tk_at, tk_every;
+
+			if (!tk && getenv("NUGDESK_TESTKEYS")) {
+				char *e;
+
+				tk_at = strtol(getenv("NUGDESK_TESTKEYS"), &e, 10) * 1000;
+				tk_every = strtol(e, &e, 10);
+				tk = e + 1;
+			}
+			if (tk && *tk) {
+				long long d = tk_at - now_ms();
+
+				if (d <= 0) {
+					kl_t0 = kl_now();
+					scr_fb[63] ^= 0xff;
+					keys_to_front(tk++, 1);
+					kl_app = nwins && wins[nwins - 1]->ops == &aw_ops;
+					if (!kl_app)
+						kl_done("desk");
+					tk_at += tk_every;
+					d = tk_every;
+				}
+				if (d < 1000 && (tv.tv_sec || tv.tv_usec > d * 1000)) {
+					tv.tv_sec = 0;
+					tv.tv_usec = d * 1000;
+				}
+			}
+		}
+#endif
 		if (script) {
 			long long d = script_at - now_ms();
 
@@ -17682,8 +17851,18 @@ int main(int argc, char **argv)
 
 			if (k == 0)
 				keys = 0;	/* (no keyboard: /dev/null, a test) */
-			else if (k > 0)
+			else if (k > 0) {
+#ifdef KEYLOG
+				kl_t0 = kl_now();
+				scr_fb[63] ^= 0xff;	/* (a mark: MAME's frames) */
+#endif
 				keys_to_front(buf, k);
+#ifdef KEYLOG
+				kl_app = nwins && wins[nwins - 1]->ops == &aw_ops;
+				if (!kl_app)
+					kl_done("desk");
+#endif
+			}
 		}
 		for (i = 0; n > 0 && i < nwins; i++) {
 			struct win *w = wins[i];

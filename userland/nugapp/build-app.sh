@@ -34,6 +34,11 @@ if ${CROSS}objdump -d "$OUT.gdb" | grep -E '\s[a-z]+[wb]\s+%a5@\([0-9]*[02468]\)
   rm -f "$OUT" "$OUT.gdb"
   exit 1
 fi
-rm -f "$OUT.gdb"
+# (its symbols kept, for the profiler: mame/profsum.py)
+if [ -d /floppy/build ]; then
+  mkdir -p /floppy/build/syms && mv -f "$OUT.gdb" "/floppy/build/syms/$(basename "$OUT").gdb"
+else
+  rm -f "$OUT.gdb"
+fi
 $FLTHDR -s ${STACK:-4096} "$OUT" >/dev/null
 printf 'NUGAPP1\n' >> "$OUT"
