@@ -4188,10 +4188,10 @@ index 000000000..23c03574c
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..ee971c425
+index 000000000..ebf372d83
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,447 @@
+@@ -0,0 +1,449 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4273,6 +4273,8 @@ index 000000000..ee971c425
 +	}
 +	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
 +		macplus_kbd_interrupt();	/* SR access clears the flag */
++	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_T2))
++		macplus_kbd_t2();		/* (the keyboard's turnaround) */
 +	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
 +		macplus_prof_sample();
 +	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1)) {
@@ -4283,8 +4285,8 @@ index 000000000..ee971c425
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
 +	/* Anything else that got enabled by accident: clear and ignore. */
-+	if (ifr & ~(VIA_INT_T1 | VIA_INT_SR | VIA_INT_CA1))
-+		VIA_IFR = ifr & ~(VIA_INT_T1 | VIA_INT_SR | VIA_INT_CA1);
++	if (ifr & ~(VIA_INT_T1 | VIA_INT_T2 | VIA_INT_SR | VIA_INT_CA1))
++		VIA_IFR = ifr & ~(VIA_INT_T1 | VIA_INT_T2 | VIA_INT_SR | VIA_INT_CA1);
 +	return IRQ_HANDLED;
 +}
 +
@@ -8725,10 +8727,10 @@ index 000000000..9856155c1
 +	rts
 diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
 new file mode 100644
-index 000000000..e1dc130be
+index 000000000..88de98025
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/keyboard.c
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,368 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus keyboard (M0110 / M0110A), on the VIA shift register.
@@ -8895,7 +8897,10 @@ index 000000000..e1dc130be
 +	/* 0x7f */ KEY_POWER,		/* 116 */
 +};
 +
-+enum kbd_state { KBD_IDLE, KBD_SENDING, KBD_RECEIVING };
++enum kbd_state { KBD_IDLE, KBD_SENDING, KBD_TURNAROUND, KBD_RECEIVING };
++
++/* the ROM's ~250 us between a command and its reply, in VIA ticks */
++#define KBD_TURN_TICKS	196
 +
 +static struct input_dev *kbd_dev;
 +static enum kbd_state state = KBD_IDLE;
@@ -8996,13 +9001,17 @@ index 000000000..e1dc130be
 +	case KBD_SENDING:
 +		/*
 +		 * Command is out; give the keyboard a moment (the ROM waits
-+		 * ~250 us), then switch to input and wait for the reply.
++		 * ~250 us), then switch to input (macplus_kbd_t2). Timed by VIA
++		 * timer 2, not waited for here: an emulator's keyboard answers
++		 * "nothing" at once, not after 1/4 s, and the busy wait, with
++		 * everything else held off, was then several % of the machine.
 +		 */
 +		VIA_IFR = VIA_INT_SR;
-+		udelay(250);
-+		VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
-+		(void)VIA_SR;		/* reading starts the shift-in */
-+		state = KBD_RECEIVING;
++		VIA_ACR &= ~0x20;		/* T2: one-shot, timed */
++		VIA_T2CL = KBD_TURN_TICKS & 0xff;
++		VIA_T2CH = KBD_TURN_TICKS >> 8;	/* starts it, its flag cleared */
++		VIA_IER = VIA_IER_SET | VIA_INT_T2;
++		state = KBD_TURNAROUND;
 +		last_activity = jiffies;
 +		break;
 +	case KBD_RECEIVING:
@@ -9027,6 +9036,19 @@ index 000000000..e1dc130be
 +		(void)VIA_SR;
 +		break;
 +	}
++}
++
++/* Called from the VIA interrupt handler: timer 2, the turnaround's done */
++void macplus_kbd_t2(void)
++{
++	VIA_IER = VIA_INT_T2;		/* (off till the next command) */
++	(void)VIA_T2CL;			/* clears its flag */
++	if (state != KBD_TURNAROUND)
++		return;
++	VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
++	(void)VIA_SR;			/* reading starts the shift-in */
++	state = KBD_RECEIVING;
++	last_activity = jiffies;
 +}
 +
 +/* If the keyboard stops answering (unplugged, lost a byte), start over. */
@@ -10605,10 +10627,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..14356b1de
+index 000000000..144a083f4
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,134 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -10721,6 +10743,7 @@ index 000000000..14356b1de
 +unsigned int macplus_tick_mark(void);
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
 +void macplus_kbd_interrupt(void);
++void macplus_kbd_t2(void);
 +extern bool (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7: true for a kick */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
 +/* at each vertical blank (while the mouse is open: the desktop), irq context */
