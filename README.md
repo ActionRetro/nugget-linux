@@ -20,42 +20,54 @@ small desktop with a mashup of Mac, Lisa and NeXT styling.
 
 ## The disks
 
-There are two ways to run it:
+There are three ways to run it:
 
 | Disks | What you get |
 |---|---|
-| `linux-plus.dsk` | One 800K floppy: boot the Mac into a BusyBox shell from a single disk. No networking. |
-| `linux-plus-set.dsk` + `linux-plus-set-2.dsk` | Two 800K floppies: full desktop with networking. Boot disk 1; it asks for disk 2. |
+| `linux-plus.dsk` | One 800K floppy: boot the Mac into a BusyBox shell. No networking. |
+| `linux-plus-set.dsk` + `linux-plus-set-2.dsk` | Two 800K floppies: the desktop with networking. Boot disk 1; it asks for disk 2. |
+| `linux-plus-set-hd.dsk` | The same system on one 5 MB hard disk image, for a Floppy Emu in HD20 mode: no disk 2, no unpacking, and the apps and games on it too (Linux reads the HD20 as `/dev/hd0`; the desktop shows it as "Nugget HD" and keeps its settings there). |
+| `linux-plus-apps.dsk` | The apps and games, on an 800K floppy of their own: put it in either drive once the desktop is up. |
 
 The networking kernel is too big for one floppy, which is why the desktop
-needs two disks.
+needs two disks (or the hard disk image).
 
 Write the images to 800K floppies, or load them in a Floppy Emu, and boot
-the Plus from disk 1. Once it's running, `nuggetinstall` at the shell, or the
-NuggetInstall app on the desktop, copies the disks onto blank floppies.
+the Plus from disk 1 (or the HD20 image). Once it's running, `nuggetinstall`
+at the shell, or the NuggetInstall app on the desktop, copies the disks onto
+blank floppies.
 
-At the shell, type `desktop` to start the desktop (on the two-disk set).
-For Ethernet, `eth-up 192.168.1.250` (your own address) or the Network
-control panel on the desktop.
+At the shell, type `desktop` to start the desktop. For Ethernet,
+`eth-up 192.168.1.250` (your own address) or the Network control panel on
+the desktop; for SLIP on the printer port, `net-up`. The network icon in
+the menu bar, left of the clock, is solid while a connection is up, and a
+click on it opens the Network panel.
 
 ## The desktop
 
-The Nugget Advanced Desktop System (NADS) is a custom ultra-light desktop environment built on Nano-X (Microwindows)
-with a window manager and file manager written for the Plus. It has:
+NugDesk is a custom ultra-light desktop, one program that draws straight to
+the screen. The Mac Plus and the Apple Lisa run the same one. It has:
 
-- a Finder-like file manager that reads and writes Mac (HFS) floppies, a
-  menu bar, and a RAM disk
-- Terminal, NugEdit (a text editor), Calculator, Eyes, NugMon (a system
-  monitor), Doubles, Floppy Saver, NuggetInstall, and the Network, Settings
-  and Wallpaper control panels
+- a Finder-like file manager that reads and writes Mac (HFS) floppies, with
+  a View menu, a Trash that keeps what's put in it until it's emptied, and
+  a RAM disk
+- each app's own menu bar while it's in front, and an Apps menu
+- built in: Terminal, Eyes, NugMon (a system monitor), Floppy Saver,
+  NuggetInstall, and the Network, Settings and Wallpaper control panels
 - the Plus ROM's own Chicago font and cursors
+
+The apps and games live on a disk, in its Applications and Games folders,
+as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
+paint program), FrogSurf, Bricks, Bubbles, Chuck-a-Puck, Doubles, Facets,
+Landmine, LisaQuest and Solitaire. With that disk in a drive they're in
+the Apps menu (the games in a Games submenu); each runs from a copy on the
+RAM disk.
 
 Settings saved from the desktop go in a `NugPrefs` folder on a Mac floppy
 and come back when that disk is inserted.
 
-The released two-disk set also includes FrogSurf, a web browser that uses
-FrogFind. FrogSurf's source isn't in this repository; a build from this
-source has Landmine in its place.
+FrogSurf is a web browser that uses FrogFind. Its source isn't in this
+repository, so a build from this source leaves it out.
 
 See [desktop/README.md](desktop/README.md) for how the desktop works.
 
@@ -86,10 +98,13 @@ case-sensitive volume.
 4. Build:
    ```sh
    ./make-floppy.sh plus        # floppy/linux-plus.dsk
-   ./make-floppy.sh plus set    # floppy/linux-plus-set.dsk and -set-2.dsk
+   ./make-floppy.sh plus set    # floppy/linux-plus-set.dsk, -set-2.dsk and linux-plus-apps.dsk
+   ./make-floppy.sh plus set hd # floppy/linux-plus-set-hd.dsk (and linux-plus-apps.dsk)
    ```
    `./make-floppy.sh mame [set]` builds the same disks for the MAME emulator,
-   whose serial clock differs. The `mame/` directory has the test scripts.
+   whose serial clock differs. `MACPLUS_QUIET=1` in front boots as the
+   Lisa does, a status line under the bar instead of the kernel's messages
+   (they're always in `dmesg`). The `mame/` directory has the test scripts.
 
 ## Where things are
 

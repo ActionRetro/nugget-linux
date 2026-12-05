@@ -72,7 +72,8 @@ struct s2_header {
 	u32 part2_off;		/* mkfloppy.py: disk 2 header offset */
 	u32 part2_len;		/* mkfloppy.py: the longest disk 2 part, 0 for one disk */
 	u32 build_id;		/* mkfloppy.py */
-	u32 pad2[2];
+	u32 flags;		/* mkfloppy.py: S2_RAW */
+	u32 pad2;
 };
 
 struct d2_header {
@@ -84,6 +85,7 @@ struct d2_header {
 
 _Static_assert(__builtin_offsetof(struct s2_header, part2_off) == S2_PART2_OFF, "layout");
 _Static_assert(__builtin_offsetof(struct s2_header, build_id) == S2_BUILD_ID, "layout");
+_Static_assert(__builtin_offsetof(struct s2_header, flags) == S2_FLAGS, "layout");
 _Static_assert(sizeof(struct s2_header) == S2_ENTRY, "layout");
 
 __attribute__((section(".header"), used))
@@ -166,12 +168,21 @@ static void eject(short drive)
 #define TICKS	(*(volatile u32 *)0x16A)	/* 60 Hz, from the VBL interrupt */
 
 /* ---- screen ---- */
+/*
+ * As the Lisa's loader has it (lisa/stage2.c), at the same places for the
+ * Plus's screen: white, the penguin and the name, a bar and a line under
+ * it. The kernel goes on with the bar and the line (macplus/early.c's
+ * macplus_boot_status: the same places).
+ */
 #define SCREEN		((volatile u8 *)*(volatile u32 *)0x824)	/* ScrnBase */
 #define ROWBYTES	64
-#define BAR_Y		200
-#define BAR_H		12
-#define BAR_X0		8	/* in bytes: pixels 64..447 */
-#define BAR_X1		56
+#define BAR_Y		220
+#define BAR_H		10
+#define BAR_X0		11	/* in bytes: pixels 88..423 */
+#define BAR_X1		53
+#define MSG_Y		242
+#define PENGUIN_Y	97
+#define NAME_Y		141
 
 static void hline_bytes(int y, int x0, int x1, u8 v)
 {
@@ -182,6 +193,14 @@ static void hline_bytes(int y, int x0, int x1, u8 v)
 		p[x] = v;
 }
 
+static void clear_screen(void)
+{
+	int y;
+
+	for (y = 0; y < 342; y++)
+		hline_bytes(y, 0, ROWBYTES, 0);
+}
+
 static void bar_frame(void)
 {
 	int y;
@@ -189,35 +208,8 @@ static void bar_frame(void)
 	hline_bytes(BAR_Y - 2, BAR_X0 - 1, BAR_X1 + 1, 0xff);
 	hline_bytes(BAR_Y + BAR_H + 1, BAR_X0 - 1, BAR_X1 + 1, 0xff);
 	for (y = BAR_Y - 1; y <= BAR_Y + BAR_H; y++) {
-		hline_bytes(y, BAR_X0 - 1, BAR_X1 + 1, 0x00);
 		SCREEN[y * ROWBYTES + BAR_X0 - 1] = 0x01;
 		SCREEN[y * ROWBYTES + BAR_X1] = 0x80;
-	}
-}
-
-/*
- * Our icon over the ROM's Happy Mac, which sits in the 32x32 box at
- * (240,145). The desktop pattern repeats every 2 rows, so the rows 32 above
- * supply the background around the icon's outline.
- */
-#include "icon.h"
-#define ICON_X		30	/* in bytes: pixel 240 */
-#define ICON_Y		145
-
-static void draw_icon(void)
-{
-	int y, i;
-
-	for (y = 0; y < 32; y++) {
-		volatile u8 *dst = SCREEN + (ICON_Y + y) * ROWBYTES + ICON_X;
-		volatile u8 *bg = dst - 32 * ROWBYTES;
-
-		for (i = 0; i < 4; i++) {
-			u8 d = icon_data[y] >> (24 - 8 * i);
-			u8 m = icon_mask[y] >> (24 - 8 * i);
-
-			dst[i] = (bg[i] & ~m) | (d & m);
-		}
 	}
 }
 
@@ -234,46 +226,56 @@ static void bar_fill(u32 num, u32 den, u8 pattern)
 		hline_bytes(y, BAR_X0, BAR_X0 + n, (y & 1) ? pattern : 0xff);
 }
 
-/* Messages in the kernel's 8x8 font, doubled to 16x16, in a white box. */
-#include "../src/linux/lib/fonts/font_8x8.c"
-
-#define MSG_Y	228
-
-static u16 doubled(u8 b)
+static void bar_empty(void)
 {
-	u16 r = 0;
-	int i;
+	int y;
 
-	for (i = 0; i < 8; i++)
-		if (b & (0x80 >> i))
-			r |= 0xC000 >> (2 * i);
-	return r;
+	for (y = BAR_Y; y < BAR_Y + BAR_H; y++)
+		hline_bytes(y, BAR_X0, BAR_X1, 0);
+}
+
+/* The penguin (icon.h, as the Plus's Happy Mac's place had it), centered. */
+#include "icon.h"
+
+static void draw_penguin(void)
+{
+	int y, i;
+
+	(void)icon_mask;
+	for (y = 0; y < 32; y++) {
+		volatile u8 *p = SCREEN + (PENGUIN_Y + y) * ROWBYTES + (ROWBYTES - 4) / 2;
+
+		for (i = 0; i < 4; i++)
+			p[i] = icon_data[y] >> (24 - 8 * i);
+	}
+}
+
+/*
+ * A line in the kernel's 6x11 font, each letter in 8 pixels (as the Lisa's
+ * are 12 in 16), centered: the kernel's own lines go on after the same way.
+ */
+#include "../src/linux/lib/fonts/font_6x11.c"
+
+static void text_at(int y, const char *s)
+{
+	int len = 0, x, i, r;
+
+	while (s[len])
+		len++;
+	for (r = y - 2; r < y + 13; r++)
+		hline_bytes(r, 0, ROWBYTES, 0);
+	x = (ROWBYTES - len) / 2;
+	for (i = 0; i < len; i++, x++) {
+		const u8 *g = (const u8 *)font_vga_6x11.data + 11 * (u8)s[i];
+
+		for (r = 0; r < 11; r++)
+			SCREEN[(y + r) * ROWBYTES + x] = g[r] >> 1;
+	}
 }
 
 static void message(const char *s)
 {
-	int len = 0, x, y, i;
-
-	while (s[len])
-		len++;
-	for (y = MSG_Y - 6; y < MSG_Y + 22; y++)
-		hline_bytes(y, 2, ROWBYTES - 2, 0x00);
-	hline_bytes(MSG_Y - 7, 2, ROWBYTES - 2, 0xff);
-	hline_bytes(MSG_Y + 22, 2, ROWBYTES - 2, 0xff);
-	x = (ROWBYTES - 2 * len) / 2;
-	for (i = 0; i < len; i++, x += 2) {
-		const u8 *g = fontdata_8x8.data + 8 * (u8)s[i];
-
-		for (y = 0; y < 8; y++) {
-			u16 w = doubled(g[y]);
-			volatile u8 *p = SCREEN + (MSG_Y + 2 * y) * ROWBYTES + x;
-
-			p[0] = w >> 8;
-			p[1] = w;
-			p[ROWBYTES] = w >> 8;
-			p[ROWBYTES + 1] = w;
-		}
-	}
+	text_at(MSG_Y, s);
 }
 
 static void halt_with(u8 pattern)
@@ -286,10 +288,10 @@ static void halt_with(u8 pattern)
 /* Decompressor error: say what it was, in capitals (the message box font). */
 static void unpack_error(const char *x)
 {
-	static char buf[32];
+	static char buf[40];
 	int i;
 
-	for (i = 0; x[i] && i < 31; i++)
+	for (i = 0; x[i] && i < 39; i++)
 		buf[i] = (x[i] >= 'a' && x[i] <= 'z') ? x[i] - 32 : x[i];
 	buf[i] = 0;
 	message(buf);
@@ -302,6 +304,8 @@ static void unpack_error(const char *x)
 static void __attribute__((noreturn)) take_over(u8 *comp, u32 comp_len);
 
 static struct ioparam pb;
+static u32 raw_low;		/* S2_RAW: bytes read below the ROM's stack */
+static u8 *raw_high;		/* ...and where the rest went */
 static u32 done, total;
 
 static short read_at(short drive, u8 *buf, u32 off, u32 len)
@@ -327,18 +331,17 @@ static void read_part(short drive, u8 *buf, u32 off, u32 len)
 			halt_with(0xF0);
 		got += n;
 		done += n;
-		bar_fill(done, total, 0xAA);
+		bar_fill(done, total, 0x55);
 	}
 }
 
 static u32 d2_len;		/* from the disk 2 found */
-static char d2_msg[40] = "READING DISK 2: ";
 
 static bool is_disk2(short drive, u8 *scratch)
 {
 	const struct d2_header *h = (const void *)scratch;
 	const char *m = D2_MAGIC;
-	int i, n;
+	int i;
 
 	if (read_at(drive, scratch, s2_header.part2_off, D2_HDR_SIZE) != 0)
 		return false;
@@ -348,9 +351,6 @@ static bool is_disk2(short drive, u8 *scratch)
 	if (h->build_id != s2_header.build_id || h->len > s2_header.part2_len)
 		return false;
 	d2_len = h->len;
-	for (n = 16, i = 0; i < 16 && h->kind[i]; i++)
-		d2_msg[n++] = h->kind[i];
-	d2_msg[n] = 0;
 	return true;
 }
 
@@ -373,12 +373,12 @@ static short find_disk2(u8 *scratch)
 		}
 		if (!asked) {
 			eject(boot);
-			message("INSERT LINUX DISK 2");
+			message("INSERT NUGGET LINUX DISK 2");
 			asked = true;
 		} else if (read_at(boot, scratch, 0, 512) == 0) {
 			/* Something readable but not disk 2 in the boot drive. */
 			eject(boot);
-			message("WRONG DISK: INSERT DISK 2");
+			message("THAT ISN'T THIS SET'S DISK 2");
 		}
 		for (t = TICKS; TICKS - t < 30;)
 			;
@@ -404,16 +404,38 @@ void stage2_main(void)
 	 */
 	total = len1 + s2_header.part2_len;
 	comp = (u8 *)((HEAP_ADDR - total) & ~511UL);
-	if ((u32)comp < COMP_FLOOR)
-		halt_with(0x0F);
+	if ((u32)comp < ROM_STACK_HI && !(s2_header.flags & S2_RAW))
+		halt_with(0x0F);	/* (would be over the ROM's stack) */
 
-	draw_icon();
+	clear_screen();
+	draw_penguin();
+	text_at(NAME_Y, "NUGGET LINUX");
+	message("LOADING");
 	bar_frame();
 	for (p = (u8 *)&pb; p < (u8 *)(&pb + 1); p++)
 		*p = 0;
 	pb.ioRefNum = -5;		/* .Sony */
 	pb.ioPosMode = 1;		/* fsFromStart */
 
+	if (s2_header.flags & S2_RAW) {
+		/*
+		 * Unpacked (a hard disk), it's bigger than what fits above the
+		 * ROM's stack (MemTop / 2, which it's still using): what doesn't
+		 * goes below it, from COMP_FLOOR, and take_over puts the two
+		 * together. (Whole sectors in the low part: .Sony reads them.)
+		 */
+		u32 high = HEAP_ADDR - ROM_STACK_HI, low = 0;
+
+		if (len1 > high)
+			low = (len1 - high + 511) & ~511UL;
+		if (low > ROM_STACK_LO - COMP_FLOOR)
+			halt_with(0x0F);
+		raw_low = low;
+		raw_high = (u8 *)((HEAP_ADDR - (len1 - low)) & ~511UL);
+		read_part(s2_header.drive, (u8 *)COMP_FLOOR, s2_header.payload_off + STAGE2_SIZE, low);
+		read_part(s2_header.drive, raw_high, s2_header.payload_off + STAGE2_SIZE + low, len1 - low);
+		take_over(raw_high, len1);
+	}
 	read_part(s2_header.drive, comp, s2_header.payload_off + STAGE2_SIZE, len1);
 	if (s2_header.part2_len) {
 		/* Disk 1's last sector may spill into this area; that's fine. */
@@ -421,7 +443,7 @@ void stage2_main(void)
 
 		len2 = d2_len;
 		total = len1 + len2;
-		message(d2_msg);
+		message("LOADING");
 		read_part(d, comp + len1, s2_header.part2_off + D2_HDR_SIZE, len2);
 	}
 
@@ -496,9 +518,23 @@ static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_sta
 	const u8 *e = unpack_in + unpack_len - 4;
 	u32 size = (u32)e[0] << 24 | e[1] << 16 | e[2] << 8 | e[3];
 
+	/*
+	 * A hard disk image keeps it unpacked (reading twice as much beats a
+	 * minute of unpacking): just moved down into place. Forwards, so the
+	 * overlap is fine (it goes down).
+	 */
+	if (s2_header.flags & S2_RAW) {
+		/* (the low part first: the high part is above where it goes) */
+		memcpy((void *)KERNEL_ADDR, (void *)COMP_FLOOR, raw_low);
+		memcpy((void *)(KERNEL_ADDR + raw_low), unpack_in, unpack_len - raw_low);
+		message("STARTING LINUX");
+		__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
+		__builtin_unreachable();
+	}
 	if (KERNEL_ADDR + size > (u32)unpack_in + unpack_len)
 		halt_with(0xCC);	/* can't fit below its input */
-	message("UNPACKING - ABOUT A MINUTE");
+	message("UNPACKING");
+	bar_empty();
 	gunzip_all(unpack_in, unpack_len - 4, (u8 *)KERNEL_ADDR, size);
 	message("STARTING LINUX");
 	__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));

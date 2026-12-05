@@ -541,8 +541,8 @@ int main(void)
 	ww = PX(7);
 	tt = TOPY + chh + 10;
 	wh = chh > 50 ? 300 : 266;
-	if (wh > nug_screen_h - 40)
-		wh = nug_screen_h - 40;
+	if (wh > nug_screen_h - 52)	/* (the menu bar and its title: the Plus's) */
+		wh = nug_screen_h - 52;
 	bar = wh - BAR_H;
 	srand(time(NULL) ^ getpid());
 	deal();

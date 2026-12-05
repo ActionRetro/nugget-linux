@@ -7,7 +7,8 @@
  * A request is a line, its fields split by tabs; so is each answer, its
  * first field the request's letter. A place (LOC) is a Unix path ("/tmp/x")
  * or a drive's Mac path: "@0Untitled:Folder" (@, the drive 0 internal or 1
- * external, then the path, starting with the volume's name).
+ * external -- or the HD20 there, /dev/hd0 -- then the path, starting with
+ * the volume's name).
  *
  *   m D            mount: "m ok NAME LOCKED", "m nug" (a Nugget Linux
  *                  disk), "m bad WHY"
@@ -45,8 +46,11 @@ static hfsvol *vol[2];
 static char line[512];
 static char *buf;		/* 4 KB, for copies */
 
+/* drive 1: the external floppy, or the HD20 (/dev/hd0) on that port */
 static const char *dev_of(int d)
 {
+	if (d && access("/dev/fd1", F_OK) && !access("/dev/hd0", F_OK))
+		return "/dev/hd0";
 	return d ? "/dev/fd1" : "/dev/fd0";
 }
 
@@ -223,8 +227,17 @@ static int copy_file(int fd_, const char *fp, int td, const char *tp, const char
 		ifd = open(fp, O_RDONLY);
 	if (td >= 0)
 		oh = hfs_create(vol[td], tp, type, creator);
-	else
-		ofd = open(tp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	else {
+		/* one of the desktop's apps (APPL, NUGL: an apps floppy's) can be
+		 * run; and made at its full size first, so ramfs keeps it in one
+		 * piece and its code runs from it in place (as pfs does) */
+		int app = type && creator && !strcmp(type, "APPL") && !strcmp(creator, "NUGL");
+		hfsdirent e;
+
+		ofd = open(tp, O_WRONLY | O_CREAT | O_TRUNC, app ? 0755 : 0644);
+		if (ofd >= 0 && ih && app && hfs_stat(vol[fd_], fp, &e) == 0)
+			ftruncate(ofd, e.u.file.dsize);
+	}
 	if ((!ih && ifd < 0) || (!oh && ofd < 0))
 		ok = 0;
 	while (ok) {
@@ -371,8 +384,8 @@ static int copy_tree(int fd_, const char *fp, int td, const char *tp)
 		return copy_file(fd_, fp, td, tp, text ? "TEXT" : "????", text ? "ttxt" : "????",
 				 text ? 1 : 0);
 	}
-	if (fd_ >= 0)			/* from a Mac disk */
-		return copy_file(fd_, fp, td, tp, NULL, NULL, !strcmp(type, "TEXT") ? 2 : 0);
+	if (fd_ >= 0)			/* from a Mac disk (its type and creator: an app of ours?) */
+		return copy_file(fd_, fp, td, tp, type, creator, !strcmp(type, "TEXT") ? 2 : 0);
 	return copy_file(fd_, fp, td, tp, NULL, NULL, 0);
 }
 
@@ -530,7 +543,10 @@ int hfsd_main(int argc, char *argv[])
 			printf("f\tok\n");
 			break;
 		case 'v':
-			do_init(d, f[2][0] ? f[2] : "Untitled");
+			if (!strcmp(dev_of(d), "/dev/hd0"))	/* (what we booted from) */
+				printf("v\terr\tthe hard disk isn't erased from here\n");
+			else
+				do_init(d, f[2][0] ? f[2] : "Untitled");
 			break;
 		case 'j': {
 			int fd;

@@ -73,11 +73,10 @@ ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nost
 rm -f $R/bin/evtest.gdb
 $FLTHDR -s 2048 $R/bin/evtest >/dev/null
 # nugdesk (nugdesk.c, -DMACPLUS): the desktop in one program that draws
-# straight to the screen, looking as the Nano-X desktop does: Chicago from
-# the ROM, X's 6x13 for the terminal (Microwindows'), the apps' icons and
-# the About logo from desktop/, the pointer the kernel's. On the single
-# disk, and on the set built with NUGDESK=1 (in Nano-X's place). "desktop"
-# is its other name; /apps, its apps.
+# straight to the screen: Chicago from the ROM, X's 6x13 for the terminal
+# (Microwindows'), the apps' icons and the About logo from desktop/, the
+# pointer the kernel's. On the single disk and the set, as on the Lisa.
+# "desktop" is its other name; /apps, its built-in apps.
 build_nugdesk() {
   /userland/nugdesk-fonts.sh /tmp
   ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
@@ -85,7 +84,7 @@ build_nugdesk() {
     -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \
     $U/str68000.S $U/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
-  rm -f $1/bin/nugdesk.gdb
+  mkdir -p /floppy/build && mv -f $1/bin/nugdesk.gdb /floppy/build/nugdesk.gdb	# (its symbols: for profiling)
   $FLTHDR -s 8192 $1/bin/nugdesk >/dev/null
   per=$($FLTHDR $1/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
   [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
@@ -119,9 +118,10 @@ fi
 { printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
 cat > $R/etc/rc <<'RC'
 cat /etc/banner
+sed -n 1,3p /proc/meminfo
 echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
 RC
-[ -z "$NET" ] && echo "echo 'Type desktop for the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
+[ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
@@ -136,22 +136,12 @@ if [ -n "$NET" ]; then
   echo net > $R/etc/disk2
   D=$W/rootfs-desktop
   rm -rf $D && cp -a $R $D
-  if [ -n "$NUGDESK" ]; then
-    # nugdesk in Nano-X's place: it keeps the command-line HFS tools
-    # (Floppy Saver is floppysaver's work)
-    echo desktop > $D/etc/disk2
-    echo "echo 'Type desktop for the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
-    build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"
-  else
-    # the root is held in RAM: the file manager has HFS built in, so the
-    # desktop disk goes without the command-line HFS tools (111 KB)
-    # (floppysaver too: the file manager has it, run as the FloppySaver app)
-    for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver hfsd; do
-      rm -f $D/bin/$t
-    done
-    echo desktop > $D/etc/disk2
-    echo "echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" >> $D/etc/rc
-    /desktop/build-desktop.sh $D
-  fi
+  # nugdesk, the Lisa's desktop too (Nano-X's no longer: 2026-12-04): it
+  # keeps the command-line HFS tools (Floppy Saver is floppysaver's work).
+  # The apps and games (the SDK's) are on a floppy of their own, as the
+  # Lisa's are on its ProFile (make-floppy.sh: linux-plus-apps.dsk)
+  echo desktop > $D/etc/disk2
+  echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
+  build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

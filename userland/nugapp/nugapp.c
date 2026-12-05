@@ -34,6 +34,16 @@ static unsigned char used[NP_MAXWIN + 1];
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
 static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
 static unsigned char *scr;		/* (mapped at the first lease) */
+/*
+ * The Plus: the kernel draws the pointer (/dev/kcursor), over our window
+ * too -- we only step it aside as we draw (its busy count, and off the
+ * screen where we'll draw), and draw none ourselves. (Drawn here, it moved
+ * only as fast as the desktop's messages came: over Solitaire it lagged,
+ * its bottom half behind its top at the window's edge.)
+ */
+#include "../../src/linux/arch/m68k/include/asm/macplus_cursor.h"
+static struct macplus_cursor *skc;
+static int skc_held;
 static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
@@ -87,6 +97,13 @@ static void ptr_on(void)
 {
 	int w = p_win, x, y, r, b;
 
+	if (skc) {			/* (the kernel's: back at its next blank) */
+		if (skc_held) {
+			skc_held = 0;
+			mpc_done(skc);
+		}
+		return;
+	}
 	if (!w || !dr[w].on || dr[w].noptr || p_drawn || p_dirty || p_wait || !scr)
 		return;
 	x = dr[w].x + p_x - 1;		/* (its hot spot: 1, 1) */
@@ -123,6 +140,16 @@ static void ptr_on(void)
 /* about to draw x0..x1, y0..y1 (the screen's) ourselves: the pointer off it */
 static void ptr_guard(int x0, int y0, int x1, int y1)
 {
+	if (skc) {
+		if (!skc_held) {
+			mpc_busy(skc);
+			skc_held = 1;
+		}
+		if (skc->drawn && x0 < skc->dx + 24 && x1 > skc->dx && y0 < skc->dy + skc->h &&
+		    y1 > skc->dy)
+			mpc_erase(skc);
+		return;
+	}
 	if (p_drawn && x0 < 8 * p_bx + 24 && x1 > 8 * p_bx && y0 < p_sy + 16 && y1 > p_sy)
 		ptr_off();
 }
@@ -347,8 +374,13 @@ static void nm_send(void)
 
 void nug_show(void)
 {
-	if (nm_dirty)
+	/* (the flag down first: nm_send's msg may come back here with the
+	 * buffer still full -- and sent the menus again, and again, till the
+	 * stack ran into the data: FrogSurf on the Plus) */
+	if (nm_dirty) {
+		nm_dirty = 0;
 		nm_send();
+	}
 	put_out(out, nout);
 	nout = 0;
 }
@@ -563,6 +595,16 @@ static int parse(struct nug_event *e)
 				break;
 			}
 			scr = p;
+			{	/* (the Plus's kernel pointer, if it's there) */
+				int kf = open("/dev/kcursor", O_RDONLY);
+				struct macplus_cursor *c;
+
+				if (kf >= 0) {
+					if (read(kf, &c, sizeof(c)) == sizeof(c))
+						skc = c;
+					close(kf);
+				}
+			}
 		}
 		dr[e->win].x = field(in, 1);
 		dr[e->win].y = field(in, 2);

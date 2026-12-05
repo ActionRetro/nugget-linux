@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""The Plus's apps floppy: the desktop's apps and games (the SDK's, built
+by make-floppy.sh into build/apps), in an Applications and a Games folder
+on an 800K Mac (HFS) disk -- as the Lisa's are on its ProFile. Each is an
+application of type APPL and creator NUGL, which is how nugdesk tells
+them from a Mac application (MacPaint's, say) that Linux can't run.
+
+  mkappsdisk.py build/apps linux-plus-apps.dsk
+  writes the .dsk (raw) and the .image (DiskCopy 4.2), for either drive
+"""
+import os
+import sys
+import time
+
+import machfs
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))	# (-I leaves it out)
+from mkfloppy import DISK, dc42  # noqa: E402
+
+
+def main():
+    src, out = sys.argv[1], sys.argv[2]
+    vol = machfs.Volume()
+    vol.name = 'Apps'			# (one line under its icon on the Plus)
+    vol.crdate = vol.mddate = int(time.time()) + 2082844800
+    total = 0
+    for folder in ('Applications', 'Games'):
+        d = os.path.join(src, folder)
+        if not os.path.isdir(d):
+            continue
+        f = machfs.Folder()
+        for name in sorted(os.listdir(d)):
+            data = open(os.path.join(d, name), 'rb').read()
+            app = machfs.File()
+            app.type, app.creator = b'APPL', b'NUGL'
+            app.data = data
+            f[name] = app
+            total += len(data)
+        vol[folder] = f
+    disk = vol.write(size=DISK, align=512, desktopdb=False, bootable=False)
+    open(out, 'wb').write(disk)
+    open(out[:-4] + '.image', 'wb').write(dc42(bytes(disk), b'Apps'))
+    print('wrote %s: %d KB of apps, %d KB free' % (out, total // 1024, (DISK - total) // 1024))
+
+
+if __name__ == '__main__':
+    main()

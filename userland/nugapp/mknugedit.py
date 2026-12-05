@@ -43,7 +43,10 @@ rep('#ifdef EDITOR\n', '')
 # its menus the menu bar's (nugedit-main.c: the SDK's), no strip of its own
 rep('#define NE_MB\t18\t\t/* the menu strip, its line at the bottom */',
     '#define NE_MB\t1\t\t/* (the app: its menus the menu bar\'s, no strip) */')
-rep('\t/* the strip: File and Edit */\n\tif (r.y0 < y + NE_MB) {',
+# (the desktop's menu bar's names for it: the app has its own bar)
+rep('static const char *const ne_bar[] = { "File", "Edit", NULL };\n', '')
+rep(', .app = "NugEdit", .mnames = ne_bar };', ' };')
+rep('\t/* the strip: File and Edit */\n\tif (NE_STRIP && r.y0 < y + NE_MB) {',
     '\t/* the strip: File and Edit (none: the menu bar\'s) */\n\tif (0) {')
 rep('static struct ed *E;			/* the one being worked on */', '''static void ne_alert(const char *msg, const char *b0, const char *b1, const char *b2, int cancel,
 		     void (*k)(int, int), int ctx);

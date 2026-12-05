@@ -2426,3 +2426,175 @@ read-write, and said). lisa_kro=off on the command line: not.
 Tested: test/swapturns.sh with the verbose kernel (no false alarm through
 three apps swapping by turns), test/mmu.sh as before, test/reboot.sh (the
 ROM to its error 46 in MAME, as before).
+
+## NugDesk on the Plus, as on the Lisa (2026-12-04, tested in MAME)
+
+The Plus's set runs nugdesk (the Lisa's desktop) in Nano-X's place; Nano-X
+is no longer built (desktop/build-desktop.sh kept, unused). The Plus's
+apps and games are on a floppy of their own, as the Lisa's are on its
+ProFile: `linux-plus-apps.dsk` (floppy/mkappsdisk.py: "Apps", with an
+Applications and a Games folder, each file type APPL and creator NUGL),
+made by `./make-floppy.sh plus set`. The same binaries as the Lisa's (the
+apps ask the desktop the screen's size), and FrogSurf on the network
+(built without -DLISA: sockets, not the modem).
+
+- nugdesk.c: the Plus set (MACPLUS, not SINGLE) has FINDER and APPMENUS
+  now, and APPDISK, the ProFile's app code made any disk's: the Applications
+  and Games folders read when a disk is put in (pf_apps_scan: the first disk
+  with them keeps them; pf_gone when it's ejected), each app run from a copy
+  on the RAM disk (pf_run; its location keeps its drive, "@N...", as the
+  copies' cache does), the Apps menu and its Games submenu, retrying when
+  short of memory, Wallpaper's NP_DESKPAT. pf_vol: that disk's icon (the
+  ProFile's always). An app's "@0" in its NP_DISK requests is that disk's
+  drive. The Lisa-only parts stay PROFILE: pfs, the ProFile's mounting,
+  icon, erasing and renaming, the kernel's taking of an app's code, 5 apps.
+- An app on a Plus floppy is one of ours only by its creator, NUGL
+  (nug_app_line): a Mac application (MacPaint's) is a file Linux can't run.
+  An app of the disk's replaces a built-in one of the same name in the Apps
+  menu (the Plus's Calculator, NugEdit, Doubles: built in still, for when
+  the apps disk isn't in). Settings and Wallpaper stay the Plus's built-in
+  ones (its Network panel), not the disk's apps.
+- The Trash keeps what's put in it on each drive's disk (trash_mac[2],
+  TRASH_VOLS: the ProFile's one, the Plus's two drives), and a Trash item
+  knows its drive (listed_vol). Desktop prefs (NugPrefs:Desktop) on the
+  apps disk. A floppy's volume can't be renamed (hfsd has no "n").
+- The Plus's desktop icons keep their names on one line (Chicago is taller,
+  the screen shorter): the apps floppy is named "Apps".
+- hfs/hfsd.c: a copy to the RAM disk of an APPL/NUGL file is made
+  executable (0755: it was 0644, so exec failed, which the desktop called
+  "not enough memory"), at its full size first (ramfs keeps it in one
+  piece, its code run in place, as pfs does).
+- nugapp.c: nug_show cleared nm_dirty after nm_send, whose msg could call
+  nug_show again with the buffer still full: the menus sent over and over
+  till the stack ran into the data (FrogSurf on the Plus: no MMU to stop
+  it; an illegal instruction at 0x800000, found with MAME's debugger and a
+  trace: mame/guitest.lua's MACPLUS_DBG_CMDS now runs debugger commands).
+- At the Plus's 342 lines: Chuck-a-Puck and Solitaire leave 52 for the
+  menu bar and title (40 put the title under the menu bar); LisaQuest's
+  view 64 narrower on the Plus (the Lisa's 21 columns kept). LisaQuest's
+  long status lines are cut at the Plus's width.
+- Networking: the menu bar's network icon is as Nano-X's (the same jack,
+  solid with eth0 or sl0 up, gray without, looked at each 2 s, a click opens
+  Network). Over SLIP in MAME (slip/mame-test.sh with MACPLUS_LUA=guitest.lua):
+  net-up, the icon solid, FrogSurf from the apps floppy loads FrogFind with
+  its picture. (Opened before the link was up, it says it can't find
+  frogfind.com: Try again.)
+- Disks: `plus` (the shell: it spills 3.5 KB onto a disk 2, as before),
+  `plus set` (two floppies, the apps floppy), `plus set hd` (5 MB). The Lisa
+  checked after: test/nugedit.sh, test/appcache.sh, test/picopen.sh.
+
+### The Plus boots as the Lisa does (2026-12-04, tested in MAME)
+
+- The loader (floppy/stage2.c): the Lisa's screen at the Plus's places
+  (white, the penguin at 97, NUGGET LINUX at 141, the bar at 220, its line
+  at 242; the 6x11 font, each letter in 8 pixels), not the penguin over the
+  Happy Mac on the ROM's gray. LOADING (the bar gray), INSERT NUGGET LINUX
+  DISK 2, UNPACKING (solid).
+- (Then, at the user's word: the Plus shows the kernel's messages after
+  all, as before: CONFIG_MACPLUS_BOOTLOG is on by default. Only the short
+  of memory Macs, the Lisa, go without. What follows is MACPLUS_QUIET=1.)
+- The kernel keeps it, with the Lisa's lines (macplus/early.c:
+  macplus_boot_status; STARTING LINUX, THE DEVICES, THE SYSTEM) and
+  FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER. printk stays (dmesg): "quiet"
+  goes on the command line (macplus_boot_cmdline) so nothing takes the
+  screen till the rc's banner.
+- The rc as the Lisa's: the memory lines, then "nugdesk: the desktop".
+- The HD image keeps the kernel and its ROMfs unpacked (S2_RAW, as the
+  ProFile's): no minute of unpacking. Read in one piece below HEAP_ADDR it
+  went over the ROM's stack (a Sad Mac 0F000E in Mini vMac): while the
+  loader runs, the ROM's stack is at MemTop / 2 (sp 0x1FFB0E in MAME; the
+  system heap ends at 0x4DF4). So 1.6 MB goes above it (ROM_STACK_HI to
+  HEAP_ADDR), the rest below (from COMP_FLOOR), and take_over moves the
+  two down to 0x1000. (The compressed images start above it, 0x25C000.)
+- With the shell up (the set, from floppies): MemAvailable 972 KB.
+
+### The HD20: /dev/hd0 (2026-12-04; works on the real Plus with a Floppy Emu)
+
+- floppy.c: Apple's DCD protocol (the HD20's, the Floppy Emu's HD20 mode),
+  from lampmerchant's tashnotes (macintosh/floppy/dcd/) and the Plus ROM's
+  own .Sony code ($419400-$419D98: the send at $419A20, the receive at
+  $41980E, the reset at $419C6C). iwm.S: macplus_dcd_send/recv, the
+  timed parts. Found only when there's no external floppy drive (an HD20
+  is "no drive" there): the sense line in states 5, 6, 7 (0, 1, 1), then
+  its controller status for the size. /dev/hd0, as /dev/fdN: read 16
+  blocks a command, write one; each command retried once after a reset;
+  "hd0: block N: error E" says which step (hd_fail's numbers).
+- The loader's boot drive past 2 (.Sony's HD20): nugget.boot=hd0.
+- The HD image's volume ("Nugget HD") holds the Applications and Games
+  too (mkfloppy.py --apps, --volname). hfsd's and nugdesk's drive 1 is
+  /dev/hd0 when there's no /dev/fd1: the hard disk icon, no Eject or
+  Erase (hfsd won't initialize it), the Apps menu's apps and the settings
+  (NugPrefs) on it.
+- In MAME (two floppy drives, no HD20) nothing changes: no hd0.
+- Mini vMac (no HD20, no floppy hardware): floppy.c finds it by what it
+  patched into the ROM (after its .Sony driver at 0x17D30: 0x5B17, 2,
+  then the address: 0x00F40000 on a Plus, 0x50F0C000 a Mac II's) and makes
+  /dev/hd0 the disk it booted from, through its "disk" extension (a
+  parameter block's address written there;
+  minivmac's GLOBGLUE.c and SONYEMDV.c): read, write, size. No floppy
+  drives there (no more two Unreadable disks). Only a disk Mac OS mounted
+  (the boot disk) can be read so.
+- Apps from the HD image now and then ran in a terminal (Scribble after
+  LisaQuest), or weren't found: their copies came out the right size but
+  with another block's bytes in them. Not the disk: hfsd's own libhfs,
+  whose cache we'd cut to 16 blocks, the same as a chain (HFS_BLOCKBUFSZ);
+  reusing a dirty bucket flushes a chain's worth of the ring behind it,
+  which then took in the buckets a read-ahead had just claimed. Found
+  with hfsd built for the host against the image (the desktop's requests
+  replayed: hfsd logged them in Mini vMac); 4 of 240 random copies wrong
+  at 16/16, none at 16/8 or 24/16. libhfs.h (NUGGET): chains of 8 (its
+  stack buffers 4 KB, not 8). The apps floppy had the same bug, unseen.
+- On the real Plus (Floppy Emu, HD20 mode), found at once (states 5 6 7:
+  0 1 1), its handshake in state 3 as the ROM's, but no answer to a
+  command: the groups I sent were the drive's way round. From the Mac,
+  each group's byte of low bits comes FIRST, then the seven (the ROM's
+  send at $419AFC writes d4 before d1); from the drive the low bits come
+  last (its receive decodes them last). tashnotes only shows the drive's
+  side. With that, it works. (Found by logging each try's step, hd_fail:
+  the "error 2" seen at first was the retry's, after a reset that left
+  the drive mute; the first try's was 6, no answer.)
+- The ROM selects it with the lines in state 7 (its $418934), then 7 ->
+  6 -> 2 (hd_select does the same).
+- Booted from the HD20, the internal drive reads "no drive" (after 1 and
+  10 ms too): not understood yet.
+
+### The Plus on the real thing: speed, the pointer, selection (2026-12-05)
+
+From the real Plus (HD20 image), in turn:
+- Games draw on the screen themselves on the Plus too (the lease was the
+  Lisa's only). The kernel draws the pointer, everywhere, games' windows
+  included: mpc_busy/mpc_done are a count (addq/subq to memory, one
+  instruction: the desktop and a game each hold it once at most); the SDK
+  steps the pointer aside as it draws (ptr_guard: busy, erased where it
+  draws; ptr_on: let go) and draws none itself, so no moves go to a game
+  just for its pointer. (Drawn by the game, over Solitaire it lagged, its
+  bottom half behind its top at the edge.) A game with no pointer
+  (NPF_NOPTR) gets a rectangle in the kernel's struct (lx0..ly1) where the
+  pointer's pixels are left out (mpc_put, mpc_lbits), and captures the
+  mouse as on the Lisa (the kernel's pointer off meanwhile). An app gone
+  while holding busy: the count put back (app_gone).
+- A small repaint (48 rows at most) drawn into a band of the screen's rows
+  and put there in one go: no field, button or line flashed blank first.
+  NugEdit's rows not blanked before their cells.
+- Menus: drawn off the screen and shown at once; each kept (its bytes
+  only, on the heap) and put back if it's the same (a hash of its items);
+  drawn ahead after a second of nothing (menu_prerender). A repaint while
+  a menu's open waits for it to close (the desktop drew over it).
+- The terminal's first draw was ~1,300 blank cells as glyphs (0.7 s in
+  MAME, the PC sampler put it in frow): blanks at a row's end are a fill.
+- Drags to a game at most every 30 ms (the last always sent).
+- Wallpaper, Network, alerts, About: the part that changed redrawn, not
+  the window. Windows centered below the menu bar. Chuck-a-Puck is
+  "Chuck-a Puck" (its name wraps).
+- The HD20 driver waits for the drive's answer without sleeping for the
+  first 50 ms (asleep, a game running, the answer came and went), and a
+  reset first lets go of the drive.
+- A shortcut put in the Trash is kept there (a file, NUGSHORT and what it
+  opens) and dragged back to the desktop is a shortcut again.
+- Several selected: Shift-click (a folder's items, the desktop's icons), a
+  box drawn on a folder's space; a drop of several done one at a time
+  (grp_step, each when the last's through), deleting asked once.
+- Built-in apps' windows have their name and menus in the menu bar (NugEdit
+  its File and Edit, no strip); Mini vMac's disk is /dev/hd0 and its
+  pointer (RawMouse) followed; libhfs's cache bigger than its chain (a copy
+  now and then had another block's bytes).

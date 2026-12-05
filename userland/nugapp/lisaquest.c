@@ -1916,7 +1916,8 @@ int main(void)
 	fh = nug_font_h(NUG_SYSTEM);
 	/* (the pictures are the Lisa's, for its tall pixels: 32 x 22 cells,
 	 * the view of the map moving with the hero) */
-	vw = (nug_screen_w - 40) / tw;
+	/* (the Plus's 512: more room beside it, the window's place and edge) */
+	vw = (nug_screen_w - (nug_screen_w < 600 ? 64 : 40)) / tw;
 	vh = (nug_screen_h - 60 - 2 * (fh + 8)) / th;
 	if (vw > MW)
 		vw = MW;

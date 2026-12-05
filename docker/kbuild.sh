@@ -50,6 +50,15 @@ if [ -n "$LISA" ]; then
     make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
   fi
 fi
+# The Plus shows the kernel's messages at boot; MACPLUS_QUIET=1: the Lisa's
+# status lines instead (either way they're in dmesg)
+if [ -z "$LISA" ]; then
+  want=$([ -n "$MACPLUS_QUIET" ] && echo n || echo y)
+  if ! grep -q "^CONFIG_MACPLUS_BOOTLOG=$want" $O/.config; then
+    scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) MACPLUS_BOOTLOG
+    make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
+  fi
+fi
 # PROF=1: the sampling profiler (/proc/pcprof), for measuring only
 want=$([ -n "$PROF" ] && echo y || echo n)
 if ! grep -q "^CONFIG_MACPLUS_PROF=$want" $O/.config && { [ $want = y ] || grep -q "^CONFIG_MACPLUS_PROF=y" $O/.config; }; then

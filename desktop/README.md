@@ -1,5 +1,13 @@
 # The Nugget Linux desktop
 
+**Since 2026-12-04 the Plus's desktop is NugDesk (`userland/nugdesk.c`),
+the Lisa's too; the Nano-X desktop described below is no longer built**
+(`build-desktop.sh` and the Nano-X apps here are kept for reference).
+NugDesk still uses Microwindows' fonts and the apps' icons from here, and
+FrogSurf runs on the SDK's part of Nano-X (`userland/nugapp/nugnx.c`). The
+apps and games are on a floppy of their own (`linux-plus-apps.dsk`): see
+the main README and `lisa/NOTES.md` ("NugDesk on the Plus").
+
 Nano-X (Microwindows) on the Mac Plus screen, on the two-disk set
 (`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
 `floppy/linux-plus-set-2.dsk`), with networking. At the shell on the Mac's own

@@ -11,6 +11,8 @@
  */
 #define KERNEL_ADDR	0x1000		/* CONFIG_KERNELBASE: above the Mac OS low-memory globals */
 #define COMP_FLOOR	0x40000		/* compressed data never goes below this (Mac OS heap) */
+#define ROM_STACK_LO	0x1F0000	/* the ROM's stack while it boots us: just under 0x200000 */
+#define ROM_STACK_HI	0x210000	/* (MemTop / 2: 0x1FFBxx in MAME), kept clear */
 #define HEAP_ADDR	0x3A0000	/* decompressor work area; compressed data ends here */
 #define HEAP_END	0x3BF000
 #define STAGE2_ADDR	0x3C0000	/* stage 2, 16 KB */
@@ -25,6 +27,8 @@
 #define S2_PART2_OFF	28		/* filled in by mkfloppy.py: disk 2 header offset on disk 2 */
 #define S2_PART2_LEN	32		/* ...compressed bytes on disk 2 (0: single disk) */
 #define S2_BUILD_ID	36		/* ...must match the disk 2 header */
+#define S2_FLAGS	40		/* ...S2_RAW: the image stored unpacked */
+#define S2_RAW		1
 #define S2_ENTRY	48
 
 /* Disk 2: a 512-byte header, then the rest of the compressed image. */

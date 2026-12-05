@@ -22,6 +22,14 @@ disk 2 header has the build id, its length and a name for messages.
   writes disk.dsk + disk.image (DiskCopy 4.2), and disk-2.dsk (one stream)
   or disk-2-NAME.dsk (several) + .image when a disk 2 is needed. --split
   caps part 1, to test two disks.
+
+  --size BYTES: a disk of that size, not 800K -- a hard disk image (raw
+  .dsk only: DiskCopy 4.2 is for floppies) for Floppy Emu's HD20 mode,
+  which the Plus ROM boots from through the same .Sony driver: everything
+  on the one disk, no disk 2. The image goes on it unpacked (stage 2's
+  S2_RAW): reading twice as much is far quicker than a minute of unzipping.
+  --apps DIR puts DIR's Applications and Games folders on it too (Linux
+  reads the HD20 as /dev/hd0), --volname names the volume.
 """
 import argparse
 import os
@@ -37,7 +45,9 @@ STAGE2_SIZE = 0x4000
 MAGIC = b'MacPlusLinuxBoot'  # first 16 bytes of the disk 1 payload
 D2_MAGIC = b'MacPlusLinuxDsk2'
 D2_HDR_SIZE = 512
-S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID = 28, 32, 36   # layout.h
+S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID, S2_FLAGS = 28, 32, 36, 40   # layout.h
+S2_RAW = 1
+RAW_MAX = 0x3A0000 - 0x40000   # layout.h: HEAP_ADDR - COMP_FLOOR
 
 
 def dc42(data, name):
@@ -51,19 +61,44 @@ def dc42(data, name):
     return hdr + data
 
 
+APPS = None        # --apps: a folder of Applications and Games for the volume
+VOLNAME = None     # --volname: the volume's name, if not the file's
+
+
+def add_apps(vol, src):
+    """The apps and games (src/Applications, src/Games) as the apps floppy
+    has them (mkappsdisk.py): type APPL, creator NUGL. Returns their bytes."""
+    total = 0
+    for folder in ('Applications', 'Games'):
+        d = os.path.join(src, folder)
+        if not os.path.isdir(d):
+            continue
+        f = machfs.Folder()
+        for name in sorted(os.listdir(d)):
+            app = machfs.File()
+            app.type, app.creator = b'APPL', b'NUGL'
+            app.data = open(os.path.join(d, name), 'rb').read()
+            f[name] = app
+            total += len(app.data)
+        vol[folder] = f
+    return total
+
+
 def hfs(name, data):
     vol = machfs.Volume()
-    vol.name = name
+    vol.name = VOLNAME or name
     vol.crdate = vol.mddate = int(time.time()) + 2082844800
     f = machfs.File()
     f.type, f.creator = b'BINA', b'????'
     f.data = data
     vol[name] = f
+    if APPS:
+        add_apps(vol, APPS)
     return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
 
 
 def volume(name, data):
-    """An 800K HFS volume holding one file; returns (disk, data offset)."""
+    """An HFS volume holding the file (and --apps); returns (disk, data offset)."""
     disk = hfs(name, data)
     off = disk.find(data[:16])
     assert off > 0 and off % 512 == 0, 'data not found or not block aligned'
@@ -90,7 +125,22 @@ def capacity(name):
 
 def write(path, disk, name):
     open(path, 'wb').write(disk)
-    open(path[:-4] + '.image', 'wb').write(dc42(bytes(disk), name))
+    if len(disk) == 819200:		# (DiskCopy 4.2: floppies only)
+        open(path[:-4] + '.image', 'wb').write(dc42(bytes(disk), name))
+
+
+def unpack(comp):
+    """The gzip streams of a compressed image, unpacked one after another."""
+    out = bytearray()
+    rest = comp[:-4]
+    while rest:
+        d = zlib.decompressobj(31)
+        out += d.decompress(rest)
+        assert d.eof, 'a gzip stream cut short'
+        rest = d.unused_data
+    size = struct.unpack('>I', comp[-4:])[0]
+    assert len(out) == size, 'unpacked %d bytes, the image says %d' % (len(out), size)
+    return bytes(out)
 
 
 def main():
@@ -103,11 +153,20 @@ def main():
                     help='NAME,KIND,FILE: a compressed image (KIND names its disk 2)')
     ap.add_argument('--out', required=True, help='disk 1 .dsk path')
     ap.add_argument('--split', type=int, help='at most this many compressed bytes on disk 1')
+    ap.add_argument('--size', type=int, help='disk size in bytes (a hard disk image); 800K if not given')
+    ap.add_argument('--apps', help='a folder with Applications and Games to put on the disk too')
+    ap.add_argument('--volname', help="the volume's name (else Linux)")
     a = ap.parse_args()
+    global APPS, VOLNAME
+    APPS, VOLNAME = a.apps, a.volname
     assert a.out.endswith('.dsk')
+    global DISK
+    if a.size:
+        assert a.size % 512 == 0 and a.size >= 819200, '--size: a multiple of 512, at least 800K'
+        DISK = a.size
 
     src = open(a.header, 'rb').read()
-    off = 84 if len(src) >= DISK + 84 else 0   # DiskCopy 4.2 (with or without tags)
+    off = 84 if len(src) >= 819200 + 84 else 0   # DiskCopy 4.2 (with or without tags)
     hdr = bytearray(src[off:off + BB_CODE])
     assert hdr[:2] == b'LK', 'no LK boot block signature in header source'
     # The Plus ROM only calls the boot block code (jsr 2(a6)) when the high
@@ -122,6 +181,15 @@ def main():
     for spec in a.stream:
         name, kind, path = spec.split(',', 2)
         streams.append((name, kind, open(path, 'rb').read()))
+
+    if a.size:
+        # A hard disk: room enough to keep the image unpacked.
+        assert len(streams) == 1, '--size: one stream'
+        name, kind, comp = streams[0]
+        raw = unpack(comp)
+        assert len(raw) <= RAW_MAX, '%s unpacked is %d bytes, more than %d' % (name, len(raw), RAW_MAX)
+        streams = [(name, kind, raw)]
+        struct.pack_into('>I', stage2, S2_FLAGS, S2_RAW)
 
     n1 = capacity('Linux') - STAGE2_SIZE
     if a.split:
@@ -153,6 +221,8 @@ def main():
         except machfs.main.OutOfSpaceError:
             raise SystemExit('%s too big for two disks: %d bytes left for disk 2'
                              % (name, len(part2)))
+        if a.size:
+            raise SystemExit('%s too big for a %d-byte disk' % (name, DISK))
         assert d2_off in (None, off2), 'disk 2 data at different offsets'
         d2_off = off2
         longest = max(longest, len(part2))

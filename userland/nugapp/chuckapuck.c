@@ -1,5 +1,5 @@
 /*
- * Chuck-a-Puck: air hockey against the computer, for the desktop
+ * Chuck-a Puck: air hockey against the computer, for the desktop
  * (nugapp.h): an app of its own, which on the Lisa lives in the ProFile's
  * Games folder.
  *
@@ -868,7 +868,7 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
-	nug_about("Chuck-a-Puck\n"
+	nug_about("Chuck-a Puck\n"
 		  "Air hockey against the computer.\n"
 		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
@@ -885,9 +885,11 @@ int main(void)
 		yf = fy + 100, yn = yf + 170;
 	}
 	wh = yn + 14;
-	if (wh > nug_screen_h - 40) {
-		yn -= wh - (nug_screen_h - 40);
-		wh = nug_screen_h - 40;
+	/* (room for the menu bar and the window's title: the Plus's 342
+	 * lines take a table a little shorter) */
+	if (wh > nug_screen_h - 52) {
+		yn -= wh - (nug_screen_h - 52);
+		wh = nug_screen_h - 52;
 	}
 	cx = ww / 2;
 	make_tables();
@@ -900,8 +902,8 @@ int main(void)
 	said = "Click to start";
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
-	nug_help("Chuck-a-Puck",
-		 "Chuck-a-Puck\n"
+	nug_help("Chuck-a Puck",
+		 "Chuck-a Puck\n"
 		 "Air hockey against the computer. Get the puck into the\n"
 		 "far goal, and keep it out of yours. First to 7 wins.\n"
 		 "\n"
@@ -914,7 +916,7 @@ int main(void)
 		 "N starts a new game. F shows the frame rate.\n"
 		 "A lets the computer play your paddle too (A again: you play).");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES | NUG_NOPOINTER,
-			      "Chuck-a-Puck")) < 0)
+			      "Chuck-a Puck")) < 0)
 		return 1;
 	last = now_ms();
 	t = last;
