@@ -9144,7 +9144,14 @@ struct ed {
 	int starts[NE_MAXR + 1];
 	int lay_top, lay_cols, lay_rows;
 	unsigned lay_gen;
-	struct { char valid; short n, c0, c1; char t[NE_MAXC + 2]; } shown[NE_MAXR];
+	/*
+	 * What's changed since the last layout (lay_lo: from there on) and the
+	 * last refresh (ref_lo..ref_hi, now's positions; ref_delta: the length
+	 * it gained), so only the rows near a change are looked at again: a key
+	 * was every row laid out, rendered and compared.
+	 */
+	int lay_lo, ref_lo, ref_hi, ref_delta;
+	struct { char valid; short n, c0, c1; int a, b; char t[NE_MAXC + 2]; } shown[NE_MAXR];
 	int caret_on, caret_row, caret_col, thumb_drawn, goal, strip_inv;
 	long long caret_at;
 	char find_s[64];
@@ -9216,6 +9223,28 @@ static int room(int n)
 	return 1;
 }
 
+/* the text changed at p: ins added, del taken away (layout, ne_refresh) */
+static void ed_changed(int p, int ins, int del)
+{
+	if (p < E->lay_lo)
+		E->lay_lo = p;
+	if (E->ref_hi >= p && E->ref_hi != 0x7fffffff)	/* (the changed part moves with it) */
+		E->ref_hi = ins ? E->ref_hi + ins : max(p, E->ref_hi - del);
+	if (p < E->ref_lo)
+		E->ref_lo = p;
+	if (p + ins > E->ref_hi)
+		E->ref_hi = p + ins;
+	E->ref_delta += ins - del;
+}
+
+/* all of it new (a file read, a new document) */
+static void ed_all_changed(void)
+{
+	E->lay_lo = 0;
+	E->ref_lo = 0;
+	E->ref_hi = 0x7fffffff;
+}
+
 static int raw_ins(int p, const char *s, int n)
 {
 	if (!room(n))
@@ -9224,6 +9253,7 @@ static int raw_ins(int p, const char *s, int n)
 	memcpy(E->buf + E->g0, s, n);
 	E->g0 += n;
 	E->text_gen++;
+	ed_changed(p, n, 0);
 	return 1;
 }
 
@@ -9232,6 +9262,7 @@ static void raw_del(int p, int n)
 	gap_to(p);
 	E->g1 += n;
 	E->text_gen++;
+	ed_changed(p, 0, n);
 }
 
 static void copy_out(int p, int n, char *d)
@@ -9516,14 +9547,20 @@ static int pos_at_col(int a, int c)
 
 static void layout(void)
 {
-	int r;
+	int r = 0;
 
 	if (E->top == E->lay_top && E->text_gen == E->lay_gen && E->cols == E->lay_cols &&
 	    E->rows == E->lay_rows)
 		return;
+	/* (only the text changed: the rows whose break looks at nothing from
+	 * lay_lo on kept -- a row's scan reads at most cols + 1 characters) */
+	if (E->top == E->lay_top && E->cols == E->lay_cols && E->rows == E->lay_rows)
+		while (r < E->rows && E->starts[r] >= 0 && E->starts[r] + E->cols + 1 < E->lay_lo)
+			r++;
 	E->starts[0] = E->top;
-	for (r = 0; r < E->rows; r++)
+	for (; r < E->rows; r++)
 		E->starts[r + 1] = after(E->starts[r]);
+	E->lay_lo = 0x7fffffff;
 	E->lay_top = E->top;
 	E->lay_gen = E->text_gen;
 	E->lay_cols = E->cols;
@@ -9532,7 +9569,9 @@ static void layout(void)
 
 static void fix_top(void)
 {
-	if (E->top == E->lay_top && E->text_gen == E->lay_gen && E->cols == E->lay_cols)
+	/* (a change past what decides the top row's start: kept as it is) */
+	if (E->top == E->lay_top && E->cols == E->lay_cols &&
+	    (E->text_gen == E->lay_gen || E->lay_lo > E->top + E->cols + 1))
 		return;
 	E->top = line_start_of(E->top);
 }
@@ -9808,9 +9847,23 @@ static void ne_refresh(void)
 	}
 	for (r = 0; r < E->rows; r++) {
 		char tt[NE_MAXC + 2];
-		int n, c0, c1;
+		int n, c0, c1, a = E->starts[r], b = E->starts[r + 1] >= 0 ? E->starts[r + 1] : LEN;
 
+		/* (no selection, then or now: a row wholly before the change, or
+		 * after it and moved with it, is as it was) */
+		if (E->shown[r].valid && a >= 0 && SEL0 == SEL1 && E->shown[r].c0 == E->shown[r].c1) {
+			if (b <= E->ref_lo && a == E->shown[r].a && b == E->shown[r].b)
+				continue;
+			if (a >= E->ref_hi && a - E->ref_delta == E->shown[r].a &&
+			    b - E->ref_delta == E->shown[r].b) {
+				E->shown[r].a = a;
+				E->shown[r].b = b;
+				continue;
+			}
+		}
 		n = row_now(r, tt, &c0, &c1);
+		E->shown[r].a = a;
+		E->shown[r].b = b;
 		if (E->shown[r].valid && E->shown[r].n == n && E->shown[r].c0 == c0 &&
 		    E->shown[r].c1 == c1 && !memcmp(E->shown[r].t, tt, n))
 			continue;
@@ -9827,6 +9880,9 @@ static void ne_refresh(void)
 	}
 	if (main_thumb() != E->thumb_drawn)
 		ne_paint(R(EW->x + E->tw, EW->y + NE_MB - 1, EW->x + EW->w, EW->y + EW->h));
+	E->ref_lo = 0x7fffffff;	/* (all of it shown as it is now) */
+	E->ref_hi = -1;
+	E->ref_delta = 0;
 	if (moved) {
 		if (oldr >= 0)
 			caret_xor(oldr, oldc);
@@ -9975,6 +10031,7 @@ static int load_file(const char *path, const char *name)
 	E->g0 = n;
 	E->g1 = nc;
 	E->text_gen++;
+	ed_all_changed();
 	E->cur = E->anchor = E->top = 0;
 	forget_all();
 	E->saved_at = 0;
@@ -11145,6 +11202,7 @@ static void new_doc(void)
 	E->g0 = 0;
 	E->g1 = E->cap;
 	E->text_gen++;
+	ed_all_changed();
 	E->cur = E->anchor = E->top = 0;
 	forget_all();
 	E->saved_at = 0;
@@ -17751,9 +17809,12 @@ int main(int argc, char **argv)
 				long long d = tk_at - now_ms();
 
 				if (d <= 0) {
+					int k = *tk == 033 && tk[1] && tk[2] ? 3 : 1;	/* (an arrow whole) */
+
 					kl_t0 = kl_now();
 					scr_fb[63] ^= 0xff;
-					keys_to_front(tk++, 1);
+					keys_to_front(tk, k);
+					tk += k;
 					kl_app = nwins && wins[nwins - 1]->ops == &aw_ops;
 					if (!kl_app)
 						kl_done("desk");
