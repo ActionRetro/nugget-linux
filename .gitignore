@@ -27,6 +27,7 @@ __pycache__/
 # build output
 *.dsk
 *.image
+*.hda
 /image.bin
 /image-*.bin
 /floppy/build/
@@ -75,3 +76,4 @@ mame/error.log
 /lisa/mame/cfg/
 /mame-src/
 snow/
+/dist/

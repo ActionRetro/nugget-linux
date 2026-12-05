@@ -8,7 +8,8 @@ CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
 SFX=${NET:+-net}
-FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
+FRAGS="$U/busybox-nommu-base.config $U/macplus.frag"
+if [ -n "$NET" ]; then FRAGS="$FRAGS $U/macplus-net.frag"; else FRAGS="$FRAGS $U/macplus-single.frag"; fi
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
 rm -rf $W/busybox$SFX && mkdir -p $W/busybox$SFX && cd $W/busybox$SFX
@@ -139,7 +140,7 @@ if [ -n "$NET" ]; then
   # nugdesk, the Lisa's desktop too (Nano-X's no longer: 2026-12-04): it
   # keeps the command-line HFS tools (Floppy Saver is floppysaver's work).
   # The apps and games (the SDK's) are on a floppy of their own, as the
-  # Lisa's are on its ProFile (make-floppy.sh: linux-plus-apps.dsk)
+  # Lisa's are on its ProFile (make-floppy.sh: nugget-plus-apps.dsk)
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
   build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"

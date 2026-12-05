@@ -5,7 +5,7 @@ on an 800K Mac (HFS) disk -- as the Lisa's are on its ProFile. Each is an
 application of type APPL and creator NUGL, which is how nugdesk tells
 them from a Mac application (MacPaint's, say) that Linux can't run.
 
-  mkappsdisk.py build/apps linux-plus-apps.dsk
+  mkappsdisk.py build/apps nugget-plus-apps.dsk
   writes the .dsk (raw) and the .image (DiskCopy 4.2), for either drive
 """
 import os

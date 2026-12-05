@@ -68,7 +68,7 @@ struct s2_header {
 	u32 payload_off;	/* boot.S */
 	u32 payload_len;	/* boot.S: stage 2 + part 1 */
 	u16 drive;		/* boot.S */
-	u16 pad;
+	s16 refnum;		/* boot.S: its driver (BtDskRfn) */
 	u32 part2_off;		/* mkfloppy.py: disk 2 header offset */
 	u32 part2_len;		/* mkfloppy.py: the longest disk 2 part, 0 for one disk */
 	u32 build_id;		/* mkfloppy.py */
@@ -414,7 +414,7 @@ void stage2_main(void)
 	bar_frame();
 	for (p = (u8 *)&pb; p < (u8 *)(&pb + 1); p++)
 		*p = 0;
-	pb.ioRefNum = -5;		/* .Sony */
+	pb.ioRefNum = s2_header.refnum;	/* .Sony, or a SCSI disk's */
 	pb.ioPosMode = 1;		/* fsFromStart */
 
 	if (s2_header.flags & S2_RAW) {

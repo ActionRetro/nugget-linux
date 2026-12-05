@@ -1898,6 +1898,8 @@ static void build_menu(int which)
 	build_menu_desk(which);
 }
 
+static int drive_hd;		/* drive 1 a hard disk (below) */
+
 static void build_menu_desk(int which)
 {
 	int i;
@@ -1973,8 +1975,8 @@ static void build_menu_desk(int which)
 			int in = shown(2 + d), mac = 0;
 
 			mac = mac_ready();
-			if (access(dev[d], F_OK))
-				continue;	/* (the HD20, in drive 1's place: neither) */
+			if (access(dev[d], F_OK) || (d && drive_hd))
+				continue;	/* (a hard disk, in drive 1's place: neither) */
 			if (sep++)
 				add_mitem("", A_NONE, 0, 0);
 			l[0] = 0;
@@ -4255,6 +4257,18 @@ static void select_only(struct win *keep, int idx, int d)
 	}
 }
 
+/* the console's Shift (1) and Command (Ctrl: 4): NugEdit's, or this */
+#ifdef EDITOR
+static int shift_state(void);
+#else
+static int shift_state(void)
+{
+	char c = 6;
+
+	return ioctl(0, TIOCLINUX, &c) == 0 ? (u8)c : 0;
+}
+#endif
+
 #ifdef EDITOR
 static void nugedit_open(int drive, const char *path);
 #endif
@@ -4267,7 +4281,6 @@ static void drag_keep(void);
 static void drag_box(struct folder *f);
 static void picks_clear(void);
 static void picks_clear_others(struct win *keep);
-static int shift_state(void);
 #endif
 
 static const struct app *builtin(const char *name)
@@ -4858,7 +4871,8 @@ static void hfsd_start(void)
 #else
 	have_drive[0] = !access("/dev/fd0", F_OK);
 	have_drive[1] = !access("/dev/fd1", F_OK);
-	if (!have_drive[1] && !access("/dev/hd0", F_OK))
+	/* a hard disk (HD20, SCSI): drive 1, before an external floppy */
+	if (!access("/dev/hd0", F_OK))
 		have_drive[1] = drive_hd = 1;
 #endif
 }
@@ -5913,7 +5927,6 @@ static struct folder *drag_folder(void)
 #ifdef FINDER
 /* ---- several selected: Shift-click, or a box drawn on a folder's space ---- */
 
-static int shift_state(void);
 
 /* how many are selected in f (its picks and its one) */
 static int sel_count(struct folder *f)

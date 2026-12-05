@@ -24,6 +24,7 @@
 #define S2_INFO_OFF	16		/* filled in by boot.S: payload byte offset on disk 1 */
 #define S2_INFO_LEN	20		/* ...payload length on disk 1 */
 #define S2_INFO_DRIVE	24		/* ...boot drive number */
+#define S2_INFO_REFNUM	26		/* ...its driver's refnum (BtDskRfn) */
 #define S2_PART2_OFF	28		/* filled in by mkfloppy.py: disk 2 header offset on disk 2 */
 #define S2_PART2_LEN	32		/* ...compressed bytes on disk 2 (0: single disk) */
 #define S2_BUILD_ID	36		/* ...must match the disk 2 header */

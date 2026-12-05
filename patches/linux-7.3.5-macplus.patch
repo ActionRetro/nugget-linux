@@ -4188,10 +4188,10 @@ index 000000000..23c03574c
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..4539e5871
+index 000000000..ee971c425
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,447 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4218,7 +4218,7 @@ index 000000000..4539e5871
 +extern void legacy_timer_tick(unsigned long ticks);
 +extern void macplus_early_traps(void);
 +
-+/* 0 = use CONFIG_MACPLUS_SCC_TC */
++/* 0 = 9600, its time constant measured (early.c) */
 +#define MACPLUS_CONSOLE_BAUD	0
 +
 +/* VIA timer 1 in free-running mode gives the system tick. */
@@ -4501,11 +4501,18 @@ index 000000000..4539e5871
 + */
 +#define STAGE2_HEADER	((const u8 *)0x3C0000)
 +static int macplus_boot_drive __initdata;
++int macplus_boot_scsi = -1;		/* booted from this SCSI ID (floppy.c) */
 +
 +static void __init macplus_read_loader_header(void)
 +{
-+	if (!memcmp(STAGE2_HEADER, "MacPlusLinuxBoot", 16))
++	if (!memcmp(STAGE2_HEADER, "MacPlusLinuxBoot", 16)) {
++		s16 ref = *(const s16 *)(STAGE2_HEADER + 26);
++
 +		macplus_boot_drive = *(const u16 *)(STAGE2_HEADER + 24);
++		/* a SCSI disk's driver: unit 32 + ID, refnum -(unit + 1) */
++		if (ref <= -33 && ref >= -39)
++			macplus_boot_scsi = -33 - ref;
++	}
 +}
 +
 +/* Called by setup_arch once the built-in command line is in place. */
@@ -4513,7 +4520,10 @@ index 000000000..4539e5871
 +{
 +	int n = strlen(cmd);
 +
-+	if (macplus_boot_drive == 1 || macplus_boot_drive == 2)
++	if (macplus_boot_scsi >= 0)
++		/* floppy.c's /dev/hd0, the disk's HFS partition */
++		snprintf(cmd + n, size - n, " nugget.boot=hd0");
++	else if (macplus_boot_drive == 1 || macplus_boot_drive == 2)
 +		snprintf(cmd + n, size - n, " nugget.boot=fd%d",
 +			 macplus_boot_drive - 1);
 +	else if (macplus_boot_drive > 2 && macplus_boot_drive < 16)
@@ -4539,6 +4549,8 @@ index 000000000..4539e5871
 +	register_console(&macplus_early_console);
 +	macplus_screen_console_start();
 +	pr_info("Apple Macintosh Plus, 68000 without MMU\n");
++	pr_info("macplus: serial time constant %u (%u ticks)\n",
++		macplus_scc_tc, macplus_scc_ticks);
 +
 +	mach_sched_init = macplus_sched_init;
 +	mach_reset = macplus_reset;
@@ -5021,10 +5033,10 @@ index 000000000..d454ca76d
 +late_initcall(dayna_probe);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
-index 000000000..b223691af
+index 000000000..6fc65be98
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/early.c
-@@ -0,0 +1,276 @@
+@@ -0,0 +1,332 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
@@ -5077,9 +5089,57 @@ index 000000000..b223691af
 +	return tc < 0 ? 0 : tc;
 +}
 +
++/* The 9600-baud time constant: 10 on a Plus, 11 in MAME (scc_measure) */
++unsigned int macplus_scc_tc = 10;
++unsigned int macplus_scc_ticks;
++
++static int scc_tbe_wait(void)
++{
++	int n = 20000;
++
++	while (!(scc_a_rr0() & 0x04))	/* Tx buffer empty */
++		if (!--n)
++			return 0;
++	return 1;
++}
++
++/*
++ * MAME clocks the SCC at 3.9168 MHz, a Plus at 3.672 (about 7% slower).
++ * Time the second of two carriage returns (from when the first moves into
++ * the shift register to when the second does) with VIA timer 2: 718 ticks
++ * in MAME. Anything else (a Plus, or an emulator that sends at once, or
++ * never) keeps 10.
++ */
++static void __init scc_measure(void)
++{
++	unsigned int hi, lo, t;
++
++	if (!scc_tbe_wait())
++		return;
++	SCC_WR(SCC_A_DATA) = '\r';
++	scc_delay();
++	if (!scc_tbe_wait())
++		return;
++	VIA_ACR &= ~0x20;		/* T2 one-shot, counting E clocks */
++	VIA_T2CL = 0xff;
++	VIA_T2CH = 0xff;		/* starts it */
++	SCC_WR(SCC_A_DATA) = '\r';
++	scc_delay();
++	if (!scc_tbe_wait())
++		return;
++	do {
++		hi = VIA_T2CH;
++		lo = VIA_T2CL;
++	} while (hi != VIA_T2CH);
++	t = 0xffff - (hi << 8 | lo);
++	macplus_scc_ticks = t;
++	if (t > 698 && t < 738)
++		macplus_scc_tc = 11;
++}
++
 +void macplus_scc_early_init(unsigned int baud)
 +{
-+	unsigned int tc = baud ? scc_tc(baud) : CONFIG_MACPLUS_SCC_TC;
++	unsigned int tc = baud ? scc_tc(baud) : 10;
 +
 +	(void)scc_a_rr0();		/* sync the register pointer */
 +	scc_a_write(9, 0xC0);		/* force hardware reset, both channels */
@@ -5104,6 +5164,14 @@ index 000000000..b223691af
 +	scc_a_write(15, 0x00);		/* no external/status interrupts */
 +	scc_a_write(0, 0x10);		/* reset ext/status, twice */
 +	scc_a_write(0, 0x10);
++	if (baud)
++		return;
++	scc_measure();
++	if (macplus_scc_tc != 10) {
++		scc_a_write(14, 0x00);
++		scc_a_write(12, macplus_scc_tc);
++		scc_a_write(14, 0x01);
++	}
 +}
 +
 +void macplus_scc_putc(char c)
@@ -6033,10 +6101,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..4015e7825
+index 000000000..218d0ccc2
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1821 @@
+@@ -0,0 +1,1915 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -6080,6 +6148,7 @@ index 000000000..4015e7825
 +#include <uapi/linux/fd.h>
 +#include <uapi/linux/cdrom.h>
 +#include <asm/macplus.h>
++#include <asm/macplus_scsi.h>
 +
 +/* IWM lines (IM III-44) */
 +enum { PH0L, PH0H, PH1L, PH1H, PH2L, PH2H, PH3L, PH3H,
@@ -7229,10 +7298,19 @@ index 000000000..4015e7825
 +#define HD_STAT_GROUPS	49		/* 343: the controller status */
 +#define HD_WIRE_LEN	(3 + HD_SECT_GROUPS * 8 + 2)
 +#define HD_MAXREAD	16		/* blocks in one read command */
++/*
++ * HD_PATIENCE: a drive's answer waited for up to 10 s, not 2. The Floppy
++ * Emu reads its SD card, now and then slowly (a part of the image far from
++ * the last); given up on, it answered anyway, out of step with us from then
++ * on: every command after failed, and after a restart the ROM's own was a
++ * "BAD CMD" to it.
++ */
 +
 +static struct {
 +	bool present, ro;
 +	bool vmac;			/* Mini vMac's disk, not an HD20 (below) */
++	int scsi;			/* a SCSI disk's ID (below), or -1 */
++	u32 base;			/* (SCSI: its HFS partition's first block) */
 +	u32 blocks;
 +	int users;
 +	int last_err;			/* what went wrong last (see hd_fail) */
@@ -7240,7 +7318,13 @@ index 000000000..4015e7825
 +	u8 *wire;			/* HD_WIRE_LEN */
 +	u8 *pay;			/* HD_SECT_GROUPS * 7 */
 +	u8 *buf;			/* HD_MAXREAD * 512 */
-+} hd;
++} hd = { .scsi = -1 };
++
++/* talking DCD (an HD20), not Mini vMac or SCSI */
++static inline bool hd_dcd(void)
++{
++	return !hd.vmac && hd.scsi < 0;
++}
 +
 +static int hd_sense(void)
 +{
@@ -7369,7 +7453,7 @@ index 000000000..4015e7825
 +	if (!hd_wait(1, 1000))
 +		return hd_fail(1);	/* busy */
 +	iwm(PH0H);			/* 2 -> 3 */
-+	if (!hd_wait(0, 1000)) {
++	if (!hd_wait(0, 5000)) {
 +		iwm(PH0L);
 +		return hd_fail(2);	/* no handshake */
 +	}
@@ -7443,7 +7527,7 @@ index 000000000..4015e7825
 +	hd_sum(p, 7);
 +	r = hd_send(p, 1, HD_STAT_GROUPS);
 +	if (!r)
-+		r = hd_recv(HD_STAT_GROUPS, 2000);
++		r = hd_recv(HD_STAT_GROUPS, 5000);
 +	if (r)
 +		return r;
 +	if (p[0] != 0x83)
@@ -7463,7 +7547,7 @@ index 000000000..4015e7825
 +	hd_sum(p, 7);
 +	r = hd_send(p, 1, HD_SECT_GROUPS);
 +	for (i = 0; !r && i < n; i++) {
-+		r = hd_recv(HD_SECT_GROUPS, 2000);
++		r = hd_recv(HD_SECT_GROUPS, 10000);	/* (see HD_PATIENCE) */
 +		if (r)
 +			break;
 +		if (p[0] != 0x80 || p[1] != n - i)
@@ -7488,7 +7572,7 @@ index 000000000..4015e7825
 +	hd_sum(p, HD_SECT_GROUPS * 7);
 +	r = hd_send(p, HD_SECT_GROUPS, 1);
 +	if (!r)
-+		r = hd_recv(1, 3000);
++		r = hd_recv(1, 10000);
 +	if (r)
 +		return r;
 +	if (p[0] != 0x81)
@@ -7597,6 +7681,59 @@ index 000000000..4015e7825
 +	return 0;
 +}
 +
++/*
++ * ---- A SCSI disk: /dev/hd0 its HFS partition ----
++ *
++ * Booted from a SCSI disk (the image mkhda.py makes, its driver
++ * floppy/scsidrvr.S), /dev/hd0 is the disk's Apple_HFS partition, as it is
++ * an HD20's whole disk: the same volume either way. Through scsi.c.
++ */
++static int scsi_cmd10(bool write, u32 block, int n, u8 *buf)
++{
++#if IS_ENABLED(CONFIG_MACPLUS_SCSI)
++	u8 cdb[10] = { write ? 0x2A : 0x28, 0, block >> 24, block >> 16,
++		       block >> 8, block, 0, n >> 8, n, 0 };
++	int r;
++
++	/* the data by pseudo-DMA (as dayna.c): mac_scsi_cmd's byte at a
++	 * time was some 6 KB/s */
++	mac_scsi_lock();
++	r = mac_scsi_select(hd.scsi);
++	if (r)
++		goto out;
++	r = mac_scsi_pio(cdb, 10, PH_COMMAND);
++	if (!r) {
++		r = mac_scsi_req(2000000);
++		if (r == (write ? PH_DATA_OUT : PH_DATA_IN))
++			r = mac_scsi_pdma(buf, n * 512, write);
++		else if (r >= 0)
++			r = -EIO;	/* (straight to its status: an error) */
++	}
++	if (r) {
++		mac_scsi_reset();
++		goto out;
++	}
++	r = mac_scsi_finish();
++out:
++	mac_scsi_unlock();
++	return r ? -EIO : 0;
++#else
++	return -ENODEV;
++#endif
++}
++
++static int scsi_rw(bool write, u32 block, int n)
++{
++	int r = scsi_cmd10(write, hd.base + block, n, hd.buf);
++
++	if (r)
++		r = scsi_cmd10(write, hd.base + block, n, hd.buf);
++	if (r)
++		pr_err("hd0: SCSI %s of block %u: error\n",
++		       write ? "write" : "read", block);
++	return r;
++}
++
 +static ssize_t hd_rw(struct file *f, char __user *ubuf, size_t count,
 +		     loff_t *ppos, bool write)
 +{
@@ -7610,7 +7747,7 @@ index 000000000..4015e7825
 +		return -EROFS;
 +	count = min_t(loff_t, count, size - *ppos);
 +	mutex_lock(&fd_mutex);
-+	if (!hd.vmac)
++	if (hd_dcd())
 +		hd_select();
 +	while (count) {
 +		u32 block = *ppos >> 9;
@@ -7621,7 +7758,8 @@ index 000000000..4015e7825
 +
 +		/* (partial blocks: read first) */
 +		if (!write || off || len < n * 512) {
-+			r = hd.vmac ? vmac_rw(false, block, n) : hd_retry(hd_read, block, n);
++			r = hd.scsi >= 0 ? scsi_rw(false, block, n) :
++			    hd.vmac ? vmac_rw(false, block, n) : hd_retry(hd_read, block, n);
 +			if (r)
 +				break;
 +		}
@@ -7630,9 +7768,11 @@ index 000000000..4015e7825
 +				r = -EFAULT;
 +				break;
 +			}
-+			if (hd.vmac)
++			if (hd.scsi >= 0)
++				r = scsi_rw(true, block, n);
++			else if (hd.vmac)
 +				r = vmac_rw(true, block, n);
-+			for (i = 0; i < n && !r && !hd.vmac; i++)
++			for (i = 0; i < n && !r && hd_dcd(); i++)
 +				r = hd_retry(hd_write1, block + i, i * 512);
 +			if (r)
 +				break;
@@ -7645,7 +7785,7 @@ index 000000000..4015e7825
 +		count -= len;
 +		done += len;
 +	}
-+	if (!hd.vmac)
++	if (hd_dcd())
 +		hd_deselect();
 +	mutex_unlock(&fd_mutex);
 +	return done ? done : r;
@@ -7730,6 +7870,25 @@ index 000000000..4015e7825
 +{
 +	int r;
 +
++	if (hd.scsi >= 0) {
++		u32 b, n = 1;
++
++		hd.buf = kmalloc(HD_MAXREAD * 512, GFP_KERNEL);
++		for (b = 1; hd.buf && b <= n && b < 64; b++) {
++			u8 *e = hd.buf;
++
++			if (scsi_cmd10(false, b, 1, e) || e[0] != 'P' || e[1] != 'M')
++				break;
++			n = be32_to_cpup((__be32 *)(e + 4));
++			if (!strncmp((char *)e + 48, "Apple_HFS", 32)) {
++				hd.base = be32_to_cpup((__be32 *)(e + 8));
++				hd.blocks = be32_to_cpup((__be32 *)(e + 12));
++				goto found;
++			}
++		}
++		pr_err("hd0: SCSI ID %d: no HFS partition\n", hd.scsi);
++		goto out;
++	}
 +	if (hd.vmac) {
 +		u32 size = 0;
 +
@@ -7785,7 +7944,8 @@ index 000000000..4015e7825
 +	if (misc_register(&hd.misc))
 +		goto out;
 +	hd.present = true;
-+	pr_info("hd0: %s, %u blocks (%u KB)%s\n", hd.vmac ? "Mini vMac's disk" : "HD20",
++	pr_info("hd0: %s, %u blocks (%u KB)%s\n", hd.scsi >= 0 ? "SCSI disk" :
++		hd.vmac ? "Mini vMac's disk" : "HD20",
 +		hd.blocks, hd.blocks / 2, hd.ro ? ", write-protected" : "");
 +	return;
 +out:
@@ -7849,8 +8009,10 @@ index 000000000..4015e7825
 +			d->present = false;
 +	}
 +	sel_unit = -1;
-+	/* (an HD20 is "no drive" to a floppy's register 7: none there) */
-+	if (!drives[1].present)
++	/* booted from a SCSI disk: that; else an HD20, which is "no drive"
++	 * to a floppy's register 7 (none there) */
++	hd.scsi = macplus_boot_scsi;
++	if (hd.scsi >= 0 || !drives[1].present)
 +		hd_init();
 +	pr_info("macplus-floppy: %s%s, IWM mode %02x\n",
 +		drives[0].present ? "fd0 (internal)" : "no internal drive",
@@ -9374,10 +9536,10 @@ index 000000000..d239981cd
 +device_initcall(macplus_prof_init);
 diff --git a/arch/m68k/68000/macplus/scsi.c b/arch/m68k/68000/macplus/scsi.c
 new file mode 100644
-index 000000000..ffe4a30bd
+index 000000000..936a5495a
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/scsi.c
-@@ -0,0 +1,307 @@
+@@ -0,0 +1,322 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Mac Plus's NCR 5380 SCSI controller, driven directly: arbitration,
@@ -9594,17 +9756,32 @@ index 000000000..ffe4a30bd
 +	}
 +	/* (the bytes with interrupts on: the handshake waits for us) */
 +	local_irq_restore(flags);
-+	while (n) {
-+		if (!(S_RD(R_BSR) & BSR_DRQ)) {
-+			err = pdma_wait();
-+			if (err)
-+				goto stop;
++	/* (a loop each way, its addresses in registers: some 40 cycles a
++	 * byte, where one loop for both took 130) */
++	if (out) {
++		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_WR;
++
++		while (n) {
++			if (!(*bsr & BSR_DRQ)) {
++				err = pdma_wait();
++				if (err)
++					goto stop;
++			}
++			*dack = *p++;
++			n--;
 +		}
-+		if (out)
-+			DACK_WR = *p++;
-+		else
-+			*p++ = DACK_RD;
-+		n--;
++	} else {
++		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_RD;
++
++		while (n) {
++			if (!(*bsr & BSR_DRQ)) {
++				err = pdma_wait();
++				if (err)
++					goto stop;
++			}
++			*p++ = *dack;
++			n--;
++		}
 +	}
 +	/* out: the last byte goes on its handshake after the loop -- DRQ
 +	 * again (the chip wants another) says it has (or the target's gone,
@@ -9715,10 +9892,10 @@ index 11835eb59..b131af4a2 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..613f0d288 100644
+index cff990c31..5024537ac 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,111 @@ comment "Machine Types"
+@@ -3,6 +3,101 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -9737,16 +9914,6 @@ index cff990c31..613f0d288 100644
 +	  Support for the Apple Macintosh Plus (and 512Ke) running without an
 +	  MMU. The kernel is loaded by a Mac OS application, takes over the
 +	  machine, and uses the modem port (SCC channel A) as its console.
-+
-+config MACPLUS_SCC_TC
-+	int "Modem port baud rate time constant"
-+	depends on MACPLUS
-+	default 10
-+	help
-+	  Z8530 baud rate generator time constant for the console:
-+	  rate = RTxC / (32 * (TC + 2)). On a real Plus (RTxC 3.672 MHz)
-+	  10 gives 9562 baud, used as 9600. MAME clocks RTxC at 3.9168 MHz,
-+	  so use 11 there (9415 baud, also used as 9600).
 +
 +config MACPLUS_PROF
 +	bool "Mac Plus sampling profiler (/proc/pcprof)"
@@ -10438,10 +10605,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..12482f18b
+index 000000000..14356b1de
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,133 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -10536,6 +10703,8 @@ index 000000000..12482f18b
 +
 +#ifndef __ASSEMBLY__
 +void macplus_scc_early_init(unsigned int baud);
++extern unsigned int macplus_scc_tc, macplus_scc_ticks;
++extern int macplus_boot_scsi;
 +void macplus_scc_putc(char c);
 +int macplus_scc_getc_poll(void);
 +void macplus_screen_console_start(void);
@@ -11844,7 +12013,7 @@ index bba7b21a4..79b9fb47a 100644
  obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
 diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
 new file mode 100644
-index 000000000..23bd8dcac
+index 000000000..75645aa15
 --- /dev/null
 +++ b/drivers/tty/serial/macplus_scc.c
 @@ -0,0 +1,684 @@
@@ -11874,11 +12043,11 @@ index 000000000..23bd8dcac
 +#define SCC_NR		2
 +
 +/*
-+ * CONFIG_MACPLUS_SCC_TC is the time constant that gives 9600 baud, which
++ * macplus_scc_tc is the time constant that gives 9600 baud (early.c), which
 + * pins down the effective BRG clock (MAME's differs from a real Plus).
 + * x16 clock mode: baud = clk / (32 * (tc + 2)).
 + */
-+#define SCC_BRG_CLK	(9600UL * 32 * (CONFIG_MACPLUS_SCC_TC + 2))
++#define SCC_BRG_CLK	(9600UL * 32 * (macplus_scc_tc + 2))
 +#define SCC_BAUD_MAX	(SCC_BRG_CLK / 64)	/* tc = 0 */
 +#define SCC_BAUD_MIN	300
 +#define scc_hard_save		macplus_hard_irq_save

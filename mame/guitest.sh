@@ -1,5 +1,5 @@
 #!/bin/bash
-# GUI test in MAME: boot image.bin (./make-floppy.sh mame set: the desktop
+# GUI test in MAME: boot image.bin (./make-floppy.sh set: the desktop
 # system), run shell commands over the modem port, move/click the mouse and
 # take screenshots:
 #   MACPLUS_SHOTS=t,t MACPLUS_MOUSE_SCRIPT="T:DX:DY:B ..." ./guitest.sh SECS 'cmd' ...

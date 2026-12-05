@@ -26,14 +26,21 @@ the hard disk image), and MAME.
 
 ## The disks
 
-There are three ways to run it:
+The same disks boot a real Plus and the emulators (`./make-dist.sh` puts
+them all in `dist/`). There are three ways to run it:
 
 | Disks | What you get |
 |---|---|
-| `linux-plus.dsk` | One 800K floppy: boot the Mac into a BusyBox shell. No networking. |
-| `linux-plus-set.dsk` + `linux-plus-set-2.dsk` | Two 800K floppies: the desktop with networking. Boot disk 1; it asks for disk 2. |
-| `linux-plus-set-hd.dsk` | The same system on one 5 MB hard disk image, for a Floppy Emu in HD20 mode: no disk 2, no unpacking, and the apps and games on it too (Linux reads the HD20 as `/dev/hd0`; the desktop shows it as "Nugget HD" and keeps its settings there). |
-| `linux-plus-apps.dsk` | The apps and games, on an 800K floppy of their own: put it in either drive once the desktop is up. |
+| `nugget-plus-shell.dsk` | One 800K floppy: a BusyBox shell and the desktop. No networking. |
+| `nugget-plus-1.dsk` + `nugget-plus-2.dsk` | Two 800K floppies: the desktop with networking. Boot disk 1; it asks for disk 2. |
+| `nugget-plus-hd.dsk` | The same system on one 5 MB hard disk image, for a Floppy Emu in HD20 mode or Mini vMac: no disk 2, no unpacking, and the apps and games on it too (Linux reads it as `/dev/hd0`; the desktop shows it as "Nugget HD" and keeps its settings there). |
+| `nugget-plus-hd.hda` | The same 5 MB disk as a SCSI hard disk, for a BlueSCSI (name it `HD00_512.hda` for SCSI ID 0) or Snow. It carries its own small Mac OS driver, so the Plus ROM boots from it. |
+| `nugget-plus-apps.dsk` | The apps and games, on an 800K floppy of their own: put it in either drive once the desktop is up. |
+| `nugget-lisa.image` | The Lisa's 5 MB ProFile image (see [lisa/NOTES.md](lisa/NOTES.md)). |
+
+Each floppy also comes as a DiskCopy 4.2 `.image`. In emulators: MAME and
+Snow boot the floppies or the SCSI disk (`.hda`), Mini vMac the shell
+floppy or the hard disk image (`.dsk`).
 
 The networking kernel is too big for one floppy, which is why the desktop
 needs two disks (or the hard disk image).
@@ -103,13 +110,13 @@ case-sensitive volume.
    `python3 -m venv .venv && .venv/bin/pip install machfs`
 4. Build:
    ```sh
-   ./make-floppy.sh plus        # floppy/linux-plus.dsk
-   ./make-floppy.sh plus set    # floppy/linux-plus-set.dsk, -set-2.dsk and linux-plus-apps.dsk
-   ./make-floppy.sh plus set hd # floppy/linux-plus-set-hd.dsk (and linux-plus-apps.dsk)
+   ./make-floppy.sh shell  # floppy/nugget-plus-shell.dsk
+   ./make-floppy.sh set    # floppy/nugget-plus-1.dsk, -2.dsk and nugget-plus-apps.dsk
+   ./make-floppy.sh hd     # floppy/nugget-plus-hd.dsk and .hda (and nugget-plus-apps.dsk)
+   ./make-dist.sh          # all of them and the Lisa's, in dist/
    ```
-   `./make-floppy.sh mame [set]` builds the same disks for the MAME emulator,
-   whose serial clock differs. `MACPLUS_QUIET=1` in front boots as the
-   Lisa does, a status line under the bar instead of the kernel's messages
+   `MACPLUS_QUIET=1` in front boots as the Lisa does, a status line under
+   the bar instead of the kernel's messages
    (they're always in `dmesg`). The `mame/` directory has the test scripts.
 
 ## Where things are

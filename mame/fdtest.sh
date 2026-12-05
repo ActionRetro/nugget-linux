@@ -1,5 +1,5 @@
 #!/bin/bash
-# Floppy driver test in MAME (build image.bin first: ./make-floppy.sh mame).
+# Floppy driver test in MAME (build image.bin first: ./make-floppy.sh shell).
 #   ./fdtest.sh SECS 'cmd' 'cmd' ...
 # Disks: MACPLUS_BOOT_FLOP (below), MACPLUS_FLOP1 / MACPLUS_FLOP2 (see fd.lua). By default the internal
 # drive gets fdtest/pattern.dsk (every block says which block it is) and the

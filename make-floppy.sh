@@ -1,44 +1,31 @@
 #!/bin/bash
-# Build bootable 800K Linux floppies.
-#   ./make-floppy.sh plus       -> floppy/linux-plus.dsk + .image  (real Mac Plus):
-#                                  the base system on one disk (a shell, no
-#                                  networking: its kernel doesn't fit one disk)
-#   ./make-floppy.sh plus set   -> floppy/linux-plus-set.dsk (disk 1) and
-#                                  linux-plus-set-2.dsk: networking (the
-#                                  EN/SC, SLIP on the printer port) and the
-#                                  desktop (nugdesk, as the Lisa's); and
-#                                  linux-plus-apps.dsk, the apps and games
-#                                  (Applications, Games: the Lisa's ProFile's),
-#                                  a floppy for either drive once it's up
-#   ./make-floppy.sh mame [set] -> the same for MAME (its SCC clock differs)
-#   ./make-floppy.sh plus set hd -> floppy/linux-plus-set-hd.dsk: the set on
-#                                  one 5 MB hard disk image (raw), for Floppy
-#                                  Emu's HD20 mode (the Plus ROM boots from
-#                                  it) or Mini vMac: no disk 2 to insert
-# "net" is another name for "set". The set's kernel has networking, which is
-# what puts it on two disks. SPLIT=<bytes> caps disk 1, to test the swap.
+# Nugget Linux for the Mac Plus. The same disks boot a real Plus, MAME,
+# Snow and Mini vMac (the kernel finds out which: early.c, floppy.c).
+#   ./make-floppy.sh shell -> floppy/nugget-plus-shell.dsk: one 800K floppy,
+#                             a shell and the desktop, no networking
+#   ./make-floppy.sh set   -> floppy/nugget-plus-1.dsk and -2.dsk: the
+#                             desktop with networking (EN/SC, DaynaPORT,
+#                             SLIP), and nugget-plus-apps.dsk, the apps and
+#                             games, for either drive once it's up
+#   ./make-floppy.sh hd    -> floppy/nugget-plus-hd.dsk: the set and the
+#                             apps on one 5 MB disk, for a Floppy Emu in
+#                             HD20 mode or Mini vMac; and nugget-plus-hd.hda,
+#                             the same as a SCSI disk (BlueSCSI, Snow)
+#   ./make-floppy.sh all   -> all of them
+# Each floppy as .dsk (raw) and .image (DiskCopy 4.2). SPLIT=<bytes> caps
+# disk 1, to test the swap. (Old forms: "plus", "plus set", "plus set hd".)
 set -e
 cd "$(dirname "$0")"
-TARGET=${1:-plus}
-case $TARGET in
-  plus) TC=10 ;;
-  mame) TC=11 ;;
-  *) echo "usage: $0 plus|mame [set]"; exit 1 ;;
+case "$*" in
+  ""|plus|mame|shell) WHAT=shell ;;
+  "plus set"|"mame set"|"plus net"|set|net) WHAT=set ;;
+  "plus set hd"|hd) WHAT=hd ;;
+  "set hd") WHAT=sethd ;;	# (both from one build: all)
+  all) WHAT=all ;;
+  *) echo "usage: $0 shell|set|hd|all"; exit 1 ;;
 esac
-NET=
-case ${2:-} in
-  set|net) NET=1 ;;
-  "") ;;
-  *) echo "usage: $0 plus|mame [set] [hd]"; exit 1 ;;
-esac
-HD=
-case ${3:-} in
-  hd) HD=$((5 * 1024 * 1024)) ;;
-  "") ;;
-  *) echo "usage: $0 plus|mame [set] [hd]"; exit 1 ;;
-esac
-NAME=linux-$TARGET${NET:+-set}
-[ -n "$HD" ] && NAME=$NAME-hd
+if [ $WHAT = all ]; then "$0" shell && exec "$0" set hd; fi
+NET=; [ $WHAT = shell ] || NET=1
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
 VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
@@ -49,7 +36,7 @@ python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_lo
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e NET=$NET -e NUGDESK=${NUGDESK:-} -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
@@ -85,23 +72,30 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e MACPLUS_SCC_TC=$TC -e N
     /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   fi'
 cd floppy
-if [ -n "$NET" ]; then
-  STREAMS="--stream desktop,DESKTOP,build/stream-desktop.bin"
+mk() {	# out.dsk [mkfloppy options]
+  local out=$1; shift
+  $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin "$@" --out $out
+}
+if [ $WHAT = shell ]; then
+  mk nugget-plus-shell.dsk --stream base,,build/stream-base.bin
+  [ ! -f nugget-plus-shell-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
+  FILES="nugget-plus-shell.dsk nugget-plus-shell.image"
 else
-  STREAMS="--stream base,,build/stream-base.bin"
+  S="--stream desktop,DESKTOP,build/stream-desktop.bin"
+  FILES="nugget-plus-apps.dsk nugget-plus-apps.image"
+  if [ $WHAT != hd ]; then
+    # (mkfloppy names disk 2 after disk 1: nugget-plus-2)
+    mk nugget-plus.dsk $S ${SPLIT:+--split $SPLIT}
+    mv nugget-plus.dsk nugget-plus-1.dsk && mv nugget-plus.image nugget-plus-1.image
+    FILES="nugget-plus-1.dsk nugget-plus-1.image nugget-plus-2.dsk nugget-plus-2.image $FILES"
+  fi
+  if [ $WHAT != set ]; then
+    mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps
+    # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
+    python3 -I mkhda.py nugget-plus-hd.dsk build/scsidrvr.bin nugget-plus-hd.hda
+    FILES="nugget-plus-hd.dsk nugget-plus-hd.hda $FILES"
+  fi
+  $PY -I mkappsdisk.py build/apps nugget-plus-apps.dsk
 fi
-# bootblock-header.bin: the first 138 bytes of a Mac OS boot floppy's boot blocks
-$PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
-  $STREAMS --out $NAME.dsk ${SPLIT:+--split $SPLIT} ${HD:+--size $HD} \
-  ${HD:+--volname "Nugget HD"} $([ -n "$HD" ] && [ -n "$NET" ] && echo --apps build/apps)
-# the set's apps floppy (Applications, Games), the same for every set
-if [ -n "$NET" ]; then
-  $PY -I mkappsdisk.py build/apps linux-$TARGET-apps.dsk
-fi
-FILES=$(ls $NAME.dsk $NAME.image $NAME-2*.dsk $NAME-2*.image ${NET:+linux-$TARGET-apps.dsk linux-$TARGET-apps.image} 2>/dev/null || true)
 ls -l $FILES
-# Real-Plus builds also go to minivmac/ (disk1.dsk is what Mini vMac boots).
-if [ $TARGET = plus ]; then
-  rm -f ../minivmac/$NAME-2*.dsk ../minivmac/$NAME-2*.image
-  cp $FILES ../minivmac/
-fi
+cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)

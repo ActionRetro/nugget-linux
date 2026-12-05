@@ -4,7 +4,7 @@
 set -e
 cd "$(dirname "$0")"
 SECS=$1; shift
-MACPLUS_SCC_TC=11 ROOTFS=/home/build/work/rootfs ./run.sh 1 >/dev/null 2>&1 || true   # build only
+ROOTFS=/home/build/work/rootfs ./run.sh 1 >/dev/null 2>&1 || true   # build only
 cd mame
 python3 serial-bridge.py --log serial.log --idle 120 "$@" > bridge.out 2>&1 &
 BR=$!

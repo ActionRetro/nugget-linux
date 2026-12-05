@@ -1,6 +1,6 @@
 #!/bin/bash
 # Mouse driver test in MAME: ./mousetest.sh SECS 'cmd' ...
-# (build with TOOLS=1 ./make-floppy.sh mame for evtest)
+# (build with TOOLS=1 ./make-floppy.sh shell for evtest)
 cd "$(dirname "$0")"
 python3 serial-bridge.py --log serial.log --idle 600 --char-delay 0.005 "${@:2}" > bridge.out 2>&1 &
 BR=$!

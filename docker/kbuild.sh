@@ -22,10 +22,6 @@ if ! grep -q "^CONFIG_KERNELBASE=0x1000$" $O/.config; then
   scripts/config --file $O/.config --set-val KERNELBASE 0x1000
   make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
 fi
-if [ -n "$MACPLUS_SCC_TC" ]; then
-  scripts/config --file $O/.config --set-val MACPLUS_SCC_TC $MACPLUS_SCC_TC
-  make O=$O ARCH=m68k CROSS_COMPILE=$CROSS olddefconfig >/dev/null
-fi
 # LISA_SERCON=1 (the Lisa): its kernel messages on Serial B too (console=ttyS1,
 # for testing in a MAME with serial ports: lisa/NOTES.md); else as defconfig has it
 if [ -n "$LISA" ]; then

@@ -49,7 +49,7 @@ static char *buf;		/* 4 KB, for copies */
 /* drive 1: the external floppy, or the HD20 (/dev/hd0) on that port */
 static const char *dev_of(int d)
 {
-	if (d && access("/dev/fd1", F_OK) && !access("/dev/hd0", F_OK))
+	if (d && !access("/dev/hd0", F_OK))	/* (before an external floppy) */
 		return "/dev/hd0";
 	return d ? "/dev/fd1" : "/dev/fd0";
 }
