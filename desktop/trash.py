@@ -23,10 +23,10 @@ def empty():
     for x in range(14,18): b[4][x]=m[4][x]=1            # the handle
     b[5][13]=b[5][18]=1
     for x in range(13,19): m[5][x]=1
-    for x in range(5,27): b[6][x]=b[8][x]=1              # the lid: 24 wide, 3 tall
-    b[7][4]=b[7][27]=1
-    for y in (6,7,8):
-        for x in range(4 if y==7 else 5, 28 if y==7 else 27): m[y][x]=1
+    for x in range(4,28): b[6][x]=b[8][x]=1              # the lid: 24 wide, 3 tall,
+    b[7][4]=b[7][27]=1                                   # square at its ends (a dot
+    for y in (6,7,8):                                    # alone got lost in the gray)
+        for x in range(4,28): m[y][x]=1
     return b,m
 def full(xr,yr,xl,yl,th=2):
     b,m=can()
