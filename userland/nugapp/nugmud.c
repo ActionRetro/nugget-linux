@@ -44,7 +44,7 @@
 #include "font7x14.h"
 #include "font8x16.h"
 
-#define MX	4		/* the left margin */
+#define MX	8		/* the left margin (on a byte: each row a straight copy) */
 #define SBW	16		/* a scroll bar's width */
 #define MAXC	120		/* cells across, the most */
 #define MAXL	500		/* lines kept */
@@ -59,6 +59,7 @@
 #define NDIR	10
 #define MINW	260
 #define MINH	120
+
 
 static long long now_ms(void)
 {
@@ -121,8 +122,22 @@ struct line {
 static struct line lines[MAXL];
 static int nlines, lhead;
 
-static struct { char t[LMAX]; unsigned char a[LMAX]; int n; } ol;	/* the open line */
+static struct { char t[LMAX + 1]; unsigned char a[LMAX]; int n; } ol;	/* the open line */
 static int ol_rows;			/* (its rows as last counted) */
+static int pw_mode;
+
+/*
+ * What's typed masked: the MUD echoes (WILL ECHO) and the prompt asks for a
+ * password. (WILL ECHO alone masked everything in a MUD that echoes all a
+ * session -- the commands typed were all stars.)
+ */
+static int pw_now(void)
+{
+	if (!pw_mode || !ol.n)
+		return 0;
+	ol.t[ol.n] = 0;
+	return strcasestr(ol.t, "pass") != NULL;
+}
 static unsigned char attr;		/* ANSI's, now */
 static int after_prompt;		/* (a prompt's ended, or a command's sent: what comes, a line of its own) */
 static int is_prompt;			/* (the line ending is a prompt: no room's name) */
@@ -147,7 +162,6 @@ static long long conn_t0;
 static char host[64], wname[32];
 static int wslot = -1;			/* the world's slot (its map), -1 none */
 static struct world conn;
-static int pw_mode;			/* the MUD's echo: a password typed */
 static int login_step;
 static long long login_t0;
 
@@ -235,54 +249,112 @@ static unsigned short bm[(MAXC * 8 / 16 + 2) * 16];
  * multiply is a library call, and it was one for each row of each glyph --
  * 65 ms a line.)
  */
-static void draw_cells(int w, int x, int y, const char *t, const unsigned char *a, int n, int caret)
-{
-	const unsigned char *gl = fonts[cfg.font].g;
-	int words = (n * FW + 15) >> 4, i, r, px, total = words * FH;
-	unsigned short cell = (0xffffu << (16 - FW)) & 0xffff;
+/*
+ * The font's glyphs made ready to draw: each glyph's rows shifted to each
+ * of the 8 bit places in a byte, as the 2 bytes they cover, plain and bold
+ * -- drawing a character is then two ORs a row. (Shifted as drawn, by as
+ * many as 15 bits, a 68000 shift costing 2 cycles a bit, half of NugMUD's
+ * time in a burst of text was this.) [bold][phase][glyph][row][2]
+ */
+static unsigned char *gtab;
+static int gtab_font = -1, gstride;	/* (a glyph's bytes) */
+static unsigned char cellm[8][2];	/* a cell's mask, at each place */
+static int phoff[16], goff[95];		/* (offsets, not multiplied as drawn) */
 
-	if (n <= 0 || w < 0)
+static int gtab_make(void)
+{
+	const struct font *F = &fonts[cfg.font];
+	int bold, ph, g, r;
+	unsigned char *o;
+
+	gstride = F->h * 2;
+	o = realloc(gtab, 2 * 8 * 95 * gstride);
+	if (!o)
+		return -1;
+	gtab = o;
+	for (bold = 0; bold < 2; bold++)
+		for (ph = 0; ph < 8; ph++)
+			for (g = 0; g < 95; g++)
+				for (r = 0; r < F->h; r++) {
+					unsigned v = F->g[g * F->h + r] << 8;
+
+					if (bold)
+						v |= v >> 1;
+					v >>= ph;
+					*o++ = v >> 8;
+					*o++ = v;
+				}
+	for (ph = 0; ph < 8; ph++) {
+		unsigned v = ((0xffffu << (16 - F->w)) & 0xffff) >> ph;
+
+		cellm[ph][0] = v >> 8;
+		cellm[ph][1] = v;
+	}
+	for (ph = 0; ph < 16; ph++)	/* (bold's: 8 on) */
+		phoff[ph] = ph * 95 * gstride;
+	for (g = 0; g < 95; g++)
+		goff[g] = g * gstride;
+	gtab_font = cfg.font;
+	return 0;
+}
+
+static void render_cells(unsigned short *bmw, const char *t, const unsigned char *a, int n, int caret)
+{
+	unsigned char *bm = (unsigned char *)bmw;	/* (big-endian: a word's bytes in order) */
+	int stride = ((n * FW + 15) >> 4) * 2, i, r, px, total = stride * FH;
+	int fh = FH;
+
+	memset(bm, 0, total);
+	if (gtab_font != cfg.font && gtab_make() < 0)
 		return;
-	memset(bm, 0, total * 2);
 	for (i = 0, px = 0; i < n; i++, px += FW) {
 		unsigned char c = t[i], at = a ? a[i] : 0;
-		int inv = !!(at & A_INV) != (i == caret), sh = px & 15, spill = (px >> 4) + 1 < words;
-		unsigned short *p = bm + (px >> 4);
+		int inv = !!(at & A_INV) != (i == caret), ph = px & 7, last = (px >> 3) + 1 >= stride;
+		unsigned char *q = bm + (px >> 3);
 
 		if (c > 32 && c < 127) {
-			const unsigned char *g = gl + (unsigned short)(c - 32) * (unsigned short)FH;
 			int bold = (at & A_BOLD) || ((at & A_COLOR) && cfg.colors);
+			const unsigned char *g = gtab + phoff[ph + (bold ? 8 : 0)] + goff[c - 32];
 
-			for (r = FH; r; r--, p += words) {
-				unsigned short v = *g++ << 8;
-
-				if (!v)
-					continue;
-				if (bold)
-					v |= v >> 1;
-				p[0] |= v >> sh;
-				if (sh > 7 && spill)
-					p[1] |= v << (16 - sh);
-			}
-			p = bm + (px >> 4);
+			if (last)
+				for (r = fh; r; r--, g += 2, q += stride)
+					q[0] |= g[0];
+			else
+				for (r = fh; r; r--, g += 2, q += stride) {
+					q[0] |= g[0];
+					q[1] |= g[1];
+				}
+			q = bm + (px >> 3);
 		}
 		if (at & A_UL) {
-			unsigned short *q = p + (FH - 1) * words;
+			unsigned char *u = q + (fh - 1) * stride;
 
-			q[0] |= cell >> sh;
-			if (sh && spill)
-				q[1] |= cell << (16 - sh);
+			u[0] |= cellm[ph][0];
+			if (!last)
+				u[1] |= cellm[ph][1];
 		}
 		if (inv)
-			for (r = FH; r; r--, p += words) {
-				p[0] ^= cell >> sh;
-				if (sh && spill)
-					p[1] ^= cell << (16 - sh);
+			for (r = fh; r; r--, q += stride) {
+				q[0] ^= cellm[ph][0];
+				if (!last)
+					q[1] ^= cellm[ph][1];
 			}
 	}
-	if (cfg.dark)
-		for (i = 0; i < total; i++)
-			bm[i] = ~bm[i];
+	if (cfg.dark) {		/* (a long at a time: rows are whole words, so even) */
+		unsigned long *l = (unsigned long *)bm;
+
+		for (i = total >> 2; i; i--, l++)
+			*l = ~*l;
+		if (total & 2)
+			*(unsigned short *)l = ~*(unsigned short *)l;
+	}
+}
+
+static void draw_cells(int w, int x, int y, const char *t, const unsigned char *a, int n, int caret)
+{
+	if (n <= 0 || w < 0)
+		return;
+	render_cells(bm, t, a, n, caret);
 	nug_bits(w, x, y, n * FW, FH, bm, NUG_COPY);
 }
 
@@ -398,16 +470,28 @@ static int open_rows(void)
 	return ol.n ? breaks(ol.t, ol.n, cols, st) : 0;
 }
 
-static int total_rows(void)
-{
-	int i, t = open_rows();
+static int ltotal;		/* the kept lines' rows, all of them (kept up to date) */
 
+static void total_again(void)
+{
+	int i;
+
+	ltotal = 0;
 	for (i = 0; i < nlines; i++)
-		t += lrows(line_at(i));
-	return t;
+		ltotal += lrows(line_at(i));
 }
 
+static int total_rows(void) { return ltotal + open_rows(); }
+
 /* row j of a line (t, a, n), drawn as row r of the window */
+/*
+ * The rows being drawn, rendered here first and then sent together, right
+ * behind the scroll before them: sent as each was rendered (some 9 ms a
+ * row), the desktop showed the scroll before its rows came.
+ */
+static unsigned short *tb;
+static int tb_size, tb_r0;
+
 static void draw_row(int r, const char *t, const unsigned char *a, int n, int j)
 {
 	char rt[MAXC];
@@ -427,15 +511,25 @@ static void draw_row(int r, const char *t, const unsigned char *a, int n, int j)
 		if (a)
 			memcpy(ra, a + s, e - s);
 	}
-	draw_cells(win, MX, oy0 + r * FH, rt, ra, cols, -1);
+	render_cells(tb + (r - tb_r0) * ((cols * FW + 15) >> 4) * FH, rt, ra, cols, -1);
 }
 
 /* rows r0 to r1 - 1 of the window (0 the top) */
 static void text_rows(int r0, int r1)
 {
 	int kt = sb + rows - 1 - r0, kb = sb + rows - r1;	/* (rows up from the bottom) */
-	int i, j, k, acc = 0, nr;
+	int i, j, k, acc = 0, nr, need = ((cols * FW + 15) >> 4) * FH * (r1 - r0) * 2;
 
+	if (r1 <= r0 || win < 0)
+		return;
+	if (need > tb_size) {
+		free(tb);
+		tb = malloc(need);
+		tb_size = tb ? need : 0;
+		if (!tb)
+			return;
+	}
+	tb_r0 = r0;
 	nr = open_rows();
 	for (j = 0; j < nr; j++) {		/* the open line, the last */
 		k = nr - 1 - j;
@@ -456,6 +550,7 @@ static void text_rows(int r0, int r1)
 	}
 	for (k = acc > kb ? acc : kb; k <= kt; k++)
 		draw_row(sb + rows - 1 - k, NULL, NULL, 0, 0);
+	nug_bits(win, MX, oy0 + r0 * FH, cols * FW, (r1 - r0) * FH, tb, NUG_COPY);
 }
 
 #define BAR_Y0	(MFH + 2)
@@ -480,13 +575,14 @@ static void layout(void)
 	if (rows < 1)
 		rows = 1;
 	sbx = W - SBW;
-	cols = (sbx - MX - 2) / FW;
+	cols = (sbx - MX) / FW;
 	if (cols > MAXC)
 		cols = MAXC;
 	if (cols < 10)
 		cols = 10;
 	ishown = 0;
 	thumb = -2;
+	total_again();
 }
 
 
@@ -531,7 +627,7 @@ static void draw_input(void)
 	s[0] = '>';
 	n = inlen - ia < vis ? inlen - ia : vis;
 	for (k = 0; k < n; k++)
-		s[2 + k] = pw_mode ? '*' : in[ia + k];
+		s[2 + k] = pw_now() ? '*' : in[ia + k];
 	c = 2 + ipos - ia;
 	if (!ishown) {
 		draw_cells(win, MX, iny, s, NULL, cols, c);
@@ -664,7 +760,8 @@ static void text_to(int s)
 /* ==== lines in ==== */
 
 static void log_line(const char *t, int n);
-static void triggers(struct line *L, int *gag);
+static void triggers(const char *t, int *gag, int *bold);
+static void command(char *s, int depth);
 static void text_room(const char *t, int n);
 static void login_check(const char *t, int n);
 
@@ -692,52 +789,104 @@ static void ol_put(char c, unsigned char a)
 	}
 }
 
+/*
+ * The lines kept: their text (and attributes) in one block, used as a ring,
+ * the oldest lines giving way to the newest. (A malloc a line: on the Plus,
+ * with no MMU, its memory in pieces after a while; a line that got none
+ * was lost after it was on the screen, and every scroll after was out by
+ * its rows -- text that stuck.)
+ */
+#define ASZ	65536
+static char *arena;
+static int ap;			/* where the next line goes */
+
+static void drop_oldest(void)
+{
+	ltotal -= lrows(line_at(0));
+	lhead = (lhead + 1) % MAXL;
+	nlines--;
+}
+
+/* the oldest line's text is in [o, o + n) */
+static int oldest_in(int o, int n)
+{
+	struct line *L = line_at(0);
+	int lo = L->t - arena, ln = L->n * (L->a ? 2 : 1) + 1;
+
+	return lo < o + n && o < lo + ln;
+}
+
+/* a trigger's commands: sent once the line is kept (sent in the midst of
+ * keeping it, the line was ended again from inside) */
+static char tq[4][200];
+static int ntq;
+
+static void trig_run(void)
+{
+	char q[4][200];
+	int i, n = ntq;
+
+	memcpy(q, tq, sizeof(q));
+	ntq = 0;
+	for (i = 0; i < n; i++)
+		command(q[i], 1);
+}
+
 /* the open line ended: kept (or hidden by a trigger) */
 static void line_end(void)
 {
 	struct line *L;
-	int i, plain = 1, gag = 0;
-	char *m;
+	int i, plain = 1, gag = 0, bold = 0, need;
 
+	ol.t[ol.n] = 0;
+	if (login_step && state == 2)
+		login_check(ol.t, ol.n);
+	triggers(ol.t, &gag, &bold);
+	if (bold && !gag) {
+		for (i = 0; i < ol.n; i++)
+			ol.a[i] |= A_BOLD | A_UL;
+		if (!sb && tail < ol_rows)
+			tail = ol_rows;
+	}
+	if (!room_data && !is_prompt)
+		text_room(ol.t, ol.n);
+	if (gag) {			/* (hidden: its rows taken back) */
+		full = 1;
+		if (sb)
+			sb = sb > ol_rows ? sb - ol_rows : 0;
+		ol.n = ol_rows = 0;
+		trig_run();
+		return;
+	}
 	for (i = 0; i < ol.n; i++)
 		if (ol.a[i])
 			plain = 0;
-	m = malloc(ol.n * (plain ? 1 : 2) + 1);
-	if (!m) {
+	need = ol.n * (plain ? 1 : 2) + 1;
+	if (!arena && !(arena = malloc(ASZ))) {
+		full = 1;		/* (no room for any: it's not kept) */
 		ol.n = ol_rows = 0;
 		return;
 	}
-	if (nlines == MAXL) {
-		L = line_at(0);
-		free(L->t);
-		lhead = (lhead + 1) % MAXL;
-		nlines--;
+	if (ap + need > ASZ) {		/* (round to the start: those past here, the oldest, out first) */
+		while (nlines && line_at(0)->t - arena >= ap)
+			drop_oldest();
+		ap = 0;
 	}
+	while (nlines && (nlines == MAXL || oldest_in(ap, need)))
+		drop_oldest();
 	L = &lines[(lhead + nlines++) % MAXL];
-	L->t = m;
-	memcpy(m, ol.t, ol.n);
-	m[ol.n] = 0;
-	L->a = plain ? NULL : (unsigned char *)m + ol.n + 1;
+	L->t = arena + ap;
+	memcpy(L->t, ol.t, ol.n + 1);
+	L->a = plain ? NULL : (unsigned char *)L->t + ol.n + 1;
 	if (!plain)
 		memcpy(L->a, ol.a, ol.n);
+	ap += need;
 	L->n = ol.n;
 	L->nw = 0;
-	if (!login_step || state != 2)
-		;
-	else
-		login_check(L->t, L->n);
-	triggers(L, &gag);
-	if (!room_data && !is_prompt)
-		text_room(L->t, L->n);
-	if (gag) {			/* (hidden: taken back out) */
-		free(L->t);
-		nlines--;
-		full = 1;
-		if (sb)
-			sb -= ol_rows;
-	} else
-		log_line(L->t, L->n);
+	ltotal += lrows(L);
+	log_line(L->t, L->n);
 	ol.n = ol_rows = 0;
+	trig_run();
 }
 
 /* text for the screen, as if the MUD had sent it (NugMUD's own notes) */
@@ -1279,7 +1428,10 @@ static void from_mud(const unsigned char *p, int n)
 
 		switch (tstate) {
 		case 0:
-			if (c == IAC)
+			if (c >= 32 && c < 127 && !esc && !utf && !after_prompt && ol.n < LMAX) {
+				ol.t[ol.n] = c;		/* (the most of it: a character, straight in) */
+				ol.a[ol.n++] = attr;
+			} else if (c == IAC)
 				tstate = 1;
 			else
 				out_char(c);
@@ -1328,6 +1480,19 @@ static void from_mud(const unsigned char *p, int n)
 		open_changed();
 	if (login_step && ol.n)
 		login_check(ol.t, ol.n);
+}
+
+static long long last_flush;
+
+/* more from the MUD waiting, now */
+static int sock_ready(void)
+{
+	fd_set r;
+	struct timeval tv = { 0, 0 };
+
+	FD_ZERO(&r);
+	FD_SET(sock, &r);
+	return select(sock + 1, &r, NULL, NULL, &tv) > 0;
 }
 
 static void read_sock(void)
@@ -1961,13 +2126,14 @@ static void map_open(void)
 	if (!map_w)
 		map_w = 240, map_h = 200;
 	mW = map_w, mH = map_h;
-	mwin = nug_window(mW, mH, NUG_REDRAWS | NUG_GROW | NUG_OWN_GROW, "Map");
+	mwin = nug_window(mW, mH, NUG_GROW | NUG_OWN_GROW, "Map");
 	if (mwin < 0) {
 		note("-- Too many windows: close one first.");
 		return;
 	}
 	nug_min_size(mwin, 120, 100);
 	map_layout();
+	map_draw();		/* (the desktop keeps its picture: drawn now, not asked for) */
 }
 
 static void map_close(void)
@@ -2302,52 +2468,36 @@ static int match(const char *pat, const char *s, char cap[][64], int *ncap)
 	return 1;
 }
 
-static void triggers(struct line *L, int *gag)
+static void triggers(const char *t, int *gag, int *bold)
 {
-	char cap[10][64], out[300];
+	char cap[10][64], *out;
 	int i, nc, k;
 
 	for (i = 0; i < NTRIG; i++) {
 		struct trig *T = &cfg.t[i];
 
-		if (!T->pat[0] || !match(T->pat, L->t, cap, &nc))
+		if (!T->pat[0] || !match(T->pat, t, cap, &nc))
 			continue;
 		if (T->gag)
 			*gag = 1;
 		if (T->beep)
 			nug_beep();
-		if (T->bold && !T->gag) {
-			if (!L->a) {	/* (attributes made for it) */
-				char *m = malloc(L->n * 2 + 1);
-
-				if (m) {
-					memcpy(m, L->t, L->n + 1);
-					free(L->t);
-					L->t = m;
-					L->a = (unsigned char *)m + L->n + 1;
-					memset(L->a, 0, L->n);
-				}
-			}
-			if (L->a)
-				for (k = 0; k < L->n; k++)
-					L->a[k] |= A_BOLD | A_UL;
-			if (!sb && tail < ol_rows)
-				tail = ol_rows;
-		}
-		if (T->cmd[0] && state == 2) {
+		if (T->bold)
+			*bold = 1;
+		if (T->cmd[0] && state == 2 && ntq < 4) {
 			const char *c = T->cmd;
 
+			out = tq[ntq++];
 			k = 0;
-			while (*c && k < (int)sizeof(out) - 70) {
+			while (*c && k < (int)sizeof(tq[0]) - 70) {
 				if (c[0] == '$' && c[1] >= '1' && c[1] <= '9') {
 					if (c[1] - '1' < nc)
-						k += snprintf(out + k, sizeof(out) - k, "%s", cap[c[1] - '1']);
+						k += snprintf(out + k, sizeof(tq[0]) - k, "%s", cap[c[1] - '1']);
 					c += 2;
 				} else
 					out[k++] = *c++;
 			}
 			out[k] = 0;
-			command(out, 1);
 		}
 	}
 }
@@ -2362,7 +2512,7 @@ static void enter(void)
 	s[inlen] = 0;
 	inlen = ipos = ia = 0;
 	text_to(0);
-	if (pw_mode) {			/* (not kept, not shown) */
+	if (pw_now()) {			/* (a password: not kept, not shown) */
 		send_cmd(s, 0);
 		return;
 	}
@@ -2372,7 +2522,8 @@ static void enter(void)
 		strcpy(hist[nhist++], s);
 	}
 	hpos = nhist;
-	if (cfg.echo && state == 2) {	/* (as typed, bold, after the prompt) */
+	if (cfg.echo && state == 2 && !pw_mode) {	/* (as typed, bold, after the prompt;
+						 * not when the MUD echoes it itself) */
 		int i;
 
 		for (i = 0; s[i]; i++)
@@ -2896,9 +3047,9 @@ static void settings_open(int which)
 	field(f, fx, y + 88, 20, NULL, sizeof(ed.w[0].pass), 1);
 	world_bind(which);
 	f->W = Wd;
-	f->H = y + NWORLD * MFH + 4 + 36;
-	button(f, Wd - 196, f->H - 28, 84, "Cancel", B_CANCEL);
-	button(f, Wd - 96, f->H - 28, 84, "Save", B_SAVE);
+	f->H = y + NWORLD * MFH + 4 + 10;	/* (the list's bottom; the buttons beside it) */
+	button(f, Wd - 196, f->H - 34, 84, "Cancel", B_CANCEL);
+	button(f, Wd - 96, f->H - 34, 84, "Save", B_SAVE);
 	form_open(f, "NugMUD Settings");
 	if (which && f->win >= 0)
 		form_focus(f, wf0 + 1);
@@ -3427,7 +3578,11 @@ int main(void)
 	nug_item(m_map, "Clear This Map", ID_MAPCLEAR, 0);
 	nug_item_enable(NUG_MPASTE, 1);
 	menus_now();
-	W = MX + 80 * FW + 2 + SBW;
+	/* (80 columns, or what fits centered: a window's left is on a byte,
+	 * so on the Plus 496 wide, at 8, is centered -- 504 hung off the right) */
+	W = MX + 80 * FW + SBW;
+	if (W > nug_screen_w - 16)
+		W = nug_screen_w - 16;
 	H = nug_screen_h - 56;
 	if (pref_w >= MINW && pref_h >= MINH)
 		W = pref_w, H = pref_h;
@@ -3436,11 +3591,18 @@ int main(void)
 	if (H > nug_screen_h - 48)
 		H = nug_screen_h - 48;
 	sw0 = pref_w = W, sh0 = pref_h = H;
-	win = nug_window(W, H, NUG_REDRAWS | NUG_GROW | NUG_OWN_GROW, "NugMUD");
+	/*
+	 * Not NUG_REDRAWS: the desktop keeps the window's picture, so a scroll
+	 * under the map is done in it whole, and nothing's asked for again (the
+	 * rows coming out from under the map were drawn again at each scroll,
+	 * and each row drawn a part at a time around it).
+	 */
+	win = nug_window(W, H, NUG_GROW | NUG_OWN_GROW, "NugMUD");
 	if (win < 0)
 		return 1;
 	nug_min_size(win, MINW, MINH);
 	layout();
+	draw_all();
 	note("-- Welcome to NugMUD. Choose a world from the Worlds menu.");
 	if (cfg.start && last_world[0]) {
 		for (i = 0; i < NWORLD; i++)
@@ -3472,7 +3634,15 @@ int main(void)
 			log_save();
 			log_start();
 		}
-		flush();
+		/*
+		 * Drawn at most every quarter second while the MUD's still
+		 * sending (a fight's lines: the screen's rows rendered once for
+		 * all that came, not again for each read of it).
+		 */
+		if (state != 2 || sock < 0 || now_ms() - last_flush >= 250 || !sock_ready()) {
+			flush();
+			last_flush = now_ms();
+		}
 		FD_ZERO(&r);
 		FD_ZERO(&w);
 		FD_SET(fd, &r);
@@ -3520,8 +3690,16 @@ int main(void)
 				state = 0;
 				status_now();
 			}
-		} else if (sock >= 0 && FD_ISSET(sock, &r))
-			read_sock();
+		} else if (sock >= 0 && FD_ISSET(sock, &r)) {
+			/* all that's come, before it's drawn (a fight's lines, a
+			 * scroll for them all): read while there's more, for up to
+			 * a tenth of a second */
+			long long t0 = now_ms();
+
+			do
+				read_sock();
+			while (sock >= 0 && state == 2 && now_ms() - t0 < 100 && sock_ready());
+		}
 		if (FD_ISSET(fd, &r)) {
 			i = nug_event(&e, 0);
 			if (i < 0 || (i > 0 && handle(&e) < 0))

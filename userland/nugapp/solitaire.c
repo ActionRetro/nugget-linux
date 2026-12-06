@@ -81,11 +81,15 @@ static int fits(int c, int p, int count)
 	return 0;
 }
 
-/* a column's top card face down: turned up */
+/* a column's top card face down: turned up (turned: one was) */
+static int turned;
+
 static void turn_up(int p)
 {
-	if (p >= TAB && g.n[p] && g.up[p] >= g.n[p])
+	if (p >= TAB && g.n[p] && g.up[p] >= g.n[p]) {
 		g.up[p] = g.n[p] - 1;
+		turned = 1;
+	}
 }
 
 /* the cards from index k of pile s onto pile d */
@@ -107,6 +111,42 @@ static void move_cards(int s, int k, int d)
 static int won(void)
 {
 	return g.n[FOUND] + g.n[FOUND + 1] + g.n[FOUND + 2] + g.n[FOUND + 3] == NCARDS;
+}
+
+/* ---- the sounds (plucked: each fades; queued, so nothing waits) ---- */
+
+static void pluck(int hz, int ms, int vol)
+{
+	struct nug_note n = { hz, 0, ms, vol, NUG_FADE };
+
+	nug_notes(&n, 1);
+}
+
+/* a new deal: a quick riffle of quiet ticks */
+static void deal_sound(void)
+{
+	static const struct nug_note r[] = {
+		{ 1300, 0, 10, 90, NUG_FADE }, { 0, 0, 25, 0, 0 },
+		{ 1150, 0, 10, 90, NUG_FADE }, { 0, 0, 25, 0, 0 },
+		{ 1400, 0, 10, 90, NUG_FADE }, { 0, 0, 25, 0, 0 },
+		{ 1200, 0, 10, 90, NUG_FADE }, { 0, 0, 25, 0, 0 },
+		{ 1500, 0, 10, 90, NUG_FADE }, { 0, 0, 25, 0, 0 },
+		{ 1300, 0, 10, 90, NUG_FADE }, { 0, 0, 40, 0, 0 },
+		{ 784, 0, 60, 130, NUG_FADE }, { 1047, 0, 90, 130, NUG_FADE },
+	};
+
+	nug_sound_stop();
+	nug_notes(r, sizeof(r) / sizeof(r[0]));
+}
+
+/* cards that may not go there: back where they were, two soft low notes */
+static void no_sound(void)
+{
+	static const struct nug_note r[] = {
+		{ 330, 0, 60, 120, NUG_FADE }, { 247, 0, 100, 120, NUG_FADE },
+	};
+
+	nug_notes(r, 2);
 }
 
 /* ---- the layout ---- */
@@ -426,6 +466,18 @@ static void lit_off(void)
 
 static void moved(int s, int d)
 {
+	if (won()) {			/* (the last card home: a rising jingle) */
+		nug_sound_stop();
+		nug_play("T160 V6 C5/16 E5/16 G5/16 C6/8 R/16 G5/16 C6/4");
+	} else {
+		if (d >= FOUND && d < TAB)	/* (home: brighter as the rank goes up) */
+			pluck(600 + RANK(top(d)) * 55, 90, 160);
+		else
+			pluck(650, 20, 130);
+		if (turned)		/* (a card turned up: a tiny tick after) */
+			pluck(1600, 8, 90);
+	}
+	turned = 0;
 	draw_pile(s);
 	draw_pile(d);
 	if (s == WASTE || d == WASTE || s == STOCK)
@@ -458,11 +510,16 @@ static void down(int x, int y, int clicks)
 	if (p == STOCK) {		/* a card turned over, or the pile again */
 		undo_g = g;
 		has_undo = 1;
-		if (g.n[STOCK])
+		if (g.n[STOCK]) {
 			g.card[WASTE][g.n[WASTE]++] = g.card[STOCK][--g.n[STOCK]];
-		else
+			pluck(1200, 12, 110);
+		} else if (g.n[WASTE]) {	/* (the pile over: a soft swish down) */
+			struct nug_note n = { 900, 500, 70, 100, NUG_FADE };
+
+			nug_notes(&n, 1);
 			while (g.n[WASTE])
 				g.card[STOCK][g.n[STOCK]++] = g.card[WASTE][--g.n[WASTE]];
+		}
 		draw_pile(STOCK);
 		draw_pile(WASTE);
 		return;
@@ -508,8 +565,12 @@ static void up(int x, int y)
 	outline_off();
 	lit_off();
 	d = drop_at(x, y);
-	if (d < 0 || d == s || !fits(g.card[s][drag_k], d, g.n[s] - drag_k))
+	if (d == s)			/* (put back: nothing to say) */
 		return;
+	if (d < 0 || !fits(g.card[s][drag_k], d, g.n[s] - drag_k)) {
+		no_sound();
+		return;
+	}
 	move_cards(s, drag_k, d);
 	moved(s, d);
 }
@@ -582,6 +643,7 @@ int main(void)
 				held = 0;
 				if (e.y >= bar && e.x >= ww - GAPX - BTNW) {
 					deal();
+					deal_sound();
 					draw_all();
 				} else
 					draw_bar();
@@ -596,6 +658,7 @@ int main(void)
 					i += 2;
 				else if (c == 'n' || c == 'N' || c == 'N' - '@') {
 					deal();
+					deal_sound();
 					draw_all();
 				} else if (c == 'Z' - '@' && has_undo) {
 					g = undo_g;

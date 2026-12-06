@@ -123,6 +123,7 @@ typedef unsigned short GR_BITMAP;
 /* the Plus set as the Lisa: the Finder's ways and the apps' menu bars */
 #define FINDER	1
 #define APPMENUS 1
+#define SND_PANEL	1	/* (sound: the networking kernels' /dev/sound) */
 #endif
 #if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE))
 #define APPDISK	1		/* apps on a disk, in its Applications and Games
@@ -1328,33 +1329,34 @@ static void make_icons(void)
 	ibox(ic->bits, 12, 12, 19, 19);
 
 	/* the Trash: a can with a lid and a handle, four grooves; full, its
-	 * lid tipped up from the right, what's in it showing at the left */
+	 * lid tipped up from the right (some 20 degrees), what's in it showing
+	 * at the left (desktop/trash.py draws them) */
 	{
 		static const unsigned int eb[32] = {
-			0x00000000, 0x00000000, 0x0003c000, 0x00042000, 0x0ffffff0, 0x10000008,
-			0x10000008, 0x10000008, 0x0ffffff0, 0x03ffffc0, 0x02000040, 0x02000040,
+			0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0003c000, 0x00042000,
+			0x07ffffe0, 0x08000010, 0x07ffffe0, 0x03ffffc0, 0x02000040, 0x02000040,
 			0x02222240, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02222240, 0x02000040, 0x02000040,
 			0x01ffff80, 0x00000000 };
 		static const unsigned int em[32] = {
-			0x00000000, 0x00000000, 0x0003c000, 0x0007e000, 0x0ffffff0, 0x1ffffff8,
-			0x1ffffff8, 0x1ffffff8, 0x0ffffff0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
+			0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0003c000, 0x0007e000,
+			0x07ffffe0, 0x0ffffff0, 0x07ffffe0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x01ffff80, 0x00000000 };
 #ifdef FINDER
 		static const unsigned int fb[32] = {
-			0x00000000, 0x0003c000, 0x0e042000, 0x11fc2000, 0x1007e000, 0x10001f80,
-			0x0e000070, 0x01f80008, 0x00ffe008, 0x03ffff88, 0x02000070, 0x02000040,
+			0x00000000, 0x0071e000, 0x004e1000, 0x0071c000, 0x000e3000, 0x0001ce00,
+			0x006831c0, 0x00940e20, 0x010201e0, 0x03ffffe0, 0x02000040, 0x02000040,
 			0x02222240, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02222240, 0x02000040, 0x02000040,
 			0x01ffff80, 0x00000000 };
 		static const unsigned int fm[32] = {
-			0x00000000, 0x0003c000, 0x0fffe000, 0x1fffe000, 0x1fffe000, 0x1fffff80,
-			0x0ffffff0, 0x01fffff8, 0x00fffff8, 0x03fffff8, 0x03fffff0, 0x03ffffc0,
+			0x00000000, 0x0071e000, 0x007ff000, 0x007fc000, 0x000ff000, 0x0001fe00,
+			0x00783fc0, 0x00fc0fe0, 0x01fe01e0, 0x03ffffe0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
@@ -1469,6 +1471,7 @@ struct win {
 	int flags;
 	int icon;			/* its tile's (I_ or an app's) */
 	int tile;			/* minimized: its place + 1, else 0 */
+	int zoomed, zx, zy, zw, zh;	/* maximized: where it was before */
 };
 
 static struct win *wins[MAXWIN];	/* from the back; the last is in front */
@@ -1577,6 +1580,7 @@ static void draw_frame(struct win *w)
 #define NSLOTS		18
 
 static int tile_held;			/* the tile held down: its place + 1 */
+static int tile_drag, tile_px, tile_py, tile_lx, tile_ly;	/* dragged: where from; its outline */
 
 static struct rect tile_rect(int slot)
 {
@@ -2129,8 +2133,46 @@ static char clock_text[12];
 static int tray_shown = -1;
 #endif
 
+#ifdef SND_PANEL
+/* the volume: a speaker left of the network's, its waves as loud as it is
+ * (a cross: none); a click, a slider under it (vol_*, by the sound code) */
+#define VOL_X	(TRAY_X - 24)
+static int snd_vol = 5;
+static int vol_open;			/* the slider showing */
+#define VOL_UP	vol_open
+
+static void draw_vol_icon(void)
+{
+	static const u16 spk[12] = { 0x0000, 0x0400, 0x0C00, 0x1C00, 0xFC00, 0xFC00,
+				     0xFC00, 0xFC00, 0x1C00, 0x0C00, 0x0400, 0x0000 };
+	static const u16 wv[4][12] = {
+		{ 0x0000, 0x0000, 0x0000, 0x0084, 0x0048, 0x0030, 0x0030, 0x0048, 0x0084 },	/* (none) */
+		{ 0x0000, 0x0000, 0x0000, 0x0000, 0x0100, 0x0080, 0x0080, 0x0100 },
+		{ 0x0000, 0x0000, 0x0040, 0x0020, 0x0010, 0x0010, 0x0010, 0x0010, 0x0020, 0x0040 },
+		{ 0x0008, 0x0004, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002,
+		  0x0004, 0x0008 } };
+	int n = snd_vol ? (snd_vol + 2) / 3 : 0, i, k;	/* (1-7: one wave to three) */
+	u16 b[12];
+
+	for (i = 0; i < 12; i++) {
+		b[i] = spk[i];
+		for (k = n ? 1 : 0; k <= n; k++)
+			b[i] |= wv[k][i];
+	}
+	fill(VOL_X - 3, 1, VOL_X + 19, MBH - 1, vol_open ? BLACK : WHITE);
+	blit(VOL_X, (MBH - 12) / 2, 16, 12, b, vol_open ? P_CLR : P_SET);
+}
+#endif
+
+#ifndef SND_PANEL
+#define VOL_UP	0
+#endif
+
 static void draw_tray(void)
 {
+#ifdef SND_PANEL
+	draw_vol_icon();
+#endif
 #ifdef EDITOR
 	static const u16 jack[12] = {
 		0x0000, 0x0000, 0x0838, 0x1C38, 0x3E38, 0x7F38, 0x1CFE, 0x1C7C, 0x1C38, 0x1C10, 0x0000, 0x0000 };
@@ -2272,7 +2314,7 @@ static void repaint(struct rect r)
 				      max(rep_after.x1, r.x1), max(rep_after.y1, r.y1));
 		return;
 	}
-	if (r_empty(r) || open_menu >= 0 || fb != scr_fb || stride != STRIDE ||
+	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE ||
 	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE)))) {
 		repaint_draw(r);
 		return;
@@ -2342,7 +2384,7 @@ static void repaint_draw(struct rect r)
 	r = r_and(r, R(0, 0, SW, SH));
 	if (r_empty(r))
 		return;
-	if (open_menu >= 0) {
+	if (open_menu >= 0 || VOL_UP) {
 		if (r_empty(rep_pend))
 			rep_pend = r;
 		else
@@ -2563,6 +2605,66 @@ static void minimize(struct win *w)
 		repaint(w_title(front()));
 }
 
+#ifdef FINDER	/* (the shell disk: no room) */
+static void outline(int x, int y, int w, int h);
+
+/*
+ * A tile dragged: its outline follows the pointer; let go, it takes the
+ * place nearest, the others moving along (still with no gaps).
+ */
+static void tile_moved(void)
+{
+	struct rect t = tile_rect(tile_held - 1);
+
+	if (!tile_drag) {
+		if (abs(mx - tile_px) < 4 && abs(my - tile_py) < 4)
+			return;
+		tile_drag = 1;
+	} else
+		outline(tile_lx, tile_ly, TILE, TILE);		/* (erased) */
+	tile_lx = t.x0 + mx - tile_px;
+	tile_ly = max(MBH, t.y0 + my - tile_py);
+	outline(tile_lx, tile_ly, TILE, TILE);
+}
+
+static void tile_drop(void)
+{
+	struct win *by[NSLOTS], *w;
+	int n = 0, i, from = tile_held - 1, to = 0, best = 1 << 30;
+
+	outline(tile_lx, tile_ly, TILE, TILE);
+	for (i = 0; i < NSLOTS; i++)
+		by[i] = NULL;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->tile) {
+			by[wins[i]->tile - 1] = wins[i];
+			n++;
+		}
+	for (i = 0; i < n; i++) {		/* the place nearest the outline */
+		struct rect t = tile_rect(i);
+		int dx = t.x0 - tile_lx, dy = t.y0 - tile_ly;
+
+		if (dx * dx + dy * dy < best)
+			best = dx * dx + dy * dy, to = i;
+	}
+	w = by[from];
+	tile_held = 0;
+	if (!w || to == from) {
+		repaint(tile_rect(from));
+		return;
+	}
+	if (to < from)				/* (the ones between: along one) */
+		memmove(by + to + 1, by + to, (from - to) * sizeof(by[0]));
+	else
+		memmove(by + from, by + from + 1, (to - from) * sizeof(by[0]));
+	by[to] = w;
+	for (i = 0; i < n; i++)
+		by[i]->tile = i + 1;
+	for (i = min(from, to); i <= max(from, to); i++)
+		repaint(tile_rect(i));
+}
+#endif
+
 /* the tiles after a gap move up into it */
 static void close_gaps(void)
 {
@@ -2664,7 +2766,7 @@ static struct win *dragging, *sizing;
 
 static int quiet(void)
 {
-	return open_menu >= 0 || dragging || sizing;
+	return open_menu >= 0 || VOL_UP || dragging || sizing;
 }
 
 /* a window's content again (an app's, as it changes) */
@@ -2861,12 +2963,15 @@ struct alert {
 	int lines;
 	const char *b0, *b1;	/* b1: the action (the default), b0 Cancel */
 	int held;		/* the button held down + 1 */
+	int bw;			/* its buttons' width: BW, or the longer label's */
 	void (*done)(int yes);
 };
 
 static int alert_bx(struct win *w, int i)
 {
-	return w->x + (i == 0 ? w->w - 16 - BW : w->w - 16 - 2 * BW - 12);
+	int bw = ((struct alert *)w->data)->bw;
+
+	return w->x + (i == 0 ? w->w - 16 - bw : w->w - 16 - 2 * bw - 12);
 }
 
 static void alert_draw(struct win *w, struct rect r)
@@ -2879,14 +2984,14 @@ static void alert_draw(struct win *w, struct rect r)
 		text(w->x + 16, w->y + 14 + i * (font_h + 2), a->msg[i], BLACK);
 	for (i = 0; i < nb; i++) {
 		const char *t = i ? a->b0 : (a->b1 ? a->b1 : a->b0);
-		int bx = alert_bx(w, i);
+		int bx = alert_bx(w, i), bw = a->bw;
 
-		rect(bx, by, BW, BH, BLACK);
+		rect(bx, by, bw, BH, BLACK);
 		if (i == 0)
-			rect(bx - 2, by - 2, BW + 4, BH + 4, BLACK);
-		text(bx + (BW - str_w(t)) / 2, by + (BH - font_h) / 2, t, BLACK);
+			rect(bx - 2, by - 2, bw + 4, BH + 4, BLACK);
+		text(bx + (bw - str_w(t)) / 2, by + (BH - font_h) / 2, t, BLACK);
 		if (a->held == i + 1)
-			fill(bx, by, bx + BW, by + BH, INVERT);
+			fill(bx, by, bx + bw, by + BH, INVERT);
 	}
 }
 
@@ -2898,7 +3003,7 @@ static int alert_hit(struct win *w, int x, int y)
 	for (i = 0; i < nb; i++) {
 		int bx = alert_bx(w, i) - w->x;
 
-		if (x >= bx && x < bx + BW && y >= by && y < by + BH)
+		if (x >= bx && x < bx + a->bw && y >= by && y < by + BH)
 			return i + 1;
 	}
 	return 0;
@@ -2922,7 +3027,7 @@ static void alert_click(struct win *w, int x, int y, int dbl)
 	a->held = alert_hit(w, x, y);
 	if (a->held)		/* (the button only) */
 		win_redraw_r(w, R(alert_bx(w, a->held - 1) - w->x - 4, w->h - 34,
-				  alert_bx(w, a->held - 1) - w->x + BW + 4, w->h - 26 + BH));
+				  alert_bx(w, a->held - 1) - w->x + a->bw + 4, w->h - 26 + BH));
 }
 
 static void alert_up(struct win *w, int x, int y)
@@ -2937,7 +3042,7 @@ static void alert_up(struct win *w, int x, int y)
 		alert_finish(w, h - 1);
 	else
 		win_redraw_r(w, R(alert_bx(w, h - 1) - w->x - 4, w->h - 34,
-				  alert_bx(w, h - 1) - w->x + BW + 4, w->h - 26 + BH));
+				  alert_bx(w, h - 1) - w->x + a->bw + 4, w->h - 26 + BH));
 }
 
 static void alert_key(struct win *w, const char *s, int n)
@@ -2995,6 +3100,8 @@ static void alert(const char *msg, const char *b0, const char *b1, void (*done)(
 	a->b0 = b0;
 	a->b1 = b1;
 	a->done = done;
+	a->bw = max(BW, max(str_w(b0), b1 ? str_w(b1) : 0) + 20);	/* ("Empty Trash": wider) */
+	W = max(W, 2 * a->bw + 44);
 	w = new_win(W, H, "", &alert_ops);
 	if (!w) {
 		free(a);
@@ -3431,20 +3538,200 @@ static void term_clear(struct win *w)
 }
 
 /* the bell: a beep, if it's wanted (not more than four a second) */
-/* a short tone from the Plus's speaker (an app's nug_beep too) */
+#ifdef SND_PANEL
+/*
+ * Sound, the Settings panel's: the volume (the kernel's, 0 none to 7) and
+ * the alert sound (an app's nug_beep, NugTerm's bell, the desktop's own).
+ * Notes as the kernel takes them (sound.c, the SDK's struct nug_note).
+ */
+struct snote { u16 hz, hz2, ms; u8 vol, flags; };
+static int snd_alert = 1;
+static const char *const alert_names[] = { "Beep", "Chime", "Click", "Boing", "Drip", "None" };
+#define NALERT	6
+
+static void snd_notes(const struct snote *n, int k)
+{
+	static int fd = -2;
+
+	if (fd == -2)
+		fd = open("/dev/sound", O_WRONLY | O_NONBLOCK);
+	if (fd >= 0)
+		write(fd, n, k * sizeof(*n));
+}
+
+static void alert_play(int a)
+{
+	static const struct snote beep[] = { { 880, 0, 140, 200, 1 } };
+	static const struct snote chime[] = { { 1047, 0, 110, 190, 1 }, { 1319, 0, 200, 190, 1 } };
+	static const struct snote click[] = { { 2000, 0, 20, 220, 1 } };
+	static const struct snote boing[] = { { 300, 700, 80, 200, 0 }, { 700, 260, 170, 200, 1 } };
+	static const struct snote drip[] = { { 1600, 700, 90, 200, 1 } };
+
+	switch (a) {
+	case 0: snd_notes(beep, 1); break;
+	case 1: snd_notes(chime, 2); break;
+	case 2: snd_notes(click, 1); break;
+	case 3: snd_notes(boing, 2); break;
+	case 4: snd_notes(drip, 1); break;
+	}
+}
+
+/* the volume changed: a low tick, as loud as it's now */
+static void vol_tick(void)
+{
+	static const struct snote tick[] = { { 520, 0, 50, 220, 1 } };
+
+	snd_notes(tick, 1);
+}
+
+static void snd_set_vol(int v)
+{
+	int fd = open("/proc/macplus_volume", O_WRONLY);
+	char c = '0' + v;
+
+	if (v != snd_vol && !vol_open)		/* (the bar's speaker as loud) */
+		repaint(R(VOL_X - 3, 0, VOL_X + 19, MBH - 1));
+	snd_vol = v;
+	if (fd >= 0) {
+		write(fd, &c, 1);
+		close(fd);
+	}
+}
+
+/*
+ * The bar's speaker, clicked: a slider under it, the volume (its foot none),
+ * drawn over what's there (kept, put back when it goes) as a menu is. A
+ * press on the speaker dragged down to it and let go: set, and gone; a
+ * click: it stays for clicks and drags, till a click elsewhere.
+ */
+#define VP_W	29
+#define VP_H	98
+#define VP_X	(VOL_X + 8 - VP_W / 2)
+#define VP_Y	(MBH - 1)
+#define VP_CX	(VP_X + VP_W / 2)
+#define VP_KY(v)	(VP_Y + 14 + (7 - (v)) * 10)	/* (the knob's middle, at v) */
+
+static u8 *vol_under;
+static int vol_bx, vol_bw;
+static int vol_down, vol_drag, vol_sticky, vol_moved;
+static struct win *st_win;
+static void close_menu(void);
+static void prefs_save(void);
+
+static struct rect vol_rect(void)
+{
+	return R(VP_X, VP_Y, VP_X + VP_W + 1, VP_Y + VP_H + 1);	/* (its shadow too) */
+}
+
+static void vol_icon_now(void)
+{
+	struct rect old = clip;
+
+	ptr_hide_r(R(VOL_X - 3, 0, VOL_X + 19, MBH - 1));
+	clip = R(0, 0, SW, SH);
+	draw_vol_icon();
+	clip = old;
+}
+
+/* (drawn aside, then put on the screen at once: no flicker as it moves) */
+static void vol_draw(void)
+{
+	struct rect r = vol_rect(), old = clip;
+	u8 *buf = malloc((r.y1 - r.y0) * STRIDE);
+	int ky = VP_KY(snd_vol);
+
+	if (!buf)
+		return;
+	fb = buf - r.y0 * STRIDE;
+	clip = r;
+	fill(VP_X, VP_Y, VP_X + VP_W, VP_Y + VP_H, WHITE);
+	rect(VP_X, VP_Y, VP_W, VP_H, BLACK);
+	fill(VP_X + 1, VP_Y + VP_H, VP_X + VP_W + 1, VP_Y + VP_H + 1, BLACK);
+	fill(VP_X + VP_W, VP_Y + 1, VP_X + VP_W + 1, VP_Y + VP_H, BLACK);
+	rect(VP_CX - 2, VP_KY(7) - 2, 5, VP_KY(0) - VP_KY(7) + 5, BLACK);	/* the track */
+	fill(VP_CX - 2, ky, VP_CX + 3, VP_KY(0) + 3, BLACK);		/* (filled up to it) */
+	fill(VP_CX - 7, ky - 4, VP_CX + 8, ky + 5, WHITE);		/* the knob */
+	rect(VP_CX - 7, ky - 4, 15, 9, BLACK);
+	fill(VP_CX - 4, ky, VP_CX + 5, ky + 1, BLACK);
+	fb = scr_fb;
+	clip = old;
+	ptr_hide_r(r);
+	band_put(buf, r);
+	free(buf);
+}
+
+static void vol_show(void)
+{
+	struct rect r = vol_rect();
+	int y;
+
+	if (open_menu >= 0)
+		close_menu();
+	ptr_hide_r(r);
+	vol_bx = r.x0 >> 3;
+	vol_bw = ((r.x1 + 7) >> 3) - vol_bx;
+	vol_under = malloc(vol_bw * (r.y1 - r.y0));
+	if (vol_under)
+		for (y = r.y0; y < r.y1; y++)
+			memcpy(vol_under + (y - r.y0) * vol_bw, fb + y * STRIDE + vol_bx, vol_bw);
+	vol_open = 1;
+	vol_down = 1;
+	vol_drag = vol_sticky = vol_moved = 0;
+	vol_icon_now();
+	vol_draw();
+}
+
+static void vol_hide(void)
+{
+	struct rect r = vol_rect();
+	int y;
+
+	ptr_hide_r(r);
+	vol_open = vol_down = vol_drag = 0;
+	if (vol_under) {
+		for (y = r.y0; y < r.y1; y++)
+			memcpy(fb + y * STRIDE + vol_bx, vol_under + (y - r.y0) * vol_bw, vol_bw);
+		free(vol_under);
+		vol_under = NULL;
+	} else
+		repaint(r);
+	vol_icon_now();
+	if (vol_moved && st_win)	/* (Settings, its volume as now) */
+		win_redraw(st_win);
+	if (!r_empty(rep_pend)) {	/* (what changed while it was up) */
+		r = rep_pend;
+		rep_pend = R(0, 0, 0, 0);
+		repaint(r);
+	}
+}
+
+/* the pointer at y: the volume there */
+static void vol_at(int y)
+{
+	int v = 7 - (y - VP_KY(7) + 5) / 10;
+
+	if (y < VP_KY(7) - 5)
+		v = 7;
+	v = v < 0 ? 0 : v > 7 ? 7 : v;
+	if (v == snd_vol)
+		return;
+	snd_set_vol(v);
+	vol_moved = 1;
+	vol_icon_now();
+	vol_draw();
+}
+#endif
+
+/* the alert sound (an app's nug_beep too) */
 static void sys_beep(void)
 {
-#if defined(MACPLUS) && defined(NT_MORE)
-	static int fd = -2;
+#ifdef SND_PANEL
 	static long long at;
 
 	if (now_ms() - at < 250)
 		return;
 	at = now_ms();
-	if (fd == -2)
-		fd = open("/proc/macplus_beep", O_WRONLY);
-	if (fd >= 0)
-		write(fd, "1", 1);
+	alert_play(snd_alert);
 #endif
 }
 
@@ -13156,6 +13443,16 @@ static void prefs_more(const char *b)
 			nt_jump = p[10] == '1';
 		}
 	}
+#ifdef SND_PANEL
+	{
+		const char *p = strstr(b, "sound=");	/* the volume, the alert sound */
+
+		if (p && p[6] >= '0' && p[6] <= '7' && p[7] >= '0' && p[7] < '0' + NALERT) {
+			snd_alert = p[7] - '0';
+			snd_set_vol(p[6] - '0');
+		}
+	}
+#endif
 
 	for (i = 0; i < 2; i++) {
 		char k[8] = "name0=", *p;
@@ -13252,6 +13549,12 @@ static int prefs_text(char *b)
 	*q++ = '0' + nt_under;
 	*q++ = '0' + nt_jump;
 	*q++ = '\n';
+#ifdef SND_PANEL
+	q = put_str(q, "sound=");	/* the volume, the alert sound */
+	*q++ = '0' + snd_vol;
+	*q++ = '0' + snd_alert;
+	*q++ = '\n';
+#endif
 	for (i = 0; i < 2; i++) {
 		char k[8] = "name0=";
 
@@ -13430,7 +13733,16 @@ static void desk_save(struct appc *c, const u8 *pat)
  * chip keeps local time, and so does Nugget Linux (no time zones).
  */
 #define ST_W	340
+#ifdef SND_PANEL
+#define ST_H	196		/* (and the sound's two rows) */
+#define ROW3	100		/* the volume */
+#define ROW4	128		/* the alert sound */
+#define SX	84		/* the sound rows' controls (past "Volume:") */
+#define VX	(SX + 40)	/* the volume's bars */
+#define AW	110		/* the alert sound's box */
+#else
 #define ST_H	140
+#endif
 #define ROW1	16
 #define ROW2	42
 #define PX	66
@@ -13557,6 +13869,25 @@ static void st_draw(struct win *w, struct rect r)
 		}
 	}
 	text(x0 + 12, y0 + 74, s->msg, BLACK);
+#ifdef SND_PANEL
+	/* the volume: Off, and seven bars rising, those up to it black */
+	text(x0 + 12, y0 + ROW3, "Volume:", BLACK);
+	fill(x0 + SX - 2, y0 + ROW3 - 2, x0 + SX + 28, y0 + ROW3 + font_h + 2, snd_vol ? WHITE : BLACK);
+	rect(x0 + SX - 2, y0 + ROW3 - 2, 30, font_h + 4, BLACK);
+	text(x0 + SX + 13 - str_w("Off") / 2, y0 + ROW3, "Off", snd_vol ? BLACK : WHITE);
+	for (i = 1; i <= 7; i++) {
+		int bx = x0 + VX + (i - 1) * 20, bh = 4 + i * 2, by = y0 + ROW3 + font_h + 1 - bh;
+
+		fill(bx, by, bx + 14, by + bh, i <= snd_vol ? BLACK : WHITE);
+		rect(bx, by, 14, bh, BLACK);
+	}
+	/* the alert sound: its name in a box, a click the next one */
+	text(x0 + 12, y0 + ROW4, "Alert:", BLACK);
+	fill(x0 + SX - 2, y0 + ROW4 - 3, x0 + SX - 2 + AW, y0 + ROW4 + font_h + 3, WHITE);
+	rect(x0 + SX - 2, y0 + ROW4 - 3, AW, font_h + 6, BLACK);
+	text(x0 + SX + 6, y0 + ROW4, alert_names[snd_alert], BLACK);
+	text(x0 + SX - 2 + AW + 8, y0 + ROW4, "(click: the next)", BLACK);
+#endif
 	for (i = 0; i < NB; i++) {
 		int x = x0 + st_bx[i], y = y0 + SBTN_Y;
 
@@ -13741,6 +14072,24 @@ static void st_click(struct win *w, int x, int y, int dbl)
 	}
 	s->last_row = row;
 	s->last_click = now_ms();
+#ifdef SND_PANEL
+	if (st_in(x, y, SX - 2, ROW3 - 4, 30, font_h + 8) || st_in(x, y, VX - 3, ROW3 - 4, 7 * 20, font_h + 8)) {
+		int v = x < VX - 3 ? 0 : (x - VX + 3) / 20 + 1;	/* the volume: Off, or a bar */
+
+		snd_set_vol(v > 7 ? 7 : v);
+		vol_tick();
+		prefs_save();
+		win_redraw(w);
+		return;
+	}
+	if (st_in(x, y, SX - 2, ROW4 - 3, AW, font_h + 6)) {
+		snd_alert = (snd_alert + 1) % NALERT;	/* the next sound, heard */
+		alert_play(snd_alert);
+		prefs_save();
+		win_redraw(w);
+		return;
+	}
+#endif
 	for (i = 0; i < NB; i++)
 		if (st_in(x, y, st_bx[i], SBTN_Y, SBTN_W, SBTN_H))
 			s->held = i;
@@ -15197,15 +15546,20 @@ static void aw_draw(struct win *w, struct rect r)
 	}
 	if (b0 == b1)
 		m0 &= m1;
-	for (y = r.y0; y < r.y1; y++) {
-		const u8 *s = a->pic + (y - w->y) * a->pstride;
-		u8 *d = fb + y * STRIDE + (w->x >> 3);
+	{
+		/* (a row's middle copied whole, not a byte at a time: an app's
+		 * window scrolled, the most of the desktop's time) */
+		const u8 *s = a->pic + (r.y0 - w->y) * a->pstride;
+		u8 *d = fb + r.y0 * STRIDE + (w->x >> 3);
 
-		d[b0] = (d[b0] & ~m0) | (s[b0] & m0);
-		if (b0 != b1) {
-			for (b = b0 + 1; b < b1; b++)
-				d[b] = s[b];
-			d[b1] = (d[b1] & ~m1) | (s[b1] & m1);
+		(void)b;
+		for (y = r.y0; y < r.y1; y++, s += a->pstride, d += STRIDE) {
+			d[b0] = (d[b0] & ~m0) | (s[b0] & m0);
+			if (b0 != b1) {
+				if (b1 - b0 > 1)
+					memcpy(d + b0 + 1, s + b0 + 1, b1 - b0 - 1);
+				d[b1] = (d[b1] & ~m1) | (s[b1] & m1);
+			}
 		}
 	}
 }
@@ -15651,7 +16005,9 @@ static int app_key(int ch)
 	return 0;
 }
 
-/* the application menu: About, Minimize, Quit -- the app's in front, or
+static struct win *app_menu_win(void);
+
+/* the application menu: About, Maximize, Minimize, Quit -- the app's in front, or
  * the terminals' (no Command-keys there: Command is the shell's Control) */
 static void switch_menu(void)
 {
@@ -15662,6 +16018,13 @@ static void switch_menu(void)
 	strncat(l, name, sizeof(l) - 10);
 	strcat(l, "...");
 	add_mitem(l, A_APPSW, 0xfd, 1);
+	add_mitem("", A_NONE, 0, 0);		/* (a line under About) */
+	{
+		struct win *w = app_menu_win();
+
+		add_mitem(w && w->zoomed ? "Restore Size" : "Maximize", A_APPSW, 0xfb,
+			  w && (w->flags & (WF_GROW | WF_OWNGROW)));
+	}
 	add_mitem("Minimize", A_APPSW, 0xfc, 1);
 	if (bar_app)
 		mitems[menu_n - 1].key = 'M';
@@ -15671,6 +16034,47 @@ static void switch_menu(void)
 	add_mitem(l, A_APPSW, 0xfe, 1);
 	if (bar_app)
 		mitems[menu_n - 1].key = 'Q';
+}
+
+/* the window the application menu's Minimize and Maximize are for */
+static struct win *app_menu_win(void)
+{
+	struct win *w;
+
+	if (bar_bops)
+		return front_builtin();
+	if (bar_app)
+		return app_top(bar_app, 0);
+	return (w = front()) && w->ops == &term_ops ? w : NULL;
+}
+
+/*
+ * A window that can be resized: as big as the screen below the menu bar
+ * (its sides' frame just off the screen, as the Mac's zoom), or,
+ * maximized already, back where and as it was.
+ */
+static void maximize(struct win *w)
+{
+	struct rect was;
+
+	if (!w || w->tile || !(w->flags & (WF_GROW | WF_OWNGROW)))
+		return;
+	was = w_outer(w);
+	if (w->zoomed) {
+		w->x = w->zx, w->y = w->zy, w->w = w->zw, w->h = w->zh;
+		w->zoomed = 0;
+	} else {
+		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
+		w->x = 0;
+		w->y = MBH + TOP;
+		w->w = SW;
+		w->h = SH - w->y - grow_h(w) - 1;
+		w->zoomed = 1;
+	}
+	if (w->ops->resized)
+		w->ops->resized(w);
+	repaint(w_outer(w));
+	repaint_minus(was, w_outer(w));
 }
 
 /* c's window in front, minimized */
@@ -15718,6 +16122,8 @@ static void app_switch(int i)
 			alert(m, "OK", NULL, NULL);
 		} else if (i == 0xfc && f)
 			minimize(f);
+		else if (i == 0xfb)
+			maximize(f);
 		else if (i == 0xfe)	/* (each of its windows: an editor asks first) */
 			for (k = nwins - 1; k >= 0; k--)
 				if (k < nwins && wins[k]->ops == bar_bops)
@@ -15733,6 +16139,8 @@ static void app_switch(int i)
 				 bar_app->name, strlen(bar_app->name));
 		} else
 			term_about();
+	} else if (i == 0xfb) {		/* Maximize, or back */
+		maximize(app_menu_win());
 	} else if (i == 0xfc) {		/* Minimize */
 		if (bar_app)
 			app_minimize(bar_app);
@@ -16209,6 +16617,10 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 			o = w_outer(wins[i]);
 		} else if (open_menu >= 0)
 			o = menu_rect();
+#ifdef SND_PANEL
+		else if (vol_open && i == nwins)
+			o = vol_rect();
+#endif
 		else
 			break;
 		for (j = 0; j < n; j++) {
@@ -16254,11 +16666,16 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 	if (!a->pic) {
 		n = quiet() ? -1 : aw_visible(w, part, 16);
+#ifndef APPDISK	/* (the shell disk: no app of several windows, the whole asked for) */
+		if (n < 0 || (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w))))) {
+#else
 		if (n < 0) {
+#endif
 			/* (a menu, a window being moved: drawn again later, by the app) */
 			aw_expose(a, R(0, 0, w->w, w->h));
 			return;
 		}
+#ifdef APPDISK
 		if (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w)))) {
 			/*
 			 * Partly covered: each part that shows scrolled in itself,
@@ -16300,6 +16717,7 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 			clip = oc;
 			return;
 		}
+#endif
 		drawing_for = w;
 		for (i = 0; i < n; i++) {
 			clip = part[i];
@@ -16584,12 +17002,23 @@ static void app_read(struct appc *c)
 	c->reading--;
 }
 
+/* more to read on fd, now */
+static int fd_ready(int fd)
+{
+	struct pollfd q = { fd, POLLIN, 0 };
+
+	return poll(&q, 1, 0) > 0 && (q.revents & POLLIN);
+}
+
 static void app_read_(struct appc *c)
 {
-	int n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n), i, p;
-	u8 *m = (u8 *)c->buf;
+	int n, i, p, more = 0;
+	u8 *m;
 	struct rect bb;
 
+again:
+	n = read(c->in, (u8 *)c->buf + c->n, NP_MAX - c->n);
+	m = (u8 *)c->buf;
 	if (n <= 0) {
 		if (n < 0 && errno == EAGAIN)
 			return;
@@ -16631,8 +17060,12 @@ static void app_read_(struct appc *c)
 		if (left < 4 || left < len)
 			break;
 		if (m[2] == NP_BITS && ((unsigned long)m & 1)) {
-			static u16 even[NP_MAX / 2];
+			static u16 *even;	/* (from the heap: not in the 32 KB block) */
 
+			if (!even && !(even = malloc(NP_MAX))) {
+				p += len;
+				continue;
+			}
 			memcpy(even, m, len);
 			m = (u8 *)even;
 		}
@@ -16781,6 +17214,16 @@ static void app_read_(struct appc *c)
 	if (p) {
 		memmove(c->buf, (u8 *)c->buf + p, c->n - p);
 		c->n -= p;
+	}
+	/*
+	 * More already sent: read it before what's changed goes on the screen
+	 * (a scroll and the rows after it are some 16 KB, 2 KB a read: shown
+	 * a read at a time, the scroll was seen before its rows, and the area
+	 * put on the screen eight times).
+	 */
+	if (more < 16 && fd_ready(c->in)) {
+		more++;
+		goto again;
 	}
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
@@ -17884,6 +18327,20 @@ static void mouse_down(void)
 	}
 #endif
 
+#ifdef SND_PANEL
+	if (vol_open) {			/* in the slider: set; elsewhere: it goes */
+		if (r_in(vol_rect(), mx, my)) {
+			vol_down = vol_drag = 1;
+			vol_at(my);
+		} else
+			vol_hide();
+		return;
+	}
+	if (!m && my < MBH && mx >= VOL_X - 3 && mx < VOL_X + 19) {
+		vol_show();
+		return;
+	}
+#endif
 #ifdef EDITOR
 	if (!m && my < MBH && mx >= TRAY_X - 2 && mx < TRAY_X + TRAY_W + 2) {
 		network();
@@ -17985,6 +18442,7 @@ static void mouse_down(void)
 	for (i = 0; i < nwins; i++)		/* a tile: held, inverted */
 		if (wins[i]->tile && r_in(tile_rect(wins[i]->tile - 1), mx, my)) {
 			tile_held = wins[i]->tile;
+			tile_px = mx, tile_py = my, tile_drag = 0;
 			repaint(tile_rect(tile_held - 1));
 			return;
 		}
@@ -17997,6 +18455,15 @@ static void mouse_down(void)
 
 static void mouse_moved(void)
 {
+#ifdef SND_PANEL
+	if (vol_open) {
+		if (vol_down && (vol_drag || r_in(vol_rect(), mx, my))) {
+			vol_drag = 1;
+			vol_at(my);
+		}
+		return;
+	}
+#endif
 	if (open_menu >= 0) {
 		int t = open_title_at(mx, my), it;
 
@@ -18069,11 +18536,32 @@ static void mouse_moved(void)
 			outline(drag_x, drag_y, size_w, size_h);
 		}
 	}
+#ifdef FINDER
+	else if (tile_held)
+		tile_moved();
+#endif
 }
 
 static void mouse_up(void)
 {
 	int i;
+
+#ifdef SND_PANEL
+	if (vol_open) {
+		vol_down = 0;
+		if (vol_drag) {
+			vol_drag = 0;
+			vol_tick();
+			prefs_save();
+			if (!vol_sticky)
+				vol_hide();
+		} else if (!vol_sticky && my < MBH && mx >= VOL_X - 3 && mx < VOL_X + 19)
+			vol_sticky = 1;		/* clicked: stays for a click */
+		else if (!vol_sticky)
+			vol_hide();
+		return;
+	}
+#endif
 
 	if (open_menu >= 0) {
 		int it = mitem_at(mx, my);
@@ -18119,6 +18607,7 @@ static void mouse_up(void)
 		nw = max(nw, w->minw);
 		nh = max(nh, w->minh);
 		if (nw != w->w || nh != w->h) {
+			w->zoomed = 0;		/* (sized by hand: not maximized now) */
 			w->w = nw;
 			w->h = nh;
 			if (w->ops->resized)
@@ -18141,6 +18630,10 @@ static void mouse_up(void)
 		}
 	} else if (drag.active) {
 		drag_up();
+#ifdef FINDER
+	} else if (tile_held && tile_drag) {
+		tile_drop();
+#endif
 	} else if (tile_held) {
 		for (i = 0; i < nwins && wins[i]->tile != tile_held; i++)
 			;

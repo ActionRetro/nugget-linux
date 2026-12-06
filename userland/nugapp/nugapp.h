@@ -200,6 +200,29 @@ int nug_queued(void);
 void nug_capture(int win, int on);
 int nug_captured(int win);	/* 1: the mouse is read here now */
 
+/*
+ * Sound: one voice, the Plus's (with the networking set; on the Lisa, and
+ * the single disk, nothing plays). Notes are queued and played in turn
+ * while the app goes on; nothing waits. The volume is the Settings
+ * panel's (none: nothing plays).
+ */
+struct nug_note {
+	unsigned short hz, hz2;	/* from, to (a glide; hz2 0: as hz); hz 0: a rest */
+	unsigned short ms;
+	unsigned char vol;	/* 1-255 */
+	unsigned char flags;	/* NUG_FADE: fades as it plays (a pluck) */
+};
+#define NUG_FADE	1
+void nug_tone(int hz, int ms);			/* a note, held */
+void nug_glide(int hz, int hz2, int ms);	/* from one pitch to another */
+void nug_notes(const struct nug_note *n, int count);
+/* a tune: "T140 V6 C5/8 E5/8 G5/4. R/8 C6/2" -- T tempo (a quarter note's
+ * beats a minute), V loudness 1-9, notes A-G (# or b), an octave 0-8 (4:
+ * middle C's), /length (1, 2, 4, 8, 16), . dotted; R a rest. A note's
+ * octave and length last till changed. Each note plucked (it fades). */
+void nug_play(const char *tune);
+void nug_sound_stop(void);			/* what's playing and queued: stopped */
+
 /* the keys held that change others (the Lisa's console says), as bits:
  * Shift, Command, and the two Options apart (a game's keys to hold) */
 #define NUG_MOD_SHIFT	1

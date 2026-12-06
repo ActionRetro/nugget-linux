@@ -248,6 +248,11 @@ static void game_over(void)
 	int p;
 
 	playing = 0;
+	if (legs)		/* (made it: a rising arpeggio) */
+		nug_play(legs == 2 ? "T180 V6 C5/16 E5/16 G5/16 C6/8 E6/16 G6/4"
+				   : "T180 V5 C5/16 E5/16 G5/16 C6/4");
+	else			/* (blown up: a short falling phrase, after the thud) */
+		nug_play("T120 V5 R/8 E4/8 C4/8 A3/4");
 	if (legs == 2)
 		won2++;
 	else if (legs == 1)
@@ -265,6 +270,15 @@ static void game_over(void)
 
 static int quit_now, redraw;
 
+/* ---- sounds (one pluck each; nothing waits) ---- */
+
+static void pluck(int hz, int hz2, int ms, int vol)
+{
+	struct nug_note n = { hz, hz2, ms, vol, NUG_FADE };
+
+	nug_notes(&n, 1);
+}
+
 /* a mine gone off: flashed, then gone (what comes meanwhile: a close
  * kept, an expose drawn after, the rest dropped) */
 static void explode(int pos)
@@ -272,7 +286,9 @@ static void explode(int pos)
 	int x0, y0, i;
 	struct nug_event e;
 
-	nug_beep();
+	/* (a low falling thud, softening as it goes) */
+	nug_sound_stop();
+	pluck(400, 80, 420, 170);
 	cell_box(pos, &x0, &y0);
 	for (i = 0; i < 4; i++) {
 		disc(x0 + 2, y0 + 1, x0 + cw - 1, y0 + ch, NUG_INVERT);
@@ -288,7 +304,7 @@ static void explode(int pos)
 
 static void step(int pos)
 {
-	int i, n = 0;
+	int i, n = 0, boom = 0;
 
 	if (!playing || (cell[pos] & (C_EDGE | C_OLD | C_MARK)))
 		return;
@@ -300,6 +316,7 @@ static void step(int pos)
 	steps++;
 	if (cell[pos] & C_MINE) {	/* a leg gone, and the mine */
 		legs--;
+		boom = 1;
 		cell[pos] &= ~C_MINE;
 		explode(pos);
 		for (i = 0; i < 8; i++)
@@ -310,6 +327,8 @@ static void step(int pos)
 	}
 	cell[pos] |= C_OLD;
 	count[pos] = mines_next(pos);
+	if (!boom && pos != POS(SIZE, SIZE))	/* (a soft tick; brighter, none near) */
+		pluck(count[pos] ? 900 : 1300, 0, count[pos] ? 18 : 35, count[pos] ? 110 : 130);
 	draw_cell(pos);
 	if (legs <= 0 || pos == POS(SIZE, SIZE))
 		game_over();
@@ -322,6 +341,8 @@ static void mark(int pos)
 	if (!playing || (cell[pos] & (C_EDGE | C_OLD)))
 		return;
 	cell[pos] ^= C_MARK;
+	/* (a click up for a mark, down for one taken off) */
+	pluck(cell[pos] & C_MARK ? 1500 : 1000, 0, 15, 110);
 	draw_cell(pos);
 }
 

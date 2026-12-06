@@ -245,6 +245,41 @@ static void launch(void)
 	vy = -(speed() * (tall ? 2 : 3)) / 3;	/* (the Lisa's tall pixels: fewer) */
 }
 
+/* ---- sound ---- */
+
+/* (an event's blip wanted this frame: the most important one played, once
+ * the frame's steps are done -- several bricks or bounces a frame: one) */
+static int snd_hz, snd_ms, snd_vol, snd_pri;
+static long snd_t;
+
+static void sfx(int pri, int hz, int ms, int vol)
+{
+	if (pri > snd_pri)
+		snd_hz = hz, snd_ms = ms, snd_vol = vol, snd_pri = pri;
+}
+
+static void sfx_flush(long t)
+{
+	struct nug_note n;
+
+	if (!snd_pri)
+		return;
+	if (t - snd_t >= 30 || t < snd_t) {	/* (at most one each 30 ms: none queue up) */
+		n.hz = snd_hz, n.hz2 = 0, n.ms = snd_ms;
+		n.vol = snd_vol, n.flags = NUG_FADE;
+		nug_notes(&n, 1);
+		snd_t = t;
+	}
+	snd_pri = 0;
+}
+
+static void jingle(const char *tune)	/* (whatever's playing cut off) */
+{
+	snd_pri = 0;
+	nug_sound_stop();
+	nug_play(tune);
+}
+
 static void new_game(void)
 {
 	score = 0;
@@ -258,12 +293,19 @@ static void new_game(void)
 
 static void lose_ball(void)
 {
-	nug_beep();
+	/* (a ball gone: a soft fall, not a buzz) */
+	static const struct nug_note gone = { 620, 310, 280, 140, NUG_FADE };
+
 	lives--;
 	if (lives <= 0) {
 		over = 1;
 		if (score > best)
 			best = score;
+		jingle("T150 V5 G5/8 E5/8 C5/8 G4/4");
+	} else {
+		snd_pri = 0;
+		nug_sound_stop();
+		nug_notes(&gone, 1);
 	}
 	serve();
 	draw_status();
@@ -313,8 +355,10 @@ static void hit_brick(int r, int c)
 	score += (ROWS - r) * 10;
 	draw_brick(r, c);
 	status_due = 1;
+	sfx(3, 660 + (ROWS - 1 - r) * 130, 40, 140);	/* (higher rows higher) */
 	if (!left_n) {			/* a new wall, a faster ball */
 		level++;
+		jingle("T180 V6 C5/16 E5/16 G5/16 C6/8");
 		new_wall();
 		/* (the ball off first: its erasing, after, would leave a hole
 		 * in the new wall) */
@@ -346,13 +390,16 @@ static int step(void)			/* 1: off the paddle (the frame ends there) */
 	if (x < fx) {
 		nx = (long)fx << 8;
 		vx = -vx;
+		sfx(1, 1200, 15, 70);	/* (a wall: a quiet tick) */
 	} else if (x + ballw > fx + fw) {
 		nx = (long)(fx + fw - ballw) << 8;
 		vx = -vx;
+		sfx(1, 1200, 15, 70);
 	}
 	if (y < fy) {
 		ny = (long)fy << 8;
 		vy = -vy;
+		sfx(1, 1200, 15, 70);
 	}
 	/* the paddle: bounced up, the angle from where it hit */
 	if (vy > 0 && y + ballh >= py && y + ballh <= py + ph + 2 &&
@@ -366,6 +413,7 @@ static int step(void)			/* 1: off the paddle (the frame ends there) */
 		vy = -(s * (tall ? 2 : 3)) / 3;
 		ny = (long)(py - ballh) << 8;	/* (touching it) */
 		bx = nx, by = ny;
+		sfx(2, 560 + (off < 0 ? -off : off) / 8, 45, 160);	/* (the edges a little higher) */
 		return 1;
 	}
 	/* the bricks: the corners of the ball where it's going (only near
@@ -588,6 +636,7 @@ int main(void)
 							draw_status();
 						}
 					} else if (c == 'n' || c == 'N') {
+						nug_sound_stop();
 						new_game();
 						draw_all();
 					} else if (c == 'a' || c == 'A') {
@@ -683,6 +732,7 @@ int main(void)
 				}
 			carry = n;
 		}
+		sfx_flush(t);
 		last = t;
 		if (demo && running)		/* (the paddle under the ball) */
 			paddle_to((bx >> 8) + ballw / 2 + (vx > 0 ? 6 : -6));

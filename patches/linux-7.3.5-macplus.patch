@@ -4173,11 +4173,13 @@ index 000000000..404d45c41
 +#endif
 diff --git a/arch/m68k/68000/macplus/Makefile b/arch/m68k/68000/macplus/Makefile
 new file mode 100644
-index 000000000..23c03574c
+index 000000000..16ff4ba20
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/Makefile
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,11 @@
 +obj-y += config.o ints.o early.o fault.o
++# (sound: the networking kernels; the single disk has no room)
++obj-$(CONFIG_NET) += sound.o
 +obj-$(CONFIG_INPUT) += keyboard.o
 +obj-$(CONFIG_MACPLUS_FLOPPY) += floppy.o iwm.o
 +obj-$(CONFIG_MACPLUS_MOUSE) += mouse.o
@@ -4188,10 +4190,10 @@ index 000000000..23c03574c
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..0cdeecc71
+index 000000000..10c98344c
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,540 @@
+@@ -0,0 +1,499 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4302,6 +4304,12 @@ index 000000000..0cdeecc71
 +
 +	if (!ifr)
 +		return IRQ_NONE;
++#ifdef CONFIG_NET
++	/* (the sound, before anything: at the blank the hardware's playing
++	 * the buffer's last words, and they're rewritten as it gets to them) */
++	if (ifr & VIA_INT_CA1)
++		macplus_sound_vbl();
++#endif
 +
 +	if (ifr & VIA_INT_T1) {
 +		(void)VIA_T1CL;			/* reading T1C-L clears the flag */
@@ -4323,6 +4331,10 @@ index 000000000..0cdeecc71
 +	}
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
++#ifdef CONFIG_NET
++	if (ifr & VIA_INT_CA1)
++		macplus_sound_vbl_end();	/* (the sound's first words, the next frame's) */
++#endif
 +	/* Anything else that got enabled by accident: clear and ignore. */
 +	if (ifr & ~(VIA_INT_T1 | VIA_INT_T2 | VIA_INT_SR | VIA_INT_CA1))
 +		VIA_IFR = ifr & ~(VIA_INT_T1 | VIA_INT_T2 | VIA_INT_SR | VIA_INT_CA1);
@@ -4504,54 +4516,6 @@ index 000000000..0cdeecc71
 +	.proc_write = rtc_proc_write,
 +};
 +
-+#ifdef CONFIG_NET	/* (the desktop set's kernel: the single disk has no room) */
-+/*
-+ * A beep (/proc/macplus_beep, written: NugTerm's bell). The Plus plays its
-+ * sound buffer, 370 words at the top of RAM, a word each scan line (22 kHz):
-+ * each word's high byte the sound, its low byte the 400K drive's motor
-+ * speed (left as it is). A square wave of 37 samples, 601 Hz, fits the
-+ * buffer a whole number of times; VIA PB7 low turns the sound on, PA0-2 is
-+ * the volume, PA3 high picks this (the main) buffer.
-+ */
-+#define SND_BUF		((volatile u8 *)(0x400000 - 0x300))
-+#define SND_WORDS	370
-+#define VIA_PB_SNDOFF	0x80
-+
-+static void snd_fill(int tone)
-+{
-+	int i;
-+
-+	for (i = 0; i < SND_WORDS; i++)
-+		SND_BUF[2 * i] = !tone ? 0x80 : i % 37 < 18 ? 0xb0 : 0x50;
-+}
-+
-+static void snd_off(struct timer_list *t)
-+{
-+	VIA_ORB |= VIA_PB_SNDOFF;
-+	snd_fill(0);
-+}
-+static DEFINE_TIMER(snd_timer, snd_off);
-+
-+static ssize_t beep_proc_write(struct file *f, const char __user *buf, size_t n,
-+			       loff_t *pos)
-+{
-+	unsigned long flags;
-+
-+	snd_fill(1);
-+	local_irq_save(flags);
-+	VIA_ORA = (VIA_ORA & ~0x07) | 0x08 | 4;		/* main buffer, volume 4 */
-+	VIA_DDRA |= 0x0f;
-+	VIA_DDRB |= VIA_PB_SNDOFF;
-+	VIA_ORB &= ~VIA_PB_SNDOFF;
-+	local_irq_restore(flags);
-+	mod_timer(&snd_timer, jiffies + HZ / 6 + 1);
-+	return n;
-+}
-+
-+static const struct proc_ops beep_proc_ops = {
-+	.proc_write = beep_proc_write,
-+};
-+#endif
 +
 +/* The system time from the clock chip, once at boot. */
 +static int __init macplus_rtc_init(void)
@@ -4570,9 +4534,6 @@ index 000000000..0cdeecc71
 +		last = secs;
 +	}
 +	proc_create("macplus_rtc", 0600, NULL, &rtc_proc_ops);
-+#ifdef CONFIG_NET
-+	proc_create("macplus_beep", 0200, NULL, &beep_proc_ops);
-+#endif
 +	if (secs < RTC_OFFSET) {
 +		pr_info("macplus: clock chip not set\n");
 +		return 0;
@@ -10115,6 +10076,297 @@ index 000000000..fa946aacb
 +		return r;
 +	return mac_scsi_phases(cdb, clen, buf, len, out, got);
 +}
+diff --git a/arch/m68k/68000/macplus/sound.c b/arch/m68k/68000/macplus/sound.c
+new file mode 100644
+index 000000000..36976016d
+--- /dev/null
++++ b/arch/m68k/68000/macplus/sound.c
+@@ -0,0 +1,285 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Sound for the Mac Plus (the networking kernels: the single disk has no
++ * room): one voice, a queue of notes, each a square wave from one pitch to
++ * another (a glide, for chirps and zaps), fading as it plays if asked (a
++ * pluck: a plain square wave is harsh).
++ *
++ * The Plus plays its sound buffer, 370 words at the top of RAM, a word each
++ * scan line, all of it each frame (60.15 a second, 22,255 samples): each
++ * word's high byte the sound, its low byte the 400K drive's motor speed
++ * (never touched here). A tone whose waves fit the buffer a whole number of
++ * times could be left to repeat, but those are 60 Hz apart; any pitch
++ * needs the buffer filled again each frame, the wave carried on from where
++ * it was -- done at the vertical blank (below), some 2 ms a frame, only
++ * while a note plays. VIA PB7 low turns the sound on, PA0-2 is the volume, PA3 high
++ * picks this (the main) buffer.
++ *
++ * /dev/sound, written: notes (struct macplus_note), queued, played in
++ * turn; a note of hz 0xffff stops all (what's playing and what's queued).
++ * /proc/macplus_volume: the volume, 0 (none) to 7. /proc/macplus_beep,
++ * written: a short beep.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++#include <linux/delay.h>
++#include <asm/macplus.h>
++
++#define SND_BUF		((volatile u8 *)(0x400000 - 0x300))
++#define SND_WORDS	370
++#define SND_RATE	22255		/* samples a second */
++#define VIA_PB_SNDOFF	0x80
++#define QLEN		64
++
++struct macplus_note {
++	u16 hz, hz2;		/* from, to (0: a rest; hz2 0: as hz) */
++	u16 ms;
++	u8 vol;			/* 1-255, of the loudest */
++	u8 flags;		/* 1: fades */
++};
++
++static struct macplus_note q[QLEN];
++static int qh, qt;			/* the queue: from qh to qt */
++static int playing;
++static int volume = 5;			/* 0 (none) to 7 */
++
++/* the note playing */
++static u32 phase, step, step_to;	/* 16.16 of a wave a sample */
++static int frames, frame, amp, fade;
++
++static u32 step_of(unsigned int hz)
++{
++	if (hz > 20000)			/* (in 32 bits: no 64-bit divide here) */
++		hz = 20000;
++	return ((u32)hz << 16) / SND_RATE;
++}
++
++static void snd_silent(void)
++{
++	volatile u8 *p = SND_BUF;
++	int i;
++
++	for (i = 0; i < SND_WORDS; i++, p += 2)
++		*p = 0x80;
++}
++
++/* (interrupts off) */
++static int head_due;
++
++static void snd_stop(void)
++{
++	head_due = 0;
++	VIA_ORB |= VIA_PB_SNDOFF;
++	snd_silent();
++	playing = 0;
++	frames = frame = 0;
++}
++
++static int next_note(void)
++{
++	struct macplus_note *n;
++
++	if (qh == qt)
++		return 0;
++	n = &q[qh];
++	qh = (qh + 1) % QLEN;
++	frames = (n->ms * 6 + 50) / 100;	/* (60 a second) */
++	if (frames < 1)
++		frames = 1;
++	frame = 0;
++	step = step_of(n->hz);
++	step_to = n->hz2 ? step_of(n->hz2) : step;
++	amp = 2 + (n->vol * 118) / 255;	/* (of 127 either side of the middle) */
++	fade = n->flags & 1;
++	return 1;
++}
++
++/*
++ * At the vertical blank, the next 370 samples, in two parts. Its first line
++ * plays the buffer's first word (MAME's mac128.cpp; Mac OS fills it then
++ * too), but the interrupt comes late now and then (by as much as a
++ * millisecond and a half, when the timer tick's handled first: the first
++ * words were played before they were filled, a click, a buzz). So first the words from SND_HEAD on, this
++ * frame's rest, well ahead of what's being played; then, at the end of the
++ * interrupt and a little after, once the first SND_HEAD words have surely
++ * been played, those, with the next frame's start. One wave, in the order
++ * played, whenever the interrupt comes (up to 2.1 ms late).
++ */
++#define SND_HEAD	48		/* (2.1 ms: late by the timer tick's handling, as much as 1.5) */
++
++static u32 head_ph, head_st;
++static unsigned int head_hi, head_lo;
++
++void macplus_sound_vbl(void)
++{
++	volatile u8 *p;
++	unsigned int hi, lo, i;
++	u32 ph, st;
++	int a;
++
++	head_due = 0;
++	if (!playing)
++		return;
++	if (frame >= frames && !next_note()) {
++		snd_stop();
++		return;
++	}
++	/* the pitch along its glide, the loudness along its fade */
++	st = step;
++	if (step_to != step && frames > 1)
++		st = step + (s32)(step_to - step) * frame / (frames - 1);
++	a = fade ? amp - amp * 3 * frame / (4 * frames) : amp;
++	frame++;
++	if (!st) {
++		snd_silent();
++		return;
++	}
++	hi = 0x80 + a;
++	lo = 0x80 - a;
++	ph = phase;
++	p = SND_BUF + 2 * SND_HEAD;
++	for (i = SND_HEAD; i < SND_WORDS; i++, p += 2) {
++		*p = ph & 0x8000 ? lo : hi;
++		ph += st;
++	}
++	head_ph = ph, head_st = st, head_hi = hi, head_lo = lo;
++	head_due = 1;
++}
++
++/* the end of the blank's interrupt: the first words, the next frame's */
++void macplus_sound_vbl_end(void)
++{
++	volatile u8 *p = SND_BUF;
++	unsigned int i;
++	u32 ph;
++
++	if (!head_due)
++		return;
++	head_due = 0;
++	udelay(1000);		/* (with the rest of it: past SND_HEAD's 2.1 ms) */
++	ph = head_ph;
++	for (i = 0; i < SND_HEAD; i++, p += 2) {
++		*p = ph & 0x8000 ? head_lo : head_hi;
++		ph += head_st;
++	}
++	phase = ph;
++}
++
++static void snd_start(void)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	if (!playing && volume) {
++		VIA_ORA = (VIA_ORA & ~0x07) | 0x08 | volume;	/* main buffer, its volume */
++		VIA_DDRA |= 0x0f;
++		VIA_DDRB |= VIA_PB_SNDOFF;
++		VIA_ORB &= ~VIA_PB_SNDOFF;
++		playing = 1;
++		frames = frame = 0;
++	}
++	local_irq_restore(flags);
++}
++
++static void snd_queue(const struct macplus_note *n)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	if (n->hz == 0xffff) {		/* stop all */
++		qh = qt;
++		if (playing)
++			snd_stop();
++	} else if ((qt + 1) % QLEN != qh && volume) {
++		q[qt] = *n;
++		qt = (qt + 1) % QLEN;
++	}
++	local_irq_restore(flags);
++}
++
++static ssize_t snd_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	struct macplus_note note;
++	size_t done = 0;
++
++	while (n - done >= sizeof(note)) {
++		if (copy_from_user(&note, buf + done, sizeof(note)))
++			return done ? done : -EFAULT;
++		snd_queue(&note);
++		done += sizeof(note);
++	}
++	if (qh != qt)
++		snd_start();
++	return done ? done : n;
++}
++
++static const struct file_operations snd_fops = {
++	.owner = THIS_MODULE,
++	.write = snd_write,
++};
++
++static struct miscdevice snd_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "sound",
++	.fops = &snd_fops,
++	.mode = 0666,
++};
++
++static ssize_t vol_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	char s[4] = { '0' + volume, '\n' };
++
++	return simple_read_from_buffer(buf, n, pos, s, 2);
++}
++
++static ssize_t vol_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	char c;
++	unsigned long flags;
++
++	if (!n || get_user(c, buf))
++		return -EFAULT;
++	if (c < '0' || c > '7')
++		return -EINVAL;
++	local_irq_save(flags);
++	volume = c - '0';
++	if (playing && !volume) {
++		qh = qt;
++		snd_stop();
++	} else if (playing)
++		VIA_ORA = (VIA_ORA & ~0x07) | volume;
++	local_irq_restore(flags);
++	return n;
++}
++
++static const struct proc_ops vol_ops = {
++	.proc_read = vol_read,
++	.proc_write = vol_write,
++};
++
++/* a short beep (NugTerm's bell, before /dev/sound) */
++static ssize_t beep_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	static const struct macplus_note b = { 880, 0, 120, 200, 1 };
++
++	snd_queue(&b);
++	snd_start();
++	return n;
++}
++
++static const struct proc_ops beep_ops = {
++	.proc_write = beep_write,
++};
++
++static int __init macplus_sound_init(void)
++{
++	misc_register(&snd_misc);
++	proc_create("macplus_volume", 0644, NULL, &vol_ops);
++	proc_create("macplus_beep", 0200, NULL, &beep_ops);
++	return 0;
++}
++device_initcall(macplus_sound_init);
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
 index 11835eb59..b131af4a2 100644
 --- a/arch/m68k/Kconfig
@@ -10858,10 +11110,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..a9d6b943a
+index 000000000..85f731483
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,138 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -10980,6 +11232,8 @@ index 000000000..a9d6b943a
 +/* f called at each vertical blank (while the mouse is open: the desktop),
 + * irq context; two at most */
 +void macplus_vbl_add(void (*f)(void));
++void macplus_sound_vbl(void);		/* sound.c: the next frame's samples */
++void macplus_sound_vbl_end(void);	/* (and, after the rest, its first words) */
 +void macplus_vbl_del(void (*f)(void));
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */

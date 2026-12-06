@@ -68,6 +68,9 @@ the screen. The Mac Plus and the Apple Lisa run the same one. It has:
 - built in: NugTerm (a terminal), Eyes, NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - the Plus ROM's own Chicago font and cursors
+- sound (with the networking set): the games' effects and jingles, an alert
+  sound chosen in Settings, and the volume there too or from the speaker in
+  the menu bar (a slider under it; the speaker crossed out when it's off)
 
 The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a

@@ -319,15 +319,34 @@ static void step(int ms)
 	}
 }
 
+/* ---- sounds (on events only; queued, nothing waits) ---- */
+
+static void pluck(int hz, int ms, int vol)
+{
+	struct nug_note n;
+
+	n.hz = hz, n.hz2 = 0, n.ms = ms;
+	n.vol = vol, n.flags = NUG_FADE;
+	nug_notes(&n, 1);
+}
+
+/* C major from C5: each link of a chain a step up */
+static const unsigned short scale[] = { 523, 587, 659, 698, 784, 880, 988, 1047, 1175, 1319 };
+
 /* ---- playing ---- */
 
 static void clear_and_fall(void)
 {
-	int r, c, k, any;
+	int r, c, k, any, i;
 
 	chain = 0;
 	while (!quit_now && (k = find_matches()) > 0) {
 		chain++;
+		/* (a pluck, up the scale each link; four or more: a fifth above too) */
+		i = chain - 1 < 9 ? chain - 1 : 9;
+		pluck(scale[i], 70, 160);
+		if (k >= 4)
+			pluck(scale[i] * 3 / 2, 90, 140);
 		/* they flash, then go */
 		for (any = 0; any < 2; any++) {
 			for (r = 0; r < N; r++)
@@ -370,6 +389,8 @@ static void clear_and_fall(void)
 				step(40);
 		} while (any && !quit_now);
 	}
+	if (chain >= 3)				/* (a long chain: a little flourish) */
+		nug_play("T200 V5 G5/16 C6/16 E6/8");
 	draw_stats(0);
 }
 
@@ -382,6 +403,7 @@ static void after_moves(void)
 		return;
 	}
 	note = "No moves: shuffled";
+	nug_play("T180 V5 G5/16 E5/16 C5/16 R/16 C5/16 G5/8");	/* (down, and a new deal) */
 	deal();
 	draw_all();
 	step(40);
@@ -401,9 +423,12 @@ static void try_swap(int r0, int c0, int r1, int c1)
 	swap(r0, c0, r1, c1);
 	draw_cell(r0, c0);
 	draw_cell(r1, c1);
+	nug_sound_stop();
+	pluck(880, 20, 110);			/* (the swap: a tick) */
 	step(120);
-	if (!find_matches()) {			/* (no match: back) */
-		nug_beep();
+	if (!find_matches()) {			/* (no match: back, two low notes) */
+		pluck(392, 70, 130);
+		pluck(311, 110, 130);
 		swap(r0, c0, r1, c1);
 		draw_cell(r0, c0);
 		draw_cell(r1, c1);
@@ -452,6 +477,8 @@ static void new_game(void)
 	note = "";
 	deal();
 	draw_all();
+	nug_sound_stop();
+	nug_play("T200 V5 C5/16 E5/16 G5/8");
 }
 
 static void click(int r, int c)
@@ -579,8 +606,12 @@ int main(void)
 					new_game();
 				else if (k == 'h' || k == 'H')
 					hint();
-				else if (k == 'a' || k == 'A')
+				else if (k == 'a' || k == 'A') {
 					demo = !demo;
+					nug_sound_stop();
+					pluck(demo ? 523 : 784, 40, 120);	/* (up: it plays; down: you) */
+					pluck(demo ? 784 : 523, 60, 120);
+				}
 				else if (k == 'Q' - '@' || k == 'W' - '@')
 					return 0;
 			}

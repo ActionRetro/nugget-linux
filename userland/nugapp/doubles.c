@@ -23,6 +23,7 @@
 #define BTNX	(W - BTNW - GAP)
 
 static int win, board[N][N], over, held, down, dx0, dy0;
+static int joined, reached;	/* (a move's biggest join; 1024 made this game) */
 static long score, best;
 static int fh;
 
@@ -51,6 +52,8 @@ static int slide(int *line[N])
 		if (i + 1 < n && v[i] == v[i + 1]) {
 			out[k++] = v[i] * 2;
 			score += v[i] * 2;
+			if (v[i] * 2 > joined)
+				joined = v[i] * 2;
 			i++;
 		} else
 			out[k++] = v[i];
@@ -104,6 +107,7 @@ static void new_game(void)
 	memset(board, 0, sizeof(board));
 	score = 0;
 	over = 0;
+	reached = 0;
 	add_tile();
 	add_tile();
 }
@@ -186,6 +190,60 @@ static void draw_all(void)
 			draw_tile(i, j);
 }
 
+/* a pluck (it fades; queued, so nothing waits) */
+static void pluck(int hz, int ms, int vol)
+{
+	struct nug_note n = { hz, 0, ms, vol, NUG_FADE };
+
+	nug_notes(&n, 1);
+}
+
+/* a new game: two quick ticks, the two tiles */
+static void new_sound(void)
+{
+	static const struct nug_note r[] = {
+		{ 880, 0, 30, 120, NUG_FADE }, { 1175, 0, 50, 120, NUG_FADE },
+	};
+
+	nug_sound_stop();
+	nug_notes(r, 2);
+}
+
+/* the sound of a move: a soft tick; a join, two bright notes (higher as
+ * the number grows); 1024 made, a jingle; no move left, two soft low ones */
+static void move_sound(void)
+{
+	int lg = 0, v;
+
+	if (joined >= 1024 && !reached) {
+		reached = 1;
+		nug_sound_stop();
+		nug_play("T160 V6 C5/16 E5/16 G5/16 C6/8 R/16 G5/16 C6/4");
+		return;
+	}
+	if (joined) {
+		for (v = joined; v > 1; v >>= 1)
+			lg++;
+		{
+			struct nug_note r[2] = {
+				{ 520 + lg * 50, 0, 40, 150, NUG_FADE },
+				{ (520 + lg * 50) * 3 / 2, 0, 80, 150, NUG_FADE },
+			};
+
+			nug_notes(r, 2);
+		}
+	} else
+		pluck(900, 12, 100);
+	if (over) {
+		static const struct nug_note r[] = {
+			{ 0, 0, 60, 0, 0 },
+			{ 330, 0, 80, 120, NUG_FADE }, { 247, 0, 140, 120, NUG_FADE },
+		};
+
+		nug_notes(r, 3);
+	}
+}
+
 static void play(int dir)
 {
 	int before[N][N], i, j;
@@ -193,13 +251,22 @@ static void play(int dir)
 	if (over)
 		return;
 	memcpy(before, board, sizeof(before));
-	if (!move(dir))
+	joined = 0;
+	if (!move(dir)) {		/* (nothing can go that way: a soft low note) */
+		static int last;
+		int now = time(NULL);
+
+		if (now != last)	/* (once a second at most, if keys repeat) */
+			pluck(220, 60, 100);
+		last = now;
 		return;
+	}
 	add_tile();
 	if (score > best)
 		best = score;
 	if (!can_move())
 		over = 1;
+	move_sound();
 	for (i = 0; i < N; i++)		/* only the squares that changed */
 		for (j = 0; j < N; j++)
 			if (board[i][j] != before[i][j])
@@ -259,6 +326,7 @@ int main(void)
 				held = 0;
 				if (on_button(e.x, e.y)) {
 					new_game();
+					new_sound();
 					draw_all();
 				} else
 					draw_top();
@@ -285,6 +353,7 @@ int main(void)
 						play(c == 'D' ? 0 : c == 'C' ? 1 : c == 'A' ? 2 : 3);
 				} else if (c == 'n' || c == 'N') {
 					new_game();
+					new_sound();
 					draw_all();
 				} else if (c == 'Q' - '@' || c == 'W' - '@')
 					return 0;

@@ -356,6 +356,40 @@ static int dead, won;
 
 static int rnd(int n) { return n > 0 ? rand() % n : 0; }
 
+/* ---- sounds: on events only, each a pluck or two (nothing waits) ---- */
+
+#define F	NUG_FADE
+static int walking, walk_sounds;	/* (exploring: one sound a walk) */
+
+static void sfx(const struct nug_note *n, int count)
+{
+	if (!walking || !walk_sounds++)
+		nug_notes(n, count);
+}
+
+/* (a player's action: what's still playing from the last one cut off) */
+static void sfx_new(const struct nug_note *n, int count)
+{
+	if (!walking || !walk_sounds)
+		nug_sound_stop();
+	sfx(n, count);
+}
+
+static const struct nug_note s_hit[] = { { 880, 0, 35, 150, F } };
+static const struct nug_note s_miss[] = { { 220, 0, 30, 110, F } };
+static const struct nug_note s_hurt[] = { { 500, 250, 140, 150, F } };
+static const struct nug_note s_kill[] = { { 784, 0, 60, 150, F }, { 1175, 0, 110, 150, F } };
+static const struct nug_note s_gold[] = { { 1047, 0, 40, 140, F }, { 1568, 0, 70, 140, F } };
+static const struct nug_note s_thing[] = { { 659, 0, 40, 140, F }, { 988, 0, 70, 140, F } };
+static const struct nug_note s_potion[] = {
+	{ 1047, 0, 35, 130, F }, { 1319, 0, 35, 130, F }, { 1568, 0, 80, 130, F } };
+static const struct nug_note s_scroll[] = {
+	{ 1175, 0, 35, 130, F }, { 1480, 0, 35, 130, F }, { 1760, 0, 80, 130, F } };
+static const struct nug_note s_gear[] = { { 1200, 0, 15, 100, F } };
+static const struct nug_note s_no[] = { { 330, 0, 40, 120, F }, { 247, 0, 70, 120, F } };
+#define SFX(a)		sfx(a, sizeof(a) / sizeof(a[0]))
+#define SFX_NEW(a)	sfx_new(a, sizeof(a) / sizeof(a[0]))
+
 /* what the hero has on of sort t: its place in the pack, or -1 */
 static int worn(int t)
 {
@@ -933,6 +967,7 @@ static void new_game(void)
 	pack[0].v = PO_HEAL;
 	pack[0].n = 1;
 	dead = won = 0;
+	nug_sound_stop();
 	make_level();
 	level_counts();
 	look();
@@ -953,6 +988,8 @@ static int hits(int a, int d)
 
 static void gain(int n)
 {
+	if (xp + n >= next_xp())	/* (a level: a rising jingle, after the rest) */
+		nug_play("T200 V6 C5/16 E5/16 G5/16 C6/8");
 	xp += n;
 	while (xp >= next_xp()) {
 		lvl++;
@@ -970,14 +1007,17 @@ static void fight(struct mon *m)
 
 	m->awake = 1;
 	if (!hits(att(), k->def)) {
+		SFX_NEW(s_miss);
 		say("You miss the ", k->name, ".");
 		return;
 	}
 	m->hp -= 1 + rnd(att());
 	if (m->hp > 0) {
+		SFX_NEW(s_hit);
 		say("You hit the ", k->name, ".");
 		return;
 	}
+	SFX_NEW(s_kill);
 	say("You kill the ", k->name, "!");
 	kills++;
 	lv_kills++;
@@ -995,11 +1035,14 @@ static void pick_up(void)
 	switch (it->t) {
 	case I_GOLD:
 		gold += it->v;
+		SFX_NEW(s_gold);
 		num(n, it->v);
 		say("You find ", n, " gold pieces.");
 		break;
 	case I_TWIGGY:
 		won = 1;
+		nug_sound_stop();	/* (a fanfare) */
+		nug_play("T160 V6 G4/16 C5/16 E5/16 G5/8. E5/16 G5/2");
 		say("You hold the Golden Twiggy! You win. (N for a new game)", NULL, NULL);
 		break;
 	default:
@@ -1020,6 +1063,7 @@ static void pick_up(void)
 			npack++;
 		}
 		pack[i].n++;
+		SFX_NEW(s_thing);
 		if (it->t >= I_WEAPON && worn(it->t) < 0) {	/* (nothing of its sort on) */
 			pack[i].eq = 1;
 			say(it->t == I_WEAPON ? "You wield the " : "You put on the ", n, ".");
@@ -1035,7 +1079,7 @@ static void pick_up(void)
 /* the monsters' turn: those that see the hero (or have) come at him */
 static void monsters(void)
 {
-	int i;
+	int i, hurt = 0;
 
 	for (i = 0; i < nmons; i++) {
 		struct mon *m = &mons[i];
@@ -1055,6 +1099,7 @@ static void monsters(void)
 		if (m->awake && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1) {
 			if (hits(k->att, def())) {
 				hp -= 1 + rnd(k->att);
+				hurt = 1;
 				say("The ", k->name, " hits you.");
 				if (hp <= 0) {
 					dead = 1;
@@ -1080,6 +1125,11 @@ static void monsters(void)
 			}
 		m->x = bx, m->y = by;
 	}
+	if (dead) {			/* (a slow falling phrase) */
+		nug_sound_stop();
+		nug_play("T90 V5 E4/8 D4/8 C4/8 A3/2");
+	} else if (hurt)		/* (once a turn, however many hit) */
+		SFX(s_hurt);
 }
 
 static int monster_in_view(void)
@@ -1145,6 +1195,8 @@ static void go_down(void)
 	make_level();
 	level_counts();
 	look();
+	nug_sound_stop();		/* (down: a falling arpeggio, lower at the last) */
+	nug_play(depth == DEEPEST ? "T200 V5 E5/16 C5/16 A4/16 E4/8" : "T200 V5 G5/16 E5/16 C5/16 G4/8");
 	say(depth == DEEPEST ? "The air is hot here. Something guards the Twiggy." :
 	    "You go down the stairs.", NULL, NULL);
 	memset(shown, -1, sizeof(shown));
@@ -1167,6 +1219,10 @@ static void use_item(int i)
 	char n[40];
 
 	pk_take(i);
+	if (t == I_POTION)		/* (a shimmer, three notes up) */
+		SFX_NEW(s_potion);
+	else
+		SFX_NEW(s_scroll);
 	if (t == I_POTION)
 		switch (v) {
 		case PO_HEAL:
@@ -1241,6 +1297,7 @@ static void equip(int i)
 		if (pack[j].t == pack[i].t)
 			pack[j].eq = 0;
 	pack[i].eq = 1;
+	SFX(s_gear);
 	say(pack[i].t == I_WEAPON ? "You wield the " : "You put on the ", n, ".");
 }
 
@@ -1310,7 +1367,7 @@ static void click(int x, int y)
 static void draw_map(int all);
 
 /* x: steps by itself until there's something to see to (a key stops it) */
-static void explore(void)
+static void explore_walk(void)
 {
 	struct nug_event e;
 	int dx, dy, n = 0;
@@ -1341,6 +1398,15 @@ static void explore(void)
 	}
 	if (n == 1)
 		say("Nothing more to explore here.", NULL, NULL);
+}
+
+/* (its sounds: one a walk) */
+static void explore(void)
+{
+	walking = 1;
+	walk_sounds = 0;
+	explore_walk();
+	walking = 0;
 }
 
 
@@ -1730,7 +1796,7 @@ static void inv_act(int a)
 		return;
 	}
 	if (sel >= npack || dead || won) {
-		nug_beep();
+		SFX(s_no);
 		return;
 	}
 	if (a == B_USE && pack[sel].t <= I_SCROLL) {	/* (a turn: back to the map) */
@@ -1741,7 +1807,7 @@ static void inv_act(int a)
 	if (a == B_USE)
 		equip(sel);
 	else if (!drop(sel)) {
-		nug_beep();
+		SFX(s_no);
 		return;
 	}
 	if (sel >= npack && sel)
@@ -1774,7 +1840,7 @@ static void dlg_event(struct nug_event *e)
 			return;
 		}
 		if (e->x < dx || e->y < dy || e->x >= dx + dw || e->y >= dy + dh)
-			nug_beep();
+			SFX(s_no);	/* (outside the dialog: a soft no) */
 		return;
 	}
 	if (e->type != NUG_KEY)

@@ -1578,6 +1578,108 @@ void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy)
 
 void nug_beep(void) { msg(NP_BEEP, 0, NULL, 0, NULL, 0); }
 
+/* ---- sound: notes to /dev/sound (the kernel's queue) ---- */
+
+static int snd_fd = -2;
+
+void nug_notes(const struct nug_note *n, int count)
+{
+	if (snd_fd == -2)
+		snd_fd = open("/dev/sound", O_WRONLY | O_NONBLOCK);
+	if (snd_fd >= 0 && count > 0)
+		(void)!write(snd_fd, n, count * sizeof(*n));
+}
+
+void nug_tone(int hz, int ms)
+{
+	struct nug_note n = { hz, 0, ms, 180, 0 };
+
+	nug_notes(&n, 1);
+}
+
+void nug_glide(int hz, int hz2, int ms)
+{
+	struct nug_note n = { hz, hz2, ms, 180, 0 };
+
+	nug_notes(&n, 1);
+}
+
+void nug_sound_stop(void)
+{
+	struct nug_note n = { 0xffff, 0, 0, 0, 0 };
+
+	nug_notes(&n, 1);
+}
+
+/* octave 4's notes, in hundredths of a hertz, from C */
+static const unsigned int oct4[12] = { 26163, 27718, 29366, 31113, 32963, 34923, 36999,
+				       39200, 41530, 44000, 46616, 49388 };
+
+void nug_play(const char *t)
+{
+	struct nug_note n[32];
+	int k = 0, tempo = 120, vol = 160, oct = 4, len = 4;
+
+	while (*t && k < 32) {
+		char c = *t++ & ~32;		/* (upper case) */
+		int semi = -1, ms;
+
+		if (c == 'T' || c == 'V') {
+			int v = 0;
+
+			while (*t >= '0' && *t <= '9')
+				v = v * 10 + *t++ - '0';
+			if (c == 'T' && v >= 20)
+				tempo = v;
+			else if (c == 'V' && v >= 1 && v <= 9)
+				vol = v * 28;
+			continue;
+		}
+		if (c >= 'A' && c <= 'G')
+			semi = "\x09\x0b\x00\x02\x04\x05\x07"[c - 'A'];
+		else if (c != 'R')
+			continue;		/* (spaces, commas) */
+		if (*t == '#')
+			semi++, t++;
+		else if (*t == 'b')
+			semi--, t++;
+		if (*t >= '0' && *t <= '8')
+			oct = *t++ - '0';
+		if (*t == '/') {
+			int l = 0;
+
+			t++;
+			while (*t >= '0' && *t <= '9')
+				l = l * 10 + *t++ - '0';
+			if (l >= 1 && l <= 64)
+				len = l;
+		}
+		ms = 240000 / tempo / len;	/* (a whole note: four beats) */
+		if (*t == '.')
+			ms += ms / 2, t++;
+		n[k].hz2 = 0;
+		n[k].ms = ms;
+		n[k].vol = vol;
+		n[k].flags = NUG_FADE;
+		if (c == 'R')
+			n[k].hz = 0;
+		else {
+			int o = oct;
+			unsigned int h;
+
+			if (semi < 0)
+				semi += 12, o--;
+			if (semi > 11)
+				semi -= 12, o++;
+			h = oct4[semi];
+			h = o >= 4 ? h << (o - 4) : h >> (4 - o);
+			n[k].hz = (h + 50) / 100;
+		}
+		k++;
+	}
+	nug_notes(n, k);
+}
+
 void nug_sync(void)
 {
 	msg(NP_SYNC, 0, NULL, 0, NULL, 0);

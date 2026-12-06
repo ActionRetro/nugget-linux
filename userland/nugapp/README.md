@@ -61,7 +61,10 @@ in all.
 | `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box; a press in the content's bottom right 16 by 11 resizes, as NugIRC's at the end of its typing line), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
 | `nug_title(win, title)`, `nug_close(win)` | |
 | `nug_min_size(win, w, h)` | the smallest a `NUG_GROW` window may be resized to |
-| `nug_beep()` | a short tone (the Plus's speaker, with the networking kernel) |
+| `nug_beep()` | the alert sound chosen in Settings (the Plus's speaker, with the networking kernel) |
+| `nug_tone(hz, ms)`, `nug_glide(hz, hz2, ms)` | a note, or one gliding from one pitch to another; queued, played while the app goes on |
+| `nug_play(tune)` | a tune: `"T140 V6 C5/8 E5/8 G5/4. R/8"` -- T tempo, V loudness 1-9, notes A-G (# or b), octave 0-8, /length, `.` dotted, R a rest; each note plucked (it fades) |
+| `nug_notes(n, count)`, `nug_sound_stop()` | notes of your own (`struct nug_note`: from, to, ms, loudness, `NUG_FADE`); everything queued stopped |
 | `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`, `NUG_DIM` (every other pixel made white: something disabled); x1, y1 just past the edge |
 | `nug_frame(win, x0, y0, x1, y1)` | a black outline (one command) |
 | `nug_fill_pat(win, x0, y0, x1, y1, pat)` | filled with a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0 -- the desktop's own quick fill, where a bitmap of it is drawn a pixel at a time |
@@ -167,6 +170,18 @@ screen. Text is the desktop's slowest drawing, so redraw it rarely.
 `poll()`. On the Lisa a round trip between two processes is 42 ms
 through `select()`, 37 through `poll()` and 33 through `read()` alone
 (`lisa/test/rtt.sh`).
+
+## Sound
+
+One voice, a square wave, through the Plus's sound buffer: the kernel's
+`/dev/sound` (`sound.c`) keeps a queue of notes and fills the buffer at
+each vertical blank while one plays (some 2 ms a frame; nothing when it's
+quiet). The volume, and the alert sound `nug_beep` plays, are the Settings
+panel's. On the Lisa, and with the single disk's kernel, the calls do
+nothing. Keep effects short and on events, not each frame: a pluck
+(`NUG_FADE`) sounds far gentler than a held square wave. The games show
+how: a blip on a hit, a rising arpeggio for a win, a soft falling glide
+for a loss.
 
 ## The mouse and the keys held
 

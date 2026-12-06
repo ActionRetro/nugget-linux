@@ -82,6 +82,16 @@ static long now_ms(void)
 	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
 
+/* a plucked note (or glide, hz2 not 0): queued, nothing waits */
+static void pluck(int hz, int hz2, int ms, int vol)
+{
+	struct nug_note n;
+
+	n.hz = hz, n.hz2 = hz2, n.ms = ms;
+	n.vol = vol, n.flags = NUG_FADE;
+	nug_notes(&n, 1);
+}
+
 /* ---- the bubbles' pictures ---- */
 
 static void make_pics(void)
@@ -621,6 +631,8 @@ static void land(void)
 				if (mark[i][j])
 					nug_bits(win, scr_x(cell_x(i, j)), scr_y(cell_y(i)), bw, bh,
 						 bmask, NUG_XOR);
+		/* (one blip for the lot: higher, the more that pop) */
+		pluck(n > 10 ? 1500 : 700 + (n - 3) * 100, 0, 70, 160);
 		pause_ms(70);
 		for (i = 0; i <= NROW; i++)
 			for (j = 0; j < NCOL; j++)
@@ -638,8 +650,10 @@ static void land(void)
 					cell_off(i, j);
 					falls++;
 				}
-		if (falls)
+		if (falls) {
 			score += 10L << (falls > 10 ? 10 : falls);
+			pluck(1000, 400, falls > 6 ? 240 : 120 + falls * 20, 140);	/* (down they go) */
+		}
 		dirty_show();
 	}
 	if (!count()) {				/* the level cleared */
@@ -655,6 +669,14 @@ static void land(void)
 			pushed = 1;
 		}
 	}
+	if (n < 3 && !over)			/* (stuck, nothing popped: a soft tick) */
+		pluck(330, 0, 25, 110);
+	if (cleared)
+		nug_play("T180 V6 C5/16 E5/16 G5/16 C6/4");
+	else if (over)
+		nug_play("T150 V5 E5/8 C5/8 A4/8 E4/4");
+	else if (pushed)			/* (the ceiling down: a low thump) */
+		pluck(220, 160, 90, 150);
 	if (!over && !cleared) {
 		cur = nxt;
 		nxt = pick();
@@ -685,6 +707,8 @@ static void fire(void)
 		return;
 	}
 	guide_off();
+	nug_sound_stop();
+	pluck(500, 900, 60, 130);		/* (away it goes) */
 	sx = LXN;
 	sy = LYN;
 	svx = (long)cs(aim) * SPEED / 1024;

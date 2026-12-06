@@ -621,6 +621,34 @@ static void say(const char *s)
 
 /* ---- the game ---- */
 
+/* ---- sound ---- */
+
+/* (a bounce's blip wanted this frame: the most important one played, once
+ * the frame's steps are done -- a puck pushed along a wall: not a buzz) */
+static int snd_hz, snd_ms, snd_vol, snd_pri;
+static long snd_t;
+
+static void sfx(int pri, int hz, int ms, int vol)
+{
+	if (pri > snd_pri)
+		snd_hz = hz, snd_ms = ms, snd_vol = vol, snd_pri = pri;
+}
+
+static void sfx_flush(long t)
+{
+	struct nug_note n;
+
+	if (!snd_pri)
+		return;
+	if (t - snd_t >= 50 || t < snd_t) {	/* (at most one each 50 ms) */
+		n.hz = snd_hz, n.hz2 = 0, n.ms = snd_ms;
+		n.vol = snd_vol, n.flags = NUG_FADE;
+		nug_notes(&n, 1);
+		snd_t = t;
+	}
+	snd_pri = 0;
+}
+
 /* the puck at rest in a half (1: yours, 2: theirs) */
 static void serve(int to)
 {
@@ -646,17 +674,29 @@ static void new_game(void)
 
 static void goal(int by)		/* 1: you scored */
 {
-	nug_beep();
+	/* (scored on: a soft fall) */
+	static const struct nug_note theirs = { 660, 330, 300, 140, NUG_FADE };
+
 	if (by == 1)
 		you_score++;
 	else
 		them_score++;
 	running = 0;
+	snd_pri = 0;
+	nug_sound_stop();
 	if (you_score >= WIN_AT || them_score >= WIN_AT) {
 		over = 1;
+		if (you_score > them_score)
+			nug_play("T160 V6 C5/8 E5/8 G5/8 C6/4");
+		else
+			nug_play("T130 V5 E5/8 D5/8 C5/8 A4/4");
 		say(you_score > them_score ? "You win! N to play again" : "You lose. N to play again");
 		return;
 	}
+	if (by == 1)
+		nug_play("T200 V6 G5/16 C6/16 E6/8");
+	else
+		nug_notes(&theirs, 1);
 	say(by == 1 ? "Goal!" : "Their goal");
 	point_t = now_ms() + 1200;
 	point_to = by == 1 ? 2 : 1;	/* (the one scored on gets it) */
@@ -672,18 +712,18 @@ static int isqrt(int n)
 	return d;
 }
 
-/* the puck against a paddle (moving at ux, uy) */
-static void hit(struct thing *p)
+/* the puck against a paddle (moving at ux, uy); 1: struck (not pushed) */
+static int hit(struct thing *p)
 {
 	int dx = (puck.x - p->x) >> 8, dy = (puck.y - p->y) >> 8, rr = PUCK_R + PAD_R;
 	int d2, d, nx, ny;
 	long rvx, rvy, dot;
 
 	if (dx >= rr || dx <= -rr || dy >= rr || dy <= -rr)	/* (nowhere near: most steps) */
-		return;
+		return 0;
 	d2 = (short)dx * (short)dx + (short)dy * (short)dy;
 	if (d2 >= rr * rr)
-		return;
+		return 0;
 	d = isqrt(d2);
 	if (!d)
 		d = 1, dx = 0, dy = p->kind == 1 ? 1 : -1;
@@ -701,6 +741,7 @@ static void hit(struct thing *p)
 		puck.vx = rvx + p->vx;
 		puck.vy = rvy + p->vy;
 	}
+	return dot < -24;
 }
 
 /* a paddle toward (tx, ty), at most v a ms, kept in its half */
@@ -808,12 +849,22 @@ static void step(long t)
 	puck.vy -= puck.vy >> 8;
 	/* (the paddles first: a hit pushes the puck out of one, maybe past a
 	 * wall, which then puts it back) */
-	hit(&you);
-	hit(&them);
-	if (puck.x < minx)
+	/* (a strike: a blip, yours a little higher; a wall: a quiet tick, if
+	 * it's moving) */
+	if (hit(&you))
+		sfx(2, 740, 45, 160);
+	if (hit(&them))
+		sfx(2, 590, 45, 150);
+	if (puck.x < minx) {
+		if (puck.vx < -24)
+			sfx(1, 1200, 15, 70);
 		puck.x = minx, puck.vx = -puck.vx * 15 / 16;
-	if (puck.x > maxx)
+	}
+	if (puck.x > maxx) {
+		if (puck.vx > 24)
+			sfx(1, 1200, 15, 70);
 		puck.x = maxx, puck.vx = -puck.vx * 15 / 16;
+	}
 	/* (the ends: through the goal's mouth, else bounced) */
 	gx = (puck.x < 0 ? -puck.x : puck.x) >> 8;
 	if (gx < GOAL - PUCK_R / 2) {
@@ -826,10 +877,16 @@ static void step(long t)
 			return;
 		}
 	} else {
-		if (puck.y < (long)PUCK_R << 8)
+		if (puck.y < (long)PUCK_R << 8) {
+			if (puck.vy < -24)
+				sfx(1, 1200, 15, 70);
 			puck.y = (long)PUCK_R << 8, puck.vy = -puck.vy * 15 / 16;
-		if (puck.y > (long)(TL - PUCK_R) << 8)
+		}
+		if (puck.y > (long)(TL - PUCK_R) << 8) {
+			if (puck.vy > 24)
+				sfx(1, 1200, 15, 70);
 			puck.y = (long)(TL - PUCK_R) << 8, puck.vy = -puck.vy * 15 / 16;
+		}
 	}
 	if (puck.vx > MAXV)
 		puck.vx = MAXV;
@@ -981,6 +1038,7 @@ int main(void)
 						}
 						i = e.n;	/* (an arrow's ESC [ x: all of it) */
 					} else if (c == 'n' || c == 'N') {
+						nug_sound_stop();
 						new_game();
 						started = 1;
 						draw_all();
@@ -1034,6 +1092,7 @@ int main(void)
 			for (; n >= STEP && running; n -= STEP)
 				step(t);
 			carry = n;
+			sfx_flush(t);
 		} else if (!paused) {			/* (between points: the paddles still move) */
 			steer(&you, you_tx, you_ty, 520, el > 0 ? (el > 200 ? 200 : el) : 1);
 		}
