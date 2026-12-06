@@ -16,8 +16,8 @@
 #define NUG_REDRAWS	2		/* the desktop keeps no picture of it (saves
 					 * its 1 bit a pixel): you get NUG_EXPOSE,
 					 * and draw that part again */
-#define NUG_OWN_GROW	4		/* (with NUG_GROW) you draw the size box,
-					 * in the bottom right 16 x 16 */
+#define NUG_OWN_GROW	4		/* (with NUG_GROW) you draw the size box:
+					 * a press in the bottom right 16 x 11 */
 #define NUG_ASK_CLOSE	8		/* its close box only asks: NUG_CLOSED with
 					 * x 1, the window still open; nug_close
 					 * it (or not: "Save changes?") */
@@ -82,6 +82,7 @@ int nug_fd(void);		/* readable when an event's waiting (select) */
 int nug_window(int w, int h, int flags, const char *title);	/* its number, or -1 */
 void nug_title(int win, const char *title);
 void nug_close(int win);
+void nug_min_size(int win, int w, int h);	/* (NUG_GROW) the smallest it may be made */
 
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat);	/* x1, y1 past */
 /* a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0

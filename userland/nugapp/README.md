@@ -58,8 +58,10 @@ in all.
 | Call | |
 |---|---|
 | `nug_init()` | 0, or -1 if the desktop didn't start this program |
-| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box, in the bottom right 16 by 16), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
+| `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box; a press in the content's bottom right 16 by 11 resizes, as NugIRC's at the end of its typing line), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
 | `nug_title(win, title)`, `nug_close(win)` | |
+| `nug_min_size(win, w, h)` | the smallest a `NUG_GROW` window may be resized to |
+| `nug_beep()` | a short tone (the Plus's speaker, with the networking kernel) |
 | `nug_fill(win, x0, y0, x1, y1, pat)` | `NUG_WHITE`, `NUG_BLACK`, `NUG_GRAY`, `NUG_INVERT`, `NUG_DIM` (every other pixel made white: something disabled); x1, y1 just past the edge |
 | `nug_frame(win, x0, y0, x1, y1)` | a black outline (one command) |
 | `nug_fill_pat(win, x0, y0, x1, y1, pat)` | filled with a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0 -- the desktop's own quick fill, where a bitmap of it is drawn a pixel at a time |

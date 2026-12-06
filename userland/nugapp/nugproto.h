@@ -58,6 +58,7 @@ enum {
 			 * play: no desktop woken for each report), answered
 			 * NE_CAPTURE; 0 x y, given back, the pointer left at x, y
 			 * (the window's terms) */
+	NP_MINSIZE,	/* w h: the smallest it may be resized to */
 };
 
 /*

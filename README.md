@@ -71,7 +71,7 @@ the screen. The Mac Plus and the Apple Lisa run the same one. It has:
 
 The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
-paint program), FrogSurf, NugIRC (an IRC client), Bricks, Bubbles,
+paint program), FrogSurf, NugIRC (an IRC client), NugMUD (a MUD client), Bricks, Bubbles,
 Chuck-a-Puck, Doubles, Facets, Landmine, LisaQuest and Solitaire. With that disk in a drive they're in
 the Apps menu (the games in a Games submenu); each runs from a copy on the
 RAM disk.
@@ -81,10 +81,30 @@ and come back when that disk is inserted.
 
 NugIRC connects to Libera.Chat, OFTC, EFnet, Undernet, IRCnet or Rizon
 (its Servers menu: plain connections on port 6667, as the Plus has no
-SSL), with each channel's users at the right and a Find Channels window
-for the busiest channels or a search. Your nickname and the last server
-are kept on the apps disk (`NugPrefs:IRC`), and it connects there again
-when it next opens. It needs the networking set.
+SSL), or a server of your own (Custom...), with each channel's users at
+the right and a Find Channels window for the busiest channels or a
+search. A channel's topic shows under the status line. Its windows can be resized, with scroll bars for the talk, the
+users and the channels found, and File > New Window shows another channel
+beside the first (up to three). File > Settings has your nickname and a
+second choice, your real name, a quit message, times on lines, joins and
+quits shown or not, a beep when your nickname's said, connecting again
+when the line drops, and the ten servers in the Servers menu, each with a
+server password (for a bouncer), a NickServ password (sent by SASL where
+the server has it) and channels to join. They're kept on the apps disk
+(`NugPrefs:IRC`, passwords too, as plain text), and it connects to the last
+server when it next opens. It needs the networking set.
+
+NugMUD is a MUD client. It draws its text itself, in one of four
+fonts that come with it (6x10, 6x13, 7x14 and 8x16), with the bold,
+underline and inverse the MUD sends (and colored text bold, if you like),
+black on white or white on black. Its map window draws each room as you
+walk into it, from the room numbers and exits the MUD sends (GMCP or
+MSDP), or else from the room's name and its "Exits:" line; click a room
+to walk there, and each world's map is kept. It also has saved worlds
+(a character and password sent when the MUD asks), aliases, triggers
+(send something, bold the line, beep, or hide it), speedwalks (`.3n2e`),
+the commands you've typed on Up and Down, and a session log saved onto
+the apps disk (NugMUD Logs). It needs the networking set.
 
 NugTerm keeps about 300 lines that have scrolled off the top, shown again
 with its scroll bar. Drag to select (double-click for a word), then Copy;

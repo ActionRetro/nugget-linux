@@ -356,6 +356,20 @@ def nugirc():
     return ic
 
 
+def nugmud():
+    # NugMUD: a castle's tower -- battlements, a window, an arched door
+    ic = Icon()
+    for x0 in (7, 14, 21):                              # the battlements
+        ic.rect(x0, 3, x0 + 3, 7)
+    ic.hline(7, 24, 8)
+    ic.rect(9, 8, 22, 29)                               # the tower
+    ic.fill(15, 13, 16, 17)                             # a window
+    ic.fill(13, 23, 18, 29)                             # the door, arched
+    ic.hline(14, 17, 22)
+    ic.hline(2, 29, 29)                                 # the ground
+    return ic
+
+
 def facets():
     # Facets: a cut gem -- its table, its crown's facets, its point
     ic = Icon()
@@ -554,7 +568,7 @@ ICONS = [
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
-    ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc),
+    ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
 ]
 
 
@@ -569,7 +583,7 @@ NAMES = [
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
     ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
-    ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"),
+    ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
 ]
 
 

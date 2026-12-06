@@ -3431,19 +3431,28 @@ static void term_clear(struct win *w)
 }
 
 /* the bell: a beep, if it's wanted (not more than four a second) */
-static void term_bell(void)
+/* a short tone from the Plus's speaker (an app's nug_beep too) */
+static void sys_beep(void)
 {
 #if defined(MACPLUS) && defined(NT_MORE)
 	static int fd = -2;
 	static long long at;
 
-	if (!nt_bell || now_ms() - at < 250)
+	if (now_ms() - at < 250)
 		return;
 	at = now_ms();
 	if (fd == -2)
 		fd = open("/proc/macplus_beep", O_WRONLY);
 	if (fd >= 0)
 		write(fd, "1", 1);
+#endif
+}
+
+static void term_bell(void)
+{
+#ifdef NT_MORE
+	if (nt_bell)
+		sys_beep();
 #endif
 }
 
@@ -6691,6 +6700,8 @@ static struct rect box_rect(void)
 	struct win *w = folder_by_serial(drag.serial);
 	struct rect r = R(min(drag.bx, mx), min(drag.by, my), max(drag.bx, mx) + 1, max(drag.by, my) + 1);
 
+	if (!drag.serial)		/* (the desktop's: below the menu bar) */
+		return r_and(r, R(0, MBH, SW, SH));
 	return w ? r_and(r, w_content(w)) : R(0, 0, 0, 0);
 }
 #endif
@@ -7528,6 +7539,16 @@ static void box_select(void)
 	struct rect b = R(drag.lx, drag.ly, drag.lx + drag.ox, drag.ly + drag.oy);
 	int i, x, y;
 
+	if (!drag.serial) {		/* the desktop's: its icons the box touches */
+		for (i = 0; i < NDICONS; i++)
+			if (shown(i) && !r_empty(r_and(b, dicon_rect(i)))) {
+				dpick |= 1u << i;
+				if (dsel < 0)
+					dsel = i;
+				repaint(dicon_rect(i));
+			}
+		return;
+	}
 	if (!w)
 		return;
 	f = w->data;
@@ -16233,10 +16254,50 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 	if (!a->pic) {
 		n = quiet() ? -1 : aw_visible(w, part, 16);
-		if (n < 0 || (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w))))) {
-			/* (a menu, a window being moved, or a scroll that would bring
-			 * in what's covered: drawn again later, by the app) */
+		if (n < 0) {
+			/* (a menu, a window being moved: drawn again later, by the app) */
 			aw_expose(a, R(0, 0, w->w, w->h));
+			return;
+		}
+		if (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w)))) {
+			/*
+			 * Partly covered: each part that shows scrolled in itself,
+			 * and the strip at its edge that should have come from
+			 * outside it (from under the window over it) drawn again by
+			 * the app; an expose already asked for moved with the rest.
+			 * (The whole window asked for, as it was: an app's window
+			 * under another of its own drawn again for every line.)
+			 */
+			int dx = fld(m, 4) & ~7, dy = fld(m, 5);
+			struct rect sr = R(fld(m, 0) + w->x, fld(m, 1) + w->y, fld(m, 2) + w->x,
+					   fld(m, 3) + w->y);
+
+			if (!r_empty(a->expose))
+				a->expose = r_and(R(min(a->expose.x0, a->expose.x0 + dx),
+						    min(a->expose.y0, a->expose.y0 + dy),
+						    max(a->expose.x1, a->expose.x1 + dx),
+						    max(a->expose.y1, a->expose.y1 + dy)),
+						  R(0, 0, w->w, w->h));
+			drawing_for = w;
+			for (i = 0; i < n; i++) {
+				struct rect d = r_and(part[i], sr), b;
+
+				if (r_empty(d))
+					continue;
+				clip = part[i];
+				ptr_hide_r(part[i]);
+				aw_do(w, op, m, len, w->x, w->y);
+				b = dy < 0 ? R(d.x0, max(d.y0, d.y1 + dy), d.x1, d.y1) :
+				    R(d.x0, d.y0, d.x1, min(d.y1, d.y0 + dy));
+				if (dy && !r_empty(b))
+					aw_expose(a, R(b.x0 - w->x, b.y0 - w->y, b.x1 - w->x, b.y1 - w->y));
+				b = dx < 0 ? R(max(d.x0, d.x1 + dx), d.y0, d.x1, d.y1) :
+				    R(d.x0, d.y0, min(d.x1, d.x0 + dx), d.y1);
+				if (dx && !r_empty(b))
+					aw_expose(a, R(b.x0 - w->x, b.y0 - w->y, b.x1 - w->x, b.y1 - w->y));
+			}
+			drawing_for = NULL;
+			clip = oc;
 			return;
 		}
 		drawing_for = w;
@@ -16614,6 +16675,13 @@ static void app_read_(struct appc *c)
 			break;
 		}
 		case NP_BEEP:
+			sys_beep();
+			break;
+		case NP_MINSIZE:	/* (the smallest it may be resized to) */
+			if (w && len >= 8) {
+				w->minw = max(60, fld(m, 0));
+				w->minh = max(30, fld(m, 1));
+			}
 			break;
 		case NP_ROOM:		/* (an app short of memory: the kept copies) */
 #ifdef APPDISK
@@ -17169,6 +17237,12 @@ static void desk_click(int dbl)
 #ifdef FINDER
 	if (i >= 0)			/* (moved about the desktop, or a shortcut trashed) */
 		drag_start(NULL, 0, i);
+	else if (!dbl) {		/* the space: a box, the icons it takes selected */
+		drag_start(NULL, -1, -1);
+		drag.box = 1;
+		drag.bx = mx;
+		drag.by = my;
+	}
 #else
 	if (is_mac(i))
 		drag_start(NULL, 0, i);

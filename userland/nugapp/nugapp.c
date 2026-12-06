@@ -830,6 +830,7 @@ static const char *help_text, *about_text;
 static char help_name[40], about_dflt[80];
 static const char *info_text;		/* (the one open: help's, or about's) */
 static int help_win, help_w, help_h, help_bx, help_by;
+static int help_gap = 2;		/* (between lines: 0 for a long text, to fit) */
 #define HELP_BW	64
 
 void nug_help(const char *name, const char *text)
@@ -861,7 +862,7 @@ static void help_draw(void)
 		nug_text(help_win, 16, y, NUG_SYSTEM, NUG_TEXT_BLACK, p, q - p);
 		if (first)		/* (the heading: bold) */
 			nug_text(help_win, 17, y, NUG_SYSTEM, NUG_TEXT_BLACK, p, q - p);
-		y += q == p ? fh / 2 + 1 : fh + 2;	/* (an empty line: half) */
+		y += q == p ? fh / 2 + 1 : fh + help_gap;	/* (an empty line: half) */
 		if (first)
 			y += fh / 2;
 	}
@@ -884,20 +885,27 @@ static void help_close(void)
 static void info_open(const char *title, const char *text)
 {
 	const char *p, *q;
-	int fh = nug_font_h(NUG_SYSTEM), w = 200, h = 12 + fh / 2, t;
+	int fh = nug_font_h(NUG_SYSTEM), w, h, t;
 
 	if (help_win)
 		help_close();
 	if (!text)
 		return;
 	info_text = text;
-	for (p = text; *p; p = *q ? q + 1 : q) {
-		q = strchr(p, '\n');
-		if (!q)
-			q = p + strlen(p);
-		if ((t = nug_text_w(NUG_SYSTEM, p, q - p) + 1) > w)
-			w = t;
-		h += q == p ? fh / 2 + 1 : fh + 2;
+	/* (measured with the usual space between lines; again with none if
+	 * that's taller than the screen, OK and all) */
+	for (help_gap = 2;; help_gap = 0) {
+		w = 200, h = 12 + fh / 2;
+		for (p = text; *p; p = *q ? q + 1 : q) {
+			q = strchr(p, '\n');
+			if (!q)
+				q = p + strlen(p);
+			if ((t = nug_text_w(NUG_SYSTEM, p, q - p) + 1) > w)
+				w = t;
+			h += q == p ? fh / 2 + 1 : fh + help_gap;
+		}
+		if (!help_gap || h + 10 + fh + 22 <= nug_screen_h - 48)
+			break;
 	}
 	help_w = w + 32;
 	help_bx = help_w - 16 - HELP_BW;
@@ -1193,6 +1201,13 @@ int nug_window(int w, int h, int flags, const char *title)
 void nug_title(int win, const char *title)
 {
 	msg(NP_TITLE, win, NULL, 0, title, strlen(title));
+}
+
+void nug_min_size(int win, int w, int h)
+{
+	short f[2] = { w, h };
+
+	msg(NP_MINSIZE, win, f, 2, NULL, 0);
 }
 
 void nug_close(int win)

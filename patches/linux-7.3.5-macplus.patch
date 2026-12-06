@@ -6327,10 +6327,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..218d0ccc2
+index 000000000..98ff24944
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1915 @@
+@@ -0,0 +1,1916 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -7563,28 +7563,29 @@ index 000000000..218d0ccc2
 +}
 +
 +/*
-+ * The sense line to read 'want', polled (interrupts on) for up to ms: for
-+ * the first 50 ms without sleeping, as the ROM waits. (Sleeping between
-+ * looks, with a game running, this process could be off the CPU a whole
-+ * 100 ms time slice: the drive's answer came and went unseen, "step 6",
-+ * and the Floppy Emu was mute after.)
++ * The sense line to read 'want', polled (interrupts on) for up to ms:
++ * for the first 3 s without sleeping. Asleep between looks, this process
++ * could be off the CPU a whole 100 ms time slice (the kernel doesn't
++ * preempt, and the base slice is 100 ms): the drive's answer came and went
++ * unseen, "step 6", and the Floppy Emu was mute after. A read from its SD
++ * card can take a second or more (an image's far part), so 50 ms of
++ * looking wasn't enough; it's 3 s now, the machine busy only while a slow
++ * read is waited for.
 + */
 +static bool hd_wait(int want, unsigned int ms)
 +{
 +	unsigned long end = jiffies + msecs_to_jiffies(ms) + 1;
-+	int i;
++	unsigned long spin = jiffies + msecs_to_jiffies(min(ms, 3000u)) + 1;
 +
-+	for (i = 0; i < 2500; i++) {	/* (~50 ms) */
-+		if (hd_sense() == want)
-+			return true;
-+		udelay(20);
-+	}
 +	for (;;) {
 +		if (hd_sense() == want)
 +			return true;
 +		if (time_after(jiffies, end))
 +			return false;
-+		usleep_range(100, 200);
++		if (time_before(jiffies, spin))
++			udelay(20);
++		else
++			usleep_range(100, 200);
 +	}
 +}
 +

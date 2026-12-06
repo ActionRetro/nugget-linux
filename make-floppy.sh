@@ -53,6 +53,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     /userland/nugdesk-fonts.sh /tmp	# (Scribble'"'"'s text: font6x13.h)
     $B $A/Applications/Calculator $N/calculator.c
     STACK=6144 $B $A/Applications/NugIRC $N/nugirc.c
+    CFLAGS=-I/tmp STACK=6144 $B $A/Applications/NugMUD $N/nugmud.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
     python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
     STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
