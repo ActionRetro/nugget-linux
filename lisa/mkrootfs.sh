@@ -109,7 +109,7 @@ $FLTHDR -s 8192 $R/bin/nugdesk >/dev/null
 per=$($FLTHDR $R/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
 [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
 rm -rf $R/apps && mkdir -p $R/apps	# (not the Plus's, copied with its root)
-for a in Eyes NugMon Terminal; do ln -sf /bin/nugdesk "$R/apps/$a"; done	# (Doubles: on the ProFile)
+for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done	# (Doubles: on the ProFile)
 # /dev: fixed nodes (genromfs makes @name,type,major,minor into one), not
 # devtmpfs, which keeps each node's inode and entry in RAM and a thread
 cd $R/dev

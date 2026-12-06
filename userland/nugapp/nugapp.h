@@ -155,6 +155,7 @@ int nug_menu(const char *title);	/* a menu of yours, after Edit: its number */
 void nug_item(int menu, const char *label, int id, char key);
 void nug_item_enable(int id, int on);	/* (on by default; the standard Edit ones off) */
 void nug_item_check(int id, int on);	/* a check mark by it, or not */
+void nug_menu_clear(int menu);		/* a menu of yours emptied (to fill again) */
 /* an item that, chosen, comes as the keys sends typed (NUG_KEY): an app
  * that already does it with a key ("N" for New Game) needs no more */
 void nug_item_keys(int menu, const char *label, char key, const char *sends);

@@ -247,7 +247,7 @@ is the desktop's: About NAME... (the SDK's box, `nug_about`), Minimize
 (Command-M: its window in front, to a tile) and Quit NAME (Command-Q: all
 the app's windows, as their close boxes; an app with none is sent
 SIGTERM). With the desktop in front the bar is the desktop's own (Apps,
-Disk, Edit, View); with a Terminal, the Terminal's.
+Disk, Edit, View); with a NugTerm, NugTerm's.
 
 Every app has, without asking:
 - File: Close (Command-W: its window in front, as the close box).
@@ -264,6 +264,8 @@ The calls (`nugapp.h` says more):
   `NUG_MCOPY`, `NUG_MPASTE`, `NUG_MCLEAR`) come as `NUG_MENU` once turned
   on. To lay out Edit differently, `nug_item` them in with their ids: the
   first one takes the SDK's own Edit items out (NugEdit does).
+- `nug_menu_clear(menu)`: one of the app's own menus emptied, to fill
+  again with `nug_item`: a list that changes (NugIRC's channels open).
 - `nug_item_keys(menu, label, key, sends)`: an item that, chosen, comes as
   keys typed (`NUG_KEY`): for an app that already does it with a key. The
   games' New Game is `nug_item_keys(NUG_FILE, "New Game", 'N', "N")`.

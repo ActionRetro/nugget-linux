@@ -333,6 +333,29 @@ def chuckapuck():
     return ic
 
 
+def nugirc():
+    # NugIRC: two speech balloons, one behind the other -- talk
+    ic = Icon()
+    def outline(x0, y0, x1, y1):
+        ic.hline(x0 + 2, x1 - 2, y0); ic.hline(x0 + 2, x1 - 2, y1)
+        ic.vline(x0, y0 + 2, y1 - 2); ic.vline(x1, y0 + 2, y1 - 2)
+        ic.set(x0 + 1, y0 + 1); ic.set(x1 - 1, y0 + 1)
+        ic.set(x0 + 1, y1 - 1); ic.set(x1 - 1, y1 - 1)
+    # behind: black, its tail down at the left
+    ic.fill(2, 3, 19, 12); ic.fill(1, 4, 20, 11); outline(1, 2, 20, 13)
+    for i, y in enumerate(range(14, 18)):
+        ic.hline(4, 7 - i, y)
+    # in front: white, its tail down at the right
+    ic.fill(10, 11, 30, 25, 0)
+    outline(11, 12, 30, 24)
+    ic.hline(24, 26, 24, 0)
+    ic.line(23, 24, 27, 28); ic.line(27, 24, 27, 28)
+    for y in (16, 19):                                  # its words
+        ic.hline(15, 26, y)
+    ic.hline(15, 21, 22)
+    return ic
+
+
 def facets():
     # Facets: a cut gem -- its table, its crown's facets, its point
     ic = Icon()
@@ -531,14 +554,14 @@ ICONS = [
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
-    ("CHUCKAPUCK", chuckapuck),
+    ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc),
 ]
 
 
 # the file manager's names for the programs (its Apps folder, /bin), lower
 # case: their icons
 NAMES = [
-    ("terminal", "TERMINAL"), ("nxterm", "TERMINAL"), ("frogsurf", "FROGSURF"),
+    ("terminal", "TERMINAL"), ("nugterm", "TERMINAL"), ("nxterm", "TERMINAL"), ("frogsurf", "FROGSURF"),
     ("nugedit", "NUGEDIT"), ("nugmon", "NUGMON"), ("eyes", "EYES"),
     ("xeyes", "EYES"), ("calculator", "CALCULATOR"), ("nxcalc", "CALCULATOR"),
     ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
@@ -546,7 +569,7 @@ NAMES = [
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
     ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
-    ("chuck-a-puck", "CHUCKAPUCK"),
+    ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"),
 ]
 
 

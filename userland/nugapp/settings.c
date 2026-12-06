@@ -420,9 +420,9 @@ static int key(int ch)
 		return 1;
 	if (ch == '\r' || ch == '\n')
 		set_clock();
-	else if (ch == '\t' || ch == 1003)
+	else if ((ch == '\t' && !(nug_mods() & NUG_MOD_SHIFT)) || ch == 1003)
 		sel = (sel + 1) % NP, typed = 0;
-	else if (ch == 1004)
+	else if (ch == '\t' || ch == 1004)	/* (Shift-Tab: back) */
 		sel = (sel + NP - 1) % NP, typed = 0;
 	else if (ch == 1001)
 		step(1);

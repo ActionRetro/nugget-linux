@@ -25,9 +25,12 @@ rm -f $STR
 # A word or byte taken from a5@(n), a GOT slot of 4 bytes, is gcc's bug
 # (seen narrowing a pointer difference to a short: the slot's high word,
 # not its low): refuse the program rather than run it. (Only a slot's
-# start, n a multiple of 4: strings in the code disassemble as anything --
+# start, n a multiple of 4: strings in the code disassemble as anything,
+# so a constant's label's (.LC) are passed over --
 # and not a5@(n)@(m), memory indirect, the 68020's: text, never our code.)
-if ${CROSS}objdump -d "$OUT.gdb" | grep -E '\s[a-z]+[wb]\s+%a5@\([0-9]*[02468]\)' |
+if ${CROSS}objdump -d "$OUT.gdb" |
+   awk '/^[0-9a-f]+ </ { s = $2 ~ /^<\.L/ } !s' |	# (not a constant's: .LC strings)
+   grep -E '\s[a-z]+[wb]\s+%a5@\([0-9]*[02468]\)' |
    grep -vE '%a5@\([0-9]*\)@' |
    awk '{ if (match($0, /%a5@\([0-9]+\)/)) { n = substr($0, RSTART + 5, RLENGTH - 6) + 0; if (n % 4 == 0) { print; f = 1 } } } END { exit !f }'; then
   echo "build-app.sh: $OUT: gcc used part of a GOT slot (above): rework the C" >&2

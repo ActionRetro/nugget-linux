@@ -311,6 +311,20 @@ void nug_item_keys(int menu, const char *label, char key, const char *sends)
 	next++;
 }
 
+/* a menu of yours emptied, to be filled again (a list that changes) */
+void nug_menu_clear(int menu)
+{
+	int i, j;
+
+	if (menu < 2 || menu >= nm_menus)	/* (not File or Edit) */
+		return;
+	for (i = j = 0; i < nm_n; i++)
+		if (nm_items[i].menu != menu)
+			nm_items[j++] = nm_items[i];
+	nm_n = j;
+	nm_dirty = 1;
+}
+
 void nug_item_enable(int id, int on) { nm_flag(id, NPM_ON, on); }
 void nug_item_check(int id, int on) { nm_flag(id, NPM_CHECK, on); }
 

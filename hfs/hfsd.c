@@ -482,7 +482,7 @@ int hfsd_main(int argc, char *argv[])
 		}
 		while (n < 4)
 			f[n++] = "";
-		d = f[1][0] == '1';
+		d = f[1][0] == '1' || (f[1][0] == '@' && f[1][1] == '1');	/* ("1", or an app's "@1") */
 		errno = 0;
 		hfs_error = NULL;
 		switch (f[0][0]) {

@@ -65,19 +65,34 @@ the screen. The Mac Plus and the Apple Lisa run the same one. It has:
   a View menu, a Trash that keeps what's put in it until it's emptied, and
   a RAM disk
 - each app's own menu bar while it's in front, and an Apps menu
-- built in: Terminal, Eyes, NugMon (a system monitor), Floppy Saver,
+- built in: NugTerm (a terminal), Eyes, NugMon (a system monitor), Floppy Saver,
   NuggetInstall, and the Network, Settings and Wallpaper control panels
 - the Plus ROM's own Chicago font and cursors
 
 The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
-paint program), FrogSurf, Bricks, Bubbles, Chuck-a-Puck, Doubles, Facets,
-Landmine, LisaQuest and Solitaire. With that disk in a drive they're in
+paint program), FrogSurf, NugIRC (an IRC client), Bricks, Bubbles,
+Chuck-a-Puck, Doubles, Facets, Landmine, LisaQuest and Solitaire. With that disk in a drive they're in
 the Apps menu (the games in a Games submenu); each runs from a copy on the
 RAM disk.
 
 Settings saved from the desktop go in a `NugPrefs` folder on a Mac floppy
 and come back when that disk is inserted.
+
+NugIRC connects to Libera.Chat, OFTC, EFnet, Undernet, IRCnet or Rizon
+(its Servers menu: plain connections on port 6667, as the Plus has no
+SSL), with each channel's users at the right and a Find Channels window
+for the busiest channels or a search. Your nickname and the last server
+are kept on the apps disk (`NugPrefs:IRC`), and it connects there again
+when it next opens. It needs the networking set.
+
+NugTerm keeps about 300 lines that have scrolled off the top, shown again
+with its scroll bar. Drag to select (double-click for a word), then Copy;
+its View menu has standard window sizes, Clear Screen, Clear Scrollback,
+Reset, and three settings kept with the desktop's: a beep for the bell (the
+Plus's speaker), an underline cursor, and whether typing scrolls back to
+the bottom. File > Save Text As saves everything it's kept. The single
+shell floppy's NugTerm has the scrollback but no menu bar.
 
 FrogSurf is a web browser that uses FrogFind. Its source isn't in this
 repository, so a build from this source leaves it out.

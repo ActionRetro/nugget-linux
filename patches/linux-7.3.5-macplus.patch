@@ -4188,10 +4188,10 @@ index 000000000..23c03574c
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..ebf372d83
+index 000000000..0cdeecc71
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,449 @@
+@@ -0,0 +1,540 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4211,6 +4211,7 @@ index 000000000..ebf372d83
 +#include <linux/jiffies.h>
 +#include <linux/proc_fs.h>
 +#include <linux/uaccess.h>
++#include <linux/timer.h>
 +#include <asm/machdep.h>
 +#include <asm/irq_regs.h>
 +#include <asm/macplus.h>
@@ -4238,6 +4239,20 @@ index 000000000..ebf372d83
 +	return left <= VIA_T1_LATCH ? VIA_T1_LATCH - left : 0;
 +}
 +
++/* a clock for measuring: VIA ticks (1.28 us each) since boot, give or take
++ * 330 us (the counter's high byte), wrapping in some 38 hours */
++unsigned long macplus_via_now(void)
++{
++	unsigned long j;
++	unsigned int e;
++
++	do {
++		j = jiffies;
++		e = macplus_t1_elapsed();
++	} while (j != jiffies);
++	return j * VIA_T1_PERIOD + e;
++}
++
 +/* Call with interrupts masked, before the long stretch. */
 +unsigned int macplus_tick_mark(void)
 +{
@@ -4257,7 +4272,29 @@ index 000000000..ebf372d83
 +		macplus_ticks_lost += wraps - 1;
 +}
 +
-+void (*macplus_vbl_hook)(void);
++/* what's called at each vertical blank: both network adapters' polls, if
++ * both are up (a slot each) */
++static void (*macplus_vbl_hooks[2])(void);
++
++void macplus_vbl_add(void (*f)(void))
++{
++	int i;
++
++	for (i = 0; i < 2; i++)
++		if (!macplus_vbl_hooks[i] || macplus_vbl_hooks[i] == f) {
++			macplus_vbl_hooks[i] = f;
++			return;
++		}
++}
++
++void macplus_vbl_del(void (*f)(void))
++{
++	int i;
++
++	for (i = 0; i < 2; i++)
++		if (macplus_vbl_hooks[i] == f)
++			macplus_vbl_hooks[i] = NULL;
++}
 +
 +static irqreturn_t macplus_via_isr(int irq, void *dev_id)
 +{
@@ -4279,8 +4316,10 @@ index 000000000..ebf372d83
 +		macplus_prof_sample();
 +	if (IS_ENABLED(CONFIG_MACPLUS_MOUSE) && (ifr & VIA_INT_CA1)) {
 +		macplus_mouse_vbl();		/* clears the flag */
-+		if (macplus_vbl_hook)
-+			macplus_vbl_hook();
++		if (macplus_vbl_hooks[0])
++			macplus_vbl_hooks[0]();
++		if (macplus_vbl_hooks[1])
++			macplus_vbl_hooks[1]();
 +	}
 +	if (macplus_scc_kick)
 +		macplus_scc_kick();		/* serial work the SCC deferred */
@@ -4465,6 +4504,55 @@ index 000000000..ebf372d83
 +	.proc_write = rtc_proc_write,
 +};
 +
++#ifdef CONFIG_NET	/* (the desktop set's kernel: the single disk has no room) */
++/*
++ * A beep (/proc/macplus_beep, written: NugTerm's bell). The Plus plays its
++ * sound buffer, 370 words at the top of RAM, a word each scan line (22 kHz):
++ * each word's high byte the sound, its low byte the 400K drive's motor
++ * speed (left as it is). A square wave of 37 samples, 601 Hz, fits the
++ * buffer a whole number of times; VIA PB7 low turns the sound on, PA0-2 is
++ * the volume, PA3 high picks this (the main) buffer.
++ */
++#define SND_BUF		((volatile u8 *)(0x400000 - 0x300))
++#define SND_WORDS	370
++#define VIA_PB_SNDOFF	0x80
++
++static void snd_fill(int tone)
++{
++	int i;
++
++	for (i = 0; i < SND_WORDS; i++)
++		SND_BUF[2 * i] = !tone ? 0x80 : i % 37 < 18 ? 0xb0 : 0x50;
++}
++
++static void snd_off(struct timer_list *t)
++{
++	VIA_ORB |= VIA_PB_SNDOFF;
++	snd_fill(0);
++}
++static DEFINE_TIMER(snd_timer, snd_off);
++
++static ssize_t beep_proc_write(struct file *f, const char __user *buf, size_t n,
++			       loff_t *pos)
++{
++	unsigned long flags;
++
++	snd_fill(1);
++	local_irq_save(flags);
++	VIA_ORA = (VIA_ORA & ~0x07) | 0x08 | 4;		/* main buffer, volume 4 */
++	VIA_DDRA |= 0x0f;
++	VIA_DDRB |= VIA_PB_SNDOFF;
++	VIA_ORB &= ~VIA_PB_SNDOFF;
++	local_irq_restore(flags);
++	mod_timer(&snd_timer, jiffies + HZ / 6 + 1);
++	return n;
++}
++
++static const struct proc_ops beep_proc_ops = {
++	.proc_write = beep_proc_write,
++};
++#endif
++
 +/* The system time from the clock chip, once at boot. */
 +static int __init macplus_rtc_init(void)
 +{
@@ -4482,6 +4570,9 @@ index 000000000..ebf372d83
 +		last = secs;
 +	}
 +	proc_create("macplus_rtc", 0600, NULL, &rtc_proc_ops);
++#ifdef CONFIG_NET
++	proc_create("macplus_beep", 0200, NULL, &beep_proc_ops);
++#endif
 +	if (secs < RTC_OFFSET) {
 +		pr_info("macplus: clock chip not set\n");
 +		return 0;
@@ -4643,10 +4734,10 @@ index 000000000..ebf372d83
 +}
 diff --git a/arch/m68k/68000/macplus/dayna.c b/arch/m68k/68000/macplus/dayna.c
 new file mode 100644
-index 000000000..d454ca76d
+index 000000000..a394370af
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/dayna.c
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,399 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * DaynaPORT SCSI/Link Ethernet adapter on the Macintosh Plus (and what
@@ -4682,7 +4773,8 @@ index 000000000..d454ca76d
 +#include <linux/string.h>
 +#include <asm/macplus_scsi.h>
 +
-+extern void (*macplus_vbl_hook)(void);	/* config.c */
++extern void macplus_vbl_add(void (*f)(void));	/* config.c */
++extern void macplus_vbl_del(void (*f)(void));
 +
 +#define DAYNA_OP_READ	0x08
 +#define DAYNA_OP_STATS	0x09	/* Ethernet address, then 3 counters */
@@ -4856,7 +4948,7 @@ index 000000000..d454ca76d
 +	struct dayna *d = container_of(w, struct dayna, work.work);
 +	struct sk_buff *skb;
 +	int got, i;
-+	bool busy = false;
++	bool busy = false, rx = false;	/* (rx: something came in) */
 +
 +	if (!d->up)
 +		return;
@@ -4882,7 +4974,7 @@ index 000000000..d454ca76d
 +		got = dayna_receive(d);
 +		if (got <= 0)
 +			break;
-+		busy = true;
++		busy = rx = true;
 +	}
 +	/*
 +	 * Just sent and nothing back yet: the answer is usually a millisecond
@@ -4890,18 +4982,27 @@ index 000000000..d454ca76d
 +	 * again for ~20 ms at most (as the EN/SC driver does).
 +	 */
 +	if (skb && got == 0) {
-+		for (i = 0; i < 40; i++) {
-+			udelay(500);
-+			if (dayna_receive(d) != 0)
++		/* (each a whole READ command, not a register as the EN/SC's:
++		 * fewer, further apart -- 40 of them had been 50 ms or more) */
++		for (i = 0; i < 8; i++) {
++			udelay(2000);
++			if (dayna_receive(d) != 0) {
++				rx = true;
 +				break;
++			}
 +		}
 +	}
 +	mac_scsi_unlock();
-+	if (busy)
++	/* (only what came in counts as traffic: see ensc.c) */
++	if (rx)
 +		d->hot_until = jiffies + HZ / 2;
-+	/* every tick; at once again while frames keep coming (and, with
-+	 * traffic lately, at each vertical blank: dayna_vbl) */
-+	schedule_delayed_work(&d->work, busy && !skb ? 0 : 1);
++	/* at once again while frames keep coming; with traffic lately, every
++	 * tick (and at each vertical blank: dayna_vbl); quiet for a second,
++	 * every 3rd tick -- a wakeup of this worker costs some 15 ms of the
++	 * Plus's time in the switches, beside the 2 ms of looking: each tick,
++	 * idle, was over half the CPU */
++	schedule_delayed_work(&d->work, busy && !skb ? 0 :
++			      time_before(jiffies, d->hot_until + HZ) ? 1 : 3);
 +}
 +
 +/* the vertical blank: with traffic in the last half second, look now
@@ -4942,11 +5043,13 @@ index 000000000..d454ca76d
 +	mac_scsi_unlock();
 +	if (st)
 +		netdev_warn(dev, "enabling it: %d\n", st);
++	d->hot_until = jiffies;	/* (not 0: jiffies start just short of
++					 * wrapping, and 0 was "lately" for the
++					 * first 5 minutes) */
 +	d->up = true;
 +	netif_start_queue(dev);
 +	dayna_vbl_dev = d;
-+	if (!macplus_vbl_hook)
-+		macplus_vbl_hook = dayna_vbl;
++	macplus_vbl_add(dayna_vbl);
 +	schedule_delayed_work(&d->work, 0);
 +	return 0;
 +}
@@ -4957,8 +5060,7 @@ index 000000000..d454ca76d
 +
 +	netif_stop_queue(dev);
 +	d->up = false;
-+	if (macplus_vbl_hook == dayna_vbl)
-+		macplus_vbl_hook = NULL;
++	macplus_vbl_del(dayna_vbl);
 +	dayna_vbl_dev = NULL;
 +	cancel_delayed_work_sync(&d->work);
 +	mac_scsi_lock();
@@ -4991,6 +5093,8 @@ index 000000000..d454ca76d
 +
 +	mac_scsi_lock();
 +	for (id = 6; id >= 0; id--) {
++		if (mac_scsi_empty & (1 << id))	/* (the EN/SC's probe found nothing there) */
++			continue;
 +		memset(buf, 0, sizeof(buf));
 +		st = mac_scsi_cmd(id, inq, 6, buf, sizeof(buf), false, &got);
 +		if (st < 0 || got < 32)
@@ -5373,10 +5477,10 @@ index 000000000..6fc65be98
 +
 diff --git a/arch/m68k/68000/macplus/ensc.c b/arch/m68k/68000/macplus/ensc.c
 new file mode 100644
-index 000000000..372412c7e
+index 000000000..cb35fec97
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ensc.c
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,820 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Asante EN/SC SCSI Ethernet adapter on the Macintosh Plus.
@@ -5414,12 +5518,15 @@ index 000000000..372412c7e
 +#include <linux/workqueue.h>
 +#include <linux/spinlock.h>
 +#include <linux/string.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
 +
 +#include <asm/macplus_scsi.h>
 +
 +/* config.c: called at each vertical blank (asm/macplus.h; not included
 + * here, its register names would clash with the 8390's) */
-+extern void (*macplus_vbl_hook)(void);
++extern void macplus_vbl_add(void (*f)(void));
++extern void macplus_vbl_del(void (*f)(void));
 +
 +/* the 5380 primitives (scsi.c), under the names this driver had for them */
 +#define wait5380	mac_scsi_wait
@@ -5429,16 +5536,45 @@ index 000000000..372412c7e
 +#define byte_out	mac_scsi_byte_out
 +#define byte_in		mac_scsi_byte_in
 +
++/* ---- what it costs: /proc/ensc (cat it twice, some seconds apart) ---- */
++
++extern unsigned long macplus_via_now(void);	/* config.c: 1.28 us units */
++
++static struct {
++	unsigned long runs, vbl, again, xmit, waits, regs, blocks, bytes;
++	unsigned long work_t, wait_t, reg_t, block_t;	/* VIA ticks */
++} st;
++
++static int ensc_proc_show(struct seq_file *m, void *v)
++{
++	/* (ms: VIA ticks * 1.2766 us) */
++#define MS(t)	((t) / 783)
++	seq_printf(m, "worker runs %lu (from the vertical blank %lu, at once again %lu)\n",
++		   st.runs, st.vbl, st.again);
++	seq_printf(m, "worker time %lu ms, of it waiting after sending %lu ms (%lu waits)\n",
++		   MS(st.work_t), MS(st.wait_t), st.waits);
++	seq_printf(m, "sent %lu\n", st.xmit);
++	seq_printf(m, "register transactions %lu, %lu ms\n", st.regs, MS(st.reg_t));
++	seq_printf(m, "block transactions %lu, %lu bytes, %lu ms\n", st.blocks, st.bytes,
++		   MS(st.block_t));
++	seq_printf(m, "bus resets %u, the bus held up to %lu us\n", mac_scsi_resets,
++		   mac_scsi_busy_max);
++	seq_printf(m, "uptime %lu ms\n", MS(macplus_via_now()));
++	return 0;
++#undef MS
++}
++
 +/* ---- the adapter's transactions ---- */
 +
 +static int ensc_id = -1;
 +
 +/* 8390 register r: read (0xD0) or write (0xC0) */
-+static int ensc_reg(int r, u8 *v, bool write)
++static int ensc_reg_(int r, u8 *v, bool write)
 +{
 +	unsigned long flags;
 +	int err;
 +
++	mac_scsi_bus_free();		/* (the wait for it with interrupts on) */
 +	local_irq_save(flags);
 +	err = arb_select(ensc_id);
 +	if (err)
@@ -5472,6 +5608,16 @@ index 000000000..372412c7e
 +out:
 +	local_irq_restore(flags);
 +	return err;
++}
++
++static int ensc_reg(int r, u8 *v, bool write)
++{
++	unsigned long t = macplus_via_now();
++	int e = ensc_reg_(r, v, write);
++
++	st.regs++;
++	st.reg_t += macplus_via_now() - t;
++	return e;
 +}
 +
 +static u8 rreg(int r)
@@ -5530,11 +5676,12 @@ index 000000000..372412c7e
 +}
 +
 +/* The data port: n bytes in (0xE8) or out (0xE0), a byte each DRQ */
-+static int ensc_block(u8 *p, int n, bool out)
++static int ensc_block_(u8 *p, int n, bool out)
 +{
 +	unsigned long flags;
 +	int err;
 +
++	mac_scsi_bus_free();		/* (the wait for it with interrupts on) */
 +	local_irq_save(flags);
 +	err = arb_select(ensc_id);
 +	if (err) {
@@ -5547,19 +5694,72 @@ index 000000000..372412c7e
 +	S_WR(W_TCR) = TCR_CD;
 +	if (byte_out(out ? 0xe0 : 0xe8))
 +		goto bad;
-+	local_irq_restore(flags);
-+	err = mac_scsi_pdma(p, n, out);
-+	if (err) {
-+		local_irq_save(flags);
-+		goto bad;
++	/*
++	 * The bytes: its own loop, not mac_scsi_pdma, which gives up when the
++	 * target asks in another phase or lets go -- the adapter isn't a
++	 * standard target, and each give-up was a bus reset (250 ms, the CPU
++	 * held): a connection kept the CPU busy. Here a byte is just waited
++	 * for, as Asante's driver does.
++	 */
++	if (out) {
++		S_WR(W_TCR) = 0;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_ICR) = ICR_DBUS;
++		S_WR(W_SDS) = 0;
++	} else {
++		S_WR(W_TCR) = TCR_IO;
++		S_WR(W_MR) = MR_DMA;
++		S_WR(W_SDIR) = 0;
 +	}
++	/* (the bytes with interrupts on: the handshake waits for us) */
++	local_irq_restore(flags);
++	if (out) {
++		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_WR;
++
++		for (; n; n--) {
++			if (!(*bsr & BSR_DRQ) && wait5380(R_BSR, BSR_DRQ, BSR_DRQ, 100000))
++				goto bad_irq;
++			*dack = *p++;
++		}
++		/* the last byte goes on its handshake after the loop: DRQ
++		 * again (the chip wants another) says it has (or it's gone) */
++		for (n = 5000; n-- && !(*bsr & BSR_DRQ) && (S_RD(R_CSB) & CSB_BSY); )
++			udelay(1);
++	} else {
++		volatile u8 *bsr = &S_RD(R_BSR), *dack = &DACK_RD;
++
++		for (; n; n--) {
++			if (!(*bsr & BSR_DRQ) && wait5380(R_BSR, BSR_DRQ, BSR_DRQ, 100000))
++				goto bad_irq;
++			*p++ = *dack;
++		}
++	}
++	local_irq_save(flags);
++	S_WR(W_MR) = 0;
++	S_WR(W_ICR) = 0;
++	local_irq_restore(flags);
 +	ensc_drain(out);
 +	bus_release();
 +	return 0;
++bad_irq:
++	local_irq_save(flags);
++	err = -ETIMEDOUT;
 +bad:
++	pr_warn_ratelimited("ensc: a transfer failed: resetting the bus\n");
 +	bus_reset();
 +	local_irq_restore(flags);
 +	return err;
++}
++
++static int ensc_block(u8 *p, int n, bool out)
++{
++	unsigned long t = macplus_via_now();
++	int r = ensc_block_(p, n, out);
++
++	st.blocks++;
++	st.bytes += n;
++	st.block_t += macplus_via_now() - t;
++	return r;
 +}
 +
 +/* ---- the 8390 ---- */
@@ -5660,7 +5860,10 @@ index 000000000..372412c7e
 +	for (i = 0; i < 50 && !(rreg(ISR) & ISR_RST); i++)
 +		mdelay(1);
 +	wreg(DCR, 0x48);		/* byte-wide, FIFO threshold 8 */
-+	wreg(RCR, 0x0c);		/* broadcast and multicast too */
++	wreg(RCR, 0x04);		/* broadcast too, no multicast: a home
++					 * network's announcements, all read in
++					 * over SCSI to be thrown away, kept the
++					 * CPU busy */
 +	wreg(TCR, 0x02);		/* loopback while setting up */
 +	wreg(PSTART, RX_START);
 +	wreg(PSTOP, RX_STOP);
@@ -5672,7 +5875,7 @@ index 000000000..372412c7e
 +	for (i = 0; i < 6; i++)
 +		wreg(PAR0 + i, mac[i]);
 +	for (i = 0; i < 8; i++)
-+		wreg(MAR0 + i, 0xff);	/* (all multicast: few here) */
++		wreg(MAR0 + i, 0);	/* (no multicast) */
 +	wreg(CR, CR_STA | CR_RD2);
 +	wreg(TCR, 0x00);
 +	e->next = RX_START;
@@ -5750,11 +5953,14 @@ index 000000000..372412c7e
 +{
 +	struct ensc *e = container_of(w, struct ensc, work.work);
 +	struct sk_buff *skb = NULL;
-+	bool busy = false;
++	bool busy = false, rx = false;	/* (rx: something came in) */
 +	u8 isr;
++	unsigned long t0;
 +
 +	if (!e->up)
 +		return;
++	t0 = macplus_via_now();
++	st.runs++;
 +	mac_scsi_lock();
 +	isr = rreg(ISR);
 +	if (isr & ISR_OVW) {
@@ -5777,7 +5983,7 @@ index 000000000..372412c7e
 +	}
 +	if (isr & (ISR_PRX | ISR_RXE)) {
 +		ensc_receive(e);
-+		busy = true;
++		busy = rx = true;
 +	}
 +	if (!e->tx_busy) {
 +		spin_lock_bh(&e->lock);
@@ -5797,8 +6003,11 @@ index 000000000..372412c7e
 +	 * from the program the answer was for: 240 ms.)
 +	 */
 +	if (skb) {
++		unsigned long t1 = macplus_via_now();
 +		int i;
 +
++		st.xmit++;
++		st.waits++;
 +		for (i = 0; i < 40; i++) {
 +			isr = rreg(ISR);
 +			if (isr & (ISR_PTX | ISR_TXE)) {
@@ -5811,17 +6020,28 @@ index 000000000..372412c7e
 +			}
 +			if (isr & (ISR_PRX | ISR_RXE)) {
 +				ensc_receive(e);
++				rx = true;
 +				break;
 +			}
 +			udelay(300);
 +		}
++		st.wait_t += macplus_via_now() - t1;
 +	}
 +	mac_scsi_unlock();
-+	if (busy)
++	st.work_t += macplus_via_now() - t0;
++	if (busy && !skb)
++		st.again++;
++	/* (only what came in counts as traffic: a packet sent with no
++	 * answer, a connection being tried, kept it looking hard) */
++	if (rx)
 +		e->hot_until = jiffies + HZ / 2;
-+	/* every tick; at once again while packets keep coming (and, with
-+	 * traffic lately, at each vertical blank: ensc_vbl) */
-+	schedule_delayed_work(&e->work, busy && !skb ? 0 : 1);
++	/* at once again while packets keep coming; with traffic lately, every
++	 * tick (and at each vertical blank: ensc_vbl); quiet for a second,
++	 * every 3rd tick -- a wakeup of this worker costs some 15 ms of the
++	 * Plus's time in the switches, beside the 2 ms of looking: each tick,
++	 * idle, was over half the CPU */
++	schedule_delayed_work(&e->work, busy && !skb ? 0 :
++			      time_before(jiffies, e->hot_until + HZ) ? 1 : 3);
 +}
 +
 +/*
@@ -5836,8 +6056,10 @@ index 000000000..372412c7e
 +{
 +	struct ensc *e = ensc_vbl_dev;
 +
-+	if (e && e->up && time_before(jiffies, e->hot_until))
++	if (e && e->up && time_before(jiffies, e->hot_until)) {
++		st.vbl++;
 +		mod_delayed_work(system_percpu_wq, &e->work, 0);
++	}
 +}
 +
 +static netdev_tx_t ensc_start_xmit(struct sk_buff *skb, struct net_device *dev)
@@ -5863,11 +6085,13 @@ index 000000000..372412c7e
 +	mac_scsi_lock();
 +	ensc_chip_init(e);
 +	mac_scsi_unlock();
++	e->hot_until = jiffies;	/* (not 0: jiffies start just short of
++					 * wrapping, and 0 was "lately" for the
++					 * first 5 minutes) */
 +	e->up = true;
 +	netif_start_queue(dev);
 +	ensc_vbl_dev = e;
-+	if (!macplus_vbl_hook)
-+		macplus_vbl_hook = ensc_vbl;
++	macplus_vbl_add(ensc_vbl);
 +	schedule_delayed_work(&e->work, 0);
 +	return 0;
 +}
@@ -5878,8 +6102,7 @@ index 000000000..372412c7e
 +
 +	netif_stop_queue(dev);
 +	e->up = false;
-+	if (macplus_vbl_hook == ensc_vbl)
-+		macplus_vbl_hook = NULL;
++	macplus_vbl_del(ensc_vbl);
 +	ensc_vbl_dev = NULL;
 +	cancel_delayed_work_sync(&e->work);
 +	mac_scsi_lock();
@@ -6071,6 +6294,7 @@ index 000000000..372412c7e
 +		free_netdev(dev);
 +		return -EIO;
 +	}
++	proc_create_single("ensc", 0444, NULL, ensc_proc_show);
 +	netdev_info(dev, "Asante EN/SC%s at SCSI ID %d, %pM\n",
 +		    model == 2 ? " (ENSC-02)" : "", id, dev->dev_addr);
 +	pr_debug("ensc: it held the bus up to %lu us after a transaction\n", mac_scsi_busy_max);
@@ -9558,10 +9782,10 @@ index 000000000..d239981cd
 +device_initcall(macplus_prof_init);
 diff --git a/arch/m68k/68000/macplus/scsi.c b/arch/m68k/68000/macplus/scsi.c
 new file mode 100644
-index 000000000..936a5495a
+index 000000000..fa946aacb
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/scsi.c
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,328 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Mac Plus's NCR 5380 SCSI controller, driven directly: arbitration,
@@ -9583,6 +9807,7 @@ index 000000000..936a5495a
 +static DEFINE_MUTEX(mac_scsi_mutex);
 +unsigned int mac_scsi_resets;
 +unsigned long mac_scsi_busy_max;
++u8 mac_scsi_empty;			/* IDs no one answered selection on */
 +
 +void mac_scsi_lock(void)
 +{
@@ -9626,8 +9851,9 @@ index 000000000..936a5495a
 +}
 +
 +/* The bus free: Asante's driver waits up to a second for it (the EN/SC
-+ * can hold it a while after a transfer), then resets it */
-+static void wait_bus_free(void)
++ * can hold it a while after a transfer), then resets it. (Called with
++ * interrupts on, it can be long: mac_scsi_select's own is then short.) */
++void mac_scsi_bus_free(void)
 +{
 +	unsigned long n;
 +
@@ -9649,23 +9875,25 @@ index 000000000..936a5495a
 +	int tries;
 +
 +	/* (arbitration and selection have bus timings to keep: no
-+	 * interrupts until the target is being selected) */
-+	local_irq_save(flags);
++	 * interrupts from the bus found free until the target is being
++	 * selected -- the wait for it, with them on) */
 +	for (tries = 0; ; tries++) {
-+		wait_bus_free();
-+		S_WR(W_ODR) = 1 << MAC_SCSI_HOST_ID;
-+		S_WR(W_MR) = 0;
-+		S_WR(W_MR) = MR_ARB;
-+		if (mac_scsi_wait(R_ICR, ICR_AIP, ICR_AIP, 100) == 0) {
-+			udelay(3);		/* arbitration delay */
-+			if (!(S_RD(R_ICR) & ICR_LA))
-+				break;
++		mac_scsi_bus_free();
++		local_irq_save(flags);
++		if (!(S_RD(R_CSB) & (CSB_BSY | CSB_SEL))) {
++			S_WR(W_ODR) = 1 << MAC_SCSI_HOST_ID;
++			S_WR(W_MR) = 0;
++			S_WR(W_MR) = MR_ARB;
++			if (mac_scsi_wait(R_ICR, ICR_AIP, ICR_AIP, 100) == 0) {
++				udelay(3);		/* arbitration delay */
++				if (!(S_RD(R_ICR) & ICR_LA))
++					break;
++			}
++			S_WR(W_MR) = 0;
 +		}
-+		S_WR(W_MR) = 0;
-+		if (tries > 20) {
-+			local_irq_restore(flags);
++		local_irq_restore(flags);
++		if (tries > 20)
 +			return -EBUSY;
-+		}
 +		udelay(50);
 +	}
 +	/* select (as Asante's Plus code) */
@@ -9679,8 +9907,10 @@ index 000000000..936a5495a
 +	local_irq_restore(flags);
 +	if (mac_scsi_wait(R_CSB, CSB_BSY, CSB_BSY, 250000)) {	/* selection timeout */
 +		mac_scsi_release();
++		mac_scsi_empty |= 1 << id;
 +		return -ENODEV;
 +	}
++	mac_scsi_empty &= ~(1 << id);
 +	S_WR(W_ICR) = 0;
 +	return 0;
 +}
@@ -10627,10 +10857,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..144a083f4
+index 000000000..a9d6b943a
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,136 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -10746,8 +10976,10 @@ index 000000000..144a083f4
 +void macplus_kbd_t2(void);
 +extern bool (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7: true for a kick */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
-+/* at each vertical blank (while the mouse is open: the desktop), irq context */
-+extern void (*macplus_vbl_hook)(void);
++/* f called at each vertical blank (while the mouse is open: the desktop),
++ * irq context; two at most */
++void macplus_vbl_add(void (*f)(void));
++void macplus_vbl_del(void (*f)(void));
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
@@ -11079,10 +11311,10 @@ index 000000000..e94e5f8e3
 +#endif
 diff --git a/arch/m68k/include/asm/macplus_scsi.h b/arch/m68k/include/asm/macplus_scsi.h
 new file mode 100644
-index 000000000..74faa2475
+index 000000000..6471cf1f4
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_scsi.h
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,121 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus's NCR 5380, driven directly (arch/m68k/68000/macplus/scsi.c):
@@ -11196,6 +11428,12 @@ index 000000000..74faa2475
 +extern unsigned int mac_scsi_resets;
 +/* the longest a target has held the bus after a transaction (us, roughly) */
 +extern unsigned long mac_scsi_busy_max;
++/* IDs that didn't answer selection (bit n: ID n), last time asked: a
++ * second driver's probe skips them rather than wait out each timeout */
++extern u8 mac_scsi_empty;
++/* waits (up to a second, then resets it) for the bus to be free: before
++ * turning interrupts off for a transaction, so they aren't off for this */
++void mac_scsi_bus_free(void);
 +
 +#endif
 diff --git a/arch/m68k/include/asm/mmu.h b/arch/m68k/include/asm/mmu.h

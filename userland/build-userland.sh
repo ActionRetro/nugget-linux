@@ -93,7 +93,7 @@ build_nugdesk() {
   rm -rf $1/apps && mkdir -p $1/apps
   for a in $2; do ln -sf /bin/nugdesk "$1/apps/$a"; done
 }
-if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall Terminal" -DSINGLE; fi
+if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall NugTerm" -DSINGLE; fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
@@ -143,6 +143,6 @@ if [ -n "$NET" ]; then
   # Lisa's are on its ProFile (make-floppy.sh: nugget-plus-apps.dsk)
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
-  build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall Terminal"
+  build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi
