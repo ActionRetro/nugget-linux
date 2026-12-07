@@ -74,15 +74,15 @@ static const struct level {
 } levels[NHAND] = {
 	{ "The Dungeon", {
 		"1111111111111111",
-		"1.F..7..7..7...1",
+		"1....7..7..7...1",
 		"1..............1",
 		"1..22222..2222.1",
-		"1..2...M..2..F.1",
+		"1..2.F.M..2..F.1",
 		"1..2.......H...1",
 		"1..2222D2222...1",
 		"1..............1",
-		"1..F...333D33..1",
-		"1......3....3..1",
+		"1......333D33..1",
+		"1......3....3.F1",
 		"1..H...3..G.3..1",
 		"1......333333..1",
 		"1..............1",
@@ -92,14 +92,14 @@ static const struct level {
 	{ "The Great Hall", {
 		"5555595555A55555",
 		"5..............5",
-		"5.F..G......F..5",
+		"5....G......F..5",
 		"5..............5",
 		"5..444..44..444A",
-		"5..4.4..44..4.45",
+		"5..4F4..44..4.45",
 		"9..4....H...D.45",
 		"5..444..44..4445",
 		"5....M.........5",
-		"5..F...9..9..G.5",
+		"5......9F.9..G.5",
 		"5......5..5....9",
 		"5..H...5..5..W.5",
 		"5..............5",
@@ -169,6 +169,7 @@ static int ww = ZW, wh = ZH;
  * its rows w2 bytes, s2 apart (the screen's 64, full screen).
  */
 static unsigned char ntw[SHADES][68], flat_lv[17][64];
+static unsigned char ntw_l[SHADES][68], ntw_r[SHADES][68];	/* (ntw's left half, its right) */
 static unsigned char *fb2, *buf2;
 static int w2, s2;
 /*
@@ -196,7 +197,15 @@ static char *num(char *s, int v);
  * frame's band; p_lo, p_hi: the last's; b_full: all of it (opened, sized,
  * exposed))
  */
-static int b_lo, b_hi, p_lo, p_hi, b_full = 1, cl_a, cl_b;	/* (cl: the rows cleared) */
+static int b_lo, b_hi, p_lo, p_hi, b_full = 1, cl_a, cl_b;	/* (cl: the gun's rows touched) */
+/*
+ * (Each column's rows not ceiling or floor as last drawn -- a wall, a
+ * sprite: [dlo, dhi) -- on each page, and the window's (2). A frame clears
+ * only those, less where its own wall goes: a wall's column draws all of
+ * its own rows anyway)
+ */
+static unsigned char dlo[3][COLS], dhi[3][COLS];
+static int gun_state(long t);
 static long row2[VH + 1];		/* (a picture row's place in fb2: 2 y s2 -- an int's
 					 * multiply a library call on the 68000) */
 void tex_col_w(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
@@ -211,6 +220,12 @@ void tex_col64(unsigned char *p, long n, const unsigned char *t, const unsigned 
 	       long dv, long ph);
 void spr_col64(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
 	       long dv, long ph);
+void spr_col64l(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
+		long dv, long ph);	/* (half a byte: its left 4 pixels; r, its right) */
+void spr_col64r(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
+		long dv, long ph);
+void spr_col64p(unsigned char *p, long n, const unsigned char *tl, const unsigned char *tr,
+		const unsigned char *ntl, const unsigned char *ntr, long v, long dv, long ph);
 /* (full screen: each page's band as last drawn on it -- cleared, since,
  * only where it or this frame's is) */
 static int pb_lo[2], pb_hi[2];
@@ -262,6 +277,8 @@ static void make_tables(void)
 				int k = l + i > 16 ? 16 : l + i;
 
 				ntw[i][l * 4 + y] = pat[k][y] << 4 | pat[k][y];
+				ntw_l[i][l * 4 + y] = pat[k][y] << 4;
+				ntw_r[i][l * 4 + y] = pat[k][y];
 			}
 	for (l = 0; l <= 16; l++)		/* (levels times 4, as the textures') */
 		memset(flat_lv[l], l * 4, 64);
@@ -363,6 +380,14 @@ static void door_side(struct col *c, short cam, const struct ray_in *in)
 	c->tex = &tex[DOOR - 1][0][0] + ((c->tex - &tex[0][0][0]) & 4095);
 }
 
+/*
+ * The rays: every other column's cast (cast_cols, by hand); a column
+ * between two that hit the same side of the same block, the two's
+ * average (a flat wall's height and texture go evenly across it); else
+ * its own ray. Half the rays, much the same picture. (Every third was
+ * tried: on far walls, a block a few columns wide, most threes straddle
+ * two blocks -- more rays, not fewer.)
+ */
 static void cast(void)
 {
 	struct ray_in in;
@@ -466,7 +491,12 @@ static void full_prep(void)
 	if (!pinit[back])
 		return;
 	pinit[back] = 0;
-	pb_lo[back] = 0, pb_hi[back] = rh;	/* (all of its view to clear) */
+	{
+		int c;				/* (all of its view to clear: its ceiling black) */
+
+		for (c = 0; c < COLS; c++)
+			dlo[back][c] = 0, dhi[back][c] = rh;
+	}
 	gun_on[back] = -1;
 	memset(p, 0, 64 * 342);			/* (white; its HUD drawn anew) */
 	hud_frame(p);
@@ -493,37 +523,63 @@ static void full_flip(void)
 
 /* the walls, a column at a time, into fb2 -- their band's rows, and
  * the last frame's, cleared first) */
-static void draw_w(void)
+/* (column c's picture rows a to b: ceiling above mid, floor below) */
+static void clear_col(int c, int a, int b, int mid, unsigned char cv, unsigned char fv)
 {
-	int c, lo = rh, hi = 0, a, b;
+	unsigned char *q;
 
-	for (c = 0; c < cols; c++)		/* (the walls' band) */
-		if (col[c].top < col[c].bot) {
-			if (col[c].top < lo)
-				lo = col[c].top;
-			if (col[c].bot > hi)
-				hi = col[c].bot;
+	if (a >= b)
+		return;
+	q = fb2 + row2[a] + c;
+	for (; a < b; a++, q += 2 * s2)
+		q[0] = q[s2] = a < mid ? cv : fv;
+}
+
+static void draw_w(long t)
+{
+	int c, lo = rh, hi = 0, g = full ? back : 2, mid = rh / 2;
+	int gc0 = (w2 - 16) / 2, gn = 16, gtop = (2 * rh - 128) / 2;	/* (the gun's columns, its top row) */
+	unsigned char cv = CEIL ? 0xff : 0, fv = FLOOR ? 0xff : 0;
+
+	if (gtop < 0)
+		gtop = 0;
+	if (b_full && !full)			/* (all of it: none as it's thought) */
+		for (c = 0; c < cols; c++)
+			dlo[2][c] = 0, dhi[2][c] = rh;
+	if (gun_on[g] != gun_state(t))		/* (a new gun picture: its rows cleared) */
+		for (c = gc0; c < gc0 + gn && c < cols; c++) {
+			if (dlo[g][c] > gtop)
+				dlo[g][c] = gtop;
+			dhi[g][c] = rh;
 		}
 	p_lo = b_lo, p_hi = b_hi;
-	if (full)				/* (full screen: this page's, two frames back) */
-		p_lo = pb_lo[back], p_hi = pb_hi[back];
-	b_lo = lo, b_hi = hi;
-	if (b_full && !full)			/* (full screen: each page's pinit says) */
-		p_lo = 0, p_hi = rh;
-	a = lo < p_lo ? lo : p_lo;		/* (now's and the last's) */
-	b = hi > p_hi ? hi : p_hi;
-	cl_a = a, cl_b = b;
-	if (a < rh / 2)				/* (its ceiling, its floor) */
-		clear_rows(fb2 + row2[a], 2 * ((b < rh / 2 ? b : rh / 2) - a), s2, w2, CEIL ? -1 : 0);
-	if (b > rh / 2)
-		clear_rows(fb2 + row2[a > rh / 2 ? a : rh / 2], 2 * (b - (a > rh / 2 ? a : rh / 2)),
-			   s2, w2, FLOOR ? -1 : 0);
+	cl_a = rh, cl_b = 0;
 	for (c = 0; c < cols; c++) {
 		const struct col *L = &col[c];
-		int tl = L->top, bl = L->bot;
+		int tl = L->top, bl = L->bot, ol = dlo[g][c], oh = dhi[g][c];
 
+		if (tl >= bl)			/* (no wall: none of it its) */
+			tl = bl = mid;
+		/* (last time's, less the wall: above it, below it) */
+		clear_col(c, ol, oh < tl ? oh : tl, mid, cv, fv);
+		clear_col(c, ol > bl ? ol : bl, oh, mid, cv, fv);
+		if (c >= gc0 && c < gc0 + gn) {	/* (the gun's: its rows touched) */
+			int a0 = ol < tl ? ol : tl, a1 = oh > bl ? oh : bl;
+
+			if (ol >= oh)
+				a0 = tl, a1 = bl;
+			if (a0 < cl_a)
+				cl_a = a0;
+			if (a1 > cl_b)
+				cl_b = a1;
+		}
+		dlo[g][c] = tl < bl ? tl : rh, dhi[g][c] = tl < bl ? bl : 0;	/* (now's: the sprites' too) */
 		if (tl >= bl)
 			continue;
+		if (tl < lo)
+			lo = tl;
+		if (bl > hi)
+			hi = bl;
 		if (s2 == 64)			/* (full screen) */
 			tex_col64(fb2 + row2[tl] + c, bl - tl, textured ? L->tex : flat_lv[L->lvl],
 				  ntw[textured ? L->shade : 0], textured && L->v > 0 ? L->v : 0,
@@ -539,17 +595,21 @@ static void draw_w(void)
 		if (bl < rh)
 			fb2[row2[bl] - s2 + c] = 0xff;
 	}
+	b_lo = lo, b_hi = hi;
+	if (b_full && !full)
+		p_lo = 0, p_hi = rh;
 }
 
 /* the walls: full screen, into the page not shown (once it's not) */
-static void draw(void)
+static void draw(long t)
 {
 	if (full)
 		full_prep();
-	draw_w();
+	draw_w(t);
 }
 
 static long fire_t = -1000, turn_t;	/* (turn_t: the turning's start) */
+static long auto_t = -1000;		/* (the machine gun last held: its flash flickers) */
 
 /* (a window's) the view on the screen: at once if it's ours, else through
  * the desktop */
@@ -705,7 +765,7 @@ static const struct weap {
 } weap[NWEAP] = {
 	{ "KNIFE", 0, 0, 35, 450, 320, 300, 200, 60 },
 	{ "PISTOL", 1, 0, 25, 380, 0, 700, 90, 120 },
-	{ "MACHINE GUN", 1, 1, 20, 130, 0, 900, 300, 60 },
+	{ "MACHINE GUN", 1, 1, 16, 100, 0, 900, 300, 40 },
 	{ "CANNON", 2, 0, 70, 700, 0, 200, 60, 250 },
 };
 static int weapon = 1, owned = 3, ammo[3];	/* (owned: a bit a weapon; ammo[1] bullets, [2] shells) */
@@ -764,15 +824,48 @@ static void g_corridor(int x0, int y0, int x1, int y1)
 	grid[y0][x0] = '.';
 }
 
-/* (a character on an open square of room k, far enough from you: placed) */
+/* (a square seen through: open, or something on it -- not a wall, nor a
+ * door shut) */
+static int g_open(int x, int y)
+{
+	char c = grid[y][x];
+
+	return c == '.' || c == 'P' || (c >= 'a' && c <= 'z') || (c && strchr("HMSWC", c));
+}
+
+/* (from square a to b: nothing in the way -- the line between its middles,
+ * an eighth of a block at a time; or either beside it, a third of a block
+ * over: a corner grazed, seen) */
+static int g_line(int x0, int y0, int x1, int y1)
+{
+	int dx = x1 - x0, dy = y1 - y0, i, n = (abs(dx) > abs(dy) ? abs(dx) : abs(dy)) + 1;
+
+	for (i = 1; i < n; i++)
+		if (!g_open((x0 + dx * i / n) / 8, (y0 + dy * i / n) / 8))
+			return 0;
+	return 1;
+}
+
+static int g_sees(int ax, int ay, int bx, int by)
+{
+	int x0 = ax * 8 + 4, y0 = ay * 8 + 4, x1 = bx * 8 + 4, y1 = by * 8 + 4;
+	int ox = by > ay ? -3 : by < ay ? 3 : 0, oy = bx > ax ? 3 : bx < ax ? -3 : 0;
+
+	return g_line(x0, y0, x1, y1) || g_line(x0 + ox, y0 + oy, x1 + ox, y1 + oy) ||
+	       g_line(x0 - ox, y0 - oy, x1 - ox, y1 - oy);
+}
+
+/* (a character on an open square of room k, far enough from you -- a foe,
+ * out of your sight as you start: placed) */
 static int g_place(const signed char *rm, int k, char c, int sx, int sy)
 {
 	int t;
 
-	for (t = 0; t < 30; t++) {
+	for (t = 0; t < 60; t++) {
 		int x = rm[0] + grnd(rm[2]), y = rm[1] + grnd(rm[3]);
 
-		if (grid[y][x] == '.' && abs(x - sx) + abs(y - sy) > 5) {
+		if (grid[y][x] == '.' && abs(x - sx) + abs(y - sy) > 5 &&
+		    !(c >= 'a' && c <= 'z' && g_sees(sx, sy, x, y))) {
 			grid[y][x] = c;
 			return 1;
 		}
@@ -955,7 +1048,7 @@ static void start_level(int l, int keep)
 	for (y = 0; y < MAPN; y++)
 		mapb[y][MAPN] = 1;		/* (the column past: a wall, as all round) */
 	if (!keep)
-		health = 100, ammo[1] = 30, ammo[2] = 0;
+		health = 100, ammo[1] = 40, ammo[2] = 0;
 	if (!keep && l == 0)			/* (a new game: the knife and the pistol) */
 		owned = 3, weapon = 1;
 	if (!(owned >> weapon & 1))
@@ -1102,9 +1195,9 @@ static void pickups(long t)
 		} else {			/* (a gun: yours, in hand if it's new) */
 			int w = e->kind == E_MGUN ? 2 : 3;
 
-			ammo[weap[w].ammo] += w == 2 ? 20 : 6;
+			ammo[weap[w].ammo] += w == 2 ? 50 : 6;
 			strcpy(note, owned >> w & 1 ? "" : w == 2 ? "Machine gun! " : "Hand cannon! ");
-			strcat(note, w == 2 ? "+20 bullets" : "+6 shells");
+			strcat(note, w == 2 ? "+50 bullets" : "+6 shells");
 			if (!(owned >> w & 1))
 				weapon = w;
 			owned |= 1 << w;
@@ -1230,7 +1323,9 @@ static void fire(long t)
 	}
 	if (a)
 		ammo[a]--;
-	fire_t = t;
+	/* (held, an automatic keeps its beat -- a slow frame fires the shots
+	 * it missed; else from now) */
+	fire_t = W->autofire && t - fire_t < 2 * W->rate ? fire_t + W->rate : t;
 	sfx(W->hz, W->hz2, W->ms);
 	for (i = 0; i < nent; i++) {
 		struct ent *e = &ent[i];
@@ -1269,47 +1364,121 @@ static void fire(long t)
 
 /* ---- the foes and pickups drawn: scaled, far to near, behind walls ---- */
 
-/* one, its middle column cc and width w (both times 256), its height hs
- * rows from the floor, its picture's columns */
 
+/* (a sprite's column u: its rows there, on the view (y, y1: none, y >= y1),
+ * and its column's pointer, as if all 32 rows were stored) */
+static const unsigned char *spr_rows(int f, int u, int top, int hs, int *y, int *y1)
+{
+	*y = top + mul_dv(hs, spr_y0[f][u]) / 32;
+	*y1 = top + (mul_dv(hs, spr_y1[f][u]) + 31) / 32;
+	if (*y < 0)
+		*y = 0;
+	if (*y1 > rh)
+		*y1 = rh;
+	return spr_data + 2 * spr_off[f][u] + 1 - spr_y0[f][u];
+}
+
+/* (rows y to y1 at view column c, drawn: to clear next time) */
+static void spr_dirty(int c, int y, int y1)
+{
+	int g = full ? back : 2;
+
+	if (y < b_lo)				/* (the band: its rows too) */
+		b_lo = y;
+	if (y1 > b_hi)
+		b_hi = y1;
+	if (y < dlo[g][c])
+		dlo[g][c] = y;
+	if (y1 > dhi[g][c])
+		dhi[g][c] = y1;
+}
+
+/* (part of a column, rows y to y1: how -- 0 the whole byte, 1 its left
+ * half, 2 its right) */
+static void spr_part(const unsigned char *t, int c, int how, int y, int y1, int top, long dv,
+		     int shade)
+{
+	if (y >= y1)
+		return;
+	if (s2 != 64)
+		spr_col_w(fb2 + row2[y] + c, y1 - y, t, ntw[shade], mul_dv(dv, y - top), dv,
+			  (2 * y) & 3, s2);
+	else
+		(how == 0 ? spr_col64 : how == 1 ? spr_col64l : spr_col64r)
+			(fb2 + row2[y] + c, y1 - y, t, ntw[shade], mul_dv(dv, y - top), dv, (2 * y) & 3);
+}
+
+/*
+ * One, its middle column cc and width w (both times 256), its height hs
+ * rows from the floor. Full screen, in half columns (4 pixels): a sprite's
+ * detail twice the walls' across -- a byte's two halves at once where both
+ * have rows (spr_col64p), or the byte whole if they're the same texel.
+ */
 static void draw_sprite(int f, long cc, long w, int hs, int shade)
 {
 	int c0 = (cc - w / 2) >> 8, c1 = (cc + w / 2) >> 8, c, bot = rh / 2 + hs / 2, top = bot - hs;
-	long dv = (32L << 16) / (hs ? hs : 1), du = (32L << 16) / w;
+	long dv = (32L << 16) / (hs ? hs : 1), du = (32L << 16) / w, x0 = cc - w / 2;
 
 	if (c0 < 0)
 		c0 = 0;
 	if (c1 > cols - 1)
 		c1 = cols - 1;
 	for (c = c0; c <= c1; c++) {
-		long u = (((long)c * 256 + 128 - (cc - w / 2)) * du) >> 16;
-		int y, y1;
-		const unsigned char *t;
+		long ul, ur;
+		int ly, ly1, ry, ry1, a, b, okl, okr;
+		const unsigned char *tl, *tr;
 
-		if (u < 0 || u > 31 || col[c].h > hs)	/* (off it; a wall nearer) */
+		if (col[c].h > hs)		/* (a wall nearer) */
 			continue;
-		/* (only its rows that are there: their first and last) */
-		y = top + mul_dv(hs, spr_y0[f][u]) / 32;
-		y1 = top + (mul_dv(hs, spr_y1[f][u]) + 31) / 32;
-		if (y < 0)
-			y = 0;
-		if (y1 > rh)
-			y1 = rh;
-		if (y >= y1)
+		if (s2 != 64) {			/* (a window: whole columns) */
+			ul = (((long)c * 256 + 128 - x0) * du) >> 16;
+			if (ul < 0 || ul > 31)
+				continue;
+			tl = spr_rows(f, ul, top, hs, &ly, &ly1);
+			if (ly < ly1)
+				spr_dirty(c, ly, ly1), spr_part(tl, c, 0, ly, ly1, top, dv, shade);
 			continue;
-		if (y < b_lo)			/* (the band: its rows too) */
-			b_lo = y;
-		if (y1 > b_hi)
-			b_hi = y1;
-		/* (its column: only its rows there stored, from spr_y0 -- the
-		 * pointer as if all 32 were) */
-		t = spr_data + 2 * spr_off[f][u] + 1 - spr_y0[f][u];
-		if (s2 == 64)			/* (a byte a column, two rows a row) */
-			spr_col64(fb2 + row2[y] + c, y1 - y, t, ntw[shade], mul_dv(dv, y - top),
-				  dv, (2 * y) & 3);
-		else
-			spr_col_w(fb2 + row2[y] + c, y1 - y, t, ntw[shade], mul_dv(dv, y - top),
-				  dv, (2 * y) & 3, s2);
+		}
+		ul = (((long)c * 256 + 64 - x0) * du) >> 16;
+		ur = (((long)c * 256 + 192 - x0) * du) >> 16;
+		okl = ul >= 0 && ul <= 31, okr = ur >= 0 && ur <= 31;
+		if (okl)
+			tl = spr_rows(f, ul, top, hs, &ly, &ly1);
+		if (okr)
+			tr = spr_rows(f, ur, top, hs, &ry, &ry1);
+		if (okl && ly >= ly1)
+			okl = 0;
+		if (okr && ry >= ry1)
+			okr = 0;
+		if (okl && okr && ul == ur) {	/* (the same texel: the byte) */
+			spr_dirty(c, ly, ly1);
+			spr_part(tl, c, 0, ly, ly1, top, dv, shade);
+			continue;
+		}
+		if (okl)
+			spr_dirty(c, ly, ly1);
+		if (okr)
+			spr_dirty(c, ry, ry1);
+		if (!okl || !okr) {		/* (one half only) */
+			if (okl)
+				spr_part(tl, c, 1, ly, ly1, top, dv, shade);
+			if (okr)
+				spr_part(tr, c, 2, ry, ry1, top, dv, shade);
+			continue;
+		}
+		/* (the rows both have: at once; the rest, a half each) */
+		a = ly > ry ? ly : ry, b = ly1 < ry1 ? ly1 : ry1;
+		if (a >= b) {
+			spr_part(tl, c, 1, ly, ly1, top, dv, shade);
+			spr_part(tr, c, 2, ry, ry1, top, dv, shade);
+			continue;
+		}
+		spr_col64p(fb2 + row2[a] + c, b - a, tl, tr, ntw_l[shade], ntw_r[shade],
+			   mul_dv(dv, a - top), dv, (2 * a) & 3);
+		spr_part(tl, c, 1, ly, a, top, dv, shade);
+		spr_part(tl, c, 1, b, ly1, top, dv, shade);
+		spr_part(tr, c, 2, ry, a, top, dv, shade);
+		spr_part(tr, c, 2, b, ry1, top, dv, shade);
 	}
 }
 
@@ -1337,7 +1506,7 @@ static void sprites(long t)
 		struct ent *e = ord[i];
 		long rx = e->x - px, ry = e->y - py;
 		long lat = (ry * dx - rx * dy) >> 14, q = (lat << 14) / e->d, cam, cc, w;
-		int hs = (long)rh * 256 / e->d, f, shade = e->d >> 8;
+		int hs = (long)rh * 256 / e->d, f, shade = e->d >> 9;	/* (as the walls': each 2 blocks) */
 
 		if (q > 80000 || q < -80000)
 			continue;
@@ -1360,26 +1529,26 @@ static void sprites(long t)
 	}
 }
 
+/* (the gun's picture now: the weapon's, firing or not -- 2 a weapon) */
+static int gun_state(long t)
+{
+	int f = weapon == 2 && t - auto_t < 150 ? (t / 70) & 1 :	/* (firing: a flicker) */
+		t - fire_t < (weapon ? 120 : 220);
+
+	return weapon * 2 + f;
+}
+
 /* the weapon in hand, at the foot of the view (its flash a moment as it fires) */
 static void draw_gun(long t)
 {
 	/* (its own picture, 128 square, into fb2: longs) */
-	int f = t - fire_t < (weapon ? 120 : 220), g = full ? back : 2, on = weapon * 2 + f,
-	    same = gun_on[g] == on;
+	int on = gun_state(t), f = on & 1, g = full ? back : 2, same = gun_on[g] == on;
 	const unsigned long *b2 = (const unsigned long *)gun_bm[weapon][f][0];
 	const unsigned long *m2 = (const unsigned long *)gun_bm[weapon][f][1];
 	int y2 = 2 * rh - 128, r = y2 < 0 ? -y2 : 0, y;
 	unsigned long *p = (unsigned long *)(fb2 + (y2 + r) * s2 + (w2 - 16) / 2);
 
-	/* (its rectangle where the band didn't clear it: as it is if it's this
-	 * picture already, else the last frame's gun -- its flash -- out) */
-	for (y = (y2 + r) / 2; y < rh && !same; y++)
-		if (y < cl_a || y >= cl_b) {
-			int bg = y < rh / 2 ? (CEIL ? 0xff : 0) : (FLOOR ? 0xff : 0);
-
-			memset(fb2 + row2[y] + (w2 - 16) / 2, bg, 16);	/* (its two rows) */
-			memset(fb2 + row2[y] + s2 + (w2 - 16) / 2, bg, 16);
-		}
+	/* (a new picture: draw_w cleared its rows first) */
 	gun_on[g] = on;
 	/* (fb2's rows: a multiple of 8 bytes; the gun's middle, of 4. Its
 	 * picture stored from gun_top: the rows above it empty) */
@@ -1451,6 +1620,7 @@ static void status(const char *s, int fps)
  * the level, the foes; a message's line above it. Each page's as drawn
  * (hs): a part drawn again only when it's changed -- the map each frame ---- */
 
+static unsigned char hud_mapc[2];
 static struct {
 	int health, ammo, level, foes, face, weapon;
 	char msg[100];
@@ -1502,6 +1672,7 @@ static void hud_frame(unsigned char *p)
 			      hb[i].label);
 	}
 	hs[k].health = hs[k].ammo = hs[k].level = hs[k].foes = hs[k].face = hs[k].weapon = -1;
+	hud_mapc[k] = 0;			/* (its map at once) */
 	hs[k].msg[0] = 1;			/* (none drawn: not "") */
 }
 
@@ -1670,7 +1841,9 @@ static void full_hud(long t, const char *m, int fps)
 		for (y = 0; y < 64; y++)
 			memcpy(p + (HB_Y0 + 1 + y) * 64 + HFACE_B, face_bits[f] + y * 8, 8);
 	}
-	hud_map(p);
+	if (!(hud_mapc[k]++ & 1))		/* (each page's: every other time it's
+						 * drawn -- a frame's 1%) */
+		hud_map(p);
 }
 
 /* (the window: the view in it, if full screen can't be had; -1, none) */
@@ -1880,6 +2053,7 @@ static int menu(int playing)
 	static char vline[40], tline[24];
 	const char *top[3] = { playing ? "Resume" : "Start Game", "Options", "Quit" };
 	const char *opt[3] = { vline, tline, "Back" };
+	int n;
 	int sel = 0, in_opt = 0, k, big = full ? FULL_MAX : NSIZE - 2;
 
 	for (;;) {
@@ -1889,6 +2063,7 @@ static int menu(int playing)
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
 		strcpy(tline, textured ? "Textures: on" : "Textures: off");
+		n = 3;
 		if (in_opt)
 			menu_draw(opt, 3, sel, "Options: Left and Right change them");
 		else
@@ -1899,9 +2074,9 @@ static int menu(int playing)
 		if (k == M_QUIT)
 			return 0;
 		if (k == M_UP)
-			sel = (sel + 2) % 3;
+			sel = (sel + n - 1) % n;
 		else if (k == M_DOWN)
-			sel = (sel + 1) % 3;
+			sel = (sel + 1) % n;
 		else if (in_opt && (k == M_LEFT || k == M_RIGHT) && sel == 0) {
 			int n = size + (k == M_RIGHT ? 1 : -1);
 
@@ -2103,11 +2278,11 @@ int main(void)
 		if (dt > 500)		/* (a slow frame: held keys still take you as far) */
 			dt = 500;
 		if (!dead && !won) {
-			/* (2.5 blocks a second. Turning: a sixth of a turn a second
-			 * as it starts, half a turn by 0.4 s held -- a tap a few
+			/* (2.5 blocks a second. Turning: a twelfth of a turn a second
+			 * as it starts, half a turn by 0.6 s held -- a tap about 3
 			 * degrees, to aim; held, round quickly) */
 			int tl = HELD(KEY_A) || HELD(KEY_LEFT), tr = HELD(KEY_D) || HELD(KEY_RIGHT);
-			long rate = 170 + (t - turn_t > 400 ? 400 : t - turn_t) * 342 / 400;
+			long rate = 85 + (t - turn_t > 600 ? 600 : t - turn_t) * 427 / 600;
 
 			mv = 640 * dt / 1000;
 			if (!tl && !tr)
@@ -2131,8 +2306,13 @@ int main(void)
 					fire(t);
 			}
 			if (weap[weapon].autofire && (HELD(KEY_SPACE) || HELD(KEY_LEFTCTRL) ||
-			    HELD(KEY_RIGHTCTRL) || HELD(KEY_ENTER)))
-				fire(t);	/* (the machine gun: while it's held) */
+			    HELD(KEY_RIGHTCTRL) || HELD(KEY_ENTER) || HELD(KEY_KPENTER))) {
+				int n;		/* (the machine gun: while it's held, ten a second) */
+
+				for (n = 0; n < 3 && t - fire_t >= weap[weapon].rate && weapon == 2; n++)
+					fire(t);
+				auto_t = t;
+			}
 			if (HELD(KEY_W) || HELD(KEY_UP))
 				walk(sintab[ang + 256] * mv >> 14, sintab[ang] * mv >> 14);
 			if (HELD(KEY_S) || HELD(KEY_DOWN))
@@ -2143,7 +2323,7 @@ int main(void)
 		for (i = 0; i < npanel && !frogs_left; i++)	/* (its button: a blink) */
 			*panel_at[i] = (t / 400) & 1 ? PANEL_LIT : PANEL;
 		cast();
-		draw();
+		draw(t);
 		sprites(t);
 		draw_gun(t);
 		frames++;

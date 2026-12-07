@@ -226,9 +226,11 @@ cc_walk:
 	move.l	24(%a4),%d4
 1:	move.w	%d3,(%a3)
 	move.w	%d4,2(%a3)
-	/* shade: nearer, lighter; y sides darker */
+	/* shade: nearer, lighter -- a step each two blocks (the middle distance
+	 * kept, not gone dark); y sides darker */
 	move.l	%d0,%d5
 	lsr.l	#8,%d5
+	lsr.l	#1,%d5
 	add.l	%d1,%d5
 	moveq	#8,%d6			/* (SHADES - 1) */
 	cmp.l	%d6,%d5
@@ -461,5 +463,156 @@ copy_w:
 
 	COL64	tex_col64, 0
 	COL64	spr_col64, 1
+
+
+/*
+ * void spr_col64l(unsigned char *p, long n, const unsigned char *t,
+ *                 const unsigned char *nt, long v, long dv, long ph)
+ * void spr_col64r(... the same)
+ * As spr_col64, a sprite's column half a byte wide -- its left 4 pixels
+ * (l) or its right (r), the byte's other half kept: a sprite's detail
+ * twice the walls' across.
+ */
+	.macro	ROW64N k, dst, m
+	move.b	0(%a1,%d6.w),%d7
+	cmp.b	%d4,%d7			/* (not there: the view's kept) */
+	jeq	.Lsk\@
+	move.b	\k(%a2,%d7.w),%d3
+	and.b	#\m,%d3
+	and.b	#(~\m)&0xff,\dst(%a0)
+	or.b	%d3,\dst(%a0)
+	move.b	\k+1(%a2,%d7.w),%d3
+	and.b	#\m,%d3
+	and.b	#(~\m)&0xff,\dst+64(%a0)
+	or.b	%d3,\dst+64(%a0)
+.Lsk\@:	add.w	%d1,%d0
+	addx.w	%d5,%d6
+	.endm
+	.macro	COL64N name, m
+	.globl	\name
+	.type	\name, @function
+\name:
+	movem.l	%d2-%d7/%a2-%a3,-(%sp)	/* (the arguments now from 36(sp)) */
+	move.l	36(%sp),%a0		/* p */
+	move.l	40(%sp),%d2		/* n */
+	move.l	44(%sp),%a1		/* t */
+	move.l	48(%sp),%a2		/* nt */
+	move.l	52(%sp),%d0		/* v */
+	move.l	%d0,%d6
+	swap	%d6
+	move.l	56(%sp),%d1		/* dv */
+	move.l	%d1,%d5
+	swap	%d5
+	moveq	#0,%d7
+	moveq	#-1,%d4
+	tst.l	%d2
+	jle	9f
+	tst.l	60(%sp)			/* (ph 2: a row of its second half first) */
+	jeq	1f
+	ROW64N	2, 0, \m
+	lea	128(%a0),%a0
+	subq.l	#1,%d2
+1:	move.l	%d2,%a3			/* (an odd row at the end: d3's the rows' now) */
+	lsr.l	#1,%d2
+	subq.l	#1,%d2
+	jmi	3f
+2:	ROW64N	0, 0, \m
+	ROW64N	2, 128, \m
+	lea	256(%a0),%a0
+	dbra	%d2,2b
+3:	move.l	%a3,%d3
+	btst	#0,%d3
+	jeq	9f
+	ROW64N	0, 0, \m
+9:	movem.l	(%sp)+,%d2-%d7/%a2-%a3
+	rts
+	.size	\name, . - \name
+	.endm
+
+	COL64N	spr_col64l, 0xf0
+	COL64N	spr_col64r, 0x0f
+
+/*
+ * void spr_col64p(unsigned char *p, long n, const unsigned char *tl,
+ *                 const unsigned char *tr, const unsigned char *ntl,
+ *                 const unsigned char *ntr, long v, long dv, long ph)
+ * A sprite's two columns in one byte: tl's on its left 4 pixels, tr's on
+ * its right, both at once (ntl, ntr: the shade's table, its left half and
+ * its right) -- the byte written whole where both are there, half of it
+ * (the other kept) where one is, nothing where neither: what two half
+ * columns cost, much less.
+ */
+	.macro	ROW64P k, dst
+	move.b	0(%a1,%d6.w),%d7	/* (its left texel, its right) */
+	move.b	0(%a3,%d6.w),%d3
+	cmp.b	#-1,%d7
+	jeq	.Lr\@
+	move.b	\k(%a2,%d7.w),%d4	/* (the left there) */
+	cmp.b	#-1,%d3
+	jeq	.Ll\@
+	or.b	\k(%a5,%d3.w),%d4	/* (both: the byte whole) */
+	move.b	%d4,\dst(%a0)
+	move.b	\k+1(%a2,%d7.w),%d4
+	or.b	\k+1(%a5,%d3.w),%d4
+	move.b	%d4,\dst+64(%a0)
+	jra	.Lsk\@
+.Ll\@:	and.b	#0x0f,\dst(%a0)		/* (the left alone: its half) */
+	or.b	%d4,\dst(%a0)
+	move.b	\k+1(%a2,%d7.w),%d4
+	and.b	#0x0f,\dst+64(%a0)
+	or.b	%d4,\dst+64(%a0)
+	jra	.Lsk\@
+.Lr\@:	cmp.b	#-1,%d3
+	jeq	.Lsk\@
+	move.b	\k(%a5,%d3.w),%d4	/* (the right alone) */
+	and.b	#0xf0,\dst(%a0)
+	or.b	%d4,\dst(%a0)
+	move.b	\k+1(%a5,%d3.w),%d4
+	and.b	#0xf0,\dst+64(%a0)
+	or.b	%d4,\dst+64(%a0)
+.Lsk\@:	add.w	%d1,%d0
+	addx.w	%d5,%d6
+	.endm
+
+	.globl	spr_col64p
+	.type	spr_col64p, @function
+spr_col64p:
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)	/* (the arguments now from 44(sp)) */
+	move.l	44(%sp),%a0		/* p */
+	move.l	48(%sp),%d2		/* n */
+	move.l	52(%sp),%a1		/* tl */
+	move.l	56(%sp),%a3		/* tr */
+	move.l	60(%sp),%a2		/* ntl */
+	move.l	64(%sp),%a5		/* ntr */
+	move.l	68(%sp),%d0		/* v */
+	move.l	%d0,%d6
+	swap	%d6
+	move.l	72(%sp),%d1		/* dv */
+	move.l	%d1,%d5
+	swap	%d5
+	moveq	#0,%d7
+	moveq	#0,%d3
+	tst.l	%d2
+	jle	9f
+	tst.l	76(%sp)			/* (ph 2: a row of its second half first) */
+	jeq	1f
+	ROW64P	2, 0
+	lea	128(%a0),%a0
+	subq.l	#1,%d2
+1:	move.l	%d2,%a4			/* (an odd row at the end) */
+	lsr.l	#1,%d2
+	subq.l	#1,%d2
+	jmi	3f
+2:	ROW64P	0, 0
+	ROW64P	2, 128
+	lea	256(%a0),%a0
+	dbra	%d2,2b
+3:	move.l	%a4,%d2
+	btst	#0,%d2
+	jeq	9f
+	ROW64P	0, 0
+9:	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	rts
+	.size	spr_col64p, . - spr_col64p
 
 .section .note.GNU-stack,"",@progbits	/* (no executable stack: the linker asks) */
