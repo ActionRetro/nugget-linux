@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""The Plus's apps floppy: the desktop's apps and games (the SDK's, built
-by make-floppy.sh into build/apps), in an Applications and a Games folder
+"""The Plus's apps floppies: the desktop's apps and games (the SDK's, built
+by make-floppy.sh into build/apps), in an Applications or a Games folder
 on an 800K Mac (HFS) disk -- as the Lisa's are on its ProFile. Each is an
 application of type APPL and creator NUGL, which is how nugdesk tells
-them from a Mac application (MacPaint's, say) that Linux can't run.
+them from a Mac application (MacPaint's, say) that Linux can't run. (One
+disk each now: together they no longer fit one floppy. The desktop takes
+apps from both drives' disks, each run from its own.)
 
-  mkappsdisk.py build/apps nugget-plus-apps.dsk
+  mkappsdisk.py build/apps nugget-plus-apps.dsk Applications Apps
+  mkappsdisk.py build/apps nugget-plus-games.dsk Games Games
+  (FOLDER, VOLUME: what's on it, its name; both, as one disk: none)
   writes the .dsk (raw) and the .image (DiskCopy 4.2), for either drive
 """
 import os
@@ -20,11 +24,12 @@ from mkfloppy import DISK, dc42  # noqa: E402
 
 def main():
     src, out = sys.argv[1], sys.argv[2]
+    folders = [sys.argv[3]] if len(sys.argv) > 3 else ['Applications', 'Games']
     vol = machfs.Volume()
-    vol.name = 'Apps'			# (one line under its icon on the Plus)
+    vol.name = sys.argv[4] if len(sys.argv) > 4 else 'Apps'	# (one line under its icon on the Plus)
     vol.crdate = vol.mddate = int(time.time()) + 2082844800
     total = 0
-    for folder in ('Applications', 'Games'):
+    for folder in folders:
         d = os.path.join(src, folder)
         if not os.path.isdir(d):
             continue
@@ -39,8 +44,9 @@ def main():
         vol[folder] = f
     disk = vol.write(size=DISK, align=512, desktopdb=False, bootable=False)
     open(out, 'wb').write(disk)
-    open(out[:-4] + '.image', 'wb').write(dc42(bytes(disk), b'Apps'))
-    print('wrote %s: %d KB of apps, %d KB free' % (out, total // 1024, (DISK - total) // 1024))
+    open(out[:-4] + '.image', 'wb').write(dc42(bytes(disk), vol.name.encode()))
+    print('wrote %s: %d KB of %s, %d KB free' % (out, total // 1024, ' and '.join(folders).lower(),
+                                               (DISK - total) // 1024))
 
 
 if __name__ == '__main__':

@@ -17,6 +17,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include "nugapp.h"
 
@@ -115,11 +116,53 @@ static int won(void)
 
 /* ---- the sounds (plucked: each fades; queued, so nothing waits) ---- */
 
+/* (Settings: Sound, on or off -- kept as NugPrefs:Solitaire on the apps
+ * disk, a line: "sound=1") */
+#define M_SOUND		1
+#define PREFS_TMP	"/tmp/.solitaire"
+static int sound_on = 1;
+
+static void prefs_load(void)
+{
+	char b[32];
+	int fd, n = 0;
+
+	unlink(PREFS_TMP);
+	if (nug_disk("c\t@0:NugPrefs:Solitaire\t" PREFS_TMP, NULL, NULL) < 0)
+		return;
+	if ((fd = open(PREFS_TMP, O_RDONLY)) >= 0) {
+		n = read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	unlink(PREFS_TMP);
+	if (n >= 7 && !strncmp(b, "sound=", 6))
+		sound_on = b[6] != '0';
+}
+
+static void prefs_save(void)
+{
+	int fd = open(PREFS_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600), ok;
+
+	if (fd < 0)
+		return;
+	ok = write(fd, sound_on ? "sound=1\n" : "sound=0\n", 8) == 8;
+	close(fd);
+	if (ok) {
+		/* (the folder, made if it isn't there; the old one out; the new in) */
+		nug_disk("k\t@0:NugPrefs", NULL, NULL);
+		nug_disk("x\t@0:NugPrefs:Solitaire", NULL, NULL);
+		nug_disk("c\t" PREFS_TMP "\t@0:NugPrefs:Solitaire", NULL, NULL);
+		nug_disk("f\t@0", NULL, NULL);		/* (written out) */
+	}
+	unlink(PREFS_TMP);
+}
+
 static void pluck(int hz, int ms, int vol)
 {
 	struct nug_note n = { hz, 0, ms, vol, NUG_FADE };
 
-	nug_notes(&n, 1);
+	if (sound_on)
+		nug_notes(&n, 1);
 }
 
 /* a new deal: a quick riffle of quiet ticks */
@@ -135,6 +178,8 @@ static void deal_sound(void)
 		{ 784, 0, 60, 130, NUG_FADE }, { 1047, 0, 90, 130, NUG_FADE },
 	};
 
+	if (!sound_on)
+		return;
 	nug_sound_stop();
 	nug_notes(r, sizeof(r) / sizeof(r[0]));
 }
@@ -146,7 +191,8 @@ static void no_sound(void)
 		{ 330, 0, 60, 120, NUG_FADE }, { 247, 0, 100, 120, NUG_FADE },
 	};
 
-	nug_notes(r, 2);
+	if (sound_on)
+		nug_notes(r, 2);
 }
 
 /* ---- the layout ---- */
@@ -467,8 +513,10 @@ static void lit_off(void)
 static void moved(int s, int d)
 {
 	if (won()) {			/* (the last card home: a rising jingle) */
-		nug_sound_stop();
-		nug_play("T160 V6 C5/16 E5/16 G5/16 C6/8 R/16 G5/16 C6/4");
+		if (sound_on) {
+			nug_sound_stop();
+			nug_play("T160 V6 C5/16 E5/16 G5/16 C6/8 R/16 G5/16 C6/4");
+		}
 	} else {
 		if (d >= FOUND && d < TAB)	/* (home: brighter as the rank goes up) */
 			pluck(600 + RANK(top(d)) * 55, 90, 160);
@@ -516,7 +564,8 @@ static void down(int x, int y, int clicks)
 		} else if (g.n[WASTE]) {	/* (the pile over: a soft swish down) */
 			struct nug_note n = { 900, 500, 70, 100, NUG_FADE };
 
-			nug_notes(&n, 1);
+			if (sound_on)
+				nug_notes(&n, 1);
 			while (g.n[WASTE])
 				g.card[STOCK][g.n[STOCK]++] = g.card[WASTE][--g.n[WASTE]];
 		}
@@ -610,6 +659,10 @@ int main(void)
 	/* (the menu bar's File: New Game, its N key) */
 	nug_item_keys(NUG_FILE, "New Game", 'N', "N");
 	nug_item(NUG_FILE, "-", 0, 0);
+	/* (Settings: Sound, checked while on) */
+	prefs_load();
+	nug_item(nug_menu("Settings"), "Sound", M_SOUND, 0);
+	nug_item_check(M_SOUND, sound_on);
 	/* (the Help menu: a quick guide, in a window the SDK keeps) */
 	nug_help("Solitaire",
 		 "Solitaire\n"
@@ -623,7 +676,8 @@ int main(void)
 		 "its foundation.\n"
 		 "\n"
 		 "Spades and clubs are solid; hearts and diamonds are outlined.\n"
-		 "Command-Z undoes the last move. N deals again.");
+		 "Command-Z undoes the last move. N deals again. Settings:\n"
+		 "Sound turns the sounds on or off.");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Solitaire")) < 0)
 		return 1;
 	while (nug_event(&e, -1) >= 0) {
@@ -674,6 +728,15 @@ int main(void)
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
 			nug_clip_off();
+			break;
+		case NUG_MENU:
+			if (e.x == M_SOUND) {
+				sound_on = !sound_on;
+				if (!sound_on)
+					nug_sound_stop();
+				nug_item_check(M_SOUND, sound_on);
+				prefs_save();
+			}
 			break;
 		case NUG_CLOSED:
 			return 0;

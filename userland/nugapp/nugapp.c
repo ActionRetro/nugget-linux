@@ -580,6 +580,9 @@ static int parse(struct nug_event *e)
 				}
 		}
 		break;
+	case NE_FULL:			/* (nug_fullscreen's: late, or given back) */
+		e->type = -1;
+		break;
 	case NE_CAPTURE:
 		e->type = -1;			/* (the SDK's own) */
 		cap_answer(e->win, field(in, 0), field(in, 1), field(in, 2));
@@ -675,6 +678,44 @@ static int rd(int nb)
 	if (n < 0 && errno == EAGAIN)
 		return -2;			/* (nothing there) */
 	return n;
+}
+
+/*
+ * The window's lease taken back, looked for in what's come (without
+ * waiting) before a big bitmap's drawn on the screen itself: a game in a
+ * long frame (all of its table again, a few tiles) read it only after, the
+ * desktop had waited long enough and drawn there, and the frame's rest
+ * went on top -- left there once the window closed. Answered at once; the
+ * message passed over when it's reached (the rest kept, in order).
+ */
+#define NE_DONE_HERE	0xff		/* (not one of the desktop's) */
+
+static void lease_peek(void)
+{
+	int p, len, n;
+
+	if (nin < NP_MAX) {
+		n = rd(1);
+		if (n > 0)
+			nin += n;
+		else if (n == 0)
+			gone = 1;
+	}
+	for (p = 0; p + 6 <= nin; p += len) {
+		len = in[p] << 8 | in[p + 1];
+		if (len < 4 || p + len > nin)
+			break;
+		if (in[p + 2] == NE_DIRECT && len >= 6 && !field(in + p, 0) &&
+		    in[p + 3] >= 1 && in[p + 3] <= NP_MAXWIN) {
+			int w = in[p + 3];
+
+			if (w == p_win)
+				ptr_off();
+			dr[w].on = dr[w].pend = 0;
+			direct_answer(w, 0);
+			in[p + 2] = NE_DONE_HERE;
+		}
+	}
 }
 
 /*
@@ -781,6 +822,52 @@ void nug_capture(int win, int on)
 }
 
 int nug_captured(int win) { return win && cap_win == win; }
+
+/*
+ * The whole screen, the app's (on), or given back: 1 if it's ours now. It
+ * waits for the desktop's answer (NE_FULL), the events before it kept.
+ */
+int nug_fullscreen(int on)
+{
+	short f[1] = { on ? 1 : 0 };
+
+	msg(NP_FULL, 0, f, 1, NULL, 0);
+	nug_show();
+	if (!on)
+		return 0;
+	for (;;) {
+		int p = 0, n;
+
+		while (p + 4 <= nin) {
+			int len = in[p] << 8 | in[p + 1];
+
+			if (len < 4 || len > NP_MAX) {	/* (lost our place) */
+				nin = 0;
+				return 0;
+			}
+			if (p + len > nin)
+				break;
+			if (in[p + 2] == NE_FULL) {
+				int r = len >= 6 ? field(in + p, 0) : 0;
+
+				memmove(in + p, in + p + len, nin - p - len);
+				nin -= len;
+				return r;
+			}
+			p += len;
+		}
+		if (gone || nin == NP_MAX)
+			return 0;
+		n = rd(0);
+		if (n < 0 && errno == EINTR)
+			continue;
+		if (n <= 0) {
+			gone = 1;
+			return 0;
+		}
+		nin += n;
+	}
+}
 
 /* NE_CAPTURE: given (from x, y), or not, or taken back */
 static void cap_answer(int win, int on, int x, int y)
@@ -1458,12 +1545,27 @@ void nug_text(int win, int x, int y, int font, int color, const char *s, int n)
 }
 
 /* (in strips that fit a message) */
+unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *stride)
+{
+	if (!nug_direct(win))
+		return NULL;
+	lease_peek();			/* (still ours?) */
+	if (!nug_direct(win) || (dr[win].x & 7))
+		return NULL;
+	pend_wait(win, x0, y0, x1, y1);
+	ptr_guard(x0 + dr[win].x, y0 + dr[win].y, x1 + dr[win].x, y1 + dr[win].y);
+	*stride = scr_stride;
+	return scr + dr[win].y * scr_stride + (dr[win].x >> 3);
+}
+
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how)
 {
 	int words = (w + 15) / 16, rows, r;
 
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
+	if (nug_direct(win) && words * h >= 256)
+		lease_peek();		/* (a big one: the lease still ours?) */
 	if (nug_direct(win)) {		/* (a word of 16 at a time, cut to the window) */
 		pend_wait(win, x, y, x + w, y + h);
 		int r, c;
@@ -1473,9 +1575,25 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 		 * (a game's map, a row of its cells at once) */
 		if (how == NUG_COPY && !((x + dr[win].x) & 7) && !(w & 7) && x >= 0 && y >= 0 &&
 		    x + w <= dr[win].w && y + h <= dr[win].h) {
-			for (r = 0; r < h; r++)
-				memcpy(scr + (y + r + dr[win].y) * scr_stride + ((x + dr[win].x) >> 3),
-				       (const unsigned char *)(bits + r * words), w >> 3);
+			unsigned char *d = scr + (y + dr[win].y) * scr_stride + ((x + dr[win].x) >> 3);
+			int nb = w >> 3, k;
+
+			/* (a game's rows are short: the library's memcpy, for a
+			 * dozen bytes, cost more than the copying -- words when
+			 * both are even, as the screen and a bitmap's rows are) */
+			for (r = 0; r < h; r++, d += scr_stride) {
+				const unsigned char *b = (const unsigned char *)(bits + r * words);
+
+				if (!((long)d & 1) && !(nb & 1)) {
+					unsigned short *dw = (unsigned short *)d;
+					const unsigned short *bw = (const unsigned short *)b;
+
+					for (k = nb >> 1; k > 0; k--)
+						*dw++ = *bw++;
+				} else
+					for (k = 0; k < nb; k++)
+						d[k] = b[k];
+			}
 			return;
 		}
 		/* any other all inside: its rows straight, a word shifted once,
@@ -1714,3 +1832,6 @@ int nug_text_w(int font, const char *s, int n)
 	}
 	return w;
 }
+
+/* (the text boxes' editing: every app has it) */
+#include "nugfield.c"

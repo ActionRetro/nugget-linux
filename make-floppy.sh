@@ -5,8 +5,9 @@
 #                             a shell and the desktop, no networking
 #   ./make-floppy.sh set   -> floppy/nugget-plus-1.dsk and -2.dsk: the
 #                             desktop with networking (EN/SC, DaynaPORT,
-#                             SLIP), and nugget-plus-apps.dsk, the apps and
-#                             games, for either drive once it's up
+#                             SLIP), and nugget-plus-apps.dsk and -games.dsk,
+#                             the apps and the games, for either drive once
+#                             it's up
 #   ./make-floppy.sh hd    -> floppy/nugget-plus-hd.dsk: the set and the
 #                             apps on one 5 MB disk, for a Floppy Emu in
 #                             HD20 mode or Mini vMac; and nugget-plus-hd.hda,
@@ -62,6 +63,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     done
     STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
     $B "$A/Games/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
+    CFLAGS=-I/tmp $B "$A/Games/Time Guy 3D" $N/raycast.c $N/rayfill.S
     if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
       CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -include $N/nugstdio.h" \
         STACK=8192 $B $A/Applications/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
@@ -84,7 +86,7 @@ if [ $WHAT = shell ]; then
   FILES="nugget-plus-shell.dsk nugget-plus-shell.image"
 else
   S="--stream desktop,DESKTOP,build/stream-desktop.bin"
-  FILES="nugget-plus-apps.dsk nugget-plus-apps.image"
+  FILES="nugget-plus-apps.dsk nugget-plus-apps.image nugget-plus-games.dsk nugget-plus-games.image"
   if [ $WHAT != hd ]; then
     # (mkfloppy names disk 2 after disk 1: nugget-plus-2)
     mk nugget-plus.dsk $S ${SPLIT:+--split $SPLIT}
@@ -97,7 +99,8 @@ else
     python3 -I mkhda.py nugget-plus-hd.dsk build/scsidrvr.bin nugget-plus-hd.hda
     FILES="nugget-plus-hd.dsk nugget-plus-hd.hda $FILES"
   fi
-  $PY -I mkappsdisk.py build/apps nugget-plus-apps.dsk
+  $PY -I mkappsdisk.py build/apps nugget-plus-apps.dsk Applications Apps
+  $PY -I mkappsdisk.py build/apps nugget-plus-games.dsk Games Games
 fi
 ls -l $FILES
 cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)

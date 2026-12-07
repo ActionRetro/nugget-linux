@@ -4190,10 +4190,10 @@ index 000000000..16ff4ba20
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..10c98344c
+index 000000000..cbdaa16b8
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,499 @@
+@@ -0,0 +1,509 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4208,6 +4208,7 @@ index 000000000..10c98344c
 +#include <linux/platform_device.h>
 +#include <linux/random.h>
 +#include <linux/timekeeping.h>
++#include <linux/wait.h>
 +#include <linux/math64.h>
 +#include <linux/sched/clock.h>
 +#include <linux/jiffies.h>
@@ -4277,6 +4278,10 @@ index 000000000..10c98344c
 +/* what's called at each vertical blank: both network adapters' polls, if
 + * both are up (a slot each) */
 +static void (*macplus_vbl_hooks[2])(void);
++/* the vertical blanks so far, and who waits for the next (macplusfb's
++ * FBIO_WAITFORVSYNC: a game's page flips, each after the blank) */
++unsigned long macplus_vbls;
++DECLARE_WAIT_QUEUE_HEAD(macplus_vbl_wq);
 +
 +void macplus_vbl_add(void (*f)(void))
 +{
@@ -4304,6 +4309,11 @@ index 000000000..10c98344c
 +
 +	if (!ifr)
 +		return IRQ_NONE;
++	if (ifr & VIA_INT_CA1) {
++		macplus_vbls++;
++		if (wq_has_sleeper(&macplus_vbl_wq))
++			wake_up(&macplus_vbl_wq);
++	}
 +#ifdef CONFIG_NET
 +	/* (the sound, before anything: at the blank the hardware's playing
 +	 * the buffer's last words, and they're rewritten as it gets to them) */
@@ -8913,10 +8923,10 @@ index 000000000..9856155c1
 +	rts
 diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
 new file mode 100644
-index 000000000..88de98025
+index 000000000..cd39b889e
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/keyboard.c
-@@ -0,0 +1,368 @@
+@@ -0,0 +1,400 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus keyboard (M0110 / M0110A), on the VIA shift register.
@@ -9083,10 +9093,18 @@ index 000000000..88de98025
 +	/* 0x7f */ KEY_POWER,		/* 116 */
 +};
 +
-+enum kbd_state { KBD_IDLE, KBD_SENDING, KBD_TURNAROUND, KBD_RECEIVING };
++enum kbd_state { KBD_IDLE, KBD_SENDING, KBD_TURNAROUND, KBD_RECEIVING, KBD_PAUSE };
 +
 +/* the ROM's ~250 us between a command and its reply, in VIA ticks */
 +#define KBD_TURN_TICKS	196
++/*
++ * After "nothing" (0x7B), a pause before the next Inquiry: the keyboard
++ * holds that answer 1/4 s, but an emulator's (Snow's) gives it at once,
++ * and asked again at once it was hundreds of interrupts a second, a third
++ * of the machine -- a game drew a few frames a second. 40 ms, timer 2 (a
++ * key pressed meanwhile is answered at the next Inquiry, as it would be).
++ */
++#define KBD_PAUSE_TICKS	31250
 +
 +static struct input_dev *kbd_dev;
 +static enum kbd_state state = KBD_IDLE;
@@ -9193,7 +9211,14 @@ index 000000000..88de98025
 +		 * everything else held off, was then several % of the machine.
 +		 */
 +		VIA_IFR = VIA_INT_SR;
-+		VIA_ACR &= ~0x20;		/* T2: one-shot, timed */
++		/*
++		 * (T2 one-shot already: early.c's, never changed. No ACR
++		 * write here: with the shift register still in shift-out, an
++		 * emulator's (Snow's) takes any ACR write as the start of
++		 * another shift-out, and late to the turnaround, the command
++		 * ran twice -- a key transition taken, never seen: a key
++		 * stuck down)
++		 */
 +		VIA_T2CL = KBD_TURN_TICKS & 0xff;
 +		VIA_T2CH = KBD_TURN_TICKS >> 8;	/* starts it, its flag cleared */
 +		VIA_IER = VIA_IER_SET | VIA_INT_T2;
@@ -9202,6 +9227,10 @@ index 000000000..88de98025
 +		break;
 +	case KBD_RECEIVING:
 +		b = VIA_SR;
++		/* (the shift register off: read in its shift-in mode, it starts
++		 * another, and an emulator's keyboard (Snow's) fills it at once --
++		 * an interrupt, read, another: hundreds a second) */
++		VIA_ACR &= ~ACR_SR_MASK;
 +		state = KBD_IDLE;
 +		if (last_cmd == KBD_MODEL) {
 +			pr_info("Mac Plus keyboard: model byte 0x%02x\n", b);
@@ -9214,12 +9243,20 @@ index 000000000..88de98025
 +			break;
 +		}
 +		/* Bit 0 is 1 from a real keyboard, but the ROM ignores it. */
-+		if (b != KBD_NULL)
-+			kbd_report(b);
++		if (b == KBD_NULL) {
++			VIA_T2CL = KBD_PAUSE_TICKS & 0xff;
++			VIA_T2CH = KBD_PAUSE_TICKS >> 8;
++			VIA_IER = VIA_IER_SET | VIA_INT_T2;
++			state = KBD_PAUSE;
++			last_activity = jiffies;
++			break;
++		}
++		kbd_report(b);
 +		kbd_send(KBD_INQUIRY);
 +		break;
 +	default:
 +		(void)VIA_SR;
++		VIA_ACR &= ~ACR_SR_MASK;	/* (as above: not another) */
 +		break;
 +	}
 +}
@@ -9229,6 +9266,11 @@ index 000000000..88de98025
 +{
 +	VIA_IER = VIA_INT_T2;		/* (off till the next command) */
 +	(void)VIA_T2CL;			/* clears its flag */
++	if (state == KBD_PAUSE) {	/* (after "nothing": ask again) */
++		state = KBD_IDLE;
++		kbd_send(KBD_INQUIRY);
++		return;
++	}
 +	if (state != KBD_TURNAROUND)
 +		return;
 +	VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
@@ -10617,7 +10659,7 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
-index 000000000..89cc438f2
+index 000000000..b913e5a87
 --- /dev/null
 +++ b/arch/m68k/configs/macplus_defconfig
 @@ -0,0 +1,104 @@
@@ -10646,7 +10688,7 @@ index 000000000..89cc438f2
 +CONFIG_M68KCLASSIC=y
 +CONFIG_MACPLUS=y
 +CONFIG_RAMBASE=0x0
-+CONFIG_RAMSIZE=0x3FA000
++CONFIG_RAMSIZE=0x3F2000
 +CONFIG_VECTORBASE=0x0
 +CONFIG_KERNELBASE=0x1000
 +CONFIG_NOMMU_INITIAL_TRIM_EXCESS=1
@@ -11110,10 +11152,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..85f731483
+index 000000000..1dace97c9
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,143 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -11193,6 +11235,11 @@ index 000000000..85f731483
 +#define IWM_BASE		0xDFE1FF
 +#define IWM_REG(n)		MACPLUS_REG8(IWM_BASE + ((n) << 9))
 +#define VIA_PA_HEADSEL		0x20
++/* VIA port A bit 6: the screen shown -- 1 the main buffer (RAM top -
++ * 0x5900), 0 the alternate (RAM top - 0xD900: kept out of Linux's RAM,
++ * CONFIG_RAMSIZE, for a game's page flipping: macplusfb's ioctls) */
++#define VIA_PA_PAGE2		0x40
++#define MACPLUS_ALT_SCREEN	0x3F2700
 +
 +/* RTxC on both channels (C3.7M). MAME models it as 3.9168 MHz. */
 +#define SCC_PCLK_HZ		3672000UL
@@ -13433,10 +13480,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..d1a73b3ac
+index 000000000..adf8c274a
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,342 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -13466,6 +13513,48 @@ index 000000000..d1a73b3ac
 +#include <linux/fb.h>
 +#include <linux/init.h>
 +#include <linux/string.h>
++#ifndef CONFIG_LISA
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++/*
++ * The Plus's two screens, for a game's page flipping: the main buffer (this
++ * framebuffer's) and the alternate, 32 KB below it, out of Linux's RAM
++ * (CONFIG_RAMSIZE). A program draws into the one not shown (the Plus has no
++ * MMU: at its address), then shows it: it's shown from the next vertical
++ * blank, so it waits for that (FBIO_WAITFORVSYNC) before drawing into the
++ * other. The desktop shows the main one again when the program's done.
++ */
++#define MACPLUSFB_PAGE		_IOW('F', 0x90, int)		/* 0 main, 1 alternate */
++#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)	/* the blanks so far */
++#define MACPLUSFB_ALT		_IOR('F', 0x92, unsigned long)	/* the alternate's address */
++extern unsigned long macplus_vbls;
++extern struct wait_queue_head macplus_vbl_wq;
++
++static int macplusfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
++{
++	unsigned long n = macplus_vbls, flags;
++
++	switch (cmd) {
++	case FBIO_WAITFORVSYNC:		/* (the next blank; a tenth of a second at most) */
++		wait_event_interruptible_timeout(macplus_vbl_wq, macplus_vbls != n, HZ / 10 + 1);
++		return 0;
++	case MACPLUSFB_PAGE:
++		local_irq_save(flags);	/* (port A's other bits: the floppy's, the sound's) */
++		if (arg)
++			VIA_ORA &= ~VIA_PA_PAGE2;
++		else
++			VIA_ORA |= VIA_PA_PAGE2;
++		local_irq_restore(flags);
++		return 0;
++	case MACPLUSFB_VBLS:
++		return put_user(n, (unsigned long __user *)arg);
++	case MACPLUSFB_ALT:
++		return put_user((unsigned long)MACPLUS_ALT_SCREEN, (unsigned long __user *)arg);
++	}
++	return -ENOTTY;
++}
++#endif
 +
 +static const struct fb_fix_screeninfo macplusfb_fix = {
 +	.id		= "macplus",
@@ -13666,6 +13755,9 @@ index 000000000..d1a73b3ac
 +	.fb_copyarea	= macplusfb_copyarea,
 +	.fb_imageblit	= macplusfb_imageblit,
 +	.fb_mmap	= macplusfb_mmap,
++#ifndef CONFIG_LISA
++	.fb_ioctl	= macplusfb_ioctl,
++#endif
 +};
 +
 +/*

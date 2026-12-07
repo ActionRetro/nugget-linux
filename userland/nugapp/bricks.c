@@ -6,7 +6,9 @@
  * Knock out the bricks with the ball, and keep it from going past the
  * paddle: the paddle follows the mouse (no button needed; no pointer over
  * the field while it's drawn on the screen itself), or the arrow keys, or
- * the two Option keys held (left, right); a click or Space sends the ball
+ * Z and / held (left, right: the keyboard's own events, /dev/input/event0
+ * -- the Plus's two Shifts, its two Options, are one key each, the same
+ * to the Mac whichever's pressed); a click or Space sends the ball
  * off. Where it hits the paddle sets its angle. Higher rows are worth
  * more. A cleared wall comes back, the ball a little faster. Three balls;
  * P (or Escape) pauses, N starts again, F shows the frames a second, A has
@@ -26,6 +28,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sched.h>
+#include <fcntl.h>
+#include <linux/input.h>
 #include "nugapp.h"
 
 #define COLS	10
@@ -53,6 +57,22 @@ static int in_flight;			/* (a frame sent, not yet on the screen) */
 static long flight_t;			/* (when) */
 static long fps_t;
 static long key_until;
+static int kfd = -1;			/* the keyboard's events (Z and / held) */
+static int z_held, slash_held;
+
+/* the keyboard's events since last time: Z and / down or up */
+static void held_keys(void)
+{
+	struct input_event ev[8];
+	int n, i;
+
+	while (kfd >= 0 && (n = read(kfd, ev, sizeof(ev))) > 0)
+		for (i = 0; i < n / (int)sizeof(ev[0]); i++)
+			if (ev[i].type == EV_KEY && ev[i].code == KEY_Z)
+				z_held = ev[i].value != 0;
+			else if (ev[i].type == EV_KEY && ev[i].code == KEY_SLASH)
+				slash_held = ev[i].value != 0;
+}
 /* the mouse in play: the paddle glides to where it points (the moves come
  * ~30 ms apart, each a jump of pixels; drawn each turn, a glide over the
  * time between two of them looks like the hand's own motion) */
@@ -481,7 +501,7 @@ int main(void)
 {
 	struct nug_event e;
 	long last, next = 0, carry = 0, t, status_t = 0;
-	int i, r, opt_dir = 0, smooth, opt_m = 0, skip_poll = 0;
+	int i, r, opt_dir = 0, smooth, opt_m = 0, skip_poll = 0, ne;
 	long drawn_t = 0, tick_t = 0, el, cap_t = -1000;
 	/* (a test's: the mouse taken while it plays itself, A -- its frames
 	 * with a real mouse moving, lisa/test/brickcap2.sh) */
@@ -489,6 +509,7 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (Z and /) */
 	/* (the application menu's About) */
 	nug_about("Bricks\n"
 		  "A ball, a paddle and a wall of bricks.\n"
@@ -523,7 +544,7 @@ int main(void)
 		 "You have three balls.\n"
 		 "\n"
 		 "Move the paddle with the mouse, the left and right arrows,\n"
-		 "or by holding the left and right Option keys.\n"
+		 "or by holding Z (left) and / (right).\n"
 		 "Click, or press Space, to send the ball off.\n"
 		 "Where the ball meets the paddle sets its angle.\n"
 		 "\n"
@@ -561,7 +582,7 @@ int main(void)
 				sched_yield();
 		}
 		/* (nothing moving: wait for an event -- but in front, with the
-		 * ball to serve, a frame at a time: an Option key held moves the
+		 * ball to serve, a frame at a time: Z or / held moves the
 		 * paddle, and a key held says nothing) */
 		if (!(running && !paused) && !key_dir && !demo &&
 		    (paused || over || running || !nug_direct(win)))
@@ -586,12 +607,17 @@ int main(void)
 		} else
 			nug_capture(win, 0);
 		/* (smooth: the events looked for each third turn -- each look a
-		 * system call, a few ms here, and a turn is a step drawn) */
-		if (smooth && ++skip_poll < 3) {
+		 * system call, a few ms here, and a turn is a step drawn; but the
+		 * mouse read here each turn, all that's waiting taken: one event
+		 * each third turn, the paddle went where the mouse had been, in
+		 * jumps) */
+		ne = 0;
+		if (smooth && !nug_captured(win) && ++skip_poll < 3) {
 			r = 0;
 			e.type = NUG_NONE;
 		} else {
 			skip_poll = 0;
+	again:
 			r = nug_event(&e, w);
 		}
 		if (r < 0)
@@ -669,6 +695,10 @@ int main(void)
 			case NUG_CLOSED:
 				return 0;
 			}
+		if (r > 0 && smooth && ++ne < 8) {	/* (and the next, if one's there) */
+			w = 0;
+			goto again;
+		}
 		/* the time gone by: the game moved on that much (none while it
 		 * waited for a key or a click: paused, or the ball not off) */
 		t = now_ms();
@@ -684,20 +714,18 @@ int main(void)
 		 * that's a small step each turn, as many as the processor allows.
 		 */
 		el = t - last;
-		if (t / 40 != tick_t) {		/* (each 40 ms: the Options looked at) */
+		if (t / 40 != tick_t) {		/* (each 40 ms: Z and / looked at) */
 			tick_t = t / 40;
 			opt_m = 1;
 		}
 		if (!smooth)
 			opt_m = 1;
-		/* the Options held: left, right (asked each 40 ms: a system call) */
+		/* Z and / held: left, right (looked at each 40 ms: a system call) */
 		if (opt_m) {
+			held_keys();
 			opt_dir = 0;
-			if (nug_direct(win) && !paused && !over) {
-				int m = nug_mods();
-
-				opt_dir = (m & NUG_MOD_ROPTION ? 1 : 0) - (m & NUG_MOD_LOPTION ? 1 : 0);
-			}
+			if (nug_direct(win) && !paused && !over)
+				opt_dir = slash_held - z_held;
 			opt_m = 0;
 		}
 		if (glide_to >= 0) {		/* (the mouse: on toward it) */

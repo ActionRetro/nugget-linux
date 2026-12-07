@@ -170,4 +170,7 @@ void GrGetNextEvent(GR_EVENT *ev);
 void GrGetNextEventTimeout(GR_EVENT *ev, GR_TIMEOUT ms);
 int GrQueueLength(void);
 
+/* (the SDK's: the last press's clicks -- 2 a double click, 3 a triple) */
+extern int nugnx_clicks;
+
 #endif

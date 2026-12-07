@@ -249,6 +249,14 @@ static void text(int x, int y, const char *s, int color)
 			 s, strlen(s));
 }
 
+static int text_w(const char *s, int n) { return nug_text_w(NUG_SYSTEM, s, n); }
+
+static void text_n(int x, int y, const char *s, int n, int color)
+{
+	if (dw && n > 0 && meets(x, y, x + text_w(s, n), y + font_h))
+		nug_text(dw->id, x, y, NUG_SYSTEM, color == WHITE ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, s, n);
+}
+
 /* a row of the fixed font's cells (inv: white on black) */
 static void frow(int x, int y, const char *t, int n, int inv)
 {
@@ -586,5 +594,8 @@ static int profile_name(char *name, int n, int *locked)
 	*locked = lk;
 	return 1;
 }
+
+/* the text boxes (the dialogs': Save As, Find), as nugdesk's */
+#include "nugtbox.c"
 
 #endif

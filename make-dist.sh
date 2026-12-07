@@ -2,7 +2,8 @@
 # Every Nugget Linux disk, built and gathered in dist/:
 #   nugget-plus-shell   one floppy: a shell and the desktop
 #   nugget-plus-1, -2   the desktop with networking (two floppies)
-#   nugget-plus-apps    the apps and games floppy
+#   nugget-plus-apps    the apps floppy
+#   nugget-plus-games   the games floppy
 #   nugget-plus-hd.dsk  all of it on one 5 MB disk (Floppy Emu HD20, Mini vMac)
 #   nugget-plus-hd.hda  the same as a SCSI disk (BlueSCSI, Snow)
 #   nugget-lisa.image   the Lisa's 5 MB ProFile image (ESProFile, LisaEm)
@@ -12,5 +13,5 @@ cd "$(dirname "$0")"
 ./make-floppy.sh all
 lisa/make-lisa.sh
 rm -rf dist && mkdir dist
-cp floppy/nugget-plus-{shell,1,2,apps}.{dsk,image} floppy/nugget-plus-hd.dsk floppy/nugget-plus-hd.hda lisa/build/nugget-lisa.image dist/
+cp floppy/nugget-plus-{shell,1,2,apps,games}.{dsk,image} floppy/nugget-plus-hd.dsk floppy/nugget-plus-hd.hda lisa/build/nugget-lisa.image dist/
 ls -l dist

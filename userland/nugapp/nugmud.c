@@ -147,9 +147,10 @@ static int is_prompt;			/* (the line ending is a prompt: no room's name) */
 static int win = -1, W, H, cols, rows, oy0, iny, sbx;
 static int sb, pend, tail, full, thumb = -2, sdirty;
 static char in[INMAX + 1];
-static int inlen, ipos, ia;
-static char shown[MAXC];
-static int shown_cur = -1, ishown;
+static struct nf inf;			/* the line typed (nugfield.h) */
+static char shown[MAXC];		/* the input row as drawn, */
+static unsigned char shinv[MAXC];	/* (its cells inverted) */
+static int ishown, idrag;		/* (idrag: selecting in it, the button down) */
 static char hist[NHIST][INMAX + 1];
 static int nhist, hpos;
 
@@ -609,45 +610,36 @@ static void draw_status(void)
 	mcells(win, MX, 1, s, n, 1);
 }
 
-/* the line typed in: the cells that changed, and the caret */
+/* the line typed in: the cells that changed (the caret, the selection) */
+static void input_run(void *ctx, int i, int n, int inv)
+{
+	static const unsigned char ia[MAXC] = { [0 ... MAXC - 1] = A_INV };
+
+	(void)ctx;
+	draw_cells(win, MX + i * FW, iny, shown + i, inv ? ia : NULL, n, -1);
+}
+
 static void draw_input(void)
 {
-	char s[MAXC];
-	int vis = cols - 2, n, c, i, j, k, oc = shown_cur, a0, a1;
+	char s[MAXC], was[MAXC];
+	unsigned char inv[MAXC], wasinv[MAXC];
+	int vis = cols - 2, k;
 
 	if (vis < 2 || win < 0)
 		return;
-	if (ipos < ia)
-		ia = ipos;
-	if (ipos - ia > vis - 1)
-		ia = ipos - vis + 1;
-	if (ia > 0 && inlen - ia < vis - 1)
-		ia = inlen - vis + 1 > 0 ? inlen - vis + 1 : 0;
+	if (!inf.s)
+		nf_init(&inf, in, sizeof(in));
 	memset(s, ' ', cols);
+	memset(inv, 0, cols);
 	s[0] = '>';
-	n = inlen - ia < vis ? inlen - ia : vis;
-	for (k = 0; k < n; k++)
-		s[2 + k] = pw_now() ? '*' : in[ia + k];
-	c = 2 + ipos - ia;
-	if (!ishown) {
-		draw_cells(win, MX, iny, s, NULL, cols, c);
-	} else {
-		for (i = 0; i < cols && s[i] == shown[i]; i++)
-			;
-		for (j = cols - 1; j >= i && s[j] == shown[j]; j--)
-			;
-		a0 = i, a1 = j;			/* (the span to draw: the change, both carets) */
-		if (oc != c) {
-			if (oc < a0) a0 = oc;
-			if (c < a0) a0 = c;
-			if (oc > a1) a1 = oc;
-			if (c > a1) a1 = c;
-		}
-		if (a0 <= a1)
-			draw_cells(win, MX + a0 * FW, iny, s + a0, NULL, a1 - a0 + 1, c - a0);
-	}
+	nf_cells(&inf, vis, 1, s + 2, inv + 2);
+	for (k = 0; pw_now() && k < vis && k < inf.len - inf.top; k++)
+		s[2 + k] = '*';
+	memcpy(was, shown, cols);
+	memcpy(wasinv, shinv, cols);
 	memcpy(shown, s, cols);
-	shown_cur = c;
+	memcpy(shinv, inv, cols);
+	nf_diff(was, wasinv, s, inv, cols, !ishown, input_run, NULL);
 	ishown = 1;
 }
 
@@ -2508,9 +2500,8 @@ static void enter(void)
 {
 	char s[INMAX + 1];
 
-	memcpy(s, in, inlen);
-	s[inlen] = 0;
-	inlen = ipos = ia = 0;
+	strcpy(s, in);
+	nf_set(&inf, "");
 	text_to(0);
 	if (pw_now()) {			/* (a password: not kept, not shown) */
 		send_cmd(s, 0);
@@ -2545,48 +2536,34 @@ static void hist_to(int k)
 	if (k < 0 || k > nhist)
 		return;
 	hpos = k;
-	if (k == nhist)
-		in[0] = 0;
-	else
-		strcpy(in, hist[k]);
-	inlen = ipos = strlen(in);
+	nf_set(&inf, k == nhist ? "" : hist[k]);
 }
 
 static void typed(const char *k, int n)
 {
-	int i, shift = nug_mods() & NUG_MOD_SHIFT;
+	int i, used, shift = nug_mods() & NUG_MOD_SHIFT;
 
-	for (i = 0; i < n; i++) {
+	if (!inf.s)
+		nf_init(&inf, in, sizeof(in));
+	for (i = 0; i < n; i += used ? used : 1) {
 		unsigned char c = k[i];
 
-		if (c == 033 && i + 2 < n && k[i + 1] == '[') {
-			switch (k[i + 2]) {
-			case 'A': if (shift) text_to(sb + rows - 1); else hist_to(hpos - 1); break;
-			case 'B': if (shift) text_to(sb - rows + 1); else hist_to(hpos + 1); break;
-			case 'C': if (ipos < inlen) ipos++; break;
-			case 'D': if (ipos > 0) ipos--; break;
+		used = 0;
+		if (c == 033 && i + 2 < n && k[i + 1] == '[' && (k[i + 2] == 'A' || k[i + 2] == 'B')) {
+			if (k[i + 2] == 'A') {
+				if (shift) text_to(sb + rows - 1); else hist_to(hpos - 1);
+			} else {
+				if (shift) text_to(sb - rows + 1); else hist_to(hpos + 1);
 			}
-			i += 2;
-			continue;
-		}
-		if (c == '\r' || c == '\n')
+			used = 3;
+		} else if (c == '\r' || c == '\n')
 			enter();
-		else if (c == 8 || c == 127) {
-			if (ipos) {
-				memmove(in + ipos - 1, in + ipos, inlen - ipos);
-				ipos--, inlen--;
-			}
-		} else if (c == 'U' - '@')
-			inlen = ipos = 0;
-		else if (c == 'A' - '@')
-			ipos = 0;
+		else if (c == 'U' - '@')
+			nf_set(&inf, "");
 		else if (c == 'E' - '@')
-			ipos = inlen;
-		else if (c >= 32 && c < 127 && inlen < INMAX) {
-			memmove(in + ipos + 1, in + ipos, inlen - ipos);
-			in[ipos++] = c;
-			inlen++;
-		}
+			nf_key(&inf, "\033[F", 3, &used), used = 1;
+		else
+			nf_key(&inf, k + i, n - i, &used);
 	}
 }
 
@@ -2620,7 +2597,9 @@ struct ctl {
 
 #define MAXCTL	32
 struct form {
-	int win, W, H, n, focus, pos, held, def, cancel;
+	int win, W, H, n, focus, held, def, cancel;
+	struct nf tf;				/* the field typed in (nugfield.h) */
+	int fdrag;				/* (selecting in it, the button down) */
 	struct ctl c[MAXCTL];
 	void (*done)(int id);
 	void (*picked)(int i);			/* (a list's row chosen) */
@@ -2628,6 +2607,17 @@ struct form {
 static struct form fs = { -1 }, fe = { -1 }, fc = { -1 };
 
 #define FLD_H	(MFH + 4)
+
+/* (the field in focus: its text, to type in, all of it selected) */
+static void form_tf(struct form *f)
+{
+	struct ctl *c = &f->c[f->focus];
+
+	if (c->kind != C_FIELD)
+		return;
+	nf_init(&f->tf, c->buf, c->max);
+	f->tf.a = 0;
+}
 
 static struct ctl *ctl_add(struct form *f, int kind, int x, int y, int w, const char *label)
 {
@@ -2710,19 +2700,24 @@ static void ctl_draw(struct form *f, int i)
 		stext(w, c->x, c->y + (FLD_H - SFH) / 2, c->label);
 	} else if (c->kind == C_FIELD) {
 		char s[MAXC];
-		int n = strlen(c->buf), a = 0, k, foc = i == f->focus;
+		unsigned char inv[MAXC];
+		int n = strlen(c->buf), k, j;
 
-		if (foc && f->pos > n)
-			f->pos = n;
-		if (foc && f->pos > c->w - 1)
-			a = f->pos - c->w + 1;
 		memset(s, ' ', c->w);
-		for (k = 0; k < c->w && a + k < n; k++)
-			s[k] = c->secret ? '*' : c->buf[a + k];
+		memset(inv, 0, c->w);
+		if (i == f->focus)		/* (its selection, or the caret) */
+			nf_cells(&f->tf, c->w, 1, s, inv);
+		else
+			memcpy(s, c->buf, n < c->w ? n : c->w);
+		j = i == f->focus ? f->tf.len - f->tf.top : n;	/* (a password's: as stars) */
+		for (k = 0; c->secret && k < c->w && k < j; k++)
+			s[k] = '*';
 		nug_frame(w, c->x, c->y, c->x + c->w * MFW + 6, c->y + FLD_H);
-		mcells(w, c->x + 3, c->y + 2, s, c->w, 0);
-		if (foc)
-			mcells(w, c->x + 3 + (f->pos - a) * MFW, c->y + 2, s + f->pos - a, 1, 1);
+		for (k = 0; k < c->w; k = j) {	/* (runs: inverted, or not) */
+			for (j = k + 1; j < c->w && inv[j] == inv[k]; j++)
+				;
+			mcells(w, c->x + 3 + k * MFW, c->y + 2, s + k, j - k, inv[k]);
+		}
 	} else if (c->kind == C_CHECK || c->kind == C_RADIO) {
 		int y = c->y + 2, on = c->kind == C_CHECK ? *c->flag : *c->flag == c->val, k;
 
@@ -2783,7 +2778,7 @@ static void form_focus(struct form *f, int i)
 	int was = f->focus;
 
 	f->focus = i;
-	f->pos = strlen(f->c[i].buf);
+	form_tf(f);
 	if (was >= 0 && was != i)
 		ctl_draw(f, was);
 	ctl_draw(f, i);
@@ -2801,19 +2796,13 @@ static void form_tab(struct form *f, int d)
 
 static void form_key(struct form *f, const char *k, int n)
 {
-	struct ctl *c = &f->c[f->focus];
-	int i, changed = 0, len = strlen(c->buf);
+	int i, changed = 0, used;
 
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n; i += used ? used : 1) {
 		unsigned char ch = k[i];
 
-		if (ch == 033 && i + 2 < n && k[i + 1] == '[') {
-			if (k[i + 2] == 'C' && f->pos < len)
-				f->pos++, changed = 1;
-			else if (k[i + 2] == 'D' && f->pos > 0)
-				f->pos--, changed = 1;
-			i += 2;
-		} else if (ch == 033 && n == 1) {
+		used = 0;
+		if (ch == 033 && n == 1) {
 			f->done(f->cancel);
 			return;
 		} else if (ch == '\r' || ch == '\n') {
@@ -2821,19 +2810,13 @@ static void form_key(struct form *f, const char *k, int n)
 			return;
 		} else if (ch == '\t') {
 			form_tab(f, nug_mods() & NUG_MOD_SHIFT ? -1 : 1);
-			c = &f->c[f->focus];
-			len = strlen(c->buf);
-		} else if ((ch == 8 || ch == 127) && f->pos > 0) {
-			memmove(c->buf + f->pos - 1, c->buf + f->pos, len - f->pos + 1);
-			f->pos--, len--, changed = 1;
+		} else if (f->c[f->focus].kind != C_FIELD) {
+			;
 		} else if (ch == 'U' - '@') {
-			c->buf[0] = 0;
-			f->pos = len = 0, changed = 1;
-		} else if (ch >= 32 && ch < 127 && ch != '\t' && len < c->max - 1) {
-			memmove(c->buf + f->pos + 1, c->buf + f->pos, len - f->pos + 1);
-			c->buf[f->pos++] = ch;
-			len++, changed = 1;
-		}
+			nf_set(&f->tf, "");
+			changed = 1;
+		} else if (nf_key(&f->tf, k + i, n - i, &used))
+			changed = 1;
 	}
 	if (changed)
 		ctl_draw(f, f->focus);
@@ -2857,7 +2840,7 @@ static int ctl_at(struct form *f, int x, int y)
 	return -1;
 }
 
-static void form_down(struct form *f, int x, int y)
+static void form_down(struct form *f, int x, int y, int clicks)
 {
 	int i = ctl_at(f, x, y);
 	struct ctl *c;
@@ -2865,13 +2848,14 @@ static void form_down(struct form *f, int x, int y)
 	if (i < 0)
 		return;
 	c = &f->c[i];
-	if (c->kind == C_FIELD) {
-		int n = strlen(c->buf), a = i == f->focus && f->pos > c->w - 1 ? f->pos - c->w + 1 : 0,
-		    p = a + (x - c->x - 3 + MFW / 2) / MFW;
-
+	if (c->kind == C_FIELD) {	/* (a selection's start: dragged on) */
 		if (i != f->focus)
 			form_focus(f, i);
-		f->pos = p < 0 ? 0 : p > n ? n : p;
+		if (nug_mods() & NUG_MOD_SHIFT)
+			nf_shift(&f->tf, nf_cell_index(&f->tf, (x - c->x - 3 + MFW / 2) / MFW));
+		else
+			nf_down(&f->tf, nf_cell_index(&f->tf, (x - c->x - 3 + MFW / 2) / MFW), clicks);
+		f->fdrag = 1;
 		ctl_draw(f, i);
 	} else if (c->kind == C_CHECK) {
 		*c->flag = !*c->flag;
@@ -2911,10 +2895,20 @@ static void form_down(struct form *f, int x, int y)
 	}
 }
 
+/* (a field's selection, dragged) */
+static void form_drag(struct form *f, int x)
+{
+	struct ctl *c = &f->c[f->focus];
+
+	if (c->kind == C_FIELD && nf_drag(&f->tf, nf_cell_index(&f->tf, (x - c->x - 3 + MFW / 2) / MFW)))
+		ctl_draw(f, f->focus);
+}
+
 static void form_up(struct form *f, int x, int y)
 {
 	int i = f->held;
 
+	f->fdrag = 0;
 	if (i < 0)
 		return;
 	f->held = -1;
@@ -2931,7 +2925,7 @@ static int form_open(struct form *f, const char *title)
 	for (k = 0; k < f->n && f->c[k].kind != C_FIELD; k++)
 		;
 	f->focus = k < f->n ? k : 0;
-	f->pos = k < f->n ? strlen(f->c[k].buf) : 0;
+	form_tf(f);
 	f->win = nug_window(f->W, f->H, NUG_REDRAWS, title);
 	if (f->win < 0)
 		note("-- Too many windows: close one first.");
@@ -2981,7 +2975,7 @@ static void world_bind(int i)
 	c[0].buf = w->name, c[1].buf = w->host, c[2].buf = w->port;
 	c[3].buf = w->user, c[4].buf = w->pass;
 	if (fs.focus >= wf0 && fs.focus < wf0 + 5)
-		fs.pos = strlen(fs.c[fs.focus].buf);
+		form_tf(&fs);
 }
 
 static void worlds_menu(void);
@@ -3088,8 +3082,7 @@ static void edit_bind(int i)
 		else if (c->id == 105)
 			c->flag = &ed.t[i].gag;
 	}
-	if (fe.c[fe.focus].kind == C_FIELD)
-		fe.pos = strlen(fe.c[fe.focus].buf);
+	form_tf(&fe);
 }
 
 static void edit_done(int id)
@@ -3403,7 +3396,7 @@ static void bar_step(void)
 		      held.part == H_PUP ? rows - 1 : -(rows - 1)));
 }
 
-static void clicked(int x, int y)
+static void clicked(int x, int y, int clicks)
 {
 	if (x >= sbx && y >= BAR_Y0 && y < BAR_Y1) {
 		int m = text_max(), ty = bar_thumb(BAR_Y0, BAR_Y1, m - sb, m);
@@ -3417,10 +3410,14 @@ static void clicked(int x, int y)
 			bar_step();
 		return;
 	}
-	if (y >= iny - 2 && x < W - SBW) {
-		int i = ia + (x - MX + FW / 2) / FW - 2;
+	if (y >= iny - 2 && x < W - SBW) {	/* (a selection's start: dragged on) */
+		int i = nf_cell_index(&inf, (x - MX + FW / 2) / FW - 2);
 
-		ipos = i < 0 ? 0 : i > inlen ? inlen : i;
+		if (nug_mods() & NUG_MOD_SHIFT)
+			nf_shift(&inf, i);
+		else
+			nf_down(&inf, i, clicks);
+		idrag = 1;
 	}
 }
 
@@ -3473,18 +3470,23 @@ static int handle(struct nug_event *e)
 	case NUG_DOWN:
 		held.on = 0;
 		if (f)
-			form_down(f, e->x, e->y);
+			form_down(f, e->x, e->y, e->clicks);
 		else if (mw)
 			map_click(e->x, e->y);
 		else if (main_w)
-			clicked(e->x, e->y);
+			clicked(e->x, e->y, e->clicks);
 		break;
 	case NUG_DRAG:
 		if (held.on)
 			dragged(e->y);
+		else if (f && f->fdrag)
+			form_drag(f, e->x);
+		else if (main_w && idrag && nf_drag(&inf, nf_cell_index(&inf, (e->x - MX + FW / 2) / FW - 2)))
+			draw_input();
 		break;
 	case NUG_UP:
 		held.on = 0;
+		idrag = 0;
 		if (f)
 			form_up(f, e->x, e->y);
 		break;
@@ -3524,8 +3526,31 @@ static int handle(struct nug_event *e)
 			note("-- The map of %s is cleared.", wname[0] ? wname : "this world");
 			map_draw();
 			status_now();
+		} else if (e->x == NUG_MPASTE && f && f->c[f->focus].kind == C_FIELD) {
+			nf_paste(&f->tf);
+			ctl_draw(f, f->focus);
 		} else if (e->x == NUG_MPASTE)
 			paste();
+		else if (e->x >= NUG_MCUT && e->x <= NUG_MSELALL && (!f || f->c[f->focus].kind == C_FIELD)) {
+			struct nf *t = f ? &f->tf : &inf;	/* (Cut, Copy, Clear, Select All) */
+
+			if (!inf.s)
+				nf_init(&inf, in, sizeof(in));
+			if ((f ? f->c[f->focus].secret : pw_now()) && (e->x == NUG_MCUT || e->x == NUG_MCOPY))
+				;		/* (a password stays put) */
+			else if (e->x == NUG_MCUT)
+				nf_cut(t);
+			else if (e->x == NUG_MCOPY)
+				nf_copy(t);
+			else if (e->x == NUG_MCLEAR)
+				nf_clear(t);
+			else if (e->x == NUG_MSELALL)
+				nf_all(t);
+			if (f)
+				ctl_draw(f, f->focus);
+			else
+				draw_input();
+		}
 		menus_now();
 		break;
 	case NUG_CLOSED:
@@ -3577,6 +3602,10 @@ int main(void)
 	nug_item(m_map, "-", 0, 0);
 	nug_item(m_map, "Clear This Map", ID_MAPCLEAR, 0);
 	nug_item_enable(NUG_MPASTE, 1);
+	nug_item_enable(NUG_MCUT, 1);	/* (the line typed's, or a field's) */
+	nug_item_enable(NUG_MCOPY, 1);
+	nug_item_enable(NUG_MCLEAR, 1);
+	nug_item_enable(NUG_MSELALL, 1);
 	menus_now();
 	/* (80 columns, or what fits centered: a window's left is on a byte,
 	 * so on the Plus 496 wide, at 8, is centered -- 504 hung off the right) */

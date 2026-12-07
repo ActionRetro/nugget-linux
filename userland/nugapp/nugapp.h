@@ -99,10 +99,26 @@ int nug_direct(int win);	/* 1: drawn on the screen itself, now */
  * bitmap whose x plus this is a multiple of 8, w too, goes to the screen
  * a row at a time (nug_bits), not a word at a time shifted; else 0 */
 int nug_screen_x(int win);
+/*
+ * (drawn on the screen itself) the screen's bytes, for a game's own drawing
+ * in the window's x0, y0 to x1, y1 there: the byte of the window's 0, 0
+ * (its x on a byte: nug_screen_x(win) a multiple of 8), and a row's bytes
+ * in *stride; NULL when not (the lease gone: nug_bits then). The pointer's
+ * taken off that part first, as for nug_bits. Write only inside it.
+ */
+unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *stride);
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does
 				 * what it does for everyone else) */
+/*
+ * The whole screen (a game's, full screen): 1 if it's lent to us -- the
+ * desktop draws out of sight meanwhile, no pointer, the mouse not read; draw
+ * on the screen itself (/dev/fb0; on the Plus its second screen too, and
+ * page flipping: macplusfb's ioctls). 0: not now. nug_fullscreen(0) gives
+ * it back, the desktop's picture back at once (as it is if the app quits).
+ */
+int nug_fullscreen(int on);
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name) */
 
@@ -230,5 +246,9 @@ void nug_sound_stop(void);			/* what's playing and queued: stopped */
 #define NUG_MOD_CMD	4
 #define NUG_MOD_LOPTION	8		/* (the left Option: Alt) */
 int nug_mods(void);
+
+/* the text boxes' editing, shared (nugfield.h: a selection, typing,
+ * a double click for a word, Cut, Copy, Paste) */
+#include "nugfield.h"
 
 #endif

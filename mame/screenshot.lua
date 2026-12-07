@@ -43,3 +43,18 @@ if fast then
 		f:close()
 	end)
 end
+-- MACPLUS_SNAPS="t,t,...": at those emulated seconds, MAME's own snapshot of
+-- the screen as shown (the page the video's showing: a game's page flipping,
+-- the main buffer above reads the one being drawn half the time), to
+-- snap/ (MAME's snapshot directory)
+local snaps = {}
+for t in string.gmatch(os.getenv("MACPLUS_SNAPS") or "", "[^,]+") do snaps[tonumber(t)] = true end
+local snapped = {}
+macplus_snap_sub = emu.add_machine_frame_notifier(function()
+	local s = manager.machine.time.seconds
+	if snaps[s] and not snapped[s] then
+		snapped[s] = true
+		manager.machine.video:snapshot()
+		print("[snap] t=" .. s)
+	end
+end)

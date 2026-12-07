@@ -35,7 +35,8 @@ them all in `dist/`). There are three ways to run it:
 | `nugget-plus-1.dsk` + `nugget-plus-2.dsk` | Two 800K floppies: the desktop with networking. Boot disk 1; it asks for disk 2. |
 | `nugget-plus-hd.dsk` | The same system on one 5 MB hard disk image, for a Floppy Emu in HD20 mode or Mini vMac: no disk 2, no unpacking, and the apps and games on it too (Linux reads it as `/dev/hd0`; the desktop shows it as "Nugget HD" and keeps its settings there). |
 | `nugget-plus-hd.hda` | The same 5 MB disk as a SCSI hard disk, for a BlueSCSI (name it `HD00_512.hda` for SCSI ID 0) or Snow. It carries its own small Mac OS driver, so the Plus ROM boots from it. |
-| `nugget-plus-apps.dsk` | The apps and games, on an 800K floppy of their own: put it in either drive once the desktop is up. |
+| `nugget-plus-apps.dsk` | The apps, on an 800K floppy of their own: put it in either drive once the desktop is up. |
+| `nugget-plus-games.dsk` | The games, on a floppy of their own: in the other drive (or swapped in), they join the Apps menu's Games. |
 | `nugget-lisa.image` | The Lisa's 5 MB ProFile image (see [lisa/NOTES.md](lisa/NOTES.md)). |
 
 Each floppy also comes as a DiskCopy 4.2 `.image`. In emulators: MAME and
@@ -149,8 +150,8 @@ case-sensitive volume.
 4. Build:
    ```sh
    ./make-floppy.sh shell  # floppy/nugget-plus-shell.dsk
-   ./make-floppy.sh set    # floppy/nugget-plus-1.dsk, -2.dsk and nugget-plus-apps.dsk
-   ./make-floppy.sh hd     # floppy/nugget-plus-hd.dsk and .hda (and nugget-plus-apps.dsk)
+   ./make-floppy.sh set    # floppy/nugget-plus-1.dsk, -2.dsk, nugget-plus-apps.dsk and -games.dsk
+   ./make-floppy.sh hd     # floppy/nugget-plus-hd.dsk and .hda (and the apps and games floppies)
    ./make-dist.sh          # all of them and the Lisa's, in dist/
    ```
    `MACPLUS_QUIET=1` in front boots as the Lisa does, a status line under
@@ -179,6 +180,8 @@ case-sensitive volume.
   Herrenschmidt's ([ozbenh](https://github.com/ozbenh)) pull requests #5 and #7.
 - Linux, BusyBox, uClibc-ng, Microwindows (Nano-X) and hfsutils are the work of
   their authors, under their own licenses.
+- Time Guy 3D's officer is by Nmn; its walls, other foes, weapons, pickups
+  and HUD face are free-to-use art, most from [OpenGameArt](https://opengameart.org).
 
 ## Notes
 

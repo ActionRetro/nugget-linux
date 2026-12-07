@@ -80,6 +80,10 @@ static int them_speed = 150, them_react = 150, them_err = 24;
 static long them_tx, them_ty, them_t;
 
 static int show_fps, fps, frames;
+/* (F's numbers too, a second's: frames something was drawn in, the mouse's
+ * moves, the ms each such frame's drawing took) */
+static int f_drawn, f_moves, f_ms, n_drawn, n_moves, n_rend;
+static long t_draw;
 static int in_flight;			/* (through the desktop: a frame not yet drawn) */
 static long flight_t;	/* (F: the time in each, a second) */
 static int demo;			/* (A: it plays your paddle too) */
@@ -183,8 +187,15 @@ static struct spans spn[3];
 static struct spans *rec_s;		/* (put: record, into this) */
 static int rec_r, rec_sx;
 
-/* bits a to b - 1 of row made pat's (puckspan.S: by hand) */
+/* bits a to b - 1 of row made pat's; a thing's spans in a row at once; a
+ * row copied (puckspan.S: by hand) */
 void span(unsigned char *row, long a, long b, long pat);
+void row_spans(unsigned char *row, const short *x0, const short *x1, const unsigned char *c,
+	       long n, long off, long w, long gray);
+void row_copy(unsigned char *dst, const unsigned char *src, long n);
+void sprite_put(unsigned char *dst, const unsigned char *im, const unsigned char *b, long n);
+void paint_row(unsigned char *dst, const unsigned char *bg, const unsigned char *im,
+	       const unsigned char *b, long n);
 
 /* row y, x0 to x1, in the tile: black, white or gray (a checkerboard) */
 static void put(int y, int x0, int x1, int color)
@@ -262,10 +273,19 @@ static const unsigned char circ[17] = {
 	255, 255, 254, 252, 250, 246, 242, 237, 230, 223, 214, 203, 190, 174, 154, 125, 0
 };
 
-/* where it is on the screen: its middle, and its half-sizes */
+/*
+ * Where it is on the screen: its middle, and its half-sizes. Its size in
+ * steps (each ZQ units of depth one size): moved nearer or further, each
+ * size anew was its shape worked out again (your paddle's, its pictures
+ * too) -- a frame or more each, and the paddle jumped as the mouse moved
+ * up and down. So few sizes, each made once and kept; where it is, still
+ * to the pixel.
+ */
+#define ZQ	40
+
 static void place(const struct thing *t, int *sx, int *sy, int *rx, int *ry)
 {
-	int z = t->y >> 8, x = t->x >> 8, a, b;
+	int z = t->y >> 8, x = t->x >> 8, a, b, zs;
 
 	if (z < 0)
 		z = 0;
@@ -273,7 +293,11 @@ static void place(const struct thing *t, int *sx, int *sy, int *rx, int *ry)
 		z = TL;
 	*sx = cx + (muls16(x, xm_z[z]) >> 8);
 	*sy = row_z[z];
-	*rx = mulu16(t->r, xm_z[z]) >> 8;
+	zs = z / ZQ * ZQ + ZQ / 2;		/* (the middle of its step) */
+	if (zs > TL)
+		zs = TL;
+	*rx = mulu16(t->r, xm_z[zs]) >> 8;
+	z = zs;
 	a = z - t->r < 0 ? 0 : z - t->r;
 	b = z + t->r > TL ? TL : z + t->r;
 	*ry = (row_z[a] - row_z[b]) >> 1;
@@ -388,6 +412,119 @@ static void make_spans(struct thing *t, struct spans *sp)
 }
 
 /*
+ * Your paddle, as pictures: at each size (as it comes nearer or goes
+ * further) its rows drawn once from its spans into a mask and its bits --
+ * twice, for the gray's two ways of lining up -- and kept (the last
+ * NSPR sizes); a frame puts each row in with sprite_put, a call a row, not
+ * a call a span (it's the biggest thing, and the one moved most).
+ */
+#define NSPR	9
+struct sprite {
+	int key[7];			/* (the spans' size it was made from) */
+	int h, nb, left;		/* rows, bytes a row, its left from the middle */
+	unsigned char *m, *b;		/* mask, then bits (gray one way, then the other) */
+	unsigned char *sh[8];		/* (shifted right 0-7, made when first wanted: a
+					 * row nb + 1 bytes; the mask inverted, then the
+					 * two bits) */
+	long used;
+};
+static struct sprite sprs[NSPR];
+static struct sprite *you_spr;		/* (this frame's) */
+static long spr_clock;
+
+/* the picture of a size (as the spans' key), if it's been made */
+static struct sprite *sprite_find(const int *key)
+{
+	int i;
+
+	for (i = 0; i < NSPR; i++)
+		if (sprs[i].m && !memcmp(sprs[i].key, key, sizeof(sprs[i].key))) {
+			sprs[i].used = ++spr_clock;
+			return &sprs[i];
+		}
+	return NULL;
+}
+
+static struct sprite *sprite_of(const struct spans *sp)
+{
+	struct sprite *s = sprite_find(sp->key);
+	int i, r, k, left = 32767, right = -32767, sz;
+
+	if (s)
+		return s;
+	for (i = 0; i < NSPR; i++)		/* (a free one, else the oldest) */
+		if (!s || !sprs[i].m || (s->m && sprs[i].used < s->used))
+			s = &sprs[i];
+	free(s->m);
+	s->m = NULL;
+	for (i = 0; i < 8; i++) {
+		free(s->sh[i]);
+		s->sh[i] = NULL;
+	}
+	for (r = 0; r < sp->h; r++)
+		for (k = 0; k < sp->n[r]; k++) {
+			if (sp->x0[r][k] < left)
+				left = sp->x0[r][k];
+			if (sp->x1[r][k] > right)
+				right = sp->x1[r][k];
+		}
+	if (left >= right)
+		return NULL;
+	s->h = sp->h;
+	s->left = left;
+	s->nb = (right - left + 7) >> 3;
+	sz = s->h * s->nb;
+	if (!(s->m = calloc(3, sz)))
+		return NULL;
+	s->b = s->m + sz;
+	for (r = 0; r < s->h; r++)
+		for (k = 0; k < sp->n[r]; k++) {
+			int a = sp->x0[r][k] - left, e = sp->x1[r][k] - left, c = sp->c[r][k], v;
+
+			if (a >= e)
+				continue;
+			span(s->m + r * s->nb, a, e, 0xff);
+			for (v = 0; v < 2; v++)
+				span(s->b + v * sz + r * s->nb, a, e,
+				     c == NUG_BLACK ? 0xff : c == NUG_WHITE ? 0 : v ? 0x55 : 0xaa);
+		}
+	memcpy(s->key, sp->key, sizeof(s->key));
+	s->used = ++spr_clock;
+	return s;
+}
+
+/* its rows shifted right k bits (each a byte longer), once, kept */
+static unsigned char *sprite_shift(struct sprite *s, int k)
+{
+	int sz = s->h * s->nb, nb1 = s->nb + 1, r, j, pl;
+	unsigned char *d;
+
+	if (s->sh[k])
+		return s->sh[k];
+	if (!(d = malloc(3 * s->h * nb1)))
+		return NULL;
+	for (pl = 0; pl < 3; pl++) {
+		const unsigned char *src = s->m + pl * sz;
+		unsigned char *o = d + pl * s->h * nb1;
+
+		for (r = 0; r < s->h; r++, src += s->nb, o += nb1) {
+			unsigned int carry = 0;
+
+			for (j = 0; j < nb1; j++) {
+				unsigned int v = j < s->nb ? src[j] : 0;
+
+				o[j] = (carry << (8 - k)) | (v >> k);
+				carry = v;
+			}
+			if (!pl)		/* (the mask: inverted, its 1s what's kept) */
+				for (j = 0; j < nb1; j++)
+					o[j] = ~o[j];
+		}
+	}
+	return s->sh[k] = d;
+}
+
+/*
  * The table's own picture, its lines on white, made once (again if the
  * window moves: it's lined up with the screen's bytes, as the tiles are):
  * a tile's rows start as copies of it, and only the things go on top.
@@ -422,7 +559,10 @@ static void make_bg(int ox)
 /* x0, y0 to x1, y1 made and sent, a tile at a time */
 static void render(int x0, int y0, int x1, int y1)
 {
-	int ox = nug_screen_x(win), x, y, i;
+	n_rend++;
+	int ox = nug_screen_x(win), x, y, i, n;
+	struct { struct spans *sp; struct sprite *spr; int y0, y1, off;
+		 const unsigned char *im, *b; int first, j0, n, pl; } in[3];
 
 	if (ox != bg_ox)
 		make_bg(ox);
@@ -450,38 +590,196 @@ static void render(int x0, int y0, int x1, int y1)
 			t_h = y1 - t_y0 < TILE_H ? y1 - t_y0 : TILE_H;
 			t_stride = ((t_w + 15) >> 4) << 1;
 			t_buf = (unsigned char *)tilebuf;
+			/* (each thing in this tile: its rows, its spans, where they go --
+			 * looked up once, not each row: the globals each a load through
+			 * the data's table here, -msep-data) */
+			for (i = n = 0; i < 3; i++) {
+				struct thing *t = order[i];
+
+				if (t->nx1 <= t_x0 || t->nx0 >= t_x0 + t_w)
+					continue;
+				in[n].sp = &spn[t->kind];
+				in[n].spr = t == &you ? you_spr : NULL;
+				in[n].y0 = t->ny0;
+				in[n].y1 = t->ny0 + in[n].sp->h;
+				in[n].off = t->sx - t_x0;
+				if (in[n].spr) {
+					struct sprite *p = in[n].spr;
+					int o = in[n].off + p->left, nb1 = p->nb + 1, j1;
+					const unsigned char *d = sprite_shift(p, o & 7);
+
+					in[n].y1 = t->ny0 + p->h;
+					in[n].off = o;		/* (its picture's left, in the tile) */
+					in[n].first = o >> 3;	/* (its first byte there: maybe < 0) */
+					in[n].j0 = in[n].first < 0 ? -in[n].first : 0;
+					j1 = t_stride - in[n].first < nb1 ? t_stride - in[n].first : nb1;
+					in[n].n = j1 - in[n].j0;
+					in[n].pl = p->h * nb1;
+					in[n].im = d;
+					in[n].b = d + in[n].pl;
+					if (!d)
+						in[n].spr = NULL, in[n].off = t->sx - t_x0;
+				}
+				n++;
+			}
 			for (y = t_y0; y < t_y0 + t_h; y++) {
 				unsigned char *row = t_buf + mulu16(y - t_y0, t_stride);
-
-				int gray = (t_x0 + y) & 1 ? 0x55 : 0xaa;
+				long gray = (t_x0 + y) & 1 ? 0x55 : 0xaa;
 
 				/* (the table's row, then each thing's spans on it) */
 				if (y >= yf && y < yf + BG_H && y <= yn + 1)
-					memcpy(row, bg + mulu16(y - yf, bg_stride) + ((t_x0 - bg_x0) >> 3), t_stride);
+					row_copy(row, bg + mulu16(y - yf, bg_stride) + ((t_x0 - bg_x0) >> 3), t_stride);
 				else
 					memset(row, 0, t_stride);
-				for (i = 0; i < 3; i++) {
-					struct thing *t = order[i];
-					struct spans *sp = &spn[t->kind];
-					int r = y - t->ny0, k;
+				for (i = 0; i < n; i++)
+					if (y >= in[i].y0 && y < in[i].y1) {
+						struct spans *sp = in[i].sp;
+						struct sprite *p = in[i].spr;
+						int r = y - in[i].y0;
 
-					if (r < 0 || r >= sp->h || t->nx1 <= t_x0 || t->nx0 >= t_x0 + t_w)
-						continue;
-					for (k = 0; k < sp->n[r]; k++) {
-						int a = t->sx + sp->x0[r][k], b = t->sx + sp->x1[r][k], c = sp->c[r][k];
+						if (p) {	/* (the gray as the screen's: (x + y) even, black) */
+							int o = mulu16(r, p->nb + 1) + in[i].j0;
 
-						if (a < t_x0)
-							a = t_x0;
-						if (b > t_x0 + t_w)
-							b = t_x0 + t_w;
-						if (a < b)
-							span(row, a - t_x0, b - t_x0,
-							     c == NUG_BLACK ? 0xff : c == NUG_WHITE ? 0 : gray);
+							if (in[i].n > 0)
+								sprite_put(row + in[i].first + in[i].j0, in[i].im + o,
+									   in[i].b + ((t_x0 + in[i].off + y) & 1 ? in[i].pl : 0) + o,
+									   in[i].n);
+						} else
+							row_spans(row, sp->x0[r], sp->x1[r], sp->c[r], sp->n[r],
+								  in[i].off, t_w, gray);
 					}
-				}
 			}
 			nug_bits(win, t_x0, t_y0, t_w, t_h, tilebuf, NUG_COPY);
 		}
+}
+
+/*
+ * Your paddle's pictures, every size it has in your half (ZQ's steps) and
+ * every shift, made as the game opens: made as it first came to each,
+ * mid-game, each was a pause of a frame or more -- the paddle jumped.
+ */
+static void sprites_all(void)
+{
+	struct thing t = you;
+	int z;
+
+	for (z = PAD_R; z <= TL / 2 - PAD_R + ZQ; z += ZQ) {
+		struct sprite *p;
+		int k;
+
+		t.y = (long)(z < TL / 2 - PAD_R ? z : TL / 2 - PAD_R) << 8;
+		place(&t, &t.sx, &t.sy, &t.rx, &t.ry);
+		t.nx0 = t.sx - t.rx;
+		t.ny0 = thing_top(&t, t.sy, t.rx, t.ry);
+		t.nx1 = t.sx + t.rx + 1;
+		t.ny1 = t.sy + t.ry + 1;
+		make_spans(&t, &spn[1]);
+		if (!(p = sprite_of(&spn[1])))
+			continue;
+		for (k = 0; k < 8; k++)
+			sprite_shift(p, k);
+	}
+}
+
+/*
+ * Your paddle on the screen itself, as an old game's sprite: each row of
+ * where it is now the table's row with its picture in (paint_row), and of
+ * where it was only what that doesn't cover, the table put back -- one
+ * pass, straight to the screen; not its boxes made in a tile, the table
+ * and it, then copied (three times its bytes, twice when it went far).
+ * Only when the puck and theirs are well away (they're drawn in turn, far
+ * to near, by render); 0: not done, render's way then.
+ */
+static unsigned char zrow[BG_B];	/* (rows off the table: white) */
+
+static const unsigned char *bg_row(int y)
+{
+	if (y >= yf && y < yf + BG_H && y <= yn + 1)
+		return bg + mulu16(y - yf, bg_stride);
+	return zrow;
+}
+
+static int apart(const int *a, int x0, int y0, int x1, int y1)
+{
+	return a[2] <= x0 || a[0] >= x1 || a[3] <= y0 || a[1] >= y1;
+}
+
+static int paddle_direct(void)
+{
+	struct sprite *p = you_spr;
+	int ox = nug_screen_x(win), L, off, first, nb1, wb, ob0, ob1, x0, y0, x1, y1, y, i, stride;
+	const unsigned char *d;
+	unsigned char *scr;
+
+	if (!p || you.bx0 < 0)
+		return 0;
+	if (ox != bg_ox)
+		make_bg(ox);
+	if (bg_x0)
+		return 0;			/* (the window not on a byte) */
+	L = you.sx + p->left;
+	off = L - bg_x0;
+	first = off >> 3;
+	nb1 = p->nb + 1;
+	/* (all it touches, the old box and the new picture, and a byte more) */
+	x0 = (first < ((you.bx0 - bg_x0) >> 3) ? first * 8 : you.bx0) - 8;
+	x1 = ((first + nb1) * 8 > you.bx1 ? (first + nb1) * 8 : you.bx1) + 8;
+	y0 = you.ny0 < you.by0 ? you.ny0 : you.by0;
+	y1 = you.ny0 + p->h > you.by1 ? you.ny0 + p->h : you.by1;
+	for (i = 0; i < 2; i++) {		/* (the puck's and theirs, old and new) */
+		struct thing *t = i ? &puck : &them;
+		int a[4] = { t->nx0, t->ny0, t->nx1, t->ny1 }, b[4] = { t->bx0, t->by0, t->bx1, t->by1 };
+
+		if (!apart(a, x0, y0, x1, y1) || (t->bx0 >= 0 && !apart(b, x0, y0, x1, y1)))
+			return 0;
+	}
+	if (!(d = sprite_shift(p, off & 7)))
+		return 0;
+	if (y0 < fy)
+		y0 = fy;
+	if (y1 > wh)
+		y1 = wh;
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > ww)
+		x1 = ww;
+	if (!(scr = nug_screen_at(win, x0, y0, x1, y1, &stride)))
+		return 0;
+	wb = (ww - bg_x0) >> 3;
+	ob0 = (you.bx0 - bg_x0) >> 3;
+	ob1 = (you.bx1 - bg_x0 + 7) >> 3;
+	if (ob0 < 0)
+		ob0 = 0;
+	if (ob1 > wb)
+		ob1 = wb;
+	for (y = y0; y < y1; y++) {
+		unsigned char *row = scr + mulu16(y, stride);
+		const unsigned char *g = bg_row(y);
+		int a = 0, e = 0;
+
+		if (y >= you.ny0 && y < you.ny0 + p->h) {	/* (where it is: the table, it in) */
+			int o;
+
+			a = first < 0 ? 0 : first;
+			e = first + nb1 < wb ? first + nb1 : wb;
+			o = mulu16(y - you.ny0, nb1) + a - first;
+			if (a < e)
+				paint_row(row + a, g + a, d + o,
+					  d + ((L + y) & 1 ? 2 : 1) * p->h * nb1 + o, e - a);
+		}
+		if (y >= you.by0 && y < you.by1) {	/* (where it was, not under it now) */
+			if (a >= e)
+				row_copy(row + ob0, g + ob0, ob1 - ob0);
+			else {
+				if (ob0 < a)
+					row_copy(row + ob0, g + ob0, (ob1 < a ? ob1 : a) - ob0);
+				if (ob1 > e && (ob0 > e ? ob0 : e) < ob1)
+					row_copy(row + (ob0 > e ? ob0 : e), g + (ob0 > e ? ob0 : e),
+						 ob1 - (ob0 > e ? ob0 : e));
+			}
+		}
+	}
+	return 1;
 }
 
 /*
@@ -508,17 +806,32 @@ static void draw_things(int all)
 		t->ny0 = thing_top(t, t->sy, t->rx, t->ry);
 		t->nx1 = t->sx + t->rx + 1;
 		t->ny1 = t->sy + t->ry + 1;
+		if (t == &you) {	/* (its picture made already: its spans not needed) */
+			int key[7] = { t->kind, t->rx, t->ry, t->h, t->krx, t->kry, t->kh };
+
+			if ((you_spr = sprite_find(key)))
+				continue;
+		}
 		make_spans(t, &spn[t->kind]);
+		if (t == &you)
+			you_spr = sprite_of(&spn[1]);
 	}
 	if (all)
 		render(0, fy, ww, wh);
 	else {
+		int fast = (you.bx0 != you.nx0 || you.by0 != you.ny0 || you.bx1 != you.nx1 ||
+			    you.by1 != you.ny1) && paddle_direct();
+
 		for (i = 0; i < 3; i++) {
 			struct thing *t = th[i];
 			int *q = r[n];
 
 			if (t->bx0 == t->nx0 && t->by0 == t->ny0 && t->bx1 == t->nx1 && t->by1 == t->ny1)
 				continue;
+			if (t == &you && fast) {	/* (drawn already, on the screen itself) */
+				n_rend++;
+				continue;
+			}
 			/* (where it was and where it is, apart: as one, a box across
 			 * the whole way it went -- the slower a frame, the bigger,
 			 * and the next slower still) */
@@ -584,10 +897,17 @@ static void draw_status(void)
 	num(p, them_score);
 	if (paused)
 		strcpy(r, "Paused: P goes on");
-	else if (said)
+	else if (show_fps) {		/* (F: what's slow, said) */
+		p = strcpy(num(r, fps), " fps, ") + 6;
+		p = strcpy(num(p, f_drawn), " drawn, ") + 8;
+		p = strcpy(num(p, f_moves), " moves, ") + 8;
+		p = strcpy(num(p, f_ms), " ms");
+		if (!nug_direct(win))
+			strcpy(p + 3, " (desktop draws)");
+		else if (running && !nug_captured(win))
+			strcpy(p + 3, " (desktop's mouse)");
+	} else if (said)
 		strcpy(r, said);
-	else if (show_fps)
-		strcpy(num(r, fps), nug_direct(win) ? " frames a second" : " frames a second (through the desktop)");
 	else
 		r[0] = 0;
 	if (strcmp(s, shown_l)) {
@@ -744,10 +1064,72 @@ static int hit(struct thing *p)
 	return dot < -24;
 }
 
+/*
+ * Your paddle where the mouse puts it, each frame: not after it at a top
+ * speed (it lagged, and a fast move was a jump of a frame or two). Between
+ * frames the physics' steps take it there in equal parts (glide, from
+ * the main loop), each a few short moves at most G_MAX apart, the puck
+ * looked at after each -- a fast swipe can't pass through it. Its speed
+ * (how hard it strikes) is how far it went a step.
+ */
+#define G_MAX	(20L << 8)		/* (units, 1/256: under the puck's and
+					 * paddle's radii together) */
+static long g_dx, g_dy;			/* each step's share of the way */
+
+/* (x, y) kept in your half, inside the sides */
+static void you_keep(long *x, long *y)
+{
+	long lo = (long)PAD_R << 8, hi = (long)(TL / 2 - PAD_R) << 8;
+	long side = (long)(TW / 2 - PAD_R) << 8;
+
+	if (*x < -side)
+		*x = -side;
+	if (*x > side)
+		*x = side;
+	if (*y < lo)
+		*y = lo;
+	if (*y > hi)
+		*y = hi;
+}
+
+/* this frame's n steps: each one's share of the way to the mouse */
+static void glide(int n)
+{
+	long tx = you_tx, ty = you_ty;
+
+	you_keep(&tx, &ty);
+	if (n < 1)
+		n = 1;
+	g_dx = (tx - you.x) / n;
+	g_dy = (ty - you.y) / n;
+}
+
+static int hit(struct thing *p);
+
+/* a step's share, in moves of at most G_MAX; 1: the puck struck */
+static int you_step(void)
+{
+	long ax = g_dx < 0 ? -g_dx : g_dx, ay = g_dy < 0 ? -g_dy : g_dy, m = ax > ay ? ax : ay;
+	int k = 1, i, struck = 0;
+
+	while (m > (long)k * G_MAX)
+		k++;
+	you.vx = g_dx >> STEP_SH;
+	you.vy = g_dy >> STEP_SH;
+	for (i = 0; i < k; i++) {
+		you.x += g_dx / k;
+		you.y += g_dy / k;
+		struck |= hit(&you);
+	}
+	you_keep(&you.x, &you.y);
+	return struck;
+}
+
 /* a paddle toward (tx, ty), at most v a ms, kept in its half */
 static void steer(struct thing *p, long tx, long ty, long v, int ms)
 {
 	long dx = tx - p->x, dy = ty - p->y, m = ms == STEP ? v << STEP_SH : v * ms;
+
 	long lo = (long)(p->kind == 1 ? PAD_R : TL / 2 + PAD_R) << 8;
 	long hi = (long)(p->kind == 1 ? TL / 2 - PAD_R : TL - PAD_R) << 8;
 	long ox = p->x, oy = p->y;
@@ -837,9 +1219,10 @@ static void step(long t)
 	long minx = (long)(-TW / 2 + PUCK_R) << 8, maxx = (long)(TW / 2 - PUCK_R) << 8;
 	int gx;
 
-	if (demo)
+	if (demo) {
 		think(&you, &you_tx, &you_ty, &demo_t, t, 120, 16, 0);
-	steer(&you, you_tx, you_ty, demo ? 200 : 520, STEP);
+		steer(&you, you_tx, you_ty, 200, STEP);
+	}
 	think(&them, &them_tx, &them_ty, &them_t, t, them_react, them_err, 1);
 	steer(&them, them_tx, them_ty, them_speed, STEP);
 
@@ -851,7 +1234,7 @@ static void step(long t)
 	 * wall, which then puts it back) */
 	/* (a strike: a blip, yours a little higher; a wall: a quiet tick, if
 	 * it's moving) */
-	if (hit(&you))
+	if (demo ? hit(&you) : you_step())
 		sfx(2, 740, 45, 160);
 	if (hit(&them))
 		sfx(2, 590, 45, 150);
@@ -921,7 +1304,7 @@ int main(void)
 {
 	struct nug_event e;
 	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0;
-	int i, r, smooth, skip_poll = 0, tall, was_direct = 0;
+	int i, r, smooth, skip_poll = 0, ne, tall, was_direct = 0;
 
 	if (nug_init() < 0)
 		return 1;
@@ -953,6 +1336,7 @@ int main(void)
 	puck.r = PUCK_R, puck.kind = 0;
 	you.r = PAD_R, you.kind = 1;
 	them.r = PAD_R, them.kind = 2;
+	sprites_all();
 	srand(time(NULL) ^ getpid());
 	new_game();
 	running = 0;
@@ -999,11 +1383,16 @@ int main(void)
 			}
 		} else
 			nug_capture(win, 0);
-		if (smooth && ++skip_poll < 3) {
+		/* (the mouse read here: looked at each time round, and all that's
+		 * waiting taken -- one event each third time round, the paddle
+		 * went to where the mouse was a while before, in jumps) */
+		ne = 0;
+		if (smooth && !nug_captured(win) && ++skip_poll < 3) {
 			r = 0;
 			e.type = NUG_NONE;
 		} else {
 			skip_poll = 0;
+	again:
 			r = nug_event(&e, w);
 		}
 		if (r < 0)
@@ -1020,6 +1409,7 @@ int main(void)
 				break;
 			case NUG_DRAG:
 			case NUG_MOVE:
+				n_moves++;
 				if (!demo)
 					aim(e.x, e.y);
 				break;
@@ -1073,6 +1463,10 @@ int main(void)
 			case NUG_CLOSED:
 				return 0;
 			}
+		if (r > 0 && smooth && ++ne < 8) {	/* (and the next, if one's there) */
+			w = 0;
+			goto again;
+		}
 		t = now_ms();
 		if (w < 0)
 			last = t;
@@ -1089,16 +1483,31 @@ int main(void)
 
 			if (n > 200)
 				n = 200;
+			glide(n / STEP);		/* (your paddle: to the mouse, over these steps) */
 			for (; n >= STEP && running; n -= STEP)
 				step(t);
 			carry = n;
 			sfx_flush(t);
 		} else if (!paused) {			/* (between points: the paddles still move) */
-			steer(&you, you_tx, you_ty, 520, el > 0 ? (el > 200 ? 200 : el) : 1);
+			if (demo)
+				steer(&you, you_tx, you_ty, 520, el > 0 ? (el > 200 ? 200 : el) : 1);
+			else {
+				long x = you_tx, y = you_ty;	/* (where the mouse is) */
+
+				you_keep(&x, &y);
+				you.x = x, you.y = y;
+				you.vx = you.vy = 0;
+			}
 		}
 		if (t - fps_t >= 1000) {
 			fps = frames * 1000 / (t - fps_t);
 			frames = 0;
+			f_drawn = n_drawn;
+			f_moves = n_moves;
+
+			f_ms = n_drawn ? t_draw / n_drawn : 0;
+			n_drawn = n_moves = 0;
+			t_draw = 0;
 			fps_t = t;
 
 			if (show_fps && running && t - status_t >= 1000)
@@ -1120,8 +1529,17 @@ int main(void)
 		drawn_t = t;
 		if (nug_direct(win) && !was_direct)
 			draw_all();
-		else
+		else {
+			long d0 = show_fps ? now_ms() : 0;
+
+			n_rend = 0;
 			draw_things(0);
+			if (n_rend) {
+				n_drawn++;
+				if (show_fps)
+					t_draw += now_ms() - d0;
+			}
+		}
 		was_direct = nug_direct(win);
 		if (!was_direct) {
 			nug_sync();

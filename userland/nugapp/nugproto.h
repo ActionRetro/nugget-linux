@@ -59,6 +59,10 @@ enum {
 			 * NE_CAPTURE; 0 x y, given back, the pointer left at x, y
 			 * (the window's terms) */
 	NP_MINSIZE,	/* w h: the smallest it may be resized to */
+	NP_FULL,	/* on: 1, the whole screen lent to the app (a game's full
+			 * screen: the Plus's two screens, its own -- the desktop
+			 * draws out of sight meanwhile, no pointer, the mouse
+			 * not read), answered NE_FULL; 0, given back */
 };
 
 /*
@@ -108,6 +112,8 @@ enum {
 	NE_CAPTURE,	/* on x y: 1, the mouse is the app's (NP_CAPTURE), the
 			 * pointer at x, y; 0, not (refused, or taken back: the
 			 * window not in front or not leased any more) */
+	NE_FULL,	/* on: 1, the screen is the app's (NP_FULL); 0, not
+			 * (refused, or given back) */
 };
 
 /* NP_OPEN's flags (nugapp.h's NUG_GROW...) */

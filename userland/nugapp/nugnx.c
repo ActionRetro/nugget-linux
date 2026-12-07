@@ -35,11 +35,22 @@ static void push(const GR_EVENT *e)
 		q[qt++ % NQ] = *e;
 }
 
+int nugnx_clicks;	/* (the last press's: 2 a double click, 3 a triple) */
+
 int GrOpen(void)
 {
+	int r;
+
 	if (!q && !(q = malloc(NQ * sizeof(*q))))
 		return -1;
-	return nug_init();
+	r = nug_init();
+	if (r >= 0) {		/* (the Edit menu's: as their Command-keys, below) */
+		nug_item_enable(NUG_MCUT, 1);
+		nug_item_enable(NUG_MCOPY, 1);
+		nug_item_enable(NUG_MPASTE, 1);
+		nug_item_enable(NUG_MSELALL, 1);
+	}
+	return r;
 }
 
 void GrClose(void) { nug_show(); }
@@ -300,7 +311,18 @@ static void take(const struct nug_event *ne)
 	memset(&e, 0, sizeof(e));
 	e.general.wid = wid;
 	switch (ne->type) {
+	case NUG_MENU:			/* (Cut, Copy, Paste, Select All: Command-X, C, V, A) */
+		if (ne->x == NUG_MCUT || ne->x == NUG_MCOPY || ne->x == NUG_MPASTE || ne->x == NUG_MSELALL) {
+			unsigned char k = ne->x == NUG_MCUT ? 'X' - '@' : ne->x == NUG_MCOPY ? 'C' - '@' :
+					  ne->x == NUG_MPASTE ? 'V' - '@' : 'A' - '@';
+
+			if (m & GR_EVENT_MASK_KEY_DOWN)
+				keys(wid, &k, 1);
+		}
+		return;
 	case NUG_DOWN:
+		nugnx_clicks = ne->clicks;
+		/* fall through */
 	case NUG_UP:
 	case NUG_DRAG:
 		e.type = ne->type == NUG_DOWN ? GR_EVENT_TYPE_BUTTON_DOWN :

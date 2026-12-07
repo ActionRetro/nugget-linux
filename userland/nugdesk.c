@@ -836,6 +836,12 @@ static void text(int x, int y, const char *s, int color)
 	text_n(x, y, s, strlen(s), color);
 }
 
+/* ---- text boxes: their editing nugfield.c's (the SDK's apps' too), drawn
+ * by nugtbox.c ---- */
+
+#include "nugapp/nugfield.c"
+#include "nugapp/nugtbox.c"
+
 /* the fixed font (the terminal's, NugMon's, the tiles'): 6x13, a cell
  * painted (black on white, or inverted) */
 #define FW	6
@@ -960,6 +966,47 @@ static void frow(int x, int y, const char *t, int n, int inv)
 		}
 		if (nb)
 			*p = (u8)(acc >> 24) | (*p & (0xff >> nb));
+	}
+}
+
+/*
+ * n of the fixed font's glyphs in a row, transparent: only their black
+ * pixels set (or, set 0, cleared to white) -- an app's text over what's
+ * there (FrogSurf's page). Each glyph's scanline shifted to where it goes
+ * and put in two bytes, its cells wholly in the clip; a cell cut by it,
+ * slowly (each scanline of each glyph a put_bits was most of a page's
+ * drawing: 1.7 s for FrogSurf's About page in MAME).
+ */
+static void gtext(int x, int y, const char *t, int n, int set)
+{
+	int r, k, r0 = max(0, clip.y0 - y), r1 = min(FH, clip.y1 - y);
+	int cx0 = max(clip.x0, 0), cx1 = min(clip.x1, surf_w);
+
+	if (n <= 0 || r0 >= r1)
+		return;
+	for (k = 0; k < n; k++, x += FW) {
+		const u8 *g = font6x13 + FH * cell_glyph(t[k]) + r0;
+		int sh = x & 7;
+		u8 *p = fb + (y + r0) * stride + (x >> 3);
+
+		if (t[k] == ' ' || x + FW <= cx0 || x >= cx1)
+			continue;
+		if (x < cx0 || x + FW > cx1 || (x >> 3) + 1 >= stride) {	/* (cut: slowly) */
+			for (r = r0; r < r1; r++)
+				put_bits(x, y + r, (u16)g[r - r0] << 8, FW, set ? P_SET : P_CLR);
+			continue;
+		}
+		for (r = r0; r < r1; r++, p += stride) {
+			unsigned int v = (unsigned int)(*g++ & 0xfc) << 8 >> sh;
+
+			if (set) {
+				p[0] |= v >> 8;
+				p[1] |= v;
+			} else {
+				p[0] &= ~(v >> 8);
+				p[1] &= ~v;
+			}
+		}
 	}
 }
 
@@ -1393,6 +1440,30 @@ static void draw_icon(int x, int y, int icon, int sel, int on_white)
 	blit(x, y, 32, 32, bits, sel ? P_CLR : P_SET);
 }
 
+/* an icon grayed (a disk not ready yet): its outline kept (dotted, it was
+ * lost in the desktop's gray), the lines within every other dot */
+static void draw_icon_dim(int x, int y, int icon)
+{
+	const u16 *bits = icon < I_COUNT ? icons[icon].bits : wm_icons[icon - I_COUNT];
+	const u16 *mask = icon < I_COUNT ? icons[icon].mask : wm_masks[icon - I_COUNT];
+	u16 g[64];
+	int r;
+
+	for (r = 0; r < 32; r++) {
+		unsigned long m = (unsigned long)mask[r * 2] << 16 | mask[r * 2 + 1];
+		unsigned long up = r ? (unsigned long)mask[r * 2 - 2] << 16 | mask[r * 2 - 1] : 0;
+		unsigned long dn = r < 31 ? (unsigned long)mask[r * 2 + 2] << 16 | mask[r * 2 + 3] : 0;
+		unsigned long b = (unsigned long)bits[r * 2] << 16 | bits[r * 2 + 1];
+		unsigned long in = m & up & dn & m << 1 & m >> 1;	/* (the mask's edge not in it) */
+		unsigned long v = (b & ~in) | (b & in & (r & 1 ? 0x55555555UL : 0xAAAAAAAAUL));
+
+		g[r * 2] = v >> 16;
+		g[r * 2 + 1] = v;
+	}
+	blit(x, y, 32, 32, mask, P_CLR);
+	blit(x, y, 32, 32, g, P_SET);
+}
+
 /* a label centered at cx, its top at y: a white box (black, selected) */
 static void draw_label(int cx, int y, const char *s, int sel)
 {
@@ -1402,13 +1473,27 @@ static void draw_label(int cx, int y, const char *s, int sel)
 	text(cx - w / 2, y, s, sel ? WHITE : BLACK);
 }
 
+/* two names the same but for case, spaces and hyphens ("Chuck-a Puck",
+ * the icons' "chuck-a-puck": its icon was never found) */
+static int name_is(const char *a, const char *b)
+{
+	for (;; a++, b++) {
+		while (*a == ' ' || *a == '-')
+			a++;
+		while (*b == ' ' || *b == '-')
+			b++;
+		if ((*a | 0x20) != (*b | 0x20) || !*a || !*b)
+			return !*a && !*b;
+	}
+}
+
 /* the app's icon for a name ("Terminal", "nugmon"), or -1 */
 static int app_icon(const char *name)
 {
 	unsigned i;
 
 	for (i = 0; i < sizeof(wm_icon_names) / sizeof(wm_icon_names[0]); i++)
-		if (!strcasecmp(name, wm_icon_names[i].name))
+		if (name_is(name, wm_icon_names[i].name))
 			return I_COUNT + wm_icon_names[i].icon;
 	return -1;
 }
@@ -1652,6 +1737,7 @@ static struct dicon {
 	char name[32];
 	const char *path;		/* a Unix volume's folder */
 	int icon, state, locked;
+	int dim;			/* (a hard disk still mounting: grayed, not to be used) */
 #ifdef FINDER
 	int x, y;			/* where it is (moved by dragging: kept) */
 	int tvol;			/* a shortcut's: what it opens (VS_SHORT) */
@@ -1677,12 +1763,13 @@ static unsigned dpick;			/* (desktop icons, several selected: a bit each) */
 #ifdef FINDER
 /* a name being typed in place of an icon's label (a file's, a disk's) */
 static struct {
-	int on, pend, fresh;		/* typing; or to start, at `at` (a slow second click);
-					 * fresh: all of it selected (a key replaces it) */
+	int on, pend, drag;		/* typing; or to start, at `at` (a slow second click);
+					 * drag: a selection being dragged in it */
 	long long at;
 	int serial, item, desk;		/* a folder window's item, or a desktop icon */
 	char buf[32];
-} ren = { 0, 0, 0, 0, 0, -1, -1, "" };
+	struct nf f;			/* (its editing: nugfield.h) */
+} ren = { 0, 0, 0, 0, 0, -1, -1, "", { 0 } };
 
 static void ren_box(int cx, int y, int left);
 #endif
@@ -1799,11 +1886,14 @@ static void pfc_touched(const char *cmd);
 static int pfc_free_unused(const char *keep);
 static void pfc_trim(void);
 static void pf_run(const char *loc, const char *name, const char *arg);
-#define NPF	16
+#define NPF	32
 static char pf_apps[NPF][32];	/* the ProFile's Applications and Games (pf_apps_scan) */
-static int pf_vol = 2;		/* (the disk they're on: the ProFile; on the Plus, the
-				 * floppy where an Applications folder was found) */
+static int pf_vol = 2;		/* (the apps disk: the ProFile; on the Plus, the disk
+				 * with an Applications folder, else one with Games --
+				 * where NugPrefs is kept, and an app's "@0") */
 static char pf_dir[NPF];	/* (which: 0 Applications, 1 Games) */
+static char pf_from[NPF];	/* (the disk each is on: the Plus's, Apps and Games
+				 * floppies, one in each drive) */
 static int npf;
 static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
@@ -2225,7 +2315,10 @@ static void draw_desk_icon(int i)
 	fit(l, dicons[i].name, DIW - LABEL_IN);
 	l2[0] = 0;
 #endif
-	draw_icon(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon, sel, 0);
+	if (dicons[i].dim)
+		draw_icon_dim(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon);
+	else
+		draw_icon(dix(i) + (DIW - 32) / 2, diy(i), dicons[i].icon, sel, 0);
 #ifdef FINDER
 	if (dicons[i].state == VS_SHORT)
 		short_arrow(dix(i) + (DIW - 32) / 2, diy(i));
@@ -2237,6 +2330,12 @@ static void draw_desk_icon(int i)
 	draw_label(dix(i) + DIW / 2, diy(i) + 34, l, sel);
 	if (l2[0])
 		draw_label(dix(i) + DIW / 2, diy(i) + 35 + font_h, l2, sel);
+	if (dicons[i].dim) {		/* (its name grayed too: as a menu's item can't be) */
+		int w = max(str_w(l), str_w(l2));
+
+		fill(dix(i) + DIW / 2 - w / 2, diy(i) + 34, dix(i) + DIW / 2 + w / 2 + 1,
+		     diy(i) + 35 + font_h * (l2[0] ? 2 : 1), DIM);
+	}
 }
 
 static void draw_desktop(void)
@@ -2245,7 +2344,7 @@ static void draw_desktop(void)
 
 	fill(0, MBH, SW, SH, DESK);
 	for (i = 0; i < NDICONS; i++)
-		if (shown(i) && !r_empty(r_and(clip, dicon_rect(i))))
+		if ((shown(i) || dicons[i].dim) && !r_empty(r_and(clip, dicon_rect(i))))
 			draw_desk_icon(i);
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->tile && !r_empty(r_and(clip, tile_rect(wins[i]->tile - 1))))
@@ -4143,8 +4242,9 @@ static void run_in_terminal(const char *what, const char *path, const char *titl
 	char cmd[180];
 
 	strcpy(cmd, what);
+	strcat(cmd, "'");			/* (quoted: a name with a space) */
 	strncat(cmd, path, 100);
-	strcat(cmd, "; echo; echo '(press Return)'; read x");
+	strcat(cmd, "'; echo; echo '(press Return)'; read x");
 	new_terminal_cmd(cmd, title);
 }
 
@@ -5724,6 +5824,38 @@ static int mac_ready(void)
 static void run_clean(void);
 #endif
 
+#ifndef PROFILE
+/* the hard disk's volume name, read straight off it (its HFS partition's,
+ * through the partition map; or the whole disk's): 0 if it hasn't one */
+static int hd_vname(char *name)
+{
+	unsigned char b[512];
+	long start = 0, i, n = 1;
+	int fd = open("/dev/hd0", O_RDONLY), ok = 0;
+
+	if (fd < 0)
+		return 0;
+	if (pread(fd, b, 512, 0) == 512 && b[0] == 'E' && b[1] == 'R')
+		for (i = 1; i <= n && i < 64; i++) {	/* (the map's entries: blocks 1 on) */
+			if (pread(fd, b, 512, i * 512) != 512 || b[0] != 'P' || b[1] != 'M')
+				break;
+			n = (long)b[4] << 24 | (long)b[5] << 16 | b[6] << 8 | b[7];
+			if (!memcmp(b + 48, "Apple_HFS", 10)) {
+				start = (long)b[8] << 24 | (long)b[9] << 16 | b[10] << 8 | b[11];
+				break;
+			}
+		}
+	if (pread(fd, b, 512, (start + 2) * 512) == 512 && b[0] == 'B' && b[1] == 'D' &&
+	    b[0x24] > 0 && b[0x24] <= 27) {
+		memcpy(name, b + 0x25, b[0x24]);
+		name[b[0x24]] = 0;
+		ok = 1;
+	}
+	close(fd);
+	return ok;
+}
+#endif
+
 static void hfsd_start(void)
 {
 	int pin[2], pout[2];
@@ -5774,9 +5906,15 @@ static void hfsd_start(void)
 #else
 	have_drive[0] = !access("/dev/fd0", F_OK);
 	have_drive[1] = !access("/dev/fd1", F_OK);
-	/* a hard disk (HD20, SCSI): drive 1, before an external floppy */
-	if (!access("/dev/hd0", F_OK))
+	/* a hard disk (HD20, SCSI): drive 1, before an external floppy --
+	 * shown grayed under its name at once, till hfsd has it mounted */
+	if (!access("/dev/hd0", F_OK)) {
 		have_drive[1] = drive_hd = 1;
+		if (hd_vname(dicons[3].name)) {
+			dicons[3].icon = I_HD;
+			dicons[3].dim = 1;
+		}
+	}
 #endif
 }
 
@@ -5853,6 +5991,7 @@ static void mounted(const char *a, int d)
 		strcpy(v->name, "Unreadable");
 		v->icon = I_BADDISK;
 	}
+	v->dim = 0;
 	icon_changed(2 + d);
 }
 
@@ -6367,7 +6506,7 @@ static void ran_go(void)
 	pfc_free_unused(NULL);		/* (a shell program: the room's its) */
 	/* (deleted when its window closes: an rm here may find no room to start) */
 	m[0] = 0;
-	cat(m, sizeof(m), run_path, "; echo; echo '(press Return)'; read x", (char *)0);
+	cat(m, sizeof(m), "'", run_path, "'; echo; echo '(press Return)'; read x", (char *)0);	/* (quoted: "Chuck-a Puck") */
 	term_run = run_path;
 	new_terminal_cmd(m, run_title);
 	if (term_run) {			/* (no terminal) */
@@ -6449,48 +6588,90 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 /* the ProFile's apps (its Applications folder's programs), read when it
  * mounts: for the Apps menu, Settings..., and apps that open others */
 
+static int pf_find(const char *name);
+
+/* (the apps the disk vol holds) */
+static int pf_count(int vol)
+{
+	int i, n = 0;
+
+	for (i = 0; i < npf; i++)
+		n += pf_from[i] == vol;
+	return n;
+}
+
+/* (ctx: the folder, 0 Applications, 1 Games; and the disk, times 16) */
 static void pf_listed(const char *a, int ctx)
 {
-	char k[4];
+	char k[4], name[32];
+	int dir = ctx & 15, vol = ctx >> 4;
 
 	if (a[0] != 'e' || npf == NPF)
 		return;
 	field(a, 1, k, sizeof(k));
-	if (nug_app_line(a, k)) {
-		pf_dir[npf] = ctx;
-		field(a, 5, pf_apps[npf++], sizeof(pf_apps[0]));
-	}
+	if (!nug_app_line(a, k))
+		return;
+	field(a, 5, name, sizeof(name));
+	if (pf_find(name) >= 0)		/* (on both: the first's) */
+		return;
+	/* (the apps disk: the one with Applications, else any with apps) */
+	if (dir == 0 || dicons[pf_vol].state != VS_HFS || !pf_count(pf_vol))
+		pf_vol = vol;
+	pf_dir[npf] = dir;
+	pf_from[npf] = vol;
+	strcpy(pf_apps[npf++], name);
 }
 
+/* (the disk vol's apps out of the list) */
+static void pf_drop(int vol)
+{
+	int i, k;
+
+	for (i = k = 0; i < npf; i++)
+		if (pf_from[i] != vol) {
+			if (k != i) {
+				strcpy(pf_apps[k], pf_apps[i]);
+				pf_dir[k] = pf_dir[i];
+				pf_from[k] = pf_from[i];
+			}
+			k++;
+		}
+	npf = k;
+}
+
+/* (a disk's apps, as it mounts: the Plus's, from both drives' -- the
+ * Apps floppy in one, the Games in the other, say) */
 static void pf_apps_scan(int d)
 {
 	char loc[80] = "@0";
+	int vol = 2 + d;
 
-	/* (the Plus: the first disk with apps keeps them till it goes) */
-	if (pf_vol != 2 + d && npf && dicons[pf_vol].state == VS_HFS)
-		return;
-	pf_vol = 2 + d;
-	npf = 0;
+	pf_drop(vol);
 	loc[1] = '0' + d;
-	cat(loc, sizeof(loc), dicons[pf_vol].name, ":Applications", (char *)0);
-	hfs_ask(pf_listed, 0, "l", loc, NULL);
+	cat(loc, sizeof(loc), dicons[vol].name, ":Applications", (char *)0);
+	hfs_ask(pf_listed, 0 | vol << 4, "l", loc, NULL);
 	loc[2] = 0;			/* (and the games: no folder, no games) */
-	cat(loc, sizeof(loc), dicons[pf_vol].name, ":Games", (char *)0);
-	hfs_ask(pf_listed, 1, "l", loc, NULL);
+	cat(loc, sizeof(loc), dicons[vol].name, ":Games", (char *)0);
+	hfs_ask(pf_listed, 1 | vol << 4, "l", loc, NULL);
 }
 
-/* a disk gone: if it was the apps', none now -- or the other drive's */
+/* a disk gone: its apps too; if it was the apps disk, the other drive's now */
 static void pf_gone(int vol)
 {
 	int o = vol == 2 ? 3 : 2;
 
-	if (vol != pf_vol)
-		return;
-	npf = 0;
-	if (o < NDICONS && dicons[o].state == VS_HFS) {
+	pf_drop(vol);
+	if (vol == pf_vol && o < NDICONS && dicons[o].state == VS_HFS)
 		pf_vol = o;
-		pf_apps_scan(o - 2);
-	}
+}
+
+/* an app's place: "@N" and its disk's Folder:Name */
+static void pf_loc(int i, char *l, int n)
+{
+	l[0] = '@';
+	l[1] = '0' + pf_from[i] - 2;
+	l[2] = 0;
+	cat(l, n, dicons[(int)pf_from[i]].name, ":", pf_dirs[(int)pf_dir[i]], ":", pf_apps[i], (char *)0);
 }
 
 /* "@N" and the apps disk's drive, for its locations */
@@ -6523,7 +6704,7 @@ static void pf_app_open(const char *name)
 
 	int i = pf_find(name);
 
-	if (i < 0 || dicons[pf_vol].state != VS_HFS) {
+	if (i < 0 || dicons[(int)pf_from[i]].state != VS_HFS) {
 		char m[80];
 
 		m[0] = 0;
@@ -6535,8 +6716,7 @@ static void pf_app_open(const char *name)
 		alert(m, "OK", NULL, NULL);
 		return;
 	}
-	pf_at(loc);
-	cat(loc, sizeof(loc), dicons[pf_vol].name, ":", pf_dirs[(int)pf_dir[i]], ":", name, (char *)0);
+	pf_loc(i, loc, sizeof(loc));
 	pf_run(loc, name, NULL);
 }
 
@@ -6550,9 +6730,8 @@ static void ed_open(const char *doc, int unix_, const char *title)
 {
 	char loc[80];
 
-	if (dicons[pf_vol].state == VS_HFS && pf_has("NugEdit")) {
-		pf_at(loc);
-		cat(loc, sizeof(loc), dicons[pf_vol].name, ":Applications:NugEdit", (char *)0);
+	if (pf_has("NugEdit") && dicons[(int)pf_from[pf_find("NugEdit")]].state == VS_HFS) {
+		pf_loc(pf_find("NugEdit"), loc, sizeof(loc));
 		pf_run(loc, "NugEdit", doc);
 		return;
 	}
@@ -6574,10 +6753,10 @@ static int pic_open(const char *doc, const char *name)
 	const char *dot = strrchr(name, '.');
 	char loc[80];
 
-	if (!dot || strcasecmp(dot, ".pbm") || dicons[pf_vol].state != VS_HFS || !pf_has("Scribble"))
+	if (!dot || strcasecmp(dot, ".pbm") || !pf_has("Scribble") ||
+	    dicons[(int)pf_from[pf_find("Scribble")]].state != VS_HFS)
 		return 0;
-	pf_at(loc);
-	cat(loc, sizeof(loc), dicons[pf_vol].name, ":Applications:Scribble", (char *)0);
+	pf_loc(pf_find("Scribble"), loc, sizeof(loc));
 	pf_run(loc, "Scribble", doc);
 	return 1;
 }
@@ -6810,9 +6989,21 @@ static struct win *drop_window(int x, int y, int *desk)
 
 	*desk = -1;
 	for (i = nwins - 1; i >= 0; i--)
-		if (!wins[i]->tile && r_in(w_outer(wins[i]), x, y))
-			return wins[i]->ops == &folder_ops && r_in(w_content(wins[i]), x, y) ?
-			       wins[i] : NULL;
+		if (!wins[i]->tile && r_in(w_outer(wins[i]), x, y)) {
+			struct win *w = wins[i], *from = drag.serial ? folder_by_serial(drag.serial) : NULL;
+
+			if (w->ops != &folder_ops || !r_in(w_content(w), x, y))
+				return NULL;
+			/* (the Trash's window: as its icon, for anything but
+			 * what's in it already -- shortcuts too, which go into
+			 * no other window) */
+			if (((struct folder *)w->data)->vol == TRASH &&
+			    !(from && ((struct folder *)from->data)->vol == TRASH)) {
+				*desk = TRASH;
+				return NULL;
+			}
+			return w;
+		}
 	for (i = 0; i < NDICONS; i++)
 		if (shown(i) && r_in(dicon_rect(i), x, y))
 			*desk = i;
@@ -7424,7 +7615,7 @@ static void to_trash(void)
 	{				/* (the ProFile's folders the desktop needs) */
 		char *c = strchr(dp.from, ':');
 
-		if (dp.fvol == pf_vol && c && !strchr(c + 1, ':') &&
+		if ((dp.fvol == pf_vol || pf_count(dp.fvol)) && c && !strchr(c + 1, ':') &&
 		    (!strcmp(c + 1, "Applications") || !strcmp(c + 1, "Games") ||
 		     !strcmp(c + 1, "NugPrefs"))) {
 			alert("The desktop needs this folder: it can't go in the Trash.", "OK", NULL, NULL);
@@ -7884,6 +8075,33 @@ static void grp_begin(void)
 	}
 	if (!f)
 		return;
+	/* onto the desktop itself: a shortcut to each, where each was dragged
+	 * (one at a time, the next was dropped on the last's new icon -- a
+	 * disk's, to it: "That disk is locked") */
+	if (f->vol != TRASH && !w && desk < 0 && !over_win(mx, my)) {
+		struct win *fw = folder_by_serial(drag.serial);
+		int x0, y0;
+
+		if (!fw)
+			return;
+		item_pos(fw, drag.item, &x0, &y0);
+		for (i = 0; i < f->n; i++)
+			if ((f->items[i].picked || i == f->sel) && f->items[i].kind != K_SHORT) {
+				int x, y, k;
+
+				for (k = 5; k < NDICONS && dicons[k].state == VS_SHORT; k++)
+					;
+				if (k == NDICONS) {	/* (full: said once) */
+					alert("There's no room for more shortcuts on the desktop.\n"
+					      "Drag one to the Trash first.", "OK", NULL, NULL);
+					break;
+				}
+				item_pos(fw, i, &x, &y);
+				short_make(f, &f->items[i], mx + drag.ox - (DIW - 32) / 2 + x - x0,
+					   my + drag.oy + y - y0);
+			}
+		return;
+	}
 	free(grp.names);
 	grp.names = malloc(GRP_MAX * sizeof(grp.names[0]));
 	if (!grp.names) {
@@ -7959,6 +8177,7 @@ static void drag_up(void)
 {
 	int was = drag.moving;
 
+
 	drag.active = 0;
 #ifdef FINDER
 	if (drag.box) {			/* a box drawn: what it touches selected */
@@ -8001,6 +8220,8 @@ static void drag_up(void)
 
 #define REN_W	150		/* (the most the box is redrawn across) */
 
+static int ren_where(int *cx, int *y, int *left);
+
 /* the box: the name typed so far, a caret after it; centered at cx (or
  * from cx, left), its top at y */
 static void ren_box(int cx, int y, int left)
@@ -8009,13 +8230,17 @@ static void ren_box(int cx, int y, int left)
 
 	fill(x, y, x + w, y + font_h + 3, WHITE);
 	rect(x, y, w, font_h + 3, BLACK);
-	if (ren.fresh) {		/* (all selected: inverted) */
-		fill(x + 3, y + 1, x + 5 + str_w(ren.buf), y + font_h + 2, BLACK);
-		text(x + 4, y + 1, ren.buf, WHITE);
-		return;
-	}
-	text(x + 4, y + 1, ren.buf, BLACK);
-	fill(x + 4 + str_w(ren.buf), y + 2, x + 5 + str_w(ren.buf), y + font_h + 1, BLACK);
+	tbox_draw(&ren.f, x + 4, y + 1, w - 6, 1);	/* (the selection, or the caret) */
+}
+
+/* its text's left */
+static int ren_x(void)
+{
+	int cx, y, left, w = max(str_w(ren.buf) + 8, 30);
+
+	if (!ren_where(&cx, &y, &left))
+		return 0;
+	return (left ? cx : cx - w / 2) + 4;
 }
 
 /* where the box is: center (or left), top; 0 if it isn't shown */
@@ -8080,7 +8305,7 @@ static void ren_start(void)
 			return;			/* (Nugget's can't be changed; the Trash's, no) */
 		name = f->items[ren.item].name;
 		/* (the ProFile's folders the desktop looks for by name) */
-		if (f->vol == pf_vol && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
+		if ((f->vol == pf_vol || pf_count(f->vol)) && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
 		    (!strcmp(name, "Applications") || !strcmp(name, "Games") ||
 		     !strcmp(name, "NugPrefs"))) {
 			alert("Unable to rename this item.", "OK", NULL, NULL);
@@ -8098,8 +8323,10 @@ static void ren_start(void)
 	}
 	strncpy(ren.buf, name, sizeof(ren.buf) - 1);
 	ren.buf[sizeof(ren.buf) - 1] = 0;
+	nf_init(&ren.f, ren.buf, sizeof(ren.buf));
+	ren.f.a = 0;			/* (all of it selected: a key replaces it) */
 	ren.on = 1;
-	ren.fresh = 1;
+	ren.drag = 0;
 	ren_redraw();
 }
 
@@ -8207,37 +8434,40 @@ static void ren_vol_done(const char *a, int ctx)
 
 static void ren_keys(const char *s, int n)
 {
-	int l = strlen(ren.buf), i;
+	int i, used, x0, x1;
 
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n; i += used ? used : 1) {
 		unsigned char c = s[i];
 
-		if (c == 033) {			/* Escape (alone): as it was */
-			if (n == 1)
-				ren_end(0);
-			return;			/* (an arrow, or Option-: nothing) */
+		used = 1;
+		if (c == 033 && n == 1) {	/* Escape (alone): as it was */
+			ren_end(0);
+			return;
 		}
 		if (c == '\r' || c == '\n') {
 			ren_end(1);
 			return;
 		}
-		if (ren.fresh && (c == 8 || c == 127 || (c >= 32 && c < 127))) {
-			l = 0;			/* (all of it replaced) */
-			ren.buf[0] = 0;
-			ren.fresh = 0;
-			if (c == 8 || c == 127)
-				continue;
-		}
-		ren.fresh = 0;
-		if ((c == 8 || c == 127) && l > 0)
-			ren.buf[--l] = 0;
-		else if (c >= 32 && c < 127 && c != '/' && c != ':' && l < (int)sizeof(ren.buf) - 1 &&
-			 text_w(ren.buf, l) < REN_W - 16) {
-			ren.buf[l++] = c;
-			ren.buf[l] = 0;
-		}
+		if (c >= 32 && c < 127 && (c == '/' || c == ':' ||	/* (not in a name; nor wider) */
+		    (!nf_sel(&ren.f, &x0, &x1) && text_w(ren.buf, ren.f.len) >= REN_W - 16)))
+			continue;
+		nf_key(&ren.f, s + i, n - i, &used);
 	}
 	ren_redraw();
+}
+
+/* a press in the box: the caret, a word, all of it; then dragged */
+static void ren_down(int x, int y)
+{
+	tbox_down(&ren.f, ren_x(), x, y);
+	ren.drag = 1;
+	ren_redraw();
+}
+
+static void ren_moved(int x)
+{
+	if (ren.drag && nf_drag(&ren.f, tbox_index(&ren.f, x - ren_x())))
+		ren_redraw();
 }
 #endif
 
@@ -9514,6 +9744,8 @@ static void nuginstall(void)
 struct saver {
 	int drive, sides, have[2], track, held;
 	char name[28], msg[120], how[80];
+	struct nf nf;			/* (the name's editing: nugfield.h) */
+	int ndrag;			/* a selection being dragged in it */
 	pid_t pid;			/* the helper, while it formats */
 	int fd, rn, quit_after;
 	char rbuf[128];
@@ -9566,10 +9798,8 @@ static void sv_draw(struct win *w, struct rect r)
 	radio(x0 + SV_X, y0 + SV_DRIVE_Y, SV->drive == 0, "Internal", SV->have[0]);
 	radio(x0 + SV_X + 110, y0 + SV_DRIVE_Y, SV->drive == 1, "External", SV->have[1]);
 	rect(x0 + SV_X, y0 + SV_NAME_Y, SV_W - SV_X - 16, 20, BLACK);
-	text(x0 + SV_X + 4, y0 + SV_NAME_Y + 3, SV->name, BLACK);
-	if (!busy)			/* the caret */
-		fill(x0 + SV_X + 4 + tw, y0 + SV_NAME_Y + 3, x0 + SV_X + 5 + tw,
-		     y0 + SV_NAME_Y + 3 + font_h, BLACK);
+	(void)tw;
+	tbox_draw(&SV->nf, x0 + SV_X + 4, y0 + SV_NAME_Y + 3, SV_W - SV_X - 24, !busy);
 	radio(x0 + SV_X, y0 + SV_SIZE_Y, SV->sides == 2, "800K", 1);
 	radio(x0 + SV_X + 110, y0 + SV_SIZE_Y, SV->sides == 1, "400K", 1);
 	/* the message (two lines at most), then the bar or how it went */
@@ -9776,6 +10006,12 @@ static void sv_click(struct win *w, int x, int y, int dbl)
 		win_redraw(w);
 		return;
 	}
+	if (x >= SV_X && x < SV_W - 16 && y >= SV_NAME_Y && y < SV_NAME_Y + 20) {	/* (the name) */
+		tbox_down(&SV->nf, w->x + SV_X + 4, w->x + x, w->y + y);
+		SV->ndrag = 1;
+		win_redraw(w);
+		return;
+	}
 	for (k = 0; k < 2; k++) {
 		int rx = SV_X + 110 * k;
 
@@ -9795,10 +10031,22 @@ static void sv_click(struct win *w, int x, int y, int dbl)
 	win_redraw(w);
 }
 
+/* (a selection dragged in the name) */
+static void sv_tick(struct win *w)
+{
+	if (!SV->ndrag)
+		return;
+	if (!button)
+		SV->ndrag = 0;
+	else if (nf_drag(&SV->nf, tbox_index(&SV->nf, mx - w->x - SV_X - 4)))
+		win_redraw(w);
+}
+
 static void sv_up(struct win *w, int x, int y)
 {
 	int b = SV->held;
 
+	SV->ndrag = 0;
 	if (!b)
 		return;
 	SV->held = 0;
@@ -9815,23 +10063,14 @@ static void sv_up(struct win *w, int x, int y)
 
 static void sv_key(struct win *w, const char *s, int n)
 {
-	int k = strlen(SV->name);
-
-	if (n != 1)
-		return;
 	if (s[0] == '\r' || s[0] == '\n')
 		sv_format();
 	else if (s[0] == 'Q' - '@' || s[0] == 'W' - '@')
 		sv_quit(w);
 	else if (SV->pid > 0)
 		return;
-	else if (s[0] == 8 || s[0] == 127) {
-		if (k)
-			SV->name[k - 1] = 0;
-	} else if ((u8)s[0] >= 32 && s[0] < 127 && s[0] != ':' && k < 27) {
-		SV->name[k] = s[0];
-		SV->name[k + 1] = 0;
-	}
+	else
+		tbox_keys(&SV->nf, s, n, ":");	/* (a Mac disk's name: no colon) */
 	win_redraw(w);
 }
 
@@ -9847,7 +10086,7 @@ static void sv_close(struct win *w)
 	release_drives();
 }
 
-static const struct win_ops sv_ops = { sv_draw, sv_key, sv_close, sv_click, NULL, NULL, sv_up,
+static const struct win_ops sv_ops = { sv_draw, sv_key, sv_close, sv_click, sv_tick, NULL, sv_up,
 	.app = "FloppySaver" };
 
 static void floppysaver(void)
@@ -9879,6 +10118,8 @@ static void floppysaver(void)
 	SV->track = -1;
 	SV->fd = -1;
 	strcpy(SV->name, "Untitled");
+	nf_init(&SV->nf, SV->name, sizeof(SV->name));
+	SV->nf.a = 0;			/* (all of it selected) */
 	w->data = SV;
 	sv_win = w;
 	center_new(w);
@@ -11223,7 +11464,8 @@ struct fdlg {
 	struct { char name[32]; char dir; } *ents;
 	int n, cap, sel, top;
 	char field[32];
-	int all;			/* the field all selected: typing replaces it */
+	struct nf ff;			/* (its editing: nugfield.h) */
+	int fdrag;			/* a selection being dragged in it */
 	int held;			/* a button held: 1 the action, 2 Cancel, 3 Drive */
 	int en0;			/* the action button can be used */
 	long long last_click;
@@ -11431,20 +11673,10 @@ static void fd_draw(struct win *w, struct rect r)
 	rbutton(x + RX, y + fd_by(2), 96, 20, "Drive", 0, f->held == 3, f->nv > 1);
 	if (f->save) {
 		int fy = y + LY + LHT + 26, tx = x + LX + 4, ty = fy + (20 - font_h) / 2, tw;
-		const char *s = f->field;
-
 		text(x + LX, fy - font_h - 4, "Save as:", BLACK);
-		while (*s && str_w(s) > LW - 10)
-			s++;
-		tw = str_w(s);
+		(void)tw;
 		rect(x + LX, fy, LW, 20, BLACK);
-		if (f->all && *s) {
-			fill(tx, ty, tx + tw, ty + font_h, BLACK);
-			text(tx, ty, s, WHITE);
-		} else {
-			text(tx, ty, s, BLACK);
-			fill(tx + tw, ty, tx + tw + 1, ty + font_h, BLACK);
-		}
+		tbox_draw(&f->ff, tx, ty, LW - 10, 1);
 	}
 }
 
@@ -11617,8 +11849,27 @@ static void fd_click(struct win *w, int x, int y, int dbl)
 		win_redraw(w);
 		return;
 	}
+	if (f->save && x >= LX && x < LX + LW && y >= LY + LHT + 26 && y < LY + LHT + 46) {
+		tbox_down(&f->ff, w->x + LX + 4, w->x + x, w->y + y);	/* (the name: a selection) */
+		f->fdrag = 1;
+		win_redraw_r(w, R(LX, LY + LHT + 26, LX + LW + 1, LY + LHT + 47));
+		return;
+	}
 	if ((f->held = fd_hit_button(x, y)))
 		win_redraw(w);
+}
+
+/* (a selection dragged in the name) */
+static void fd_tick(struct win *w)
+{
+	struct fdlg *f = w->data;
+
+	if (!f->fdrag)
+		return;
+	if (!button)
+		f->fdrag = 0;
+	else if (nf_drag(&f->ff, tbox_index(&f->ff, mx - w->x - LX - 4)))
+		win_redraw_r(w, R(LX, LY + LHT + 26, LX + LW + 1, LY + LHT + 47));
 }
 
 static void fd_upf(struct win *w, int x, int y)
@@ -11626,6 +11877,7 @@ static void fd_upf(struct win *w, int x, int y)
 	struct fdlg *f = w->data;
 	int h = f->held;
 
+	f->fdrag = 0;
 	if (!h)
 		return;
 	f->held = 0;
@@ -11668,6 +11920,19 @@ static void fd_key(struct win *w, const char *s, int n)
 		}
 		return;
 	}
+	if (f->save && ch != '\r' && ch != '\n' && !(ch == 033 && n == 1)) {
+		int l;
+
+		tbox_keys(&f->ff, s, n, NULL);
+		l = f->ff.len;
+		if (f->en0 != (l > 0)) {	/* (Save's enabled now, or not: it too) */
+			f->en0 = l > 0;
+			win_redraw_r(w, R(RX - 4, fd_by(0) - 4, RX + 100, fd_by(0) + 24));
+		}
+		/* (the field only: each key was the whole dialog drawn again) */
+		win_redraw_r(w, R(LX, LY + LHT + 26, LX + LW + 1, LY + LHT + 47));
+		return;
+	}
 	if (n != 1)
 		return;
 	if (ch == '\r' || ch == '\n') {
@@ -11675,30 +11940,7 @@ static void fd_key(struct win *w, const char *s, int n)
 			fd_act(0);
 	} else if (ch == 033)
 		fd_finish(0, NULL);
-	else if (f->save) {
-		int l = strlen(f->field);
-
-		if (ch == 8 || ch == 127) {
-			if (f->all)
-				l = 0;
-			else if (l)
-				l--;
-		} else if (ch >= 32 && ch < 127) {
-			if (f->all)
-				l = 0;
-			if (l < 31)
-				f->field[l++] = ch;
-		} else
-			return;
-		f->field[l] = 0;
-		f->all = 0;
-		if (f->en0 != (l > 0)) {	/* (Save's enabled now, or not: it too) */
-			f->en0 = l > 0;
-			win_redraw_r(w, R(RX - 4, fd_by(0) - 4, RX + 100, fd_by(0) + 24));
-		}
-		/* (the field only: each key was the whole dialog drawn again) */
-		win_redraw_r(w, R(LX, LY + LHT + 26, LX + LW + 1, LY + LHT + 47));
-	} else if (ch > ' ' && ch < 127) {
+	else if (!f->save && ch > ' ' && ch < 127) {
 		for (i = 0; i < f->n && tolower_((u8)f->ents[i].name[0]) < tolower_(ch); i++)
 			;
 		if (i < f->n) {
@@ -11722,7 +11964,7 @@ static void fd_close(struct win *w)
 	fd_win = NULL;
 }
 
-static const struct win_ops fd_ops = { fd_draw, fd_key, fd_close, fd_click, NULL, NULL, fd_upf,
+static const struct win_ops fd_ops = { fd_draw, fd_key, fd_close, fd_click, fd_tick, NULL, fd_upf,
 				       NULL, &fd_menus };
 
 static void file_dialog(int save, const char *defname, void (*k)(int, int, const char *, int),
@@ -11761,7 +12003,8 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 	}
 	if (defname)
 		strncpy(f->field, defname, sizeof(f->field) - 1);
-	f->all = 1;
+	nf_init(&f->ff, f->field, sizeof(f->field));
+	f->ff.a = 0;			/* (all of it selected) */
 	f->en0 = save && f->field[0];
 	w = new_win(RX + 100 + 12, save ? 226 : 186, save ? "Save As" : "Open", &fd_ops);
 	if (!w) {
@@ -11804,7 +12047,8 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 
 struct askt {
 	char s[64];
-	int all, held, ctx;
+	struct nf f;			/* (its editing: nugfield.h) */
+	int drag, held, ctx;
 	const char *prompt, *ok;
 	void (*k)(int ok, const char *s, int ctx);
 };
@@ -11817,13 +12061,8 @@ static void ask_draw(struct win *w, struct rect r)
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	text(w->x + 16, w->y + 12, a->prompt, BLACK);
 	rect(fx, fy, w->w - 32, 20, BLACK);
-	if (a->all && a->s[0]) {
-		fill(tx, ty, tx + tw, ty + font_h, BLACK);
-		text(tx, ty, a->s, WHITE);
-	} else {
-		text(tx, ty, a->s, BLACK);
-		fill(tx + tw, ty, tx + tw + 1, ty + font_h, BLACK);
-	}
+	(void)tw;
+	tbox_draw(&a->f, tx, ty, w->w - 40, 1);
 	rbutton(w->x + w->w - 16 - 76, w->y + w->h - 32, 76, 20, a->ok, 1, a->held == 1, 1);
 	rbutton(w->x + w->w - 16 - 76 - 14 - 76, w->y + w->h - 32, 76, 20, "Cancel", 0, a->held == 2, 1);
 }
@@ -11856,8 +12095,28 @@ static void ask_click(struct win *w, int x, int y, int dbl)
 {
 	struct askt *a = w->data;
 
+	(void)dbl;
+	if (x >= 16 && x < w->w - 16 && y >= 34 && y < 54) {	/* (the field: a selection) */
+		tbox_down(&a->f, w->x + 20, w->x + x, w->y + y);
+		a->drag = 1;
+		win_redraw_r(w, R(16, 34, w->w - 16, 55));
+		return;
+	}
 	if ((a->held = ask_hit(w, x, y)))
 		win_redraw(w);
+}
+
+/* (a selection dragged in the field) */
+static void ask_tick(struct win *w)
+{
+	struct askt *a = w->data;
+
+	if (!a->drag)
+		return;
+	if (!button)
+		a->drag = 0;
+	else if (nf_drag(&a->f, tbox_index(&a->f, mx - w->x - 20)))
+		win_redraw_r(w, R(16, 34, w->w - 16, 55));
 }
 
 static void ask_up(struct win *w, int x, int y)
@@ -11865,6 +12124,7 @@ static void ask_up(struct win *w, int x, int y)
 	struct askt *a = w->data;
 	int h = a->held;
 
+	a->drag = 0;
 	if (!h)
 		return;
 	a->held = 0;
@@ -11877,34 +12137,19 @@ static void ask_up(struct win *w, int x, int y)
 static void ask_key(struct win *w, const char *s, int n)
 {
 	struct askt *a = w->data;
-	int ch = (u8)s[0], l = strlen(a->s);
+	int ch = (u8)s[0];
 
-	if (n != 1)
-		return;
 	if (ch == '\r' || ch == '\n')
 		ask_finish(w, a->s[0] != 0);
-	else if (ch == 033)
+	else if (ch == 033 && n == 1)
 		ask_finish(w, 0);
 	else {
-		if (ch == 8 || ch == 127) {
-			if (a->all)
-				l = 0;
-			else if (l)
-				l--;
-		} else if (ch >= 32 && ch < 127) {
-			if (a->all)
-				l = 0;
-			if (l < 63)
-				a->s[l++] = ch;
-		} else
-			return;
-		a->s[l] = 0;
-		a->all = 0;
+		tbox_keys(&a->f, s, n, NULL);
 		win_redraw_r(w, R(16, 34, w->w - 16, 55));	/* (the field only) */
 	}
 }
 
-static const struct win_ops ask_ops = { ask_draw, ask_key, plain_close, ask_click, NULL, NULL, ask_up };
+static const struct win_ops ask_ops = { ask_draw, ask_key, plain_close, ask_click, ask_tick, NULL, ask_up };
 
 static void ask_text(const char *title, const char *prompt, const char *okb, const char *s,
 		     void (*k)(int, const char *, int), int ctx)
@@ -11915,7 +12160,8 @@ static void ask_text(const char *title, const char *prompt, const char *okb, con
 	if (!a)
 		return;
 	strncpy(a->s, s, sizeof(a->s) - 1);
-	a->all = 1;
+	nf_init(&a->f, a->s, sizeof(a->s));
+	a->f.a = 0;			/* (all of it selected) */
 	a->prompt = prompt;
 	a->ok = okb;
 	a->k = k;
@@ -14684,6 +14930,19 @@ static struct {
 static struct win *nw_win;
 static int nw_sock = -1;
 
+/* the field in focus's editing (nugfield.h), bound to it */
+static struct nf nwf;
+static int nw_drag;		/* a selection being dragged in it */
+
+static struct nf *nw_nf(void)
+{
+	char *f = NW.fld[NW.type][NW.focus];
+
+	if (nwf.s != f || nwf.len != (int)strlen(f))
+		nf_init(&nwf, f, sizeof(NW.fld[0][0]));
+	return &nwf;
+}
+
 /* what was last shown (nw_show): only what's changed since drawn again */
 static struct {
 	int valid, type, speed, focus, held;
@@ -15156,13 +15415,14 @@ static void nw_draw(struct win *w, struct rect r)
 	nw_radio(x0 + NFX, y0 + 12, NW.type == ETH, "Ethernet");
 	nw_radio(x0 + NFX + 84, y0 + 12, NW.type == SLIP, "Serial (SLIP)");
 	for (i = 0; i < NF; i++) {
-		int y = y0 + nw_fy[i], tw = str_w(NW.fld[NW.type][i]);
+		int y = y0 + nw_fy[i];
 
 		text(x0 + 12, y + 2, lab[NW.type][i], BLACK);
 		rect(x0 + NFX, y, NFW, NFLD_H, BLACK);
-		text(x0 + NFX + 4, y + 2, NW.fld[NW.type][i], BLACK);
-		if (i == NW.focus)
-			fill(x0 + NFX + 4 + tw, y + 3, x0 + NFX + 5 + tw, y + NFLD_H - 3, BLACK);
+		if (i == NW.focus)		/* (its selection, or the caret) */
+			tbox_draw(nw_nf(), x0 + NFX + 4, y + 2, NFW - 8, 1);
+		else
+			text(x0 + NFX + 4, y + 2, NW.fld[NW.type][i], BLACK);
 	}
 	if (NW.type == SLIP) {
 		text(x0 + 12, y0 + 116, "Speed:", BLACK);
@@ -15236,12 +15496,14 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 		nw_part(w, NFX - 2, 112, NFX + 166, 132);
 	} else {
 		for (i = 0; i < NF; i++)
-			if (nw_in(x, y, NFX, nw_fy[i], NFW, NFLD_H))
-				NW.focus = i;
-		if (NW.focus != was) {
+			if (nw_in(x, y, NFX, nw_fy[i], NFW, NFLD_H)) {
+				NW.focus = i;	/* (a selection in it, dragged on) */
+				tbox_down(nw_nf(), w->x + NFX + 4, w->x + x, w->y + y);
+				nw_drag = 1;
+				nw_field_part(w, i);
+			}
+		if (NW.focus != was)
 			nw_field_part(w, was);
-			nw_field_part(w, NW.focus);
-		}
 		for (i = 0; i < NNB; i++)
 			if (nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
 				NW.held = i;
@@ -15251,10 +15513,22 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 	}
 }
 
+/* (a selection dragged in a field) */
+static void nw_tick(struct win *w)
+{
+	if (!nw_drag)
+		return;
+	if (!button)
+		nw_drag = 0;
+	else if (nf_drag(nw_nf(), tbox_index(nw_nf(), mx - w->x - NFX - 4)))
+		nw_field_part(w, NW.focus);
+}
+
 static void nw_up(struct win *w, int x, int y)
 {
 	int b = NW.held;
 
+	nw_drag = 0;
 	if (b < 0)
 		return;
 	NW.held = -1;
@@ -15265,48 +15539,52 @@ static void nw_up(struct win *w, int x, int y)
 
 static void nw_key(struct win *w, const char *k, int n)
 {
-	char *f = NW.fld[NW.type][NW.focus];
-	int ch = (u8)k[0], l = strlen(f);
+	struct nf *t = nw_nf();
+	int ch = (u8)k[0], x0, x1, i, used;
 
-	if (n != 1)
-		return;
 	if (ch == 'W' - '@' || ch == 'Q' - '@') {
 		win_close(w);
 		return;
 	}
-	if (ch == 'C' - '@') {			/* the field's address */
-		int fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (ch == 'C' - '@' || ch == 'X' - '@') {	/* the selection, or the field's address */
+		if (nf_sel(t, &x0, &x1) && ch == 'X' - '@')
+			nf_cut(t);
+		else if (x1 > x0)
+			nf_copy(t);
+		else {
+			int fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 
-		if (fd >= 0) {
-			write(fd, f, l);
-			close(fd);
+			if (fd >= 0) {
+				x0 = write(fd, t->s, t->len) == t->len;
+				close(fd);
+			}
 		}
-		return;
-	}
-	if (ch == 'V' - '@') {			/* an address in: its digits and dots */
-		char *p = slurp("/tmp/.clipboard");
+	} else if (ch == 'V' - '@') {		/* an address in: its digits and dots */
+		char *p = slurp("/tmp/.clipboard"), a[16];
 		int m = 0;
 
 		for (; *p && m < 15; p++)
 			if ((*p >= '0' && *p <= '9') || *p == '.')
-				f[m++] = *p;
+				a[m++] = *p;
 			else if (m)
 				break;
 		if (m)
-			f[m] = 0;
+			nf_insert(t, a, m);
 	} else if (ch == '\r' || ch == '\n') {
 		nw_act(NB_CONN);
 		return;
 	} else if (ch == '\t') {
 		nw_field_part(w, NW.focus);
 		NW.focus = (NW.focus + (shift_state() & 1 ? NF - 1 : 1)) % NF;	/* (Shift-Tab: back) */
-	} else if ((ch == 8 || ch == 127) && l)
-		f[l - 1] = 0;
-	else if (((ch >= '0' && ch <= '9') || ch == '.') && l < 15) {
-		f[l] = ch;
-		f[l + 1] = 0;
+		nf_all(nw_nf());
 	} else
-		return;
+		for (i = 0; i < n; i += used ? used : 1) {	/* (an address: digits, dots) */
+			ch = (u8)k[i];
+			used = 1;
+			if (ch >= ' ' && ch != 127 && !((ch >= '0' && ch <= '9') || ch == '.'))
+				continue;
+			nf_key(t, k + i, n - i, &used);
+		}
 	nw_field_part(w, NW.focus);	/* (only the field typed in) */
 }
 
@@ -15315,7 +15593,7 @@ static void nw_close(struct win *w)
 	nw_win = NULL;
 }
 
-static const struct win_ops nw_ops = { nw_draw, nw_key, nw_close, nw_click, NULL, NULL, nw_up,
+static const struct win_ops nw_ops = { nw_draw, nw_key, nw_close, nw_click, nw_tick, NULL, nw_up,
 	.app = "Network" };
 
 /* the menu bar's network icon, every 2 s: drawn again if it's changed */
@@ -16546,14 +16824,7 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 			if (col >= 2)
 				frow(x, y + oy, s, n, col == 3);
 			else
-				for (; n-- > 0; s++, x += FW) {
-					u8 c = *s < 32 || *s > 126 ? ' ' : *s;
-					int r;
-
-					for (r = 0; r < FH; r++)
-						put_bits(x, y + oy + r, (u16)font6x13[FH * (c - 32) + r] << 8, FW,
-							 col ? P_SET : P_CLR);
-				}
+				gtext(x, y + oy, s, n, col);	/* (transparent) */
 		} else {
 			text_n(x + ox, y + oy, s, n, col ? BLACK : WHITE);
 			ch = R(x, y, x + text_w(s, n) + 16, y + font_h);
@@ -16747,6 +17018,9 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 static void app_ended(struct appc *c, int st);
 
+static struct appc *full_c;		/* (the app the screen's lent to: below) */
+static void full_off(void);
+
 static void app_gone(struct appc *c)
 {
 	int i;
@@ -16760,6 +17034,8 @@ static void app_gone(struct appc *c)
 	close(c->in);
 	close(c->out);
 	c->in = c->out = -1;
+	if (full_c == c)		/* (the screen it had: back) */
+		full_off();
 	for (i = nwins - 1; i >= 0; i--)
 		if (i < nwins && wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
 			((struct awin *)wins[i]->data)->c = NULL;
@@ -16873,6 +17149,16 @@ static void app_reaped(pid_t p, int st)
  * the Plus (its kernel moves the pointer itself).
  */
 static struct win *cap_win;		/* the window whose app reads the mouse */
+/*
+ * The whole screen lent to an app (NP_FULL: a game's full screen, on the
+ * Plus its two screens, page flipping): the desktop draws meanwhile into
+ * full_shadow, a copy of the screen (scr_fb and fb pointed there), so what
+ * it shows when it's given back is all up to date, put back at once -- no
+ * pointer, no other app drawing on the screen itself, the mouse not read.
+ */
+static struct appc *full_c;
+static u8 *full_real, *full_shadow;
+static int fb_fd = -1;			/* (/dev/fb0: the screen shown, the main one) */
 static int cap_drain;			/* (the reports left meanwhile: to drop) */
 
 static void pointer_to(int x, int y, int b);
@@ -16917,6 +17203,67 @@ static void capture_check(void)
 {
 	if (cap_win && !cap_ok(cap_win))
 		capture_end(-1, -1, 1);
+}
+
+/* the screen given back (asked, or the app's gone): the main screen shown,
+ * the desktop's picture on it at once, the pointer back */
+static void full_off(void)
+{
+	struct appc *c = full_c;
+	short f[1] = { 0 };
+
+	if (!c)
+		return;
+	full_c = NULL;
+#ifdef MACPLUS
+	if (fb_fd >= 0)
+		ioctl(fb_fd, _IOW('F', 0x90, int), 0);	/* (MACPLUSFB_PAGE: the main one) */
+#endif
+	memcpy(full_real, full_shadow, STRIDE * SH);
+	fb = scr_fb = full_real;
+	free(full_shadow);
+	full_shadow = NULL;
+	cap_drain = 1;			/* (the mouse's reports meanwhile: dropped) */
+#ifdef MACPLUS
+	if (kc) {
+		kc->drawn = 0;		/* (its picture of what was under it: gone) */
+		kc->on = 1;
+	}
+#endif
+	if (c->in >= 0)
+		app_send(c, NE_FULL, 0, f, 1, NULL, 0);
+}
+
+static void full_msg(struct appc *c, int on)
+{
+	short f[1] = { 0 };
+	int i;
+
+	if (!on) {
+		if (full_c == c)
+			full_off();
+		return;
+	}
+	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH))) {
+		app_send(c, NE_FULL, 0, f, 1, NULL, 0);	/* (not now) */
+		return;
+	}
+	for (i = 0; i < nwins; i++)	/* (no other app drawing on the screen itself) */
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c != c)
+			lease_off(wins[i]);
+	ptr_hide_r0(R(0, 0, SW, SH));
+#ifdef MACPLUS
+	if (kc)
+		kc->on = 0;
+#endif
+	if (cap_win)
+		capture_end(-1, -1, 1);
+	memcpy(full_shadow, scr_fb, STRIDE * SH);
+	full_real = scr_fb;
+	fb = scr_fb = full_shadow;
+	full_c = c;
+	f[0] = 1;
+	app_send(c, NE_FULL, 0, f, 1, NULL, 0);
 }
 
 static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
@@ -17096,6 +17443,9 @@ again:
 				((struct awin *)w->data)->direct = 0;
 				((struct awin *)w->data)->leased = 0;
 			}
+			break;
+		case NP_FULL:		/* (the whole screen the app's, or given back) */
+			full_msg(c, len >= 6 ? fld(m, 0) : 0);
 			break;
 		case NP_CAPTURE:	/* (the mouse the app's, or given back) */
 			capture_msg(c, w, len >= 6 ? fld(m, 0) : 0,
@@ -17383,6 +17733,7 @@ static void leases_check(void)
 			continue;
 		c = w_content(w);
 		can = a->c && a->c->in >= 0 && !quiet() && !w->tile && i == nwins - 1 &&
+		      (!full_c || a->c == full_c) &&
 		      c.x0 >= 0 && c.y0 >= MBH && c.x1 <= SW && c.y1 <= SH &&
 		      aw_visible(w, part, 16) == 1 && r_eq(part[0], c);
 		if (a->leased && (!can || !r_eq(a->lease, c)))
@@ -18311,6 +18662,8 @@ static int double_click(void *on, int ms)
 #ifdef FINDER
 static void ren_end(int keep);
 static int ren_hit(int x, int y);
+static void ren_down(int x, int y);
+static void ren_moved(int x);
 #endif
 
 static void mouse_down(void)
@@ -18321,8 +18674,10 @@ static void mouse_down(void)
 #ifdef FINDER
 	ren.pend = 0;
 	if (ren.on) {
-		if (ren_hit(mx, my))
-			return;			/* (in its box: nothing) */
+		if (ren_hit(mx, my)) {		/* (in its box: a selection) */
+			ren_down(mx, my);
+			return;
+		}
 		ren_end(1);			/* (elsewhere: the name taken) */
 	}
 #endif
@@ -18455,6 +18810,12 @@ static void mouse_down(void)
 
 static void mouse_moved(void)
 {
+#ifdef FINDER
+	if (ren.on && ren.drag) {
+		ren_moved(mx);
+		return;
+	}
+#endif
 #ifdef SND_PANEL
 	if (vol_open) {
 		if (vol_down && (vol_drag || r_in(vol_rect(), mx, my))) {
@@ -18546,6 +18907,9 @@ static void mouse_up(void)
 {
 	int i;
 
+#ifdef FINDER
+	ren.drag = 0;
+#endif
 #ifdef SND_PANEL
 	if (vol_open) {
 		vol_down = 0;
@@ -18961,7 +19325,7 @@ int main(int argc, char **argv)
 			close(fd);
 		}
 	}
-	fbfd = open("/dev/fb0", O_RDWR);
+	fb_fd = fbfd = open("/dev/fb0", O_RDWR);
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix)) {
 		say("nugdesk: no screen (/dev/fb0)\n");
 		return 1;
@@ -19035,7 +19399,7 @@ int main(int argc, char **argv)
 		FD_ZERO(&rd);
 		if (keys)
 			FD_SET(0, &rd);
-		if (mice >= 0 && !cap_win) {	/* (not while a game reads it) */
+		if (mice >= 0 && !cap_win && !full_c) {	/* (not while a game reads it, or has the screen) */
 			FD_SET(mice, &rd);
 			maxfd = mice;
 		}
