@@ -13,7 +13,7 @@
  * are taken by walking over them. Klank waits on the tenth floor; beat
  * him and Moof is free.
  *
- *   arrows or W A S D: walk          Space or Z: the sword
+ *   arrows or W A S D: walk (Shift: run)   Space or Z: the sword
  *   X: the bow                       P: a potion
  *   Esc: pause (and quit)            Command-Q: quit
  *
@@ -179,6 +179,50 @@ static const struct sf *sf_get(int n, int flip)
 	sfo[n][flip][0] = pool_used / 2 + 1;
 	pool_used += need;
 	memset(s->bits, 0, need);
+	if (sx == 2 && syn == 32 && (!flip || !(f->w & 3))) {
+		/* (the Plus: twice the art each way -- a byte of its 4 shades
+		 * makes a byte of each row, by a table: not a pixel at a time,
+		 * the rooms' monsters a second or more each door) */
+		static unsigned char ink2[2][256], msk2[16], rev2[256], rev4[16], made;
+		int j;
+
+		if (!made) {
+			int b, k;
+
+			for (b = 0; b < 256; b++) {
+				for (j = 0; j < 2; j++) {
+					unsigned char o = 0;
+
+					for (k = 0; k < 4; k++)
+						o |= (dith[(b >> (6 - 2 * k)) & 3][j] & 3) << (6 - 2 * k);
+					ink2[j][b] = o;
+				}
+				rev2[b] = (b >> 6 & 3) | (b >> 2 & 0x0c) | (b << 2 & 0x30) | (b << 6 & 0xc0);
+			}
+			for (b = 0; b < 16; b++) {
+				for (k = 0, msk2[b] = 0; k < 4; k++)
+					if (b & 8 >> k)
+						msk2[b] |= 0xc0 >> (2 * k);
+				rev4[b] = (b >> 3 & 1) | (b >> 1 & 2) | (b << 1 & 4) | (b << 3 & 8);
+			}
+			made = 1;
+		}
+		for (y = 0; y < f->h; y++)
+			for (j = 0; j < 2; j++) {
+				unsigned char *v = s->bits + (2 * y + j) * s->wb, *m = v + s->wb * s->h;
+
+				for (i = 0; i < bw; i++) {
+					int si = flip ? bw - 1 - i : i, b = p[y * bw + si],
+					    mn = (p[f->h * bw + y * mw + (si >> 1)] >> (si & 1 ? 0 : 4)) & 15;
+
+					if (flip)
+						b = rev2[b], mn = rev4[mn];
+					m[i] = msk2[mn];
+					v[i] = ink2[j][b] & m[i];
+				}
+			}
+		return s;
+	}
 	{
 		unsigned char sh[48], on[48];
 		int ro, last = -1;
@@ -498,7 +542,7 @@ static int hdir = D_DOWN, hp, hpmax, hurt_t, kb_t, kbx, kby, atk_t, shoot_t, dea
 static int keys, gems, arrows, potions, has_bow, floor_no, won;
 static struct ent hero;		/* (as drawn: its frame, its rect) */
 static struct ent sword;
-static int hero_is_a_left = 1;	/* (the art's row A faces left) */
+static int hero_is_a_left = 0;	/* (the art's row A faces right) */
 
 /* ---- the floor ---- */
 
@@ -1102,7 +1146,7 @@ static void enter_room(int from);
 
 static void hero_step(void)
 {
-	int dx = 0, dy = 0, sp = 20;
+	int dx = 0, dy = 0, sp = 20, run = HELD(KEY_LEFTSHIFT) || HELD(KEY_RIGHTSHIFT);
 
 	if (dead_t) {
 		dead_t++;
@@ -1151,8 +1195,10 @@ static void hero_step(void)
 		dy = -1;
 	if (HELD(KEY_DOWN) || HELD(KEY_S))
 		dy = 1;
+	if (run)			/* (Shift: running) */
+		sp = 32;
 	if (dx && dy)
-		sp = 14;
+		sp = sp * 7 / 10;
 	if (dx || dy) {
 		if (dx && !(dy && (hdir == D_UP || hdir == D_DOWN) && !dx))
 			hdir = dx < 0 ? D_LEFT : D_RIGHT;
@@ -1172,7 +1218,7 @@ static void hero_step(void)
 					try_move(&hx, &hy, sp, 0, 0);
 			}
 		}
-		walk_t++;
+		walk_t += run ? 2 : 1;
 	} else
 		walk_t = 0;
 	/* through a doorway: the next room (a locked one: a key, if there's one) */
@@ -1761,12 +1807,15 @@ keep:
 		if (atk_t && !dead_t) {
 			static const int base[4] = { F_SWD0, F_SWU0, F_SWL0, F_SWR0 };
 			int sf = base[hdir] + (atk_t / 4 > 4 ? 4 : atk_t / 4);
+			/* (the pack's swings are round a figure in the middle of
+			 * their 48: in to the hero's hand, a few pixels back) */
+			int SX = X - ddx[hdir] * 6 * sx, SY = Y - SYP(ddy[hdir] * 6);
 
-			frame_rect(sf, 0, X, Y, &r);
-			if (!sword.drawn || sword.frame != sf || X != sword.px || Y != sword.py) {
+			frame_rect(sf, 0, SX, SY, &r);
+			if (!sword.drawn || sword.frame != sf || SX != sword.px || SY != sword.py) {
 				mark2(&sword.was, sword.drawn, &r);
 				sword.was = r, sword.drawn = 1, sword.frame = sf, sword.flip = 0;
-				sword.px = X, sword.py = Y;
+				sword.px = SX, sword.py = SY;
 			}
 			order[n++] = &sword;
 		} else if (sword.drawn)
@@ -1879,7 +1928,7 @@ static void title(void)
 		"LEGEND OF MOOF", "",
 		"Dark Lord Klank and his Minions of Eep have taken",
 		"Moof, the famous dog wizard, ten floors down.", "",
-		"Arrows or W A S D: walk.    Space: the sword.",
+		"Arrows or W A S D: walk (Shift: run).    Space: the sword.",
 		"X: the bow, once you've found it.    P: a potion.",
 		"Esc: pause.", "",
 		"Press Space to begin.", NULL };
@@ -1957,7 +2006,7 @@ int main(void)
 		 "while Minions are about; a locked door takes a\n"
 		 "key, found in a chest once a room is cleared.\n"
 		 "\n"
-		 "Arrows or W A S D: walk.\n"
+		 "Arrows or W A S D: walk (Shift: run).\n"
 		 "Space or Z: swing the sword (and open a chest).\n"
 		 "X: shoot the bow, once it's found.\n"
 		 "P: drink a potion.\n"
@@ -2025,7 +2074,7 @@ int main(void)
 	if (access("/tmp/mooftest", F_OK) == 0)
 		demo = test_floor();
 	if (access("/tmp/moofflip", F_OK) == 0)
-		hero_is_a_left = 0;
+		hero_is_a_left = 1;
 again:
 	if (!demo) {
 		title();
