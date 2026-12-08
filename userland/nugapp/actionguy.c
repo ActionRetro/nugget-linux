@@ -38,6 +38,7 @@
 #define MACPLUSFB_PAGE	_IOW('F', 0x90, int)		/* (macplusfb's: 0 main, 1 alternate) */
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
+#define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
 
 #define HUDH	22			/* the status line's rows, at the top */
 #define VROWS	20			/* the level's rows */
@@ -58,11 +59,13 @@ static unsigned long flip_vbl;
 #define RC	20			/* the ring's columns (17 in sight at most; the
 					 * rest drawn ahead, a frame at a time) */
 #define RB	(RC * 4)		/* (its bytes across: 4 a column) */
+#define RS	(RB + 4)		/* (a row's: and its first 4 again, after it -- a
+					 * long read across its end, in one: agcopy.S) */
 /* the level's picture round the view: its tiles twice as wide, but their
  * rows once (each drawn twice as it's copied out); and ring1, the same a
  * byte to the left -- so a copy's from an even byte either way, a long at
  * a time (from an odd one, the 68000 moves bytes: the view's copy 80 ms) */
-static unsigned char ring[VROWS * 16 * RB], ring1[VROWS * 16 * RB];
+static unsigned char ring[VROWS * 16 * RS] __attribute__((aligned(4))), ring1[VROWS * 16 * RS] __attribute__((aligned(4)));
 static short slot_col[RC];		/* (the level's column in each, -1 none) */
 static int kfd = -1, grabbed;
 static unsigned char held[KEY_MAX / 8 + 1];
@@ -113,7 +116,10 @@ static int coins, coins_all, keys, keys_all, lives = 3;
 
 #define SOLID(c)	((c) == '#' || (c) == 'B' || (c) == 'x')
 
-static char at(int x, int y)
+/* (inline, each of these: called dozens of times a step, for him and each
+ * foe -- a call each was much of a step's time) */
+#define FAST	static inline __attribute__((always_inline))
+FAST char at(int x, int y)
 {
 	if (x < 0 || x >= lw)
 		return '#';		/* (the sides: walls) */
@@ -123,7 +129,7 @@ static char at(int x, int y)
 }
 
 /* a ladder's top: stood on, as a platform (climbed down from) */
-static int ladder_top(int x, int y)
+FAST int ladder_top(int x, int y)
 {
 	return at(x, y) == 'H' && at(x, y - 1) != 'H';
 }
@@ -205,23 +211,33 @@ static const unsigned long *tile2(int t)
 static void ring_tile(int tc, int ty)
 {
 	int i, o = (tc % RC) * 4, ob = o ? o - 1 : RB - 1;
-	unsigned char *q = ring + ty * 16 * RB + o, *q1 = ring1 + ty * 16 * RB;
+	unsigned char *q = ring + ty * 16 * RS + o, *q1 = ring1 + ty * 16 * RS;
 	const unsigned long *tl = tile2(tile_of(tc, ty));
 
-	for (i = 0; i < 16; i++, q += RB, q1 += RB) {
+	for (i = 0; i < 16; i++, q += RS, q1 += RS) {
 		unsigned long v = tl[i];
 
 		*(unsigned long *)q = v;
 		q1[ob] = v >> 24;
 		*(unsigned short *)(q1 + o) = v >> 8;
 		q1[o + 2] = v;
+		if (o == 0) {			/* (the row's first 4 bytes, again after it) */
+			*(unsigned long *)(q + RB) = v;
+			q1[RB] = q1[0], q1[RB + 1] = q1[1], q1[RB + 2] = q1[2];
+		} else if (o == 4)
+			q1[RB + 3] = q1[3];
 	}
 }
+
+/* (the column being drawn ahead, a few tiles a frame: its next row) */
+static int col_pend = -1, col_row;
 
 static void ring_col(int tc)
 {
 	int ty;
 
+	if (col_pend >= 0 && col_pend % RC == tc % RC)
+		col_pend = -1;		/* (its slot taken: that one's off) */
 	for (ty = 0; ty < VROWS; ty++)
 		ring_tile(tc, ty);
 	slot_col[tc % RC] = tc;
@@ -233,9 +249,11 @@ static void ring_need(int all)
 {
 	int c, k, c0 = camx / 32, c1 = (camx + 511) / 32;
 
-	if (all)
+	if (all) {
 		for (c = 0; c < RC; c++)
 			slot_col[c] = -1;
+		col_pend = -1;
+	}
 	if (c1 >= lw)
 		c1 = lw - 1;
 	for (c = c0, k = c0 % RC; c <= c1; c++, k = k + 1 == RC ? 0 : k + 1)
@@ -247,17 +265,29 @@ static void ring_need(int all)
  * faces, drawn ahead -- so the view's moving on finds it there) */
 static void ring_ahead(int dir)
 {
-	int k, c0 = camx / 32, c1 = (camx + 511) / 32;
+	int k, c0 = camx / 32, c1 = (camx + 511) / 32, n;
 
-	for (k = 1; k <= RC - 17; k++) {
-		int c = dir > 0 ? c1 + k : c0 - k;
+	if (col_pend < 0)
+		for (k = 1; k <= RC - 17; k++) {	/* (the next one not there) */
+			int c = dir > 0 ? c1 + k : c0 - k;
 
-		if (c < 0 || c >= lw)
-			return;
-		if (slot_col[c % RC] != c) {
-			ring_col(c);
-			return;
+			if (c < 0 || c >= lw)
+				return;
+			if (slot_col[c % RC] != c) {
+				col_pend = c;
+				col_row = 0;
+				slot_col[c % RC] = -1;	/* (not whole till it's done) */
+				break;
+			}
 		}
+	if (col_pend < 0)
+		return;
+	/* (a third of it a frame: drawn whole, a column took most of one) */
+	for (n = 0; n < 7 && col_row < VROWS; n++)
+		ring_tile(col_pend, col_row++);
+	if (col_row == VROWS) {
+		slot_col[col_pend % RC] = col_pend;
+		col_pend = -1;
 	}
 }
 
@@ -268,6 +298,8 @@ static void set_at(int x, int y, char c)
 
 	g[y][x] = c;
 	lvm[y][x] = tile_rows(tile_of(x, y));
+	if (x == col_pend)		/* (being drawn ahead: from its top again) */
+		col_row = 0;
 	if (slot_col[x % RC] == x)
 		ring_tile(x, y);
 	for (k = 0; k < 2; k++)
@@ -326,24 +358,42 @@ static void sfx(int hz, int hz2, int ms)
  * down only once he's landed or is climbing -- not each jump -- or he's
  * near its top or foot. at once: there, no easing (a level's start).
  */
+static int cam_hx, cam_vmove;		/* (the view's aim across, within its slack; moving
+					 * up or down now) */
+
 static void cam_follow(int at_once)
 {
-	int sy = PX(by) * 2 - camy, tx, mx = lw * 32 - 512, my = VROWS * 32 - PFH;
+	int sy = PX(by) * 2 - camy, tx, mx = lw * 32 - 512, my = VROWS * 32 - PFH, dy;
 
 	if (dying)
 		return;
-	tx = PX(bx) * 2 + BW - 256 + face * 48;
-	tx = tx < 0 ? 0 : tx > mx ? mx : tx;
+	/* across: a little ahead the way he faces, with 32 pixels' slack either
+	 * way -- a hop or a turn round doesn't move it (each move: the whole
+	 * view drawn again) */
+	tx = PX(bx) * 2 + BW - 256 + face * 32;
+	if (at_once || tx > cam_hx + 32)
+		cam_hx = at_once ? tx : tx - 32;
+	else if (tx < cam_hx - 32)
+		cam_hx = tx + 32;
+	cam_hx = cam_hx < 0 ? 0 : cam_hx > mx ? mx : cam_hx;
+	/* up and down: once he's landed (or climbs, or nears an edge); and then
+	 * only if it's 24 pixels off, quickly -- a few frames, not many */
 	if (on_ground || climbing || sy < 72 || sy > PFH - 72)
 		cam_ty = PX(by) * 2 - 200;
 	cam_ty = cam_ty < 0 ? 0 : cam_ty > my ? my : cam_ty;
+	dy = (cam_ty << 4) - cam_fy;
+	if (dy > 24 * 16 || dy < -24 * 16)
+		cam_vmove = 1;
+	else if (dy < 2 * 16 && dy > -2 * 16)
+		cam_vmove = 0;
 	if (at_once) {
-		cam_fx = tx << 4;
+		cam_fx = cam_hx << 4;
 		cam_fy = cam_ty << 4;
 	} else {
-		cam_fx += ((tx << 4) - cam_fx) >> 3;	/* (an eighth of the way: a shift,
+		cam_fx += ((cam_hx << 4) - cam_fx) >> 3;	/* (an eighth of the way: a shift,
 							 * not a library divide) */
-		cam_fy += ((cam_ty << 4) - cam_fy) >> 3;
+		if (cam_vmove)
+			cam_fy += dy >> 2;
 	}
 	camx = (cam_fx >> 4) & ~7;
 	camy = (cam_fy >> 4) & ~1;
@@ -416,7 +466,7 @@ static void start_level(int l)
 }
 
 /* (a box's tiles, in pixels x0 to x1, y0 to y1 -- inclusive -- any so) */
-static int box_solid(int x0, int y0, int x1, int y1)
+FAST int box_solid(int x0, int y0, int x1, int y1)
 {
 	int x, y;
 
@@ -428,7 +478,7 @@ static int box_solid(int x0, int y0, int x1, int y1)
 }
 
 /* (the tile under a foot at pixel x, the row y: stood on?) */
-static int floor_at(int x, int y)
+FAST int floor_at(int x, int y)
 {
 	char c = at(x >> 4, y >> 4);
 
@@ -437,7 +487,7 @@ static int floor_at(int x, int y)
 
 /* (a row's top, at pixel y, under pixels x0 to x1: to stand on -- a
  * platform or a ladder's top only if not going down through it) */
-static int standable(int x0, int x1, int y, int down)
+FAST int standable(int x0, int x1, int y, int down)
 {
 	char a = at(x0 >> 4, y >> 4), b = at(x1 >> 4, y >> 4);
 
@@ -753,16 +803,21 @@ static struct sc {
 	unsigned long m[16], v[16];
 } sc[NSC];
 static int nsc;
+static unsigned char sc_ix[400][2];	/* (each tile's and flip's: its slot + 1, or 0) */
 
 static const struct sc *sc_get(int t, int flip)
 {
 	struct sc *c;
 	int i, r;
 
-	for (i = 0; i < nsc; i++)
-		if (sc[i].t == t && sc[i].flip == flip)
-			return &sc[i];
-	c = &sc[nsc < NSC ? nsc++ : NSC - 1];	/* (full: the last, again) */
+	flip = !!flip;
+	if (sc_ix[t][flip])
+		return &sc[sc_ix[t][flip] - 1];
+	i = nsc < NSC ? nsc++ : NSC - 1;	/* (full: the last, again) */
+	c = &sc[i];
+	if (i == NSC - 1 && c->t >= 0 && sc_ix[c->t][c->flip] == NSC)
+		sc_ix[c->t][c->flip] = 0;
+	sc_ix[t][flip] = i + 1;
 	c->t = t;
 	c->flip = flip;
 	for (r = 0; r < 16; r++) {
@@ -780,9 +835,28 @@ static const struct sc *sc_get(int t, int flip)
 	return c;
 }
 
+/* (a sprite's row on the screen: q's 5 bytes, m off and v on -- bytes
+ * 0-3 in am and av, 1-4 in bm and bv; the long on the even address) */
+static inline void sp_line(unsigned char *q, int odd, unsigned long am, unsigned long av,
+			   unsigned long bm, unsigned long bv)
+{
+	if (!odd) {
+		unsigned long *l = (unsigned long *)q;
+
+		*l = (*l & ~am) | av;
+		q[4] = (q[4] & ~(unsigned char)bm) | (unsigned char)bv;
+	} else {
+		unsigned long *l = (unsigned long *)(q + 1);
+		unsigned char m0 = am >> 24;
+
+		q[0] = (q[0] & ~m0) | (unsigned char)(av >> 24);
+		*l = (*l & ~bm) | bv;
+	}
+}
+
 static void sprite(unsigned char *p, int x, int y, int t, int flip)
 {
-	const struct sc *c = sc_get(t, flip);
+	const struct sc *c;
 	int r, b, bx0, sh, k = back;
 
 	/* (the level's pixels to the screen's: twice, from the view's corner) */
@@ -790,33 +864,39 @@ static void sprite(unsigned char *p, int x, int y, int t, int flip)
 	y = y * 2 - camy;
 	if (x <= -32 || x >= 512 || y <= -32 || y >= PFH)
 		return;
+	c = sc_get(t, flip);
 	bx0 = x >> 3;
 	sh = x & 7;
-	for (r = 0; r < 16; r++) {
-		unsigned long m = c->m[r], v = c->v[r];
-		unsigned char mb[5], vb[5];
-		int yy = y + 2 * r, h;
+	{
+		/* its rows' 5 bytes as a long and a byte (the long on the even
+		 * address): two shifts a row. Part off the screen at the side:
+		 * those bytes masked off (written back as they were -- the next
+		 * or the last row's, nothing drawn there); at the top or foot:
+		 * those rows left out */
+		unsigned long ka = ~0UL, kb = ~0UL;
+		unsigned char *q = p + PF + y * 64 + bx0;
+		int odd = bx0 & 1;
 
-		if (!m)
-			continue;
-		mb[0] = m >> (24 + sh), vb[0] = v >> (24 + sh);	/* (shifted into 5 bytes) */
-		mb[1] = m >> (16 + sh), vb[1] = v >> (16 + sh);
-		mb[2] = m >> (8 + sh), vb[2] = v >> (8 + sh);
-		mb[3] = m >> sh, vb[3] = v >> sh;
-		mb[4] = m << (8 - sh), vb[4] = v << (8 - sh);
-		for (h = 0; h < 2; h++, yy++) {
-			unsigned char *q;
+		if (bx0 < 0 || bx0 + 5 > 64) {
+			unsigned long kk = 0;
 
-			if (yy < 0 || yy >= PFH)
+			for (b = 0; b < 5; b++)	/* (bytes 0-4: on the screen?) */
+				kk = kk << 8 | (bx0 + b >= 0 && bx0 + b < 64 ? 0xff : 0);
+			ka = kk >> 8;		/* bytes 0-3 */
+			kb = kk;		/* bytes 1-4 */
+		}
+		for (r = 0; r < 16; r++, q += 128) {
+			unsigned long m = c->m[r], v = c->v[r], am, av, bm, bv;
+			int yy = y + 2 * r;
+
+			if (!m || yy <= -2 || yy >= PFH)
 				continue;
-			q = p + PF + yy * 64 + bx0;
-			if (bx0 >= 0 && bx0 + 5 <= 64) {	/* (all of it on the screen) */
-				for (b = 0; b < 5; b++)
-					q[b] = (q[b] & ~mb[b]) | (vb[b] & mb[b]);
-			} else
-				for (b = 0; b < 5; b++)
-					if (bx0 + b >= 0 && bx0 + b < 64)
-						q[b] = (q[b] & ~mb[b]) | (vb[b] & mb[b]);
+			am = (m >> sh) & ka, av = (v >> sh) & ka;		/* bytes 0-3 */
+			bm = (m << (8 - sh)) & kb, bv = (v << (8 - sh)) & kb;	/* bytes 1-4 */
+			if (yy >= 0)
+				sp_line(q, odd, am, av, bm, bv);
+			if (yy + 1 < PFH)
+				sp_line(q + 64, odd, am, av, bm, bv);
 		}
 	}
 	if (nold[k] < NBOX) {
@@ -830,6 +910,26 @@ static void sprite(unsigned char *p, int x, int y, int t, int flip)
 		pfull[k] = 1;
 }
 
+/* (n bytes, d and s both odd or both even: a sprite's few, not memcpy's
+ * call a row) */
+static inline void cpy(unsigned char *d, const unsigned char *s, int n)
+{
+	if ((long)d & 1) {
+		if (n <= 0)
+			return;
+		*d++ = *s++;
+		n--;
+	}
+	for (; n >= 4; n -= 4, d += 4, s += 4)
+		*(unsigned long *)d = *(const unsigned long *)s;
+	if (n & 2) {
+		*(unsigned short *)d = *(const unsigned short *)s;
+		d += 2, s += 2;
+	}
+	if (n & 1)
+		*d = *s;
+}
+
 /* (page p's rows y0 to y1 of bytes x0 to x1, the view's, from the ring
  * -- ring1 when the view starts on an odd byte, so the copy's even to
  * even: a row in one copy, or two where it wraps round) */
@@ -839,41 +939,25 @@ static void restore(unsigned char *p, int x0, int x1, int y0, int y1)
 	    a = n < RB - sb ? n : RB - sb;
 	const unsigned char *r = odd ? ring1 : ring;
 	unsigned char *d = p + PF + y0 * 64 + x0;
+	const unsigned char *s;
+	int half = (camy + y0) & 1;
 
+	if (y0 >= y1)
+		return;
+	s = r + ((camy + y0) >> 1) * RS;	/* (then a ring row each two) */
 	for (; y0 < y1; y0++, d += 64) {
-		const unsigned char *s = r + ((camy + y0) >> 1) * RB;
-
-		memcpy(d, s + sb, a);
+		cpy(d, s + sb, a);
 		if (n > a)
-			memcpy(d + a, s, n - a);
+			cpy(d + a, s, n - a);
+		if (half)
+			s += RS;
+		half ^= 1;
 	}
 }
 
-/* (n bytes, even, from s to d and to the row under it: agcopy.S's) */
-void ag_copy2(unsigned char *d, const unsigned char *s, long n);
-#define copy2	ag_copy2
-
-/* (n bytes, even, of the rows d and d + 64 made black: longs) */
-static void black2(unsigned char *d, int n)
-{
-	unsigned long *l = (unsigned long *)d;
-
-	for (; n >= 4; n -= 4, l++)
-		l[0] = l[16] = ~0UL;
-	if (n)
-		((unsigned short *)l)[0] = ((unsigned short *)l)[32] = 0xffff;
-}
-
-/* (the ring's bytes for the view's byte x, n of them, onto rows d and the
- * next: one copy, or two where the ring wraps round) */
-static void ring_run(unsigned char *d, const unsigned char *s, int sb0, int x, int n)
-{
-	int sb = sb0 + x >= RB ? sb0 + x - RB : sb0 + x, a = n < RB - sb ? n : RB - sb;
-
-	copy2(d + x, s + sb, a);
-	if (a < n)
-		copy2(d + x + a, s, n - a);
-}
+/* the view's rows from the ring: agcopy.S's */
+void ag_rows(unsigned char *d, const unsigned char *s, long sb, long n, const unsigned short *nmr,
+	     long tr, unsigned short *pm, long all);
 
 /*
  * Page p's view from the ring -- but only where there's something to draw:
@@ -889,7 +973,7 @@ static unsigned short pmap[2][PFH / 2];
 
 static void view_copy(unsigned char *p, int all)
 {
-	int odd = (camx / 8) & 1, sb0 = (camx / 8 - odd) % RB, k = back, cy, cx, y;
+	int odd = (camx / 8) & 1, sb0 = (camx / 8 - odd) % RB, k = back, cy, cx;
 	int c0 = camx >> 5, sub = (camx & 31) != 0;
 	const unsigned char *r = odd ? ring1 : ring;
 
@@ -897,9 +981,6 @@ static void view_copy(unsigned char *p, int all)
 		int sy0 = cy * 32 - (camy & 31), ty = (camy + (sy0 < 0 ? 0 : sy0)) >> 5;
 		int y0 = sy0 < 0 ? 0 : sy0, y1 = sy0 + 32 > PFH ? PFH : sy0 + 32;
 		unsigned short nmr[16];		/* (each of the tiles' rows: its cells with white) */
-		unsigned char *d;
-		const unsigned char *s;
-
 		if (y0 >= y1)
 			continue;
 		memset(nmr, 0, sizeof(nmr));
@@ -911,27 +992,8 @@ static void view_copy(unsigned char *p, int all)
 				if (m & 1)
 					nmr[b] |= 1 << cx;
 		}
-		d = p + PF + y0 * 64;
-		s = r + ((camy + y0) >> 1) * RB;
-		for (y = y0; y < y1; y += 2, d += 128, s += RB) {
-			unsigned short nm = nmr[((camy + y) >> 1) & 15], need = all ? 0xffff : nm | pmap[k][y >> 1];
-
-			pmap[k][y >> 1] = nm;
-			for (cx = 0; need && cx < 16;) {	/* (runs of cells: copied, or made black) */
-				int a = cx, on = nm >> cx & 1;
-
-				if (!(need >> cx & 1)) {
-					cx++;
-					continue;
-				}
-				while (cx < 16 && (need >> cx & 1) && (nm >> cx & 1) == on)
-					cx++;
-				if (on || all)
-					ring_run(d, s, sb0, a * 4, (cx - a) * 4);
-				else
-					black2(d + a * 4, (cx - a) * 4);
-			}
-		}
+		ag_rows(p + PF + y0 * 64, r + ((camy + y0) >> 1) * RS, sb0, (y1 - y0) >> 1, nmr,
+			(camy + y0) >> 1, &pmap[k][y0 >> 1], all);
 	}
 }
 
@@ -1019,11 +1081,27 @@ static char *num(char *s, int v)
 /* the status line: lives, coins, keys, the level -- or a message (each
  * page's as last drawn: only again when it's changed) */
 static char hud_was[2][80];
+static char fps_msg[16];		/* (F's: the frames a second) */
+
+static struct { int lives, coins, coins_all, keys, keys_all; const char *m; char fps[16]; } hud_sig[2];
 
 static void hud(unsigned char *p)
 {
 	char line[80], *q = line;
+	const char *m = msg && msg_t ? msg : levels[level].name;
 	int i;
+
+	/* (as this page has it already: nothing -- the numbers compared,
+	 * not the line made and compared, each frame) */
+	if (hud_sig[back].lives == lives && hud_sig[back].coins == coins &&
+	    hud_sig[back].coins_all == coins_all && hud_sig[back].keys == keys &&
+	    hud_sig[back].keys_all == keys_all && hud_sig[back].m == m &&
+	    (m != fps_msg || !strcmp(hud_sig[back].fps, fps_msg)))
+		return;
+	hud_sig[back].lives = lives, hud_sig[back].coins = coins;
+	hud_sig[back].coins_all = coins_all, hud_sig[back].keys = keys;
+	hud_sig[back].keys_all = keys_all, hud_sig[back].m = m;
+	strcpy(hud_sig[back].fps, fps_msg);
 
 	*q++ = '0' + lives;
 	*q++ = '|';
@@ -1073,23 +1151,18 @@ static void hud(unsigned char *p)
 /* the page to draw into: once it's no longer shown */
 static void page_wait(void)
 {
-	unsigned long n = flip_vbl;
-
-	ioctl(fbfd, MACPLUSFB_VBLS, &n);
-	if (n == flip_vbl)
-		ioctl(fbfd, FBIO_WAITFORVSYNC, 0);
+	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);
 }
 
+/* (the flip answers with the blanks so far: one system call, not two) */
 static void flip(void)
 {
-	ioctl(fbfd, MACPLUSFB_PAGE, back);
-	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
+	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
 	back ^= 1;
 }
 
 static int show_fps, fps_n;		/* (F: the frames a second, in the status line) */
 static long fps_t0;
-static char fps_msg[16];
 
 static void draw(long t)
 {
@@ -1249,6 +1322,7 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	flip();
 	pfull[0] = pfull[1] = 1;
 	hud_was[0][0] = hud_was[1][0] = 0;
+	memset(hud_sig, 0, sizeof(hud_sig));
 }
 
 /* 0 quit, 1 play (or go on), 2 the level again */
@@ -1317,7 +1391,7 @@ static int test_level(void)
 int main(void)
 {
 	struct nug_event e;
-	int r, test, demo;
+	int r, test, demo, look = 0;
 	long t, last;
 	const char *head = "Get every key; the door opens. Stomp the walkers.";
 
@@ -1373,11 +1447,15 @@ int main(void)
 			struct input_event ev[16];
 			int n, i, k, steps = 0;
 
-			while ((r = nug_event(&e, 0)) > 0)
-				if (e.type == NUG_CLOSED)
+			/* (the desktop's events: every fourth frame -- a system
+			 * call or more each look; the keys come straight) */
+			if (!(++look & 3)) {
+				while ((r = nug_event(&e, 0)) > 0)
+					if (e.type == NUG_CLOSED)
+						return 0;
+				if (r < 0)
 					return 0;
-			if (r < 0)
-				return 0;
+			}
 			grab_check();
 			for (n = sizeof(ev); kfd >= 0 && n == (int)sizeof(ev) && (n = read(kfd, ev, sizeof(ev))) > 0;)
 				for (i = 0; i < n / (int)sizeof(ev[0]); i++) {

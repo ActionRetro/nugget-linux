@@ -448,6 +448,7 @@ static inline long mul_dv(long dv, unsigned short n)
 #define MACPLUSFB_PAGE	_IOW('F', 0x90, int)		/* (macplusfb's: 0 main, 1 alternate) */
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
+#define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
 
 /* (a row of page p, from byte x0, n bytes: v; its pixels at x, black) */
 static void pbytes(unsigned char *p, int y, int x0, int n, int v)
@@ -482,12 +483,9 @@ static void ptext(unsigned char *p, int x, int y, const char *s)
  * cleared if it's to be (its frame round the view) */
 static void full_prep(void)
 {
-	unsigned long n = flip_vbl;
 	unsigned char *p = page[back];
 
-	ioctl(fbfd, MACPLUSFB_VBLS, &n);
-	if (n == flip_vbl)
-		ioctl(fbfd, FBIO_WAITFORVSYNC, 0);
+	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (one call: a blank since the flip) */
 	fb2 = p + (FVY + vy) * 64 + vxb;
 	if (!pinit[back])
 		return;
@@ -517,8 +515,7 @@ static void full_prep(void)
 static void full_flip(void)
 {
 	pb_lo[back] = b_lo, pb_hi[back] = b_hi;	/* (its band, with the sprites') */
-	ioctl(fbfd, MACPLUSFB_PAGE, back);
-	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
+	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);	/* (it answers with the blanks so far) */
 	back ^= 1;
 }
 
@@ -1672,6 +1669,9 @@ static unsigned char hud_mapc[2];
 static struct {
 	int health, ammo, level, foes, face, weapon;
 	char msg[100];
+	const char *m;			/* (the message line's: its text's, its speed) */
+	int fps;
+	unsigned long map;		/* (the map's: what's on it, summed) */
 } hs[2];
 
 /* (page p's pixels x0 to x1, rows y0 to y1: 0 white, 1 black, 2 gray) */
@@ -1687,7 +1687,17 @@ static void pfill(unsigned char *p, int x0, int y0, int x1, int y1, int pat)
 
 		q[b0] = (q[b0] & ~m0) | (v & m0);
 		if (b1 > b0) {
-			memset(q + b0 + 1, v, b1 - b0 - 1);
+			unsigned char *d = q + b0 + 1, *e = q + b1;
+			unsigned long vl = v * 0x01010101UL;
+
+			/* (the bytes between: longs, not a memset call a row --
+			 * the HUD's boxes, each number drawn again) */
+			if ((long)d & 1 && d < e)
+				*d++ = v;
+			for (; d + 4 <= e; d += 4)
+				*(unsigned long *)d = vl;
+			for (; d < e; d++)
+				*d = v;
 			q[b1] = (q[b1] & ~m1) | (v & m1);
 		}
 	}
@@ -1721,6 +1731,8 @@ static void hud_frame(unsigned char *p)
 	}
 	hs[k].health = hs[k].ammo = hs[k].level = hs[k].foes = hs[k].face = hs[k].weapon = -1;
 	hud_mapc[k] = 0;			/* (its map at once) */
+	hs[k].map = 0;
+	hs[k].m = "";				/* (its line made again) */
 	hs[k].msg[0] = 1;			/* (none drawn: not "") */
 }
 
@@ -1796,7 +1808,7 @@ static int face_now(long t)
 
 /* the map: its walls (gray; doors lighter; the time machine black), as
  * last made -- a block 4, 3 or 2 dots across (16, 21, 32 across), centered */
-static unsigned char mapbits[64][8];
+static unsigned char mapbits[64][8] __attribute__((aligned(4)));
 static int mapbits_ver = -1, msc = 4, mof;
 
 static void make_mapbits(void)
@@ -1840,18 +1852,43 @@ static void mdot(unsigned char *p, int x, int y, int on)
 
 /* the map, each frame: you (a ring, a dot ahead of it), the foes (dots),
  * the pickups not taken (gray dots: two corners of one) */
-static void hud_map(unsigned char *p)
+/* (a place's on the map: its 1/256 of a block times the scale -- one
+ * muls, not a call each: the map's every dot) */
+#define MSC(v)	((int)(short)(v) * (short)msc >> 8)
+
+static void hud_map(unsigned char *p, int k)
 {
-	int i, y, x0, y0;
+	int i, y, x0, y0, dx, dy;
+	unsigned long sig;
+	unsigned long *q;
 
 	if (mapbits_ver != map_ver)
 		make_mapbits();
-	x0 = mof + (px * msc >> 8), y0 = mof + (py * msc >> 8);
-	for (y = 0; y < 64; y++)
-		memcpy(p + (HB_Y0 + 1 + y) * 64 + HMAP_B, mapbits[y], 8);
+	x0 = mof + MSC(px), y0 = mof + MSC(py);
+	dx = (sintab[ang + 256] * 3 + 8192) >> 14, dy = (sintab[ang] * 3 + 8192) >> 14;
+	/* (what's on it -- where you are, which way, each dot, the blink --
+	 * summed: the same as this page has, nothing to draw) */
+	sig = map_ver * 977 + (x0 << 16) + (y0 << 10) + ((dx + 4) << 5) + (dy + 4) +
+	      (!frogs_left && npanel && *panel_at[0] == PANEL_LIT ? 0x40000000 : 0);
 	for (i = 0; i < nent; i++) {
 		const struct ent *e = &ent[i];
-		int x = mof + (e->x * msc >> 8), yy = mof + (e->y * msc >> 8);
+
+		sig = sig * 31 + (FOE(e) ? (e->state >= F_DYING ? 1 : 2) : e->on ? 3 : 4);
+		if (FOE(e) ? e->state < F_DYING : e->on)
+			sig = sig * 31 + (MSC(e->x) << 8) + MSC(e->y);
+	}
+	sig |= 1;				/* (0: none drawn) */
+	if (sig == hs[k].map)
+		return;
+	hs[k].map = sig;
+	q = (unsigned long *)(p + (HB_Y0 + 1) * 64 + HMAP_B);
+	for (y = 0; y < 64; y++, q += 16) {
+		q[0] = ((const unsigned long *)mapbits[y])[0];
+		q[1] = ((const unsigned long *)mapbits[y])[1];
+	}
+	for (i = 0; i < nent; i++) {
+		const struct ent *e = &ent[i];
+		int x = mof + MSC(e->x), yy = mof + MSC(e->y);
 
 		if (!FOE(e)) {
 			if (e->on)
@@ -1874,7 +1911,7 @@ static void hud_map(unsigned char *p)
 	for (y = -1; y <= 1; y++)
 		for (i = -1; i <= 1; i++)
 			mdot(p, x0 + i, y0 + y, y || i);
-	mdot(p, x0 + ((sintab[ang + 256] * 3 + 8192) >> 14), y0 + ((sintab[ang] * 3 + 8192) >> 14), 1);
+	mdot(p, x0 + dx, y0 + dy, 1);
 }
 
 /* the HUD on the page being drawn: what's changed on it */
@@ -1884,11 +1921,17 @@ static void full_hud(long t, const char *m, int fps)
 	int k = back, f = face_now(t), y;
 	char line[100], fp[12];
 
-	strcpy(num(fp, fps), " fps");
-	strcpy(line, m ? m : "");
-	strcat(line, "|");
-	strcat(line, fp);
-	if (strcmp(line, hs[k].msg)) {		/* (the message, centered; the speed, right) */
+	if (m == hs[k].m && fps == hs[k].fps &&
+	    (!m || (!strncmp(m, hs[k].msg, strlen(m)) && hs[k].msg[strlen(m)] == '|')))
+		line[0] = 0;			/* (as it was: not made again, each frame) */
+	else {
+		hs[k].m = m, hs[k].fps = fps;
+		strcpy(num(fp, fps), " fps");
+		strcpy(line, m ? m : "");
+		strcat(line, "|");
+		strcat(line, fp);
+	}
+	if (line[0] && strcmp(line, hs[k].msg)) {	/* (the message, centered; the speed, right) */
 		strcpy(hs[k].msg, line);
 		pfill(p, 0, MSG_Y - 1, 512, MSG_Y + 14, 0);
 		if (m)
@@ -1907,7 +1950,7 @@ static void full_hud(long t, const char *m, int fps)
 	if (!(hud_mapc[k]++ & 1) || !frogs_left)	/* (each page's: every other time it's
 						 * drawn -- a frame's 1%; the button
 						 * blinking on it, each time) */
-		hud_map(p);
+		hud_map(p, k);
 }
 
 /* (the window: the view in it, if full screen can't be had; -1, none) */
@@ -2054,15 +2097,43 @@ static void ptext_big(unsigned char *p, int x, int y, const char *s, int k)
 {
 	int r, c, i, j;
 
+	/* (each glyph row made k times as wide by a table, then set in its k
+	 * rows a long at a time -- not a pixel at a time, k * k of them: the
+	 * HUD's ammo, drawn again each shot, was some 10 ms) */
+	static unsigned long wide[5][64];
+	int sh;
+
+	if (k < 1 || k > 4)
+		return;
+	if (!wide[k][1])
+		for (c = 0; c < 64; c++)
+			for (i = 0, wide[k][c] = 0; i < 6; i++)
+				wide[k][c] = wide[k][c] << k | (c & 32 >> i ? (1UL << k) - 1 : 0);
 	for (; *s; s++, x += 6 * k) {
 		const unsigned char *g = font6x13 + 13 * (*s < 32 || *s > 126 ? 0 : *s - 32);
+		unsigned char *q0 = p + y * 64 + (x >> 3);
+		int nb = 64 - (x >> 3) < 4 ? 64 - (x >> 3) : 4;
 
-		for (r = 0; r < 13; r++)
-			for (c = 0; c < 6; c++)
-				if (g[r] & 0x80 >> c)
-					for (i = 0; i < k; i++)
-						for (j = 0; j < k; j++)
-							pdot(p, x + c * k + j, y + r * k + i);
+		sh = 32 - 6 * k - (x & 7);
+		for (r = 0; r < 13; r++, q0 += k * 64) {
+			unsigned long w;
+			unsigned char *q = q0;
+
+			if (!(g[r] & 0xfc))
+				continue;
+			w = wide[k][g[r] >> 2] << sh;
+			for (i = 0; i < k; i++, q += 64)
+				if (nb < 4)
+					for (j = 0; j < nb; j++)
+						q[j] |= w >> (24 - 8 * j);
+				else if (!((long)q & 1))
+					*(unsigned long *)q |= w;
+				else {
+					q[0] |= w >> 24;
+					*(unsigned short *)(q + 1) |= w >> 8;
+					q[3] |= w;
+				}
+		}
 	}
 }
 
@@ -2082,12 +2153,9 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	int i;
 
 	if (full) {
-		unsigned long v = flip_vbl;
 		unsigned char *p = page[back];
 
-		ioctl(fbfd, MACPLUSFB_VBLS, &v);	/* (the page not shown: once it's not) */
-		if (v == flip_vbl)
-			ioctl(fbfd, FBIO_WAITFORVSYNC, 0);
+		ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (the page not shown: once it's not) */
 		memset(p, 0, 64 * 342);
 		ptext_big(p, (512 - 11 * 6 * 4) / 2, 40, "TIME GUY 3D", 4);
 		ptext(p, (512 - (int)strlen(head) * 6) / 2, 116, head);
@@ -2100,8 +2168,7 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 		}
 		ptext(p, (512 - 46 * 6) / 2, 318, "Up and Down: choose. Return: pick. Esc: back.");
 		pinit[back] = 1;		/* (the game's border, its status line: again) */
-		ioctl(fbfd, MACPLUSFB_PAGE, back);
-		ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
+		flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
 		back ^= 1;
 		pinit[back] = 1;
 		return;
@@ -2305,7 +2372,7 @@ static int menu(int playing)
 int main(void)
 {
 	struct nug_event e;
-	int frames = 0, r, demo, fps = 0;
+	int frames = 0, r, demo, fps = 0, look = 0;
 	long t, last, fps_t;
 
 	if (nug_init() < 0)
@@ -2410,6 +2477,10 @@ int main(void)
 		long dt, mv;
 		int n, i, k;
 
+		/* (the desktop's events: every fourth frame -- a system call or
+		 * more each look; the keys come straight) */
+		r = 0;
+		if (!full || !(++look & 3))
 		while ((r = nug_event(&e, 0)) > 0)
 			switch (e.type) {
 			case NUG_KEY:		/* (not ours: the keyboard's events, then) */

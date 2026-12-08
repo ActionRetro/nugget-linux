@@ -94,7 +94,7 @@ class L:
 (L("Stone Keep", 80)
  .ground(0, 79)
  .block(20, 8, 27, 16).ladder(19, 8, 16).put(24, 7, 'k').coins(21, 26, 6)
- .block(29, 13, 29, 16).block(37, 13, 37, 16)
+ .block(28, 13, 29, 16).block(37, 13, 37, 16)	# (no one-wide well by the tower)
  .plat(30, 36, 13).block(30, 16, 36, 16, '^')
  .block(44, 11, 50, 16).ladder(51, 11, 16).coins(45, 49, 10)
  .plat(52, 58, 8, coins=False).put(55, 7, 'k').coins(53, 57, 6)
