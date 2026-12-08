@@ -83,7 +83,7 @@ enum {
 #define MWKEY_TAB	9
 #define MWKEY_ENTER	13
 #define MWKEY_ESCAPE	27
-#define MWKEY_DELETE	127
+#define MWKEY_DELETE	0xF805		/* (forward Delete, ESC [ 3 ~: not Backspace's 127) */
 #define MWKEY_LEFT	0xF800
 #define MWKEY_RIGHT	0xF801
 #define MWKEY_UP	0xF802
@@ -145,6 +145,9 @@ void GrSetFocus(GR_WINDOW_ID wid);
 GR_CURSOR_ID GrNewCursor(GR_SIZE w, GR_SIZE h, GR_COORD hx, GR_COORD hy, GR_COLOR fg,
 			 GR_COLOR bg, GR_BITMAP *fgbits, GR_BITMAP *bgbits);
 void GrSetWindowCursor(GR_WINDOW_ID wid, GR_CURSOR_ID cid);
+/* (the SDK's own: where over the window the pointer's a hand (1) or an
+ * I-beam (2) -- n areas of x0 y0 x1 y1 shape) */
+void nugnx_pointer_areas(GR_WINDOW_ID wid, const short *a, int n);
 
 GR_GC_ID GrNewGC(void);
 void GrSetGCForeground(GR_GC_ID gc, GR_COLOR c);

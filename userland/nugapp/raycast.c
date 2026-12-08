@@ -233,6 +233,7 @@ static int pb_lo[2], pb_hi[2];
  * and the window's (2); -1, none: its rows outside the band left alone if
  * it's the same) */
 static int gun_on[3] = { -1, -1, -1 };
+#define KICK	4			/* (the pistol's kick, a step of it: rows up) */
 static int kfd = -1, grabbed;		/* (the keyboard's events, ours: grabbed) */
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
@@ -538,7 +539,8 @@ static void clear_col(int c, int a, int b, int mid, unsigned char cv, unsigned c
 static void draw_w(long t)
 {
 	int c, lo = rh, hi = 0, g = full ? back : 2, mid = rh / 2;
-	int gc0 = (w2 - 16) / 2, gn = 16, gtop = (2 * rh - 128) / 2;	/* (the gun's columns, its top row) */
+	int gc0 = (w2 - 16) / 2, gn = 16, gtop = (2 * rh - 128 - 2 * KICK) / 2;	/* (the gun's columns, its
+								 * top row: kicked up, too) */
 	unsigned char cv = CEIL ? 0xff : 0, fv = FLOOR ? 0xff : 0;
 
 	if (gtop < 0)
@@ -714,24 +716,26 @@ enum { E_FOE, E_HEALTH, E_AMMO, E_SHELLS, E_MGUN, E_CANNON };
  * aiming, firing -- or biting --, hurt, dying 5): how tough, how fast
  * (1/256 of a block a second), whether they shoot (else bite, close), how
  * much they hurt you, how sure a shot (near: worse farther), how long
- * between (and as much again, at random)
+ * between (and as much again, at random); and what a shooter drops, dead
+ * (its gun's: bullets, or a heavy one's shells)
  */
 static const struct foe {
 	short hp, speed;
 	char ranged, dmin, dmax, acc;
 	short delay;
+	char drop;
 } foe[NKIND] = {
-	{ 100, 300, 0, 8, 13, 0, 900 },		/* frog */
-	{ 60, 230, 1, 4, 8, 75, 1400 },		/* ratman */
-	{ 80, 256, 1, 6, 12, 85, 1100 },	/* officer */
-	{ 90, 420, 0, 8, 14, 0, 700 },		/* bmonkey: quick */
-	{ 70, 360, 0, 6, 10, 0, 600 },		/* bug */
-	{ 100, 256, 1, 7, 13, 85, 1000 },	/* outcast */
-	{ 160, 380, 0, 12, 20, 0, 800 },	/* hindring: a beast */
-	{ 140, 220, 1, 8, 14, 90, 800 },	/* droid */
-	{ 150, 240, 1, 10, 16, 80, 900 },	/* wargrin: flame */
-	{ 260, 180, 1, 14, 22, 85, 1300 },	/* harubus: heavy */
-	{ 320, 260, 1, 12, 20, 95, 700 },	/* outleader: theirs */
+	{ 100, 300, 0, 8, 13, 0, 900, 0 },		/* frog */
+	{ 60, 230, 1, 4, 8, 75, 1400, E_AMMO },		/* ratman */
+	{ 80, 256, 1, 6, 12, 85, 1100, E_AMMO },	/* officer */
+	{ 90, 420, 0, 8, 14, 0, 700, 0 },		/* bmonkey: quick */
+	{ 70, 360, 0, 6, 10, 0, 600, 0 },		/* bug */
+	{ 100, 256, 1, 7, 13, 85, 1000, E_AMMO },	/* outcast */
+	{ 160, 380, 0, 12, 20, 0, 800, 0 },	/* hindring: a beast */
+	{ 140, 220, 1, 8, 14, 90, 800, E_AMMO },	/* droid */
+	{ 150, 240, 1, 10, 16, 80, 900, E_AMMO },	/* wargrin: flame */
+	{ 260, 180, 1, 14, 22, 85, 1300, E_SHELLS },	/* harubus: heavy */
+	{ 320, 260, 1, 12, 20, 95, 700, E_SHELLS },	/* outleader: theirs */
 };
 enum { F_IDLE, F_CHASE, F_DYING, F_DEAD };
 static struct ent {
@@ -742,7 +746,8 @@ static struct ent {
 	long t0, hit_t, seen_t;		/* (its state's start; its last bite -- an officer's
 					 * next shot; its last look) */
 	long aim_t, pain_t;		/* (an officer's: aiming from, 0 not; last hit) */
-	char shot;			/* (this aim's shot fired) */
+	char shot;			/* (this aim's shot fired; a pickup's: dropped,
+					 * so less in it) */
 	long d;				/* (this frame: how far, for the order) */
 } ent[NENT];
 static int nent, frogs_left;		/* (foes left) */
@@ -1167,7 +1172,7 @@ static void frogs(long t, long dt)
 	}
 }
 
-/* pickups under you */
+/* pickups by you (within 3/4 of a block: no need to stand on one) */
 static void pickups(long t)
 {
 	int i, x = px >> 8, y = py >> 8;
@@ -1175,23 +1180,29 @@ static void pickups(long t)
 	for (i = 0; i < nent; i++) {
 		struct ent *e = &ent[i];
 
-		if (FOE(e) || !e->on || labs(px - e->x) > 128 || labs(py - e->y) > 128)
+		if (FOE(e) || !e->on || labs(px - e->x) > 200 || labs(py - e->y) > 200)
 			continue;
 		if (e->kind == E_HEALTH && health >= 100)
 			continue;
 		e->on = 0;
 		if (e->kind == E_HEALTH) {
-			if (health + 25 >= 100)
+			int n = e->shot ? 15 : 25;	/* (a foe's: less) */
+
+			if (health + n >= 100)
 				strcpy(note, "Health restored");
 			else
-				strcpy(num(strcpy(note, "+") + 1, 25), " health");
-			health = health + 25 > 100 ? 100 : health + 25;
+				strcpy(num(strcpy(note, "+") + 1, n), " health");
+			health = health + n > 100 ? 100 : health + n;
 		} else if (e->kind == E_AMMO) {
-			ammo[1] += 10;
-			strcpy(note, "+10 bullets");
+			int n = e->shot ? 6 : 10;
+
+			ammo[1] += n;
+			strcpy(num(strcpy(note, "+") + 1, n), " bullets");
 		} else if (e->kind == E_SHELLS) {
-			ammo[2] += 8;
-			strcpy(note, "+8 shells");
+			int n = e->shot ? 3 : 8;
+
+			ammo[2] += n;
+			strcpy(num(strcpy(note, "+") + 1, n), " shells");
 		} else {			/* (a gun: yours, in hand if it's new) */
 			int w = e->kind == E_MGUN ? 2 : 3;
 
@@ -1308,6 +1319,8 @@ static void next_weapon(void)
 
 /* the weapon in hand: the nearest foe in the middle of the view (in reach),
  * if no wall's nearer */
+static void drops(const struct ent *f);
+
 static void fire(long t)
 {
 	const struct weap *W = &weap[weapon];
@@ -1332,12 +1345,13 @@ static void fire(long t)
 		long rx = e->x - px, ry = e->y - py;
 		long depth = (rx * dx + ry * dy) >> 14, lat = (ry * dx - rx * dy) >> 14;
 
-		if (!FOE(e) || e->state >= F_DYING || depth < 32)
+		if (!FOE(e) || e->state >= F_DYING || depth < -16)
 			continue;
-		/* (in the middle: within a third of a block of the line ahead) */
-		if (labs(lat) > 90 || depth >= bd || (W->reach && depth > W->reach))
+		/* (in the middle: within a third of a block of the line ahead --
+		 * right up close, a little more: it fills the view) */
+		if (labs(lat) > (depth < 256 ? 120 : 90) || depth >= bd || (W->reach && depth > W->reach))
 			continue;
-		if (col[mid].h > (long)rh * 256 / depth)	/* (a wall nearer) */
+		if (col[mid].h > (long)rh * 256 / (depth < 32 ? 32 : depth))	/* (a wall nearer) */
 			continue;
 		bd = depth, best = i;
 	}
@@ -1351,6 +1365,7 @@ static void fire(long t)
 		e->pain_t = t, e->aim_t = 0;	/* (an officer's aim spoiled) */
 		if (e->hp <= 0) {
 			e->state = F_DYING, e->t0 = t;
+			drops(e);
 			frogs_left--;
 			kill_t = t;
 			sfx(260, 60, 400);
@@ -1360,6 +1375,33 @@ static void fire(long t)
 		} else
 			sfx(500, 300, 80);
 	}
+}
+
+/* a pickup dropped by a foe, by it (off toward d's side, if open there) */
+static void drop_at(const struct ent *f, int kind, long ox, long oy)
+{
+	struct ent *e;
+
+	if (nent == NENT)
+		return;
+	e = &ent[nent++];
+	memset(e, 0, sizeof(*e));
+	e->kind = kind, e->on = 1, e->shot = 1;
+	e->x = f->x, e->y = f->y;
+	if (open_at(f->x + ox, f->y + oy))
+		e->x += ox, e->y += oy;
+}
+
+/* a foe dead: its gun's ammo, if it shot; now and then, health */
+static void drops(const struct ent *f)
+{
+	long dx = px - f->x, dy = py - f->y, d = labs(dx) + labs(dy);
+	long ox = d ? dx * 56 / d : 0, oy = d ? dy * 56 / d : 0;	/* (toward you) */
+
+	if (foe[(int)f->type].drop)
+		drop_at(f, foe[(int)f->type].drop, ox, oy);
+	if (rand() % 5 == 0)		/* (beside it: across from the ammo) */
+		drop_at(f, E_HEALTH, -oy, ox);
 }
 
 /* ---- the foes and pickups drawn: scaled, far to near, behind walls ---- */
@@ -1529,13 +1571,15 @@ static void sprites(long t)
 	}
 }
 
-/* (the gun's picture now: the weapon's, firing or not -- 2 a weapon) */
+/* (the gun's picture now: the weapon's, firing or not -- 2 a weapon; and
+ * the pistol's kick, up as it fires, 16 a step of it) */
 static int gun_state(long t)
 {
 	int f = weapon == 2 && t - auto_t < 150 ? (t / 70) & 1 :	/* (firing: a flicker) */
 		t - fire_t < (weapon ? 120 : 220);
+	int k = weapon == 1 ? (t - fire_t < 80 ? 2 : t - fire_t < 180 ? 1 : 0) : 0;
 
-	return weapon * 2 + f;
+	return weapon * 2 + f + 16 * k;
 }
 
 /* the weapon in hand, at the foot of the view (its flash a moment as it fires) */
@@ -1543,21 +1587,24 @@ static void draw_gun(long t)
 {
 	/* (its own picture, 128 square, into fb2: longs) */
 	int on = gun_state(t), f = on & 1, g = full ? back : 2, same = gun_on[g] == on;
-	const unsigned long *b2 = (const unsigned long *)gun_bm[weapon][f][0];
-	const unsigned long *m2 = (const unsigned long *)gun_bm[weapon][f][1];
-	int y2 = 2 * rh - 128, r = y2 < 0 ? -y2 : 0, y;
-	unsigned long *p = (unsigned long *)(fb2 + (y2 + r) * s2 + (w2 - 16) / 2);
+	const unsigned long *b0 = (const unsigned long *)gun_bm[weapon][f][0];
+	const unsigned long *m0 = (const unsigned long *)gun_bm[weapon][f][1];
+	int kick = KICK * (on >> 4), top = gun_top[weapon][f];
+	int y2 = 2 * rh - 128 - kick, r = y2 < 0 ? -y2 : 0;
+	unsigned long *p;
 
 	/* (a new picture: draw_w cleared its rows first) */
 	gun_on[g] = on;
 	/* (fb2's rows: a multiple of 8 bytes; the gun's middle, of 4. Its
-	 * picture stored from gun_top: the rows above it empty) */
-	if (r < gun_top[weapon][f]) {
-		p += (gun_top[weapon][f] - r) * (s2 / 4);
-		r = gun_top[weapon][f];
-	}
-	for (b2 += 4 * (r - gun_top[weapon][f]), m2 += 4 * (r - gun_top[weapon][f]); r < 128;
-	     r++, b2 += 4, m2 += 4, p += s2 / 4)
+	 * picture stored from gun_top: the rows above it empty. Kicked up, its
+	 * last row again below it, to the view's foot) */
+	if (r < top)
+		r = top;
+	p = (unsigned long *)(fb2 + (y2 + r) * s2 + (w2 - 16) / 2);
+	for (; r < 128 + kick; r++, p += s2 / 4) {
+		const unsigned long *b2 = b0 + 4 * ((r < 128 ? r : 127) - top);
+		const unsigned long *m2 = m0 + 4 * ((r < 128 ? r : 127) - top);
+
 		if ((m2[0] | m2[1] | m2[2] | m2[3]) &&
 		    !(same && ((y2 + r) >> 1 < cl_a || (y2 + r) >> 1 >= cl_b))) {
 			p[0] = (p[0] & ~m2[0]) | b2[0];
@@ -1565,6 +1612,7 @@ static void draw_gun(long t)
 			p[2] = (p[2] & ~m2[2]) | b2[2];
 			p[3] = (p[3] & ~m2[3]) | b2[3];
 		}
+	}
 }
 
 /* ---- the status line: the level, health, shot, frogs; and a message ---- */
@@ -1790,7 +1838,8 @@ static void mdot(unsigned char *p, int x, int y, int on)
 		*q &= ~(0x80 >> (x & 7));
 }
 
-/* the map, each frame: you (a ring, a dot ahead of it), the foes (dots) */
+/* the map, each frame: you (a ring, a dot ahead of it), the foes (dots),
+ * the pickups not taken (gray dots: two corners of one) */
 static void hud_map(unsigned char *p)
 {
 	int i, y, x0, y0;
@@ -1804,9 +1853,23 @@ static void hud_map(unsigned char *p)
 		const struct ent *e = &ent[i];
 		int x = mof + (e->x * msc >> 8), yy = mof + (e->y * msc >> 8);
 
-		if (!FOE(e) || e->state >= F_DYING)
+		if (!FOE(e)) {
+			if (e->on)
+				mdot(p, x, yy, 1), mdot(p, x - 1, yy, 0), mdot(p, x, yy - 1, 0),
+				mdot(p, x - 1, yy - 1, 1);
+			continue;
+		}
+		if (e->state >= F_DYING)
 			continue;
 		mdot(p, x, yy, 1), mdot(p, x - 1, yy, 1), mdot(p, x, yy - 1, 1), mdot(p, x - 1, yy - 1, 1);
+	}
+	for (i = 0; i < npanel && !frogs_left; i++) {	/* (the button: a blink, as it is) */
+		int at = panel_at[i] - &mapb[0][0], bx = mof + at % (MAPN + 1) * msc,
+		    by = mof + at / (MAPN + 1) * msc, xx, on = *panel_at[i] == PANEL_LIT;
+
+		for (y = by - 1; y <= by + msc; y++)
+			for (xx = bx - 1; xx <= bx + msc; xx++)
+				mdot(p, xx, y, on);
 	}
 	for (y = -1; y <= 1; y++)
 		for (i = -1; i <= 1; i++)
@@ -1841,8 +1904,9 @@ static void full_hud(long t, const char *m, int fps)
 		for (y = 0; y < 64; y++)
 			memcpy(p + (HB_Y0 + 1 + y) * 64 + HFACE_B, face_bits[f] + y * 8, 8);
 	}
-	if (!(hud_mapc[k]++ & 1))		/* (each page's: every other time it's
-						 * drawn -- a frame's 1%) */
+	if (!(hud_mapc[k]++ & 1) || !frogs_left)	/* (each page's: every other time it's
+						 * drawn -- a frame's 1%; the button
+						 * blinking on it, each time) */
 		hud_map(p);
 }
 
@@ -1883,14 +1947,31 @@ static int set_full(void)
 	return 1;
 }
 
-/* (a move: not into a block, a little room kept) */
+/* (a foe alive, too near x, y -- and nearer than from where you are: not
+ * into one, so it's always ahead to be shot; away from one, always) */
+static int foe_in_way(long x, long y)
+{
+	int i;
+
+	for (i = 0; i < nent; i++) {
+		const struct ent *e = &ent[i];
+		long nx = labs(e->x - x), ny = labs(e->y - y);
+
+		if (FOE(e) && e->state < F_DYING && nx < 150 && ny < 150 &&
+		    nx + ny < labs(e->x - px) + labs(e->y - py))
+			return 1;
+	}
+	return 0;
+}
+
+/* (a move: not into a block, a little room kept; nor into a foe) */
 static void walk(long ddx, long ddy)
 {
 	long m = 48;
 
-	if (!wall_at(px + ddx + (ddx < 0 ? -m : m), py))
+	if (!wall_at(px + ddx + (ddx < 0 ? -m : m), py) && !foe_in_way(px + ddx, py))
 		px += ddx;
-	if (!wall_at(px, py + ddy + (ddy < 0 ? -m : m)))
+	if (!wall_at(px, py + ddy + (ddy < 0 ? -m : m)) && !foe_in_way(px, py + ddy))
 		py += ddy;
 }
 
@@ -2044,30 +2125,135 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 }
 
 /*
- * The menu (playing: Resume, not Start Game): 1 play, 0 quit. Options:
+ * A saved game: on the startup disk (NugPrefs, as the apps' settings),
+ * through the desktop's disk helper. What a level's play changes -- the
+ * level itself made again from its number (start_level), then these over
+ * it. Times kept as they were from when it was saved.
+ */
+#define SAVE_TMP	"/tmp/.timeguy"
+#define SAVE_AT		"@0:NugPrefs:Time Guy Save"
+#define SAVE_MAGIC	0x54475333		/* TGS3 */
+static struct save {
+	long magic, now, px, py;
+	int level, ang, health, ammo[3], owned, weapon, nent, frogs_left, any_open;
+	char mapb[MAPN][MAPN + 1];
+	unsigned char opened[MAPN][MAPN + 1], doorface[MAPN][MAPN + 1];
+	struct ent ent[NENT];
+} sv;
+static int have_save = -1;		/* (-1: not looked yet) */
+
+static int save_game(void)
+{
+	int fd, ok;
+
+	sv.magic = SAVE_MAGIC, sv.now = now_ms();
+	sv.px = px, sv.py = py, sv.level = level, sv.ang = ang, sv.health = health;
+	memcpy(sv.ammo, ammo, sizeof(ammo));
+	sv.owned = owned, sv.weapon = weapon, sv.nent = nent, sv.frogs_left = frogs_left;
+	sv.any_open = any_open;
+	memcpy(sv.mapb, mapb, sizeof(mapb));
+	memcpy(sv.opened, opened, sizeof(opened));
+	memcpy(sv.doorface, doorface, sizeof(doorface));
+	memcpy(sv.ent, ent, sizeof(ent));
+	fd = open(SAVE_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	if (fd < 0)
+		return 0;
+	ok = write(fd, &sv, sizeof(sv)) == sizeof(sv);
+	close(fd);
+	if (ok) {			/* (the folder, made if it isn't there; the old one out) */
+		nug_disk("k\t@0:NugPrefs", NULL, NULL);
+		nug_disk("x\t" SAVE_AT, NULL, NULL);
+		ok = nug_disk("c\t" SAVE_TMP "\t" SAVE_AT, NULL, NULL) == 0;
+		nug_disk("f\t@0", NULL, NULL);		/* (written out) */
+	}
+	unlink(SAVE_TMP);
+	if (ok)
+		have_save = 1;
+	return ok;
+}
+
+/* the saved game read in (into sv): 1, or 0 none */
+static int read_save(void)
+{
+	int fd, n = 0;
+
+	unlink(SAVE_TMP);
+	if (nug_disk("c\t" SAVE_AT "\t" SAVE_TMP, NULL, NULL) < 0)
+		return 0;
+	if ((fd = open(SAVE_TMP, O_RDONLY)) >= 0) {
+		n = read(fd, &sv, sizeof(sv));
+		close(fd);
+	}
+	unlink(SAVE_TMP);
+	return n == sizeof(sv) && sv.magic == SAVE_MAGIC;
+}
+
+static int load_game(void)
+{
+	long d;
+	int i;
+
+	if (!read_save())
+		return 0;
+	start_level(sv.level, 1);	/* (its blocks, its name; the rest from sv) */
+	d = now_ms() - sv.now;
+	px = sv.px, py = sv.py, ang = sv.ang, health = sv.health;
+	memcpy(ammo, sv.ammo, sizeof(ammo));
+	owned = sv.owned, weapon = sv.weapon, nent = sv.nent, frogs_left = sv.frogs_left;
+	any_open = sv.any_open;
+	memcpy(mapb, sv.mapb, sizeof(mapb));
+	memcpy(opened, sv.opened, sizeof(opened));
+	memcpy(doorface, sv.doorface, sizeof(doorface));
+	memcpy(ent, sv.ent, sizeof(ent));
+	for (i = 0; i < nent; i++) {	/* (their times: from now) */
+		struct ent *e = &ent[i];
+
+		e->t0 += d, e->hit_t += d, e->seen_t += d, e->pain_t += d;
+		if (e->aim_t)
+			e->aim_t += d;
+	}
+	map_ver++;
+	return 1;
+}
+
+/*
+ * The menu (playing: Resume, not Start Game): 1 play, 2 a saved game
+ * loaded (play it), 0 quit. Playing, Save Game too; Load Game, if there's
+ * one saved. Options:
  * the view's size (Left and Right: faster smaller, slower bigger), the
  * walls textured or not.
  */
 static int menu(int playing)
 {
 	static char vline[40], tline[24];
-	const char *top[3] = { playing ? "Resume" : "Start Game", "Options", "Quit" };
-	const char *opt[3] = { vline, tline, "Back" };
-	int n;
+	const char *top[5], *opt[3] = { vline, tline, "Back" };
+	int n, nt, it[5];		/* (it: each item's: 0 play, 1 save, 2 load, 3 options, 4 quit) */
 	int sel = 0, in_opt = 0, k, big = full ? FULL_MAX : NSIZE - 2;
+	const char *head = "Slaughter your foes, then find the extraction button";
 
+	if (have_save < 0)
+		have_save = read_save();
 	for (;;) {
 		char *q = vline;
+
+		nt = 0;
+		top[nt] = playing ? "Resume" : "Start Game", it[nt++] = 0;
+		if (playing && !dead && !won)
+			top[nt] = "Save Game", it[nt++] = 1;
+		if (have_save)
+			top[nt] = "Load Game", it[nt++] = 2;
+		top[nt] = "Options", it[nt++] = 3;
+		top[nt] = "Quit", it[nt++] = 4;
 
 		q = num(strcpy(q, "View: ") + 6, 2 * sizes[size][0]);
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
 		strcpy(tline, textured ? "Textures: on" : "Textures: off");
-		n = 3;
+		n = in_opt ? 3 : nt;
 		if (in_opt)
 			menu_draw(opt, 3, sel, "Options: Left and Right change them");
 		else
-			menu_draw(top, 3, sel, "Slaughter your foes, then find the extraction button");
+			menu_draw(top, nt, sel, head);
 		do
 			k = menu_key();
 		while (k == M_NONE);
@@ -2085,17 +2271,37 @@ static int menu(int playing)
 		} else if (in_opt && (k == M_LEFT || k == M_RIGHT || k == M_OK) && sel == 1)
 			textured = !textured;
 		else if (k == M_BACK || (in_opt && k == M_OK && sel == 2)) {
-			if (in_opt)
-				in_opt = 0, sel = 1;
-			else if (playing)
+			if (in_opt) {
+				in_opt = 0;
+				for (sel = 0; it[sel] != 3; sel++)
+					;
+			} else if (playing)
 				return 1;	/* (Escape again: back to it) */
 		} else if (k == M_OK && !in_opt) {
-			if (sel == 0)
+			switch (it[sel]) {
+			case 0:
 				return 1;
-			if (sel == 1)
+			case 1:
+				if (save_game()) {
+					msg = "Game saved", msg_t = now_ms() + 2000;
+					return 1;
+				}
+				head = "Couldn't save the game on the startup disk";
+				break;
+			case 2:
+				if (load_game()) {
+					msg = "Game loaded", msg_t = now_ms() + 2000;
+					return 2;
+				}
+				head = "Couldn't read the saved game";
+				have_save = 0;
+				break;
+			case 3:
 				in_opt = 1, sel = 0;
-			else
+				break;
+			default:
 				return 0;
+			}
 		}
 	}
 }
@@ -2124,7 +2330,7 @@ int main(void)
 		 "Option: open a door (or use the time machine).\n"
 		 "N: the level again. - and +: the view's size.\n"
 		 "T: textures on or off.\n"
-		 "Escape: the menu (Resume, Options, Quit).\n"
+		 "Escape: the menu (Resume, Save, Load, Options, Quit).\n"
 		 "Command-Q: quit.");
 	make_tables();
 	if (open_win() < 0)		/* (a window first: the desktop's, an app's) */
@@ -2196,11 +2402,12 @@ int main(void)
 	if (kfd < 0)
 		msg = "No keyboard events: /dev/input/event0", msg_t = 0;
 	if (!demo) {			/* (the menu first: Start Game, Options, Quit) */
-		if (!menu(0))
+		if (!(r = menu(0)))
 			return 0;
 		if (!full)
 			border();
-		start_level(0, 0);	/* (its name shown from now) */
+		if (r != 2)		/* (2: a saved game, loaded) */
+			start_level(0, 0);	/* (its name shown from now) */
 	}
 	last = fps_t = now_ms();
 	for (;;) {
@@ -2247,7 +2454,7 @@ int main(void)
 						continue;
 					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
 						return 0;	/* (Command-Q: Q alone's a step aside) */
-					if (k == KEY_ESC) {	/* (the menu: Resume, Options, Quit) */
+					if (k == KEY_ESC) {	/* (the menu: Resume, Save, Load, Options, Quit) */
 						if (!menu(1))
 							return 0;
 						if (!full)

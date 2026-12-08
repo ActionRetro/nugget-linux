@@ -56,6 +56,15 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
+# sntp: the time from a time server, for the desktop's Settings (sntp.c):
+# the network set's only
+if [ -n "$NET" ]; then
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/sntp $U/sntp.c
+  rm -f $R/bin/sntp.gdb
+  $FLTHDR -s 4096 $R/bin/sntp >/dev/null
+fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
 ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \

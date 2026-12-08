@@ -133,9 +133,22 @@ void nug_clip_off(void);
 extern unsigned char nug_desk_pat[8];
 void nug_desk_pattern(const unsigned char pat[8], int save);
 
+/*
+ * The pointer's shape over parts of a window: n areas, each 5 shorts (x0
+ * y0 x1 y1 shape, the window's terms, x1 y1 past it): NUG_PTR_HAND (a link,
+ * as a browser's) or NUG_PTR_IBEAM (a field to type in); the arrow
+ * elsewhere. The desktop changes it as the pointer moves, the app not
+ * asked; sent again when they move (a page scrolled). n 0: none.
+ */
+#define NUG_PTR_ARROW	0
+#define NUG_PTR_HAND	1
+#define NUG_PTR_IBEAM	2
+void nug_pointer_areas(int win, const short *a, int n);
+
 /* a request for the desktop's disk helper (the Lisa's ProFile: pfs -s's,
  * fields by tabs: "l\t@0ProFile:", "c\tFROM\tTO"...); k gets each line of
- * its answer; it waits for the last (events meanwhile kept). 0, or -1 */
+ * its answer; it waits for the last (events meanwhile kept). 0, or -1.
+ * "n\t@0": the disk's name, as the desktop shows it ("n\tok\tNAME") */
 int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx);
 /* short of memory: the desktop asked to free what it can (the Lisa's kept
  * copies of apps, in the RAM disk), and waited for: then try again */

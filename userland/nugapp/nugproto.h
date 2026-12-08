@@ -63,6 +63,10 @@ enum {
 			 * screen: the Plus's two screens, its own -- the desktop
 			 * draws out of sight meanwhile, no pointer, the mouse
 			 * not read), answered NE_FULL; 0, given back */
+	NP_HOT,		/* (x0 y0 x1 y1 shape)...: where in the window the pointer
+			 * is a hand (shape 1: a link's) or an I-beam (2: a field
+			 * to type in) -- the desktop changes it as it moves; none:
+			 * the arrow all over */
 };
 
 /*

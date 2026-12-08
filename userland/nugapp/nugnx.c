@@ -113,6 +113,16 @@ GR_CURSOR_ID GrNewCursor(GR_SIZE w, GR_SIZE h, GR_COORD hx, GR_COORD hy, GR_COLO
 
 void GrSetWindowCursor(GR_WINDOW_ID wid, GR_CURSOR_ID cid) { (void)wid; (void)cid; }
 
+/* (not Nano-X's: the SDK's nug_pointer_areas -- the desktop changes the
+ * pointer over them itself, the app not woken for each move) */
+void nugnx_pointer_areas(GR_WINDOW_ID wid, const short *a, int n)
+{
+	int k = sdk(wid);
+
+	if (k)
+		nug_pointer_areas(k, a, n);
+}
+
 GR_GC_ID GrNewGC(void) { return 1; }
 void GrSetGCForeground(GR_GC_ID gc, GR_COLOR c) { (void)gc; fg = c; }
 void GrSetGCBackground(GR_GC_ID gc, GR_COLOR c) { (void)gc; bg = c; }

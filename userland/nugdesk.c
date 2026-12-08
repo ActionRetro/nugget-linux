@@ -1028,6 +1028,32 @@ static const u16 arrow_mask[16] = {
 };
 #define HOTX	1
 #define HOTY	1
+/*
+ * Over an app's window, where it says (NP_HOT): a pointing hand (over a
+ * link, as a browser's), or the I-beam (a field to type in); the desktop
+ * changes it as the pointer moves, no app asked each time
+ */
+static const u16 hand_ink[16] = {
+	0x0c00, 0x1200, 0x1200, 0x1200, 0x1380, 0x1270, 0x124c, 0xd24a,
+	0x900a, 0x8802, 0x4002, 0x2002, 0x2004, 0x1004, 0x0808, 0x0ff8,
+};
+static const u16 hand_mask[16] = {
+	0x1e00, 0x3f00, 0x3f00, 0x3f80, 0x3ff0, 0x3ffc, 0xfffe, 0xffff,
+	0xffff, 0xffff, 0xffff, 0x7fff, 0x7ffe, 0x3ffe, 0x1ffc, 0x1ffc,
+};
+static const u16 ibeam_ink[16] = {
+	0x0c60, 0x0280, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100,
+	0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0280, 0x0c60,
+};
+static const struct pshape {
+	const u16 *ink, *mask;
+	int hx, hy;
+} pshapes[3] = {
+	{ arrow_ink, arrow_mask, HOTX, HOTY },
+	{ hand_ink, hand_mask, 4, 0 },
+	{ ibeam_ink, ibeam_ink, 7, 8 },
+};
+static const struct pshape *pshape = &pshapes[0];
 
 static int mx = SW / 2, my = SH / 2;
 
@@ -1070,10 +1096,10 @@ static void kc_open(void)
 	c->rows = SH;
 	c->screen = fb;
 	c->h = 16;
-	c->hotx = HOTX;
-	c->hoty = HOTY;
-	memcpy(c->mask, arrow_mask, sizeof(c->mask));
-	memcpy(c->ink, arrow_ink, sizeof(c->ink));
+	c->hotx = pshape->hx;
+	c->hoty = pshape->hy;
+	memcpy(c->mask, pshape->mask, sizeof(c->mask));
+	memcpy(c->ink, pshape->ink, sizeof(c->ink));
 	mpc_preshift(c);
 	c->on = 1;
 	kc = c;
@@ -1142,7 +1168,7 @@ static void ptr_hide(void)
 
 static void ptr_show(void)
 {
-	int row, b, x = mx - HOTX, y = my - HOTY;
+	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
 #ifdef MACPLUS
 	if (kc) {
@@ -1198,8 +1224,8 @@ static void ptr_show(void)
 				}
 			r = row - y;
 			if (r >= 0 && r < 16) {
-				unsigned int m = (unsigned int)arrow_mask[r] << 8 >> (x & 7);
-				unsigned int v = (unsigned int)arrow_ink[r] << 8 >> (x & 7);
+				unsigned int m = (unsigned int)pshape->mask[r] << 8 >> (x & 7);
+				unsigned int v = (unsigned int)pshape->ink[r] << 8 >> (x & 7);
 
 				for (b = 0; b < 3; b++) {
 					int bx = (x >> 3) + b;
@@ -1228,6 +1254,25 @@ static void ptr_show(void)
 }
 
 /* the pointer's moved to x, y (by a script, or our own reckoning) */
+/* the pointer's shape now (pshapes: 0 the arrow, 1 the hand, 2 the I-beam) */
+static void ptr_shape(int k)
+{
+	if (pshape == &pshapes[k])
+		return;
+	ptr_hide_r0(R(0, 0, SW, SH));	/* (off, in its old shape) */
+	pshape = &pshapes[k];
+#ifdef MACPLUS
+	if (kc) {
+		kc->hotx = pshape->hx;
+		kc->hoty = pshape->hy;
+		memcpy(kc->mask, pshape->mask, sizeof(kc->mask));
+		memcpy(kc->ink, pshape->ink, sizeof(kc->ink));
+		mpc_preshift(kc);
+	}
+#endif
+	ptr_show();
+}
+
 static void ptr_set(int x, int y)
 {
 	mx = min(SW - 1, max(0, x));
@@ -1774,7 +1819,12 @@ static struct {
 static void ren_box(int cx, int y, int left);
 #endif
 
-static int shown(int i) { return dicons[i].state != VS_EMPTY && dicons[i].state != VS_LOOK; }
+/* (grayed -- a disk still mounting, or its apps still being listed -- isn't
+ * to be used yet) */
+static int shown(int i)
+{
+	return dicons[i].state != VS_EMPTY && dicons[i].state != VS_LOOK && !dicons[i].dim;
+}
 
 static int desk_y(int i) { return i == TRASH ? SH - DIH - 4 : 26 + i * 58; }
 #ifdef FINDER
@@ -5976,7 +6026,9 @@ static void mounted(const char *a, int d)
 #endif
 #endif
 #ifdef APPDISK
-		pf_apps_scan(d);	/* (its Applications: the Apps menu's) */
+		pf_apps_scan(d);	/* (its Applications: the Apps menu's -- grayed
+					 * till they're in it: pf_listed) */
+		v->dim = 1;
 #endif
 #ifdef EDITOR
 		if (!net_up())		/* (its network settings: connected so) */
@@ -5991,7 +6043,10 @@ static void mounted(const char *a, int d)
 		strcpy(v->name, "Unreadable");
 		v->icon = I_BADDISK;
 	}
-	v->dim = 0;
+#ifdef APPDISK
+	if (!ok(a))
+#endif
+		v->dim = 0;
 	icon_changed(2 + d);
 }
 
@@ -6606,7 +6661,14 @@ static void pf_listed(const char *a, int ctx)
 	char k[4], name[32];
 	int dir = ctx & 15, vol = ctx >> 4;
 
-	if (a[0] != 'e' || npf == NPF)
+	if (a[0] != 'e') {
+		if (dir == 1 && dicons[vol].dim) {	/* (the last of them: the disk's ready) */
+			dicons[vol].dim = 0;
+			icon_changed(vol);
+		}
+		return;
+	}
+	if (npf == NPF)
 		return;
 	field(a, 1, k, sizeof(k));
 	if (!nug_app_line(a, k))
@@ -13672,10 +13734,51 @@ static void hex8(const u8 *p, char *h)
 
 
 #ifdef FINDER
-#define PREFS_MAX	1600
+#define PREFS_MAX	1700
 static int atoi_(const char *s);
 static int item_icon(const struct item *it);
 /* the rest of NugPrefs:Desktop: Nugget's and the RAM disk's names */
+#ifdef SND_PANEL
+/*
+ * Time zones: the Plus's clock chip keeps local time (as Mac OS's does), so
+ * the system's clock is local time too; a zone's for the time server's
+ * answer (UTC: sntp.c), and its summer time, by its rule. A zone changed:
+ * the clock moved with it, the moment the same.
+ */
+enum { DST_NONE, DST_US, DST_EU, DST_AU, DST_NZ };
+static const struct tzone {
+	const char *name;
+	short off;			/* (minutes east of UTC, standard time) */
+	char dst;
+} tzones[] = {
+	{ "Hawaii (UTC-10)", -600, DST_NONE },
+	{ "Alaska (UTC-9)", -540, DST_US },
+	{ "US Pacific (UTC-8)", -480, DST_US },
+	{ "US Mountain (UTC-7)", -420, DST_US },
+	{ "Arizona (UTC-7)", -420, DST_NONE },
+	{ "US Central (UTC-6)", -360, DST_US },
+	{ "US Eastern (UTC-5)", -300, DST_US },
+	{ "Atlantic (UTC-4)", -240, DST_US },
+	{ "Newfoundland (UTC-3:30)", -210, DST_US },
+	{ "Brazil (UTC-3)", -180, DST_NONE },
+	{ "UTC", 0, DST_NONE },
+	{ "UK, Ireland (UTC)", 0, DST_EU },
+	{ "Central Europe (UTC+1)", 60, DST_EU },
+	{ "Eastern Europe (UTC+2)", 120, DST_EU },
+	{ "Moscow (UTC+3)", 180, DST_NONE },
+	{ "India (UTC+5:30)", 330, DST_NONE },
+	{ "China (UTC+8)", 480, DST_NONE },
+	{ "Japan (UTC+9)", 540, DST_NONE },
+	{ "Brisbane (UTC+10)", 600, DST_NONE },
+	{ "Sydney (UTC+10)", 600, DST_AU },
+	{ "New Zealand (UTC+12)", 720, DST_NZ },
+};
+#define NTZ	((int)(sizeof(tzones) / sizeof(tzones[0])))
+#define TZ_UTC	10
+static int tz_zone = TZ_UTC;		/* (tzones') */
+static int tz_auto;			/* the clock set from a time server, online */
+#endif
+
 static void prefs_more(const char *b)
 {
 	int i;
@@ -13697,6 +13800,18 @@ static void prefs_more(const char *b)
 			snd_alert = p[7] - '0';
 			snd_set_vol(p[6] - '0');
 		}
+	}
+	{
+		const char *p = strstr(b, "timezone=");	/* the zone (its name); set online */
+		int z, n;
+
+		for (z = 0; p && z < NTZ; z++) {
+			n = strlen(tzones[z].name);
+			if (!strncmp(p + 9, tzones[z].name, n) && (p[9 + n] == '\n' || !p[9 + n]))
+				tz_zone = z;
+		}
+		if ((p = strstr(b, "timeauto=")))
+			tz_auto = p[9] == '1';
 	}
 #endif
 
@@ -13800,6 +13915,8 @@ static int prefs_text(char *b)
 	*q++ = '0' + snd_vol;
 	*q++ = '0' + snd_alert;
 	*q++ = '\n';
+	q = put_str(put_str(q, "timezone="), tzones[tz_zone].name);	/* the time zone; */
+	q = put_str(q, tz_auto ? "\ntimeauto=1\n" : "\ntimeauto=0\n");	/* set online */
 #endif
 	for (i = 0; i < 2; i++) {
 		char k[8] = "name0=";
@@ -13976,18 +14093,25 @@ static void desk_save(struct appc *c, const u8 *pat)
  * Clock sets the system time and the Plus's clock chip (the kernel's
  * /proc/macplus_rtc). Double-click the date or the time and it can be
  * typed instead ("11/28/2026", "10:29 PM" or "22:29"). Like Mac OS, the
- * chip keeps local time, and so does Nugget Linux (no time zones).
+ * chip keeps local time, and so does Nugget Linux. The network set's: a
+ * time zone (a click, the next: the clock moved with it), and the clock set
+ * from a time server while online (sntp, its UTC, made the zone's time).
  */
 #define ST_W	340
 #ifdef SND_PANEL
-#define ST_H	196		/* (and the sound's two rows) */
-#define ROW3	100		/* the volume */
-#define ROW4	128		/* the alert sound */
+#define ST_H	250		/* (and the time zone's, the sound's rows) */
+#define ROWZ	68		/* the time zone */
+#define ROWA	94		/* set from the Internet */
+#define MSG_Y	118		/* (what happened) */
+#define ROW3	152		/* the volume */
+#define ROW4	180		/* the alert sound */
+#define ZW	190		/* the zone's box */
 #define SX	84		/* the sound rows' controls (past "Volume:") */
 #define VX	(SX + 40)	/* the volume's bars */
 #define AW	110		/* the alert sound's box */
 #else
 #define ST_H	140
+#define MSG_Y	74
 #endif
 #define ROW1	16
 #define ROW2	42
@@ -14044,6 +14168,175 @@ static long secs_of(const struct date *c)
 	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
 	return ((era * 146097 + doe - 719468) * 24 + c->hour) * 3600L + c->min * 60L;
 }
+
+#ifdef SND_PANEL
+/* a month's day: the n-th Sunday (n < 0: the last); mon 0-11 */
+static int sunday(int y, int mon, int n)
+{
+	struct date d = { y, mon, 1, 0, 0 };
+	int dow, last;
+
+	if (n > 0) {
+		dow = (int)((secs_of(&d) / 86400 + 4) % 7);	/* (1970's first: a Thursday) */
+		return 1 + (7 - dow) % 7 + 7 * (n - 1);
+	}
+	last = mdays[mon] - (mon == 1 && (y % 4 || (y % 100 == 0 && y % 400)));
+	d.mday = last;
+	dow = (int)((secs_of(&d) / 86400 + 4) % 7);
+	return last - dow;
+}
+
+/* seconds since 1970 of a day's hour, as UTC */
+static long tz_at(int y, int mon, int mday, int hour)
+{
+	struct date d = { y, mon, mday, hour, 0 };
+
+	return secs_of(&d);
+}
+
+/* the zone's offset from UTC (seconds) at the moment utc: its summer
+ * time's, when it's on (by the zone's rule, as it now stands) */
+static long zone_off(long utc)
+{
+	const struct tzone *z = &tzones[tz_zone];
+	long std = z->off * 60L, a, b;
+	struct date d;
+	int on = 0;
+
+	if (z->dst == DST_NONE)
+		return std;
+	date_of(utc + std, &d);
+	switch (z->dst) {
+	case DST_US:	/* the second Sunday of March, 2 AM; the first of November */
+		a = tz_at(d.year, 2, sunday(d.year, 2, 2), 2) - std;
+		b = tz_at(d.year, 10, sunday(d.year, 10, 1), 2) - std - 3600;
+		on = utc >= a && utc < b;
+		break;
+	case DST_EU:	/* the last Sundays of March and October, 1 AM UTC */
+		a = tz_at(d.year, 2, sunday(d.year, 2, -1), 1);
+		b = tz_at(d.year, 9, sunday(d.year, 9, -1), 1);
+		on = utc >= a && utc < b;
+		break;
+	case DST_AU:	/* from the first Sunday of October to April's */
+		a = tz_at(d.year, 9, sunday(d.year, 9, 1), 2) - std;
+		b = tz_at(d.year, 3, sunday(d.year, 3, 1), 3) - std - 3600;
+		on = utc >= a || utc < b;
+		break;
+	default:	/* New Zealand: the last Sunday of September to April's first */
+		a = tz_at(d.year, 8, sunday(d.year, 8, -1), 2) - std;
+		b = tz_at(d.year, 3, sunday(d.year, 3, 1), 3) - std - 3600;
+		on = utc >= a || utc < b;
+	}
+	return std + (on ? 3600 : 0);
+}
+
+/* now, UTC (the clock's local, less the zone's offset) */
+static long utc_now(void)
+{
+	long l = time(NULL);
+
+	return l - zone_off(l - tzones[tz_zone].off * 60L);
+}
+
+/* the clock (the system's and the chip's: local time) set to t */
+static int set_local(long t)
+{
+	char b[16], *p = put_num(b, t, 0);
+	int fd = open("/proc/macplus_rtc", O_WRONLY), r;
+
+	*p++ = '\n';
+	r = fd >= 0 && write(fd, b, p - b) == p - b;
+	if (fd >= 0)
+		close(fd);
+	clock_text[0] = 0;		/* (the menu bar's, again) */
+	return r;
+}
+
+/* ---- the time from a time server (sntp, a helper: it waits, not us) ---- */
+
+static pid_t sntp_pid;
+static int sntp_fd = -1, sntp_n;
+static char sntp_buf[24];
+static long long sntp_next;		/* (when to ask again: loop_ms) */
+
+static void st_said(const char *m);
+
+static void sntp_read(void)
+{
+	int n = read(sntp_fd, sntp_buf + sntp_n, sizeof(sntp_buf) - 1 - sntp_n), st = 1;
+	long u = 0;
+	const char *p;
+
+	if (n > 0) {
+		sntp_n += n;
+		if (sntp_n < (int)sizeof(sntp_buf) - 1)
+			return;
+	}
+	fd_unwatch(sntp_fd);
+	close(sntp_fd);
+	sntp_fd = -1;
+	if (sntp_pid > 0)
+		waitpid(sntp_pid, &st, 0);
+	sntp_buf[sntp_n] = 0;
+	for (p = sntp_buf; *p >= '0' && *p <= '9'; p++)
+		u = u * 10 + *p - '0';
+	if (st == 0 && u > 1700000000L && set_local(u + zone_off(u))) {
+		sntp_next = loop_ms + 6 * 3600 * 1000LL;	/* (again in six hours) */
+		st_said("The clock is set from the Internet.");
+	} else {
+		sntp_next = loop_ms + 10 * 60 * 1000LL;		/* (in ten minutes) */
+		st_said("No time server answered.");
+	}
+}
+
+/* the time asked for (online, sntp there, not asking already) */
+static void sntp_start(void)
+{
+	int pout[2];
+
+	if (sntp_fd >= 0 || !net_up() || access("/bin/sntp", X_OK) || pipe(pout))
+		return;
+	sntp_pid = vfork();
+	if (sntp_pid == 0) {
+		int nul = open("/dev/null", O_RDWR);
+
+		dup2(nul, 0);
+		dup2(pout[1], 1);
+		dup2(nul, 2);
+		execl("/bin/sntp", "sntp", (char *)0);
+		_exit(127);
+	}
+	close(pout[1]);
+	if (sntp_pid < 0) {
+		close(pout[0]);
+		return;
+	}
+	sntp_fd = pout[0];
+	sntp_n = 0;
+	fcntl(sntp_fd, F_SETFD, FD_CLOEXEC);
+	fd_watch(sntp_fd, sntp_read);
+	sntp_next = loop_ms + 10 * 60 * 1000LL;
+	st_said("Asking a time server...");
+}
+
+/* (each 2 s, tray_check's: online and set to, when it's time) */
+static void sntp_check(int online)
+{
+	if (online && tz_auto && sntp_fd < 0 && loop_ms >= sntp_next)
+		sntp_start();
+}
+
+/* the zone changed: the clock moved with it (the moment the same) */
+static void tz_set(int z)
+{
+	long u = utc_now();
+
+	tz_zone = z;
+	set_local(u + zone_off(u));
+	if (tz_auto)
+		sntp_next = 0;		/* (asked again, online) */
+}
+#endif
 
 static void st_part(struct settings *s, int i, char *o)
 {
@@ -14114,8 +14407,26 @@ static void st_draw(struct win *w, struct rect r)
 			fill(x0 + AX + 10 - k, y0 + y, x0 + AX + 11 + k, y0 + y + 1, on ? WHITE : BLACK);
 		}
 	}
-	text(x0 + 12, y0 + 74, s->msg, BLACK);
+	text(x0 + 12, y0 + MSG_Y, s->msg, BLACK);
 #ifdef SND_PANEL
+	/* the time zone: its name in a box, a click the next one; and set
+	 * online, or not */
+	text(x0 + 12, y0 + ROWZ, "Zone:", BLACK);
+	fill(x0 + PX - 4, y0 + ROWZ - 3, x0 + PX - 4 + ZW, y0 + ROWZ + font_h + 3, WHITE);
+	rect(x0 + PX - 4, y0 + ROWZ - 3, ZW, font_h + 6, BLACK);
+	text(x0 + PX + 4, y0 + ROWZ, tzones[tz_zone].name, BLACK);
+	text(x0 + PX - 4 + ZW + 8, y0 + ROWZ, "(click)", BLACK);
+	fill(x0 + 12, y0 + ROWA + 1, x0 + 23, y0 + ROWA + 12, WHITE);
+	rect(x0 + 12, y0 + ROWA + 1, 11, 11, BLACK);
+	if (tz_auto) {			/* (a cross, as the Mac's check box) */
+		int k;
+
+		for (k = 0; k < 9; k++) {
+			fill(x0 + 13 + k, y0 + ROWA + 2 + k, x0 + 14 + k, y0 + ROWA + 3 + k, BLACK);
+			fill(x0 + 21 - k, y0 + ROWA + 2 + k, x0 + 22 - k, y0 + ROWA + 3 + k, BLACK);
+		}
+	}
+	text(x0 + 30, y0 + ROWA, "Set the clock from the Internet", BLACK);
 	/* the volume: Off, and seven bars rising, those up to it black */
 	text(x0 + 12, y0 + ROW3, "Volume:", BLACK);
 	fill(x0 + SX - 2, y0 + ROW3 - 2, x0 + SX + 28, y0 + ROW3 + font_h + 2, snd_vol ? WHITE : BLACK);
@@ -14319,6 +14630,29 @@ static void st_click(struct win *w, int x, int y, int dbl)
 	s->last_row = row;
 	s->last_click = now_ms();
 #ifdef SND_PANEL
+	if (st_in(x, y, PX - 4, ROWZ - 3, ZW, font_h + 6)) {	/* the next zone (Shift: back) */
+		tz_set((tz_zone + (shift_state() & 1 ? NTZ - 1 : 1)) % NTZ);
+		s->edited = 0;
+		date_of(time(NULL), &s->t);	/* (the clock's, moved with it) */
+		strcpy(s->msg, tz_auto && net_up() ? "" : "The clock is moved to the zone's time.");
+		prefs_save();
+		win_redraw(w);
+		return;
+	}
+	if (st_in(x, y, 10, ROWA - 2, 30 + str_w("Set the clock from the Internet"), font_h + 4)) {
+		tz_auto = !tz_auto;
+		s->msg[0] = 0;
+		if (tz_auto) {
+			if (net_up()) {
+				sntp_next = 0;
+				sntp_start();
+			} else
+				strcpy(s->msg, "Once connected to the network, it's set.");
+		}
+		prefs_save();
+		win_redraw(w);
+		return;
+	}
 	if (st_in(x, y, SX - 2, ROW3 - 4, 30, font_h + 8) || st_in(x, y, VX - 3, ROW3 - 4, 7 * 20, font_h + 8)) {
 		int v = x < VX - 3 ? 0 : (x - VX + 3) / 20 + 1;	/* the volume: Off, or a bar */
 
@@ -14468,6 +14802,24 @@ static void st_close(struct win *w)
 
 static const struct win_ops st_ops = { st_draw, st_key, st_close, st_click, st_tick, NULL, st_up,
 	.app = "Settings" };
+
+#ifdef SND_PANEL
+/* (the time server's news, in the Settings window if it's open; its time
+ * shown the clock's again) */
+static void st_said(const char *m)
+{
+	struct settings *s;
+
+	if (!st_win)
+		return;
+	s = st_win->data;
+	strcpy(s->msg, m);
+	s->edited = 0;
+	s->sel = -1;
+	date_of(time(NULL), &s->t);
+	win_redraw(st_win);
+}
+#endif
 
 static void settings(void)
 {
@@ -15610,6 +15962,9 @@ static void tray_check(void)
 		tray_shown = on;
 		repaint(R(TRAY_X, 0, TRAY_X + TRAY_W, MBH - 1));
 	}
+#ifdef SND_PANEL
+	sntp_check(on);			/* (the clock from a time server, when it's time) */
+#endif
 }
 
 static void network(void)
@@ -15701,6 +16056,9 @@ struct awin {
 	int mlx, mly;			/* (the last NE_MOVE's place) */
 	long long mt;			/* (when: see aw_tick) */
 	long long dt;			/* (the last NE_DRAG's time: the same) */
+	short *hot;			/* (NP_HOT: x0 y0 x1 y1 shape, each; the
+					 * window's terms) */
+	int nhot;
 };
 
 /* an NE_MOVE held back (aw_tick): the loop's wait short till it's sent */
@@ -15875,6 +16233,9 @@ static void aw_close(struct win *w)
 	 * itself left its last frames there) */
 	lease_off(w);
 	app_send(a->c, NE_CLOSED, a->id, NULL, 0, NULL, 0);
+	if (a->nhot && r_in(w_content(w), mx, my))
+		ptr_shape(0);		/* (the arrow: picked again as it moves) */
+	free(a->hot);
 	free(a->pic);
 	free(a);
 }
@@ -16003,6 +16364,34 @@ static void aw_key(struct win *w, const char *s, int n)
 
 static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
 				       aw_up };
+
+/* the pointer's shape where it is: over an app's window, its NP_HOT's */
+static void ptr_pick(void)
+{
+	int i, j, k = 0;
+
+	for (i = nwins - 1; i >= 0 && open_menu < 0; i--) {
+		struct win *w = wins[i];
+
+		if (w->tile || !r_in(w_outer(w), mx, my))
+			continue;
+		if (w->ops == &aw_ops && r_in(w_content(w), mx, my)) {
+			struct awin *a = w->data;
+			int x = mx - w->x, y = my - w->y;
+
+			for (j = 0; j < a->nhot; j++) {
+				const short *h = a->hot + 5 * j;
+
+				if (x >= h[0] && y >= h[1] && x < h[2] && y < h[3]) {
+					k = h[4] >= 0 && h[4] <= 2 ? h[4] : 0;
+					break;
+				}
+			}
+		}
+		break;
+	}
+	ptr_shape(k);
+}
 
 #ifdef APPMENUS
 /* ---- the menu bar: the front app's menus (its NP_MENUS), as on the Mac ---- */
@@ -17460,6 +17849,19 @@ again:
 		case NP_BEEP:
 			sys_beep();
 			break;
+		case NP_HOT:		/* (where the pointer's a hand, an I-beam) */
+			if (w) {
+				struct awin *a = w->data;
+				int n = (len - 4) / 10;
+
+				free(a->hot);
+				a->hot = n > 0 ? malloc(n * 10) : NULL;
+				a->nhot = a->hot ? n : 0;
+				for (i = 0; i < 5 * a->nhot; i++)
+					a->hot[i] = fld(m, i);
+				ptr_pick();
+			}
+			break;
 		case NP_MINSIZE:	/* (the smallest it may be resized to) */
 			if (w && len >= 8) {
 				w->minw = max(60, fld(m, 0));
@@ -17524,6 +17926,19 @@ again:
 						q[1] = '0' + pf_vol - 2;
 			}
 #endif
+			if (!strncmp(req, "n\t@", 3)) {	/* (n @D: the disk's name, "n ok NAME" --
+							 * "@0", the apps disk's, as above) */
+				int v = 2 + (req[3] == '1');
+				char a[48];
+
+				a[0] = 0;
+				if (v >= 2 && v < NDICONS && dicons[v].state == VS_HFS)
+					cat(a, sizeof(a), "n\tok\t", dicons[v].name, (char *)0);
+				else
+					strcpy(a, "n\terr\tno disk");
+				app_disk_k(a, c - appcs);
+				break;
+			}
 			hfs_ask(app_disk_k, c - appcs, req, NULL, NULL);
 #else
 			app_disk_k("? err no disk helper here", c - appcs);
@@ -19021,6 +19436,7 @@ static void pointer_to(int x, int y, int b)
 	if (x != mx || y != my) {
 		ptr_set(x, y);
 		mouse_moved();
+		ptr_pick();
 	}
 	if (b && !button) {
 		button = b;

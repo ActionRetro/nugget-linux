@@ -1285,6 +1285,13 @@ int nug_window(int w, int h, int flags, const char *title)
 	return i;
 }
 
+void nug_pointer_areas(int win, const short *a, int n)
+{
+	if (n > (NP_MAX - 4) / 10)
+		n = (NP_MAX - 4) / 10;	/* (the most a message holds) */
+	msg(NP_HOT, win, a, 5 * (n > 0 ? n : 0), NULL, 0);
+}
+
 void nug_title(int win, const char *title)
 {
 	msg(NP_TITLE, win, NULL, 0, title, strlen(title));
