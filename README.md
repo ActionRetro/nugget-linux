@@ -76,8 +76,10 @@ the screen. The Mac Plus and the Apple Lisa run the same one. It has:
 The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
 paint program), FrogSurf, NugIRC (an IRC client), NugMUD (a MUD client), Bricks, Bubbles,
-Chuck-a-Puck, Doubles, Facets, Landmine, LisaQuest, Solitaire, Super Action Guy (a
-platformer) and Time Guy 3D. With that disk in a drive they're in
+Chuck-a-Puck, Doubles, Facets, Landmine, Legend of Moof (an action
+dungeon: rescue Moof, the famous dog wizard, from Dark Lord Klank and the
+Minions of Eep, ten floors down; the Plus's), LisaQuest (a roguelike),
+Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a drive they're in
 the Apps menu (the games in a Games submenu); each runs from a copy on the
 RAM disk.
 
@@ -184,6 +186,11 @@ case-sensitive volume.
 - Time Guy 3D's officer is by Nmn; its walls, other foes, weapons, pickups
   and HUD face are free-to-use art, most from [OpenGameArt](https://opengameart.org).
 - Super Action Guy's art is Kenney's [1-Bit Platformer Pack](https://kenney.nl) (CC0).
+- Legend of Moof's hero, rat, slime, bat, walls, floors and things are a
+  CC0 dungeon pack; its other Minions of Eep are Cole Foster's
+  [Small Strangers](https://colefoster.itch.io/small-strangers-gb-studio-monsters)
+  (used in the game under its license); Moof, Dark Lord Klank and the
+  heart container are the game's own.
 
 ## Notes
 

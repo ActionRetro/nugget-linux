@@ -62,6 +62,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
       $B $A/Games/${g%%:*} $N/${g#*:}.c
     done
     STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
+    CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
     $B "$A/Games/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
     CFLAGS=-I/tmp $B "$A/Games/Time Guy 3D" $N/raycast.c $N/rayfill.S
     CFLAGS=-I/tmp $B "$A/Games/Super Action Guy" $N/actionguy.c $N/agcopy.S
