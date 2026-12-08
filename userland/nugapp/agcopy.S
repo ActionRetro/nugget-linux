@@ -179,7 +179,7 @@ popc:	.irp	h,0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4
 	jra	21b
 22:	tst.w	%d1
 	jeq	23f
-	move.w	(%a6),%d0
-	move.w	%d0,(%a4)
-	move.w	%d0,64(%a4)
+	move.w	(%a6)+,%d0		/* (a4 past it too: the wrap's second part */
+	move.w	%d0,64(%a4)		/* goes on from there) */
+	move.w	%d0,(%a4)+
 23:	rts

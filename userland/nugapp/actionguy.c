@@ -878,12 +878,14 @@ static void sprite(unsigned char *p, int x, int y, int t, int flip)
 		int odd = bx0 & 1;
 
 		if (bx0 < 0 || bx0 + 5 > 64) {
-			unsigned long kk = 0;
-
+			ka = kb = 0;
 			for (b = 0; b < 5; b++)	/* (bytes 0-4: on the screen?) */
-				kk = kk << 8 | (bx0 + b >= 0 && bx0 + b < 64 ? 0xff : 0);
-			ka = kk >> 8;		/* bytes 0-3 */
-			kb = kk;		/* bytes 1-4 */
+				if (bx0 + b >= 0 && bx0 + b < 64) {
+					if (b < 4)
+						ka |= 0xffUL << (24 - 8 * b);	/* bytes 0-3 */
+					if (b > 0)
+						kb |= 0xffUL << (32 - 8 * b);	/* bytes 1-4 */
+				}
 		}
 		for (r = 0; r < 16; r++, q += 128) {
 			unsigned long m = c->m[r], v = c->v[r], am, av, bm, bv;
