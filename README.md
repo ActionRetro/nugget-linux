@@ -76,7 +76,8 @@ the screen. The Mac Plus and the Apple Lisa run the same one. It has:
 The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
 paint program), FrogSurf, NugIRC (an IRC client), NugMUD (a MUD client), Bricks, Bubbles,
-Chuck-a-Puck, Doubles, Facets, Landmine, Legend of Moof (an action
+Chuck-a-Puck, Doubles, Facets, Great Borrow Car 6 (a top-down city:
+walk about, borrow any car, drive it; the Plus's), Landmine, Legend of Moof (an action
 dungeon: rescue Moof, the famous dog wizard, from Dark Lord Klank and the
 Minions of Eep, ten floors down; the Plus's), LisaQuest (a roguelike),
 Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a drive they're in
@@ -191,6 +192,8 @@ case-sensitive volume.
   [Small Strangers](https://colefoster.itch.io/small-strangers-gb-studio-monsters)
   (used in the game under its license); Moof, Dark Lord Klank and the
   heart container are the game's own.
+- Great Borrow Car 6's cars are a CC0 top-down car sheet; its city and
+  people are the game's own.
 
 ## Notes
 
