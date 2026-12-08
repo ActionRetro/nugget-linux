@@ -14106,6 +14106,13 @@ static void desk_save(struct appc *c, const u8 *pat)
 #define ROW3	152		/* the volume */
 #define ROW4	180		/* the alert sound */
 #define ZW	190		/* the zone's box */
+/* the zones' list, dropped under it: ZL_N shown, a scroll bar at its right */
+#define ZL_N	6
+#define ZL_RH	(font_h + 4)
+#define ZL_X	(PX - 4)
+#define ZL_Y	(ROWZ + font_h + 3)
+#define ZL_H	(ZL_N * ZL_RH + 2)
+#define ZL_SB	16
 #define SX	84		/* the sound rows' controls (past "Volume:") */
 #define VX	(SX + 40)	/* the volume's bars */
 #define AW	110		/* the alert sound's box */
@@ -14136,6 +14143,7 @@ struct settings {
 	int px[NP], pw[NP];
 	long long at, last_click;
 	int last_row;
+	int zopen, ztop, zsel;		/* (the zones' list: open, its first shown, the lit one) */
 };
 
 static struct win *st_win;
@@ -14332,9 +14340,7 @@ static void tz_set(int z)
 	long u = utc_now();
 
 	tz_zone = z;
-	set_local(u + zone_off(u));
-	if (tz_auto)
-		sntp_next = 0;		/* (asked again, online) */
+	set_local(u + zone_off(u));	/* (no time server asked: the moment's known) */
 }
 #endif
 
@@ -14415,7 +14421,9 @@ static void st_draw(struct win *w, struct rect r)
 	fill(x0 + PX - 4, y0 + ROWZ - 3, x0 + PX - 4 + ZW, y0 + ROWZ + font_h + 3, WHITE);
 	rect(x0 + PX - 4, y0 + ROWZ - 3, ZW, font_h + 6, BLACK);
 	text(x0 + PX + 4, y0 + ROWZ, tzones[tz_zone].name, BLACK);
-	text(x0 + PX - 4 + ZW + 8, y0 + ROWZ, "(click)", BLACK);
+	for (i = 0; i < 5; i++)			/* (its triangle: a list, under it) */
+		fill(x0 + PX - 4 + ZW - 16 + i, y0 + ROWZ + 3 + i, x0 + PX - 4 + ZW - 7 - i,
+		     y0 + ROWZ + 4 + i, BLACK);
 	fill(x0 + 12, y0 + ROWA + 1, x0 + 23, y0 + ROWA + 12, WHITE);
 	rect(x0 + 12, y0 + ROWA + 1, 11, 11, BLACK);
 	if (tz_auto) {			/* (a cross, as the Mac's check box) */
@@ -14444,6 +14452,35 @@ static void st_draw(struct win *w, struct rect r)
 	rect(x0 + SX - 2, y0 + ROW4 - 3, AW, font_h + 6, BLACK);
 	text(x0 + SX + 6, y0 + ROW4, alert_names[snd_alert], BLACK);
 	text(x0 + SX - 2 + AW + 8, y0 + ROW4, "(click: the next)", BLACK);
+#endif
+#ifdef SND_PANEL
+	if (s->zopen) {				/* the zones' list, over what's under it */
+		int lx = x0 + ZL_X, ly = y0 + ZL_Y, sx = lx + ZW - ZL_SB, k;
+		int track = ZL_H - 2 * ZL_SB, th = track * ZL_N / NTZ;
+		int ty = ly + ZL_SB + (track - th) * s->ztop / (NTZ - ZL_N);
+
+		fill(lx, ly, lx + ZW, ly + ZL_H, WHITE);
+		rect(lx, ly, ZW, ZL_H, BLACK);
+		fill(lx + 2, ly + ZL_H, lx + ZW + 1, ly + ZL_H + 1, BLACK);	/* (its shadow) */
+		fill(lx + ZW, ly + 2, lx + ZW + 1, ly + ZL_H + 1, BLACK);
+		for (k = 0; k < ZL_N; k++) {
+			int z = s->ztop + k, ry = ly + 1 + k * ZL_RH;
+
+			text(lx + 8, ry + 2, tzones[z].name, BLACK);
+			if (z == s->zsel)
+				fill(lx + 1, ry, sx, ry + ZL_RH, INVERT);
+		}
+		rect(sx, ly, ZL_SB, ZL_H, BLACK);	/* the scroll bar: arrows, a thumb */
+		fill(sx + 1, ly + ZL_SB, sx + ZL_SB - 1, ly + ZL_H - ZL_SB, DIM);
+		fill(sx, ly + ZL_SB - 1, sx + ZL_SB, ly + ZL_SB, BLACK);
+		fill(sx, ly + ZL_H - ZL_SB, sx + ZL_SB, ly + ZL_H - ZL_SB + 1, BLACK);
+		fill(sx + 1, ty, sx + ZL_SB - 1, ty + th, WHITE);
+		rect(sx, ty, ZL_SB, th, BLACK);
+		for (k = 0; k < 4; k++) {
+			fill(sx + 8 - k, ly + 5 + k, sx + 9 + k, ly + 6 + k, BLACK);
+			fill(sx + 8 - k, ly + ZL_H - 6 - k, sx + 9 + k, ly + ZL_H - 5 - k, BLACK);
+		}
+	}
 #endif
 	for (i = 0; i < NB; i++) {
 		int x = x0 + st_bx[i], y = y0 + SBTN_Y;
@@ -14614,6 +14651,21 @@ static int st_in(int x, int y, int bx, int by, int bw, int bh)
 static void wallpaper(void);
 static void network(void);
 
+#ifdef SND_PANEL
+/* a zone chosen: the clock moved to its time (the moment the same) */
+static void st_zone(struct settings *s, int z)
+{
+	if (z == tz_zone)
+		return;
+	tz_set(z);
+	s->edited = 0;
+	s->sel = -1;
+	date_of(time(NULL), &s->t);
+	strcpy(s->msg, "The clock is moved to the zone's time.");
+	prefs_save();
+}
+#endif
+
 static void st_click(struct win *w, int x, int y, int dbl)
 {
 	struct settings *s = w->data;
@@ -14630,12 +14682,30 @@ static void st_click(struct win *w, int x, int y, int dbl)
 	s->last_row = row;
 	s->last_click = now_ms();
 #ifdef SND_PANEL
-	if (st_in(x, y, PX - 4, ROWZ - 3, ZW, font_h + 6)) {	/* the next zone (Shift: back) */
-		tz_set((tz_zone + (shift_state() & 1 ? NTZ - 1 : 1)) % NTZ);
-		s->edited = 0;
-		date_of(time(NULL), &s->t);	/* (the clock's, moved with it) */
-		strcpy(s->msg, tz_auto && net_up() ? "" : "The clock is moved to the zone's time.");
-		prefs_save();
+	if (s->zopen) {				/* the zones' list: a zone, its scroll bar */
+		int sx = ZL_X + ZW - ZL_SB, track = ZL_H - 2 * ZL_SB, th = track * ZL_N / NTZ;
+		int ty = ZL_Y + ZL_SB + (track - th) * s->ztop / (NTZ - ZL_N);
+
+		if (st_in(x, y, ZL_X, ZL_Y, ZW - ZL_SB, ZL_H)) {
+			int k = (y - ZL_Y - 1) / ZL_RH;
+
+			if (k >= 0 && k < ZL_N)
+				st_zone(s, s->ztop + k);
+			s->zopen = 0;
+		} else if (st_in(x, y, sx, ZL_Y, ZL_SB, ZL_H)) {
+			s->ztop += y < ZL_Y + ZL_SB ? -1 : y >= ZL_Y + ZL_H - ZL_SB ? 1 :
+				   y < ty ? -ZL_N : y >= ty + th ? ZL_N : 0;
+			s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
+		} else
+			s->zopen = 0;		/* (a click elsewhere: only shut) */
+		win_redraw(w);
+		return;
+	}
+	if (st_in(x, y, PX - 4, ROWZ - 3, ZW, font_h + 6)) {	/* the zones' list, dropped */
+		s->zopen = 1;
+		s->zsel = tz_zone;
+		s->ztop = tz_zone - ZL_N / 2;
+		s->ztop = s->ztop < 0 ? 0 : s->ztop > NTZ - ZL_N ? NTZ - ZL_N : s->ztop;
 		win_redraw(w);
 		return;
 	}
@@ -14756,6 +14826,26 @@ static void st_key(struct win *w, const char *k, int n)
 		win_close(w);
 		return;
 	}
+#ifdef SND_PANEL
+	if (s->zopen) {				/* the zones' list: Up, Down, Return, Escape */
+		if (ch == 1001 || ch == 1002) {
+			s->zsel += ch == 1001 ? -1 : 1;
+			s->zsel = s->zsel < 0 ? 0 : s->zsel >= NTZ ? NTZ - 1 : s->zsel;
+			if (s->zsel < s->ztop)
+				s->ztop = s->zsel;
+			if (s->zsel >= s->ztop + ZL_N)
+				s->ztop = s->zsel - ZL_N + 1;
+		} else if (ch == '\r' || ch == '\n') {
+			st_zone(s, s->zsel);
+			s->zopen = 0;
+		} else if (ch == 033)
+			s->zopen = 0;
+		else
+			return;
+		win_redraw(w);
+		return;
+	}
+#endif
 	if (ch == '\r' || ch == '\n')
 		st_set_clock(s);
 	else if ((ch == '\t' && !(shift_state() & 1)) || ch == 1003)
