@@ -26,9 +26,9 @@
  * keyboard ours alone while we're in front): W and S or Up and Down,
  * forward and back; A and D or Left and Right, turning; Space, Command or
  * Return, the cannon; Option, a door opened (or the time machine). N: the
- * level again (or the game, once it's over). T: textured walls or flat
- * grays. - and +: the view smaller or bigger (faster or slower). Escape:
- * the menu (as it starts: Start Game, Options -- the view's size, textures
+ * level again (or the game, once it's over). - and +: the view smaller
+ * or bigger (faster or slower). Escape:
+ * the menu (as it starts: Start Game, Options -- the view's size
  * -- Quit). Q quits.
  */
 #pragma GCC optimize ("O2", "omit-frame-pointer")	/* (the drawing's speed: not the library's -Os) */
@@ -349,7 +349,7 @@ struct ray_in {
 	long stride;			/* (out's: a column's, or every other's) */
 };
 void cast_cols(struct ray_in *in);
-static int textured = 1;			/* (T: textured walls, or flat grays) */
+static const int textured = 1;		/* (walls always textured: flat grays were no faster) */
 
 /*
  * Each column's ray: the grid's lines crossed in turn, x's or y's,
@@ -2220,13 +2220,12 @@ static int load_game(void)
  * The menu (playing: Resume, not Start Game): 1 play, 2 a saved game
  * loaded (play it), 0 quit. Playing, Save Game too; Load Game, if there's
  * one saved. Options:
- * the view's size (Left and Right: faster smaller, slower bigger), the
- * walls textured or not.
+ * the view's size (Left and Right: faster smaller, slower bigger).
  */
 static int menu(int playing)
 {
-	static char vline[40], tline[24];
-	const char *top[5], *opt[3] = { vline, tline, "Back" };
+	static char vline[40];
+	const char *top[5], *opt[2] = { vline, "Back" };
 	int n, nt, it[5];		/* (it: each item's: 0 play, 1 save, 2 load, 3 options, 4 quit) */
 	int sel = 0, in_opt = 0, k, big = full ? FULL_MAX : NSIZE - 2;
 	const char *head = "Slaughter your foes, then find the extraction button";
@@ -2248,10 +2247,9 @@ static int menu(int playing)
 		q = num(strcpy(q, "View: ") + 6, 2 * sizes[size][0]);
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
-		strcpy(tline, textured ? "Textures: on" : "Textures: off");
-		n = in_opt ? 3 : nt;
+		n = in_opt ? 2 : nt;
 		if (in_opt)
-			menu_draw(opt, 3, sel, "Options: Left and Right change them");
+			menu_draw(opt, 2, sel, "Options: Left and Right change it");
 		else
 			menu_draw(top, nt, sel, head);
 		do
@@ -2268,9 +2266,7 @@ static int menu(int playing)
 
 			if (n >= 0 && n <= big)
 				set_size(n);
-		} else if (in_opt && (k == M_LEFT || k == M_RIGHT || k == M_OK) && sel == 1)
-			textured = !textured;
-		else if (k == M_BACK || (in_opt && k == M_OK && sel == 2)) {
+		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 1)) {
 			if (in_opt) {
 				in_opt = 0;
 				for (sel = 0; it[sel] != 3; sel++)
@@ -2329,7 +2325,6 @@ int main(void)
 		 "1 to 4: knife, pistol, machine gun, cannon.\n"
 		 "Option: open a door (or use the time machine).\n"
 		 "N: the level again. - and +: the view's size.\n"
-		 "T: textures on or off.\n"
 		 "Escape: the menu (Resume, Save, Load, Options, Quit).\n"
 		 "Command-Q: quit.");
 	make_tables();
@@ -2471,8 +2466,6 @@ int main(void)
 						use(t);
 					if (k == KEY_N)
 						start_level(won ? 0 : level, !(dead || won) && level);
-					if (k == KEY_T)
-						textured = !textured;
 					if (k >= KEY_1 && k <= KEY_4 && (owned >> (k - KEY_1) & 1))
 						weapon = k - KEY_1;	/* (the weapon: if it's had) */
 					if (k == KEY_MINUS)
