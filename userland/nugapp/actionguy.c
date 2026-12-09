@@ -1098,6 +1098,7 @@ static inline void cpy5(unsigned char *d, const unsigned char *s, int n)
 	}
 }
 
+static int draw_moved;			/* (the last frame's view moved: its cost so reckoned) */
 static int rest_sb0;			/* (the view's first byte in the ring: draw's, a frame) */
 static void restore_slow(unsigned char *p, int x0, int x1, int y0, int y1);
 
@@ -1529,6 +1530,8 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	camy = (between(ocam_fy, cam_fy, a) >> 4) & ~1;
 	int moved = pfull[k] || camx != pcx[k] || camy != pcy[k];
 
+	draw_moved = moved;
+
 	rest_sb0 = (camx / 8 - ((camx / 8) & 1)) % RB;
 
 	ring_need(0);
@@ -1828,7 +1831,14 @@ int main(void)
 			struct input_event ev[16];
 			int n, i, k, steps = 0;
 			unsigned long vb, show;
-			static long cost16 = 48;
+			/* (a frame's cost, in sixteenths of a blank: one for frames
+			 * whose view moves -- the whole view copied -- one for those
+			 * where it doesn't, a few sprites put right. One reckoning
+			 * for both took some frames to catch up as he started to
+			 * run: those frames timed for a blank they missed, drawn
+			 * where things were a moment before -- sluggish) */
+			static long cost_mv = 32, cost_st = 16;
+			int mv;
 
 			/* (the desktop's events: every fourth frame -- a system
 			 * call or more each look; the keys come straight) */
@@ -1889,7 +1899,8 @@ int main(void)
 			 * is that moment's, between two steps: things move as
 			 * smoothly as time does, at whatever rate frames come */
 			vb = vbl_count();
-			show = vb + ((cost16 + 8) >> 4);	/* (the nearest blank: none waited for) */
+			mv = ((cam_fx >> 4) & ~3) != pcx[back] || ((cam_fy >> 4) & ~1) != pcy[back] || cam_fx != ocam_fx;
+			show = vb + (((mv ? cost_mv : cost_st) + 8) >> 4);	/* (the nearest blank: none waited for) */
 			if ((long)(show - (flip_vbl + 2)) < 0)
 				show = flip_vbl + 2;
 			t = vbl_ms(show);
@@ -1920,9 +1931,14 @@ int main(void)
 				last = vbl_now();
 				continue;
 			}
-			cost16 += ((long)(draw(t, t < last ? 0 : (int)((t - last) * 13) >> 4, show) - vb) * 16 - cost16) >> 2;
-			if (cost16 < 16)
-				cost16 = 16;
+			{
+				long c = (long)(draw(t, t < last ? 0 : (int)((t - last) * 13) >> 4, show) - vb) * 16;
+				long *e = draw_moved ? &cost_mv : &cost_st;
+
+				*e += (c - *e) >> 2;
+				if (*e < 16)
+					*e = 16;
+			}
 		}
 	}
 }

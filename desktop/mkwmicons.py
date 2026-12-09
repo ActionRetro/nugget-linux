@@ -431,6 +431,102 @@ def paint():
     return ic
 
 
+# ---- the games' icons, from their own art (userland/nugapp's headers) ----
+
+NUG = os.path.join(HERE, "..", "userland", "nugapp")
+
+
+def c_numbers(path, name):
+    """the numbers in the C array called name, in order"""
+    import re
+    src = open(os.path.join(NUG, path)).read()
+    i = src.index(name + "[")
+    body = src[src.index("{", i):src.index("};", i)]
+    return [int(v, 0) for v in re.findall(r"0x[0-9a-fA-F]+|\b\d+\b", body)]
+
+
+def c_frame(path, table, frame):
+    """a frame table's row for frame (its comment's name): its numbers"""
+    import re
+    src = open(os.path.join(NUG, path)).read()
+    i = src.index(table + "[")
+    m = re.search(r"\{([^}]*)\},\s*/\* %s \*/" % frame, src[i:])
+    return [int(v) for v in m.group(1).split(",")]
+
+
+DITHER = [lambda x, y: 0, lambda x, y: (x & 1) == 0 and (y & 1) == 0,
+          lambda x, y: (x + y) & 1 == 0, lambda x, y: 1]
+
+
+def actionguy():
+    # Super Action Guy: the guy himself, standing (his tile, twice its size)
+    ic = Icon()
+    t = c_numbers("agart.h", "tiles")
+    for r in range(16):
+        w = t[260 * 16 + r]
+        for c in range(16):
+            if w >> (15 - c) & 1:
+                ic.fill(2 * c, 2 * r, 2 * c + 1, 2 * r + 1)
+    return ic
+
+
+def moof():
+    # Legend of Moof: Moof, the famous dog wizard (his picture, twice its size)
+    ic = Icon()
+    names = open(os.path.join(NUG, "moof_art.h")).read()
+    ox, oy, w, h, off = c_frame("moof_art.h", "qa_frame", "MOOF")
+    pix = c_numbers("moof_art.h", "qa_pix")
+    bw, mw = (w + 3) // 4, (w + 7) // 8
+    x0, y0 = (32 - 2 * w) // 2, (32 - 2 * h) // 2
+    for y in range(h):
+        for x in range(w):
+            m = pix[off + h * bw + y * mw + x // 8] >> (7 - x % 8) & 1
+            sh = pix[off + y * bw + x // 4] >> (2 * (3 - x % 4)) & 3
+            if not m:
+                continue
+            for dy in (0, 1):
+                for dx in (0, 1):
+                    X, Y = x0 + 2 * x + dx, y0 + 2 * y + dy
+                    ic.set(X, Y, 1 if DITHER[sh](X, Y) else 0)
+    return ic
+
+
+def borrowcar():
+    # Great Borrow Car 6: the police car (on loan), from above, at an angle
+    ic = Icon()
+    ox, oy, w, h, off = c_frame("gbc_art.h", "gbc_frame", "CAR1_2")
+    pix = c_numbers("gbc_art.h", "gbc_pix")
+    wb = (w + 7) // 8
+    x0, y0 = (32 - w) // 2, (32 - h) // 2
+    for y in range(h):
+        for x in range(w):
+            v = pix[off + y * wb + x // 8] >> (7 - x % 8) & 1
+            m = pix[off + (h + y) * wb + x // 8] >> (7 - x % 8) & 1
+            if m:
+                ic.set(x0 + x, y0 + y, v)
+    return ic
+
+
+def timeguy():
+    # Time Guy 3D: down a corridor (its walls in perspective), the pistol
+    ic = Icon()
+    ic.rect(0, 2, 31, 29)                       # the view
+    ic.rect(11, 10, 20, 19)                     # the corridor's far end
+    ic.line(0, 2, 11, 10); ic.line(31, 2, 20, 10)
+    ic.line(0, 29, 11, 19); ic.line(31, 29, 20, 19)
+    for y in range(20, 29):                     # the floor: gray
+        for x in range(1, 31):
+            if (x + y) & 1 and x >= 11 - (y - 19) * 11 // 10 and x <= 20 + (y - 19) * 11 // 10:
+                ic.set(x, y)
+    ic.fill(12, 17, 19, 28, 0)                  # (the pistol's ground: white round it)
+    ic.fill(15, 18, 16, 23)                     # the pistol: its barrel, its sight
+    ic.set(15, 17, 0)
+    ic.fill(13, 23, 18, 28)                     # its body and grip
+    ic.fill(14, 25, 17, 26, 0)                  # (a glint on it)
+    ic.hline(13, 18, 25)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -569,6 +665,7 @@ ICONS = [
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
+    ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
 ]
 
 
@@ -584,6 +681,8 @@ NAMES = [
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
     ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
+    ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
+    ("great borrow car 6", "BORROWCAR"),
 ]
 
 

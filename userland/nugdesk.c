@@ -5685,12 +5685,44 @@ static void view_do(int action, int arg)
 
 static int folder_serial;
 
+/*
+ * A folder's window sized to what's in it, as it opens: as many columns as
+ * icons, 2 to 5, and as many rows as they take, 3 and a half at most (the
+ * half row: there's more, scrolled to).
+ */
+static void folder_fit(struct win *w)
+{
+	struct folder *f = w->data;
+	int n = f->n, c = n <= 2 ? 2 : n < 5 ? n : 5, rows = n ? (n + c - 1) / c : 1, h = rows * CELLH;
+
+	if (h > 7 * CELLH / 2)
+		h = 7 * CELLH / 2;
+	w->w = c * CELLW + SBW;
+	w->h = h + 4;
+}
+
+/* (a Mac disk's folder: its window shown once its listing's come, the
+ * right size at once -- not shown empty, then sized again) */
+#define NPEND	4
+static struct win *pend_win[NPEND];
+
+static void folder_show(struct win *w)
+{
+	folder_fit(w);
+	place(w);
+	win_add(w);
+}
+
 static void folder_open(int vol, const char *path, const char *name)
 {
 	struct win *w;
 	struct folder *f;
 	int i;
 
+	for (i = 0; i < NPEND; i++)		/* (asked for already, its listing to come) */
+		if (pend_win[i] && ((struct folder *)pend_win[i]->data)->vol == vol &&
+		    !strcmp(((struct folder *)pend_win[i]->data)->path, path))
+			return;
 	for (i = 0; i < nwins; i++)		/* already open: to the front */
 		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->vol == vol &&
 		    !strcmp(((struct folder *)wins[i]->data)->path, path)) {
@@ -5722,8 +5754,13 @@ static void folder_open(int vol, const char *path, const char *name)
 		w->icon = dicons[vol].icon;
 	w->minw = CELLW + SBW;
 	w->minh = 3 * SBW + 8;
-	place(w);
-	win_add(w);
+	if (f->loading)				/* (a Mac disk's: when its listing's come) */
+		for (i = 0; i < NPEND; i++)
+			if (!pend_win[i]) {
+				pend_win[i] = w;
+				return;
+			}
+	folder_show(w);
 }
 
 /* a folder window, by its serial number (it may have gone meanwhile) */
@@ -5734,6 +5771,9 @@ static struct win *folder_by_serial(int serial)
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->ops == &folder_ops && ((struct folder *)wins[i]->data)->serial == serial)
 			return wins[i];
+	for (i = 0; i < NPEND; i++)
+		if (pend_win[i] && ((struct folder *)pend_win[i]->data)->serial == serial)
+			return pend_win[i];
 	return NULL;
 }
 
@@ -6281,6 +6321,16 @@ static void listed(const char *a, int serial)
 	}
 	f->loading = 0;
 	sort_items(f);
+	{
+		int i;
+
+		for (i = 0; i < NPEND; i++)	/* (its window waited for this: shown now) */
+			if (pend_win[i] == w) {
+				pend_win[i] = NULL;
+				folder_show(w);
+				return;
+			}
+	}
 	clamp_scroll(w);
 	win_redraw(w);
 }
