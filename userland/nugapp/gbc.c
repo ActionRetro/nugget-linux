@@ -1346,7 +1346,7 @@ static void demo_keys(long t)
 	if (in_car < 0) {
 		static long last;
 
-		if (t - last > 3000) {
+		if (t - last > 300) {	/* (often: the test the same each run) */
 			last = t;
 			borrow_or_leave();
 		}

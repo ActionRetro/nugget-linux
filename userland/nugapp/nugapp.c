@@ -437,6 +437,8 @@ static void msg(int op, int win, const short *f, int nf, const void *data, int l
 	nout += total;
 }
 
+static void game_mode(int on);
+
 static int field(const unsigned char *m, int i)
 {
 	return (short)(m[4 + 2 * i] << 8 | m[5 + 2 * i]);
@@ -582,6 +584,8 @@ static int parse(struct nug_event *e)
 		break;
 	case NE_FULL:			/* (nug_fullscreen's: late, or given back) */
 		e->type = -1;
+		if (!field(in, 0))
+			game_mode(0);
 		break;
 	case NE_CAPTURE:
 		e->type = -1;			/* (the SDK's own) */
@@ -824,6 +828,26 @@ void nug_capture(int win, int on)
 int nug_captured(int win) { return win && cap_win == win; }
 
 /*
+ * Game mode, while the screen's ours: the system's tick half as often
+ * (macplusfb's MACPLUSFB_GAME) -- some 5% more of the machine for the app.
+ * Over when it's given back, or the app's gone (the kernel's, as the
+ * screen's file closes).
+ */
+#define MACPLUSFB_GAME	_IOW('F', 0x94, int)
+static int game_fd = -1;
+
+static void game_mode(int on)
+{
+	if (on && game_fd < 0 && (game_fd = open("/dev/fb0", O_RDWR | O_CLOEXEC)) >= 0)
+		ioctl(game_fd, MACPLUSFB_GAME, 1);
+	else if (!on && game_fd >= 0) {
+		ioctl(game_fd, MACPLUSFB_GAME, 0);
+		close(game_fd);
+		game_fd = -1;
+	}
+}
+
+/*
  * The whole screen, the app's (on), or given back: 1 if it's ours now. It
  * waits for the desktop's answer (NE_FULL), the events before it kept.
  */
@@ -833,8 +857,10 @@ int nug_fullscreen(int on)
 
 	msg(NP_FULL, 0, f, 1, NULL, 0);
 	nug_show();
-	if (!on)
+	if (!on) {
+		game_mode(0);
 		return 0;
+	}
 	for (;;) {
 		int p = 0, n;
 
@@ -852,6 +878,7 @@ int nug_fullscreen(int on)
 
 				memmove(in + p, in + p + len, nin - p - len);
 				nin -= len;
+				game_mode(r);
 				return r;
 			}
 			p += len;

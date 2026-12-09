@@ -4190,10 +4190,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..fc06ce970
+index 000000000..129bc2b66
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,560 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4228,7 +4228,32 @@ index 000000000..fc06ce970
 +/* VIA timer 1 in free-running mode gives the system tick. */
 +#define VIA_T1_LATCH	(VIA_CLOCK_HZ / HZ - 2)
 +#define VIA_T1_PERIOD	(VIA_T1_LATCH + 2)
++#define T1_LATCH_OF(n)	((n) * VIA_T1_PERIOD - 2)	/* (n ticks a period) */
 +static unsigned int macplus_ticks_lost;
++
++/*
++ * Game mode (macplus_game_mode: macplusfb's, while a game has the whole
++ * screen): the timer's period two ticks, not one -- its interrupt, a
++ * tick's worth of timekeeping and scheduling (some 11% of the machine at
++ * 25 a second), half as often. The latch is changed in the tick's
++ * interrupt; the period then running was loaded already, so the new one
++ * starts the period after: t1_cur, the ticks the running period stands
++ * for; t1_latched, the latch's (the next period's); t1_want, asked for.
++ */
++static u8 t1_cur = 1, t1_latched = 1, t1_want = 1;
++
++void macplus_game_mode(int on)
++{
++	t1_want = on ? 2 : 1;
++}
++
++/* (the running period's time so far, its latch lat) */
++static unsigned int t1_elapsed_of(unsigned int lat)
++{
++	unsigned int left = VIA_T1CH << 8;
++
++	return left <= lat ? lat - left : 0;
++}
 +
 +/*
 + * Ticks that went by while interrupts were masked for longer than a tick
@@ -4237,9 +4262,7 @@ index 000000000..fc06ce970
 + */
 +static unsigned int macplus_t1_elapsed(void)
 +{
-+	unsigned int left = VIA_T1CH << 8;
-+
-+	return left <= VIA_T1_LATCH ? VIA_T1_LATCH - left : 0;
++	return t1_elapsed_of(T1_LATCH_OF(t1_cur));
 +}
 +
 +/* a clock for measuring: VIA ticks (1.28 us each) since boot, give or take
@@ -4264,8 +4287,12 @@ index 000000000..fc06ce970
 +	unsigned long j = jiffies + macplus_ticks_lost;
 +	unsigned int e = macplus_t1_elapsed();
 +
-+	if ((VIA_IFR & VIA_INT_T1) && e < VIA_T1_PERIOD / 2)
-+		j++;
++	/* (a wrap not yet handled: the period that ended counted, and the
++	 * time into the one the counter's reloaded for) */
++	if ((VIA_IFR & VIA_INT_T1) && e < T1_LATCH_OF(t1_cur) / 2) {
++		j += t1_cur;
++		e = t1_elapsed_of(T1_LATCH_OF(t1_latched));
++	}
 +	return j * VIA_T1_PERIOD + e;
 +}
 +#endif
@@ -4282,11 +4309,12 @@ index 000000000..fc06ce970
 + */
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks)
 +{
++	long per = T1_LATCH_OF(t1_cur) + 2;
 +	long span = (long)mark + via_ticks - macplus_t1_elapsed();
-+	long wraps = (span + VIA_T1_PERIOD / 2) / VIA_T1_PERIOD;
++	long wraps = (span + per / 2) / per;
 +
 +	if (wraps > 1)
-+		macplus_ticks_lost += wraps - 1;
++		macplus_ticks_lost += (wraps - 1) * t1_cur;
 +}
 +
 +/* what's called at each vertical blank: both network adapters' polls, if
@@ -4340,8 +4368,14 @@ index 000000000..fc06ce970
 +		macplus_sound_tick();		/* (the blank's sound, if it's near) */
 +#endif
 +		(void)VIA_T1CL;			/* reading T1C-L clears the flag */
-+		legacy_timer_tick(1 + macplus_ticks_lost);
++		legacy_timer_tick(t1_cur + macplus_ticks_lost);
 +		macplus_ticks_lost = 0;
++		t1_cur = t1_latched;		/* (what the counter's just been loaded with) */
++		if (t1_want != t1_latched) {	/* (game mode, or not: from the period after) */
++			t1_latched = t1_want;
++			VIA_T1LL = T1_LATCH_OF(t1_latched) & 0xff;
++			VIA_T1LH = (T1_LATCH_OF(t1_latched) >> 8) & 0xff;
++		}
 +	}
 +	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
 +		macplus_kbd_interrupt();	/* SR access clears the flag */
@@ -9346,10 +9380,10 @@ index 000000000..cd39b889e
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..fd2220649
+index 000000000..b0769df25
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,317 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -9537,18 +9571,19 @@ index 000000000..fd2220649
 +		kcur.y = clamp((int)v, (int)kcur.miny, (int)kcur.maxy);
 +	}
 +
-+	if (KCURSOR && kcur.on) {
++	if (KCURSOR && kcur.on)
++		kcursor_vbl(dx, dy);
++	dx += vdx;
++	dy += vdy;
++	{
 +		static s16 held_dx, held_dy;
 +		static u8 held;
-+
-+		kcursor_vbl(dx, dy);
-+		dx += vdx;
-+		dy += vdy;
 +		/*
-+		 * The cursor's moved already: tell the server about motion (a
-+		 * wakeup, five system calls) only every 4th frame, unless the
-+		 * button's down (a drag) or changing; and when it stops, so the
-+		 * server knows where it came to rest.
++		 * The cursor's moved already (or there's none: a game has the
++		 * screen): tell the server about motion (a wakeup, five system
++		 * calls) only every 4th frame, unless the button's down (a drag)
++		 * or changing; and when it stops, so the server knows where it
++		 * came to rest.
 +		 */
 +		bool moving = dx || dy;
 +
@@ -9561,9 +9596,6 @@ index 000000000..fd2220649
 +		}
 +		held = 0;
 +		held_dx = held_dy = 0;
-+	} else {
-+		dx += vdx;
-+		dy += vdy;
 +	}
 +	if (!dx && !dy && down == mouse_down)
 +		return;
@@ -11378,10 +11410,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..62b38385d
+index 000000000..83b90023e
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,146 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -11510,6 +11542,7 @@ index 000000000..62b38385d
 +void macplus_sound_tick(void);		/* (and more of them, from the timer tick) */
 +u32 macplus_via_clock(void);		/* VIA ticks, in the VIA's interrupt */
 +void macplus_vbl_del(void (*f)(void));
++void macplus_game_mode(int on);		/* config.c: the tick half as often, or not */
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
@@ -13708,10 +13741,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..fb82f7c02
+index 000000000..64a2358e6
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,378 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -13744,6 +13777,7 @@ index 000000000..fb82f7c02
 +#ifndef CONFIG_LISA
 +#include <linux/uaccess.h>
 +#include <linux/wait.h>
++#include <linux/sched.h>
 +
 +/*
 + * The Plus's two screens, for a game's page flipping: the main buffer (this
@@ -13762,6 +13796,14 @@ index 000000000..fb82f7c02
 +#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)	/* the blanks so far */
 +#define MACPLUSFB_ALT		_IOR('F', 0x92, unsigned long)	/* the alternate's address */
 +#define MACPLUSFB_WAITVBL	_IOW('F', 0x93, unsigned long)	/* a blank after that count */
++/*
++ * Game mode: the system's tick half as often while a game has the whole
++ * screen (macplus_game_mode, config.c) -- asked for by the SDK's
++ * nug_fullscreen, and over when the process that asked closes the screen
++ * (it's done, or it died).
++ */
++#define MACPLUSFB_GAME		_IOW('F', 0x94, int)		/* 1 on, 0 off */
++static pid_t game_tgid;
 +extern unsigned long macplus_vbls;
 +extern struct wait_queue_head macplus_vbl_wq;
 +
@@ -13788,6 +13830,10 @@ index 000000000..fb82f7c02
 +		return n & 0x7fffffff;	/* (shown from the blank after this one) */
 +	case MACPLUSFB_VBLS:
 +		return put_user(n, (unsigned long __user *)arg);
++	case MACPLUSFB_GAME:
++		game_tgid = arg ? current->tgid : 0;
++		macplus_game_mode(arg != 0);
++		return 0;
 +	case MACPLUSFB_ALT:
 +		return put_user((unsigned long)MACPLUS_ALT_SCREEN, (unsigned long __user *)arg);
 +	}
@@ -13983,6 +14029,17 @@ index 000000000..fb82f7c02
 +}
 +#endif
 +
++#ifndef CONFIG_LISA
++static int macplusfb_release(struct fb_info *info, int user)
++{
++	if (user && game_tgid && game_tgid == current->tgid) {
++		game_tgid = 0;
++		macplus_game_mode(0);
++	}
++	return 0;
++}
++#endif
++
 +static const struct fb_ops macplusfb_ops = {
 +	.owner		= THIS_MODULE,
 +	__FB_DEFAULT_SYSMEM_OPS_RDWR,
@@ -13996,6 +14053,7 @@ index 000000000..fb82f7c02
 +	.fb_mmap	= macplusfb_mmap,
 +#ifndef CONFIG_LISA
 +	.fb_ioctl	= macplusfb_ioctl,
++	.fb_release	= macplusfb_release,
 +#endif
 +};
 +
@@ -15047,6 +15105,25 @@ index 9076483c9..83f23e609 100644
 +#endif
  
  #endif /* __VDSO_UNALIGNED_H */
+diff --git a/kernel/irq/handle.c b/kernel/irq/handle.c
+index b7d528218..8aa7f8d3b 100644
+--- a/kernel/irq/handle.c
++++ b/kernel/irq/handle.c
+@@ -245,7 +245,13 @@ irqreturn_t handle_irq_event_percpu(struct irq_desc *desc)
+ 
+ 	retval = __handle_irq_event_percpu(desc);
+ 
+-	add_interrupt_randomness(desc->irq_data.irq);
++	/*
++	 * The Mac Plus and the Lisa: each interrupt's mixing (and its work,
++	 * queued every 64) only till the generator's seeded -- after that it
++	 * was some 1% of a 68000, for entropy nothing there needs more of.
++	 */
++	if (!(IS_ENABLED(CONFIG_MACPLUS) || IS_ENABLED(CONFIG_LISA)) || !rng_is_initialized())
++		add_interrupt_randomness(desc->irq_data.irq);
+ 
+ 	if (!irq_settings_no_debug(desc))
+ 		note_interrupt(desc, retval);
 diff --git a/kernel/kthread.c b/kernel/kthread.c
 index a3f95c904..ce82e0613 100644
 --- a/kernel/kthread.c
