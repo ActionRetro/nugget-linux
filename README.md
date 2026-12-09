@@ -127,6 +127,13 @@ repository, so a build from this source leaves it out.
 
 See [desktop/README.md](desktop/README.md) for how the desktop works.
 
+## Writing your own apps
+
+The desktop has an SDK. [sdk/README.md](sdk/README.md) is the guide: setting
+up, a first app, how the desktop and the 68000 shape what you write, and
+full-screen games. `sdk/build.sh` builds an app, and `sdk/mkdisk.py` puts
+it on a floppy image.
+
 ## Building
 
 The build runs in Docker. On macOS the Linux kernel tree needs a
@@ -173,6 +180,7 @@ case-sensitive volume.
 | `hfs/` | Mac disk support (libhfs) and Floppy Saver |
 | `docker/` | The build image and toolchain |
 | `mame/` | Emulator tests and profiling scripts |
+| `sdk/` | For writing your own apps and games: the developer guide, build and disk scripts, templates |
 | `asante/` | Notes from working out the Asante EN/SC's protocol |
 | `slip/` | A SLIP gateway for testing networking |
 

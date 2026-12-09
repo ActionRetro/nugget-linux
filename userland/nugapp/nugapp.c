@@ -41,7 +41,13 @@ static unsigned char *scr;		/* (mapped at the first lease) */
  * only as fast as the desktop's messages came: over Solitaire it lagged,
  * its bottom half behind its top at the window's edge.)
  */
+/* (the kernel's cursor, shared with it: the SDK image's copy, or the
+ * project's kernel source) */
+#if __has_include("macplus_cursor.h")
+#include "macplus_cursor.h"
+#else
 #include "../../src/linux/arch/m68k/include/asm/macplus_cursor.h"
+#endif
 static struct macplus_cursor *skc;
 static int skc_held;
 static int scr_stride;

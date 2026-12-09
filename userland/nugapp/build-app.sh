@@ -37,9 +37,12 @@ if ${CROSS}objdump -d "$OUT.gdb" |
   rm -f "$OUT" "$OUT.gdb"
   exit 1
 fi
-# (its symbols kept, for the profiler: mame/profsum.py)
+# (its symbols kept, for the profiler: mame/profsum.py -- or beside it,
+# KEEP_SYMS set: sdk/build.sh's)
 if [ -d /floppy/build ]; then
   mkdir -p /floppy/build/syms && mv -f "$OUT.gdb" "/floppy/build/syms/$(basename "$OUT").gdb"
+elif [ -n "$KEEP_SYMS" ]; then
+  :
 else
   rm -f "$OUT.gdb"
 fi
