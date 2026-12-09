@@ -754,6 +754,12 @@ static void guy_step(void)
 		nug_play("T400 V6 C5/32 G5/32 C6/32 G6/16");
 	}
 hits:
+	if (demo && PX(by) + BH > 17 * 16 && bvy > 0) {	/* (the test's demo: no pits -- level 1's
+						 * ground's height, all the way: it only scrolls) */
+		by = (17 * 16 - BH) << 4;
+		bvy = 0;
+		on_ground = 1;
+	}
 	if (PX(by) > VROWS * 16 + 8) {		/* (fell) */
 		die();
 		return;
@@ -841,7 +847,7 @@ static void mob_hits(void)
 {
 	int i, ax0 = PX(bx), ay0 = PX(by), ax1 = ax0 + BW, ay1 = ay0 + BH;
 
-	if (dying || won_t)
+	if (dying || won_t || demo)	/* (the test's demo: through them -- it only scrolls) */
 		return;
 	for (i = 0; i < nmob; i++) {
 		struct mob *m = &mob[i];
@@ -1034,46 +1040,178 @@ static void restore(unsigned char *p, int x0, int x1, int y0, int y1)
 	}
 }
 
-/* the view's rows from the ring: agcopy.S's */
+/*
+ * Page p's view from the ring -- but only where there's something to draw:
+ * the screen in cells of 32 by 32 (a tile's size), and of a cell only its
+ * rows with white in them, now or when the page was last drawn; the rest is
+ * black on the page already and stays so. (Mostly sky: on the Plus the
+ * screen's bytes are slow to write, shared with the video. Copying every
+ * row of a cell with anything in it -- and working out which, row by row
+ * -- was most of a scrolling frame.)
+ */
+#define NCY	(PFH / 32)
+
+/*
+ * Each page's cells as last drawn: the rows of each (lo to hi, a tile's
+ * rows, hi past the last) with white in them, for the view as it was then
+ * (span_camy: its camy, or -1, drawn whole next). A cell's rows to draw
+ * now: those with white now, and those that had it -- both from the ring
+ * (black where there's nothing): the old white cleared, the new drawn, in
+ * one copy. Most of the screen is black sky, most of a platform's or a
+ * coin's tile black too: only those rows are copied, not every row of a
+ * cell with anything in it.
+ */
+static unsigned char span_lo[2][NCY + 1][16], span_hi[2][NCY + 1][16];
+static int span_camy[2] = { -1, -1 };
+static unsigned char row_lo[256], row_hi[256];	/* (a byte's lowest bit set, and past
+						 * its highest: 0..8) */
+
+static void rows_init(void)
+{
+	int v, b;
+
+	for (v = 1; v < 256; v++) {
+		for (b = 0; !(v >> b & 1); b++)
+			;
+		row_lo[v] = b;
+		for (b = 7; !(v >> b & 1); b--)
+			;
+		row_hi[v] = b + 1;
+	}
+}
+
+/* (a cell's n ring rows from s to the page at d: each twice, 4 bytes) */
+static void cell_copy(unsigned char *d, const unsigned char *s, int n)
+{
+	for (; n > 0; n--, d += 128, s += RS) {
+		unsigned long v = *(const unsigned long *)s;
+
+		*(unsigned long *)d = v;
+		*(unsigned long *)(d + 64) = v;
+	}
+}
+
+/* the view's rows from the ring, whole: agcopy.S's */
 void ag_rows(unsigned char *d, const unsigned char *s, long sb, long n, const unsigned short *nmr,
 	     long tr, unsigned short *pm, long all);
 
 /*
- * Page p's view from the ring -- but only where there's something to draw:
- * the screen in cells of 32 by 32 (a tile's size), a cell copied only if
- * it has a tile in it now or the page had one there before; else it's
- * black on the page already and stays so. (Mostly sky: on the Plus the
- * screen's bytes are slow to write, shared with the video.) pmap: each
- * page's cells with tiles, as last drawn -- each pair of its rows (the
- * cells' rows move as the view does).
+ * The view's copy in two: worked out (view_plan: which cells' rows, from
+ * where) before the page is free -- while the last flip's blank is
+ * waited for -- and done (view_do) once it is: the wait's time not lost.
  */
-#define NCY	(PFH / 32)
-static unsigned short pmap[2][PFH / 2];
+static struct vop {
+	unsigned short d;		/* (the page's byte, from PF) */
+	unsigned char rows;		/* (ring rows) */
+	unsigned char whole;		/* 1: rows whole (ag_rows), from s's row */
+	const unsigned char *s;		/* (the ring's: a cell's 4 bytes, or a row's start) */
+	unsigned char tr;		/* (whole: the ring row) */
+} vops[(NCY + 1) * 16];
+static int nvop, vop_clear, vop_sb0;
 
-static void view_copy(unsigned char *p, int all)
+static void view_plan(int all)
 {
 	int odd = (camx / 8) & 1, sb0 = (camx / 8 - odd) % RB, k = back, cy, cx;
-	int c0 = camx >> 5, sub = (camx & 31) != 0;
+	int c0 = camx >> 5, sub = (camx & 31) != 0, ty0 = camy >> 5, off = camy & 31;
+	int lim = lw - c0;			/* (the cells past the level's end: none) */
 	const unsigned char *r = camx & 4 ? (odd ? ring5 : ring4) : odd ? ring1 : ring;
 
-	for (cy = 0; cy <= NCY; cy++) {		/* (camy not on a tile: a part band more) */
-		int sy0 = cy * 32 - (camy & 31), ty = (camy + (sy0 < 0 ? 0 : sy0)) >> 5;
-		int y0 = sy0 < 0 ? 0 : sy0, y1 = sy0 + 32 > PFH ? PFH : sy0 + 32;
-		unsigned short nmr[16];		/* (each of the tiles' rows: its cells with white) */
-		if (y0 >= y1)
-			continue;
-		memset(nmr, 0, sizeof(nmr));
-		for (cx = 0; ty < VROWS && cx < 16; cx++) {	/* (its tiles: 1 or 2 across) */
-			int tx = c0 + cx, b;
-			unsigned short m = (tx < lw ? lvm[ty][tx] : 0) | (sub && tx + 1 < lw ? lvm[ty][tx + 1] : 0);
-
-			for (b = 0; m; b++, m >>= 1)
-				if (m & 1)
-					nmr[b] |= 1 << cx;
-		}
-		ag_rows(p + PF + y0 * 64, r + ((camy + y0) >> 1) * RS, sb0, (y1 - y0) >> 1, nmr,
-			(camy + y0) >> 1, &pmap[k][y0 >> 1], all);
+	nvop = 0;
+	vop_sb0 = sb0;
+	/* the view up or down since this page was drawn (or drawn whole): its
+	 * cells' rows all moved -- the page made black, the white drawn on it
+	 * (black filled at once: far quicker than copied a row at a time) */
+	vop_clear = all || span_camy[k] != camy;
+	if (vop_clear) {
+		memset(span_hi[k], 0, sizeof(span_hi[k]));
+		span_camy[k] = camy;
 	}
+	for (cy = 0; cy <= NCY; cy++) {
+		int sy0 = cy * 32 - off, ty = ty0 + cy, vlo = sy0 < 0 ? -sy0 / 2 : 0;
+		int vhi = (PFH - sy0) / 2 > 16 ? 16 : (PFH - sy0) / 2, n = 0, lo_all = 16, hi_all = 0;
+		unsigned char *pl = span_lo[k][cy], *ph = span_hi[k][cy];
+		const unsigned short *lv = ty < VROWS ? &lvm[ty][c0] : NULL;
+		unsigned char cl[16], lo[16], hi[16];
+
+		if (vlo >= vhi)
+			continue;
+		for (cx = 0; cx < 16; cx++) {
+			unsigned short m = 0;
+			int a, b, nlo = 0, nhi = 0;
+
+			if (lv && cx < lim) {
+				m = lv[cx];
+				if (sub && cx + 1 < lim)
+					m |= lv[cx + 1];
+			}
+			if (!m && !ph[cx])
+				continue;	/* (sky, and sky before: most of them) */
+			if (m) {
+				nlo = m & 0xff ? row_lo[m & 0xff] : 8 + row_lo[m >> 8];
+				nhi = m >> 8 ? 8 + row_hi[m >> 8] : row_hi[m & 0xff];
+			}
+			a = pl[cx], b = ph[cx];
+			if (a >= b)
+				a = nlo, b = nhi;
+			else if (nlo < nhi) {
+				a = a < nlo ? a : nlo;
+				b = b > nhi ? b : nhi;
+			}
+			pl[cx] = nlo, ph[cx] = nhi;
+			a = a < vlo ? vlo : a;
+			b = b > vhi ? vhi : b;
+			if (a < b) {
+				cl[n] = cx, lo[n] = a, hi[n] = b, n++;
+				lo_all = a < lo_all ? a : lo_all;
+				hi_all = b > hi_all ? b : hi_all;
+			}
+		}
+		if (!n)
+			continue;
+		if (n >= 10) {			/* (most of the band: its rows whole, movem) */
+			struct vop *o = &vops[nvop++];
+
+			o->d = (sy0 + 2 * lo_all) * 64;
+			o->s = r + (unsigned short)(ty * 16 + lo_all) * (unsigned short)RS;
+			o->rows = hi_all - lo_all;
+			o->tr = ty * 16 + lo_all;
+			o->whole = 1;
+			continue;
+		}
+		{
+			const unsigned char *src = r + (unsigned short)(ty * 16) * (unsigned short)RS;
+			int i;
+
+			for (i = 0; i < n; i++) {
+				struct vop *o = &vops[nvop++];
+				int sb = sb0 + 4 * cl[i];
+
+				if (sb >= RB)
+					sb -= RB;	/* (a long across the ring's end: its first 4 again after it) */
+				o->d = (sy0 + 2 * lo[i]) * 64 + 4 * cl[i];
+				o->s = src + (unsigned short)lo[i] * (unsigned short)RS + sb;
+				o->rows = hi[i] - lo[i];
+				o->whole = 0;
+			}
+		}
+	}
+}
+
+static void view_do(unsigned char *p)
+{
+	static const unsigned short ones[16] = {
+		0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff,
+		0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff };
+	static unsigned short pm_none[16];
+	const struct vop *o = vops, *e = vops + nvop;
+
+	if (vop_clear)
+		memset(p + PF, 0xff, PFH * 64);
+	for (; o < e; o++)
+		if (o->whole)
+			ag_rows(p + PF + o->d, o->s, vop_sb0, o->rows, ones, o->tr, pm_none, 1);
+		else
+			cell_copy(p + PF + o->d, o->s, o->rows);
 }
 
 /* (text in the fixed font, white, on page p at x, y) */
@@ -1277,10 +1415,14 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 
 	camx = (between(ocam_fx, cam_fx, a) >> 4) & ~3;
 	camy = (between(ocam_fy, cam_fy, a) >> 4) & ~1;
+	int moved = pfull[k] || camx != pcx[k] || camy != pcy[k];
+
 	ring_need(0);
+	if (moved)			/* (worked out while the page's still shown) */
+		view_plan(pfull[k]);
 	page_wait();
-	if (pfull[k] || camx != pcx[k] || camy != pcy[k]) {	/* (the view moved) */
-		view_copy(p, pfull[k]);
+	if (moved) {			/* (the view moved) */
+		view_do(p);
 		pfull[k] = 0;
 		pcx[k] = camx;
 		pcy[k] = camy;
@@ -1536,6 +1678,7 @@ int main(void)
 		 "F: the frames a second, shown or not.\n"
 		 "Escape: the menu. Command-Q: quit.");
 	win = nug_window(320, 60, NUG_REDRAWS | NUG_DIRECT | NUG_NOPOINTER, "Super Action Guy");
+	rows_init();
 	for (r = 0; r < 256; r++) {		/* (each bit twice: the 2x drawing's) */
 		int b;
 
