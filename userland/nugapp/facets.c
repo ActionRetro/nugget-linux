@@ -12,14 +12,19 @@
  *
  * Black and white: seven gems, told apart by their shape and their fill
  * (solid, gray, outline), made from their shapes at the start for the
- * screen's pixels (the Lisa's are tall). Drawn on the screen itself when
- * the desktop lets it (NUG_DIRECT), else through it, a step at a time
- * (nug_sync).
+ * screen's pixels (the Lisa's are tall). The board's made in a picture of
+ * its own and copied to the window whole (nothing blinks), on the screen
+ * itself when the desktop lets it (NUG_DIRECT), else through it. Gems
+ * slide, shrink and fall a pixel at a time, timed by the screen's blanks
+ * (the Plus) or the clock (the Lisa), a frame each blank; through the
+ * desktop, a frame each time it's drawn (nug_sync).
  */
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 
 #define N	8			/* the board, N by N */
@@ -31,7 +36,9 @@ static int win, fh, cw = 30, ch = 30, gw = 24, gh = 24, bx = 8, by = 8, px, pw =
 static int sel_r = -1, sel_c = -1, down_r = -1, down_c = -1, down_x, down_y, dragged;
 static long score, best;
 static int chain, quit_now, redraw, demo;
-static unsigned short gem_bits[KINDS][24][2];	/* [kind][row][2 words] */
+#define SIZES	4			/* full, 3/4, 1/2, 1/4 */
+static unsigned short gem_bits[SIZES][KINDS][24][2];	/* [size][kind][row][2 words] */
+static unsigned short gem_mask[SIZES][KINDS][24][2];
 
 #define BTN_H	20
 #define NEW_Y	8
@@ -59,34 +66,41 @@ static int in_shape(int k, long x, long y)
 /* each kind's fill: 0 solid, 1 gray inside a black edge, 2 an outline */
 static const unsigned char fills[KINDS] = { 0, 1, 2, 0, 1, 0, 0 };	/* (the cross: too thin to outline) */
 
+/* each at full size and smaller (a matched one shrinks away), centered in
+ * the full one's box; and its mask, its shape filled (drawn over another,
+ * as they slide past, it hides what's under it) */
 static void make_gems(void)
 {
 	static unsigned char in[24 + 4][24 + 4];	/* (two pixels round it: outside) */
-	int k, r, c;
+	int s, k, r, c;
 
-	for (k = 0; k < KINDS; k++) {
-		memset(in, 0, sizeof(in));
-		for (r = 0; r < gh; r++)
-			for (c = 0; c < gw; c++) {
-				long x = (2000L * c + 1000) / gw - 1000, y = (2000L * r + 1000) / gh - 1000;
+	for (s = 0; s < SIZES; s++) {
+		int sw = gw * (SIZES - s) / SIZES, sh = gh * (SIZES - s) / SIZES;
+		int ox = (gw - sw) / 2, oy = (gh - sh) / 2;
 
-				in[r + 2][c + 2] = in_shape(k, x, y);
-			}
-		for (r = 0; r < gh; r++) {
-			gem_bits[k][r][0] = gem_bits[k][r][1] = 0;
-			for (c = 0; c < gw; c++) {
-				int y = r + 2, x = c + 2, on = in[y][x];
-				int edge = !in[y - 1][x] || !in[y + 1][x] || !in[y][x - 1] || !in[y][x + 1];
+		for (k = 0; k < KINDS; k++) {
+			memset(in, 0, sizeof(in));
+			for (r = 0; r < sh; r++)
+				for (c = 0; c < sw; c++) {
+					long x = (2000L * c + 1000) / sw - 1000, y = (2000L * r + 1000) / sh - 1000;
 
-				if (!on)
-					continue;
-				if (fills[k] == 1)	/* (gray: every other pixel, the edge black) */
-					on = edge || ((r + c) & 1);
-				else if (fills[k] == 2)	/* (an outline, two pixels across) */
-					on = edge || !in[y - 2][x] || !in[y + 2][x] || !in[y][x - 2] || !in[y][x + 2];
-				if (on)
-					gem_bits[k][r][c >> 4] |= 0x8000 >> (c & 15);
-			}
+					in[r + 2][c + 2] = in_shape(k, x, y);
+				}
+			for (r = 0; r < sh; r++)
+				for (c = 0; c < sw; c++) {
+					int y = r + 2, x = c + 2, on = in[y][x], gx = c + ox;
+					int edge = !in[y - 1][x] || !in[y + 1][x] || !in[y][x - 1] || !in[y][x + 1];
+
+					if (!on)
+						continue;
+					gem_mask[s][k][r + oy][gx >> 4] |= 0x8000 >> (gx & 15);
+					if (fills[k] == 1)	/* (gray: every other pixel, the edge black) */
+						on = edge || ((r + c) & 1);
+					else if (fills[k] == 2)	/* (an outline, two pixels across) */
+						on = edge || !in[y - 2][x] || !in[y + 2][x] || !in[y][x - 2] || !in[y][x + 2];
+					if (on)
+						gem_bits[s][k][r + oy][gx >> 4] |= 0x8000 >> (gx & 15);
+				}
 		}
 	}
 }
@@ -175,32 +189,232 @@ static void text(int x, int y, const char *s, int color)
 	nug_text(win, x, y, NUG_SYSTEM, color, s, strlen(s));
 }
 
-static void cell_xy(int r, int c, int *x, int *y)
+/*
+ * The board's picture, made here and copied to the window whole: a cell
+ * drawn on the screen as a white fill and then its gem blinked, and a gem
+ * moved a pixel at a time would too. Its rows are the board's; its left
+ * edge, X0 in the window, where the screen's bytes start (the window's x
+ * plus X0 a multiple of 8), so a copy of it goes a row at a time, not a
+ * word at a time shifted.
+ */
+#define BWW	16			/* its row: 16 words (256 pixels) */
+static unsigned short pic[BWW * N * 30], tmp[BWW * N * 30];
+static int X0 = -1;
+
+/* x0, y0 to x1, y1 (past) of the picture: 0 white, 1 black, 2 inverted */
+static void pic_fill(int x0, int y0, int x1, int y1, int how)
 {
-	*x = bx + c * cw;
-	*y = by + r * ch;
+	int w, w0, w1, y;
+
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > BWW * 16)
+		x1 = BWW * 16;
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > N * ch)
+		y1 = N * ch;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
+	for (w = w0; w <= w1; w++) {
+		unsigned short m = 0xffff, *d = pic + (long)y0 * BWW + w;
+
+		if (w == w0)
+			m &= 0xffffu >> (x0 & 15);
+		if (w == w1)
+			m &= ~(0xffffu >> (((x1 - 1) & 15) + 1));
+		for (y = y0; y < y1; y++, d += BWW)
+			if (how == 0)
+				*d &= ~m;
+			else if (how == 1)
+				*d |= m;
+			else
+				*d ^= m;
+	}
+}
+
+static void pic_frame(int x0, int y0, int x1, int y1)
+{
+	pic_fill(x0, y0, x1, y0 + 1, 1);
+	pic_fill(x0, y1 - 1, x1, y1, 1);
+	pic_fill(x0, y0, x0 + 1, y1, 1);
+	pic_fill(x1 - 1, y0, x1, y1, 1);
+}
+
+/* gem k at size s, its box's corner at gx, gy of the picture, only its
+ * rows from y0 to y1 (past): what's under its shape hidden */
+static void put_gem(int s, int k, int gx, int gy, int y0, int y1)
+{
+	const unsigned short (*b)[2] = gem_bits[s][k], (*m)[2] = gem_mask[s][k];
+	int w = gx >> 4, sh = gx & 15, r;
+	unsigned short *d = pic + (long)gy * BWW + w;
+
+	if (y1 > N * ch)
+		y1 = N * ch;
+	for (r = 0; r < gh; r++, d += BWW) {
+		unsigned long v, mm;
+
+		if (gy + r < y0 || gy + r >= y1 || !m[r][0] && !m[r][1])
+			continue;
+		v = (unsigned long)b[r][0] << 16 | b[r][1];
+		mm = (unsigned long)m[r][0] << 16 | m[r][1];
+		d[0] = (d[0] & ~(unsigned short)(mm >> (16 + sh))) | (unsigned short)(v >> (16 + sh));
+		d[1] = (d[1] & ~(unsigned short)(mm >> sh)) | (unsigned short)(v >> sh);
+		if (sh)
+			d[2] = (d[2] & ~(unsigned short)(mm << (16 - sh))) | (unsigned short)(v << (16 - sh));
+	}
+}
+
+/*
+ * The gems as they're drawn in each column (full size): shifted there
+ * once, three words a row, not each time (a fall draws dozens a frame).
+ * Made again when X0 changes.
+ */
+static unsigned short cg[N][KINDS][24][3], cm[N][KINDS][24][3];
+
+static void make_cols(void)
+{
+	int c, k, r;
+
+	for (c = 0; c < N; c++) {
+		int sh = (bx + c * cw - X0 + (cw - gw) / 2) & 15;
+
+		for (k = 0; k < KINDS; k++)
+			for (r = 0; r < gh; r++) {
+				unsigned long v = (unsigned long)gem_bits[0][k][r][0] << 16 | gem_bits[0][k][r][1];
+				unsigned long m = (unsigned long)gem_mask[0][k][r][0] << 16 | gem_mask[0][k][r][1];
+
+				cg[c][k][r][0] = v >> (16 + sh), cm[c][k][r][0] = m >> (16 + sh);
+				cg[c][k][r][1] = v >> sh, cm[c][k][r][1] = m >> sh;
+				cg[c][k][r][2] = sh ? v << (16 - sh) : 0, cm[c][k][r][2] = sh ? m << (16 - sh) : 0;
+			}
+	}
+}
+
+/* gem k in column c, its box's top at gy, only its rows from y0 to y1 */
+static void col_gem(int c, int k, int gy, int y0, int y1)
+{
+	const unsigned short (*b)[3] = cg[c][k], (*m)[3] = cm[c][k];
+	unsigned short *d = pic + (long)gy * BWW + ((bx + c * cw - X0 + (cw - gw) / 2) >> 4);
+	int r = 0, n = gh;
+
+	if (y1 > N * ch)
+		y1 = N * ch;
+	if (gy < y0)
+		r = y0 - gy;
+	if (gy + n > y1)
+		n = y1 - gy;
+	for (d += r * BWW; r < n; r++, d += BWW) {
+		d[0] = (d[0] & ~m[r][0]) | b[r][0];
+		d[1] = (d[1] & ~m[r][1]) | b[r][1];
+		d[2] = (d[2] & ~m[r][2]) | b[r][2];
+	}
+}
+
+/* cell r, c of the picture as it stands */
+static void pic_cell(int r, int c)
+{
+	int x = bx + c * cw - X0, y = r * ch, v = board[r][c];
+
+	pic_fill(x, y, x + cw, y + ch, 0);
+	if (v != EMPTY)
+		col_gem(c, v, y + (ch - gh) / 2, y, y + ch);
+	if (r == sel_r && c == sel_c) {		/* (the one picked: a thick frame) */
+		pic_frame(x + 1, y + 1, x + cw - 1, y + ch - 1);
+		pic_frame(x + 2, y + 2, x + cw - 2, y + ch - 2);
+	}
+}
+
+/* the whole picture: the cells, and the board's frame at their sides */
+static void pic_all(void)
+{
+	int r, c;
+
+	memset(pic, 0, sizeof(pic));
+	pic_fill(bx - 2 - X0, 0, bx - 1 - X0, N * ch, 1);
+	pic_fill(bx + N * cw + 1 - X0, 0, bx + N * cw + 2 - X0, N * ch, 1);
+	for (r = 0; r < N; r++)
+		for (c = 0; c < N; c++)
+			pic_cell(r, c);
+}
+
+/* (before drawing in it: the window moved, a new X0, the picture made
+ * again -- the same pixels in the window, so nothing's sent for that) */
+static void pic_place(void)
+{
+	int x = X0 < 0 ? 0 : X0;
+
+	if (nug_direct(win))
+		x = (8 - (nug_screen_x(win) & 7)) & 7;
+	if (x != X0) {
+		X0 = x;
+		make_cols();
+		pic_all();
+	}
+}
+
+/* the window's x0 to x1, the picture's rows y0 to y1 (past), copied there
+ * (in whole words of it) */
+static void push(int x0, int y0, int x1, int y1)
+{
+	const unsigned short *src;
+	int w0, w1, n, r, i;
+
+	x0 -= X0, x1 -= X0;
+	if (x0 < 0)
+		x0 = 0;
+	w0 = x0 >> 4, w1 = (x1 + 15) >> 4;
+	if (w1 > BWW)
+		w1 = BWW;
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > N * ch)
+		y1 = N * ch;
+	n = w1 - w0;
+	if (n <= 0 || y0 >= y1)
+		return;
+	if (n == BWW)
+		src = pic + (long)y0 * BWW;
+	else {
+		const unsigned short *s = pic + (long)y0 * BWW + w0;
+		unsigned short *d = tmp;
+
+		for (r = y0; r < y1; r++, s += BWW)
+			for (i = 0; i < n; i++)
+				*d++ = s[i];
+		src = tmp;
+	}
+	nug_bits(win, X0 + w0 * 16, by + y0, n * 16, y1 - y0, src, NUG_COPY);
+}
+
+static void push_cell(int r, int c)
+{
+	push(bx + c * cw, r * ch, bx + c * cw + cw, r * ch + ch);
 }
 
 static void draw_cell(int r, int c)
 {
-	int x, y, v = board[r][c];
-
-	cell_xy(r, c, &x, &y);
-	nug_fill(win, x, y, x + cw, y + ch, NUG_WHITE);
-	if (v != EMPTY)
-		nug_bits(win, x + (cw - gw) / 2, y + (ch - gh) / 2, gw, gh, &gem_bits[v][0][0], NUG_OR);
-	if (r == sel_r && c == sel_c) {		/* (the one picked: a thick frame) */
-		nug_frame(win, x + 1, y + 1, x + cw - 1, y + ch - 1);
-		nug_frame(win, x + 2, y + 2, x + cw - 2, y + ch - 2);
-	}
+	pic_place();
+	pic_cell(r, c);
+	push_cell(r, c);
 }
 
 static void invert_cell(int r, int c)
 {
-	int x, y;
+	int x = bx + c * cw, y = r * ch;
 
-	cell_xy(r, c, &x, &y);
-	nug_fill(win, x + 1, y + 1, x + cw - 1, y + ch - 1, NUG_INVERT);
+	pic_place();
+	pic_fill(x + 1 - X0, y + 1, x + cw - 1 - X0, y + ch - 1, 2);
+	push_cell(r, c);
+}
+
+/* the board drawn again, all at once */
+static void draw_board(void)
+{
+	pic_place();
+	pic_all();
+	push(X0, 0, X0 + BWW * 16, N * ch);
 }
 
 static char *num(char *s, long v)
@@ -267,15 +481,20 @@ static void draw_stats(int all)
 	}
 }
 
+/* (round the board white, but not under its frame or the picture: that,
+ * white first, blinked) */
 static void draw_all(void)
 {
-	int r, c;
+	int L = bx - 2, R = bx + N * cw + 2, T = by - 2, B = by + N * ch + 2;
 
-	nug_fill(win, 0, 0, px, wh, NUG_WHITE);
-	nug_frame(win, bx - 2, by - 2, bx + N * cw + 2, by + N * ch + 2);
-	for (r = 0; r < N; r++)
-		for (c = 0; c < N; c++)
-			draw_cell(r, c);
+	nug_fill(win, 0, 0, L, wh, NUG_WHITE);
+	nug_fill(win, R, 0, px, wh, NUG_WHITE);
+	nug_fill(win, L, 0, R, T, NUG_WHITE);
+	nug_fill(win, L, B, R, wh, NUG_WHITE);
+	nug_fill(win, L + 1, T + 1, R - 1, by, NUG_WHITE);
+	nug_fill(win, L + 1, B - 2, R - 1, B - 1, NUG_WHITE);
+	nug_frame(win, L, T, R, B);
+	draw_board();
 	nug_fill(win, px, 0, ww, wh, NUG_WHITE);
 	draw_buttons();
 	draw_stats(1);
@@ -319,6 +538,231 @@ static void step(int ms)
 	}
 }
 
+/*
+ * The time: the screen's blanks counted (60.15 a second; the kernel's
+ * count, read where it's kept), not the clock, which moves only at the
+ * tick (40 ms: a falling gem 10 pixels at a time). On the Lisa, the clock.
+ */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
+static unsigned long vbl0;
+
+static void clock_open(void)
+{
+	unsigned long a = 0;
+	int fd = open("/dev/fb0", O_RDWR);
+
+	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+		vblp = (volatile unsigned long *)a;
+		vbl0 = *vblp & 0x7fffffff;
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
+static long now_ms(void)
+{
+	struct timespec t;
+
+	if (vblp)
+		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* a frame of an animation shown; then till the next: on the screen
+ * itself, the screen's next blank; through the desktop, once it's drawn */
+static void next_frame(void)
+{
+	struct nug_event e;
+
+	if (!nug_direct(win)) {
+		step(0);
+		return;
+	}
+	nug_show();
+	while (!quit_now && nug_event(&e, 0) > 0)
+		take(&e);
+	if (vblp) {
+		unsigned long v = *vblp;
+
+		while (*vblp == v)
+			;
+	} else if (nug_event(&e, 20) > 0)
+		take(&e);
+}
+
+/* the part to send: the window's x0 to x1, the picture's rows y0 to y1 */
+static int ax0, ay0, ax1, ay1;
+
+static void area(int x0, int y0, int x1, int y1)
+{
+	if (y0 < ay0)
+		ay0 = y0;
+	if (x0 < ax0)
+		ax0 = x0;
+	if (x1 > ax1)
+		ax1 = x1;
+	if (y1 > ay1)
+		ay1 = y1;
+}
+
+/* gems r0, c0 and r1, c1 (side by side, just swapped) slid into their
+ * places from each other's, slowing as they come */
+#define SLIDE_MS	150
+
+static void slide(int r0, int c0, int r1, int c1)
+{
+	int x0 = bx + (c0 < c1 ? c0 : c1) * cw, x1 = bx + ((c0 > c1 ? c0 : c1) + 1) * cw;
+	int y0 = (r0 < r1 ? r0 : r1) * ch, y1 = ((r0 > r1 ? r0 : r1) + 1) * ch;
+	int dx = (c1 - c0) * cw, dy = (r1 - r0) * ch;
+	long t0 = now_ms(), t, f;
+
+	for (;;) {
+		int gx, gy;
+
+		t = now_ms() - t0;
+		if (t > SLIDE_MS)
+			t = SLIDE_MS;
+		f = 256 - 256L * (SLIDE_MS - t) * (SLIDE_MS - t) / ((long)SLIDE_MS * SLIDE_MS);	/* (0 to 256) */
+		pic_place();
+		gx = bx + c0 * cw - X0 + (cw - gw) / 2, gy = r0 * ch + (ch - gh) / 2;
+		pic_fill(x0 - X0, y0, x1 - X0, y1, 0);
+		put_gem(0, board[r0][c0], gx + dx * (256 - f) / 256, gy + dy * (256 - f) / 256, y0, y1);
+		put_gem(0, board[r1][c1], gx + dx * f / 256, gy + dy * f / 256, y0, y1);
+		push(x0, y0, x1, y1);
+		if (t >= SLIDE_MS || quit_now)
+			break;
+		next_frame();
+	}
+}
+
+/* the matched gems: a flash, then they shrink away (the board's cells
+ * empty after) */
+#define FLASH_MS	70
+#define GO_MS		200
+
+static void vanish(void)
+{
+	int r, c, st, was = -1;
+	long t0 = now_ms(), t;
+
+	ax0 = ay0 = 9999, ax1 = ay1 = 0;
+	for (r = 0; r < N; r++)
+		for (c = 0; c < N; c++)
+			if (matched[r][c])
+				area(bx + c * cw, r * ch, bx + c * cw + cw, r * ch + ch);
+	for (;;) {
+		t = now_ms() - t0;
+		st = t < FLASH_MS ? 0 : t >= GO_MS ? SIZES : 1 + (t - FLASH_MS) * (SIZES - 1) / (GO_MS - FLASH_MS);
+		if (st != was) {
+			pic_place();
+			for (r = 0; r < N; r++)
+				for (c = 0; c < N; c++) {
+					int x = bx + c * cw - X0, y = r * ch;
+
+					if (!matched[r][c])
+						continue;
+					pic_fill(x, y, x + cw, y + ch, 0);
+					if (st < SIZES)
+						put_gem(st, board[r][c], x + (cw - gw) / 2, y + (ch - gh) / 2, y, y + ch);
+					if (st == 0)
+						pic_fill(x + 1, y + 1, x + cw - 1, y + ch - 1, 2);
+				}
+			push(ax0, ay0, ax1, ay1);
+			was = st;
+		}
+		if (st == SIZES || quit_now)
+			break;
+		next_frame();
+	}
+	for (r = 0; r < N; r++)
+		for (c = 0; c < N; c++)
+			if (matched[r][c])
+				board[r][c] = EMPTY;
+}
+
+/*
+ * The gems over the empty cells fall into them, new ones from above the
+ * board into the rest -- all at once, faster as they go (as things fall),
+ * each stopping at its place. The board's what it'll be from the start;
+ * each column's gems, where they were and where they go.
+ */
+static void fall(void)
+{
+	static signed char gk[N][2 * N], gto[N][2 * N];
+	static short gfrom[N][2 * N];
+	int cnt[N], low[N], done[N], c, r, w, i, left = 0;
+	long far[N], last[N], t0, t, d;
+
+	for (c = 0; c < N; c++) {
+		cnt[c] = 0, low[c] = -1, done[c] = 0, far[c] = 0, last[c] = -1;
+		for (w = r = N - 1; r >= 0; r--)
+			if (board[r][c] != EMPTY) {
+				if (w != r) {
+					i = cnt[c]++;
+					gk[c][i] = board[r][c], gto[c][i] = w, gfrom[c][i] = r * ch;
+					board[w][c] = board[r][c];
+					board[r][c] = EMPTY;
+					if (low[c] < 0)
+						low[c] = w;
+				}
+				w--;
+			}
+		for (r = 0; w >= 0; w--, r++) {		/* (new ones: stacked over the top) */
+			i = cnt[c]++;
+			board[w][c] = rand() % KINDS;
+			gk[c][i] = board[w][c], gto[c][i] = w, gfrom[c][i] = -(r + 1) * ch;
+			if (low[c] < 0)
+				low[c] = w;
+		}
+		for (i = 0; i < cnt[c]; i++)
+			if (gto[c][i] * ch - gfrom[c][i] > far[c])
+				far[c] = gto[c][i] * ch - gfrom[c][i];
+		if (low[c] >= 0)
+			left++;
+	}
+	t0 = now_ms();
+	while (left) {
+		t = now_ms() - t0;
+		d = t * t * ch / 10000;			/* (a row of 30: 100 ms) */
+		pic_place();
+		for (c = 0; c < N; c++) {
+			int x = bx + c * cw - X0, yb = 0;
+
+			if (low[c] < 0 || done[c])
+				continue;
+			/* (down to the lowest that moved since the last frame:
+			 * below, they've landed) */
+			for (i = 0; i < cnt[c]; i++)
+				if (gfrom[c][i] + last[c] < gto[c][i] * ch && (gto[c][i] + 1) * ch > yb) {
+					long y = gfrom[c][i] + d;
+
+					if (y > gto[c][i] * ch)
+						y = gto[c][i] * ch;
+					if (y + ch > yb)
+						yb = y + ch;
+				}
+			pic_fill(x, 0, x + cw, yb, 0);
+			for (i = 0; i < cnt[c]; i++) {
+				long y = gfrom[c][i] + d;
+
+				if (y > gto[c][i] * ch)
+					y = gto[c][i] * ch;
+				if (y < yb && y + ch > 0)
+					col_gem(c, gk[c][i], (int)y + (ch - gh) / 2, 0, yb);
+			}
+			push(x + X0, 0, x + X0 + cw, yb);
+			last[c] = d;
+			if (d >= far[c])
+				done[c] = 1, left--;
+		}
+		if (!left || quit_now)
+			break;
+		next_frame();
+	}
+}
+
 /* ---- sounds (on events only; queued, nothing waits) ---- */
 
 static void pluck(int hz, int ms, int vol)
@@ -337,7 +781,7 @@ static const unsigned short scale[] = { 523, 587, 659, 698, 784, 880, 988, 1047,
 
 static void clear_and_fall(void)
 {
-	int r, c, k, any, i;
+	int k, i;
 
 	chain = 0;
 	while (!quit_now && (k = find_matches()) > 0) {
@@ -347,47 +791,13 @@ static void clear_and_fall(void)
 		pluck(scale[i], 70, 160);
 		if (k >= 4)
 			pluck(scale[i] * 3 / 2, 90, 140);
-		/* they flash, then go */
-		for (any = 0; any < 2; any++) {
-			for (r = 0; r < N; r++)
-				for (c = 0; c < N; c++)
-					if (matched[r][c])
-						invert_cell(r, c);
-			step(80);
-		}
+		vanish();			/* they flash, then go */
 		score += (long)k * 10 * chain;
 		if (score > best)
 			best = score;
-		for (r = 0; r < N; r++)
-			for (c = 0; c < N; c++)
-				if (matched[r][c]) {
-					board[r][c] = EMPTY;
-					draw_cell(r, c);
-				}
-		draw_stats(0);
-		step(40);
-		/* they fall a row at a time; new ones in at the top */
-		do {
-			any = 0;
-			for (c = 0; c < N; c++) {
-				for (r = N - 1; r > 0; r--)
-					if (board[r][c] == EMPTY && board[r - 1][c] != EMPTY) {
-						board[r][c] = board[r - 1][c];
-						board[r - 1][c] = EMPTY;
-						draw_cell(r, c);
-						draw_cell(r - 1, c);
-						any = 1;
-						r--;
-					}
-				if (board[0][c] == EMPTY) {
-					board[0][c] = rand() % KINDS;
-					draw_cell(0, c);
-					any = 1;
-				}
-			}
-			if (any)
-				step(40);
-		} while (any && !quit_now);
+		fall();				/* those above fall; new ones in */
+		draw_stats(0);			/* (after: its text, through the
+						 * desktop, would stall the fall) */
 	}
 	if (chain >= 3)				/* (a long chain: a little flourish) */
 		nug_play("T200 V5 G5/16 C6/16 E6/8");
@@ -405,7 +815,7 @@ static void after_moves(void)
 	note = "No moves: shuffled";
 	nug_play("T180 V5 G5/16 E5/16 C5/16 R/16 C5/16 G5/8");	/* (down, and a new deal) */
 	deal();
-	draw_all();
+	draw_board();
 	step(40);
 }
 
@@ -421,18 +831,15 @@ static void try_swap(int r0, int c0, int r1, int c1)
 	if (sr >= 0)
 		draw_cell(sr, sc);
 	swap(r0, c0, r1, c1);
-	draw_cell(r0, c0);
-	draw_cell(r1, c1);
 	nug_sound_stop();
 	pluck(880, 20, 110);			/* (the swap: a tick) */
-	step(120);
+	slide(r0, c0, r1, c1);
 	if (!find_matches()) {			/* (no match: back, two low notes) */
 		pluck(392, 70, 130);
 		pluck(311, 110, 130);
+		step(80);
 		swap(r0, c0, r1, c1);
-		draw_cell(r0, c0);
-		draw_cell(r1, c1);
-		step(40);
+		slide(r0, c0, r1, c1);
 		return;
 	}
 	clear_and_fall();
@@ -476,7 +883,8 @@ static void new_game(void)
 	sel_r = sel_c = -1;
 	note = "";
 	deal();
-	draw_all();
+	draw_board();
+	draw_stats(0);
 	nug_sound_stop();
 	nug_play("T200 V5 C5/16 E5/16 G5/8");
 }
@@ -522,6 +930,7 @@ int main(void)
 	if (wh < STAT_Y + 6 * (fh + 3))
 		wh = STAT_Y + 6 * (fh + 3);
 	make_gems();
+	clock_open();
 	srand(time(NULL) ^ getpid());
 	deal();
 	/* (the menu bar's File: New Game, its N key) */

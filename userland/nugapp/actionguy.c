@@ -130,20 +130,54 @@ static long vbl_now(void)
 static char g[VROWS][MAXW + 1];		/* (its characters: aglevels.h's) */
 static unsigned short lvm[VROWS][MAXW];	/* (the level's tiles: the rows of each with
 					 * any white -- a bit a row; 0, black) */
+/*
+ * The coins turn: their tile (2) and, past the art's 400, three more made
+ * from it -- narrower, edge on -- shown in turn, a frame each 6 steps.
+ */
+#define COIN_T	400
+static unsigned short coin_art[3][16];
+static int coin_f;			/* (its frame now: 0 1 2 1) */
+
+static void coin_make(void)
+{
+	static const char *const art[2][10] = {
+		{ "......####......", ".....#....#.....", "....#..##..#....", "....#.#..#.#....",
+		  "....#.#..#.#....", "....#.#..#.#....", "....#.#..#.#....", "....#..##..#....",
+		  ".....#....#.....", "......####......" },
+		{ ".......##.......", "......#..#......", "......#..#......", "......#..#......",
+		  "......#..#......", "......#..#......", "......#..#......", "......#..#......",
+		  "......#..#......", ".......##......." } };
+	int k, r, x;
+
+	memcpy(coin_art[0], tiles[2], sizeof(coin_art[0]));
+	for (k = 0; k < 2; k++)
+		for (r = 0; r < 10; r++)
+			for (x = 0, coin_art[k + 1][r + 3] = 0; x < 16; x++)
+				if (art[k][r][x] == '#')
+					coin_art[k + 1][r + 3] |= 0x8000 >> x;
+}
+
+/* (a tile's rows: the art's, or a coin's turning) */
+static const unsigned short *tile_bits(int t)
+{
+	return t >= COIN_T ? coin_art[t - COIN_T] : tiles[t];
+}
+
 static unsigned short tile_rows(int t)
 {
 	unsigned short m = 0;
+	const unsigned short *b = t >= 0 ? tile_bits(t) : NULL;
 	int i;
 
-	for (i = 0; t >= 0 && i < 16; i++)
-		if (tiles[t][i])
+	for (i = 0; b && i < 16; i++)
+		if (b[i])
 			m |= 1 << i;
 	return m;
 }
 
 /* (tiles changed, the level's columns and rows: put on each page as it's
  * next drawn) */
-#define NTCH	16
+#define NTCH	48			/* (the coins turning: a screen's of them) */
 static unsigned char tch[2][NTCH][2];
 static int ntch[2];
 static int lw, level;			/* (its columns) */
@@ -195,7 +229,7 @@ static int tile_of(int x, int y)
 			 at(x + 1, y) != '=' && at(x - 1, y) == '=' ? 149 : 148;
 	case 'H': return 80;
 	case '^': return 122;
-	case 'o': return 2;
+	case 'o': return COIN_T + (coin_f == 3 ? 1 : coin_f);
 	case 'k': return 96;
 	case 'h': return 41;
 	case 'D': return 56;
@@ -221,7 +255,7 @@ static unsigned long dbl32(unsigned short v)
  * worked out the first time a tile's drawn, kept: NTC of them) */
 #define NTC	96
 static unsigned long tcache[NTC][16];
-static short tc_of[400];		/* (its place in tcache, plus 1; 0 not yet) */
+static short tc_of[COIN_T + 3];		/* (its place in tcache, plus 1; 0 not yet) */
 static int ntc;
 
 static const unsigned long *tile2(int t)
@@ -238,7 +272,7 @@ static const unsigned long *tile2(int t)
 		unsigned long *d = ntc < NTC ? tcache[k = ntc++] : spare;
 
 		for (i = 0; i < 16; i++)
-			d[i] = ~dbl32(tiles[t][i]);
+			d[i] = ~dbl32(tile_bits(t)[i]);
 		if (d == spare)
 			return spare;
 		tc_of[t] = k + 1;
@@ -368,6 +402,38 @@ static void set_at(int x, int y, char c)
 			tch[k][ntch[k]++][1] = y;
 		} else
 			pfull[k] = 1;
+}
+
+/* the coins a frame on (each 6 steps): each in the ring drawn again, and
+ * those in sight put on each page as it's next drawn */
+static void coins_turn(void)
+{
+	static int n;
+	int k, ty, c, c0, c1;
+
+	if (++n < 6)
+		return;
+	n = 0;
+	coin_f = (coin_f + 1) & 3;
+	c0 = camx / 32, c1 = (camx + 511) / 32;
+	for (k = 0; k < RC; k++) {
+		if ((c = slot_col[k]) < 0)
+			continue;
+		for (ty = 0; ty < VROWS; ty++)
+			if (g[ty][c] == 'o') {
+				ring_tile(c, ty);
+				if (c >= c0 && c <= c1) {
+					int j;
+
+					for (j = 0; j < 2; j++)
+						if (ntch[j] < NTCH) {
+							tch[j][ntch[j]][0] = c;
+							tch[j][ntch[j]++][1] = ty;
+						} else
+							pfull[j] = 1;
+				}
+			}
+	}
 }
 
 /* ---- the things that move: him, the foes ---- */
@@ -529,8 +595,8 @@ static void start_level(int l)
 	for (x = 0; x < nmob; x++)
 		mob[x].ox = mob[x].x, mob[x].oy = mob[x].y;
 	pfull[0] = pfull[1] = 1;
-	msg = levels[l].name;
-	msg_t = 120;
+	msg = NULL;			/* (the status line's own: "Level 2: ...", from the start) */
+	msg_t = 0;
 }
 
 /* (a box's tiles, in pixels x0 to x1, y0 to y1 -- inclusive -- any so) */
@@ -1814,6 +1880,7 @@ int main(void)
 		return 0;
 	}
 	srand(time(NULL) ^ getpid());
+	coin_make();
 	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
 	test = access("/tmp/agtest", F_OK) == 0;
 	demo = access("/tmp/agdemo", F_OK) == 0;
@@ -1900,6 +1967,16 @@ int main(void)
 			 * smoothly as time does, at whatever rate frames come */
 			vb = vbl_count();
 			mv = ((cam_fx >> 4) & ~3) != pcx[back] || ((cam_fy >> 4) & ~1) != pcy[back] || cam_fx != ocam_fx;
+			{	/* (and about to: easing still, or him at the edge of
+				 * its slack and going on -- the steps to come move the
+				 * view, and a moving frame's costlier: reckoned a still
+				 * one, it came late, and the scrolling's start lurched) */
+				int tx = PX(bx) * 2 + BW - 256 + face * 32, d = (cam_hx << 4) - cam_fx;
+
+				if (d >= 4 * 16 || d <= -4 * 16 || cam_vmove ||
+				    (bvx > 0 && tx > cam_hx + 16) || (bvx < 0 && tx < cam_hx - 16))
+					mv = 1;
+			}
 			show = vb + (((mv ? cost_mv : cost_st) + 8) >> 4);	/* (the nearest blank: none waited for) */
 			if ((long)(show - (flip_vbl + 2)) < 0)
 				show = flip_vbl + 2;
@@ -1909,6 +1986,7 @@ int main(void)
 				for (i = 0; i < nmob; i++)
 					mob[i].ox = mob[i].x, mob[i].oy = mob[i].y;
 				guy_step();
+				coins_turn();
 				for (i = 0; i < nmob; i++)	/* (those near the view: the rest wait) */
 					if (PX(mob[i].x) * 2 > camx - 512 && PX(mob[i].x) * 2 < camx + 1024)
 						mob_step(&mob[i]);

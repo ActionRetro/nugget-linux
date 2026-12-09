@@ -2419,10 +2419,13 @@ int main(void)
 		 "Escape: the menu (Resume, Save, Load, Options, Quit).\n"
 		 "Command-Q: quit.");
 	make_tables();
-	if (open_win() < 0)		/* (a window first: the desktop's, an app's) */
-		return 1;
-	if (!set_full())		/* (full screen; if it can't be, the window) */
+	if (!set_full()) {		/* (full screen; if it can't be, a window -- only
+					 * then: one behind the game drawn for nothing,
+					 * a flash of it before the game) */
+		if (open_win() < 0)
+			return 1;
 		msg = "Full screen isn't free now: in a window", msg_t = now_ms() + 3000;
+	}
 	srand(time(NULL) ^ getpid());
 	start_level(0, 0);
 	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (the keyboard's) */

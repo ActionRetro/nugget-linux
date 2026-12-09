@@ -23,6 +23,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sched.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 
 #define FRAME	40			/* ms a frame (the Lisa's tick) */
@@ -109,10 +111,37 @@ static inline long muls16(short a, short b)
 	return r;
 }
 
+/*
+ * The time. On the Plus, from the screen's blanks (macplusfb's count, read
+ * where the kernel keeps it: 16.6 ms each): the system's clock moves only
+ * a tick at a time, 40 ms -- a frame between ticks saw no time pass, the
+ * paddle not moved though the mouse had, then 40 ms at once: everything in
+ * jumps, 25 a second, whatever the frames. Elsewhere (the Lisa), the
+ * clock.
+ */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
+static unsigned long vbl0;
+
+static void clock_open(void)
+{
+	unsigned long a = 0;
+	int fd = open("/dev/fb0", O_RDWR);
+
+	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+		vblp = (volatile unsigned long *)a;
+		vbl0 = *vblp & 0x7fffffff;
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
 static long now_ms(void)
 {
 	struct timespec t;
 
+	if (vblp)
+		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
@@ -1308,6 +1337,7 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	clock_open();
 	nug_about("Chuck-a Puck\n"
 		  "Air hockey against the computer.\n"
 		  "Part of Nugget Linux.");
@@ -1375,6 +1405,14 @@ int main(void)
 		smooth = running && !paused && nug_direct(win);
 		if (smooth)
 			w = 0;
+		if (smooth && vblp) {	/* (a frame a blank: then the mouse's moves, the steps, drawn) */
+			static unsigned long seen;
+			unsigned long v;
+
+			while ((v = *vblp) == seen)
+				;
+			seen = v;
+		}
 		/* (in play, on the screen itself: the mouse read here) */
 		if (nug_direct(win) && running && !paused && !demo) {
 			if (!nug_captured(win) && (t - cap_t >= 1000 || t < cap_t)) {

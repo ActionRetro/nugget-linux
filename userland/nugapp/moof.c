@@ -526,6 +526,7 @@ static const signed char floor_mons[NFLOOR][4] = {
 struct ent {
 	short kind, sub;	/* K_..., and which (a monster's mk, an item's I_...) */
 	long x, y;		/* (SUBs: its tile's corner) */
+	long ox, oy;		/* (and a step ago: drawn between) */
 	short vx, vy;		/* (SUBs a step) */
 	short dir, hp, t, state, hurt, kt;	/* (t: its clock; kt: knocked back) */
 	short kx, ky;
@@ -537,9 +538,10 @@ struct ent {
 static struct ent ent[MAXE];
 
 /* the hero */
-static long hx, hy;
+static long hx, hy, ohx, ohy;		/* (and a step ago) */
 static int hdir = D_DOWN, hp, hpmax, hurt_t, kb_t, kbx, kby, atk_t, shoot_t, dead_t, walk_t;
 static int keys, gems, arrows, potions, has_bow, floor_no, won;
+static int tries;		/* (falls left before the game's over: three) */
 static struct ent hero;		/* (as drawn: its frame, its rect) */
 static struct ent sword;
 static int hero_is_a_left = 0;	/* (the art's row A faces right) */
@@ -604,7 +606,7 @@ static void room_layout(struct room *r, int depth)
 		".r.........r.",
 		"....#####....",
 		"....#...#....",
-		"....#####....",
+		"....##.##....",	/* (a way in: the stairs, a chest, go in the middle) */
 		".r.........r.",
 		".............",
 
@@ -807,13 +809,47 @@ static int ty_px(int y)
 	return oy0 + y * syn;
 }
 
+/*
+ * Tiles drawn once, kept: a wall's, a floor's, a rock's... as it came out
+ * (the floor under it, it), its bytes copied in after -- not a room's 135
+ * tiles' two frames each drawn every door (a second of a door, it was).
+ * Only a tile whose frames stay in its square; a torch, a door, drawn.
+ */
+#define NTC	48
+static struct {
+	short n;			/* (the frame + 1; 0, none) */
+	unsigned char flip, fl;		/* (flipped; the floor under it) */
+	unsigned char b[4 * 32];
+} tc[NTC];
+static int ntc;
+
+static int tc_fits(int n, int flip)	/* (a frame within its tile) */
+{
+	struct sf g;
+
+	sf_geo(n, flip, &g);
+	return g.ox >= 0 && g.oy >= 0 && g.ox + qa_frame[n].w * sx <= 16 * sx && g.oy + g.h <= syn;
+}
+
 /* tile x, y into bg: the floor under it, it, a door's bars, a torch's
  * fire (its frame now: f) */
 static void draw_tile(int x, int y, int f)
 {
 	int flip, n = tile_frame(x, y, &flip), X = tx_px(x), Y = ty_px(y), r;
-	int t = R->t[y][x];
+	int t = R->t[y][x], fl = t != T_WALL && t != T_DOOR, ci = -1;
 
+	if (t != T_TORCH && t != T_DOOR && !(X & 7) && 2 * sx <= 4 && syn <= 32) {
+		for (ci = 0; ci < ntc; ci++)
+			if (tc[ci].n == n + 1 && tc[ci].flip == flip && tc[ci].fl == fl)
+				break;
+		if (ci < ntc) {
+			lq_copy(bg + (long)Y * stride + (X >> 3), tc[ci].b, sx, syn, stride, 4);
+			mark_px(X, Y, X + 16 * sx, Y + syn);
+			return;
+		}
+		if (ntc == NTC || !tc_fits(n, flip) || (fl && !tc_fits(F_FLOOR, 0)))
+			ci = -1;
+	}
 	for (r = 0; r < syn; r++)		/* (white first) */
 		memset(bg + (Y + r) * stride + (X >> 3), 0, 2 * sx);
 	if (t != T_WALL && t != T_DOOR)
@@ -828,6 +864,12 @@ static void draw_tile(int x, int y, int f)
 		for (k = 0; k < 4; k++)
 			if (x == door_tx[k] && y == door_ty[k] && (shut || (R->locked & 1 << k)))
 				blit(bg, k < 2 ? F_BARH : F_BARV, 0, X, Y, 0);
+	}
+	if (ci >= 0 && ci == ntc) {		/* (kept, for the next of it) */
+		tc[ci].n = n + 1, tc[ci].flip = flip, tc[ci].fl = fl;
+		for (r = 0; r < syn; r++)
+			memcpy(tc[ci].b + 4 * r, bg + (Y + r) * stride + (X >> 3), 2 * sx);
+		ntc++;
 	}
 	mark_px(X, Y, X + 16 * sx, Y + syn);
 }
@@ -998,7 +1040,7 @@ static struct ent *spawn(int kind, int sub, long x, long y)
 			struct ent *e = &ent[i];
 
 			memset(e, 0, sizeof(*e));
-			e->kind = kind, e->sub = sub, e->x = x, e->y = y;
+			e->kind = kind, e->sub = sub, e->x = e->ox = x, e->y = e->oy = y;
 			return e;
 		}
 	return NULL;
@@ -1168,11 +1210,24 @@ static void hero_step(void)
 		if (atk_t >= 8 && atk_t < 16) {	/* (the blade out: what it meets) */
 			long ax = hx + ddx[hdir] * 13 * SUB, ay = hy + ddy[hdir] * 13 * SUB;
 			int i;
+			/* (what it reaches: the swing's widest frame -- drawn 6 back
+			 * toward the hero -- and a little more, 2 all round; and
+			 * ahead, as far as the square in front ever did) */
+			static const int base[4] = { F_SWD0, F_SWU0, F_SWL0, F_SWR0 };
+			const struct qa_frame *q = &qa_frame[base[hdir] + 2];
+			int x0 = q->ox - ddx[hdir] * 6 - 2, y0 = q->oy - ddy[hdir] * 6 - 2;
+			int x1 = x0 + q->w + 4, y1 = y0 + q->h + 4;
+			int fx = ddx[hdir] * 13 + 1, fy = ddy[hdir] * 13 + 2;
 
+			if (fx < x0) x0 = fx;
+			if (fy < y0) y0 = fy;
+			if (fx + 14 > x1) x1 = fx + 14;
+			if (fy + 14 > y1) y1 = fy + 14;
 			for (i = 0; i < MAXE; i++) {
 				struct ent *e = &ent[i];
 
-				if (e->kind == K_MON && !e->state && hits_box(e, ax + 1 * SUB, ay + 2 * SUB, 14 * SUB, 14 * SUB))
+				if (e->kind == K_MON && !e->state &&
+				    hits_box(e, hx + x0 * SUB, hy + y0 * SUB, (x1 - x0) * SUB, (y1 - y0) * SUB))
 					hit_monster(e, 1, hdir);
 			}
 			{	/* (a pot it meets: broken) */
@@ -1428,9 +1483,11 @@ static void monster_step(struct ent *e)
 				e->vx = e->vy = 0, e->t = 0;
 			goto look;
 		}
-		if (e->t > 30 && (labs(e->x - hx) < 6 * SUB || labs(e->y - hy) < 6 * SUB)) {
-			e->vx = labs(e->x - hx) < 6 * SUB ? 0 : toward(e->x, hx) * sp * 3;
-			e->vy = labs(e->x - hx) < 6 * SUB ? toward(e->y, hy) * sp * 3 : 0;
+		if (e->t > (e->sub == 0 ? 60 : 30) && (labs(e->x - hx) < 6 * SUB || labs(e->y - hy) < 6 * SUB)) {
+			int run = e->sub == 0 ? 2 * sp : 3 * sp;	/* (a rat's: slower, and less often) */
+
+			e->vx = labs(e->x - hx) < 6 * SUB ? 0 : toward(e->x, hx) * run;
+			e->vy = labs(e->x - hx) < 6 * SUB ? toward(e->y, hy) * run : 0;
 			e->t = 0;
 			break;
 		}
@@ -1600,9 +1657,13 @@ static void warm_room(void)
 	}
 }
 
+static int entered;		/* (a room come into this frame: its time not the game's) */
+
 static void enter_room(int from)
 {
 	int i, k, x, y;
+
+	entered = 1;
 
 	for (i = 0; i < MAXE; i++)		/* (what was here: gone, and its picture) */
 		ent[i].kind = K_NONE, ent[i].drawn = 0;
@@ -1618,6 +1679,7 @@ static void enter_room(int from)
 		if (R->type == R_START && floor_no)
 			hy = (RH / 2 + 1) * 16 * SUB;
 	}
+	ohx = hx, ohy = hy;		/* (in a new room: not drawn between) */
 	kb_t = atk_t = 0;
 	shut = R->nmon > 0;
 	for (k = 0; k < R->nmon; k++) {		/* its monsters, away from the way in */
@@ -1753,9 +1815,82 @@ static int by_y(const void *a, const void *b)
 
 static int torch_f;
 
+/* (16 x 16 bits to 32: muls.w, not a library call) */
+static inline __attribute__((always_inline)) long m16(short a, short b)
+{
+	long r = a;
+
+	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+	return r;
+}
+
+/* a thing drawn ialpha sixteenths of the way from a step ago to now (a
+ * jump -- a room, a knock -- not drawn between): moving as smoothly as
+ * time does, whatever the frames */
+static int ialpha = 16;
+
+static long between(long o, long c)
+{
+	long d = c - o;
+
+	return d > 2048 || d < -2048 ? c : o + (m16(d, ialpha) >> 4);
+}
+
+/* ---- the Plus's two screens: drawn on the one not shown, shown at the
+ * blank (no thing seen half moved); each owes what the other was given
+ * since it was last drawn on ---- */
+#define MACPLUSFB_PAGE		_IOW('F', 0x90, int)
+#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)
+#define MACPLUSFB_ALT		_IOR('F', 0x92, unsigned long)
+static int flipping, pback;
+static unsigned long frame_done;	/* (the blanks' count as a frame was done: 0, none drawn) */
+static unsigned char *porg[2];		/* (each page's corner of our part) */
+static unsigned long flip_vbl, show_at;
+static struct rect owed[2][NDIRTY];
+static int nowed[2], owed_all[2];
+
+static unsigned long vbl0;		/* (the game's clock, flipping: the blanks since this) */
+
+static long vbl_ms(unsigned long v)	/* (a blank's time: 16.625 ms each) */
+{
+	return (long)(v - vbl0) * 133 >> 3;
+}
+
+static unsigned long vbl_count(void);
+
+/* the game's clock: the next blank's time (flipping), or the time */
+static long game_now(void)
+{
+	return flipping ? vbl_ms(vbl_count() + 1) : now_ms();
+}
+
+static unsigned long vbl_count(void)
+{
+	unsigned long v;
+
+	if (vblp)
+		return *vblp & 0x7fffffff;
+	ioctl(fbfd, MACPLUSFB_VBLS, &v);
+	return v & 0x7fffffff;
+}
+
+/* (rects owed the other page: r on it next time) */
+static void owe(int k, const struct rect *r)
+{
+	if (owed_all[k])
+		return;
+	if (nowed[k] == NDIRTY) {
+		owed_all[k] = 1;
+		return;
+	}
+	owed[k][nowed[k]++] = *r;
+}
+
 static void draw_frame(void)
 {
 	int i, n = 0, f, flip, how, k;
+
+	frame_done = 0;
 
 	/* the torches' fire: on */
 	k = (now_ms() / 150) & 3;
@@ -1778,7 +1913,7 @@ static void draw_frame(void)
 		}
 		look_of(e, &f, &flip, &how);
 		{
-			int X = ox0 + (int)(e->x / SUB) * sx, Y = oy0 + SYP((int)(e->y / SUB));
+			int X = ox0 + (int)(between(e->ox, e->x) >> 4) * sx, Y = oy0 + SYP((int)(between(e->oy, e->y) >> 4));
 			struct rect r;
 
 			frame_rect(f, flip, X, Y, &r);
@@ -1796,7 +1931,7 @@ keep:
 	hero_look(&f, &flip);
 	{
 		int show = !(hurt_t && !dead_t && (hurt_t & 4)) || won;
-		int X = ox0 + (int)(hx / SUB) * sx, Y = oy0 + SYP((int)(hy / SUB));
+		int X = ox0 + (int)(between(ohx, hx) >> 4) * sx, Y = oy0 + SYP((int)(between(ohy, hy) >> 4));
 		struct rect r;
 
 		frame_rect(f, flip, X, Y, &r);
@@ -1846,7 +1981,37 @@ keep:
 		}
 		blit(work, e->frame, e->flip, e->px, e->py, e->how);
 	}
-	if (all_dirty) {
+	if (flipping) {
+		/* the page not shown: once it's free (the last flip's blank
+		 * come), what it owes and what's new, then shown at show_at */
+		int pk = pback, all = all_dirty || owed_all[pk];
+		struct rect a = { 0, 0, 0, 0 };
+		unsigned long now;
+
+		while (vbl_count() == flip_vbl)
+			;
+		org = porg[pk];
+		a.x1 = stride, a.y1 = scr_h;
+		if (all)
+			to_screen(&a);
+		else {
+			for (i = 0; i < nowed[pk]; i++)
+				to_screen(&owed[pk][i]);
+			for (i = 0; i < ndirty; i++)
+				to_screen(&dirty[i]);
+		}
+		nowed[pk] = owed_all[pk] = 0;
+		if (all_dirty)
+			owed_all[pk ^ 1] = 1;
+		else
+			for (i = 0; i < ndirty; i++)
+				owe(pk ^ 1, &dirty[i]);
+		frame_done = vbl_count();
+		while ((long)((show_at - 1) - (now = vbl_count())) > 0)
+			;
+		flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, pk);
+		pback ^= 1;
+	} else if (all_dirty) {
 		struct rect a = { 0, 0, 0, 0 };
 
 		a.x1 = stride, a.y1 = scr_h;
@@ -1879,7 +2044,14 @@ static void screen_text(const char *const *lines, int big_line)
 		struct rect a = { 0, 0, 0, 0 };
 
 		a.x1 = stride, a.y1 = scr_h;
-		to_screen(&a);
+		if (flipping) {		/* (both pages: whichever's shown) */
+			org = porg[0];
+			to_screen(&a);
+			org = porg[1];
+			to_screen(&a);
+			owed_all[0] = owed_all[1] = 1;	/* (the game's picture again, after) */
+		} else
+			to_screen(&a);
 	}
 }
 
@@ -1948,6 +2120,7 @@ static void new_game(void)
 		floor_no = demo - 1;
 	hpmax = 6, hp = 6;
 	keys = gems = arrows = potions = has_bow = won = dead_t = hurt_t = 0;
+	tries = 3;
 	hdir = D_UP;
 	make_floor(floor_no);
 	if (demo)
@@ -2057,6 +2230,18 @@ int main(void)
 		nug_beep();
 		return 1;
 	}
+	{	/* (the second page, the whole screen ours: flipped) */
+		unsigned long alt = 0;
+
+		if (scr_w == rs_w && scr_h == rs_h && ioctl(fbfd, MACPLUSFB_ALT, &alt) == 0 && alt) {
+			flipping = 1;
+			porg[0] = scr, porg[1] = (unsigned char *)alt;
+			pback = 1;	/* (the main one's the desktop's, shown: the other first) */
+			flip_vbl = vbl_count() - 1;
+			vbl0 = flip_vbl + 1;
+			owed_all[0] = owed_all[1] = 1;
+		}
+	}
 	{	/* (where on the screen: the middle, on a word; round it white, a
 		 * black line at its edge) */
 		int bx = ((rs_w - scr_w) / 16) & ~1, by = (rs_h - scr_h) / 2, y;
@@ -2096,10 +2281,12 @@ again:
 			goto out;
 	}
 	new_game();
-	last = now_ms();
+	last = game_now();
 	for (;;) {
 		static int look;
-		int steps;
+		static long cost16 = 16;	/* (a frame's, in sixteenths of a blank) */
+		int steps, i;
+		unsigned long vb = 0;
 
 		if (!(look++ & 3))
 			while ((r = nug_event(&e, 0)) > 0)
@@ -2127,21 +2314,50 @@ again:
 			}
 			memset(held, 0, sizeof(held));
 			all_dirty = 1;
-			last = now_ms();
+			last = game_now();
 		}
-		t = now_ms();
+		/* (flipping: a frame's shown when it's ready -- reckoned from the
+		 * last ones' -- the steps run up to then, and things drawn as
+		 * they are at that moment, between two steps) */
+		if (flipping) {
+			vb = vbl_count();
+			show_at = vb + ((cost16 + 8) >> 4);
+			if ((long)(show_at - (flip_vbl + 2)) < 0)
+				show_at = flip_vbl + 2;
+			t = vbl_ms(show_at);
+		} else
+			t = now_ms();
 		if (demo && !dead_t)
-			demo_keys(t);
-		for (steps = 0; t - last >= STEP && steps < 4; steps++, last += STEP)
+			demo_keys(now_ms());
+		for (steps = 0; t - last >= STEP && steps < 4; steps++, last += STEP) {
+			for (i = 0; i < MAXE; i++)
+				ent[i].ox = ent[i].x, ent[i].oy = ent[i].y;
+			ohx = hx, ohy = hy;
 			step();
+		}
 		if (t - last > 200)
 			last = t;
-		if (msg[0] && t > msg_until) {
+		ialpha = !flipping ? 16 : t < last ? 0 : (int)((t - last) * 13) >> 4;
+		if (ialpha > 16)		/* (behind, steps owed: not drawn past where it is) */
+			ialpha = 16;
+		if (msg[0] && now_ms() > msg_until) {
 			msg[0] = 0;
 			hud_draw();
 		}
 		draw_frame();
-		if (demo) {		/* (a test's: the frames a second, in the HUD) */
+		if (entered) {			/* (a new room: the time it took, not caught up --
+					 * a run of steps, a lurch -- nor the frame's cost) */
+			entered = 0;
+			last = game_now();
+			for (i = 0; i < MAXE; i++)
+				ent[i].ox = ent[i].x, ent[i].oy = ent[i].y;
+			ohx = hx, ohy = hy;
+		} else if (flipping && frame_done) {
+			cost16 += ((long)(frame_done - vb) * 16 - cost16) >> 2;
+			if (cost16 < 16)
+				cost16 = 16;
+		}
+		if (demo && (!flipping || frame_done)) {	/* (a test's: the frames a second, in the HUD) */
 			static long f0;
 			static int nf;
 
@@ -2153,6 +2369,29 @@ again:
 				say(b);
 				nf = 0, f0 = t;
 			}
+		}
+		if (dead_t > 120 && !won && tries > 0 && !demo) {	/* (fallen: up again, this room afresh) */
+			static char left[40];
+			static const char *l[] = { "Fallen", "", left, "", "Space: go on.    Q: quit.", NULL };
+
+			num(strcpy(left, "Tries left: ") + 12, tries);
+			screen_text(l, 0);
+			memset(held, 0, sizeof(held));
+			do
+				r = wait_key();
+			while (r > 0 && r != KEY_SPACE && r != KEY_Q && r != KEY_ENTER);
+			if (r < 0 || r == KEY_Q)
+				goto out;
+			memset(held, 0, sizeof(held));
+			tries--;
+			hp = hpmax;
+			dead_t = hurt_t = kb_t = atk_t = 0;
+			enter_room(-1);
+			say(tries == 1 ? "Up again. One try left." : tries ? "Up again." : "Up again. Last try!");
+			all_dirty = 1;
+			last = game_now();
+			entered = 0;
+			continue;
 		}
 		if (dead_t > 120 || won) {
 			static const char *const lose[] = { "Fallen", "", "The Minions of Eep have you. Moof waits still.", "",
@@ -2178,7 +2417,14 @@ again:
 				goto out;
 			goto again;
 		}
-		if (t - last < STEP - 5) {	/* (ahead: the next blank, the Plus's; else a moment) */
+		if (flipping) {			/* (nothing to draw: the next blank) */
+			if (!frame_done) {
+				unsigned long v = vbl_count();
+
+				while (vbl_count() == v)
+					;
+			}
+		} else if (t - last < STEP - 5) {	/* (ahead: the next blank, the Plus's; else a moment) */
 			if (vblp) {
 				unsigned long v = *vblp;
 

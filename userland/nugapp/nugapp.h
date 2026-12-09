@@ -223,8 +223,9 @@ int nug_queued(void);
  * NUG_MOVE (or NUG_DRAG), NUG_DOWN and NUG_UP come, kept inside the
  * window. nug_capture(win, 0) gives it back, the pointer where it got to.
  * Taken back by the desktop when the window isn't so any more (another in
- * front, a menu's Command-key's window...): nug_captured says. Not on the
- * Plus (refused there: the moves come from the desktop as before).
+ * front, a menu's Command-key's window...): nug_captured says. On the
+ * Plus too: the kernel's pointer is off meanwhile, and every blank's move
+ * comes (with the pointer on, the desktop gets them a fourth as often).
  */
 void nug_capture(int win, int on);
 int nug_captured(int win);	/* 1: the mouse is read here now */

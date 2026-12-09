@@ -32,6 +32,8 @@
 #include <time.h>
 #include <unistd.h>
 #include <sched.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 
 #define NCOL	8			/* bubbles in a row (the rows between: 7) */
@@ -74,10 +76,35 @@ static int sn(int a) { return a <= 90 ? sin_t[a] : sin_t[180 - a]; }
 static int cs(int a) { return a <= 90 ? sin_t[90 - a] : -sin_t[a - 90]; }
 static int rnd(int n) { return n > 0 ? rand() % n : 0; }
 
+/*
+ * The time: the screen's blanks counted (60.15 a second; the kernel's
+ * count, read where it's kept -- no call), not the clock, which moves
+ * only at the tick (40 ms: a shot's 36 pixels at a time). On the Lisa,
+ * the clock.
+ */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
+static unsigned long vbl0;
+
+static void clock_open(void)
+{
+	unsigned long a = 0;
+	int fd = open("/dev/fb0", O_RDWR);
+
+	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+		vblp = (volatile unsigned long *)a;
+		vbl0 = *vblp & 0x7fffffff;
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
 static long now_ms(void)
 {
 	struct timespec t;
 
+	if (vblp)
+		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
@@ -898,6 +925,7 @@ int main(void)
 	ww = px + (tall ? 110 : 96);
 	wh = fy + fht + 10;
 	make_pics();
+	clock_open();
 	srand(time(NULL) ^ getpid());
 	new_game();
 	menus_make();
@@ -959,14 +987,24 @@ int main(void)
 				return 0;
 			}
 		/*
-		 * The shot: moved on the time gone by, to the millisecond (the
-		 * kernel's clock reads the tick timer between ticks), each turn
-		 * a step drawn -- as many as the processor allows. No yield: it
-		 * could cost a turn a whole slice, 100 ms here (the desktop's
-		 * slice is shorter: it takes the processor when it wakes).
+		 * The shot: moved on the time gone by, drawn once a blank (the
+		 * Plus: the blank waited for by looking; more would only be
+		 * steps no one sees). No yield: it could cost a turn a whole
+		 * slice, 100 ms here (the desktop's slice is shorter: it takes
+		 * the processor when it wakes).
 		 */
 		if (flying && !paused) {
-			long t = now_ms();
+			long t;
+
+			if (vblp) {
+				static unsigned long seen;
+				unsigned long v;
+
+				while ((v = *vblp) == seen)
+					;
+				seen = v;
+			}
+			t = now_ms();
 
 			if (!sim16 || t - last_t > 200)	/* (a shot's start, or a stall) */
 				last_t = t;

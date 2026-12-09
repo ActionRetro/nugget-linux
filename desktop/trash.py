@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The Trash's icons (nugdesk.c's eb, em, fb, fm): the can as it is, its lid
-drawn here -- empty, closed; full, tipped up from the right. Prints them
+drawn here -- empty, closed; full, its lid lifted off and tipped, paper showing. Prints them
 as text, then as the C arrays."""
 import sys
 N=32
@@ -28,37 +28,36 @@ def empty():
     for y in (6,7,8):                                    # alone got lost in the gray)
         for x in range(4,28): m[y][x]=1
     return b,m
-def full(xr,yr,xl,yl,th=2):
+def full():
     b,m=can()
     for y in range(9): b[y]=[0]*N; m[y]=[0]*N
-    # what's in it, at the left: crumpled paper over the rim
-    for x,y in [(7,8),(8,7),(9,6),(10,6),(11,7),(12,6),(13,7),(14,8)]: b[y][x]=1
-    for y,(a,c) in {6:(9,12),7:(8,13),8:(7,14)}.items():
+    # the lid: the closed one's (24 wide, 3 tall), lifted off and tipped --
+    # its left a row higher (one step, left of the handle: a slant drawn a
+    # pixel at a time, a lid's 3 rows went to a jagged blob)
+    def lid(x0,x1,top,lend,rend):
+        for x in range(x0,x1+1):
+            b[top][x]=b[top+2][x]=1
+            for y in range(top,top+3): m[y][x]=1
+        for x,on in ((x0,lend),(x1,rend)):
+            if on:
+                for y in range(top,top+3): b[y][x]=1
+    lid(4,9,2,1,0)
+    lid(10,27,3,0,1)
+    for x in range(14,18): b[1][x]=m[1][x]=m[2][x]=1     # the handle, as closed
+    b[2][13]=b[2][18]=m[2][13]=m[2][18]=1
+    # what's in it: crumpled paper, between the lid and the rim
+    junk=["...##.....#.#.....##..",
+          "..#..#...#.#.#...#..#.",
+          ".#....#.#.....#.#....#"]
+    for dy,r in enumerate(junk):
+        for dx,c in enumerate(r):
+            if c=='#': b[6+dy][5+dx]=1
+    for y,(a,c) in zip((6,7,8),((8,24),(7,25),(6,26))):
         for x in range(a,c+1): m[y][x]=1
-    t=[[0]*N for _ in range(N)]
-    line(t,xr,yr,xl,yl)                                  # its bottom edge
-    for y in range(N):
-        for x in range(N):
-            if t[y][x]:
-                for k in range(th+1):
-                    if y-k>=0: m[y-k][x]=1
-                b[y][x]=1
-                if y-th>=0: b[y-th][x]=1
-    for k in range(th+1):                                # its ends
-        if yr-k>=0: b[yr-k][xr]=1
-        if yl-k>=0: b[yl-k][xl]=1
-    # the handle, on top at its middle
-    xm=(xr+xl)//2; ym=min(y for y in range(N) if t[y][xm])-th
-    for x in range(xm-2,xm+2):
-        b[ym-2][x]=m[ym-2][x]=1
-    for y in (ym-1,):
-        b[y][xm-3]=b[y][xm+2]=1
-        for x in range(xm-3,xm+3): m[y][x]=1
     return b,m
 def show(b,m):
     for y in range(N): print(''.join('#' if b[y][x] else ('.' if m[y][x] else ' ') for x in range(N)))
 b,m=empty(); show(b,m); E=(words(b),words(m)); print()
-a=[int(v) for v in sys.argv[1:5]] if len(sys.argv)>4 else [26,9,9,3]
-b,m=full(*a); show(b,m); F=(words(b),words(m))
+b,m=full(); show(b,m); F=(words(b),words(m))
 for name,v in (('eb',E[0]),('em',E[1]),('fb',F[0]),('fm',F[1])):
     print('%s: ' % name + ', '.join('0x%08x' % x for x in v))

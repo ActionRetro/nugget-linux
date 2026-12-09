@@ -1420,9 +1420,9 @@ static void make_icons(void)
 			ic->bits[y * 2 + (x >> 4)] &= ~(0x8000 >> (x & 15));
 	ibox(ic->bits, 12, 12, 19, 19);
 
-	/* the Trash: a can with a lid and a handle, four grooves; full, its
-	 * lid tipped up from the right (some 20 degrees), what's in it showing
-	 * at the left (desktop/trash.py draws them) */
+	/* the Trash: a can with a lid and a handle, four grooves; full, the
+	 * same lid lifted off and tipped, what's in it showing between (the
+	 * one becomes the other, the lid no smaller) (desktop/trash.py draws them) */
 	{
 		static const unsigned int eb[32] = {
 			0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x0003c000, 0x00042000,
@@ -1440,15 +1440,15 @@ static void make_icons(void)
 			0x01ffff80, 0x00000000 };
 #ifdef FINDER
 		static const unsigned int fb[32] = {
-			0x00000000, 0x0071e000, 0x004e1000, 0x0071c000, 0x000e3000, 0x0001ce00,
-			0x006831c0, 0x00940e20, 0x010201e0, 0x03ffffe0, 0x02000040, 0x02000040,
+			0x00000000, 0x0003c000, 0x0fc42000, 0x083ffff0, 0x0fc00010, 0x003ffff0,
+			0x00c14180, 0x0122a240, 0x02141420, 0x03ffffc0, 0x02000040, 0x02000040,
 			0x02222240, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440, 0x02444440,
 			0x02444440, 0x02444440, 0x02444440, 0x02222240, 0x02000040, 0x02000040,
 			0x01ffff80, 0x00000000 };
 		static const unsigned int fm[32] = {
-			0x00000000, 0x0071e000, 0x007ff000, 0x007fc000, 0x000ff000, 0x0001fe00,
-			0x00783fc0, 0x00fc0fe0, 0x01fe01e0, 0x03ffffe0, 0x03ffffc0, 0x03ffffc0,
+			0x00000000, 0x0003c000, 0x0fc7e000, 0x0ffffff0, 0x0ffffff0, 0x003ffff0,
+			0x00ffff80, 0x01ffffc0, 0x03ffffe0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
 			0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0, 0x03ffffc0,
@@ -2607,8 +2607,8 @@ static void place(struct win *w)
 	y = lasty + 20;
 	if (y + height > SH)
 		y = 0;
-	if (y < MBH)
-		y = MBH;
+	if (y < MBH + 6)		/* (a little below the menu bar, not against it) */
+		y = MBH + 6;
 	lasty = y;
 	w->x = ((x + 1 + 4) & ~7);
 	w->y = y + TOP;
@@ -6101,12 +6101,16 @@ static void mount(int d)
 	hfs_ask(mounted, d, "m", n, NULL);
 }
 
-/* every 2 s, while hfsd isn't busy: disks put in */
+static struct appc *full_c;
+
+/* every 2 s, while hfsd isn't busy: disks put in (not while a game has the
+ * whole screen: a look at a drive is the processor's for a moment, a
+ * game's frame late -- a hitch every 2 s; after, the next look sees it) */
 static void floppy_tick(void)
 {
 	int d, fd, st;
 
-	if (hd_in < 0 || drives_held || hq_n || loop_ms - floppy_at < 2000)
+	if (hd_in < 0 || drives_held || hq_n || loop_ms - floppy_at < 2000 || full_c)
 		return;
 	floppy_at = loop_ms;
 #ifdef PROFILE
@@ -8336,12 +8340,17 @@ static void drag_up(void)
 #define REN_W	150		/* (the most the box is redrawn across) */
 
 static int ren_where(int *cx, int *y, int *left);
+static int ren_wide;		/* (the widest the box has been: all of it redrawn,
+				 * a long name's edges too, as it shrinks) */
 
 /* the box: the name typed so far, a caret after it; centered at cx (or
  * from cx, left), its top at y */
 static void ren_box(int cx, int y, int left)
 {
 	int w = max(str_w(ren.buf) + 8, 30), x = left ? cx : cx - w / 2;
+
+	if (w + 4 > ren_wide)
+		ren_wide = w + 4;
 
 	fill(x, y, x + w, y + font_h + 3, WHITE);
 	rect(x, y, w, font_h + 3, BLACK);
@@ -8390,10 +8399,10 @@ static int ren_where(int *cx, int *y, int *left)
 
 static void ren_redraw(void)
 {
-	int cx, y, left;
+	int cx, y, left, w = max(REN_W, ren_wide);
 
 	if (ren_where(&cx, &y, &left))
-		repaint(R(left ? cx : cx - REN_W / 2, y, (left ? cx : cx - REN_W / 2) + REN_W,
+		repaint(R(left ? cx : cx - w / 2, y, (left ? cx : cx - w / 2) + w,
 			  y + 2 * (font_h + 1) + 2));
 }
 
@@ -8440,6 +8449,7 @@ static void ren_start(void)
 	ren.buf[sizeof(ren.buf) - 1] = 0;
 	nf_init(&ren.f, ren.buf, sizeof(ren.buf));
 	ren.f.a = 0;			/* (all of it selected: a key replaces it) */
+	ren_wide = 0;
 	ren.on = 1;
 	ren.drag = 0;
 	ren_redraw();
@@ -17688,7 +17698,6 @@ static struct win *cap_win;		/* the window whose app reads the mouse */
  * it shows when it's given back is all up to date, put back at once -- no
  * pointer, no other app drawing on the screen itself, the mouse not read.
  */
-static struct appc *full_c;
 static u8 *full_real, *full_shadow;
 static int fb_fd = -1;			/* (/dev/fb0: the screen shown, the main one) */
 static int cap_drain;			/* (the reports left meanwhile: to drop) */
@@ -17790,6 +17799,10 @@ static void full_msg(struct appc *c, int on)
 #endif
 	if (cap_win)
 		capture_end(-1, -1, 1);
+#ifdef APPDISK
+	if (c == launch_app)		/* (full screen, no window first: it's open) */
+		launch_wait_done();
+#endif
 	memcpy(full_shadow, scr_fb, STRIDE * SH);
 	full_real = scr_fb;
 	fb = scr_fb = full_shadow;

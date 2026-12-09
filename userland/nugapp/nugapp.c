@@ -760,6 +760,18 @@ static void cap_push(int type)
 	q->clicks = type == NUG_DOWN;
 }
 
+/* (a move as the desktop's pointer makes it: Nano-X's acceleration, the
+ * kernel's cursor's -- the mouse read here went no further than its raw
+ * counts, slower than the pointer for the same hand) */
+static int cap_accel(int d)
+{
+	int a = d < 0 ? -d : d;
+
+	if (a > 5)
+		a = 5 + (a - 5) * 3;
+	return d < 0 ? -a : a;
+}
+
 static void cap_read(void)
 {
 	unsigned char b[48];
@@ -782,8 +794,8 @@ static void cap_read(void)
 				cap_b = cap_pk[0] & 1;
 				cap_push(cap_b ? NUG_DOWN : NUG_UP);
 			}
-			cap_x += (signed char)cap_pk[1];
-			cap_y -= (signed char)cap_pk[2];
+			cap_x += cap_accel((signed char)cap_pk[1]);
+			cap_y -= cap_accel((signed char)cap_pk[2]);
 			if (cap_x < 0)
 				cap_x = 0;
 			if (cap_x >= dr[cap_win].w)

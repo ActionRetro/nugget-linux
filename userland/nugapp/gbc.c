@@ -659,6 +659,22 @@ static void sfx(int hz, int hz2, int ms)
 	nug_notes(&n, 1);
 }
 
+/* a crash's sound: once a hit, not a step (one hit's often several) */
+static long bang_at;
+
+static void bang(int hz, int hz2, int ms)
+{
+	long t = now_ms();
+
+	if (t - bang_at >= 0 && t - bang_at < 250)
+		return;
+	bang_at = t;
+	sfx(hz, hz2, ms);
+}
+
+/* your car along a wall: the last step, this one (a scrape's start sounds) */
+static int scraped, scraping;
+
 /* a car's corners in buildings: how many (x, y its middle, SUBs) */
 static int car_in_walls(long x, long y, int ang, int kind)
 {
@@ -802,6 +818,9 @@ static int car_move(int c)
 
 	int w = car_in_walls(nx, ny, a->ang, a->kind);
 
+	if (c == in_car)
+		scraped = scraping, scraping = 0;
+
 	/* (into a wall: along it, if only one way's blocked -- a scrape, a
 	 * little slower; head on, stopped. A car already in one, as a turn or
 	 * a shove left it, may go any way that takes it no further in) */
@@ -809,13 +828,22 @@ static int car_move(int c)
 		int w0 = car_in_walls(a->x, a->y, a->ang, a->kind);
 
 		if (w >= w0) {
+			int scr = 1;
+
 			if (car_in_walls(nx, a->y, a->ang, a->kind) <= w0 && nx != a->x)
 				ny = a->y, a->speed -= a->speed >> 3;
 			else if (car_in_walls(a->x, ny, a->ang, a->kind) <= w0 && ny != a->y)
 				nx = a->x, a->speed -= a->speed >> 3;
-			else {
-				if (labs(a->speed) > 24 && c == in_car)
-					sfx(90, 50, 120);
+			else
+				scr = 0;
+			if (scr && c == in_car) {	/* (a scrape: a smaller sound, as it starts) */
+				if (!scraped && labs(a->speed) > 16)
+					bang(140, 70, 80);
+				scraping = 1;
+			}
+			if (!scr) {
+				if (labs(a->speed) > 16 && c == in_car)
+					bang(90, 50, 120);
 				a->speed = -a->speed / 3;
 				return 0;
 			}
@@ -836,8 +864,8 @@ static int car_move(int c)
 			/* (touching, and nearer than it was: a car may always back off) */
 			if (dx < 22 && dx > -22 && dy < 22 && dy > -22 && M16(dx, dx) + M16(dy, dy) < 18 * 18 &&
 			    M16(dx, dx) + M16(dy, dy) < M16(ox, ox) + M16(oy, oy)) {
-				if (labs(a->speed) > 24 && (c == in_car || i == in_car))
-					sfx(110, 60, 120);
+				if (labs(a->speed) > 16 && (c == in_car || i == in_car))
+					bang(110, 60, 120);
 				if (cars[i].driver != DR_YOU && c == in_car) {	/* (a shove: away) */
 					long sx = cars[i].x + dx * 8, sy = cars[i].y + dy * 8;
 

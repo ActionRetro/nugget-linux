@@ -4190,10 +4190,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..bbd6f9f09
+index 000000000..af2def747
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,573 @@
+@@ -0,0 +1,578 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4246,6 +4246,11 @@ index 000000000..bbd6f9f09
 +void macplus_game_mode(int on)
 +{
 +	t1_want = on ? 2 : 1;
++}
++
++int macplus_game_mode_on(void)
++{
++	return t1_want == 2;
 +}
 +
 +/* (the running period's time so far, its latch lat) */
@@ -9399,10 +9404,10 @@ index 000000000..cd39b889e
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..b0769df25
+index 000000000..f4c55e2f5
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,320 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -9594,16 +9599,19 @@ index 000000000..b0769df25
 +		kcursor_vbl(dx, dy);
 +	dx += vdx;
 +	dy += vdy;
-+	{
++	/*
++	 * The cursor's moved already (or a full-screen game has the screen, in
++	 * game mode, and wants no mouse): tell the server about motion (a
++	 * wakeup, five system calls) only every 4th frame, unless the button's
++	 * down (a drag) or changing; and when it stops, so the server knows
++	 * where it came to rest. No cursor and no game mode -- a game in a
++	 * window reading the mouse itself (nug_capture): every frame, or its
++	 * paddle moves in jumps.
++	 */
++	if ((KCURSOR && kcur.on) || macplus_game_mode_on()) {
 +		static s16 held_dx, held_dy;
 +		static u8 held;
-+		/*
-+		 * The cursor's moved already (or there's none: a game has the
-+		 * screen): tell the server about motion (a wakeup, five system
-+		 * calls) only every 4th frame, unless the button's down (a drag)
-+		 * or changing; and when it stops, so the server knows where it
-+		 * came to rest.
-+		 */
++
 +		bool moving = dx || dy;
 +
 +		dx += held_dx;
@@ -11472,10 +11480,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..83b90023e
+index 000000000..c4625f8b5
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,147 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -11605,6 +11613,7 @@ index 000000000..83b90023e
 +u32 macplus_via_clock(void);		/* VIA ticks, in the VIA's interrupt */
 +void macplus_vbl_del(void (*f)(void));
 +void macplus_game_mode(int on);		/* config.c: the tick half as often, or not */
++int macplus_game_mode_on(void);		/* (and whether it is) */
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
