@@ -66,6 +66,9 @@ static unsigned long flip_vbl;
  * byte to the left -- so a copy's from an even byte either way, a long at
  * a time (from an odd one, the 68000 moves bytes: the view's copy 80 ms) */
 static unsigned char ring[VROWS * 16 * RS] __attribute__((aligned(4))), ring1[VROWS * 16 * RS] __attribute__((aligned(4)));
+/* (and ring4, ring5: those two 4 pixels on -- the view moves across 4
+ * pixels at a time, not a byte's 8: smoother) */
+static unsigned char ring4[VROWS * 16 * RS] __attribute__((aligned(4))), ring5[VROWS * 16 * RS] __attribute__((aligned(4)));
 static short slot_col[RC];		/* (the level's column in each, -1 none) */
 static int kfd = -1, grabbed;
 static unsigned char held[KEY_MAX / 8 + 1];
@@ -78,12 +81,29 @@ struct box { short x0, x1, y0, y1; };
 static struct box olds[2][NBOX];
 static int nold[2];
 
+static unsigned long vbl0;		/* (the game's clock: the screen's blanks since this) */
+
+static long vbl_ms(unsigned long v)	/* (a blank's time: 16.625 ms each) */
+{
+	return (long)(v - vbl0) * 133 >> 3;
+}
+
+static long vbl_now(void);	/* (the next blank's time) */
+
 static long now_ms(void)
 {
 	struct timespec t;
 
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static long vbl_now(void)
+{
+	unsigned long v;
+
+	ioctl(fbfd, MACPLUSFB_VBLS, &v);
+	return vbl_ms((v & 0x7fffffff) + 1);
 }
 
 /* ---- the level ---- */
@@ -111,6 +131,7 @@ static int lw, level;			/* (its columns) */
 static int camx, camy;			/* the view's corner: the screen's pixels (2x) of
 					 * the level, camx a multiple of 8 */
 static int cam_fx, cam_fy, cam_ty;	/* (where it's easing, 1/16; its row's aim) */
+static int ocam_fx, ocam_fy;		/* (where it was a step ago) */
 static unsigned short dbl[256];		/* (a byte's bits each twice: drawn 2x) */
 static int coins, coins_all, keys, keys_all, lives = 3;
 
@@ -210,12 +231,26 @@ static const unsigned long *tile2(int t)
  * long a row; in ring1 (a byte to the left) a byte, a word, a byte */
 static void ring_tile(int tc, int ty)
 {
-	int i, o = (tc % RC) * 4, ob = o ? o - 1 : RB - 1;
+	int i, o = (tc % RC) * 4, ob = o ? o - 1 : RB - 1, ob2 = ob ? ob - 1 : RB - 1;
 	unsigned char *q = ring + ty * 16 * RS + o, *q1 = ring1 + ty * 16 * RS;
+	unsigned char *q4 = ring4 + ty * 16 * RS, *q5 = ring5 + ty * 16 * RS;
 	const unsigned long *tl = tile2(tile_of(tc, ty));
 
-	for (i = 0; i < 16; i++, q += RS, q1 += RS) {
+	for (i = 0; i < 16; i++, q += RS, q1 += RS, q4 += RS, q5 += RS) {
 		unsigned long v = tl[i];
+
+		/* (ring4: the tile's 32 pixels over 5 bytes, the outer two
+		 * halves shared with its neighbors; ring5[j]: ring4[j + 1]) */
+		q4[ob] = (q4[ob] & 0xf0) | (v >> 28);
+		q4[o] = v >> 20, q4[o + 1] = v >> 12, q4[o + 2] = v >> 4;
+		q4[o + 3] = (q4[o + 3] & 0x0f) | (v << 4);
+		q5[ob2] = (q5[ob2] & 0xf0) | (v >> 28);
+		q5[ob] = v >> 20, q5[o] = v >> 12, q5[o + 1] = v >> 4;
+		q5[o + 2] = (q5[o + 2] & 0x0f) | (v << 4);
+		if (o <= 4) {			/* (their first 4 bytes, again after) */
+			q4[RB] = q4[0], q4[RB + 1] = q4[1], q4[RB + 2] = q4[2], q4[RB + 3] = q4[3];
+			q5[RB] = q5[0], q5[RB + 1] = q5[1], q5[RB + 2] = q5[2], q5[RB + 3] = q5[3];
+		}
 
 		*(unsigned long *)q = v;
 		q1[ob] = v >> 24;
@@ -319,6 +354,7 @@ enum { M_BLOB, M_BEETLE, M_DRONE, M_BAT };
 static struct mob {
 	char kind, dir, dead;		/* (dead: steps left squashed; -1 gone) */
 	int x, y, vy, by;		/* (by: a flier's middle) */
+	int ox, oy;			/* (a step ago: drawn between) */
 	int t;
 } mob[NMOB];
 static int nmob;
@@ -330,6 +366,7 @@ static int nmob;
 #define BW	10
 #define BH	12
 static int bx, by, bvx, bvy, on_ground, climbing, face, coyote, jbuf, jheld;
+static int obx, oby;			/* (him a step ago) */
 static int dying, won_t, walk_t, spring_x = -1, spring_y, spring_t, msg_t;
 static const char *msg;
 static int over;			/* (1 game over, 2 won: the title next) */
@@ -395,9 +432,12 @@ static void cam_follow(int at_once)
 		if (cam_vmove)
 			cam_fy += dy >> 2;
 	}
-	camx = (cam_fx >> 4) & ~7;
-	camy = (cam_fy >> 4) & ~1;
-	ring_need(0);
+	if (at_once) {			/* (else each frame's: drawn between steps) */
+		ocam_fx = cam_fx, ocam_fy = cam_fy;
+		camx = (cam_fx >> 4) & ~3;
+		camy = (cam_fy >> 4) & ~1;
+		ring_need(0);
+	}
 }
 
 static void start_level(int l)
@@ -460,6 +500,9 @@ static void start_level(int l)
 	cam_ty = PX(by) * 2 - 200;
 	cam_follow(1);
 	ring_need(1);
+	obx = bx, oby = by;		/* (nothing drawn between: it's new) */
+	for (x = 0; x < nmob; x++)
+		mob[x].ox = mob[x].x, mob[x].oy = mob[x].y;
 	pfull[0] = pfull[1] = 1;
 	msg = levels[l].name;
 	msg_t = 120;
@@ -939,7 +982,7 @@ static void restore(unsigned char *p, int x0, int x1, int y0, int y1)
 {
 	int odd = (camx / 8) & 1, sb = (camx / 8 - odd + x0) % RB, n = x1 - x0,
 	    a = n < RB - sb ? n : RB - sb;
-	const unsigned char *r = odd ? ring1 : ring;
+	const unsigned char *r = camx & 4 ? (odd ? ring5 : ring4) : odd ? ring1 : ring;
 	unsigned char *d = p + PF + y0 * 64 + x0;
 	const unsigned char *s;
 	int half = (camy + y0) & 1;
@@ -977,7 +1020,7 @@ static void view_copy(unsigned char *p, int all)
 {
 	int odd = (camx / 8) & 1, sb0 = (camx / 8 - odd) % RB, k = back, cy, cx;
 	int c0 = camx >> 5, sub = (camx & 31) != 0;
-	const unsigned char *r = odd ? ring1 : ring;
+	const unsigned char *r = camx & 4 ? (odd ? ring5 : ring4) : odd ? ring1 : ring;
 
 	for (cy = 0; cy <= NCY; cy++) {		/* (camy not on a tile: a part band more) */
 		int sy0 = cy * 32 - (camy & 31), ty = (camy + (sy0 < 0 ? 0 : sy0)) >> 5;
@@ -1166,11 +1209,36 @@ static void flip(void)
 static int show_fps, fps_n;		/* (F: the frames a second, in the status line) */
 static long fps_t0;
 
-static void draw(long t)
+/* (16 x 16 bits to 32: muls.w -- gcc's own sometimes calls __mulsi3) */
+static inline __attribute__((always_inline)) long m16(short a, short b)
+{
+	long r = a;
+
+	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+	return r;
+}
+
+/* a things's place a (sixteenths) of the way from a step ago to now (a jump
+ * -- a new level, a spring -- not drawn between) */
+static int between(int o, int c, int a)
+{
+	int d = c - o;
+
+	return d > 4096 || d < -4096 ? c : o + (m16(d, a) >> 4);
+}
+
+/* the frame: things a (sixteenths of a step) on from the last step; shown
+ * at the blank show_at, or as soon after as it's done (its answer: the
+ * blanks' count then) */
+static unsigned long draw(long t, int a, unsigned long show_at)
 {
 	unsigned char *p = page[back];
 	int i, k = back;
+	unsigned long now, done;
 
+	camx = (between(ocam_fx, cam_fx, a) >> 4) & ~3;
+	camy = (between(ocam_fy, cam_fy, a) >> 4) & ~1;
+	ring_need(0);
 	page_wait();
 	if (pfull[k] || camx != pcx[k] || camy != pcy[k]) {	/* (the view moved) */
 		view_copy(p, pfull[k]);
@@ -1199,15 +1267,21 @@ static void draw(long t)
 			continue;
 		f = m->dead ? (m->kind <= M_BEETLE ? base + 4 : base) :
 		    m->kind <= M_BEETLE ? base + ((m->t >> 3) & 3) : base + ((m->t >> 2) & 1);
-		sprite(p, PX(m->x), PX(m->y), f, m->dir > 0);
+		sprite(p, PX(between(m->ox, m->x, a)), PX(between(m->oy, m->y, a)), f, m->dir > 0);
 	}
 	{
 		int f = dying ? 266 : climbing ? 262 + ((walk_t >> 3) & 1) :
 			!on_ground ? (bvy < 0 ? 264 : 265) : bvx ? 260 + ((walk_t >> 2) & 1) : 260;
 
-		sprite(p, PX(bx) - 3, PX(by) - 4, f, face < 0);
+		sprite(p, PX(between(obx, bx, a)) - 3, PX(between(oby, by, a)) - 4, f, face < 0);
 	}
 	hud(p);
+	ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	done = now & 0x7fffffff;
+	while ((long)((show_at - 1) - (now & 0x7fffffff)) > 0) {
+		ioctl(fbfd, MACPLUSFB_WAITVBL, now & 0x7fffffff);
+		ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	}
 	flip();
 	ring_ahead(face);		/* (while this page waits to be shown) */
 	fps_n++;
@@ -1220,7 +1294,7 @@ static void draw(long t)
 		fps_n = 0;
 		fps_t0 = t;
 	}
-	(void)t;
+	return done;
 }
 
 /* ---- the menus ---- */
@@ -1371,6 +1445,7 @@ static int set_full(void)
 	page[1] = (unsigned char *)alt;
 	back = 1;			/* (the alternate first: the main one's the desktop's, shown) */
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
+	vbl0 = flip_vbl & 0x7fffffff;
 	flip_vbl--;
 	return 1;
 }
@@ -1444,10 +1519,12 @@ int main(void)
 		test = 0;
 
 
-		last = now_ms();
+		last = vbl_now();
 		for (;;) {
 			struct input_event ev[16];
 			int n, i, k, steps = 0;
+			unsigned long vb, show;
+			static long cost16 = 48;
 
 			/* (the desktop's events: every fourth frame -- a system
 			 * call or more each look; the keys come straight) */
@@ -1485,7 +1562,7 @@ int main(void)
 						if (m == 2)
 							start_level(level);
 						memset(held, 0, sizeof(held));
-						last = now_ms();
+						last = vbl_now();
 					}
 				}
 			if (demo) {		/* (the test's: right, a jump each second) */
@@ -1495,8 +1572,21 @@ int main(void)
 				else
 					held[KEY_SPACE >> 3] &= ~(1 << (KEY_SPACE & 7));
 			}
-			t = now_ms();
+			/* a frame's seen when it's ready -- how long that is, in
+			 * blanks (16.6 ms each), reckoned from the last ones'
+			 * -- and the game's steps run up to then; what's drawn
+			 * is that moment's, between two steps: things move as
+			 * smoothly as time does, at whatever rate frames come */
+			ioctl(fbfd, MACPLUSFB_VBLS, &vb);
+			vb &= 0x7fffffff;
+			show = vb + ((cost16 + 15) >> 4);
+			if ((long)(show - (flip_vbl + 2)) < 0)
+				show = flip_vbl + 2;
+			t = vbl_ms(show);
 			while (t - last >= STEP && steps < 5) {
+				obx = bx, oby = by, ocam_fx = cam_fx, ocam_fy = cam_fy;
+				for (i = 0; i < nmob; i++)
+					mob[i].ox = mob[i].x, mob[i].oy = mob[i].y;
 				guy_step();
 				for (i = 0; i < nmob; i++)	/* (those near the view: the rest wait) */
 					if (PX(mob[i].x) * 2 > camx - 512 && PX(mob[i].x) * 2 < camx + 1024)
@@ -1507,7 +1597,7 @@ int main(void)
 				last += STEP;
 				steps++;
 			}
-			if (t - last > 100)	/* (far behind: caught up, not run on) */
+			if (t - last > STEP)	/* (far behind: caught up, not run on) */
 				last = t;
 			if (over) {		/* (game over, or won: the title) */
 				int o = over;
@@ -1517,10 +1607,12 @@ int main(void)
 					return 0;
 				lives = 3;
 				start_level(0);
-				last = now_ms();
+				last = vbl_now();
 				continue;
 			}
-			draw(t);
+			cost16 += ((long)(draw(t, t < last ? 0 : (int)((t - last) * 13) >> 4, show) - vb) * 16 - cost16) >> 2;
+			if (cost16 < 16)
+				cost16 = 16;
 		}
 	}
 }
