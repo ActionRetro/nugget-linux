@@ -39,6 +39,7 @@
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
+#define MACPLUSFB_VBLADDR _IOR('F', 0x95, unsigned long)	/* (the count's own address) */
 
 #define HUDH	22			/* the status line's rows, at the top */
 #define VROWS	20			/* the level's rows */
@@ -70,6 +71,8 @@ static unsigned char ring[VROWS * 16 * RS] __attribute__((aligned(4))), ring1[VR
  * pixels at a time, not a byte's 8: smoother) */
 static unsigned char ring4[VROWS * 16 * RS] __attribute__((aligned(4))), ring5[VROWS * 16 * RS] __attribute__((aligned(4)));
 static short slot_col[RC];		/* (the level's column in each, -1 none) */
+static short slot_t[RC][VROWS];		/* (the tile each place in the ring has: the
+					 * same again, nothing to do -- most are sky) */
 static int kfd = -1, grabbed;
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
@@ -98,12 +101,28 @@ static long now_ms(void)
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-static long vbl_now(void)
+/*
+ * The blanks so far (the low 31 bits): read where the kernel keeps them
+ * (MACPLUSFB_VBLADDR: no MMU), no system call -- a wait for a blank is a
+ * look at it, again and again, no sleep (each a trip through the
+ * scheduler, tens of thousands of cycles) and the time free for drawing
+ * the level's columns ahead. (An older kernel: asked, as before.)
+ */
+static volatile unsigned long *vblp;
+
+static unsigned long vbl_count(void)
 {
 	unsigned long v;
 
+	if (vblp)
+		return *vblp & 0x7fffffff;
 	ioctl(fbfd, MACPLUSFB_VBLS, &v);
-	return vbl_ms((v & 0x7fffffff) + 1);
+	return v & 0x7fffffff;
+}
+
+static long vbl_now(void)
+{
+	return vbl_ms(vbl_count() + 1);
 }
 
 /* ---- the level ---- */
@@ -234,8 +253,13 @@ static void ring_tile(int tc, int ty)
 	int i, o = (tc % RC) * 4, ob = o ? o - 1 : RB - 1, ob2 = ob ? ob - 1 : RB - 1;
 	unsigned char *q = ring + ty * 16 * RS + o, *q1 = ring1 + ty * 16 * RS;
 	unsigned char *q4 = ring4 + ty * 16 * RS, *q5 = ring5 + ty * 16 * RS;
-	const unsigned long *tl = tile2(tile_of(tc, ty));
+	int t = tile_of(tc, ty);
+	const unsigned long *tl;
 
+	if (slot_t[tc % RC][ty] == t)
+		return;
+	slot_t[tc % RC][ty] = t;
+	tl = tile2(t);
 	for (i = 0; i < 16; i++, q += RS, q1 += RS, q4 += RS, q5 += RS) {
 		unsigned long v = tl[i];
 
@@ -287,6 +311,7 @@ static void ring_need(int all)
 	if (all) {
 		for (c = 0; c < RC; c++)
 			slot_col[c] = -1;
+		memset(slot_t, 0x80, sizeof(slot_t));	/* (-32640 each: no tile) */
 		col_pend = -1;
 	}
 	if (c1 >= lw)
@@ -541,10 +566,18 @@ FAST int standable(int x0, int x1, int y, int down)
 
 /* ---- his step ---- */
 
+static int demo;			/* (a test's, /tmp/agdemo: he runs, to and fro, and
+					 * can't die -- the level again instead) */
+static void start_level(int l);
+
 static void die(void)
 {
 	if (dying || won_t)
 		return;
+	if (demo) {
+		start_level(level);
+		return;
+	}
 	dying = 70;			/* (a hop, a fall off the screen, then again) */
 	bvy = -70;
 	bvx = 0;
@@ -1197,7 +1230,12 @@ static void hud(unsigned char *p)
 /* the page to draw into: once it's no longer shown */
 static void page_wait(void)
 {
-	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);
+	if (!vblp) {
+		ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);
+		return;
+	}
+	while (vbl_count() == flip_vbl)
+		ring_ahead(face);
 }
 
 /* (the flip answers with the blanks so far: one system call, not two) */
@@ -1277,11 +1315,13 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 		sprite(p, PX(between(obx, bx, a)) - 3, PX(between(oby, by, a)) - 4, f, face < 0);
 	}
 	hud(p);
-	ioctl(fbfd, MACPLUSFB_VBLS, &now);
-	done = now & 0x7fffffff;
-	while ((long)((show_at - 1) - (now & 0x7fffffff)) > 0) {
-		ioctl(fbfd, MACPLUSFB_WAITVBL, now & 0x7fffffff);
-		ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	done = now = vbl_count();
+	while ((long)((show_at - 1) - now) > 0) {
+		if (vblp)
+			ring_ahead(face);	/* (the wait's time: the columns ahead) */
+		else
+			ioctl(fbfd, MACPLUSFB_WAITVBL, now);
+		now = vbl_count();
 	}
 	flip();
 	ring_ahead(face);		/* (while this page waits to be shown) */
@@ -1445,6 +1485,12 @@ static int set_full(void)
 	page[0] = (unsigned char *)fix.smem_start;
 	page[1] = (unsigned char *)alt;
 	back = 1;			/* (the alternate first: the main one's the desktop's, shown) */
+	{
+		unsigned long a = 0;
+
+		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+			vblp = (volatile unsigned long *)a;
+	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
 	vbl0 = flip_vbl & 0x7fffffff;
 	flip_vbl--;
@@ -1469,7 +1515,7 @@ static int test_level(void)
 int main(void)
 {
 	struct nug_event e;
-	int r, test, demo, look = 0;
+	int r, test, look = 0;
 	long t, last;
 	const char *head = "Get every key; the door opens. Stomp the walkers.";
 
@@ -1566,8 +1612,15 @@ int main(void)
 						last = vbl_now();
 					}
 				}
-			if (demo) {		/* (the test's: right, a jump each second) */
-				held[KEY_RIGHT >> 3] |= 1 << (KEY_RIGHT & 7);
+			if (demo) {		/* (the test's: 5 s right, 5 s left; a jump each second) */
+				int dir = (now_ms() / 5000) & 1 ? -1 : 1;	/* (5 s each way) */
+
+				held[KEY_RIGHT >> 3] &= ~(1 << (KEY_RIGHT & 7));
+				held[KEY_LEFT >> 3] &= ~(1 << (KEY_LEFT & 7));
+				if (dir > 0)
+					held[KEY_RIGHT >> 3] |= 1 << (KEY_RIGHT & 7);
+				else
+					held[KEY_LEFT >> 3] |= 1 << (KEY_LEFT & 7);
 				if ((now_ms() / 500) & 1)
 					held[KEY_SPACE >> 3] |= 1 << (KEY_SPACE & 7);
 				else
@@ -1578,9 +1631,8 @@ int main(void)
 			 * -- and the game's steps run up to then; what's drawn
 			 * is that moment's, between two steps: things move as
 			 * smoothly as time does, at whatever rate frames come */
-			ioctl(fbfd, MACPLUSFB_VBLS, &vb);
-			vb &= 0x7fffffff;
-			show = vb + ((cost16 + 15) >> 4);
+			vb = vbl_count();
+			show = vb + ((cost16 + 8) >> 4);	/* (the nearest blank: none waited for) */
 			if ((long)(show - (flip_vbl + 2)) < 0)
 				show = flip_vbl + 2;
 			t = vbl_ms(show);

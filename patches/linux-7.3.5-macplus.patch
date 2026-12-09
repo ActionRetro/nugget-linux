@@ -13803,10 +13803,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..64a2358e6
+index 000000000..9e3ffa4b1
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,387 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -13865,6 +13865,13 @@ index 000000000..64a2358e6
 + * (it's done, or it died).
 + */
 +#define MACPLUSFB_GAME		_IOW('F', 0x94, int)		/* 1 on, 0 off */
++/*
++ * The blanks' count's own address: no MMU, so a program can read it
++ * itself (its low 31 bits) -- a wait for a blank by looking at it, no
++ * system call and no sleep (each a trip through the scheduler: tens of
++ * thousands of cycles), and the wait's time free for its own work.
++ */
++#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
 +static pid_t game_tgid;
 +extern unsigned long macplus_vbls;
 +extern struct wait_queue_head macplus_vbl_wq;
@@ -13896,6 +13903,8 @@ index 000000000..64a2358e6
 +		game_tgid = arg ? current->tgid : 0;
 +		macplus_game_mode(arg != 0);
 +		return 0;
++	case MACPLUSFB_VBLADDR:
++		return put_user((unsigned long)&macplus_vbls, (unsigned long __user *)arg);
 +	case MACPLUSFB_ALT:
 +		return put_user((unsigned long)MACPLUS_ALT_SCREEN, (unsigned long __user *)arg);
 +	}

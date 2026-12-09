@@ -42,6 +42,7 @@
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
+#define MACPLUSFB_VBLADDR _IOR('F', 0x95, unsigned long)	/* (the count's own address) */
 
 #define SW	512		/* the screen */
 #define SH	342
@@ -71,6 +72,34 @@ static unsigned long vbl0;		/* (the game's clock: the screen's blanks since this
 static long vbl_ms(unsigned long v)	/* (a blank's time: 16.625 ms each) */
 {
 	return (long)(v - vbl0) * 133 >> 3;
+}
+
+/*
+ * The blanks so far (the low 31 bits): read where the kernel keeps them
+ * (MACPLUSFB_VBLADDR: no MMU), no system call; a wait for one is a look at
+ * it, again and again -- no sleep, each a trip through the scheduler. (An
+ * older kernel: asked, and slept for, as before.)
+ */
+static volatile unsigned long *vblp;
+
+static unsigned long vbl_count(void)
+{
+	unsigned long v;
+
+	if (vblp)
+		return *vblp & 0x7fffffff;
+	ioctl(fbfd, MACPLUSFB_VBLS, &v);
+	return v & 0x7fffffff;
+}
+
+/* (a blank after count n: the page shown then is no longer drawn on) */
+static void vbl_after(unsigned long n)
+{
+	if (!vblp)
+		ioctl(fbfd, MACPLUSFB_WAITVBL, n);
+	else
+		while (vbl_count() == n)
+			;
 }
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
@@ -1228,7 +1257,7 @@ static unsigned long frame(int a, unsigned long show_at)
 		camy = WPX - VH;
 	camx &= ~3;			/* (4 pixels at a time across: the rings' steps) */
 	ring_view();
-	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (this page: shown no longer) */
+	vbl_after(flip_vbl);		/* (this page: shown no longer) */
 	{
 		int b = ((camx >> 3) % RINGB + RINGB) % RINGB;
 		const unsigned char *r = camx & 4 ? (b & 1 ? ring5 : ring4) : (b & 1 ? ring1 : ring);
@@ -1249,11 +1278,10 @@ static unsigned long frame(int a, unsigned long show_at)
 		draw(p, F_HERO0_0 + hdir * 2 + ((hstep >> 3) & 1), between(hox, hx, a) >> 4, between(hoy, hy, a) >> 4);
 	hud(p);
 	/* (shown from show_at on: the switch made the blank before) */
-	ioctl(fbfd, MACPLUSFB_VBLS, &now);
-	done = now & 0x7fffffff;
-	while ((long)((show_at - 1) - (now & 0x7fffffff)) > 0) {
-		ioctl(fbfd, MACPLUSFB_WAITVBL, now & 0x7fffffff);
-		ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	done = now = vbl_count();
+	while ((long)((show_at - 1) - now) > 0) {
+		vbl_after(now);
+		now = vbl_count();
 	}
 	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
 	back ^= 1;
@@ -1267,7 +1295,7 @@ static void screen(const char *const *lines)
 	unsigned char *p = page[back];
 	int i, y = 60;
 
-	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);
+	vbl_after(flip_vbl);
 	memset(p, 0, 64 * SH);
 	for (i = 0; lines[i]; i++) {
 		if (i == 0) {
@@ -1421,6 +1449,12 @@ int main(void)
 	page[0] = (unsigned char *)fix.smem_start;
 	page[1] = (unsigned char *)alt;
 	back = 1;
+	{
+		unsigned long a = 0;
+
+		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+			vblp = (volatile unsigned long *)a;
+	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
 	flip_vbl--;
 	srand(time(NULL) ^ getpid());
@@ -1446,8 +1480,7 @@ again:
 			goto out;
 	}
 	new_game();
-	ioctl(fbfd, MACPLUSFB_VBLS, &vbl0);
-	vbl0 &= 0x7fffffff;
+	vbl0 = vbl_count();
 	last = vbl_ms(vbl0 + 1);
 	for (;;) {
 		static int look;
@@ -1474,8 +1507,7 @@ again:
 					break;
 			}
 			memset(held, 0, sizeof(held));
-			ioctl(fbfd, MACPLUSFB_VBLS, &vbl0);
-			vbl0 &= 0x7fffffff;
+			vbl0 = vbl_count();
 			last = vbl_ms(vbl0 + 1);
 		}
 		t = now_ms();
@@ -1490,9 +1522,8 @@ again:
 			unsigned long vb, show;
 			long at;
 
-			ioctl(fbfd, MACPLUSFB_VBLS, &vb);
-			vb &= 0x7fffffff;
-			show = vb + ((cost16 + 15) >> 4);
+			vb = vbl_count();
+			show = vb + ((cost16 + 8) >> 4);	/* (the nearest blank: none waited for) */
 			if ((long)(show - (flip_vbl + 2)) < 0)
 				show = flip_vbl + 2;
 			at = vbl_ms(show);

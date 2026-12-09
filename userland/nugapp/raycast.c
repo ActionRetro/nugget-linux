@@ -449,6 +449,24 @@ static inline long mul_dv(long dv, unsigned short n)
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
+#define MACPLUSFB_VBLADDR _IOR('F', 0x95, unsigned long)	/* (the count's own address) */
+
+/*
+ * A blank after count n (the page then shown, no longer): where the kernel
+ * keeps the count read (MACPLUSFB_VBLADDR: no MMU), again and again -- no
+ * system call, no sleep (each a trip through the scheduler). (An older
+ * kernel: asked, and slept for, as before.)
+ */
+static volatile unsigned long *vblp;
+
+static void vbl_after(unsigned long n)
+{
+	if (!vblp)
+		ioctl(fbfd, MACPLUSFB_WAITVBL, n);
+	else
+		while ((*vblp & 0x7fffffff) == n)
+			;
+}
 
 /* (a row of page p, from byte x0, n bytes: v; its pixels at x, black) */
 static void pbytes(unsigned char *p, int y, int x0, int n, int v)
@@ -485,7 +503,7 @@ static void full_prep(void)
 {
 	unsigned char *p = page[back];
 
-	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (one call: a blank since the flip) */
+	vbl_after(flip_vbl);		/* (a blank since the flip) */
 	fb2 = p + (FVY + vy) * 64 + vxb;
 	if (!pinit[back])
 		return;
@@ -1984,6 +2002,12 @@ static int set_full(void)
 	page[1] = (unsigned char *)alt;
 	full = 1;
 	back = 1;			/* (the alternate first: the main one's the desktop's, shown) */
+	{
+		unsigned long a = 0;
+
+		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+			vblp = (volatile unsigned long *)a;
+	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
 	flip_vbl--;			/* (the alternate's not shown: drawn at once) */
 	set_size(size);
@@ -2155,7 +2179,7 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	if (full) {
 		unsigned char *p = page[back];
 
-		ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (the page not shown: once it's not) */
+		vbl_after(flip_vbl);	/* (the page not shown: once it's not) */
 		memset(p, 0, 64 * 342);
 		ptext_big(p, (512 - 11 * 6 * 4) / 2, 40, "TIME GUY 3D", 4);
 		ptext(p, (512 - (int)strlen(head) * 6) / 2, 116, head);

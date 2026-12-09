@@ -560,6 +560,11 @@ static int shut;			/* its doors shut till its monsters are gone */
 static int stairs_x, stairs_y;
 
 static int vbl_ok = 1;		/* (FBIO_WAITFORVSYNC: the Plus has it) */
+/* (the Plus's blanks' count, read where the kernel keeps it -- no MMU:
+ * the next blank waited for by looking at it, no system call, no sleep --
+ * a trip through the scheduler, tens of thousands of cycles) */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
 static int demo;		/* (a test's: /tmp/mooftest, the floor in /tmp/mooffloor) */
 
 static int rnd(int n)
@@ -2042,6 +2047,12 @@ int main(void)
 	spool = malloc(SPOOL);
 	if (scr == MAP_FAILED || !bg || !work || !pool || !spool)
 		return 1;
+	{
+		unsigned long a = 0;
+
+		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+			vblp = (volatile unsigned long *)a;
+	}
 	if (!nug_fullscreen(1)) {
 		nug_beep();
 		return 1;
@@ -2168,7 +2179,12 @@ again:
 			goto again;
 		}
 		if (t - last < STEP - 5) {	/* (ahead: the next blank, the Plus's; else a moment) */
-			if (!vbl_ok || ioctl(fbfd, FBIO_WAITFORVSYNC, 0) < 0)
+			if (vblp) {
+				unsigned long v = *vblp;
+
+				while (*vblp == v)
+					;
+			} else if (!vbl_ok || ioctl(fbfd, FBIO_WAITFORVSYNC, 0) < 0)
 				vbl_ok = 0, sched_yield();
 		}
 	}
