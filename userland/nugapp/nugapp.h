@@ -92,6 +92,8 @@ void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char p
 void nug_frame(int win, int x0, int y0, int x1, int y1);	/* a black outline */
 void nug_text(int win, int x, int y, int font, int color, const char *s, int n);
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how);
+/* as nug_bits, its rows stride words apart (a part of a bigger bitmap) */
+void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how);
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
 int nug_direct(int win);	/* 1: drawn on the screen itself, now */

@@ -58,9 +58,11 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
     python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
     STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
-    for g in Bricks:bricks Bubbles:bubbles Doubles:doubles Facets:facets Landmine:landmine Solitaire:solitaire; do
+    for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
       $B $A/Games/${g%%:*} $N/${g#*:}.c
     done
+    $B $A/Games/Doubles $N/doubles.c $N/rowblit.S
+    CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
     STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
     CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
     CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbc.c $N/gbcview.S

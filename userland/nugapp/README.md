@@ -73,6 +73,7 @@ in all.
 | `nug_text(win, x, y, font, color, s, n)` | `NUG_SYSTEM` (Chicago on the Plus, 6x11 on the Lisa), or `NUG_MONO` (6x13); see below |
 | `nug_text_w(font, s, n)`, `nug_font_h(font)`, `nug_font_ascent(font)` | measuring, done locally (the widths come with the desktop's hello) |
 | `nug_bits(win, x, y, w, h, bits, how)` | a bitmap, rows of (w + 15) / 16 16-bit words, 1 = black; `NUG_COPY`, `NUG_OR`, `NUG_CLEAR`, `NUG_XOR` |
+| `nug_bits_stride(win, x, y, w, h, bits, stride, how)` | as `nug_bits`, its rows `stride` words apart: a part of a bigger picture, sent without copying it out first |
 | `nug_scroll(win, x0, y0, x1, y1, dx, dy)` | moves part of the window; dx a multiple of 8 |
 | `nug_show()` | sends what's drawn so far |
 | `nug_sync()` | `NUG_DONE` with `x` 2 comes when what you've drawn is on the screen: for animation (below) |

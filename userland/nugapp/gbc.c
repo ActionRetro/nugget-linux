@@ -57,12 +57,13 @@
 #define SUB	16		/* positions: a sixteenth of a pixel */
 #define STEP	20		/* ms: the game's clock, 50 a second */
 #define RINGB	68		/* the ring: bytes a row, rows (the view and a tile round) */
-#define RINGR	352
+#define RINGR	368
 #define RCOLS	(RINGB / 2)	/* (its tiles across, down) */
 #define RROWS	(RINGR / TS)
 
 void gbc_view(unsigned char *d, const unsigned char *ring, long b0, long row0, long rows);
 void gbc_rows(unsigned char *d, const unsigned char *v, const unsigned char *m, long wb, long rows);
+void gbc_put(const unsigned short *o, unsigned char *pa, unsigned char *pb, long s);
 
 static unsigned char *page[2];
 static int back = 1, fbfd = -1, kfd = -1;
@@ -390,6 +391,7 @@ static void tile_bits(int tx, int ty, unsigned short *o)
 static unsigned char *ring, *ring1;	/* (ring1: the same, a byte along) */
 static unsigned char *ring4, *ring5;	/* (the same, 4 pixels along; and that a byte along:
 					 * the view moves across 4 pixels at a time, not 8) */
+
 static short ring_tile[RROWS][RCOLS][2];	/* the tile each place holds (x, y), or -1 */
 
 static void ring_put(int tx, int ty, int c, int rr)	/* (c, rr: its place in the ring) */
@@ -401,6 +403,10 @@ static void ring_put(int tx, int ty, int c, int rr)	/* (c, rr: its place in the 
 	int b0 = c * 2, b1 = b0 - 1 < 0 ? RINGB - 1 : b0 - 1, b2 = b1 - 1 < 0 ? RINGB - 1 : b1 - 1, b3 = b0 + 1;
 
 	tile_bits(tx, ty, o);
+	if (c >= 1 && c < RCOLS - 1) {	/* (by hand: gbcview.S; the ring's edges below) */
+		gbc_put(o, ring + row + b0 + 1, ring1 + row + b0 + 1, 8);
+		gbc_put(o, ring4 + row + b0, ring5 + row + b0, 4);
+	} else
 	for (r = 0; r < TS; r++, p += RINGB, p1 += RINGB, p4 += RINGB, p5 += RINGB) {
 		unsigned int w = o[r];
 
@@ -419,7 +425,71 @@ static void ring_put(int tx, int ty, int c, int rr)	/* (c, rr: its place in the 
 }
 
 static int camx, camy;
+/* (the view's x before it's put on a 4: you're drawn from that -- from
+ * the view, on 4s, you went back and forth by up to 3 pixels as it
+ * stepped, and that's what the eye follows; the city and the others go
+ * with the view's steps, on the road) */
+static int camx_at;
 static int ring_reset;			/* the view's corner in the city (pixels; camx on a byte) */
+
+/*
+ * The tiles about to come into view, a few a frame (6), into the ring's
+ * spare column and row -- the side the view's moving to: a column of 22
+ * all at once, as it came in, took 3 or 4 blanks, and that frame was
+ * late (the city went smoothly, then caught). Moving faster than that
+ * keeps up with, what's left is drawn as it comes in, as before.
+ */
+static void ring_ahead(int tx0, int ty0, int nx, int ny)
+{
+	static int lcx, lcy, dx, dy, mx, my;
+	int budget = 6, i, c, rr, tx, ty;
+
+	/* (the way it's going: turned only after a tile's way the other --
+	 * the two sides' next column are one place in the ring, and the view
+	 * wobbling a pixel or two had it draw that column for each side in
+	 * turn, every frame) */
+	mx += camx - lcx, my += camy - lcy;
+	lcx = camx, lcy = camy;
+	if (mx > TS)
+		dx = 1, mx = TS;
+	else if (mx < -TS)
+		dx = -1, mx = -TS;
+	if (my > TS)
+		dy = 1, my = TS;
+	else if (my < -TS)
+		dy = -1, my = -TS;
+	/* (each column or row once it's all there: not looked over again --
+	 * each place's ring index a % here cost a library divide, 0.6 of a
+	 * blank a frame for nothing) */
+	if (dx) {
+		static int done_x = -9999, done_y0;
+
+		tx = dx > 0 ? tx0 + nx : tx0 - 1;
+		if (tx != done_x || ty0 != done_y0) {
+			c = (tx % RCOLS + RCOLS) % RCOLS;
+			rr = (ty0 % RROWS + RROWS) % RROWS;
+			for (i = 0; i < ny && budget; i++, rr = rr + 1 == RROWS ? 0 : rr + 1)
+				if (ring_tile[rr][c][0] != tx || ring_tile[rr][c][1] != ty0 + i)
+					ring_put(tx, ty0 + i, c, rr), budget--;
+			if (i == ny)
+				done_x = tx, done_y0 = ty0;
+		}
+	}
+	if (dy) {
+		static int done_y = -9999, done_x0;
+
+		ty = dy > 0 ? ty0 + ny : ty0 - 1;
+		if (ty != done_y || tx0 != done_x0) {
+			rr = (ty % RROWS + RROWS) % RROWS;
+			c = (tx0 % RCOLS + RCOLS) % RCOLS;
+			for (i = 0; i < nx && budget; i++, c = c + 1 == RCOLS ? 0 : c + 1)
+				if (ring_tile[rr][c][0] != tx0 + i || ring_tile[rr][c][1] != ty)
+					ring_put(tx0 + i, ty, c, rr), budget--;
+			if (i == nx)
+				done_y = ty, done_x0 = tx0;
+		}
+	}
+}
 
 static void ring_view(void)
 {
@@ -429,8 +499,10 @@ static void ring_view(void)
 
 	if (ring_reset)
 		was_ok = 0, ring_reset = 0;
-	if (was_ok && tx0 == was_x && ty0 == was_y)	/* (the same tiles in view: all there) */
+	if (was_ok && tx0 == was_x && ty0 == was_y) {	/* (the same tiles in view: all there) */
+		ring_ahead(tx0, ty0, nx, ny);
 		return;
+	}
 	c0 = tx0 % RCOLS;
 	rr = ty0 % RROWS;
 	for (j = 0; j < ny; j++, rr = rr + 1 == RROWS ? 0 : rr + 1) {
@@ -457,6 +529,7 @@ static void ring_view(void)
 		}
 	}
 	was_x = tx0, was_y = ty0, was_ok = 1;
+	ring_ahead(tx0, ty0, nx, ny);
 }
 
 /* ---- the frames: shifted copies, made as they're wanted ---- */
@@ -1260,19 +1333,20 @@ static unsigned long frame(int a, unsigned long show_at)
 
 	/* the view: on you (and ahead, driving: eased there, not jumped) */
 	{
-		static int lx, ly;
+		static int lx, ly;		/* (sixteenths of a pixel: in whole ones, the
+						 * last 7 of an easing went at once, a jump) */
 		int tx = 0, ty = 0;
 
 		if (in_car >= 0) {
 			struct car *c = &cars[in_car];
 
 			fx = between(c->ox, c->x, a) >> 4, fy = between(c->oy, c->y, a) >> 4;
-			tx = M16(isin(c->ang), c->speed) >> 9, ty = -(M16(icos(c->ang), c->speed) >> 9);
+			tx = M16(isin(c->ang), c->speed) >> 5, ty = -(M16(icos(c->ang), c->speed) >> 5);
 		} else
 			fx = between(hox, hx, a) >> 4, fy = between(hoy, hy, a) >> 4;
-		lx = (tx - lx) >> 3 ? lx + ((tx - lx) >> 3) : tx;
-		ly = (ty - ly) >> 3 ? ly + ((ty - ly) >> 3) : ty;
-		fx += lx, fy += ly;
+		lx += (tx - lx) >> 3;
+		ly += (ty - ly) >> 3;
+		fx += lx >> 4, fy += ly >> 4;
 	}
 	camx = fx - SW / 2, camy = fy - VH / 2;
 	if (camx < 0)
@@ -1283,6 +1357,7 @@ static unsigned long frame(int a, unsigned long show_at)
 		camx = WPX - SW;
 	if (camy > WPX - VH)
 		camy = WPX - VH;
+	camx_at = camx;
 	camx &= ~3;			/* (4 pixels at a time across: the rings' steps) */
 	ring_view();
 	vbl_after(flip_vbl);		/* (this page: shown no longer) */
@@ -1300,10 +1375,12 @@ static unsigned long frame(int a, unsigned long show_at)
 	for (i = 0; i < MAXC; i++)
 		if (cars[i].on) {
 			f = F_CAR0_0 + cars[i].kind * 16 + (((cars[i].ang + 8) >> 4) & 15);
-			draw(p, f, between(cars[i].ox, cars[i].x, a) >> 4, between(cars[i].oy, cars[i].y, a) >> 4);
+			draw(p, f, (between(cars[i].ox, cars[i].x, a) >> 4) - (i == in_car ? camx_at - camx : 0),
+			     between(cars[i].oy, cars[i].y, a) >> 4);
 		}
 	if (in_car < 0)
-		draw(p, F_HERO0_0 + hdir * 2 + ((hstep >> 3) & 1), between(hox, hx, a) >> 4, between(hoy, hy, a) >> 4);
+		draw(p, F_HERO0_0 + hdir * 2 + ((hstep >> 3) & 1), (between(hox, hx, a) >> 4) - (camx_at - camx),
+		     between(hoy, hy, a) >> 4);
 	hud(p);
 	/* (shown from show_at on: the switch made the blank before) */
 	done = now = vbl_count();

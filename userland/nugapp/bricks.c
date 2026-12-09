@@ -17,7 +17,8 @@
  * Drawn as it changes: each frame, only the ball, the paddle and a brick
  * that's hit (a frame is a few fills). In front, with nothing over it, it
  * draws on the screen itself (NUG_DIRECT: the desktop leases it the
- * window), a frame each tick; else through the desktop, the next frame
+ * window), a frame each of the screen's blanks (the Plus; the Lisa, as
+ * fast as it goes); else through the desktop, the next frame
  * only once it has drawn the last (nug_sync): frames sent faster than
  * they're drawn queue up, and the screen -- and the keys and the mouse,
  * which the desktop brings -- fall seconds behind. The game moves by the clock, not by
@@ -30,6 +31,7 @@
 #include <sched.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 
 #define COLS	10
@@ -79,10 +81,36 @@ static void held_keys(void)
 static long glide_to = -1, glide_v;	/* (1/256 px; 1/256 px a ms) */
 static long glide_t;			/* (the last move's time) */
 
+/*
+ * The time. On the Plus, from the screen's blanks (macplusfb's count, read
+ * where the kernel keeps it: 16.6 ms each): the system's clock moves only
+ * a tick at a time, 40 ms -- turns between ticks saw no time pass, the
+ * ball not moved, then 40 ms at once: it went in jumps, 25 a second,
+ * however many turns were drawn. Elsewhere (the Lisa), the clock.
+ */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
+static unsigned long vbl0;
+
+static void clock_open(void)
+{
+	unsigned long a = 0;
+	int fd = open("/dev/fb0", O_RDWR);
+
+	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+		vblp = (volatile unsigned long *)a;
+		vbl0 = *vblp & 0x7fffffff;
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
 static long now_ms(void)
 {
 	struct timespec t;
 
+	if (vblp)
+		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
@@ -143,7 +171,7 @@ static char shown_l[80], shown_r[48];	/* (what the status line shows now) */
 static void draw_status(void)
 {
 	char s[80], r[48], *p;
-	int y = (fy - fh) / 2, rx;
+	int y = (fy - fh) / 2;
 
 	p = num(strcpy(s, "Score ") + 6, score);
 	p = num(strcpy(p, "  Balls ") + 8, lives);
@@ -159,15 +187,23 @@ static void draw_status(void)
 		strcpy(num(r, fps), " frames a second");
 	else
 		r[0] = 0;
-	/* (only the half that changed: text is the desktop's slowest drawing) */
-	rx = ww - fx - nug_text_w(NUG_SYSTEM, "Game over: N to play again", 26) - 4;
+	/*
+	 * (only the half that changed: text is the desktop's slowest drawing.
+	 * What it showed is put out in white -- its glyphs' pixels only --
+	 * and the new drawn in black, both through the desktop in turn, so it
+	 * never shows blank: a white fill went at once, the text a moment
+	 * later, and the line blinked at each change. 1: drawn again whole,
+	 * on white, nothing to put out)
+	 */
 	if (strcmp(s, shown_l)) {
-		nug_fill(win, 0, 0, rx, fy - 1, NUG_WHITE);
+		if (shown_l[0] != 1)
+			text(fx, y, shown_l, NUG_TEXT_WHITE);
 		text(fx, y, s, NUG_TEXT_BLACK);
 		strcpy(shown_l, s);
 	}
 	if (strcmp(r, shown_r)) {
-		nug_fill(win, rx, 0, ww, fy - 1, NUG_WHITE);
+		if (shown_r[0] != 1 && shown_r[0])
+			text(ww - fx - nug_text_w(NUG_SYSTEM, shown_r, strlen(shown_r)), y, shown_r, NUG_TEXT_WHITE);
 		if (r[0])
 			text(ww - fx - nug_text_w(NUG_SYSTEM, r, strlen(r)), y, r, NUG_TEXT_BLACK);
 		strcpy(shown_r, r);
@@ -509,6 +545,7 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	clock_open();
 	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (Z and /) */
 	/* (the application menu's About) */
 	nug_about("Bricks\n"
@@ -593,6 +630,14 @@ int main(void)
 		smooth = running && !paused && nug_direct(win);
 		if (smooth)
 			w = 0;
+		if (smooth && vblp) {	/* (a turn a blank: the ball and paddle drawn once each) */
+			static unsigned long seen;
+			unsigned long v;
+
+			while ((v = *vblp) == seen)
+				;
+			seen = v;
+		}
 		/* (the ball moving, drawn on the screen itself: the mouse read
 		 * here, not through the desktop -- nug_capture; asked again each
 		 * second if refused or taken back. Paused (P, Escape), between
@@ -610,9 +655,9 @@ int main(void)
 		 * system call, a few ms here, and a turn is a step drawn; but the
 		 * mouse read here each turn, all that's waiting taken: one event
 		 * each third turn, the paddle went where the mouse had been, in
-		 * jumps) */
+		 * jumps. A turn a blank: each turn) */
 		ne = 0;
-		if (smooth && !nug_captured(win) && ++skip_poll < 3) {
+		if (smooth && !vblp && !nug_captured(win) && ++skip_poll < 3) {
 			r = 0;
 			e.type = NUG_NONE;
 		} else {
@@ -707,11 +752,10 @@ int main(void)
 		if (t >= next)
 			next = t + FRAME;
 		/*
-		 * The time to move the game on by: the time gone by, to the
-		 * millisecond (the kernel's clock reads the tick timer between
-		 * ticks: it moved in 40 ms steps, and the game guessed between
-		 * them and ran unevenly). In play, drawn on the screen itself,
-		 * that's a small step each turn, as many as the processor allows.
+		 * The time to move the game on by: the time gone by (on the
+		 * Plus, the blanks counted: now_ms). In play, drawn on the screen
+		 * itself, that's a small step each turn, a turn each blank (the
+		 * Lisa: as many as the processor allows).
 		 */
 		el = t - last;
 		if (t / 40 != tick_t) {		/* (each 40 ms: Z and / looked at) */

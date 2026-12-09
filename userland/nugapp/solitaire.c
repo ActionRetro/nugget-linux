@@ -13,12 +13,19 @@
  * Black and white: spades and clubs are drawn solid, hearts and diamonds
  * in outline. The suits are made from their shapes at the start, so they
  * look right on the Lisa's tall pixels as on the Plus's square ones.
+ *
+ * The table's made in a picture of its own (its ranks in the desktop's
+ * own font, read from the ROM) and copied to the window as it changes,
+ * so nothing blinks; cards that move -- dragged, sent home, turned from
+ * the deck, dealt -- are the cards themselves, flown a frame each of the
+ * screen's blanks.
  */
 #include <string.h>
 #include <stdlib.h>
 #include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/ioctl.h>
 #include "nugapp.h"
 
 /* ---- the cards ---- */
@@ -303,12 +310,282 @@ static void make_suit(int s, int z)
 	}
 }
 
-/* ---- drawing ---- */
+/* ---- the system font, for the cards drawn in the picture ---- */
 
-static void text(int x, int y, const char *s, int color)
+/*
+ * The desktop's own system font, so the cards look as its text would:
+ * the Plus ROM's Chicago 12 (FONT 12 in its resources, read as the
+ * desktop reads it), the kernel's 6x11 where there's none (the Lisa).
+ */
+#include "font6x11.h"
+
+#define CH_FIRST	32
+#define CH_COUNT	95
+static unsigned short fbits[CH_COUNT][16];
+static unsigned char fwid[CH_COUNT];
+
+#define ROM_BASE	((const unsigned char *)0x400000)
+#define ROM_SIZE	0x20000
+
+static unsigned rd16(const unsigned char *p) { return p[0] << 8 | p[1]; }
+static unsigned long rd32(const unsigned char *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
+
+/* FONT 12 in the ROM: its data, or NULL */
+static const unsigned char *rom_font(void)
 {
-	nug_text(win, x, y, NUG_SYSTEM, color, s, strlen(s));
+	const unsigned char *r = ROM_BASE, *map, *tl, *e;
+	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
+	int nt, i, j;
+
+	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
+		return NULL;
+	map = r + m + 4;
+	tl = map + rd16(map + 24);		/* the type list */
+	if (tl < r || tl + 2 > r + ROM_SIZE)
+		return NULL;
+	nt = rd16(tl) + 1;
+	for (i = 0; i < nt && i < 64; i++) {
+		const unsigned char *t = tl + 2 + 8 * i;
+
+		if (t + 8 > r + ROM_SIZE || memcmp(t, "FONT", 4))
+			continue;
+		for (j = 0; j <= (int)rd16(t + 4); j++) {
+			unsigned long d;
+
+			e = tl + rd16(t + 6) + 12 * j;
+			if (e + 8 > r + ROM_SIZE || rd16(e) != 12)
+				continue;
+			d = rd32(e + 4) & 0xffffff;
+			return d + 26 < ROM_SIZE ? r + d : NULL;
+		}
+	}
+	return NULL;
 }
+
+static int font_chicago(void)
+{
+	const unsigned char *f = rom_font(), *bits, *loc, *ow;
+	int fc, lc, h, rw, kern, c, y, x;
+
+	if (!f)
+		return 0;
+	fc = rd16(f + 2);
+	lc = rd16(f + 4);
+	kern = (short)rd16(f + 8);
+	h = rd16(f + 14);
+	rw = rd16(f + 24);
+	if (fc > CH_FIRST || lc < CH_FIRST + CH_COUNT - 1 || h > 16 || h < 8 || rw < 1)
+		return 0;
+	bits = f + 26;
+	loc = bits + rw * 2 * h;
+	ow = loc + 2 * (lc - fc + 3);
+	if (ow + 2 * (lc - fc + 3) > ROM_BASE + ROM_SIZE)
+		return 0;
+	for (c = 0; c < CH_COUNT; c++) {
+		int i = CH_FIRST + c - fc, owv, x0, x1, off, wid;
+
+		if (rd16(ow + 2 * i) == 0xffff)
+			i = lc - fc + 1;
+		owv = rd16(ow + 2 * i);
+		x0 = rd16(loc + 2 * i);
+		x1 = rd16(loc + 2 * i + 2);
+		off = (owv >> 8) + kern;
+		wid = owv & 0xff;
+		fwid[c] = wid > 16 ? 16 : wid;
+		for (y = 0; y < h; y++) {
+			unsigned short v = 0;
+
+			for (x = x0; x < x1; x++) {
+				int px = off + x - x0;
+
+				if (px >= 0 && px < 16 && (bits[y * rw * 2 + x / 8] >> (7 - x % 8) & 1))
+					v |= 0x8000 >> px;
+			}
+			fbits[c][y] = v;
+		}
+	}
+	return 1;
+}
+
+static void font_load(void)
+{
+	int c, r;
+
+	if (nug_screen_w == 512 && font_chicago())	/* (the Plus: its ROM's) */
+		return;
+	for (c = 0; c < CH_COUNT; c++) {
+		fwid[c] = 6;
+		for (r = 0; r < 11; r++)
+			fbits[c][r] = font6x11[(CH_FIRST + c) * 11 + r] << 8;
+	}
+}
+
+/* ---- the picture ---- */
+
+/*
+ * The table (all but the bar at the bottom) is made in a picture of its
+ * own and copied to the window, a part at a time as it changes: nothing
+ * blinks. Its x 0 the window's O (0 to -15: on the screen's words, the
+ * window's x on the screen plus O a multiple of 16, so a copy of it goes
+ * a row at a time, nothing shifted). Cards in motion -- dragged, sent
+ * home, dealt -- are a sprite: drawn over a second copy of the table
+ * (tbl, all but them), what they leave put back from it.
+ */
+#define PW	26			/* its row: 26 words (the window's 372, and O) */
+#define PHM	300
+static unsigned short pic[PW * PHM], tbl[PW * PHM], stk[3 * PHM];
+static int O = 1, ph;			/* (O 1: not yet; ph: its rows, the bar's top) */
+
+/* (rowblit.S) */
+void db_rows(unsigned short *d, long dstride, const unsigned short *s, long sstride, long words, long rows);
+
+/* where c_fill and the rest draw: the picture, the table's copy, or the
+ * sprite's (cv, cvw words a row, cvh rows; its 0, 0 the window's cvo, cvt) */
+static unsigned short *cv = pic;
+static int cvw = PW, cvo, cvt, cvh;
+
+static void on(unsigned short *p)
+{
+	cv = p, cvw = PW, cvo = O, cvt = 0, cvh = ph;
+}
+
+/* x0, y0 to x1, y1 (the window's; past): white, black, gray, inverted, or
+ * pat (8 rows, its corner at x0, y0) */
+enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT };
+
+static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
+{
+	int ax = x0, ay = y0, rot, w, w0, w1, y;
+
+	if (x0 < cvo)
+		x0 = cvo;
+	if (x1 > cvo + cvw * 16)
+		x1 = cvo + cvw * 16;
+	if (y0 < cvt)
+		y0 = cvt;
+	if (y1 > cvt + cvh)
+		y1 = cvt + cvh;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	rot = (cvo - ax) & 7;
+	x0 -= cvo, x1 -= cvo;
+	w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
+	for (w = w0; w <= w1; w++) {
+		unsigned short m = 0xffff, *d = cv + (y0 - cvt) * cvw + w;
+
+		if (w == w0)
+			m &= 0xffffu >> (x0 & 15);
+		if (w == w1)
+			m &= ~(0xffffu >> (((x1 - 1) & 15) + 1));
+		for (y = y0; y < y1; y++, d += cvw)
+			switch (how) {
+			case C_WHITE:
+				*d &= ~m;
+				break;
+			case C_BLACK:
+				*d |= m;
+				break;
+			case C_GRAY:	/* (black where the window's x + y is odd) */
+				*d = (*d & ~m) | (((cvo + y) & 1 ? 0xaaaa : 0x5555) & m);
+				break;
+			case C_INVERT:
+				*d ^= m;
+				break;
+			default: {
+				unsigned b = pat[(y - ay) & 7];
+
+				b = (b << rot | b >> (8 - rot)) & 0xff;
+				*d = (*d & ~m) | ((b << 8 | b) & m);
+			}
+			}
+	}
+}
+
+static void c_frame(int x0, int y0, int x1, int y1)
+{
+	c_fill(x0, y0, x1, y0 + 1, C_BLACK, NULL);
+	c_fill(x0, y1 - 1, x1, y1, C_BLACK, NULL);
+	c_fill(x0, y0, x0 + 1, y1, C_BLACK, NULL);
+	c_fill(x1 - 1, y0, x1, y1, C_BLACK, NULL);
+}
+
+/* 16-pixel rows (the leftmost the top bit), h of them, at x, y: their
+ * black set, or (white) cleared */
+static void c_bits(int x, int y, int h, const unsigned short *bits, int white)
+{
+	int px = x - cvo, sh = px & 15, r;
+
+	if (px < 0 || px >= cvw * 16 - 16)
+		return;
+	for (r = 0; r < h; r++) {
+		unsigned short *d;
+		unsigned short a = bits[r] >> sh, b = sh ? bits[r] << (16 - sh) : 0;
+
+		if (y + r < cvt || y + r >= cvt + cvh)
+			continue;
+		d = cv + (y + r - cvt) * cvw + (px >> 4);
+		if (white)
+			d[0] &= ~a, d[1] &= ~b;
+		else
+			d[0] |= a, d[1] |= b;
+	}
+}
+
+static void c_text(int x, int y, const char *s, int white)
+{
+	for (; *s; s++) {
+		int c = (unsigned char)*s - CH_FIRST;
+
+		if (c < 0 || c >= CH_COUNT)
+			c = '?' - CH_FIRST;
+		c_bits(x, y, fh, fbits[c], white);
+		x += fwid[c];
+	}
+}
+
+static int c_text_w(const char *s)
+{
+	int w = 0;
+
+	for (; *s; s++) {
+		int c = (unsigned char)*s - CH_FIRST;
+
+		w += fwid[c >= 0 && c < CH_COUNT ? c : '?' - CH_FIRST];
+	}
+	return w;
+}
+
+/* the window's x0, y0 to x1, y1 of the picture copied there, in its words
+ * (on the screen's: the middle a row at a time); a word past either side
+ * of the window on its own, cut to it */
+static void show(int x0, int y0, int x1, int y1)
+{
+	int xs, xe;
+
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > ph)
+		y1 = ph;
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > ww)
+		x1 = ww;
+	if (x0 >= x1 || y0 >= y1)
+		return;
+	xs = O + ((x0 - O) & ~15), xe = O + ((x1 - O + 15) & ~15);
+	if (xs < 0) {
+		nug_bits_stride(win, xs, y0, 16, y1 - y0, pic + y0 * PW, PW, NUG_COPY);
+		xs += 16;
+	}
+	if (xe > ww && xe - 16 >= xs) {
+		nug_bits_stride(win, xe - 16, y0, 16, y1 - y0, pic + y0 * PW + ((xe - 16 - O) >> 4), PW, NUG_COPY);
+		xe -= 16;
+	}
+	if (xe > xs)
+		nug_bits_stride(win, xs, y0, xe - xs, y1 - y0, pic + y0 * PW + ((xs - O) >> 4), PW, NUG_COPY);
+}
+
+/* ---- drawing, in the picture ---- */
 
 static const char *const ranks[13] = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "10",
 					"J", "Q", "K" };
@@ -316,32 +593,31 @@ static const char *const ranks[13] = { "A", "2", "3", "4", "5", "6", "7", "8", "
 /* (a card's corners rounded: the corner pixels white) */
 static void corners(int x, int y)
 {
-	nug_fill(win, x, y, x + 1, y + 1, NUG_WHITE);
-	nug_fill(win, x + cw - 1, y, x + cw, y + 1, NUG_WHITE);
-	nug_fill(win, x, y + chh - 1, x + 1, y + chh, NUG_WHITE);
-	nug_fill(win, x + cw - 1, y + chh - 1, x + cw, y + chh, NUG_WHITE);
+	c_fill(x, y, x + 1, y + 1, C_WHITE, NULL);
+	c_fill(x + cw - 1, y, x + cw, y + 1, C_WHITE, NULL);
+	c_fill(x, y + chh - 1, x + 1, y + chh, C_WHITE, NULL);
+	c_fill(x + cw - 1, y + chh - 1, x + cw, y + chh, C_WHITE, NULL);
 }
 
 static void draw_card(int x, int y, int c, int face)
 {
 	static const unsigned char back[8] = { 0x88, 0x55, 0x22, 0x55, 0x88, 0x55, 0x22, 0x55 };
 
-	nug_fill(win, x, y, x + cw, y + chh, NUG_WHITE);
-	nug_frame(win, x, y, x + cw, y + chh);
+	c_fill(x, y, x + cw, y + chh, C_WHITE, NULL);
+	c_frame(x, y, x + cw, y + chh);
 	if (!face) {
-		nug_fill_pat(win, x + 3, y + 3, x + cw - 3, y + chh - 3, back);
+		c_fill(x + 3, y + 3, x + cw - 3, y + chh - 3, C_PAT, back);
 		corners(x, y);
 		return;
 	}
 	{
 		const char *r = ranks[RANK(c)];
-		int tw = nug_text_w(NUG_SYSTEM, r, strlen(r));
+		int tw = c_text_w(r);
 
-		text(x + 3, y + 2, r, NUG_TEXT_BLACK);
-		nug_bits(win, x + 4 + tw, y + 2 + (fh - sh[SMALL]) / 2, sw[SMALL], sh[SMALL],
-			 suit_bits[SUIT(c)][SMALL], NUG_OR);
-		nug_bits(win, x + (cw - sw[BIG]) / 2, y + fh + 2 + (chh - fh - 2 - sh[BIG]) / 2,
-			 sw[BIG], sh[BIG], suit_bits[SUIT(c)][BIG], NUG_OR);
+		c_text(x + 3, y + 2, r, 0);
+		c_bits(x + 4 + tw, y + 2 + (fh - sh[SMALL]) / 2, sh[SMALL], suit_bits[SUIT(c)][SMALL], 0);
+		c_bits(x + (cw - sw[BIG]) / 2, y + fh + 2 + (chh - fh - 2 - sh[BIG]) / 2, sh[BIG],
+		       suit_bits[SUIT(c)][BIG], 0);
 	}
 	corners(x, y);
 }
@@ -349,35 +625,105 @@ static void draw_card(int x, int y, int c, int face)
 /* an empty place: a gray outline */
 static void empty_place(int x, int y)
 {
-	nug_fill(win, x, y, x + cw, y + 1, NUG_GRAY);
-	nug_fill(win, x, y + chh - 1, x + cw, y + chh, NUG_GRAY);
-	nug_fill(win, x, y, x + 1, y + chh, NUG_GRAY);
-	nug_fill(win, x + cw - 1, y, x + cw, y + chh, NUG_GRAY);
+	c_fill(x, y, x + cw, y + 1, C_GRAY, NULL);
+	c_fill(x, y + chh - 1, x + cw, y + chh, C_GRAY, NULL);
+	c_fill(x, y, x + 1, y + chh, C_GRAY, NULL);
+	c_fill(x + cw - 1, y, x + cw, y + chh, C_GRAY, NULL);
 }
 
-static void draw_pile(int p)
+/* pile p's place in the window */
+static void pile_box(int p, int *x0, int *y0, int *x1, int *y1)
+{
+	*x0 = PX(pile_col(p));
+	*x1 = *x0 + cw + 1;
+	*y0 = p < TAB ? TOPY : tt;
+	*y1 = p < TAB ? TOPY + chh : ph;
+}
+
+/* pile p, made again in the picture */
+static void pic_pile(int p)
 {
 	int x = PX(pile_col(p)), k;
 
 	if (p < TAB) {
-		nug_fill(win, x, TOPY, x + cw, TOPY + chh, NUG_WHITE);
+		c_fill(x, TOPY, x + cw, TOPY + chh, C_WHITE, NULL);
 		if (!g.n[p]) {
 			empty_place(x, TOPY);
 			if (p == STOCK && g.n[WASTE])	/* (a ring: click to turn it over) */
-				nug_frame(win, x + cw / 2 - 6, TOPY + chh / 2 - 4, x + cw / 2 + 6,
-					  TOPY + chh / 2 + 4);
+				c_frame(x + cw / 2 - 6, TOPY + chh / 2 - 4, x + cw / 2 + 6, TOPY + chh / 2 + 4);
 			return;
 		}
 		draw_card(x, TOPY, top(p), p != STOCK);
 		return;
 	}
-	nug_fill(win, x, tt, x + cw + 1, bar, NUG_WHITE);
+	c_fill(x, tt, x + cw + 1, ph, C_WHITE, NULL);
 	if (!g.n[p]) {
 		empty_place(x, tt);
 		return;
 	}
 	for (k = 0; k < g.n[p]; k++)
 		draw_card(x, card_y(p, k), g.card[p][k], k >= g.up[p]);
+}
+
+static void pic_all(void)
+{
+	int p;
+
+	c_fill(0, 0, ww, ph, C_WHITE, NULL);
+	for (p = 0; p < NPILES; p++)
+		pic_pile(p);
+}
+
+/* (before drawing: the window moved, a new O, the picture made again --
+ * the same pixels in the window, so nothing's sent for that) */
+static void pic_place(void)
+{
+	int o = O == 1 ? 0 : O;
+
+	if (nug_direct(win))
+		o = -(nug_screen_x(win) & 15);
+	if (o != O) {
+		O = o;
+		on(pic);
+		pic_all();
+	}
+	on(pic);
+}
+
+/* a part of the window to send, gathered (x0 9999: none) */
+static int ux0 = 9999, uy0, ux1, uy1;
+
+static void dirty(int x0, int y0, int x1, int y1)
+{
+	if (ux0 == 9999)
+		ux0 = x0, uy0 = y0, ux1 = x1, uy1 = y1;
+	else {
+		ux0 = x0 < ux0 ? x0 : ux0, uy0 = y0 < uy0 ? y0 : uy0;
+		ux1 = x1 > ux1 ? x1 : ux1, uy1 = y1 > uy1 ? y1 : uy1;
+	}
+}
+
+static void dirty_pile(int p)
+{
+	int x0, y0, x1, y1;
+
+	pile_box(p, &x0, &y0, &x1, &y1);
+	dirty(x0, y0, x1, y1);
+}
+
+static void send_dirty(void)
+{
+	if (ux0 != 9999)
+		show(ux0, uy0, ux1, uy1);
+	ux0 = 9999;
+}
+
+static void draw_pile(int p)
+{
+	pic_place();
+	pic_pile(p);
+	dirty_pile(p);
+	send_dirty();
 }
 
 static char *num(char *s, long v)
@@ -395,35 +741,269 @@ static char *num(char *s, long v)
 	return s;
 }
 
+static void text(int x, int y, const char *s, int color)
+{
+	nug_text(win, x, y, NUG_SYSTEM, color, s, strlen(s));
+}
+
+/*
+ * The bar (the desktop's text): the line's old words put out in white
+ * (their glyphs' pixels only) and the new in black, both through the
+ * desktop in turn, so it never shows blank -- a white fill went at once
+ * and the text a moment later: it blinked.
+ */
 #define BTNW	80
 static int held;
+static char shown[48];
 
-static void draw_bar(void)
+static void draw_button(void)
+{
+	int bx = ww - GAPX - BTNW;
+
+	nug_fill(win, bx + 1, bar + 4, bx + BTNW - 1, wh - 3, NUG_INVERT);
+}
+
+static void draw_bar(int all)
 {
 	char s[48];
 	int bx = ww - GAPX - BTNW, y = bar + (BAR_H - fh) / 2;
 
-	nug_fill(win, 0, bar, ww, wh, NUG_WHITE);
-	nug_fill(win, 0, bar, ww, bar + 1, NUG_BLACK);
 	if (won())
 		strcpy(s, "You won! N deals again.");
 	else
 		num(strcpy(s, "Moves: ") + 7, g.moves);
+	if (all) {
+		nug_fill(win, 0, bar, ww, wh, NUG_WHITE);
+		nug_fill(win, 0, bar, ww, bar + 1, NUG_BLACK);
+		nug_frame(win, bx, bar + 3, bx + BTNW, wh - 2);
+		text(bx + (BTNW - nug_text_w(NUG_SYSTEM, "New Game", 8)) / 2, y, "New Game", NUG_TEXT_BLACK);
+		if (held)
+			draw_button();
+	} else if (!strcmp(s, shown))
+		return;
+	else
+		text(GAPX, y, shown, NUG_TEXT_WHITE);
 	text(GAPX, y, s, NUG_TEXT_BLACK);
-	nug_fill(win, bx, bar + 3, bx + BTNW, wh - 2, held ? NUG_BLACK : NUG_WHITE);
-	nug_frame(win, bx, bar + 3, bx + BTNW, wh - 2);
-	text(bx + (BTNW - nug_text_w(NUG_SYSTEM, "New Game", 8)) / 2, y, "New Game",
-	     held ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
+	strcpy(shown, s);
 }
 
 static void draw_all(void)
 {
-	int p;
+	pic_place();
+	pic_all();
+	show(0, 0, ww, ph);
+	draw_bar(1);
+}
 
-	nug_fill(win, 0, 0, ww, bar, NUG_WHITE);
-	for (p = 0; p < NPILES; p++)
-		draw_pile(p);
-	draw_bar();
+/* ---- the pace ---- */
+
+/*
+ * The time: the screen's blanks counted (60.15 a second; the kernel's
+ * count, read where it's kept), not the clock, which moves only at the
+ * tick (40 ms). On the Lisa, the clock.
+ */
+#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vblp;
+static unsigned long vbl0;
+
+static void clock_open(void)
+{
+	unsigned long a = 0;
+	int fd = open("/dev/fb0", O_RDWR);
+
+	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+		vblp = (volatile unsigned long *)a;
+		vbl0 = *vblp & 0x7fffffff;
+	}
+	if (fd >= 0)
+		close(fd);
+}
+
+static long now_ms(void)
+{
+	struct timespec t;
+
+	if (vblp)
+		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
+}
+
+/* events while cards fly: kept for after (a key or a click: they land at
+ * once); nug_sync's answer taken */
+static struct nug_event kept[8];
+static int nkept, in_flight, hurry;
+
+static void take(struct nug_event *e)
+{
+	if (e->type == NUG_DONE && e->x == 2) {
+		in_flight = 0;
+		return;
+	}
+	if (e->type == NUG_DRAG || e->type == NUG_MOVE || e->type == NUG_NONE)
+		return;
+	if (e->type == NUG_KEY || e->type == NUG_DOWN)
+		hurry = 1;
+	if (nkept < 8)
+		kept[nkept++] = *e;
+}
+
+static int next_event(struct nug_event *e, int ms)
+{
+	if (nkept) {
+		*e = kept[0];
+		memmove(kept, kept + 1, --nkept * sizeof(kept[0]));
+		return 1;
+	}
+	return nug_event(e, ms);
+}
+
+/* till the next frame: on the screen itself, its next blank; through the
+ * desktop, once it's drawn what was sent */
+static void next_frame(void)
+{
+	struct nug_event e;
+
+	nug_show();
+	if (!nug_direct(win)) {
+		nug_sync();
+		in_flight = 1;
+		while (in_flight && nug_event(&e, 500) > 0)
+			take(&e);
+		in_flight = 0;
+		return;
+	}
+	while (nug_event(&e, 0) > 0)
+		take(&e);
+	if (vblp) {
+		unsigned long v = *vblp;
+
+		while (*vblp == v)
+			;
+	} else if (nug_event(&e, 20) > 0)
+		take(&e);
+}
+
+/* ---- the sprite: cards in motion ---- */
+
+static int sp_on, sp_x, sp_y, sp_h;
+
+/* the table as it is, kept: what a sprite leaves is put back from it */
+static void keep_table(void)
+{
+	db_rows(tbl, PW * 2, pic, PW * 2, PW, ph);
+}
+
+/* the sprite made: cards k to the top of pile p (as they lie), or one
+ * card c (k -1), face up or down */
+static void sprite_make(int p, int k, int c, int face)
+{
+	int i;
+
+	memset(stk, 0, sizeof(stk));
+	cv = stk, cvw = 3, cvt = 0, cvh = PHM;
+	cvo = 0;
+	if (k < 0) {
+		sp_h = chh;
+		draw_card(0, 0, c, face);
+	} else {
+		int y0 = card_y(p, k);
+
+		sp_h = card_y(p, g.n[p] - 1) - y0 + chh;
+		for (i = k; i < g.n[p]; i++)
+			draw_card(0, card_y(p, i) - y0, g.card[p][i], p < TAB || i >= g.up[p]);
+	}
+	on(pic);
+}
+
+/* the sprite drawn in the picture at sp_x, sp_y (a card's 44 pixels: 3
+ * words, shifted into 4) */
+static void sprite_draw(void)
+{
+	int px = sp_x - O, sh = px & 15, w0 = px >> 4, r, k;
+	unsigned short M[3], m[4];
+
+	for (k = 0; k < 3; k++) {	/* (the card's pixels, in 48) */
+		int b = cw - 16 * k;
+
+		M[k] = b >= 16 ? 0xffff : b <= 0 ? 0 : (unsigned short)~(0xffffu >> b);
+	}
+	for (k = 0; k < 4; k++)
+		m[k] = (unsigned short)(((k ? (unsigned)M[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)M[k] : 0) >> sh));
+	for (r = 0; r < sp_h; r++) {
+		int y = sp_y + r;
+		const unsigned short *s = stk + r * 3;
+		unsigned short *d;
+
+		if (y < 0 || y >= ph)
+			continue;
+		d = pic + y * PW + w0;
+		for (k = 0; k < 4; k++)
+			if (w0 + k >= 0 && w0 + k < PW) {
+				unsigned short v = (unsigned short)(((k ? (unsigned)s[k - 1] : 0) << (16 - sh)) |
+								    ((k < 3 ? (unsigned)s[k] : 0) >> sh));
+
+				d[k] = (d[k] & ~m[k]) | (v & m[k]);
+			}
+	}
+}
+
+/* x0, y0 to x1, y1 of the picture: the table put back, the sprite on it */
+static void table_back(int x0, int y0, int x1, int y1)
+{
+	int w0, w1;
+
+	if (y0 < 0)
+		y0 = 0;
+	if (y1 > ph)
+		y1 = ph;
+	w0 = (x0 - O) >> 4, w1 = (x1 - O + 15) >> 4;
+	if (w0 < 0)
+		w0 = 0;
+	if (w1 > PW)
+		w1 = PW;
+	if (w0 < w1 && y0 < y1)
+		db_rows(pic + y0 * PW + w0, PW * 2, tbl + y0 * PW + w0, PW * 2, w1 - w0, y1 - y0);
+}
+
+/* the sprite to x, y: where it was and where it is, sent */
+static void sprite_to(int x, int y)
+{
+	int x0 = sp_x < x ? sp_x : x, y0 = sp_y < y ? sp_y : y;
+	int x1 = (sp_x > x ? sp_x : x) + cw, y1 = (sp_y > y ? sp_y : y) + sp_h;
+
+	table_back(x0, y0, x1, y1);
+	sp_x = x, sp_y = y;
+	sprite_draw();
+	dirty(x0, y0, x1, y1);
+}
+
+/* the sprite gone, the table under it back (not yet sent) */
+static void sprite_off(void)
+{
+	table_back(sp_x, sp_y, sp_x + cw, sp_y + sp_h);
+	dirty(sp_x, sp_y, sp_x + cw, sp_y + sp_h);
+	sp_on = 0;
+}
+
+/* the sprite flown to x, y in ms, slowing as it comes, a frame a blank */
+static void fly(int x, int y, int ms)
+{
+	int fx = sp_x, fy = sp_y, first;
+	long t0 = now_ms(), t, f;
+
+	for (first = 1;; first = 0) {
+		t = now_ms() - t0;
+		if (t > ms || hurry)
+			t = ms;
+		f = 256 - 256L * (ms - t) * (ms - t) / ((long)ms * ms);
+		sprite_to(fx + (int)((x - fx) * f / 256), fy + (int)((y - fy) * f / 256));
+		if (!first)		/* (made; then sent at the blank) */
+			next_frame();
+		send_dirty();
+		if (t >= ms)
+			break;
+	}
 }
 
 /* ---- the mouse ---- */
@@ -454,31 +1034,9 @@ static int hit(int x, int y, int *kp)
 	return y >= tt && y < tt + chh ? p : -1;
 }
 
-/* the drag: an outline of what's carried (inverted: drawn twice, gone) */
-static int drag_p = -1, drag_k, drag_dx, drag_dy, ox, oy, oh, out_on;
-
-static void outline(int x, int y, int h)
-{
-	nug_fill(win, x, y, x + cw, y + 1, NUG_INVERT);
-	nug_fill(win, x, y + h - 1, x + cw, y + h, NUG_INVERT);
-	nug_fill(win, x, y + 1, x + 1, y + h - 1, NUG_INVERT);
-	nug_fill(win, x + cw - 1, y + 1, x + cw, y + h - 1, NUG_INVERT);
-}
-
-static void outline_off(void)
-{
-	if (out_on)
-		outline(ox, oy, oh);
-	out_on = 0;
-}
-
-static void outline_at(int x, int y)
-{
-	outline_off();
-	ox = x, oy = y;
-	outline(ox, oy, oh);
-	out_on = 1;
-}
+/* the drag: the cards themselves, a sprite (drag_x, drag_y: where they're
+ * to be drawn next, at the screen's blank) */
+static int drag_p = -1, drag_k, drag_dx, drag_dy, drag_due, drag_x, drag_y, dragged;
 
 /* the pile what's dragged is over, and would go to: -1 none (x, y where
  * the pointer is) */
@@ -493,14 +1051,21 @@ static int drop_at(int x, int y)
 	return TAB + col;
 }
 
-/* that pile's top card (or place) lit, inverted, if the cards may go there */
+/* that pile's top card (or place) lit, inverted, if the cards may go
+ * there: in the table (kept), the sprite over it */
 static int lit_p = -1;
 
 static void lit_toggle(int d)
 {
 	int x = PX(pile_col(d)), y = card_y(d, g.n[d] ? g.n[d] - 1 : 0);
 
-	nug_fill(win, x + 1, y + 1, x + cw - 1, y + chh - 1, NUG_INVERT);
+	on(tbl);
+	c_fill(x + 1, y + 1, x + cw - 1, y + chh - 1, C_INVERT, NULL);
+	on(pic);
+	table_back(x, y, x + cw, y + chh);
+	if (sp_on)
+		sprite_draw();
+	dirty(x, y, x + cw, y + chh);
 }
 
 static void lit_off(void)
@@ -510,6 +1075,7 @@ static void lit_off(void)
 	lit_p = -1;
 }
 
+/* the piles a move changed, made again and sent with what's dirty */
 static void moved(int s, int d)
 {
 	if (won()) {			/* (the last card home: a rising jingle) */
@@ -526,14 +1092,47 @@ static void moved(int s, int d)
 			pluck(1600, 8, 90);
 	}
 	turned = 0;
-	draw_pile(s);
-	draw_pile(d);
-	if (s == WASTE || d == WASTE || s == STOCK)
-		draw_pile(STOCK);
-	draw_bar();
+	pic_place();
+	pic_pile(s);
+	pic_pile(d);
+	dirty_pile(s);
+	dirty_pile(d);
+	if (s == WASTE || d == WASTE || s == STOCK) {
+		pic_pile(STOCK);
+		dirty_pile(STOCK);
+	}
+	send_dirty();
+	draw_bar(0);
 }
 
-/* card k of pile p to its foundation, if it can go (a double-click) */
+/* the table kept without cards k up of pile p (the sprite to be): only
+ * what they covered made again -- a column's card under them, now its
+ * top, whole -- not the pile (a long column took a while: the drag
+ * started late) */
+static void lift(int p, int k)
+{
+	int n = g.n[p], x = PX(pile_col(p));
+
+	pic_place();
+	if (p >= TAB) {
+		c_fill(x, card_y(p, k), x + cw + 1, ph, C_WHITE, NULL);
+		if (k > 0)
+			draw_card(x, card_y(p, k - 1), g.card[p][k - 1], k - 1 >= g.up[p]);
+		else
+			empty_place(x, tt);
+	} else {
+		g.n[p] = k;
+		pic_pile(p);
+		g.n[p] = n;
+	}
+	keep_table();
+	sprite_make(p, k, 0, 1);
+	sp_x = PX(pile_col(p)), sp_y = card_y(p, k), sp_on = 1;
+	sprite_draw();			/* (the picture as it was: nothing to send) */
+}
+
+/* card k of pile p to its foundation, if it can go (a double-click): it
+ * flies there */
 static int to_foundation(int p, int k)
 {
 	int f;
@@ -542,6 +1141,10 @@ static int to_foundation(int p, int k)
 		return 0;
 	for (f = FOUND; f < TAB; f++)
 		if (fits(g.card[p][k], f, 1)) {
+			lift(p, k);
+			hurry = 0;
+			fly(PX(pile_col(f)), TOPY, 180);
+			sprite_off();
 			move_cards(p, k, f);
 			moved(p, f);
 			return 1;
@@ -555,12 +1158,28 @@ static void down(int x, int y, int clicks)
 
 	if (p < 0)
 		return;
-	if (p == STOCK) {		/* a card turned over, or the pile again */
+	if (p == STOCK) {		/* a card turned over (it flies), or the pile again */
 		undo_g = g;
 		has_undo = 1;
 		if (g.n[STOCK]) {
-			g.card[WASTE][g.n[WASTE]++] = g.card[STOCK][--g.n[STOCK]];
+			int c = g.card[STOCK][--g.n[STOCK]];
+
 			pluck(1200, 12, 110);
+			pic_place();
+			pic_pile(STOCK);
+			keep_table();
+			sprite_make(0, -1, c, 1);
+			sp_x = PX(0), sp_y = TOPY, sp_on = 1;
+			hurry = 0;
+			fly(PX(1), TOPY, 90);
+			sprite_off();
+			g.card[WASTE][g.n[WASTE]++] = c;
+			pic_pile(WASTE);
+			pic_pile(STOCK);	/* (its ring, if that was the last) */
+			dirty_pile(WASTE);
+			dirty_pile(STOCK);
+			send_dirty();
+			return;
 		} else if (g.n[WASTE]) {	/* (the pile over: a soft swish down) */
 			struct nug_note n = { 900, 500, 70, 100, NUG_FADE };
 
@@ -581,7 +1200,8 @@ static void down(int x, int y, int clicks)
 	drag_k = k;
 	drag_dx = x - PX(pile_col(p));
 	drag_dy = y - card_y(p, k);
-	oh = card_y(p, g.n[p] - 1) - card_y(p, k) + chh;
+	dragged = 0;
+	lift(p, k);		/* (now, not at the first move: nothing seen changes) */
 }
 
 static void drag(int x, int y)
@@ -590,6 +1210,9 @@ static void drag(int x, int y)
 
 	if (drag_p < 0)
 		return;
+	if (!sp_on)			/* (lifted at the press; again if an expose put them back) */
+		lift(drag_p, drag_k);
+	dragged = 1;
 	d = drop_at(x, y);
 	if (d == drag_p || (d >= 0 && !fits(g.card[drag_p][drag_k], d, g.n[drag_p] - drag_k)))
 		d = -1;
@@ -599,7 +1222,24 @@ static void drag(int x, int y)
 			lit_toggle(d);
 		lit_p = d;
 	}
-	outline_at(x - drag_dx, y - drag_dy);
+	drag_x = x - drag_dx, drag_y = y - drag_dy;
+	drag_due = 1;			/* (drawn when the events are all taken) */
+}
+
+/* the dragged cards drawn where they've got to, at the screen's blank */
+static void drag_draw(void)
+{
+	drag_due = 0;
+	if (!sp_on)
+		return;
+	sprite_to(drag_x, drag_y);
+	if (nug_direct(win) && vblp) {
+		unsigned long v = *vblp;
+
+		while (*vblp == v)
+			;
+	}
+	send_dirty();
 }
 
 static void up(int x, int y)
@@ -609,19 +1249,69 @@ static void up(int x, int y)
 	drag_p = -1;
 	if (s < 0)
 		return;
-	if (!out_on)			/* (a click, not a drag) */
+	if (!sp_on)
 		return;
-	outline_off();
-	lit_off();
-	d = drop_at(x, y);
-	if (d == s)			/* (put back: nothing to say) */
-		return;
-	if (d < 0 || !fits(g.card[s][drag_k], d, g.n[s] - drag_k)) {
-		no_sound();
+	if (!dragged) {			/* (a click, not a drag: the cards where they lay,
+					 * the picture as the table is) */
+		sp_on = 0;
 		return;
 	}
+	if (drag_due) {
+		drag_due = 0;
+		sprite_to(drag_x, drag_y);
+	}
+	lit_off();
+	d = drop_at(x, y);
+	if (d < 0 || d == s || !fits(g.card[s][drag_k], d, g.n[s] - drag_k)) {
+		if (d != s)		/* (may not go there: two low notes) */
+			no_sound();
+		hurry = 0;		/* (back where they were) */
+		send_dirty();
+		fly(PX(pile_col(s)), card_y(s, drag_k), 150);
+		sprite_off();
+		pic_pile(s);
+		dirty_pile(s);
+		send_dirty();
+		return;
+	}
+	sprite_off();
 	move_cards(s, drag_k, d);
 	moved(s, d);
+}
+
+/* a new deal: the table empty but the deck; then the cards fly out to
+ * the columns, a round at a time, as they're dealt */
+static void deal_show(void)
+{
+	int n[7], i, j;
+
+	for (i = 0; i < 7; i++)
+		n[i] = g.n[TAB + i], g.n[TAB + i] = 0;
+	pic_place();
+	pic_all();
+	show(0, 0, ww, ph);
+	draw_bar(1);
+	for (i = 0; i < 7; i++)
+		g.n[TAB + i] = n[i];
+	keep_table();
+	hurry = 0;
+	for (j = 0; j < 7; j++)
+		for (i = j; i < 7; i++) {
+			int c = g.card[TAB + i][j], x = PX(i), y = card_y(TAB + i, j);
+
+			if (!hurry) {	/* (face down, turned as it lands) */
+				sprite_make(0, -1, c, 0);
+				sp_x = PX(0), sp_y = TOPY, sp_on = 1;
+				fly(x, y, 70);
+				sp_on = 0;
+			}
+			draw_card(x, y, c, j == i);	/* (landed: in the table too) */
+			db_rows(tbl + y * PW, PW * 2, pic + y * PW, PW * 2, PW, y + chh > ph ? ph - y : chh);
+			dirty(x, y, x + cw, y + chh);
+		}
+	pic_all();
+	show(0, 0, ww, ph);
+	hurry = 0;
 }
 
 /* ---- the app ---- */
@@ -654,6 +1344,9 @@ int main(void)
 	if (wh > nug_screen_h - 52)	/* (the menu bar and its title: the Plus's) */
 		wh = nug_screen_h - 52;
 	bar = wh - BAR_H;
+	ph = bar;
+	font_load();
+	clock_open();
 	srand(time(NULL) ^ getpid());
 	deal();
 	/* (the menu bar's File: New Game, its N key) */
@@ -680,12 +1373,21 @@ int main(void)
 		 "Sound turns the sounds on or off.");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Solitaire")) < 0)
 		return 1;
-	while (nug_event(&e, -1) >= 0) {
+	for (;;) {
+		int r = next_event(&e, drag_due ? 0 : -1);
+
+		if (r < 0)
+			break;
+		if (r == 0) {		/* (the events all taken: the drag drawn) */
+			if (drag_due)
+				drag_draw();
+			continue;
+		}
 		switch (e.type) {
 		case NUG_DOWN:
 			if (e.y >= bar && e.x >= ww - GAPX - BTNW) {
 				held = 1;
-				draw_bar();
+				draw_button();
 			} else
 				down(e.x, e.y, e.clicks);
 			break;
@@ -695,12 +1397,12 @@ int main(void)
 		case NUG_UP:
 			if (held) {
 				held = 0;
+				draw_button();
 				if (e.y >= bar && e.x >= ww - GAPX - BTNW) {
 					deal();
 					deal_sound();
-					draw_all();
-				} else
-					draw_bar();
+					deal_show();
+				}
 			} else
 				up(e.x, e.y);
 			break;
@@ -713,17 +1415,21 @@ int main(void)
 				else if (c == 'n' || c == 'N' || c == 'N' - '@') {
 					deal();
 					deal_sound();
-					draw_all();
+					deal_show();
 				} else if (c == 'Z' - '@' && has_undo) {
 					g = undo_g;
 					has_undo = 0;
-					draw_all();
+					pic_place();
+					pic_all();
+					show(0, 0, ww, ph);
+					draw_bar(0);
 				} else if (c == 'Q' - '@' || c == 'W' - '@')
 					return 0;
 			}
 			break;
 		case NUG_EXPOSE:
-			out_on = 0;		/* (what's drawn again has none) */
+			if (sp_on)		/* (a drag: given up) */
+				sp_on = 0, drag_p = -1, drag_due = 0;
 			lit_p = -1;
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();

@@ -1612,6 +1612,11 @@ unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *strid
 
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how)
 {
+	nug_bits_stride(win, x, y, w, h, bits, (w + 15) / 16, how);
+}
+
+void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how)
+{
 	int words = (w + 15) / 16, rows, r;
 
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
@@ -1634,14 +1639,26 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 			 * dozen bytes, cost more than the copying -- words when
 			 * both are even, as the screen and a bitmap's rows are) */
 			for (r = 0; r < h; r++, d += scr_stride) {
-				const unsigned char *b = (const unsigned char *)(bits + r * words);
+				const unsigned char *b = (const unsigned char *)(bits + r * stride);
 
 				if (!((long)d & 1) && !(nb & 1)) {
 					unsigned short *dw = (unsigned short *)d;
 					const unsigned short *bw = (const unsigned short *)b;
 
-					for (k = nb >> 1; k > 0; k--)
-						*dw++ = *bw++;
+					/* (longs: on the 68000 any even
+					 * address takes one; a dbra loop,
+					 * 15 cycles a word -- C's took 30) */
+					if (nb >= 4) {
+						unsigned long *dl = (unsigned long *)dw;
+						const unsigned long *bl = (const unsigned long *)bw;
+						long n = (nb >> 2) - 1;
+
+						__asm__ volatile ("1: move.l (%1)+,(%0)+\n\tdbra %2,1b"
+								  : "+a" (dl), "+a" (bl), "+d" (n) : : "memory");
+						dw = (unsigned short *)dl, bw = (const unsigned short *)bl;
+					}
+					if (nb & 2)
+						*dw = *bw;
 				} else
 					for (k = 0; k < nb; k++)
 						d[k] = b[k];
@@ -1660,7 +1677,7 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 
 				for (c = 0; c < words; c++, q += 2) {
 					int n = w - 16 * c;
-					unsigned int v = ((unsigned int)bits[r * words + c] << 8) >> sh;
+					unsigned int v = ((unsigned int)bits[r * stride + c] << 8) >> sh;
 					unsigned int m = ((n >= 16 ? 0xffffu : (0xffffu << (16 - n)) & 0xffff) << 8) >> sh;
 
 					if (how != NUG_COPY)
@@ -1700,7 +1717,7 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 					m &= wx >= dr[win].w ? 0 : (0xffff << (16 - (dr[win].w - wx))) & 0xffff;
 				if (!m)
 					continue;
-				v = bits[r * words + c];
+				v = bits[r * stride + c];
 				sx = wx + dr[win].x;
 				/* 24 bits: the first pixel at bit 23 - (sx & 7) */
 				v = (v << 8) >> (sx & 7);
@@ -1733,7 +1750,17 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 		int k = h - r < rows ? h - r : rows;
 		short f[5] = { x, y + r, w, k, how };
 
-		msg(NP_BITS, win, f, 5, bits + r * words, k * words * 2);
+		if (stride == words)
+			msg(NP_BITS, win, f, 5, bits + r * words, k * words * 2);
+		else {			/* (its rows put together) */
+			static unsigned short t[NP_MAX / 2];
+			int i, j;
+
+			for (i = 0; i < k; i++)
+				for (j = 0; j < words; j++)
+					t[i * words + j] = bits[(r + i) * stride + j];
+			msg(NP_BITS, win, f, 5, t, k * words * 2);
+		}
 	}
 }
 
