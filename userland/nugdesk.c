@@ -2107,6 +2107,88 @@ static void build_menu(int which)
 
 static int drive_hd;		/* drive 1 a hard disk (below) */
 
+/*
+ * The Apps menu's apps: the built-in ones, /apps' (the SDK's), and
+ * (APPDISK) the apps disk's, each with its kind -- a menu of its own (the
+ * Apps menu's Accessories, Games ...), or -1: the Apps menu's own. A game
+ * on the disk (its Games folder) is a game; the rest by name (app_cats);
+ * one not named there, the Apps menu's.
+ */
+#ifdef APPDISK
+enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, NCAT };
+static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities" };
+static const struct { const char *name; u8 cat; } app_cats[] = {
+	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
+	{ "Doubles", C_GAMES },
+	{ "FrogSurf", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
+	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
+	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
+};
+#define NPF_OR_0	NPF
+
+static int app_cat(const char *name)
+{
+	int i;
+
+	for (i = 0; i < (int)(sizeof(app_cats) / sizeof(app_cats[0])); i++)
+		if (!strcasecmp(app_cats[i].name, name))
+			return app_cats[i].cat;
+	return -1;
+}
+#else
+#define NCAT		1
+#define NPF_OR_0	0
+static const char *const cat_names[1] = { "" };
+static int app_cat(const char *name) { (void)name; return -1; }
+#endif
+
+struct appent {
+	const char *name;
+	u8 action, arg;
+	signed char cat;
+};
+
+static int app_list(struct appent *l, int max)
+{
+	int i, n = 0;
+
+	for (i = 0; i < NAPPS && n < max; i++)
+		if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK)) {
+#ifdef APPDISK
+			/* (a game on the disk: in Games, not here. The Plus: its
+			 * own Calculator, NugEdit, not the disk's copies -- no
+			 * second program a key goes through, some 100 ms a key
+			 * in NugEdit against 20) */
+#ifdef MACPLUS
+			if (pf_find(apps[i].name) >= 0 && pf_dir[pf_find(apps[i].name)] == 1)
+				continue;
+#else
+			if (pf_has(apps[i].name))
+				continue;
+#endif
+#endif
+			l[n].name = apps[i].name, l[n].action = A_APP, l[n].arg = i;
+			l[n].cat = app_cat(apps[i].name), n++;
+		}
+	sdk_scan();
+	for (i = 0; i < nsdk && n < max; i++) {
+		l[n].name = sdk_names[i], l[n].action = A_SDK, l[n].arg = i;
+		l[n].cat = app_cat(sdk_names[i]), n++;
+	}
+#ifdef APPDISK
+	for (i = 0; i < npf && n < max; i++)
+		if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper")
+#ifdef MACPLUS
+		    && !builtin_app(pf_apps[i])	/* (its own, above) */
+#endif
+		    ) {
+			l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n].arg = i;
+			l[n].cat = pf_dir[i] == 1 ? C_GAMES : app_cat(pf_apps[i]), n++;
+		}
+#endif
+	return n;
+}
+
 static void build_menu_desk(int which)
 {
 	int i;
@@ -2124,51 +2206,26 @@ static void build_menu_desk(int which)
 		add_mitem("", A_NONE, 0, 0);
 		add_mitem("Quit Desktop", A_QUIT, 0, 1);
 	} else if (which == 1) {
-		/* the built-in apps, /apps', and (the Lisa) the ProFile's, by name
-		 * (Settings and Wallpaper aren't apps here: Settings... and its
-		 * Wallpaper..., as on the Plus) */
-		struct { const char *name; int action, arg; } l[NAPPS + 8 + 12], t;
-		int n = 0, j;
+		/* the apps, by name: those of a kind in a menu of their own
+		 * (APPDISK: app_list, app_cats), the rest here */
+		struct appent l[NAPPS + 8 + NPF_OR_0], t;
+		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0]))), j, m = 0, has[NCAT];
 
-		for (i = 0; i < NAPPS; i++)
-			if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK)) {
-#ifdef APPDISK
-				/* (a game on the disk: in Games, not here. The Plus: its
-				 * own Calculator, NugEdit, not the disk's copies -- no
-				 * second program a key goes through, some 100 ms a key
-				 * in NugEdit against 20) */
-#ifdef MACPLUS
-				if (pf_find(apps[i].name) >= 0 && pf_dir[pf_find(apps[i].name)] == 1)
-					continue;
-#else
-				if (pf_has(apps[i].name))
-					continue;
-#endif
-#endif
-				l[n].name = apps[i].name, l[n].action = A_APP, l[n++].arg = i;
+		memset(has, 0, sizeof(has));
+		for (i = 0; i < n; i++)
+			if (l[i].cat < 0)
+				l[m++] = l[i];
+			else
+				has[l[i].cat] = 1;
+		for (i = 0; i < NCAT; i++)
+			if (has[i]) {
+				l[m].name = cat_names[i], l[m].action = A_SUB, l[m].arg = i, l[m].cat = -1;
+				m++;
 			}
-		sdk_scan();
-		for (i = 0; i < nsdk; i++)
-			l[n].name = sdk_names[i], l[n].action = A_SDK, l[n++].arg = i;
-#ifdef APPDISK
-		for (i = 0; i < npf && n < (int)(sizeof(l) / sizeof(l[0])); i++)
-			if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper") &&
-			    pf_dir[i] != 1	/* (the games: Games, a menu of their own) */
-#ifdef MACPLUS
-			    && !builtin_app(pf_apps[i])	/* (its own, above) */
-#endif
-			    )
-				l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n++].arg = i;
-		for (i = 0; i < npf; i++)
-			if (pf_dir[i] == 1) {
-				l[n].name = "Games", l[n].action = A_SUB, l[n++].arg = 0;
-				break;
-			}
-#endif
-		for (i = 1; i < n; i++)
+		for (i = 1; i < m; i++)
 			for (j = i; j > 0 && strcasecmp(l[j - 1].name, l[j].name) > 0; j--)
 				t = l[j], l[j] = l[j - 1], l[j - 1] = t;
-		for (i = 0; i < n; i++)
+		for (i = 0; i < m; i++)
 			add_mitem(l[i].name, l[i].action, l[i].arg, 1);
 	} else if (which == 2) {
 		static const char *const dev[2] = { "/dev/fd0", "/dev/fd1" };
@@ -18668,11 +18725,14 @@ static void draw_mitem(int i, int hot)
 }
 
 /*
- * A submenu (the Apps menu's Games): opened at its item's right while that
- * item's hot, its own items, what's under it kept as the menu's is.
+ * A submenu (the Apps menu's Accessories, Games ...): opened at its
+ * item's right while that item's hot, its own items, what's under it
+ * kept as the menu's is.
  */
 #ifdef APPDISK
-static struct mitem subitems[NPF];
+/* (its items: allocated while it's open -- kept, 1.2 KB, they took the
+ * desktop's data past the 32 KB a process may have beside a shell) */
+static struct mitem *subitems;
 static int sub_n, sub_x, sub_y, sub_w, sub_h, sub_hot = -1, sub_open, sub_of = -1;
 static u8 *sub_under;
 static int sub_bx, sub_bw;
@@ -18692,6 +18752,8 @@ static void close_sub(void)
 	struct rect b = sub_rect(), old = clip;
 	int y;
 
+	free(subitems);
+	subitems = NULL;
 	if (!sub_open)
 		return;
 	ptr_hide_r(b);
@@ -18718,16 +18780,23 @@ static void open_sub(int item)
 
 	close_sub();
 	sub_n = 0;
-	for (i = 0; i < npf && sub_n < NPF; i++)	/* the games, by name */
-		if (pf_dir[i] == 1) {
-			struct mitem *m = &subitems[sub_n++];
+	if (!(subitems = malloc(NPF * sizeof(*subitems))))
+		return;
+	{				/* its kind's apps, by name */
+		struct appent l[NAPPS + 8 + NPF];
+		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0])));
 
-			memset(m, 0, sizeof(*m));
-			strncpy(m->label, pf_apps[i], sizeof(m->label) - 1);
-			m->action = A_PFAPP;
-			m->arg = i;
-			m->enabled = 1;
-		}
+		for (i = 0; i < n && sub_n < NPF; i++)
+			if (l[i].cat == mitems[item].arg) {
+				struct mitem *m = &subitems[sub_n++];
+
+				memset(m, 0, sizeof(*m));
+				strncpy(m->label, l[i].name, sizeof(m->label) - 1);
+				m->action = l[i].action;
+				m->arg = l[i].arg;
+				m->enabled = 1;
+			}
+	}
 	for (i = 1; i < sub_n; i++)
 		for (j = i; j > 0 && strcasecmp(subitems[j - 1].label, subitems[j].label) > 0; j--) {
 			struct mitem t = subitems[j];
@@ -19503,16 +19572,29 @@ static void mouse_up(void)
 
 		menu_tracking = 0;
 #ifdef APPDISK
-		if (in_sub(mx, my)) {		/* a game chosen (or not) */
-			int s = subitem_at(mx, my), a = s >= 0 ? subitems[s].arg : -1;
+		if (in_sub(mx, my)) {		/* an app chosen (or not) */
+			int s = subitem_at(mx, my);
+			struct mitem m;
 
+			if (s >= 0)
+				m = subitems[s];
 			close_menu();
-			if (a >= 0)
-				pf_app_open(pf_apps[a]);
+			if (s >= 0)
+				switch (m.action) {
+				case A_APP:
+					apps[m.arg].run();
+					break;
+				case A_SDK:
+					sdk_run(m.arg);
+					break;
+				case A_PFAPP:
+					pf_app_open(pf_apps[m.arg]);
+					break;
+				}
 			return;
 		}
 		if (it >= 0 && mitems[it].action == A_SUB) {
-			menu_sticky = 1;	/* (let go on Games: open, for a click) */
+			menu_sticky = 1;	/* (let go on a submenu's item: open, for a click) */
 			return;
 		}
 #endif
