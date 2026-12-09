@@ -5906,6 +5906,8 @@ static int hd_vname(char *name)
 }
 #endif
 
+static void mount(int d);
+
 static void hfsd_start(void)
 {
 	int pin[2], pout[2];
@@ -5964,6 +5966,7 @@ static void hfsd_start(void)
 			dicons[3].icon = I_HD;
 			dicons[3].dim = 1;
 		}
+		mount(1);		/* (now: not at the drives' first look, 2 s on) */
 	}
 #endif
 }
