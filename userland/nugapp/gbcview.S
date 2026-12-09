@@ -21,55 +21,73 @@
 	.even
 	.globl	gbc_view
 	.type	gbc_view, @function
+/* (a row: its first part by a jump into one row of moves, its second by a
+ * jump into another; each part a word longer when it's 2 bytes past longs:
+ * so a pair of each, picked once) */
 gbc_view:
 	movem.l	%d2-%d7/%a2-%a4,-(%sp)	/* (9: 36 bytes) */
 	move.l	40(%sp),%a1		/* d */
-	move.l	44(%sp),%a4		/* ring */
+	move.l	44(%sp),%d4		/* ring */
 	move.l	48(%sp),%d6		/* b0 */
-	move.l	52(%sp),%d5		/* row0 */
+	move.l	52(%sp),%d0		/* row0 */
 	move.l	56(%sp),%d7		/* rows */
-	moveq	#RB,%d4			/* the first part: 68 - b0, at most 64 */
-	sub.l	%d6,%d4
+	mulu.w	#RB,%d0
+	move.l	%d4,%a0
+	add.l	%d0,%a0			/* (the row's start in the ring) */
+	move.l	%d4,%d5
+	add.l	#RB*RR,%d5		/* (the ring's end) */
+	moveq	#RB,%d1			/* the first part: 68 - b0, at most 64 */
+	sub.l	%d6,%d1
 	moveq	#64,%d0
-	cmp.l	%d0,%d4
+	cmp.l	%d0,%d1
 	jle	1f
-	move.l	%d0,%d4
-1:	moveq	#64,%d3			/* (the second: the rest, from 0) */
-	sub.l	%d4,%d3
-	lea	cp_end(%pc),%a3
+	move.l	%d0,%d1
+1:	moveq	#64,%d2			/* (the second: the rest) */
+	sub.l	%d1,%d2
+	lea	a_end(%pc),%a3		/* (where to jump in: 2 bytes a long back from the end) */
+	btst	#1,%d1
+	jeq	2f
+	lea	aw_end(%pc),%a3
+2:	lsr.l	#2,%d1
+	add.l	%d1,%d1
+	sub.l	%d1,%a3
+	lea	b_end(%pc),%a4
+	btst	#1,%d2
+	jeq	3f
+	lea	bw_end(%pc),%a4
+3:	lsr.l	#2,%d2
+	add.l	%d2,%d2
+	sub.l	%d2,%a4
 	subq.l	#1,%d7
 	jmi	9f
-2:	move.l	%d5,%d0			/* the ring's row */
-	mulu.w	#RB,%d0
-	lea	0(%a4,%d0.l),%a0
-	lea	0(%a0,%d6.l),%a2
-	move.l	%d4,%d1
-	jbsr	cp
-	move.l	%a0,%a2
-	move.l	%d3,%d1
-	jbsr	cp
-	addq.l	#1,%d5
-	cmp.l	#RR,%d5
-	jlt	3f
-	moveq	#0,%d5
-3:	dbra	%d7,2b
-9:	movem.l	(%sp)+,%d2-%d7/%a2-%a4
-	rts
-
-/* (d1 bytes, even, from a2 to a1: longs, by a jump into the row of them,
- * then a word) */
-cp:	move.l	%d1,%d2
-	lsr.l	#2,%d2			/* (longs) */
-	add.l	%d2,%d2			/* (2 bytes each move) */
-	neg.l	%d2
-	jmp	0(%a3,%d2.l)
+row:	lea	0(%a0,%d6.l),%a2
+	jmp	(%a3)
 	.rept	16
 	move.l	(%a2)+,(%a1)+
 	.endr
-cp_end:	btst	#1,%d1
-	jeq	4f
-	move.w	(%a2)+,(%a1)+
-4:	rts
+a_end:	move.l	%a0,%a2
+	jmp	(%a4)
+	.rept	16
+	move.l	(%a2)+,(%a1)+
+	.endr
+aw_end:	move.w	(%a2)+,(%a1)+
+	move.l	%a0,%a2
+	jmp	(%a4)
+	.rept	16
+	move.l	(%a2)+,(%a1)+
+	.endr
+b_end:	jra	next
+	.rept	16
+	move.l	(%a2)+,(%a1)+
+	.endr
+bw_end:	move.w	(%a2)+,(%a1)+
+next:	lea	RB(%a0),%a0		/* (the ring's next row, round) */
+	cmp.l	%a0,%d5
+	jhi	4f
+	move.l	%d4,%a0
+4:	dbra	%d7,row
+9:	movem.l	(%sp)+,%d2-%d7/%a2-%a4
+	rts
 	.size	gbc_view, . - gbc_view
 
 	.even

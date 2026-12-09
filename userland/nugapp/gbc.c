@@ -48,9 +48,10 @@
 #define HUDH	16		/* the status line, at the top */
 #define VH	(SH - HUDH)	/* the view's rows */
 #define TS	16		/* a tile */
-#define BLK	12		/* a block: its road (2), sidewalk, 8 inside, sidewalk */
+#define RW	3		/* a road's tiles across (two lanes, 24 pixels apart) */
+#define BLK	(RW + 10)	/* a block: its road, sidewalk, 8 inside, sidewalk */
 #define NB	8		/* blocks across, down */
-#define MW	(NB * BLK + 2)	/* the city's tiles across, down (the last road too) */
+#define MW	(NB * BLK + RW)	/* the city's tiles across, down (the last road too) */
 #define WPX	(MW * TS)	/* ... its pixels */
 #define SUB	16		/* positions: a sixteenth of a pixel */
 #define STEP	20		/* ms: the game's clock, 50 a second */
@@ -65,6 +66,12 @@ void gbc_rows(unsigned char *d, const unsigned char *v, const unsigned char *m, 
 static unsigned char *page[2];
 static int back = 1, fbfd = -1, kfd = -1;
 static unsigned long flip_vbl;
+static unsigned long vbl0;		/* (the game's clock: the screen's blanks since this) */
+
+static long vbl_ms(unsigned long v)	/* (a blank's time: 16.625 ms each) */
+{
+	return (long)(v - vbl0) * 133 >> 3;
+}
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
 
@@ -94,7 +101,16 @@ static int icos(int a)
 }
 
 /* (16 bits by 16: one muls -- not the library's 32-bit multiply, a call) */
-#define M16(a, b)	((long)(short)(a) * (short)(b))
+/* (16 x 16 bits to 32: muls.w, which gcc's own doesn't always come to --
+ * it calls __mulsi3 instead, a hundred and more cycles) */
+static inline __attribute__((always_inline)) long m16(short a, short b)
+{
+	long r = a;
+
+	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+	return r;
+}
+#define M16(a, b)	m16((a), (b))
 
 /* the heading (256ths of a turn, 0 up, clockwise) toward dx, dy */
 static int iatan2(long dx, long dy)
@@ -125,37 +141,51 @@ static int iatan2(long dx, long dy)
 /* ---- the city ---- */
 
 enum { T_ROAD, T_WALK, T_ROOF, T_GRASS, T_TREE, T_LOT, T_OUT };
-static unsigned char map[MW][MW];	/* T_..., and for a roof: its building (in the high bits) */
+static unsigned char map[MW][128];	/* T_..., and for a roof: its building (in the high bits);
+					 * (128 across: a shift, not a multiply, to a row) */
 #define TT(v)	((v) & 7)
 #define TB(v)	((v) >> 3)
 
-static int tile_at(int tx, int ty)
+static inline __attribute__((always_inline)) int tile_at(int tx, int ty)
 {
-	return tx < 0 || ty < 0 || tx >= MW || ty >= MW ? T_OUT : TT(map[ty][tx]);
+	return (unsigned)tx >= MW || (unsigned)ty >= MW ? T_OUT : TT(map[ty][tx]);
 }
 
-static int solid_px(long x, long y)	/* (pixels: a building's, a tree's, out of the city) */
-{
-	int t = tile_at(x >> 4, y >> 4);
+static const unsigned char solid_t[8] = { [T_ROOF] = 1, [T_TREE] = 1, [T_OUT] = 1 };
 
-	return t == T_ROOF || t == T_TREE || t == T_OUT;
+static inline __attribute__((always_inline)) int solid_px(long x, long y)	/* (pixels: a building's, a tree's, out of the city) */
+{
+	unsigned long tx = x >> 4, ty = y >> 4;	/* (one off the city's edge: a big number) */
+
+	return tx >= MW || ty >= MW ? 1 : solid_t[TT(map[ty][tx])];
 }
 
-static int road_row(int ty)		/* (a horizontal road's tiles: rows 0, 1 of each 12) */
+static unsigned char bmod[MW + 2];	/* (a tile's place in its block: tx % BLK, from -1 on) */
+static unsigned char bnear[MW + 2 * BLK];	/* (the road nearest a tile, from -BLK on) */
+#define BMOD(t)	bmod[(t) + 1]
+
+static int road_row(int ty)		/* (a road's tiles: the first RW of each block) */
 {
-	return ty % BLK < 2;
+	return BMOD(ty) < RW;
 }
 
 static void make_city(void)
 {
 	int x, y, bx, by, nbld = 1;
 
+	for (x = -1; x <= MW; x++)
+		BMOD(x) = (x + BLK) % BLK;
+	for (x = -BLK; x < MW + BLK; x++) {	/* (a car's middle within: x + RW / 2 ...) */
+		int n = (x - RW / 2 + BLK / 2 + BLK) / BLK - 1;
+
+		bnear[x + BLK] = n < 0 ? 0 : n > NB ? NB : n;
+	}
 	for (y = 0; y < MW; y++)
 		for (x = 0; x < MW; x++)
 			map[y][x] = road_row(y) || road_row(x) ? T_ROAD : T_WALK;
 	for (by = 0; by < NB; by++)
 		for (bx = 0; bx < NB; bx++) {
-			int x0 = bx * BLK + 3, y0 = by * BLK + 3, k = rnd(10), split = rnd(3);
+			int x0 = bx * BLK + RW + 1, y0 = by * BLK + RW + 1, k = rnd(10), split = rnd(3);
 
 			for (y = 0; y < 8; y++)
 				for (x = 0; x < 8; x++) {
@@ -203,16 +233,11 @@ static void tile_bits(int tx, int ty, unsigned short *o)
 	case T_ROAD:
 		for (r = 0; r < 16; r++)	/* (the asphalt: a few specks) */
 			o[r] = (r & 3) == 1 ? ((h + r) & 4 ? 0x0820 : 0x2008) : 0;
-		if (road_row(ty) && !road_row(tx) && ty % BLK == 0)	/* (the lanes' dashes) */
-			o[15] = 0xff00;
-		if (road_row(tx) && !road_row(ty) && tx % BLK == 0)
+		if (road_row(ty) && !road_row(tx) && BMOD(ty) == RW / 2)	/* (the lanes' dashes) */
+			o[7] = o[8] = 0xff00;
+		if (road_row(tx) && !road_row(ty) && BMOD(tx) == RW / 2)
 			for (r = 0; r < 8; r++)
-				o[r] |= 0x0001;
-		if (road_row(ty) && !road_row(tx) && ty % BLK == 1)
-			o[0] = 0x00ff;
-		if (road_row(tx) && !road_row(ty) && tx % BLK == 1)
-			for (r = 8; r < 16; r++)
-				o[r] |= 0x8000;
+				o[r] |= 0x0180;
 		/* (where a road crosses: the crossing's stripes, at its edges) */
 		if (road_row(tx) && road_row(ty))
 			break;
@@ -235,7 +260,7 @@ static void tile_bits(int tx, int ty, unsigned short *o)
 		else {				/* (a car park: its bays) */
 			for (r = 0; r < 16; r++)
 				o[r] = (r & 3) == 2 ? 0x0100 : 0;
-			if (ty % BLK == 3 || ty % BLK == 7)
+			if (BMOD(ty) == RW + 1 || BMOD(ty) == RW + 5)
 				o[0] = 0xffff;
 			for (r = 0; r < 16; r++)
 				o[r] |= 0x8000;
@@ -256,29 +281,38 @@ static void tile_bits(int tx, int ty, unsigned short *o)
 		break;
 	case T_GRASS:
 	case T_TREE:
-		for (r = 0; r < 16; r++)	/* (grass: tufts) */
-			o[r] = (r % 5 == 2) ? (((h + r * 7) & 8) ? 0x2004 : 0x0420) : (r % 5 == 3) ? (((h + r * 7) & 8) ? 0x5008 : 0x0a10) : 0;
+		for (r = 2; r < 16; r += 5) {	/* (grass: tufts) */
+			o[r] = ((h + r * 7) & 8) ? 0x2004 : 0x0420;
+			o[r + 1] = ((h + r * 7 + 7) & 8) ? 0x5008 : 0x0a10;
+		}
 		if (t == T_TREE) {		/* (the crown, over four tiles: this quarter) */
-			const struct gbc_frame *f = &gbc_frame[F_TREE];
-			const unsigned char *p = gbc_pix + f->off;
-			int q = TB(v), wb = (f->w + 7) >> 3, x, y;
-			/* (the crown's middle: the corner the four share; this tile's
-			 * corner from it) */
-			int dx0 = (q & 1) ? 0 : -16, dy0 = (q & 2) ? 0 : -16;
+			static unsigned short tv[4][16], tm[4][16];
+			static int made;
+			int q = TB(v);
 
-			for (y = 0; y < 16; y++)
-				for (x = 0; x < 16; x++) {
-					int fx = dx0 + x - f->ox, fy = dy0 + y - f->oy;
+			if (!made) {		/* (the quarters, once) */
+				const struct gbc_frame *f = &gbc_frame[F_TREE];
+				const unsigned char *p = gbc_pix + f->off;
+				int wb = (f->w + 7) >> 3, x, y, k;
 
-					if (fx < 0 || fy < 0 || fx >= f->w || fy >= f->h)
-						continue;
-					if ((p[f->h * wb + fy * wb + (fx >> 3)] >> (7 - (fx & 7))) & 1) {
-						if ((p[fy * wb + (fx >> 3)] >> (7 - (fx & 7))) & 1)
-							o[y] |= 0x8000 >> x;
-						else
-							o[y] &= ~(0x8000 >> x);
-					}
-				}
+				made = 1;
+				for (k = 0; k < 4; k++)
+					for (y = 0; y < 16; y++)
+						for (x = 0; x < 16; x++) {
+							/* (the crown's middle: the corner the four
+							 * share; this tile's corner from it) */
+							int fx = ((k & 1) ? 0 : -16) + x - f->ox, fy = ((k & 2) ? 0 : -16) + y - f->oy;
+
+							if (fx < 0 || fy < 0 || fx >= f->w || fy >= f->h ||
+							    !((p[f->h * wb + fy * wb + (fx >> 3)] >> (7 - (fx & 7))) & 1))
+								continue;
+							tm[k][y] |= 0x8000 >> x;
+							if ((p[fy * wb + (fx >> 3)] >> (7 - (fx & 7))) & 1)
+								tv[k][y] |= 0x8000 >> x;
+						}
+			}
+			for (r = 0; r < 16; r++)
+				o[r] = (o[r] & ~tm[q][r]) | tv[q][r];
 		}
 		break;
 	case T_ROOF: {
@@ -325,19 +359,32 @@ static void tile_bits(int tx, int ty, unsigned short *o)
 /* ---- the ring: the view's tiles, drawn as they come into it ---- */
 
 static unsigned char *ring, *ring1;	/* (ring1: the same, a byte along) */
+static unsigned char *ring4, *ring5;	/* (the same, 4 pixels along; and that a byte along:
+					 * the view moves across 4 pixels at a time, not 8) */
 static short ring_tile[RROWS][RCOLS][2];	/* the tile each place holds (x, y), or -1 */
 
 static void ring_put(int tx, int ty, int c, int rr)	/* (c, rr: its place in the ring) */
 {
 	unsigned short o[16];
 	int r;
-	unsigned char *p = ring + (long)rr * TS * RINGB + c * 2, *p1 = ring1 + (long)rr * TS * RINGB;
-	int b1 = c * 2 - 1 < 0 ? RINGB - 1 : c * 2 - 1;
+	long row = M16(rr, TS * RINGB);
+	unsigned char *p = ring + row + c * 2, *p1 = ring1 + row, *p4 = ring4 + row, *p5 = ring5 + row;
+	int b0 = c * 2, b1 = b0 - 1 < 0 ? RINGB - 1 : b0 - 1, b2 = b1 - 1 < 0 ? RINGB - 1 : b1 - 1, b3 = b0 + 1;
 
 	tile_bits(tx, ty, o);
-	for (r = 0; r < TS; r++, p += RINGB, p1 += RINGB) {
-		p[0] = o[r] >> 8, p[1] = o[r];
-		p1[b1] = o[r] >> 8, p1[c * 2] = o[r];	/* (ring1[i]: ring[i + 1]) */
+	for (r = 0; r < TS; r++, p += RINGB, p1 += RINGB, p4 += RINGB, p5 += RINGB) {
+		unsigned int w = o[r];
+
+		p[0] = w >> 8, p[1] = w;
+		p1[b1] = w >> 8, p1[b0] = w;	/* (ring1[i]: ring[i + 1]) */
+		/* (ring4: 4 pixels on -- the tile's 16 over 3 bytes, the
+		 * outer two shared with its neighbors; ring5[i]: ring4[i + 1]) */
+		p4[b1] = (p4[b1] & 0xf0) | (w >> 12);
+		p4[b0] = w >> 4;
+		p4[b3] = (p4[b3] & 0x0f) | (w << 4);
+		p5[b2] = (p5[b2] & 0xf0) | (w >> 12);
+		p5[b1] = w >> 4;
+		p5[b0] = (p5[b0] & 0x0f) | (w << 4);
 	}
 	ring_tile[rr][c][0] = tx, ring_tile[rr][c][1] = ty;
 }
@@ -347,24 +394,40 @@ static int ring_reset;			/* the view's corner in the city (pixels; camx on a byt
 
 static void ring_view(void)
 {
-	static int was_x = -1, was_y = -1;
+	static int was_x, was_y, was_ok;
+	int tx0 = camx >> 4, ty0 = camy >> 4, c0, rr, i, j;
+	const int nx = SW / TS + 1, ny = VH / TS + 2;	/* (the tiles a view can touch) */
 
 	if (ring_reset)
-		was_x = was_y = -1, ring_reset = 0;
-	int tx0 = camx >> 4, ty0 = camy >> 4, tx, ty, c0, rr;
-
-	if (tx0 == was_x && ty0 == was_y)	/* (the same tiles in view: all there) */
+		was_ok = 0, ring_reset = 0;
+	if (was_ok && tx0 == was_x && ty0 == was_y)	/* (the same tiles in view: all there) */
 		return;
-	was_x = tx0, was_y = ty0;
-	c0 = tx0 % RCOLS;			/* (once: then a step at a time, round) */
+	c0 = tx0 % RCOLS;
 	rr = ty0 % RROWS;
-	for (ty = ty0; ty <= ty0 + VH / TS + 1 && ty < ty0 + RROWS; ty++, rr = rr + 1 == RROWS ? 0 : rr + 1) {
-		int c = c0;
+	for (j = 0; j < ny; j++, rr = rr + 1 == RROWS ? 0 : rr + 1) {
+		int ty = ty0 + j, a0 = 0, a1 = nx, c;
 
-		for (tx = tx0; tx <= tx0 + SW / TS && tx < tx0 + RCOLS; tx++, c = c + 1 == RCOLS ? 0 : c + 1)
-			if (ring_tile[rr][c][0] != tx || ring_tile[rr][c][1] != ty)
-				ring_put(tx, ty, c, rr);
+		/* (only what's come into view: a row new to it, or the
+		 * columns new to an old row) */
+		if (was_ok && ty >= was_y && ty < was_y + ny) {
+			if (tx0 > was_x)
+				a0 = was_x + nx - tx0 > 0 ? was_x + nx - tx0 : 0;
+			else if (tx0 < was_x)
+				a1 = was_x - tx0 < nx ? was_x - tx0 : nx;
+			else
+				continue;
+		}
+		c = c0 + a0;
+		if (c >= RCOLS)
+			c -= RCOLS;
+		for (i = a0; i < a1; i++, c = c + 1 == RCOLS ? 0 : c + 1) {
+			short *t = ring_tile[rr][c];
+
+			if (t[0] != tx0 + i || t[1] != ty)
+				ring_put(tx0 + i, ty, c, rr);
+		}
 	}
+	was_x = tx0, was_y = ty0, was_ok = 1;
 }
 
 /* ---- the frames: shifted copies, made as they're wanted ---- */
@@ -501,12 +564,13 @@ enum { DR_NONE, DR_AI, DR_YOU };
 struct car {
 	short on, kind, driver, ang, dir, lane, cross, stuck, borrowed;
 	long x, y;			/* (SUBs: its middle) */
+	long ox, oy;			/* (where it was a step ago: drawn between) */
 	int speed;			/* (SUBs a step; less than 0 backing) */
 };
 static struct car cars[MAXC];
 struct ped {
 	short on, dir, t, flee, step;
-	long x, y;
+	long x, y, ox, oy;
 	int vx, vy;
 };
 static struct ped peds[MAXP];
@@ -547,7 +611,7 @@ static void pos_cache(void)
 	}
 }
 
-static long hx, hy;			/* you, on foot (SUBs) */
+static long hx, hy, hox, hoy;		/* you, on foot (SUBs; and a step ago) */
 static int hdir = 4, hstep, in_car = -1, borrowed, honk_t;
 static char msg[80];
 static long msg_until;
@@ -566,34 +630,32 @@ static void sfx(int hz, int hz2, int ms)
 	nug_notes(&n, 1);
 }
 
-/* a car's corners clear of buildings? (x, y its middle, SUBs) */
-static int car_fits(long x, long y, int ang, int kind)
+/* a car's corners in buildings: how many (x, y its middle, SUBs) */
+static int car_in_walls(long x, long y, int ang, int kind)
 {
-	int s = isin(ang), c = icos(ang), k;
-	int hl = (kind == 15 || kind == 16 ? 18 : 12), hw = 6;	/* (half its length, width: px) */
-	static const signed char cx[4] = { -1, 1, -1, 1 }, cy[4] = { -1, -1, 1, 1 };
+	int s = isin(ang), c = icos(ang), hl = (kind == 15 || kind == 16 ? 18 : 12);	/* (half its length) */
+	long X = x >> 4, Y = y >> 4, wc = M16(6, c), ls = M16(hl, s), ws = M16(6, s), lc = M16(hl, c);
 
-	for (k = 0; k < 4; k++) {
-		long px = (x >> 4) + ((M16(cx[k] * hw, c) - M16(cy[k] * hl, s)) >> 10),
-		     py = (y >> 4) + ((M16(cx[k] * hw, s) + M16(cy[k] * hl, c)) >> 10);
-
-		if (solid_px(px, py))
-			return 0;
-	}
-	return 1;
+	/* (its corners: half its width, 6, and its length, across and along) */
+	return solid_px(X + ((ls - wc) >> 10), Y + ((-ws - lc) >> 10)) +
+	       solid_px(X + ((wc + ls) >> 10), Y + ((ws - lc) >> 10)) +
+	       solid_px(X + ((-wc - ls) >> 10), Y + ((lc - ws) >> 10)) +
+	       solid_px(X + ((wc - ls) >> 10), Y + ((ws + lc) >> 10));
 }
+
+#define car_fits(x, y, ang, kind)	(!car_in_walls(x, y, ang, kind))
 
 /* the lanes: a road's lane for a direction (0 north, 1 east, 2 south, 3
  * west), as the coordinate across it (pixels), for the road at index i */
 static int lane_at(int dir, int i)
 {
-	int base = i * BLK * TS;
+	int base = M16(i, BLK * TS);
 
 	switch (dir) {
-	case 0: return base + TS + 8;	/* (north: the east lane) */
-	case 2: return base + 8;	/* (south: the west) */
-	case 1: return base + TS + 8;	/* (east: the south lane) */
-	default: return base + 8;	/* (west: the north) */
+	case 0: return base + RW * TS / 2 + 12;	/* (north: the east lane) */
+	case 2: return base + RW * TS / 2 - 12;	/* (south: the west) */
+	case 1: return base + RW * TS / 2 + 12;	/* (east: the south lane) */
+	default: return base + RW * TS / 2 - 12;	/* (west: the north) */
 	}
 }
 
@@ -604,7 +666,7 @@ static int spawn_car(long x, long y, int ang, int kind, int driver)
 	for (i = 0; i < MAXC; i++)
 		if (!cars[i].on) {
 			memset(&cars[i], 0, sizeof(cars[i]));
-			cars[i].on = 1, cars[i].x = x, cars[i].y = y, cars[i].ang = ang;
+			cars[i].on = 1, cars[i].x = cars[i].ox = x, cars[i].y = cars[i].oy = y, cars[i].ang = ang;
 			cars[i].kind = kind, cars[i].driver = driver, cars[i].cross = -1;
 			return i;
 		}
@@ -618,7 +680,7 @@ static int spawn_ped(long x, long y)
 	for (i = 0; i < MAXP; i++)
 		if (!peds[i].on) {
 			memset(&peds[i], 0, sizeof(peds[i]));
-			peds[i].on = 1, peds[i].x = x, peds[i].y = y, peds[i].dir = rnd(8);
+			peds[i].on = 1, peds[i].x = peds[i].ox = x, peds[i].y = peds[i].oy = y, peds[i].dir = rnd(8);
 			return i;
 		}
 	return -1;
@@ -709,11 +771,26 @@ static int car_move(int c)
 	long nx = a->x + (M16(isin(a->ang), a->speed) >> 10), ny = a->y - (M16(icos(a->ang), a->speed) >> 10);
 	int i, k = 0;
 
-	if (!car_fits(nx, ny, a->ang, a->kind)) {
-		if (labs(a->speed) > 24 && c == in_car)
-			sfx(90, 50, 120);
-		a->speed = -a->speed / 3;
-		return 0;
+	int w = car_in_walls(nx, ny, a->ang, a->kind);
+
+	/* (into a wall: along it, if only one way's blocked -- a scrape, a
+	 * little slower; head on, stopped. A car already in one, as a turn or
+	 * a shove left it, may go any way that takes it no further in) */
+	if (w) {
+		int w0 = car_in_walls(a->x, a->y, a->ang, a->kind);
+
+		if (w >= w0) {
+			if (car_in_walls(nx, a->y, a->ang, a->kind) <= w0 && nx != a->x)
+				ny = a->y, a->speed -= a->speed >> 3;
+			else if (car_in_walls(a->x, ny, a->ang, a->kind) <= w0 && ny != a->y)
+				nx = a->x, a->speed -= a->speed >> 3;
+			else {
+				if (labs(a->speed) > 24 && c == in_car)
+					sfx(90, 50, 120);
+				a->speed = -a->speed / 3;
+				return 0;
+			}
+		}
 	}
 	if (c != in_car && (pcx[c] - view_cx() > 360 || view_cx() - pcx[c] > 360 ||
 			    pcy[c] - view_cy() > 300 || view_cy() - pcy[c] > 300))
@@ -725,11 +802,19 @@ static int car_move(int c)
 		if (i != c) {
 			int dx = pcx[i] - px, dy = pcy[i] - py;
 
-			if (dx < 22 && dx > -22 && dy < 22 && dy > -22 && M16(dx, dx) + M16(dy, dy) < 18 * 18) {
+			int ox = pcx[i] - pcx[c], oy = pcy[i] - pcy[c];
+
+			/* (touching, and nearer than it was: a car may always back off) */
+			if (dx < 22 && dx > -22 && dy < 22 && dy > -22 && M16(dx, dx) + M16(dy, dy) < 18 * 18 &&
+			    M16(dx, dx) + M16(dy, dy) < M16(ox, ox) + M16(oy, oy)) {
 				if (labs(a->speed) > 24 && (c == in_car || i == in_car))
 					sfx(110, 60, 120);
-				if (cars[i].driver != DR_YOU && c == in_car)	/* (a shove) */
-					cars[i].x -= dx * 4, cars[i].y -= dy * 4;
+				if (cars[i].driver != DR_YOU && c == in_car) {	/* (a shove: away) */
+					long sx = cars[i].x + dx * 8, sy = cars[i].y + dy * 8;
+
+					if (car_fits(sx, sy, cars[i].ang, cars[i].kind))
+						cars[i].x = sx, cars[i].y = sy, pcx[i] = sx >> 4, pcy[i] = sy >> 4;
+				}
 				a->speed = -a->speed / 3;
 				return 0;
 			}
@@ -773,9 +858,9 @@ static void ai_step(int c)
 
 	/* at a crossing (its middle): a way on, not back */
 	{
-		int cx = (int)((x + BLK * TS / 2) / (BLK * TS)), cy = (int)((y + BLK * TS / 2) / (BLK * TS));
-		long mx = (long)cx * BLK * TS + TS, my = (long)cy * BLK * TS + TS;
-		int id = cy * (NB + 1) + cx;
+		int cx = bnear[(x >> 4) + BLK], cy = bnear[(y >> 4) + BLK];
+		long mx = M16(cx, BLK * TS) + RW * TS / 2, my = M16(cy, BLK * TS) + RW * TS / 2;
+		int id = (cy << 4) + cx;
 
 		if (labs(x - mx) < 12 && labs(y - my) < 12 && a->cross != id) {
 			int tries, nd;
@@ -850,10 +935,15 @@ static void you_drive(void)
 	if (a->speed) {			/* (it steers as it goes, the faster the more) */
 		int t = labs(a->speed) < 16 ? 2 : 4;
 
+		int na = a->ang;
+
 		if (left)
-			a->ang = (a->ang - t * sign(a->speed)) & 255;
+			na = (na - t * sign(a->speed)) & 255;
 		if (right)
-			a->ang = (a->ang + t * sign(a->speed)) & 255;
+			na = (na + t * sign(a->speed)) & 255;
+		/* (not turned into a wall: a corner would stick in it) */
+		if (na != a->ang && car_in_walls(a->x, a->y, na, a->kind) <= car_in_walls(a->x, a->y, a->ang, a->kind))
+			a->ang = na;
 	}
 	car_move(in_car);
 }
@@ -991,7 +1081,7 @@ static void ped_step(struct ped *p)
 	p->t++;
 	if (p->flee) {				/* (running: as it was sent) */
 		p->flee--;
-	} else if (p->t % 60 == 1) {		/* (walking about) */
+	} else if ((p->t & 63) == 1) {		/* (walking about) */
 		static const signed char d[8][2] = { { 0, -1 }, { 1, -1 }, { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 } };
 		int k = rnd(4) * 2;
 
@@ -1036,6 +1126,11 @@ static void step(void)
 	int i;
 
 	step_n++;
+	for (i = 0; i < MAXC; i++)
+		cars[i].ox = cars[i].x, cars[i].oy = cars[i].y;
+	for (i = 0; i < MAXP; i++)
+		peds[i].ox = peds[i].x, peds[i].oy = peds[i].y;
+	hox = hx, hoy = hy;
 	pos_cache();
 	if (in_car >= 0)
 		you_drive();
@@ -1087,20 +1182,41 @@ static void hud(unsigned char *p)
 	memset(p + (HUDH - 1) * 64, 0xff, 64);
 }
 
-static void frame(void)
+/* where a thing's drawn: a (sixteenths) of the way from the step before
+ * to now (a jump -- a car come, a shove -- not drawn between) */
+static long between(long o, long c, int a)
+{
+	long d = c - o;
+
+	return d > 2048 || d < -2048 ? c : o + (M16(d, a) >> 4);
+}
+
+/* the frame: things drawn a (sixteenths of a step) on from the last; shown
+ * at the blank show_at, or as soon after as it's done. Its answer: the
+ * blanks' count when it was done */
+static unsigned long frame(int a, unsigned long show_at)
 {
 	unsigned char *p = page[back];
 	long fx, fy;
 	int i, f;
+	unsigned long now, done;
 
-	/* the view: on you (and ahead, driving) */
-	if (in_car >= 0) {
-		struct car *a = &cars[in_car];
+	/* the view: on you (and ahead, driving: eased there, not jumped) */
+	{
+		static int lx, ly;
+		int tx = 0, ty = 0;
 
-		fx = (a->x >> 4) + (M16(isin(a->ang), a->speed) >> 9);
-		fy = (a->y >> 4) - (M16(icos(a->ang), a->speed) >> 9);
-	} else
-		fx = hx >> 4, fy = hy >> 4;
+		if (in_car >= 0) {
+			struct car *c = &cars[in_car];
+
+			fx = between(c->ox, c->x, a) >> 4, fy = between(c->oy, c->y, a) >> 4;
+			tx = M16(isin(c->ang), c->speed) >> 9, ty = -(M16(icos(c->ang), c->speed) >> 9);
+		} else
+			fx = between(hox, hx, a) >> 4, fy = between(hoy, hy, a) >> 4;
+		lx = (tx - lx) >> 3 ? lx + ((tx - lx) >> 3) : tx;
+		ly = (ty - ly) >> 3 ? ly + ((ty - ly) >> 3) : ty;
+		fx += lx, fy += ly;
+	}
 	camx = fx - SW / 2, camy = fy - VH / 2;
 	if (camx < 0)
 		camx = 0;
@@ -1110,29 +1226,38 @@ static void frame(void)
 		camx = WPX - SW;
 	if (camy > WPX - VH)
 		camy = WPX - VH;
-	camx &= ~7;
+	camx &= ~3;			/* (4 pixels at a time across: the rings' steps) */
 	ring_view();
 	ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);	/* (this page: shown no longer) */
 	{
 		int b = ((camx >> 3) % RINGB + RINGB) % RINGB;
-		const unsigned char *r = b & 1 ? ring1 : ring;
+		const unsigned char *r = camx & 4 ? (b & 1 ? ring5 : ring4) : (b & 1 ? ring1 : ring);
 
 		gbc_view(p + HUDH * 64, r, b & ~1, ((camy % RINGR) + RINGR) % RINGR, VH);
 	}
 	/* the people, then the cars, then you */
 	for (i = 0; i < MAXP; i++)
 		if (peds[i].on)
-			draw(p, F_PED0_0 + peds[i].dir * 2 + ((peds[i].step >> 3) & 1), peds[i].x >> 4, peds[i].y >> 4);
+			draw(p, F_PED0_0 + peds[i].dir * 2 + ((peds[i].step >> 3) & 1),
+			     between(peds[i].ox, peds[i].x, a) >> 4, between(peds[i].oy, peds[i].y, a) >> 4);
 	for (i = 0; i < MAXC; i++)
 		if (cars[i].on) {
 			f = F_CAR0_0 + cars[i].kind * 16 + (((cars[i].ang + 8) >> 4) & 15);
-			draw(p, f, cars[i].x >> 4, cars[i].y >> 4);
+			draw(p, f, between(cars[i].ox, cars[i].x, a) >> 4, between(cars[i].oy, cars[i].y, a) >> 4);
 		}
 	if (in_car < 0)
-		draw(p, F_HERO0_0 + hdir * 2 + ((hstep >> 3) & 1), hx >> 4, hy >> 4);
+		draw(p, F_HERO0_0 + hdir * 2 + ((hstep >> 3) & 1), between(hox, hx, a) >> 4, between(hoy, hy, a) >> 4);
 	hud(p);
+	/* (shown from show_at on: the switch made the blank before) */
+	ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	done = now & 0x7fffffff;
+	while ((long)((show_at - 1) - (now & 0x7fffffff)) > 0) {
+		ioctl(fbfd, MACPLUSFB_WAITVBL, now & 0x7fffffff);
+		ioctl(fbfd, MACPLUSFB_VBLS, &now);
+	}
 	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
 	back ^= 1;
+	return done;
 }
 
 /* ---- the screens ---- */
@@ -1243,9 +1368,9 @@ static void new_game(void)
 	memset(ring_tile, 0xff, sizeof(ring_tile));
 	ring_reset = 1;
 	/* you: on a sidewalk near the middle, a parked car beside you */
-	hx = ((long)(4 * BLK + 2) * TS + 8) << 4, hy = ((long)(4 * BLK + 6) * TS) << 4;
+	hx = ((long)(4 * BLK + RW) * TS + 8) << 4, hy = ((long)(4 * BLK + 6) * TS) << 4;
 	in_car = -1, borrowed = 0;
-	spawn_car(((long)(4 * BLK + 1) * TS + 8) << 4, ((long)(4 * BLK + 8) * TS) << 4, 0, 6, DR_NONE);
+	spawn_car((long)lane_at(0, 4) << 4, ((long)(4 * BLK + 8) * TS) << 4, 0, 6, DR_NONE);
 	camx = (hx >> 4) - SW / 2, camy = (hy >> 4) - VH / 2;
 	for (i = 0; i < 40; i++)
 		traffic_keep();
@@ -1284,8 +1409,10 @@ int main(void)
 		return 1;
 	ring = malloc(RINGB * RINGR);
 	ring1 = malloc(RINGB * RINGR);
+	ring4 = malloc(RINGB * RINGR);
+	ring5 = malloc(RINGB * RINGR);
 	pool = malloc(POOL);
-	if (!ring || !ring1 || !pool)
+	if (!ring || !ring1 || !ring4 || !ring5 || !pool)
 		return 1;
 	if (!nug_fullscreen(1)) {
 		nug_beep();
@@ -1319,10 +1446,13 @@ again:
 			goto out;
 	}
 	new_game();
-	last = now_ms();
+	ioctl(fbfd, MACPLUSFB_VBLS, &vbl0);
+	vbl0 &= 0x7fffffff;
+	last = vbl_ms(vbl0 + 1);
 	for (;;) {
 		static int look;
 		int steps;
+		static long cost16 = 64;
 
 		if (!(look++ & 3))
 			while ((r = nug_event(&e, 0)) > 0)
@@ -1344,16 +1474,37 @@ again:
 					break;
 			}
 			memset(held, 0, sizeof(held));
-			last = now_ms();
+			ioctl(fbfd, MACPLUSFB_VBLS, &vbl0);
+			vbl0 &= 0x7fffffff;
+			last = vbl_ms(vbl0 + 1);
 		}
 		t = now_ms();
 		if (demo)
 			demo_keys(t);
-		for (steps = 0; t - last >= STEP && steps < 4; steps++, last += STEP)
-			step();
-		if (t - last > 200)
-			last = t;
-		frame();
+		/* a frame's seen when it's ready -- how long that is, in blanks
+		 * (16.6 ms each), reckoned from the last ones' -- and the game's
+		 * steps (20 ms) run up to then; what's drawn is that moment's,
+		 * between two steps: things move as smoothly as time does, at
+		 * whatever rate the frames come */
+		{
+			unsigned long vb, show;
+			long at;
+
+			ioctl(fbfd, MACPLUSFB_VBLS, &vb);
+			vb &= 0x7fffffff;
+			show = vb + ((cost16 + 15) >> 4);
+			if ((long)(show - (flip_vbl + 2)) < 0)
+				show = flip_vbl + 2;
+			at = vbl_ms(show);
+			for (steps = 0; at - last >= STEP && steps < 8; steps++, last += STEP)
+				step();
+			if (at - last > STEP)
+				last = at;
+			/* (its cost: the blanks from here to done, a sixteenth at a time) */
+			cost16 += ((long)(frame((int)((at - last) * 13) >> 4, show) - vb) * 16 - cost16) >> 2;
+			if (cost16 < 16)
+				cost16 = 16;
+		}
 		if (demo) {		/* (a test's: the frames a second) */
 			static long f0;
 			static int nf;
