@@ -4190,10 +4190,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..129bc2b66
+index 000000000..bbd6f9f09
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,573 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4228,7 +4228,8 @@ index 000000000..129bc2b66
 +/* VIA timer 1 in free-running mode gives the system tick. */
 +#define VIA_T1_LATCH	(VIA_CLOCK_HZ / HZ - 2)
 +#define VIA_T1_PERIOD	(VIA_T1_LATCH + 2)
-+#define T1_LATCH_OF(n)	((n) * VIA_T1_PERIOD - 2)	/* (n ticks a period) */
++/* (n ticks a period, n 1 or 2: no multiply -- a library call, here) */
++#define T1_LATCH_OF(n)	((n) == 2 ? 2 * VIA_T1_PERIOD - 2 : VIA_T1_PERIOD - 2)
 +static unsigned int macplus_ticks_lost;
 +
 +/*
@@ -4280,20 +4281,27 @@ index 000000000..129bc2b66
 +}
 +
 +#ifdef CONFIG_NET
++/* the VIA ticks at the running period's start: kept by the tick (an add a
++ * tick, not jiffies times the period -- a library multiply -- each look:
++ * the sound looks several times a frame) */
++static u32 via_base;
++
 +/* the same in the VIA's interrupt, for the sound (sound.c): a wrap not yet
 + * handled -- the tick due, or ticks lost -- counted */
 +u32 macplus_via_clock(void)
 +{
-+	unsigned long j = jiffies + macplus_ticks_lost;
++	u32 b = via_base;
 +	unsigned int e = macplus_t1_elapsed();
 +
++	if (unlikely(macplus_ticks_lost))
++		b += macplus_ticks_lost * VIA_T1_PERIOD;
 +	/* (a wrap not yet handled: the period that ended counted, and the
 +	 * time into the one the counter's reloaded for) */
 +	if ((VIA_IFR & VIA_INT_T1) && e < T1_LATCH_OF(t1_cur) / 2) {
-+		j += t1_cur;
++		b += T1_LATCH_OF(t1_cur) + 2;
 +		e = t1_elapsed_of(T1_LATCH_OF(t1_latched));
 +	}
-+	return j * VIA_T1_PERIOD + e;
++	return b + e;
 +}
 +#endif
 +
@@ -4368,6 +4376,11 @@ index 000000000..129bc2b66
 +		macplus_sound_tick();		/* (the blank's sound, if it's near) */
 +#endif
 +		(void)VIA_T1CL;			/* reading T1C-L clears the flag */
++#ifdef CONFIG_NET
++		via_base += T1_LATCH_OF(t1_cur) + 2;
++		if (unlikely(macplus_ticks_lost))
++			via_base += macplus_ticks_lost * VIA_T1_PERIOD;
++#endif
 +		legacy_timer_tick(t1_cur + macplus_ticks_lost);
 +		macplus_ticks_lost = 0;
 +		t1_cur = t1_latched;		/* (what the counter's just been loaded with) */
@@ -6349,10 +6362,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..98ff24944
+index 000000000..0b0649574
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,1916 @@
+@@ -0,0 +1,1922 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -7585,29 +7598,26 @@ index 000000000..98ff24944
 +}
 +
 +/*
-+ * The sense line to read 'want', polled (interrupts on) for up to ms:
-+ * for the first 3 s without sleeping. Asleep between looks, this process
-+ * could be off the CPU a whole 100 ms time slice (the kernel doesn't
-+ * preempt, and the base slice is 100 ms): the drive's answer came and went
-+ * unseen, "step 6", and the Floppy Emu was mute after. A read from its SD
-+ * card can take a second or more (an image's far part), so 50 ms of
-+ * looking wasn't enough; it's 3 s now, the machine busy only while a slow
-+ * read is waited for.
++ * The sense line to read 'want', polled (interrupts on) for up to ms,
++ * never asleep. Asleep between looks, this process could be off the CPU a
++ * whole time slice (the kernel doesn't preempt; and a sleep's a tick at
++ * least, 80 ms in game mode): the drive's answer came and went unseen,
++ * "step 6", and the Floppy Emu was mute after. A read from its SD card can
++ * take seconds now and then (an image's far part): it was looked for
++ * without sleeping for 3 s, then asleep -- and on a real Plus, after
++ * closing a game and opening another, a read failed so (2026-12-08). The
++ * machine's only busy while a slow read is waited for.
 + */
 +static bool hd_wait(int want, unsigned int ms)
 +{
 +	unsigned long end = jiffies + msecs_to_jiffies(ms) + 1;
-+	unsigned long spin = jiffies + msecs_to_jiffies(min(ms, 3000u)) + 1;
 +
 +	for (;;) {
 +		if (hd_sense() == want)
 +			return true;
 +		if (time_after(jiffies, end))
 +			return false;
-+		if (time_before(jiffies, spin))
-+			udelay(20);
-+		else
-+			usleep_range(100, 200);
++		udelay(20);
 +	}
 +}
 +
@@ -7829,18 +7839,27 @@ index 000000000..98ff24944
 +	return (p[2] | p[3] | p[4] | p[5]) ? hd_fail(15) : 0;
 +}
 +
-+/* Once more after a reset, if it went wrong (a lost byte, a glitch) */
++/*
++ * Again after a reset, if it went wrong (a lost byte, a glitch, an answer
++ * missed): up to three times, each after a longer rest, and its status
++ * asked for first -- a command and answer to get back in step with it (a
++ * drive that answered late, or not at all, may need a while to be ready
++ * for the next).
++ */
 +static int hd_retry(int (*op)(u32, int), u32 block, int n)
 +{
-+	int r = op(block, n);
++	int r = op(block, n), k;
 +
-+	if (r) {
-+		pr_warn("hd0: block %u: error %d, retrying\n", block, hd.last_err);
++	for (k = 1; r && k <= 3; k++) {
++		pr_warn("hd0: block %u: error %d, retrying (%d)\n", block, hd.last_err, k);
 +		hd_reset();
++		msleep(500 * k);
++		if (hd_status())
++			continue;
 +		r = op(block, n);
-+		if (r)
-+			pr_err("hd0: block %u: error %d\n", block, hd.last_err);
 +	}
++	if (r)
++		pr_err("hd0: block %u: error %d\n", block, hd.last_err);
 +	return r;
 +}
 +
@@ -10176,17 +10195,17 @@ index 000000000..fa946aacb
 +}
 diff --git a/arch/m68k/68000/macplus/sndfill.S b/arch/m68k/68000/macplus/sndfill.S
 new file mode 100644
-index 000000000..9ccf12d71
+index 000000000..5cd2b6c45
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/sndfill.S
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,116 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The sound's samples (sound.c), into the sound buffer's high bytes (each
 + * word's: the low byte, the 400K drive's motor speed, isn't touched), in
 + * one of two ways: a square wave's long runs of the same byte (its low
-+ * notes) with a jump into a row of stores, 12 cycles a sample and some 110
-+ * a run; or, for its high notes (runs of a few samples), sample by sample
++ * notes) with a jump into a row of movep.l stores, 6 cycles a sample and
++ * some 150 a run; or, for its high notes (runs of a few samples), sample by sample
 + * without a branch, 25 cycles each.
 + *
 + *   void snd_runs(volatile u8 *p, unsigned int n, u32 y, u32 hp,
@@ -10202,6 +10221,12 @@ index 000000000..9ccf12d71
 +	.text
 +	.even
 +	.globl	snd_runs
++/*
++ * (A run: its odd few samples a byte at a time, then four at a time with
++ * movep.l -- which writes a long's bytes to every other byte, as the
++ * buffer has its samples: 6 cycles a sample, not 12 -- by a jump into a
++ * row of them.)
++ */
 +snd_runs:
 +	movem.l	%d2-%d7/%a2,-(%sp)	/* (7: 28 bytes) */
 +	move.l	32(%sp),%a0		/* p */
@@ -10210,6 +10235,18 @@ index 000000000..9ccf12d71
 +	move.l	44(%sp),%d0		/* hp */
 +	move.l	48(%sp),%d4		/* v */
 +	move.l	52(%sp),%d5		/* tog */
++	move.b	%d4,%d2			/* v and tog: each in all four bytes */
++	lsl.w	#8,%d4
++	move.b	%d2,%d4
++	move.w	%d4,%d2
++	swap	%d4
++	move.w	%d2,%d4
++	move.b	%d5,%d2
++	lsl.w	#8,%d5
++	move.b	%d2,%d5
++	move.w	%d5,%d2
++	swap	%d5
++	move.w	%d2,%d5
 +	lea	9f(%pc),%a2
 +	moveq	#0,%d6			/* (the samples done) */
 +	tst.w	%d7
@@ -10221,17 +10258,26 @@ index 000000000..9ccf12d71
 +	move.w	%d7,%d3
 +2:	sub.w	%d6,%d3			/* its length */
 +	add.w	%d3,%d6
++	move.w	%d3,%d2			/* its odd few, one by one */
++	and.w	#3,%d2
++	jra	4f
++3:	move.b	%d4,(%a0)
++	addq.l	#2,%a0
++4:	dbra	%d2,3b
++	lsr.w	#2,%d3			/* then fours: p past them, the stores back */
++	move.w	%d3,%d2
++	lsl.w	#3,%d2
++	add.w	%d2,%a0
 +	add.w	%d3,%d3
-+	add.w	%d3,%a0			/* (p past it: the stores back from there) */
 +	add.w	%d3,%d3
 +	neg.w	%d3
-+	jmp	0(%a2,%d3.w)		/* (the last length of them) */
-+	.set	.Lk, 370
-+	.rept	370
-+	move.b	%d4,-2*.Lk(%a0)
++	jmp	0(%a2,%d3.w)		/* (4 bytes a movep) */
++	.set	.Lk, 93
++	.rept	93
++	movep.l	%d4,-8*.Lk(%a0)
 +	.set	.Lk, .Lk-1
 +	.endr
-+9:	eor.b	%d5,%d4			/* the other half wave */
++9:	eor.l	%d5,%d4			/* the other half wave */
 +	add.l	%d0,%d1
 +	cmp.w	%d7,%d6
 +	jcs	1b
@@ -10271,10 +10317,10 @@ index 000000000..9ccf12d71
 +	rts
 diff --git a/arch/m68k/68000/macplus/sound.c b/arch/m68k/68000/macplus/sound.c
 new file mode 100644
-index 000000000..d25c3d1d7
+index 000000000..73b90d26d
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/sound.c
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,408 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Sound for the Mac Plus (the networking kernels: the single disk has no
@@ -10327,6 +10373,11 @@ index 000000000..d25c3d1d7
 +/* the note playing */
 +static u32 step, step_to;		/* 16.16 of a wave a sample */
 +static int frames, frame, amp, fade;
++/* (its glide and fade a frame, worked out as it starts: a frame's own
++ * were library multiplies and divides, a few hundred cycles each) */
++static u32 st_now;			/* the pitch this frame (16.16 a sample) */
++static s32 st_step;			/* and its change a frame */
++static unsigned int fade_step;		/* the loudness lost a frame (8.8) */
 +
 +static u32 step_of(unsigned int hz)
 +{
@@ -10369,7 +10420,8 @@ index 000000000..d25c3d1d7
 + */
 +static void snd_fill(volatile u8 *p, unsigned int n, u32 *ph, u32 st, u8 hi)
 +{
-+	u32 hp;
++	static u32 hp_st, hp;		/* (a half wave, in samples (16.16), for st: kept --
++					 * the same pitch each fill, mostly) */
 +
 +	if (!n)
 +		return;
@@ -10377,12 +10429,20 @@ index 000000000..d25c3d1d7
 +		snd_runs(p, n, 0xffffffff, 0, 0x80, 0);
 +		return;
 +	}
-+	hp = div32by16(0x80000000, st);		/* a half wave, in samples (16.16) */
++	if (st != hp_st) {
++		hp = div32by16(0x80000000, st);
++		hp_st = st;
++	}
 +	if (hp < 7 << 16)
 +		snd_samples(p, n, *ph, st, hi);
-+	else	/* (the first run: to the phase's next half, rounded up) */
-+		snd_runs(p, n, div32by16((0x8000 - (*ph & 0x7fff)) << 16, st) + 0xffff, hp,
++	else {	/* (the first run: to the phase's next half, rounded up -- the
++		 * rest of this half, r of 0x8000, times hp: two mulu, not
++		 * two divu) */
++		unsigned int r = 0x8000 - (*ph & 0x7fff);
++
++		snd_runs(p, n, (mul16(r, hp >> 16) << 1) + (mul16(r, hp) >> 15) + 0xffff, hp,
 +			 *ph & 0x8000 ? (u8)~hi : hi, 0xff);
++	}
 +	*ph += mul16(n, st);
 +}
 +
@@ -10442,7 +10502,7 @@ index 000000000..d25c3d1d7
 +	if (qh == qt)
 +		return 0;
 +	n = &q[qh];
-+	qh = (qh + 1) % QLEN;
++	qh = (qh + 1) & (QLEN - 1);
 +	frames = (n->ms * 6 + 50) / 100;	/* (60 a second) */
 +	if (frames < 1)
 +		frames = 1;
@@ -10451,6 +10511,9 @@ index 000000000..d25c3d1d7
 +	step_to = n->hz2 ? step_of(n->hz2) : step;
 +	amp = 2 + (n->vol * 118) / 255;	/* (of 127 either side of the middle) */
 +	fade = n->flags & 1;
++	st_now = step;
++	st_step = frames > 1 ? (s32)(step_to - step) / (frames - 1) : 0;
++	fade_step = fade ? ((unsigned int)amp * 3 << 8) / (4 * frames) : 0;	/* (3/4 of it, over the note) */
 +	return 1;
 +}
 +
@@ -10510,10 +10573,9 @@ index 000000000..d25c3d1d7
 +		return;
 +	}
 +	/* the pitch along its glide, the loudness along its fade */
-+	st = step;
-+	if (step_to != step && frames > 1)
-+		st = step + (s32)(step_to - step) * frame / (frames - 1);
-+	a = fade ? amp - amp * 3 * frame / (4 * frames) : amp;
++	st = st_now;
++	st_now += st_step;
++	a = amp - (mul16(frame, fade_step) >> 8);
 +	frame++;
 +	hi = 0x80 + a;
 +	/* this frame's words from the first surely not yet played (and not
@@ -10578,9 +10640,9 @@ index 000000000..d25c3d1d7
 +		qh = qt;
 +		if (playing)
 +			snd_stop();
-+	} else if ((qt + 1) % QLEN != qh && volume) {
++	} else if (((qt + 1) & (QLEN - 1)) != qh && volume) {
 +		q[qt] = *n;
-+		qt = (qt + 1) % QLEN;
++		qt = (qt + 1) & (QLEN - 1);
 +	}
 +	local_irq_restore(flags);
 +}
