@@ -927,14 +927,55 @@ static inline void sp_line(unsigned char *q, int odd, unsigned long am, unsigned
 		unsigned long *l = (unsigned long *)q;
 
 		*l = (*l & ~am) | av;
-		q[4] = (q[4] & ~(unsigned char)bm) | (unsigned char)bv;
+		if ((unsigned char)bm)		/* (byte 4: only when the shift reaches it) */
+			q[4] = (q[4] & ~(unsigned char)bm) | (unsigned char)bv;
 	} else {
 		unsigned long *l = (unsigned long *)(q + 1);
 		unsigned char m0 = am >> 24;
 
-		q[0] = (q[0] & ~m0) | (unsigned char)(av >> 24);
+		if (m0)				/* (byte 0: only if it has any) */
+			q[0] = (q[0] & ~m0) | (unsigned char)(av >> 24);
 		*l = (*l & ~bm) | bv;
 	}
+}
+
+/*
+ * (a frame shifted right sh pixels as drawn: each row's mask and ink as
+ * bytes 0-3 (a) and 1-4 (b) -- worked out once, not shifted again each
+ * row each frame: variable shifts are 2 cycles a bit on the 68000. NSS
+ * of them, the oldest made again when full)
+ */
+#define NSS	32
+static struct ss {
+	short t;
+	unsigned char flip, sh, used;
+	unsigned long am[16], av[16], bm[16], bv[16];
+} ss[NSS];
+static int nss_next;
+static unsigned char ss_ix[400][2][8];	/* (its slot + 1, or 0) */
+
+static const struct ss *ss_get(int t, int flip, int sh)
+{
+	struct ss *e;
+	const struct sc *c;
+	int i = ss_ix[t][flip][sh], r;
+
+	if (i)
+		return &ss[i - 1];
+	i = nss_next;
+	nss_next = nss_next + 1 == NSS ? 0 : nss_next + 1;
+	e = &ss[i];
+	if (e->used)			/* (its old one: forgotten) */
+		ss_ix[e->t][e->flip][e->sh] = 0;
+	e->used = 1;
+	c = sc_get(t, flip);
+	e->t = t, e->flip = flip, e->sh = sh;
+	for (r = 0; r < 16; r++) {
+		e->am[r] = c->m[r] >> sh, e->av[r] = c->v[r] >> sh;
+		e->bm[r] = c->m[r] << (8 - sh), e->bv[r] = c->v[r] << (8 - sh);
+	}
+	ss_ix[t][flip][sh] = i + 1;
+	return e;
 }
 
 static void sprite(unsigned char *p, int x, int y, int t, int flip)
@@ -947,9 +988,23 @@ static void sprite(unsigned char *p, int x, int y, int t, int flip)
 	y = y * 2 - camy;
 	if (x <= -32 || x >= 512 || y <= -32 || y >= PFH)
 		return;
-	c = sc_get(t, flip);
+	flip = !!flip;
 	bx0 = x >> 3;
 	sh = x & 7;
+	if (bx0 >= 0 && bx0 + 5 <= 64 && y >= 0 && y + 32 <= PFH) {
+		/* all of it on the screen: its rows as worked out, no shifts */
+		const struct ss *e = ss_get(t, flip, sh);
+		unsigned char *q = p + PF + y * 64 + bx0;
+		int odd = bx0 & 1;
+
+		for (r = 0; r < 16; r++, q += 128)
+			if (e->am[r] | e->bm[r]) {
+				sp_line(q, odd, e->am[r], e->av[r], e->bm[r], e->bv[r]);
+				sp_line(q + 64, odd, e->am[r], e->av[r], e->bm[r], e->bv[r]);
+			}
+		goto drawn;
+	}
+	c = sc_get(t, flip);
 	{
 		/* its rows' 5 bytes as a long and a byte (the long on the even
 		 * address): two shifts a row. Part off the screen at the side:
@@ -984,6 +1039,7 @@ static void sprite(unsigned char *p, int x, int y, int t, int flip)
 				sp_line(q + 64, odd, am, av, bm, bv);
 		}
 	}
+drawn:
 	if (nold[k] < NBOX) {
 		struct box *o = &olds[k][nold[k]++];
 
@@ -1018,7 +1074,63 @@ static inline void cpy(unsigned char *d, const unsigned char *s, int n)
 /* (page p's rows y0 to y1 of bytes x0 to x1, the view's, from the ring
  * -- ring1 when the view starts on an odd byte, so the copy's even to
  * even: a row in one copy, or two where it wraps round) */
+/* (n bytes, n 1 to 5, from s to d, both odd or both even: 5 as a long and
+ * a byte -- two writes, not five: each of the screen's is slow, shared
+ * with the video -- else byte moves) */
+static inline void cpy5(unsigned char *d, const unsigned char *s, int n)
+{
+	if (n == 5) {
+		if (!((long)d & 1)) {
+			*(unsigned long *)d = *(const unsigned long *)s;
+			d[4] = s[4];
+		} else {
+			d[0] = s[0];
+			*(unsigned long *)(d + 1) = *(const unsigned long *)(s + 1);
+		}
+		return;
+	}
+	switch (n) {
+	case 5: d[4] = s[4];	/* (and on) */
+	case 4: d[3] = s[3];
+	case 3: d[2] = s[2];
+	case 2: d[1] = s[1];
+	case 1: d[0] = s[0];
+	}
+}
+
+static int rest_sb0;			/* (the view's first byte in the ring: draw's, a frame) */
+static void restore_slow(unsigned char *p, int x0, int x1, int y0, int y1);
+
 static void restore(unsigned char *p, int x0, int x1, int y0, int y1)
+{
+	int odd = (camx / 8) & 1, n = x1 - x0, sb = rest_sb0 + x0;
+
+	if (sb >= RB)
+		sb -= RB;
+	/* a sprite's box (5 bytes at most), not across the ring's end (its
+	 * first 4 bytes are after it again: most aren't): each ring row read
+	 * once, onto its two screen rows */
+	if (n <= 5 && sb + n <= RB + 4 && y0 < y1) {
+		const unsigned char *r = camx & 4 ? (odd ? ring5 : ring4) : odd ? ring1 : ring;
+		const unsigned char *s = r + (unsigned short)((camy + y0) >> 1) * (unsigned short)RS + sb;
+		unsigned char *d = p + PF + y0 * 64 + x0;
+
+		if ((camy + y0) & 1) {	/* (a ring row's second screen row, first) */
+			cpy5(d, s, n);
+			d += 64, s += RS, y0++;
+		}
+		for (; y0 + 1 < y1; y0 += 2, d += 128, s += RS) {
+			cpy5(d, s, n);
+			cpy5(d + 64, s, n);
+		}
+		if (y0 < y1)
+			cpy5(d, s, n);
+		return;
+	}
+	restore_slow(p, x0, x1, y0, y1);
+}
+
+static void restore_slow(unsigned char *p, int x0, int x1, int y0, int y1)
 {
 	int odd = (camx / 8) & 1, sb = (camx / 8 - odd + x0) % RB, n = x1 - x0,
 	    a = n < RB - sb ? n : RB - sb;
@@ -1416,6 +1528,8 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	camx = (between(ocam_fx, cam_fx, a) >> 4) & ~3;
 	camy = (between(ocam_fy, cam_fy, a) >> 4) & ~1;
 	int moved = pfull[k] || camx != pcx[k] || camy != pcy[k];
+
+	rest_sb0 = (camx / 8 - ((camx / 8) & 1)) % RB;
 
 	ring_need(0);
 	if (moved)			/* (worked out while the page's still shown) */
