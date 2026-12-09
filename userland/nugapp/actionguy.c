@@ -568,10 +568,10 @@ static void take(int x, int y)
 				if (g[k / lw][k % lw] == 'D')
 					set_at(k % lw, k / lw, 'O');
 			msg = "All the keys: the door's open!";
-			nug_play("T200 V6 C6/16 E6/16 G6/16 C7/8");
+			nug_play("T300 V6 E6/32 G6/32 C7/16");	/* (short: a sound costs the game ~10% while it plays) */
 		} else {
 			msg = "A key!";
-			nug_play("T200 V6 G5/16 C6/8");
+			nug_play("T300 V6 G5/32 C6/16");
 		}
 		msg_t = 100;
 	} else if (c == 'h') {
@@ -580,7 +580,7 @@ static void take(int x, int y)
 			lives++;
 		msg = "A life!";
 		msg_t = 80;
-		nug_play("T200 V6 E6/16 G6/16 E7/8");
+		nug_play("T300 V6 G6/32 E7/16");
 	} else if (c == 'O' && !won_t) {
 		won_t = 90;
 		msg = level + 1 < NLEVEL ? "Out!" : "Super Action Guy wins!";
@@ -710,12 +710,13 @@ static void guy_step(void)
 		by = PX(by) << 4;		/* (on it exactly: no creeping down) */
 		walk_t += bvx != 0;
 	}
-	/* a spring under it: up, high */
-	if (on_ground && at(cx >> 4, (PX(by) + BH) >> 4) == 's') {
+	/* a spring where he stands (its tile his feet's: it's on the ground,
+	 * not under it): up, high */
+	if (on_ground && at(cx >> 4, (PX(by) + BH - 1) >> 4) == 's') {
 		bvy = -SPRINGV;
 		on_ground = 0;
 		spring_x = cx >> 4;
-		spring_y = (PX(by) + BH) >> 4;
+		spring_y = (PX(by) + BH - 1) >> 4;
 		spring_t = 12;
 		nug_play("T400 V6 C5/32 G5/32 C6/32 G6/16");
 	}
