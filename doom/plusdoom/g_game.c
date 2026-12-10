@@ -1088,9 +1088,22 @@ void G_CheckDemoStatus (void)
         // killough -- added fps information and made it work for longer demos:
         uint32_t realtics = endtime - starttime;
         uint32_t resultfps = TICRATE * 1000L * _g_gametic / realtics;
+#ifdef MACPLUS
+        {   /* (and the play's fingerprint: its random numbers, where it ended) */
+            extern uint32_t _g_prndcalls;
+
+            I_Error ("Timed %lu gametics in %lu realtics = %lu.%.3lu frames per second\n"
+                     "(sync %lu %ld %ld %d)",
+                     (uint32_t) _g_gametic,realtics,
+                     resultfps / 1000, resultfps % 1000, (unsigned long)_g_prndcalls,
+                     _g_player.mo ? (long)_g_player.mo->x : 0L, _g_player.mo ? (long)_g_player.mo->y : 0L,
+                     (int)_g_player.health);
+        }
+#else
         I_Error ("Timed %lu gametics in %lu realtics = %lu.%.3lu frames per second",
                  (uint32_t) _g_gametic,realtics,
                  resultfps / 1000, resultfps % 1000);
+#endif
     }
 
     if (_g_demoplayback)

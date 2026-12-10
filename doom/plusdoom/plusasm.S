@@ -262,3 +262,157 @@ plus_blocks_lo2:
 	dbra	%d7,1b
 9:	movem.l	(%sp)+,%d2-%d7/%a2-%a4/%a6
 	rts
+
+/*
+ * uint16_t plus_bspwalk(int32_t x, int32_t y, const mapnode_t *nodes, int nodenum)
+ *   R_PointInSubsector's walk down the BSP tree from nodenum to a subsector
+ *   (its number, NF_SUBSECTOR off): at each node r_draw.c's R_PointOnSide,
+ *   exactly -- its sign test, then muls3216(y' >> 8, dx) >= muls3216(x' >>
+ *   8, dy), each 32 x 16 mod 2^32 as the C's. A node: x, y, dx, dy (words
+ *   at 0, 2, 4, 6), its children (words at 24, 26); 28 bytes.
+ */
+	.globl	plus_bspwalk
+	.type	plus_bspwalk, @function
+plus_bspwalk:
+	movem.l	%d2-%d7,-(%sp)			/* (6: 24 bytes) */
+	move.l	28(%sp),%d6			/* x */
+	move.l	32(%sp),%d7			/* y */
+	move.l	36(%sp),%a1			/* nodes */
+	move.l	40(%sp),%d2			/* nodenum */
+10:	tst.w	%d2
+	bmi	19f				/* (NF_SUBSECTOR: there) */
+	moveq	#0,%d0
+	move.w	%d2,%d0
+	mulu.w	#28,%d0
+	lea	(%a1,%d0.l),%a0
+	move.w	4(%a0),%d3			/* dx */
+	move.w	6(%a0),%d4			/* dy */
+	bne	12f
+	tst.w	%d3
+	bne	13f
+11:	/* dx 0: ix <= node.x ? dy > 0 : dy < 0 */
+	move.l	%d6,%d0
+	swap	%d0
+	cmp.w	(%a0),%d0
+	bgt	1f
+	tst.w	%d4
+	sgt	%d1
+	bra	18f
+1:	tst.w	%d4
+	smi	%d1
+	bra	18f
+12:	tst.w	%d3
+	beq	11b
+	bra	14f
+13:	/* dy 0 (dx not): iy <= node.y ? dx < 0 : dx > 0 */
+	move.l	%d7,%d0
+	swap	%d0
+	cmp.w	2(%a0),%d0
+	bgt	1f
+	tst.w	%d3
+	smi	%d1
+	bra	18f
+1:	tst.w	%d3
+	sgt	%d1
+	bra	18f
+14:	/* x' = x - node.x << 16, y' likewise */
+	move.w	(%a0),%d0
+	swap	%d0
+	clr.w	%d0
+	move.l	%d6,%d5
+	sub.l	%d0,%d5				/* x' */
+	move.w	2(%a0),%d0
+	swap	%d0
+	clr.w	%d0
+	move.l	%d7,%d1
+	sub.l	%d0,%d1				/* y' */
+	/* (dy ^ dx ^ ix ^ iy) < 0: by the signs, (dy ^ ix) < 0 */
+	move.l	%d5,%d0
+	swap	%d0				/* ix */
+	move.l	%d1,%d2
+	swap	%d2				/* iy */
+	eor.w	%d0,%d2
+	eor.w	%d3,%d2
+	eor.w	%d4,%d2
+	bpl	15f
+	eor.w	%d4,%d0
+	smi	%d1
+	bra	18f
+15:	/* P1 = muls3216(y' >> 8, dx): in d0 */
+	asr.l	#8,%d1
+	move.w	%d1,%d0
+	mulu.w	%d3,%d0
+	tst.w	%d3
+	bpl	1f
+	move.w	%d1,%d2
+	swap	%d2
+	clr.w	%d2
+	sub.l	%d2,%d0
+1:	swap	%d1
+	muls.w	%d3,%d1
+	swap	%d1
+	clr.w	%d1
+	add.l	%d1,%d0
+	/* P2 = muls3216(x' >> 8, dy): in d2 */
+	asr.l	#8,%d5
+	move.w	%d5,%d2
+	mulu.w	%d4,%d2
+	tst.w	%d4
+	bpl	1f
+	move.w	%d5,%d1
+	swap	%d1
+	clr.w	%d1
+	sub.l	%d1,%d2
+1:	swap	%d5
+	muls.w	%d4,%d5
+	swap	%d5
+	clr.w	%d5
+	add.l	%d5,%d2
+	cmp.l	%d2,%d0
+	sge	%d1
+18:	/* the side (0 or 1): its child */
+	andi.w	#1,%d1
+	add.w	%d1,%d1
+	move.w	24(%a0,%d1.w),%d2
+	bra	10b
+19:	moveq	#0,%d0
+	move.w	%d2,%d0
+	andi.w	#0x7fff,%d0
+	movem.l	(%sp)+,%d2-%d7
+	rts
+
+/*
+ * void plus_flat(uint8_t *dest, int color, int count)
+ *   a column of one color (a floor's, a ceiling's: FLAT_SPAN), count
+ *   (1 .. VH) down from dest, VW apart: four a turn
+ */
+	.globl	plus_flat
+	.type	plus_flat, @function
+plus_flat:
+	move.l	4(%sp),%a0			/* dest */
+	move.l	8(%sp),%d0			/* color */
+	move.l	12(%sp),%d1			/* count */
+	subq.w	#1,%d1
+	bmi	9f
+	btst	#0,%d1				/* (count odd .. even: the odd ones first) */
+	bne	2f
+	move.b	%d0,(%a0)
+	lea	VW(%a0),%a0
+	subq.w	#1,%d1
+	bmi	9f
+2:	/* (an even count left, d1 + 1: by twos, then fours) */
+	btst	#1,%d1
+	bne	3f
+	move.b	%d0,(%a0)
+	move.b	%d0,VW(%a0)
+	lea	2*VW(%a0),%a0
+	subq.w	#2,%d1
+	bmi	9f
+3:	lsr.w	#2,%d1				/* (fours: d1 + 1 of them) */
+4:	move.b	%d0,(%a0)
+	move.b	%d0,VW(%a0)
+	move.b	%d0,2*VW(%a0)
+	move.b	%d0,3*VW(%a0)
+	lea	4*VW(%a0),%a0
+	dbra	%d1,4b
+9:	rts

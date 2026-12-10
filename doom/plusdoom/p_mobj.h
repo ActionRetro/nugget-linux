@@ -306,7 +306,13 @@ mobj_t __far* P_SpawnMissile(mobj_t __far* source, mobj_t __far* dest, mobjtype_
 void    P_SpawnPlayerMissile(mobj_t __far* source);
 void    P_SpawnMapThing (const mapthing_t __far* mthing);
 
+#ifdef MACPLUS
+/* (inline: called for each thing, many times a tic -- a call each was ~1%) */
+extern struct player_s _g_player;
+#define P_MobjIsPlayer(mobj)	((const mobj_t __far*)(mobj) == _g_player.mo ? &_g_player : NULL)
+#else
 struct player_s* P_MobjIsPlayer(const mobj_t __far* mobj);
+#endif
 
 #endif
 

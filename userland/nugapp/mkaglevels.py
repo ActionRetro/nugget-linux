@@ -9,7 +9,7 @@ Characters (actionguy.c's):
   stones, I steel, K brick, C the caves' cobbles, x crate; { } conveyors
   (carrying him left, right)
   = a platform you jump up through (its look the level's theme's), H ladder,
-  ^ spikes, V spikes hanging (from above), s spring
+  ^ spikes, V spikes hanging (from above)
   o coin, k key (all of them open the door), h heart (a life), D the door,
   P where he starts
   foes: w blob, b beetle (walk), f drone (flies to and fro), v bat (up and
@@ -211,10 +211,11 @@ def s_bridge(lv, x, n=2, foe=None):
     return 6 + 6 * n + 4
 
 
-def s_spring(lv, x, key=False, foe=None):
-    lv.ground(x, x + 13).put(x + 3, 16, 's').plat(x + 1, x + 7, 10)
+def s_climb(lv, x, key=False, foe=None):
+    # (steps up -- springs once -- a jump each, or a flap or two)
+    lv.ground(x, x + 13).plat(x + 1, x + 4, 14).plat(x + 5, x + 10, 11)
     if key:
-        lv.put(x + 6, 9, 'k')
+        lv.put(x + 8, 10, 'k')
     if foe:
         lv.put(x + 11, 16, foe)
     return 14
@@ -419,12 +420,12 @@ hand("Green Meadow", 48, 'meadow', lambda lv: (
     .plat(38, 42, 11, coins=False).plat(34, 39, 8)
     .put(40, 10, 'k').put(1, 16, 'P').put(45, 16, 'D').put(25, 16, 'w').put(23, 16, '>')), seed=11)
 
-# 2: ladders, a spring, spikes; two keys
+# 2: ladders, spikes; two keys
 hand("Ladder Hill", 64, 'meadow', lambda lv: (
     lv.ground(0, 63)
     .block(13, 12, 22, 16, '#').ladder(12, 12, 16)
     .plat(14, 20, 9).plat(25, 29, 12, coins=False).put(27, 11, 'k')
-    .put(33, 16, 's').plat(31, 37, 10)
+    .plat(31, 37, 10)
     .put(39, 16, '^').put(40, 16, '^').coins(44, 48, 16)
     .ladder(57, 3, 16).plat(52, 56, 3, coins=False).put(54, 2, 'k')
     .put(1, 16, 'P').put(61, 16, 'D').put(27, 16, 'w').put(46, 16, 'b').put(51, 16, '>')), seed=12)
@@ -453,7 +454,7 @@ build("Conveyor Works", 144, 'factory', [
 # 7: pits and bridges, out in the open
 build("Pit Patrol", 160, 'meadow', [
     (s_bridge, {'n': 2}), (s_plats, {'key': True, 'foe': 'b'}), (s_valley, {'w': 6, 'foe': 'w'}),
-    (s_spring, K), (s_crates, {'foe': 'w'}), (s_bridge, {'n': 2, 'foe': 'f'}),
+    (s_climb, K), (s_crates, {'foe': 'w'}), (s_bridge, {'n': 2, 'foe': 'f'}),
     (s_columns, {'n': 4})], seed=17)
 
 # 8: deeper: hanging spikes, bats, a low roof to slide under
@@ -462,10 +463,10 @@ build("Bat Caves", 176, 'cave', [
     (s_tower, {'h': 6, 'key': True, 'foe': 'v'}), (s_valley, {'w': 8, 'foe': 'b'}), (s_heart, {})],
     roof=(2, 0.3), seed=18)
 
-# 9: springs over spikes
-build("Spring Fields", 176, 'meadow', [
-    (s_spring, K), (s_spikes, {'w': 5}), (s_spring, {'foe': 'w'}), (s_gap, {'gap': 4, 'foe': 'b'}),
-    (s_spring, K), (s_spikes, {'w': 6, 'foe': 'f'}), (s_steps, {'n': 4, 'key': True}), (s_heart, {})],
+# 9: steps over spikes
+build("Flutter Fields", 176, 'meadow', [
+    (s_climb, K), (s_spikes, {'w': 5}), (s_climb, {'foe': 'w'}), (s_gap, {'gap': 4, 'foe': 'b'}),
+    (s_climb, K), (s_spikes, {'w': 6, 'foe': 'f'}), (s_steps, {'n': 4, 'key': True}), (s_heart, {})],
     seed=19)
 
 # 10: the castle's yard: graves, moats, walls
@@ -477,7 +478,7 @@ build("Grave Keep", 192, 'castle', [
 # 11: high in the clouds: islands and columns
 build("Cloud Hop", 208, 'sky', [
     (s_float, {'n': 4, 'foe': 'f'}), (s_columns, {'n': 5, 'key': True}), (s_bridge, {'n': 3, 'foe': 'f'}),
-    (s_float, {'n': 5, 'key': True}), (s_spring, {'foe': 'w'}), (s_heart, {}),
+    (s_float, {'n': 5, 'key': True}), (s_climb, {'foe': 'w'}), (s_heart, {}),
     (s_float, {'n': 4, 'key': True, 'foe': 'f'})], seed=21)
 
 # 12: the factory floor: belts each way, drones
@@ -496,7 +497,7 @@ build("Deep Caves", 240, 'cave', [
 # 14: the high road: towers and bridges in the sky
 build("High Road", 240, 'sky', [
     (s_tower, {'h': 6, 'foe': 'v'}), (s_bridge, {'n': 3, 'foe': 'f'}), (s_shaft, K),
-    (s_spikes, {'w': 6, 'foe': 'v'}), (s_spring, {'key': True, 'foe': 'b'}), (s_float, {'n': 5, 'foe': 'f'}),
+    (s_spikes, {'w': 6, 'foe': 'v'}), (s_climb, {'key': True, 'foe': 'b'}), (s_float, {'n': 5, 'foe': 'f'}),
     (s_tower, {'h': 8, 'key': True, 'foe': 'v'}), (s_columns, {'n': 6, 'foe': 'f'}), (s_heart, {}),
     (s_spikes, {'w': 6, 'foe': 'f'}), (s_plats, {'key': True, 'foe': 'w'}), (s_gap, {'gap': 4})], seed=24)
 
@@ -518,8 +519,8 @@ def check(lv, up_to=3, across=None, judge=True):
     standing tile to standing tile -- 3, 4, 5 tiles of gap, a little under
     what he can (JUMPV, GRAV, MAXV: some 63 pixels across rising 3, 72
     rising 2, 84 level) -- where the air's clear: from his column up to above
-    the higher end, across at that height, and down to where he lands; a
-    spring: 7 up. Spikes, and falling off the bottom, end him.)"""
+    the higher end, across at that height, and down to where he lands.
+    Spikes, and falling off the bottom, end him.)"""
     g, W = lv.g, lv.w
 
     def cell(x, y):
@@ -565,7 +566,7 @@ def check(lv, up_to=3, across=None, judge=True):
                 nxt.append((x, y - 1))
             if cell(x, y + 1) == 'H':
                 nxt.append((x, y + 1))
-        up = max(7, up_to) if cell(x, y) == 's' else up_to
+        up = up_to
         for ty in range(y - up, min(ROWS, y + 9)):
             dy = ty - y
             reach = across or (4 if dy <= -3 else 5 if dy <= 1 else 6)

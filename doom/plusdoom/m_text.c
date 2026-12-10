@@ -96,7 +96,11 @@ int16_t _g_alwaysRun = 1;	/* (at its frame rate, walking's too slow) */
 int16_t _g_alwaysRun;
 #endif
 
+#ifdef MACPLUS
+uint16_t _g_gamma = 2;		/* (the Plus's: 2 looks best in its gray) */
+#else
 uint16_t _g_gamma;
+#endif
 
 static boolean messageToPrint;  // true = message to be printed
 

@@ -98,6 +98,11 @@ static uint16_t pairw[17 * 17][4];	/* (and two of them side by side, a word) */
  * offsets into pair, side by side: a left pixel's (level * 17 * 4), a
  * right's (level * 4) */
 static uint8_t level[256];
+/* (each color, a little darker: one 4 levels down -- the edges of walls and
+ * things (R_DrawColumnEdged): where a wall meets the floor or the ceiling,
+ * and the top and foot of a thing, so they stand out from what's behind) */
+#define EDGE_DARKER 4
+static uint8_t darker[256];
 static uint16_t lev[512];
 static uint16_t levw[512];	/* (low detail's offsets into pairw, side by side) */
 
@@ -107,6 +112,7 @@ void plus_blocks(uint8_t *fb, const uint8_t *view, const uint16_t *text,
 		 uint32_t *was, int n, const uint16_t *lev, const uint8_t *pairs);
 void plus_blocks_lo(uint8_t *fb, const uint8_t *view, const uint16_t *text,
 		    uint16_t *was, int n, const uint16_t *lev, const uint8_t *pats);
+void plus_flat(uint8_t *dest, int color, int count);
 void plus_blocks_lo2(uint8_t *fb, const uint8_t *view, uint32_t *was,
 		     int n, const uint16_t *lev, const uint16_t *pairs);
 
@@ -157,6 +163,27 @@ static void I_UploadNewPalette(int8_t pal)
 				levels[p][i] = l < 0 ? 0 : l > 16 ? 16 : l;
 			}
 		levels_lump = palettelumpnum;
+		{		/* (the darker ones, from the palette as it mostly is) */
+			int16_t of[17];
+			int l, j;
+
+			for (l = 0; l <= 16; l++)
+				of[l] = -1;
+			for (i = 0; i < 256; i++)
+				if (of[levels[0][i]] < 0)
+					of[levels[0][i]] = i;
+			for (i = 0; i < 256; i++) {
+				l = levels[0][i] - EDGE_DARKER;
+				if (l < 0)
+					l = 0;
+				for (j = 0; j <= 16; j++) {	/* (the nearest level there's a color of) */
+					if (l - j >= 0 && of[l - j] >= 0) { darker[i] = of[l - j]; break; }
+					if (l + j < levels[0][i] && of[l + j] >= 0) { darker[i] = of[l + j]; break; }
+				}
+				if (j > 16)
+					darker[i] = i;
+			}
+		}
 	}
 	if ((uint8_t)pal >= MAXPALS)
 		pal = 0;
@@ -400,7 +427,9 @@ void I_FinishUpdate(void)
 #define COLBITS (8 + 1)
 
 
-void R_DrawColumnSprite(const draw_column_vars_t *dcvars)
+/* a column of a wall or a thing, its top and foot a little darker (not at
+ * the view's edges, nor a sliver's: under 3, all of it) */
+static void R_DrawColumnEdged(const draw_column_vars_t *dcvars)
 {
 	int16_t count = (dcvars->yh - dcvars->yl) + 1;
 
@@ -415,12 +444,24 @@ void R_DrawColumnSprite(const draw_column_vars_t *dcvars)
 
 	raw_up = -1;
 	plus_col(dest, source, colormap, (uint32_t)frac << (16 - COLBITS), (uint32_t)fracstep << (16 - COLBITS), count);
+	if (count >= 3) {
+		if (dcvars->yl > 0)
+			*dest = darker[*dest];
+		if (dcvars->yh < VIEWWINDOWHEIGHT - 1)
+			dest[(count - 1) * VW] = darker[dest[(count - 1) * VW]];
+	}
+}
+
+
+void R_DrawColumnSprite(const draw_column_vars_t *dcvars)
+{
+	R_DrawColumnEdged(dcvars);
 }
 
 
 void R_DrawColumnWall(const draw_column_vars_t *dcvars)
 {
-	R_DrawColumnSprite(dcvars);
+	R_DrawColumnEdged(dcvars);
 }
 
 
@@ -431,13 +472,7 @@ void R_DrawColumnFlat(uint8_t color, const draw_column_vars_t *dcvars)
 	if (count <= 0)
 		return;
 
-	uint8_t *dest = &_s_view[dcvars->yl * VW + dcvars->x];
-
-	do
-	{
-		*dest = color;
-		dest += VW;
-	} while (--count);
+	plus_flat(&_s_view[dcvars->yl * VW + dcvars->x], color, count);	/* (four a turn) */
 }
 
 

@@ -22,10 +22,13 @@ SRC="am_map.c d_items.c d_main.c f_finale.c f_libt.c g_game.c hu_text.c i_audio.
   tables.c w_wad.c wi_libt.c wi_stuff.c z_bmallo.c z_zone.c"
 cd $D
 # (the hot ones fast, as the Neo Geo's build has them; the rest small)
+# (tried, 2026-12-10: every file -O2, the same speed; the hot ones' loops
+# unrolled too, slower)
 HOT="i_vplus.c p_enemy2.c p_map.c p_maputl.c p_mobj.c p_sight.c p_tick.c r_data.c r_draw.c r_plane.c tables.c w_wad.c z_zone.c bare.c"
 if [ -n "$BARE" ]; then
   # (no -msep-data: a5 free, the data at fixed addresses)
-  CF="--sysroot=/home/build/work/sysroot-bb -std=gnu17 -m68000 -fno-pic -fno-common -ffunction-sections -fdata-sections $OPTS -DBAREMETAL"
+  # (-g: the symbols' file has its lines, for the profiler -- the image, objcopy's, hasn't)
+  CF="--sysroot=/home/build/work/sysroot-bb -std=gnu17 -m68000 -g -fno-pic -fno-common -ffunction-sections -fdata-sections $OPTS -DBAREMETAL"
   SRC="$SRC bare.c"
 else
   CF="--sysroot=/home/build/work/sysroot-bb -std=gnu17 -m68000 -msep-data -fno-common -ffunction-sections -fdata-sections $OPTS"

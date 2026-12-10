@@ -482,7 +482,7 @@ static byte solidcol[VIEWWINDOWWIDTH];
  * to convert (a pair: i_vplus.c's two blocks at a time). A pair off this
  * frame: 2 in solidcol -- covered, to the BSP's culling, but not where a
  * wall's run of columns ends (a solid one's 1) -- and set in colskip) */
-int16_t _g_detail = 1;		/* (0: High, every column; 1: Low, the default) */
+int16_t _g_detail = 0;		/* (0: High, every column, the default; 1: Low) */
 static uint8_t colskip[VIEWWINDOWWIDTH];
 static uint8_t colphase;
 /* (but the view moving: the same half each frame, each pair drawn copied
@@ -819,11 +819,20 @@ subsector_t __far* R_PointInSubsector(fixed_t x, fixed_t y)
 		return prevr;
 	}
 
+#ifdef MACPLUS
+	{	/* (the walk by hand: plusasm.S's, R_PointOnSide's exactly) */
+		uint16_t plus_bspwalk(fixed_t x, fixed_t y, const mapnode_t *nodes, int nodenum);
+
+		prevr = &_g_subsectors[plus_bspwalk(x, y, nodes, nodenum)];
+		return prevr;
+	}
+#else
 	while (!(nodenum & NF_SUBSECTOR))
 		nodenum = nodes[nodenum].children[R_PointOnSide(x, y, nodes+nodenum)];
 
 	prevr = &_g_subsectors[(int16_t)(nodenum & ~NF_SUBSECTOR)];
 	return prevr;
+#endif
 }
 
 
@@ -846,10 +855,22 @@ static CONSTFUNC int16_t SlopeDiv16(uint16_t n, uint16_t d)
 {
 	if (d == 0)
 		return SLOPERANGE;
+#ifdef MACPLUS
+	/* (n >= d: 2048 or more, so 2048; else under 2048 -- one divu, its
+	 * quotient fits: not libgcc's 32-bit divide, a call and a loop) */
+	if (n >= d)
+		return SLOPERANGE;
+	{
+		uint32_t q = (uint32_t)n << 11;
 
+		__asm__("divu.w %1,%0" : "+d" (q) : "d" (d));
+		return (uint16_t)q;
+	}
+#else
 	const uint16_t ans = ((uint32_t)n * SLOPERANGE) / d;
 
 	return (ans <= SLOPERANGE) ? ans : SLOPERANGE;
+#endif
 }
 
 
@@ -1108,8 +1129,14 @@ static void R_DrawMaskedColumn(R_DrawColumn_f colfunc, draw_column_vars_t *dcvar
     while (column->topdelta != 0xff)
     {
         // calculate unclipped screen coordinates for post
+#ifdef MACPLUS
+        /* (a byte each: 32 x 16, two mulu, not libgcc's 32 x 32 -- the same) */
+        const int32_t topscreen = sprtopscreen + muls3216(spryscale, column->topdelta);
+        const int32_t bottomscreen = topscreen + muls3216(spryscale, column->length);
+#else
         const int32_t topscreen = sprtopscreen + spryscale*column->topdelta;
         const int32_t bottomscreen = topscreen + spryscale*column->length;
+#endif
 
         int16_t yh = (bottomscreen-1)>>FRACBITS;
         int16_t yl = (topscreen+FRACUNIT-1)>>FRACBITS;

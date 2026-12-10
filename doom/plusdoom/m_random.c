@@ -77,8 +77,15 @@ static uint8_t	prndindex;
 
 
 // Which one is deterministic?
+#ifdef MACPLUS
+uint32_t _g_prndcalls;	/* (the play's random numbers taken: the timedemo's
+			 * check that a change left the game as it was) */
+#endif
 int16_t P_Random (void)
 {
+#ifdef MACPLUS
+    _g_prndcalls++;
+#endif
     return rndtable[++prndindex];
 }
 

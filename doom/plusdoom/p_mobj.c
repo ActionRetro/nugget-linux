@@ -1208,6 +1208,7 @@ void P_SpawnPlayerMissile(mobj_t __far* source)
 }
 
 
+#ifndef MACPLUS
 struct player_s* P_MobjIsPlayer(const mobj_t __far* mobj)
 {
     if(mobj == _g_player.mo)
@@ -1217,3 +1218,4 @@ struct player_s* P_MobjIsPlayer(const mobj_t __far* mobj)
 
     return NULL;
 }
+#endif
