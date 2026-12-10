@@ -1,8 +1,7 @@
 /*
- * Doubles: the sliding-tile game (nugdesk's, desktop/nxdoubles.c's), as an
- * app of its own (nugapp.h), so on the Lisa it lives in the ProFile's Games
- * folder and costs no RAM until it's opened. The Plus's desktop keeps its
- * built-in one.
+ * Doubles: the sliding-tile game (desktop/nxdoubles.c's, once the desktop's
+ * own), as an app of its own (nugapp.h): in the apps disk's Games folder,
+ * the Plus's and the Lisa's, costing no RAM until it's opened.
  *
  * Slide the tiles with the arrow keys, or a drag across the board: two
  * that meet with the same number become one, doubled. N or New Game starts
@@ -235,7 +234,7 @@ static void draw_top(int all)
  * board empty (bgp), to put back where a tile was.
  */
 #define BWW	16
-static unsigned short pic[BWW * W], bgp[BWW * W];
+static unsigned short pic[BWW * W], *bgp;	/* (bgp: allocated -- see tcache) */
 static int O = 1;			/* (1: not yet) */
 
 /* where pic_fill and the rest draw: the picture, or a tile's own (cv,
@@ -370,8 +369,11 @@ static int cell_y(int i) { return TOP + GAP + i * (CELL + GAP); }
  * at 30 or so a frame, not to be seen.
  */
 #define TW	5
-static unsigned short tcache[18][2][CELL * TW], tnm[2][TW];	/* (tnm: where it isn't) */
-static unsigned char tc_ok[18][2];
+static unsigned short *tcache[18][2], tnm[2][TW];	/* (tnm: where it isn't) */
+static unsigned char tc_ok[18][2];	/* (tcache: each allocated as it's first wanted
+					 * -- in the program's data, the cache took its
+					 * block past 32 KB, to 64, seldom free after
+					 * another game had run) */
 static int tph;				/* (column 0's place in its word) */
 
 /* (rowblit.S) */
@@ -387,7 +389,9 @@ static const unsigned short *tile_img(int v, int var)
 	if (k > 17)
 		k = 17;
 	if (!tc_ok[k][var]) {
-		memset(tcache[k][var], 0, sizeof(tcache[k][var]));
+		if (!tcache[k][var] && !(tcache[k][var] = malloc(CELL * TW * 2)))
+			return NULL;		/* (no room: drawn each time, as it is) */
+		memset(tcache[k][var], 0, CELL * TW * 2);
 		cv = tcache[k][var], cvw = TW, cvt = cell_y(0), cvh = CELL;
 		cvo = cell_x(0) - ((tph + 8 * var) & 15);
 		pic_tile(cell_x(0), cell_y(0), cell_x(0) + CELL, cell_y(0) + CELL, v);
@@ -403,6 +407,10 @@ static void blit_tile(int x, int y, int v)
 	int px = x - O, var = ((px ^ tph) >> 3) & 1, r = 0, n = CELL;
 	const unsigned short *s = tile_img(v, var);
 
+	if (!s) {
+		pic_tile(x, y, x + CELL, y + CELL, v);
+		return;
+	}
 	if (y < TOP)
 		r = TOP - y;
 	if (y + n > TOP + W)
@@ -461,7 +469,7 @@ static void pic_all(void)
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
 			pic_tile(cell_x(j), cell_y(i), cell_x(j) + CELL, cell_y(i) + CELL, 0);
-	memcpy(bgp, pic, sizeof(pic));
+	memcpy(bgp, pic, sizeof(pic));	/* (bgp: as big) */
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
 			if (board[i][j])
@@ -859,6 +867,8 @@ int main(void)
 		  "Slide the tiles; two the same join, doubled.\n"
 		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
+	if (!(bgp = malloc(sizeof(pic))))
+		return 1;
 	clock_open();
 	srand(time(NULL) ^ getpid());
 	new_game();

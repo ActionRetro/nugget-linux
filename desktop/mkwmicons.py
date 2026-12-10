@@ -442,6 +442,7 @@ def c_numbers(path, name):
     src = open(os.path.join(NUG, path)).read()
     i = src.index(name + "[")
     body = src[src.index("{", i):src.index("};", i)]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)	# (not a comment's numbers)
     return [int(v, 0) for v in re.findall(r"0x[0-9a-fA-F]+|\b\d+\b", body)]
 
 
@@ -462,8 +463,9 @@ def actionguy():
     # Super Action Guy: the guy himself, standing (his tile, twice its size)
     ic = Icon()
     t = c_numbers("agart.h", "tiles")
+    k = c_numbers("agart.h", "tix")[260]        # (its place: only the tiles used are kept)
     for r in range(16):
-        w = t[260 * 16 + r]
+        w = t[k * 16 + r]
         for c in range(16):
             if w >> (15 - c) & 1:
                 ic.fill(2 * c, 2 * r, 2 * c + 1, 2 * r + 1)
@@ -493,17 +495,42 @@ def moof():
 
 def borrowcar():
     # Great Borrow Car 6: the police car (on loan), from above, at an angle
+    # -- the first game's (a CC0 car sheet's), kept here as its pixels: the
+    # game now is the city's, whose art isn't in the tree
     ic = Icon()
-    ox, oy, w, h, off = c_frame("gbc_art.h", "gbc_frame", "CAR1_2")
-    pix = c_numbers("gbc_art.h", "gbc_pix")
-    wb = (w + 7) // 8
-    x0, y0 = (32 - w) // 2, (32 - h) // 2
-    for y in range(h):
-        for x in range(w):
-            v = pix[off + y * wb + x // 8] >> (7 - x % 8) & 1
-            m = pix[off + (h + y) * wb + x // 8] >> (7 - x % 8) & 1
-            if m:
-                ic.set(x0 + x, y0 + y, v)
+    rows = (
+        "...................###..........",
+        "................#######.........",
+        "...............#########........",
+        "..............###.#..####.......",
+        ".............###..##..####......",
+        "..............#.#..##..####.....",
+        ".............#.###..##..####....",
+        "............#.#####..##..####...",
+        "...........#.##.####..##..####..",
+        "..........#.#....####..##..###..",
+        ".........#.#......####..##.###..",
+        "........#.#..##....####..####...",
+        ".....###.##..###....####...##...",
+        "....###.##....##.....####.###...",
+        "...###..#.......##....##.###....",
+        "...##..###......###..##.###.....",
+        "...####.###......##..#.#.#......",
+        "..######.###........#.#.........",
+        "..#######.###......#.#..........",
+        "..########.###...##.#...........",
+        "...########.###.##.#............",
+        "....########.####.#.............",
+        ".....########.#..#..............",
+        "......########..##..............",
+        ".......#######.###..............",
+        "........#########...............",
+        ".........#######................",
+        "..........###...................")
+    for y, r in enumerate(rows):
+        for x, c in enumerate(r):
+            if c == "#":
+                ic.set(x, y + 2)
     return ic
 
 
@@ -524,6 +551,31 @@ def timeguy():
     ic.fill(13, 23, 18, 28)                     # its body and grip
     ic.fill(14, 25, 17, 26, 0)                  # (a glint on it)
     ic.hline(13, 18, 25)
+    return ic
+
+
+def doom():
+    # DOOM (its launcher): the word, white on black, dripping -- the user's
+    # pixel art (2026-12-10), cell for cell: a black band, the letters in it
+    ic = Icon()
+    ic.fill(0, 7, 31, 23)
+    word = [                                    # (columns 3..28, rows 10..20)
+        "#####.#####.#####.###..###",
+        "##.##.##.##.##.##.########",
+        "##.##.##.##.##.##.########",
+        "##.##.##.##.##.##.##.##.##",
+        "##.##.##.##.##.##.##.##.##",
+        "##.##.##.##.##.##.##.##.##",
+        "####..#####.#####.##.##.##",
+        "###...####..####..##.##.##",
+        "##.....##....##...#..##.##",
+        "#.....................#.##",
+        "#.......................##",
+    ]
+    for r, row in enumerate(word):
+        for c, ch in enumerate(row):
+            if ch == "#":
+                ic.set(3 + c, 10 + r, 0)
     return ic
 
 
@@ -666,6 +718,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
+    ("DOOM", doom),
 ]
 
 
@@ -682,7 +735,7 @@ NAMES = [
     ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
-    ("great borrow car 6", "BORROWCAR"),
+    ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
 ]
 
 

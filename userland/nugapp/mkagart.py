@@ -1,32 +1,104 @@
 #!/usr/bin/env python3
-"""Super Action Guy's art (actionguy.c's agart.h): Kenney's 1-Bit Platformer Pack (CC0,
-kenney.nl), its 400 tiles of 16 by 16 from the packed sheet, each 16 rows
-of 16 bits, the leftmost the top bit, 1 where the tile's white (the game's
-background is black, as the pack's).
+"""Super Action Guy's art (actionguy.c's agart.h): the tiles it draws, 16 by
+16, each 16 rows of 16 bits, the leftmost the top bit, 1 where the tile's
+white (the game's background is black, as the art's) -- from
 
-  mkagart.py > agart.h     (ffmpeg reads the PNG)"""
-import os, subprocess
+  Kenney's 1-Bit Platformer Pack (CC0, kenney.nl): its packed sheet, 400
+  tiles, numbered across then down (the game's numbers for them: 0-399);
+  only those the game uses kept (USED), the rest not built in;
+
+  "monochrome caves" (public domain): a scene, cut into 16 by 16 cells,
+  numbered across then down (0-255); the cells used (CAVE) the game's
+  CAVE_T on, in their order -- C<cell> each.
+
+What it keeps: tiles[] (only those), and tix[] -- each number's place in
+it (255: none).
+
+  mkagart.py > agart.h     (ffmpeg reads the PNGs)"""
+import os
+import subprocess
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..')
-SHEET = os.path.join(ROOT, 'platformer assets', 'Tilemap', 'monochrome_tilemap_packed.png')
-N = 20          # tiles across (and down)
+ASSETS = os.path.join(ROOT, 'platformer assets')
+KENNEY = os.path.join(ASSETS, 'Tilemap', 'monochrome_tilemap_packed.png')
+CAVES = os.path.join(ASSETS, 'monochrome-caves', 'bw.png')
+CAVE_T = 433                       # (past the game's own, made in code: 400-428)
 
-raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', SHEET, '-f', 'rawvideo',
-                               '-pix_fmt', 'gray', '-'])
-W = N * 16
-assert len(raw) == W * W, len(raw)
 
-print('/* agart.h: made by mkagart.py from Kenney\'s 1-Bit Platformer Pack')
-print(' * (CC0, kenney.nl): its tiles, 16 rows of 16 bits each, 1 white */')
-print('static const unsigned short tiles[%d][16] = {' % (N * N))
-for t in range(N * N):
-    tx, ty = t % N * 16, t // N * 16
+def ground_sets():                 # (the six ground sets: 4 by 4 each, edges and middles)
+    out = []
+    for base in (10, 15):
+        for r0 in (5, 9, 13):
+            out += [(r0 + r) * 20 + base + c for r in range(4) for c in range(4)]
+    return out
+
+
+USED = sorted(set(ground_sets() + [
+    0, 2, 10, 16, 38, 40, 41, 53, 56, 58, 80, 96, 97, 122, 163, 164, 165, 185, 186,
+    147, 148, 149,                 # platforms: meadow
+    103, 104, 106,                 # cave
+    160, 161, 162,                 # castle
+    63, 64, 66,                    # sky
+    123, 124, 125, 126,            # conveyors
+    166,                           # spikes, hanging
+    13, 18, 35, 36, 223, 248, 12,          # cloud, tall grass, dead tree, sprout,
+                                           # fence, torch, gravestone
+] + list(range(260, 267)) + list(range(320, 325)) + list(range(360, 365)) + list(range(380, 385))))
+
+CAVE = [
+    129, 130, 131, 134, 135, 136, 137, 138, 142,   # cobbles: the top (its middles, several)
+    145, 158, 168, 169, 216, 221,                  # its sides; specks within
+    161, 162, 164, 165, 174,                       # its foot
+    50,                                            # a girder (the factory's platforms)
+    103, 243, 118, 120, 122, 76,                   # chain, pillar, mushroom, plant, rock, vent
+]
+
+
+def sheet(path, w):
+    raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', path, '-f', 'rawvideo',
+                                   '-pix_fmt', 'gray', '-'])
+    assert len(raw) == w * w, (path, len(raw))
+    return raw
+
+
+def cell(raw, w, t):
+    n = w // 16
+    tx, ty = t % n * 16, t // n * 16
     rows = []
     for y in range(16):
         v = 0
         for x in range(16):
-            if raw[(ty + y) * W + tx + x] >= 128:
+            if raw[(ty + y) * w + tx + x] >= 128:
                 v |= 0x8000 >> x
-        rows.append('0x%04x' % v)
-    print('\t{ %s },' % ', '.join(rows))
-print('};')
+        rows.append(v)
+    return rows
+
+
+def main():
+    k, c = sheet(KENNEY, 320), sheet(CAVES, 256)
+    art = [cell(k, 320, t) for t in USED] + [cell(c, 256, t) for t in CAVE]
+    tix = [255] * (CAVE_T + len(CAVE))
+    for i, t in enumerate(USED):
+        tix[t] = i
+    for i in range(len(CAVE)):
+        tix[CAVE_T + i] = len(USED) + i
+    assert len(art) < 255
+    print('/* agart.h: made by mkagart.py -- from Kenney\'s 1-Bit Platformer Pack')
+    print(' * (CC0, kenney.nl) and "monochrome caves" (public domain): the tiles')
+    print(' * the game draws, 16 rows of 16 bits each, 1 white */')
+    print('#define CAVE_T\t%d' % CAVE_T)
+    print('#define NCAVE\t%d' % len(CAVE))
+    for i, t in enumerate(CAVE):
+        print('#define C%d\t%d' % (t, CAVE_T + i))
+    print('static const unsigned short tiles[%d][16] = {' % len(art))
+    for a in art:
+        print('\t{ %s },' % ', '.join('0x%04x' % v for v in a))
+    print('};')
+    print('static const unsigned char tix[%d] = {\t/* (each number\'s tile in tiles[]; 255 none) */' % len(tix))
+    for i in range(0, len(tix), 20):
+        print('\t' + ', '.join(str(v) for v in tix[i:i + 20]) + ',')
+    print('};')
+
+
+if __name__ == '__main__':
+    main()

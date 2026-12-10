@@ -5179,10 +5179,10 @@ index 000000000..a394370af
 +late_initcall(dayna_probe);
 diff --git a/arch/m68k/68000/macplus/early.c b/arch/m68k/68000/macplus/early.c
 new file mode 100644
-index 000000000..6fc65be98
+index 000000000..fcb7b6e16
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/early.c
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,338 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus low-level I/O: polled SCC channel A (modem port) and a screen
@@ -5377,6 +5377,7 @@ index 000000000..6fc65be98
 +
 +static void scr_putc(char c)
 +{
++#ifdef CONFIG_FONT_6x11	/* (none in DOOM's kernel: no console, nothing to write) */
 +	const u8 *glyph = (const u8 *)font_vga_6x11.data + 11 * (u8)c;
 +	int x = scr_col * 6, y;
 +	u8 *p = scr_fb() + scr_row * SCR_LINE + x / 8;
@@ -5390,6 +5391,7 @@ index 000000000..6fc65be98
 +		p[0] = w >> 8;
 +		p[1] = w;
 +	}
++#endif
 +	if (++scr_col == SCR_COLS)
 +		scr_newline();
 +}
@@ -5453,13 +5455,16 @@ index 000000000..6fc65be98
 +
 +static void __init macplus_boot_status(const char *msg, int eighths)
 +{
-+	int len = strlen(msg), x = (MACPLUS_SCREEN_STRIDE - len) / 2, y, i;
-+	int n = (ST_BAR_X1 - ST_BAR_X0) * eighths / 8;
++	int y, n = (ST_BAR_X1 - ST_BAR_X0) * eighths / 8;
++#ifdef CONFIG_FONT_6x11
++	int len = strlen(msg), x = (MACPLUS_SCREEN_STRIDE - len) / 2, i;
++#endif
 +
 +	for (y = ST_BAR_Y; y < ST_BAR_Y + ST_BAR_H; y++) {
 +		st_hline(y, ST_BAR_X0, ST_BAR_X0 + n, 0xff);
 +		st_hline(y, ST_BAR_X0 + n, ST_BAR_X1, 0);
 +	}
++#ifdef CONFIG_FONT_6x11	/* (no font, DOOM's kernel: the loader's line stays) */
 +	for (y = ST_MSG_Y - 2; y < ST_MSG_Y + 13; y++)
 +		st_hline(y, 0, MACPLUS_SCREEN_STRIDE, 0);
 +	for (i = 0; i < len && x >= 0; i++, x++) {
@@ -5468,6 +5473,7 @@ index 000000000..6fc65be98
 +		for (y = 0; y < 11; y++)
 +			scr_fb()[(ST_MSG_Y + y) * MACPLUS_SCREEN_STRIDE + x] = g[y] >> 1;
 +	}
++#endif
 +}
 +
 +void __init macplus_screen_console_start(void)
@@ -10325,10 +10331,10 @@ index 000000000..5cd2b6c45
 +	rts
 diff --git a/arch/m68k/68000/macplus/sound.c b/arch/m68k/68000/macplus/sound.c
 new file mode 100644
-index 000000000..73b90d26d
+index 000000000..0018a6157
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/sound.c
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,417 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Sound for the Mac Plus (the networking kernels: the single disk has no
@@ -10348,7 +10354,9 @@ index 000000000..73b90d26d
 + *
 + * /dev/sound, written: notes (struct macplus_note), queued, played in
 + * turn; a note of hz 0xffff stops all (what's playing and what's queued).
-+ * /proc/macplus_volume: the volume, 0 (none) to 7. /proc/macplus_beep,
++ * /proc/macplus_volume: the volume, 0 (none) to 7 -- 5 to 7 the hardware's
++ * own; below, its lowest (still loud) and the waves themselves smaller:
++ * hw_of, amp_of. /proc/macplus_beep,
 + * written: a short beep.
 + */
 +#include <linux/init.h>
@@ -10377,6 +10385,10 @@ index 000000000..73b90d26d
 +static int qh, qt;			/* the queue: from qh to qt */
 +static int playing;
 +static int volume = 5;			/* 0 (none) to 7 */
++/* (each volume's: the hardware's level, PA0-2; and the waves' height, of
++ * 256 -- the hardware's 1 was the quietest there was, too loud for some) */
++static const u8 hw_of[8] = { 0, 0, 0, 1, 3, 5, 6, 7 };
++static const u16 amp_of[8] = { 0, 64, 128, 256, 256, 256, 256, 256 };
 +
 +/* the note playing */
 +static u32 step, step_to;		/* 16.16 of a wave a sample */
@@ -10518,6 +10530,9 @@ index 000000000..73b90d26d
 +	step = step_of(n->hz);
 +	step_to = n->hz2 ? step_of(n->hz2) : step;
 +	amp = 2 + (n->vol * 118) / 255;	/* (of 127 either side of the middle) */
++	amp = (amp * amp_of[volume]) >> 8;	/* (the lowest volumes: smaller) */
++	if (amp < 1)
++		amp = 1;
 +	fade = n->flags & 1;
 +	st_now = step;
 +	st_step = frames > 1 ? (s32)(step_to - step) / (frames - 1) : 0;
@@ -10629,7 +10644,7 @@ index 000000000..73b90d26d
 +
 +	local_irq_save(flags);
 +	if (!playing && volume) {
-+		VIA_ORA = (VIA_ORA & ~0x07) | 0x08 | volume;	/* main buffer, its volume */
++		VIA_ORA = (VIA_ORA & ~0x07) | 0x08 | hw_of[volume];	/* main buffer, its volume */
 +		VIA_DDRA |= 0x0f;
 +		VIA_DDRB |= VIA_PB_SNDOFF;
 +		VIA_ORB &= ~VIA_PB_SNDOFF;
@@ -10705,7 +10720,7 @@ index 000000000..73b90d26d
 +		qh = qt;
 +		snd_stop();
 +	} else if (playing)
-+		VIA_ORA = (VIA_ORA & ~0x07) | volume;
++		VIA_ORA = (VIA_ORA & ~0x07) | hw_of[volume];
 +	local_irq_restore(flags);
 +	return n;
 +}
@@ -11095,6 +11110,27 @@ index 000000000..b913e5a87
 +# CONFIG_HWMON is not set
 +# CONFIG_NVMEM is not set
 +# CONFIG_DEBUG_KERNEL is not set
+diff --git a/arch/m68k/configs/macplus_doom.config b/arch/m68k/configs/macplus_doom.config
+new file mode 100644
+index 000000000..86261f941
+--- /dev/null
++++ b/arch/m68k/configs/macplus_doom.config
+@@ -0,0 +1,15 @@
++# DOOM's kernel (doom/make-doom-image.sh): merged over macplus_defconfig.
++# DOOM is the only program (init itself), drawing to the framebuffer and
++# reading the keyboard's events: no console on the screen, no boot
++# messages, no floppy, mouse, scripts or /proc -- a smaller image, so a
++# shorter wait to restart into DOOM and back.
++# CONFIG_PRINTK is not set
++# CONFIG_MACPLUS_BOOTLOG is not set
++# CONFIG_MACPLUS_MOUSE is not set
++# CONFIG_MACPLUS_FLOPPY is not set
++# CONFIG_BINFMT_SCRIPT is not set
++# CONFIG_INPUT_MOUSEDEV is not set
++# CONFIG_VT is not set
++# CONFIG_LEGACY_PTYS is not set
++# CONFIG_FRAMEBUFFER_CONSOLE is not set
++# CONFIG_PROC_FS is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
 index 000000000..fdbffa0bd
@@ -13692,6 +13728,22 @@ index 0b17c8781..fd4a343b4 100644
  # the test framebuffer is last
 +obj-$(CONFIG_FB_MACPLUS)         += macplusfb.o
  obj-$(CONFIG_FB_VIRTUAL)          += vfb.o
+diff --git a/drivers/video/fbdev/core/Makefile b/drivers/video/fbdev/core/Makefile
+index d15974759..091e641dc 100644
+--- a/drivers/video/fbdev/core/Makefile
++++ b/drivers/video/fbdev/core/Makefile
+@@ -9,8 +9,10 @@ fb-y                              += fb_backlight.o fbmon.o
+ endif
+ fb-$(CONFIG_FB_DEFERRED_IO)       += fb_defio.o
+ fb-$(CONFIG_FB_DEVICE)            += fb_chrdev.o \
+-                                     fb_procfs.o \
+                                      fbsysfs.o
++ifeq ($(CONFIG_PROC_FS),y)
++fb-$(CONFIG_FB_DEVICE)            += fb_procfs.o
++endif
+ 
+ ifeq ($(CONFIG_FRAMEBUFFER_CONSOLE),y)
+ fb-y				  += fbcon.o bitblit.o softcursor.o
 diff --git a/drivers/video/fbdev/core/bitblit.c b/drivers/video/fbdev/core/bitblit.c
 index 323a9e79a..1c13e4bf3 100644
 --- a/drivers/video/fbdev/core/bitblit.c
@@ -13774,6 +13826,22 @@ index 323a9e79a..1c13e4bf3 100644
  	while (count) {
  		if (count > maxcnt)
  			cnt = maxcnt;
+diff --git a/drivers/video/fbdev/core/fb_internal.h b/drivers/video/fbdev/core/fb_internal.h
+index 62e75bf15..2587e203d 100644
+--- a/drivers/video/fbdev/core/fb_internal.h
++++ b/drivers/video/fbdev/core/fb_internal.h
+@@ -46,8 +46,9 @@ struct fb_info *get_fb_info(unsigned int idx);
+ void put_fb_info(struct fb_info *fb_info);
+ int fb_blank_from_user(struct fb_info *info, int blank);
+ 
+-/* fb_procfs.c */
+-#if defined(CONFIG_FB_DEVICE)
++/* fb_procfs.c (without /proc, none: proc_create_seq()'s stub fails, and the
++ * framebuffers with it -- no /dev/fb0) */
++#if defined(CONFIG_FB_DEVICE) && defined(CONFIG_PROC_FS)
+ int fb_init_procfs(void);
+ void fb_cleanup_procfs(void);
+ #else
 diff --git a/drivers/video/fbdev/core/fbcon.c b/drivers/video/fbdev/core/fbcon.c
 index 9a5d50d69..d7d0f241e 100644
 --- a/drivers/video/fbdev/core/fbcon.c

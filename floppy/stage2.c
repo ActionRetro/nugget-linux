@@ -132,6 +132,18 @@ static short mac_read(struct ioparam *pb)
 	return d0;
 }
 
+static short mac_write(struct ioparam *pb)
+{
+	register struct ioparam *a0 __asm__("a0") = pb;
+	register short d0 __asm__("d0");
+
+	__asm__ __volatile__(".short 0xA003"
+			     : "=r"(d0), "+r"(a0)
+			     :
+			     : "d1", "d2", "a1", "memory", "cc");
+	return d0;
+}
+
 /* Control call: same block as _Read up to ioRefNum, then csCode. */
 struct cntrlparam {
 	u8 head[24];		/* qLink .. ioVRefNum, as in struct ioparam */
@@ -335,6 +347,36 @@ static void read_part(short drive, u8 *buf, u32 off, u32 len)
 	}
 }
 
+/*
+ * A hard disk's second system (S2_ALT: DOOM): its flag block armed? Then
+ * it's this boot's -- once: the block's written back disarmed, so the next
+ * restart (DOOM's own Quit, or the switch) comes back to Linux's. Command,
+ * Shift or Option held: not this time (disarmed all the same).
+ */
+static bool alt_armed(u8 *scratch)
+{
+	const char *m = ALT_MAGIC;
+	const volatile u8 *keys = (const volatile u8 *)0x174;	/* KeyMap */
+	u32 *armed = (u32 *)(scratch + ALT_ARMED_OFF);
+	int i;
+
+	if (read_at(s2_header.drive, scratch, s2_header.part2_off, ALT_HDR_SIZE) != 0)
+		return false;
+	for (i = 0; i < 16; i++)
+		if (scratch[i] != (u8)m[i])
+			return false;
+	if (*armed != 1)
+		return false;
+	*armed = 0;
+	pb.ioVRefNum = s2_header.drive;
+	pb.ioBuffer = (u32)scratch;
+	pb.ioReqCount = ALT_HDR_SIZE;
+	pb.ioPosOffset = s2_header.part2_off;
+	mac_write(&pb);
+	/* (Command 0x37, Shift 0x38, Option 0x3A: key n is byte n / 8's bit n % 8) */
+	return !(keys[6] & 0x80) && !(keys[7] & 0x05);
+}
+
 static u32 d2_len;		/* from the disk 2 found */
 
 static bool is_disk2(short drive, u8 *scratch)
@@ -402,7 +444,7 @@ void stage2_main(void)
 	 * Compressed data ends by HEAP_ADDR (with room for the longest disk 2;
 	 * a shorter one leaves a gap), and the image decompresses up to it.
 	 */
-	total = len1 + s2_header.part2_len;
+	total = len1 + (s2_header.flags & S2_ALT ? 0 : s2_header.part2_len);
 	comp = (u8 *)((HEAP_ADDR - total) & ~511UL);
 	if ((u32)comp < ROM_STACK_HI && !(s2_header.flags & S2_RAW))
 		halt_with(0x0F);	/* (would be over the ROM's stack) */
@@ -425,15 +467,21 @@ void stage2_main(void)
 		 * together. (Whole sectors in the low part: .Sony reads them.)
 		 */
 		u32 high = HEAP_ADDR - ROM_STACK_HI, low = 0;
+		u32 off = s2_header.payload_off + STAGE2_SIZE;
 
+		if ((s2_header.flags & S2_ALT) && alt_armed((u8 *)HEAP_ADDR)) {
+			off = s2_header.part2_off + ALT_HDR_SIZE;	/* (DOOM's) */
+			total = len1 = s2_header.part2_len;
+			message("LOADING DOOM");
+		}
 		if (len1 > high)
 			low = (len1 - high + 511) & ~511UL;
 		if (low > ROM_STACK_LO - COMP_FLOOR)
 			halt_with(0x0F);
 		raw_low = low;
 		raw_high = (u8 *)((HEAP_ADDR - (len1 - low)) & ~511UL);
-		read_part(s2_header.drive, (u8 *)COMP_FLOOR, s2_header.payload_off + STAGE2_SIZE, low);
-		read_part(s2_header.drive, raw_high, s2_header.payload_off + STAGE2_SIZE + low, len1 - low);
+		read_part(s2_header.drive, (u8 *)COMP_FLOOR, off, low);
+		read_part(s2_header.drive, raw_high, off + low, len1 - low);
 		take_over(raw_high, len1);
 	}
 	read_part(s2_header.drive, comp, s2_header.payload_off + STAGE2_SIZE, len1);

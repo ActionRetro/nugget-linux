@@ -77,3 +77,14 @@ mame/error.log
 /mame-src/
 snow/
 /dist/
+
+# a bought city tileset (Great Borrow Car 6's): never in the repository
+# (the disk images built with it include it)
+/GBC/
+# the shareware DOOM1.WAD, for testing the Doom port (never committed)
+/doom-testing/
+# Doom64KB (its repository: WADs made from the shareware DOOM1.WAD), the
+# WADs taken from it, and the Doom image built from them -- never committed
+/doom/Doom64KB/
+/doom/wad/
+/doom/build/

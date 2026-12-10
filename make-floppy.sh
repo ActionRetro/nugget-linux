@@ -29,11 +29,27 @@ if [ $WHAT = all ]; then "$0" shell && exec "$0" set hd; fi
 NET=; [ $WHAT = shell ] || NET=1
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs"
+VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs -v $PWD/doom:/doom"
 
 # The Nugget Linux banner at the top of the boot messages (edit asciilogo.txt;
 # the userland build installs it too, for the console above the shell)
 python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
+
+# Great Borrow Car 6: all its art from a bought city tileset, kept out of
+# the tree (GBC/City, git-ignored) -- the header made from it into the
+# build's own folder, never kept; no tileset there, no game. The disks
+# built here have it in them; the repository never does. (Made again only
+# when it's older than the tileset or its maker: a minute's work.)
+mkdir -p floppy/build
+rm -f floppy/build/gbc_city.h
+H=floppy/build/gbcity_art.h
+if [ -d GBC/City ]; then
+  if [ ! -s $H ] || [ userland/nugapp/mkgbcity.py -nt $H ] || [ -n "$(find GBC/City -newer $H -name '*.png')" ]; then
+    python3 userland/nugapp/mkgbcity.py GBC/City > $H.new && mv $H.new $H || rm -f $H $H.new
+  fi
+else
+  rm -f $H
+fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
@@ -65,7 +81,12 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
     STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
     CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
-    CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbc.c $N/gbcview.S
+    if [ -f /floppy/build/gbcity_art.h ]; then	# (made from the bought tileset: see above)
+      CFLAGS="-I/tmp -I/floppy/build" STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S
+    fi
+    if [ -f /doom/build/image.bin ]; then	# (DOOM built: its launcher, on the hard disk alone)
+      $B $A/Games/DOOM $N/bootdoom.c
+    fi
     $B "$A/Games/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
     CFLAGS=-I/tmp $B "$A/Games/Time Guy 3D" $N/raycast.c $N/rayfill.S
     CFLAGS=-I/tmp $B "$A/Games/Super Action Guy" $N/actionguy.c $N/agcopy.S
@@ -99,13 +120,20 @@ else
     FILES="nugget-plus-1.dsk nugget-plus-1.image nugget-plus-2.dsk nugget-plus-2.image $FILES"
   fi
   if [ $WHAT != set ]; then
-    mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps
+    # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
+    # isn't ours to pass on: its own system, booted from the desktop's
+    # "Boot into DOOM"; the disk then 10 MB)
+    if [ -f ../doom/build/image.bin ]; then
+      mk nugget-plus-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin
+    else
+      mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps
+    fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
     python3 -I mkhda.py nugget-plus-hd.dsk build/scsidrvr.bin nugget-plus-hd.hda
     FILES="nugget-plus-hd.dsk nugget-plus-hd.hda $FILES"
   fi
   $PY -I mkappsdisk.py build/apps nugget-plus-apps.dsk Applications Apps
-  $PY -I mkappsdisk.py build/apps nugget-plus-games.dsk Games Games
+  NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-plus-games.dsk Games Games	# (DOOM: the hard disk's only)
 fi
 ls -l $FILES
 cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)

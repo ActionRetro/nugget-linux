@@ -97,11 +97,17 @@ def shade(p):
 frames = []          # (name, ox, oy, w, h, pixels: rows of shade/None)
 
 
-def grab(name, sh, x, y, w=16, h=16, ox=0, oy=0, crop=False, flip=False):
+def grab(name, sh, x, y, w=16, h=16, ox=0, oy=0, crop=False, flip=False, rot=0):
     W, H, rows = sheet(sh)
     px = [[shade(rows[y + j][x + i]) for i in range(w)] for j in range(h)]
     if flip:
         px = [r[::-1] for r in px]
+    if rot == 1:                   # (a quarter turn clockwise: right becomes down)
+        px = [[px[h - 1 - i][j] for i in range(h)] for j in range(w)]
+        w, h = h, w
+    elif rot == -1:                # (and the other way: right becomes up)
+        px = [[px[i][w - 1 - j] for i in range(h)] for j in range(w)]
+        w, h = h, w
     if crop:                       # (to what's drawn: its offset kept)
         ys = [j for j in range(h) if any(v is not None for v in px[j])]
         xs = [i for i in range(w) if any(px[j][i] is not None for j in range(h))]
@@ -224,6 +230,8 @@ cells('GEM', I, 7, 4)
 # -- projectiles
 J = 'weapons_and_projectiles/projectiles_animated.png'
 grab('ARROWH', J, 0, 0, crop=True)
+grab('ARROWD', J, 0, 0, crop=True, rot=1)     # (shot down, and up: the same, turned)
+grab('ARROWU', J, 0, 0, crop=True, rot=-1)
 cells('BONE', J, 1, 4)
 cells('FIRE', J, 2, 3)
 cells('AXE', J, 3, 4)
@@ -306,6 +314,11 @@ pal = {'.': None, '0': 0, '1': 1, '2': 2, '3': 3}
 for nm, art in (('KLANK0', KLANK), ('KLANK1', KLANK2)):
     px = [[pal[c] for c in r] for r in art]
     frames.append((nm, -8, -16, 32, 32, px))
+
+# -- the effects (pots bursting, a weapon's hits): mkmooffx.py's
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import mkmooffx                    # noqa: E402
+frames += mkmooffx.effects()
 
 # -- out
 out = []

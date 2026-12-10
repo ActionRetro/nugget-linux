@@ -1,6 +1,6 @@
 /*
  * actionguy.c: Super Action Guy -- a platformer, full screen, on the SDK
- * (nugapp.h). He runs and jumps through five levels: get every key, and the door opens;
+ * (nugapp.h). He runs and jumps through fifteen levels: get every key, and the door opens;
  * coins for the count, hearts for lives; stomp the walkers, keep off the
  * fliers and the spikes, and don't fall.
  *
@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <time.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/select.h>
 #include <linux/input.h>
 #include <linux/fb.h>
@@ -48,7 +49,7 @@
 #define VCOLS	16			/* its columns in sight */
 #define PFH	(SROWS * 32)		/* 320: the playfield's rows */
 #define PF	(HUDH * 64)		/* (its first byte on a page) */
-#define MAXW	128			/* (the widest level) */
+#define MAXW	256			/* (the widest level) */
 #define STEP	20			/* ms a step of the game */
 
 /* ---- the screen ---- */
@@ -59,6 +60,7 @@ static unsigned char *page[2];
 static unsigned long flip_vbl;
 #define RC	20			/* the ring's columns (17 in sight at most; the
 					 * rest drawn ahead, a frame at a time) */
+#define SLOT(c)	((unsigned short)(c) % RC)	/* (a column's ring slot: divu, not a call -- c >= 0) */
 #define RB	(RC * 4)		/* (its bytes across: 4 a column) */
 #define RS	(RB + 4)		/* (a row's: and its first 4 again, after it -- a
 					 * long read across its end, in one: agcopy.S) */
@@ -66,13 +68,34 @@ static unsigned long flip_vbl;
  * rows once (each drawn twice as it's copied out); and ring1, the same a
  * byte to the left -- so a copy's from an even byte either way, a long at
  * a time (from an odd one, the 68000 moves bytes: the view's copy 80 ms) */
-static unsigned char ring[VROWS * 16 * RS] __attribute__((aligned(4))), ring1[VROWS * 16 * RS] __attribute__((aligned(4)));
 /* (and ring4, ring5: those two 4 pixels on -- the view moves across 4
- * pixels at a time, not a byte's 8: smoother) */
-static unsigned char ring4[VROWS * 16 * RS] __attribute__((aligned(4))), ring5[VROWS * 16 * RS] __attribute__((aligned(4)));
+ * pixels at a time, not a byte's 8: smoother). Each allocated on its own
+ * at the start (rings_get): in the program's data they made it one block
+ * of 256 KB, which after another game had run was seldom there -- "not
+ * enough memory" -- where four of 32 KB were */
+#define RINGSZ	(VROWS * 16 * RS)
+static unsigned char *ring, *ring1, *ring4, *ring5;
+
+/* (each its own piece, zeroed: mmap's, not calloc -- malloc's would bring
+ * in sysconf and with it stdio, 7 KB of the program's code) */
+static void *zalloc(long n)
+{
+	void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+	return p == MAP_FAILED ? NULL : p;
+}
+
+static int rings_get(void)
+{
+	return (ring = zalloc(RINGSZ)) && (ring1 = zalloc(RINGSZ)) &&
+	       (ring4 = zalloc(RINGSZ)) && (ring5 = zalloc(RINGSZ));
+}
 static short slot_col[RC];		/* (the level's column in each, -1 none) */
 static short slot_t[RC][VROWS];		/* (the tile each place in the ring has: the
 					 * same again, nothing to do -- most are sky) */
+static unsigned long slot_ar[RC][3];	/* (each's rows with something that turns: bit ty;
+					 * [0] coins, [1] plants, [2] conveyors -- anim_of's
+					 * 1, 2, 4 -- so coins_turn looks at those alone) */
 static int kfd = -1, grabbed;
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
@@ -127,15 +150,29 @@ static long vbl_now(void)
 
 /* ---- the level ---- */
 
-static char g[VROWS][MAXW + 1];		/* (its characters: aglevels.h's) */
-static unsigned short lvm[VROWS][MAXW];	/* (the level's tiles: the rows of each with
-					 * any white -- a bit a row; 0, black) */
+static char (*g)[MAXW + 1];		/* [VROWS]: its characters (aglevels.h's) */
+static unsigned short (*lvm)[MAXW];	/* [VROWS]: the level's tiles: the rows of each with
+					 * any white -- a bit a row; 0, black. (These two
+					 * allocated: levels 256 wide, 15 KB) */
 /*
  * The coins turn: their tile (2) and, past the art's 400, three more made
  * from it -- narrower, edge on -- shown in turn, a frame each 6 steps.
  */
 #define COIN_T	400
-static unsigned short coin_art[3][16];
+#define SLIDE_T	(COIN_T + 3)		/* (and his own, made here too: sliding, */
+#define FLAP_T	(COIN_T + 4)		/* and standing, his ears down: a flap; */
+#define LIFT_T	(COIN_T + 5)		/* his arms up, a key held high -- */
+#define KEYUP_T	(COIN_T + 6)		/* the key's tile turned, pointing up) */
+#define SWAY_T	(COIN_T + 7)		/* (the plants, swaying: each leaning right, then left) */
+#define NPLANT	5
+#define BELT_T	(SWAY_T + 2 * NPLANT)	/* (a conveyor running: its middle, its ends 4 on, 8 on -- its pattern a
+					 * pixel on each time -- it's 4 across) */
+static const short plant_t[NPLANT] = { 16, 38, 18, 36, C120 };
+#define ART_N	(CAVE_T + NCAVE)	/* (and past those, the caves' tiles: agart.h) */
+static unsigned short coin_art[7 + 2 * NPLANT + 12][16];
+static int belt_ph;			/* (the conveyors: how far they've run) */
+static int plant_ph;			/* (the wind: where its gust is) */
+static int has_belt;			/* (the level has conveyors: they run) */
 static int coin_f;			/* (its frame now: 0 1 2 1) */
 
 static void coin_make(void)
@@ -147,9 +184,57 @@ static void coin_make(void)
 		{ ".......##.......", "......#..#......", "......#..#......", "......#..#......",
 		  "......#..#......", "......#..#......", "......#..#......", "......#..#......",
 		  "......#..#......", ".......##......." } };
+	static const char *const hero[3][16] = {
+		{ "................", "................", "................", "................",
+		  "................", "................", "................", "................",
+		  "#####.#.####.#..", ".#####.######.#.", ".......######...", "......##.##.##..",
+		  "....##.##..##.##", ".......#######..", "........######..", ".......#....####" },
+		{ "................", "................", "................", "................",
+		  "................", "................", "................", "###.#.####.#.###",
+		  "##.#.######.#.##", "#....######....#", "....##.##.##....", "....##.##.##....",
+		  "..##.##..##.##..", "..##.######.##..", ".....######.....", "....#......#...." },
+		{ "................", "................", "................", "....#......#....",
+		  "....#......#....", ".#.##......##.#.", ".#.##......##.#.", ".#..#.####.#..#.",
+		  "..##.######.##..", ".....######.....", "....##.##.##....", "....##.##.##....",
+		  ".....##..##.....", ".....######.....", ".....######.....", "....#......#...." } };
 	int k, r, x;
 
-	memcpy(coin_art[0], tiles[2], sizeof(coin_art[0]));
+	for (k = 0; k < 3; k++)
+		for (r = 0; r < 16; r++)
+			for (x = 0, coin_art[k + 3][r] = 0; x < 16; x++)
+				if (hero[k][r][x] == '#')
+					coin_art[k + 3][r] |= 0x8000 >> x;
+	memcpy(coin_art[0], tiles[tix[2]], sizeof(coin_art[0]));
+	/* (the belt's middle, run on k pixels; and its ends, their tread
+	 * the same, their rollers kept: the left end's 4 columns, 8 through
+	 * the roller's middle rows; the right's the same, mirrored) */
+	for (k = 0; k < 4; k++)
+		for (r = 0; r < 16; r++) {
+			unsigned short w = tiles[tix[125]][r], m = r >= 4 && r <= 7 ? 0x00ff : 0x0fff;
+
+			w = k ? w << k | w >> (16 - k) : w;
+			coin_art[7 + 2 * NPLANT + k][r] = w;
+			coin_art[11 + 2 * NPLANT + k][r] = (tiles[tix[124]][r] & ~m) | (w & m);
+			m = r >= 4 && r <= 7 ? 0xff00 : 0xfff0;
+			coin_art[15 + 2 * NPLANT + k][r] = (tiles[tix[126]][r] & ~m) | (w & m);
+		}
+	for (k = 0; k < NPLANT; k++) {		/* (the plants leaning: right, left) */
+		const unsigned short *b = tiles[tix[plant_t[k]]];
+		int top = 0;
+
+		while (top < 15 && !b[top])
+			top++;
+		for (r = 0; r < 16; r++) {
+			int lean = r < top + (16 - top) / 2;
+
+			coin_art[7 + 2 * k][r] = lean ? b[r] >> 1 : b[r];
+			coin_art[8 + 2 * k][r] = lean ? b[r] << 1 : b[r];
+		}
+	}
+	for (r = 0; r < 16; r++)		/* (the key turned: its right, up) */
+		for (x = 0, coin_art[6][r] = 0; x < 16; x++)
+			if (tiles[tix[96]][x] & (0x8000 >> (15 - r)))
+				coin_art[6][r] |= 0x8000 >> x;
 	for (k = 0; k < 2; k++)
 		for (r = 0; r < 10; r++)
 			for (x = 0, coin_art[k + 1][r + 3] = 0; x < 16; x++)
@@ -160,7 +245,20 @@ static void coin_make(void)
 /* (a tile's rows: the art's, or a coin's turning) */
 static const unsigned short *tile_bits(int t)
 {
-	return t >= COIN_T ? coin_art[t - COIN_T] : tiles[t];
+	return t >= COIN_T && t < CAVE_T ? coin_art[t - COIN_T] : tiles[tix[t]];
+}
+
+/* (the plants that sway: flowers, grass, tall grass, a sprout, the caves'
+ * plant -- each one's tile as it stands, or leaning: its upper half a
+ * pixel over. A gust goes by, left to right, every 32 columns: as it
+ * comes, it leans with it, two turns; back the other way, one; then up.
+ * Only those where it is change -- all of them swaying at once, the
+ * frame each turn redrew every plant in sight, and the game lagged) */
+static int plant(int i, int x)
+{
+	int d = (plant_ph - x) & 31;
+
+	return d < 2 ? SWAY_T + 2 * i : d == 2 ? SWAY_T + 2 * i + 1 : plant_t[i];
 }
 
 static unsigned short tile_rows(int t)
@@ -177,7 +275,7 @@ static unsigned short tile_rows(int t)
 
 /* (tiles changed, the level's columns and rows: put on each page as it's
  * next drawn) */
-#define NTCH	48			/* (the coins turning: a screen's of them) */
+#define NTCH	96			/* (the coins turning, the plants, the belts: a screen's of them) */
 static unsigned char tch[2][NTCH][2];
 static int ntch[2];
 static int lw, level;			/* (its columns) */
@@ -188,7 +286,12 @@ static int ocam_fx, ocam_fy;		/* (where it was a step ago) */
 static unsigned short dbl[256];		/* (a byte's bits each twice: drawn 2x) */
 static int coins, coins_all, keys, keys_all, lives = 3;
 
-#define SOLID(c)	((c) == '#' || (c) == 'B' || (c) == 'x')
+/* (the ground: grass, stone, crates, the factory's metal, the castle's
+ * stones, steel, brick, the caves' cobbles; conveyors) */
+static unsigned char solid_of[128];
+#define SOLID(c)	(solid_of[(c) & 127])
+static int theme;			/* (the level's: its platforms' look) */
+static unsigned char anim_of[128];	/* (what's drawn again as it turns: 1 coins, 2 plants) */
 
 /* (inline, each of these: called dozens of times a step, for him and each
  * foe -- a call each was much of a step's time) */
@@ -218,6 +321,23 @@ static int ground_tile(int x, int y, char c, int base)
 	return (5 + row) * 20 + base + col;
 }
 
+/* (the caves' cobbles: as ground_tile, from the caves' scene -- its top's
+ * middle one of several, and specks within, by where it is) */
+static int cave_tile(int x, int y)
+{
+	static const short top[7] = { C130, C131, C134, C135, C136, C137, C138 };
+	static const short foot[3] = { C162, C164, C165 };
+	int l = at(x - 1, y) == 'C' || x == 0, r = at(x + 1, y) == 'C' || x == lw - 1;
+	int u = y > 0 && at(x, y - 1) == 'C', d = y == VROWS - 1 || at(x, y + 1) == 'C';
+	unsigned h = (x * 7 + y * 13) & 31;
+
+	if (!u)
+		return !l ? C129 : !r ? C142 : top[(unsigned short)h % 7];
+	if (!d)
+		return !l ? C161 : !r ? C174 : foot[(unsigned short)h % 3];
+	return !l ? C145 : !r ? C158 : h == 3 ? C168 : h == 17 ? C169 : h == 9 ? C216 : h == 26 ? C221 : -1;
+}
+
 static int tile_of(int x, int y)
 {
 	char c = at(x, y);
@@ -225,8 +345,39 @@ static int tile_of(int x, int y)
 	switch (c) {
 	case '#': return ground_tile(x, y, c, 15);
 	case 'B': return ground_tile(x, y, c, 10);
-	case '=': return at(x - 1, y) != '=' && at(x + 1, y) == '=' ? 147 :
-			 at(x + 1, y) != '=' && at(x - 1, y) == '=' ? 149 : 148;
+	case 'M': {			/* (the factory's: within, its pattern here and there) */
+		int t = ground_tile(x, y, c, 10);
+
+		return t == 131 && ((x * 7 + y * 13) & 7) ? -1 : t + 80;
+	}
+	case 'R': return ground_tile(x, y, c, 15) + 80;		/* (the castle's) */
+	case 'I': return ground_tile(x, y, c, 10) + 160;	/* (steel) */
+	case 'K': return ground_tile(x, y, c, 15) + 160;	/* (brick) */
+	case 'C': return cave_tile(x, y);
+	case '=': {
+		static const short pl[5][3] = {	/* (each theme's: its left, middle, right) */
+			{ 147, 148, 149 }, { 103, 104, 106 }, { 160, 161, 162 },
+			{ C50, C50, C50 }, { 63, 64, 66 } };
+		const short *q = pl[theme];
+
+		return at(x - 1, y) != '=' && at(x + 1, y) == '=' ? q[0] :
+			at(x + 1, y) != '=' && at(x - 1, y) == '=' ? q[2] : q[1];
+	}
+	case '{': case '}':		/* (conveyors: to the left, the right) */
+		return at(x - 1, y) != c && at(x + 1, y) != c ? 123 :
+			BELT_T + ((c == '{' ? belt_ph : -belt_ph) & 3) +
+			(at(x - 1, y) != c ? 4 : at(x + 1, y) != c ? 8 : 0);	/* (its ends: 4 on, 8) */
+	case 'V': return 166;		/* (spikes, hanging) */
+	case 'c': return 13;		/* (to look at: a cloud, */
+	case 'z': return 35;		/* a dead tree, */
+	case 'l': return 223;		/* a fence, */
+	case 'q': return 248;		/* a torch, */
+	case 'r': return 12;		/* a gravestone; the caves': */
+	case 'j': return C103;		/* a chain, */
+	case 'i': return C243;		/* a pillar, */
+	case 'e': return C118;		/* a mushroom, */
+	case 'a': return C122;		/* a rock, */
+	case 'n': return C76;		/* a vent) */
 	case 'H': return 80;
 	case '^': return 122;
 	case 'o': return COIN_T + (coin_f == 3 ? 1 : coin_f);
@@ -236,8 +387,11 @@ static int tile_of(int x, int y)
 	case 'O': return 58;		/* (the door, open) */
 	case 's': return 163;
 	case 'x': return 10;
-	case '"': return 38;
-	case ',': return 16;
+	case ',': return plant(0, x);
+	case '"': return plant(1, x);
+	case 'g': return plant(2, x);
+	case 'y': return plant(3, x);
+	case 'p': return plant(4, x);
 	case 'm': return 53;
 	case '>': return 186;
 	case '!': return 185;
@@ -255,7 +409,7 @@ static unsigned long dbl32(unsigned short v)
  * worked out the first time a tile's drawn, kept: NTC of them) */
 #define NTC	96
 static unsigned long tcache[NTC][16];
-static short tc_of[COIN_T + 3];		/* (its place in tcache, plus 1; 0 not yet) */
+static short tc_of[ART_N];		/* (its place in tcache, plus 1; 0 not yet) */
 static int ntc;
 
 static const unsigned long *tile2(int t)
@@ -282,17 +436,23 @@ static const unsigned long *tile2(int t)
 
 /* the level's tile (tc, ty) into the ring, twice as wide -- in ring a
  * long a row; in ring1 (a byte to the left) a byte, a word, a byte */
-static void ring_tile(int tc, int ty)
+static int ring_tile(int tc, int ty)
 {
-	int i, o = (tc % RC) * 4, ob = o ? o - 1 : RB - 1, ob2 = ob ? ob - 1 : RB - 1;
+	int sl = SLOT(tc), i, o = sl * 4, ob = o ? o - 1 : RB - 1, ob2 = ob ? ob - 1 : RB - 1;
 	unsigned char *q = ring + ty * 16 * RS + o, *q1 = ring1 + ty * 16 * RS;
 	unsigned char *q4 = ring4 + ty * 16 * RS, *q5 = ring5 + ty * 16 * RS;
-	int t = tile_of(tc, ty);
+	int t = tile_of(tc, ty), a = anim_of[(unsigned char)g[ty][tc] & 127], k;
+	unsigned long bit = 1UL << ty;
 	const unsigned long *tl;
 
-	if (slot_t[tc % RC][ty] == t)
-		return;
-	slot_t[tc % RC][ty] = t;
+	for (k = 0; k < 3; k++)		/* (what turns here, if anything) */
+		if (a & (1 << k))
+			slot_ar[sl][k] |= bit;
+		else
+			slot_ar[sl][k] &= ~bit;
+	if (slot_t[sl][ty] == t)
+		return 0;
+	slot_t[sl][ty] = t;
 	tl = tile2(t);
 	for (i = 0; i < 16; i++, q += RS, q1 += RS, q4 += RS, q5 += RS) {
 		unsigned long v = tl[i];
@@ -320,6 +480,7 @@ static void ring_tile(int tc, int ty)
 		} else if (o == 4)
 			q1[RB + 3] = q1[3];
 	}
+	return 1;
 }
 
 /* (the column being drawn ahead, a few tiles a frame: its next row) */
@@ -329,11 +490,11 @@ static void ring_col(int tc)
 {
 	int ty;
 
-	if (col_pend >= 0 && col_pend % RC == tc % RC)
+	if (col_pend >= 0 && SLOT(col_pend) == SLOT(tc))
 		col_pend = -1;		/* (its slot taken: that one's off) */
 	for (ty = 0; ty < VROWS; ty++)
 		ring_tile(tc, ty);
-	slot_col[tc % RC] = tc;
+	slot_col[SLOT(tc)] = tc;
 }
 
 /* the columns in sight in the ring, drawn if they're not (all of them
@@ -346,11 +507,12 @@ static void ring_need(int all)
 		for (c = 0; c < RC; c++)
 			slot_col[c] = -1;
 		memset(slot_t, 0x80, sizeof(slot_t));	/* (-32640 each: no tile) */
+		memset(slot_ar, 0, sizeof(slot_ar));
 		col_pend = -1;
 	}
 	if (c1 >= lw)
 		c1 = lw - 1;
-	for (c = c0, k = c0 % RC; c <= c1; c++, k = k + 1 == RC ? 0 : k + 1)
+	for (c = c0, k = SLOT(c0); c <= c1; c++, k = k + 1 == RC ? 0 : k + 1)
 		if (slot_col[k] != c)			/* (k: its slot, no divide each time) */
 			ring_col(c);
 }
@@ -367,10 +529,10 @@ static void ring_ahead(int dir)
 
 			if (c < 0 || c >= lw)
 				return;
-			if (slot_col[c % RC] != c) {
+			if (slot_col[SLOT(c)] != c) {
 				col_pend = c;
 				col_row = 0;
-				slot_col[c % RC] = -1;	/* (not whole till it's done) */
+				slot_col[SLOT(c)] = -1;	/* (not whole till it's done) */
 				break;
 			}
 		}
@@ -380,7 +542,7 @@ static void ring_ahead(int dir)
 	for (n = 0; n < 7 && col_row < VROWS; n++)
 		ring_tile(col_pend, col_row++);
 	if (col_row == VROWS) {
-		slot_col[col_pend % RC] = col_pend;
+		slot_col[SLOT(col_pend)] = col_pend;
 		col_pend = -1;
 	}
 }
@@ -394,7 +556,7 @@ static void set_at(int x, int y, char c)
 	lvm[y][x] = tile_rows(tile_of(x, y));
 	if (x == col_pend)		/* (being drawn ahead: from its top again) */
 		col_row = 0;
-	if (slot_col[x % RC] == x)
+	if (slot_col[SLOT(x)] == x)
 		ring_tile(x, y);
 	for (k = 0; k < 2; k++)
 		if (ntch[k] < NTCH) {
@@ -406,23 +568,54 @@ static void set_at(int x, int y, char c)
 
 /* the coins a frame on (each 6 steps): each in the ring drawn again, and
  * those in sight put on each page as it's next drawn */
+static int noanim;	/* (a test's, /tmp/agnoanim: nothing turns -- what turning costs) */
 static void coins_turn(void)
 {
-	static int n;
-	int k, ty, c, c0, c1;
+	static int n, bn;
+	int k, ty, c, c0, c1, want = 0;
 
-	if (++n < 6)
+	if (++n >= 6) {
+		n = 0;
+		coin_f = (coin_f + 1) & 3;
+		want |= 1;
+		{			/* (and the plants: the gust a column on, with the coins
+					 * -- one look over the ring for both; on a tick of its
+					 * own, every 4 steps, scrolling across went from 34
+					 * frames a second to 26) */
+			plant_ph++;
+			want |= 2;
+		}
+	}
+	if (has_belt && ++bn >= 2) {	/* (the conveyors: on a pixel each 2 steps) */
+		bn = 0;
+		belt_ph++;
+		want |= 4;
+	}
+	if (!want || noanim)
 		return;
-	n = 0;
-	coin_f = (coin_f + 1) & 3;
 	c0 = camx / 32, c1 = (camx + 511) / 32;
 	for (k = 0; k < RC; k++) {
+		int w = want;
+
 		if ((c = slot_col[k]) < 0)
 			continue;
-		for (ty = 0; ty < VROWS; ty++)
-			if (g[ty][c] == 'o') {
-				ring_tile(c, ty);
-				if (c >= c0 && c <= c1) {
+		if (w & 2) {		/* (the plants: only where the gust is do they change) */
+			int d = (plant_ph - c) & 31;
+
+			if (d != 0 && d != 2 && d != 3)
+				w &= ~2;
+		}
+		{
+			unsigned long rows = (w & 1 ? slot_ar[k][0] : 0) | (w & 2 ? slot_ar[k][1] : 0) |
+					     (w & 4 ? slot_ar[k][2] : 0);
+
+			if (!rows)
+				continue;	/* (nothing that turns: most columns) */
+			for (ty = 0; rows; ty++, rows >>= 1) {
+				if (!(rows & 1))
+					continue;
+				/* (on the pages only if it changed: most plants don't) */
+				if (ring_tile(c, ty) && c >= c0 && c <= c1) {
 					int j;
 
 					for (j = 0; j < 2; j++)
@@ -433,6 +626,7 @@ static void coins_turn(void)
 							pfull[j] = 1;
 				}
 			}
+		}
 	}
 }
 
@@ -441,7 +635,7 @@ static void coins_turn(void)
 /* (positions in 1/16 of a pixel, the level's) */
 #define PX(v)	((v) >> 4)
 enum { M_BLOB, M_BEETLE, M_DRONE, M_BAT };
-#define NMOB	24
+#define NMOB	48
 static struct mob {
 	char kind, dir, dead;		/* (dead: steps left squashed; -1 gone) */
 	int x, y, vy, by;		/* (by: a flier's middle) */
@@ -457,6 +651,9 @@ static int nmob;
 #define BW	10
 #define BH	12
 static int bx, by, bvx, bvy, on_ground, climbing, face, coyote, jbuf, jheld;
+static int dash_t, dash_cd, dheld;	/* (Option: the slide -- its steps left, and till the next) */
+static int flaps, flap_t, fheld;
+static int lift_t;			/* (a key taken: held up a moment) */	/* (Space in the air: the flaps this time up, and showing one) */
 static int obx, oby;			/* (him a step ago) */
 static int dying, won_t, walk_t, spring_x = -1, spring_y, spring_t, msg_t;
 static const char *msg;
@@ -473,6 +670,11 @@ static int over;			/* (1 game over, 2 won: the title next) */
 #define SPRINGV	160			/* (8 tiles) */
 #define MAXFALL	90
 #define CLIMBV	24
+#define RUNV	56			/* (Shift: running, 3.5 pixels a step) */
+#define DASHV	80			/* (Option: the slide) */
+#define DASH_N	22			/* (its steps, at most -- while Option's held) */
+#define FLAPV	84			/* (a flap: up, about 2 tiles) */
+#define FLAP_N	3			/* (flaps, each time off the ground) */
 
 static void sfx(int hz, int hz2, int ms)
 {
@@ -536,21 +738,27 @@ static void start_level(int l)
 	int x, y;
 
 	level = l;
-	lw = 0;
-	for (y = 0; y < VROWS; y++) {
-		int n = strlen(levels[l].row[y]);
-
-		if (n > lw)
-			lw = n;
-	}
+	lw = levels[l].w;
+	theme = levels[l].theme;
+	memset(tc_of, 0, sizeof(tc_of));	/* (the tiles drawn: this level's, kept) */
+	ntc = 0;
 	if (lw > MAXW)
 		lw = MAXW;
 	coins = coins_all = keys = keys_all = 0;
-	nmob = 0;
+	nmob = has_belt = 0;
 	for (y = 0; y < VROWS; y++) {
+		const char *r = levels[l].row[y];	/* (its runs: mkaglevels.py's) */
+
 		memset(g[y], ' ', lw);
-		memcpy(g[y], levels[l].row[y], strlen(levels[l].row[y]) < (size_t)lw ?
-		       strlen(levels[l].row[y]) : (size_t)lw);
+		for (x = 0; *r && x < lw; )
+			if (*r == '~' && r[1] && r[2]) {
+				int n = r[1] - 32;
+
+				while (n-- > 0 && x < lw)
+					g[y][x++] = r[2];
+				r += 3;
+			} else
+				g[y][x++] = *r++;
 		g[y][lw] = 0;
 		for (x = 0; x < lw; x++) {
 			char c = g[y][x];
@@ -561,6 +769,8 @@ static void start_level(int l)
 				coins_all++;
 			if (c == 'k')
 				keys_all++;
+			if (c == '{' || c == '}')
+				has_belt = 1;
 			if (c == 'P') {
 				bx = (x * 16 + 3) << 4;
 				by = (y * 16 + 4) << 4;
@@ -582,6 +792,7 @@ static void start_level(int l)
 	bvx = bvy = 0;
 	on_ground = climbing = dying = won_t = 0;
 	coyote = jbuf = 0;
+	dash_t = dash_cd = flaps = flap_t = lift_t = 0;
 	face = 1;
 	spring_x = -1;
 	for (y = 0; y < VROWS; y++)		/* (the tiles' rows with white in them) */
@@ -654,7 +865,6 @@ static void die(void)
 static void take(int x, int y)
 {
 	char c = at(x, y);
-	int k;
 
 	if (c == 'o') {
 		set_at(x, y, ' ');
@@ -663,9 +873,14 @@ static void take(int x, int y)
 	} else if (c == 'k') {
 		set_at(x, y, ' ');
 		if (++keys == keys_all) {
-			for (k = 0; k < VROWS * lw; k++)	/* (every door: open) */
-				if (g[k / lw][k % lw] == 'D')
-					set_at(k % lw, k / lw, 'O');
+			int dx, dy;		/* (every door: open -- row by row; each cell's
+						 * row and column a divide and a remainder, the
+						 * 68000's slowest, was a lurch at the last key) */
+
+			for (dy = 0; dy < VROWS; dy++)
+				for (dx = 0; dx < lw; dx++)
+					if (g[dy][dx] == 'D')
+						set_at(dx, dy, 'O');
 			msg = "All the keys: the door's open!";
 			nug_play("T300 V6 E6/32 G6/32 C7/16");	/* (short: a sound costs the game ~10% while it plays) */
 		} else {
@@ -673,6 +888,8 @@ static void take(int x, int y)
 			nug_play("T300 V6 G5/32 C6/16");
 		}
 		msg_t = 100;
+		lift_t = 36;
+		dash_t = flap_t = 0;
 	} else if (c == 'h') {
 		set_at(x, y, ' ');
 		if (lives < 5)
@@ -693,7 +910,17 @@ static void guy_step(void)
 	int left = HELD(KEY_LEFT) || HELD(KEY_A), right = HELD(KEY_RIGHT) || HELD(KEY_D);
 	int up = HELD(KEY_UP) || HELD(KEY_W), down = HELD(KEY_DOWN) || HELD(KEY_S);
 	int jump = HELD(KEY_SPACE) || HELD(KEY_UP) || HELD(KEY_W) || HELD(KEY_Z);
+	int run = HELD(KEY_LEFTSHIFT) || HELD(KEY_RIGHTSHIFT), top = run ? RUNV : MAXV;
+	int opt = HELD(KEY_LEFTALT) || HELD(KEY_RIGHTALT), fly = HELD(KEY_SPACE) || HELD(KEY_Z);
+	int dpress = opt && !dheld, fpress = fly && !fheld;
 	int cx, ny, nx, x0, x1, y, oy;
+
+	dheld = opt;
+	fheld = fly;
+	if (lift_t) {				/* (a key held up: he stands a moment) */
+		lift_t--;
+		left = right = up = down = jump = opt = fly = dpress = fpress = 0;
+	}
 
 	if (dying) {			/* (falling, through everything) */
 		bvy += GRAV;
@@ -716,6 +943,12 @@ static void guy_step(void)
 		}
 		return;
 	}
+	if (flap_t)
+		flap_t--;
+	if (dash_cd)
+		dash_cd--;
+	if (dash_t && (!opt || !--dash_t))
+		dash_t = 0;			/* (Option let go, or the slide's run out) */
 	if (jump && !jheld)
 		jbuf = 6;			/* (pressed: a jump for the next 6 steps) */
 	else if (jbuf)
@@ -730,6 +963,7 @@ static void guy_step(void)
 		jbuf = 0;
 	}
 	if (climbing) {
+		dash_t = flaps = flap_t = 0;
 		bvy = up ? -CLIMBV : down ? CLIMBV : 0;
 		ny = by + bvy;
 		/* (off its top: standing on it; off its foot: let go) */
@@ -751,8 +985,17 @@ static void guy_step(void)
 		jheld = jump;
 		goto hits;
 	}
-	/* running */
-	if (left && !right) {
+	/* the slide: Option on the ground -- fast, low, ahead; on while
+	 * it's held, a moment at most; it knocks out what it meets */
+	if (dpress && on_ground && !dash_cd) {
+		dash_t = DASH_N;
+		dash_cd = DASH_N + 10;
+		sfx(260, 120, 90);
+	}
+	/* running (Shift: faster) */
+	if (dash_t)
+		bvx = face * DASHV;
+	else if (left && !right) {
 		bvx -= on_ground ? ACC : AIRACC;
 		face = -1;
 	} else if (right && !left) {
@@ -762,29 +1005,43 @@ static void guy_step(void)
 		bvx = bvx > FRIC ? bvx - FRIC : 0;
 	else if (bvx < 0)
 		bvx = bvx < -FRIC ? bvx + FRIC : 0;
-	if (bvx > MAXV)
-		bvx = MAXV;
-	if (bvx < -MAXV)
-		bvx = -MAXV;
+	if (!dash_t && bvx > top)		/* (past it -- a slide, Shift let go: slowing) */
+		bvx = bvx - 8 > top ? bvx - 8 : top;
+	if (!dash_t && bvx < -top)
+		bvx = bvx + 8 < -top ? bvx + 8 : -top;
 	/* jumping: from the ground, or just off it */
 	coyote = on_ground ? 6 : coyote ? coyote - 1 : 0;
 	if (jbuf && coyote) {
 		bvy = -JUMPV;
 		jbuf = coyote = 0;
 		on_ground = 0;
+		dash_t = 0;			/* (out of a slide: its speed kept a moment) */
 		sfx(380, 760, 70);
+	} else if (fpress && !on_ground && flaps < FLAP_N) {
+		bvy = -FLAPV;			/* (in the air: his ears flap -- up, 3 times) */
+		flaps++;
+		flap_t = 14;
+		jbuf = 0;
+		sfx(620, 900 + flaps * 120, 45);
 	}
-	if (!jump && bvy < -CUTV)		/* (let go early: a smaller jump) */
+	if (!jump && !flap_t && bvy < -CUTV)	/* (let go early: a smaller jump) */
 		bvy = -CUTV;
 	jheld = jump;
 	bvy += GRAV;
 	if (bvy > MAXFALL)
 		bvy = MAXFALL;
-	/* across, then up or down: stopped by blocks */
+	/* across (a conveyor under him: carried), then up or down: stopped by blocks */
 	nx = bx + bvx;
+	if (on_ground) {	/* (either foot on it: carried right off its end) */
+		int fy = (PX(by) + BH) >> 4;
+		char ul = at(PX(bx) >> 4, fy), ur = at((PX(bx) + BW - 1) >> 4, fy);
+
+		nx += ul == '{' || ur == '{' ? -20 : ul == '}' || ur == '}' ? 20 : 0;
+	}
 	if (box_solid(PX(nx), PX(by), PX(nx) + BW - 1, PX(by) + BH - 1)) {
-		nx = bvx > 0 ? ((((PX(nx) + BW - 1) >> 4) * 16 - BW) << 4) : ((((PX(nx) >> 4) + 1) * 16) << 4);
+		nx = nx > bx ? ((((PX(nx) + BW - 1) >> 4) * 16 - BW) << 4) : ((((PX(nx) >> 4) + 1) * 16) << 4);
 		bvx = 0;
+		dash_t = 0;
 	}
 	bx = nx;
 	x0 = PX(bx);
@@ -805,6 +1062,7 @@ static void guy_step(void)
 	by = ny;
 	on_ground = bvy >= 0 && !((PX(by) + BH) & 15) && standable(x0, x1, PX(by) + BH, down);
 	if (on_ground) {
+		flaps = flap_t = 0;
 		bvy = 0;
 		by = PX(by) << 4;		/* (on it exactly: no creeping down) */
 		walk_t += bvx != 0;
@@ -838,6 +1096,8 @@ hits:
 			for (tx = PX(bx) >> 4; tx <= (PX(bx) + BW - 1) >> 4; tx++) {
 				if (at(tx, ty) == '^' && yy1 >= ty * 16 + 8)
 					die();
+				if (at(tx, ty) == 'V' && yy0 < ty * 16 + 8)
+					die();		/* (spikes overhead: their upper half) */
 				take(tx, ty);
 			}
 	}
@@ -913,7 +1173,7 @@ static void mob_hits(void)
 {
 	int i, ax0 = PX(bx), ay0 = PX(by), ax1 = ax0 + BW, ay1 = ay0 + BH;
 
-	if (dying || won_t || demo)	/* (the test's demo: through them -- it only scrolls) */
+	if (dying || won_t || demo || lift_t)	/* (the test's demo: through them -- it only scrolls) */
 		return;
 	for (i = 0; i < nmob; i++) {
 		struct mob *m = &mob[i];
@@ -921,9 +1181,13 @@ static void mob_hits(void)
 
 		if (m->dead || ax1 <= x0 || ax0 >= x1 || ay1 <= y0 || ay0 >= y1)
 			continue;
-		if (bvy > 0 && ay1 - PX(bvy) <= y0 + 4 && m->kind <= M_BEETLE) {
-			m->dead = 25;		/* (squashed a moment, then gone) */
+		if (dash_t) {			/* (slid into: knocked out) */
+			m->dead = m->kind <= M_BEETLE ? 25 : 12;
+			sfx(240, 120, 90);
+		} else if (bvy > 0 && ay1 - PX(bvy) <= y0 + 4 && m->kind != M_DRONE) {
+			m->dead = m->kind <= M_BEETLE ? 25 : 12;	/* (squashed a moment, then gone) */
 			bvy = jheld ? -JUMPV : -64;
+			flaps = 0;		/* (and his flaps back) */
 			sfx(240, 120, 90);
 		} else
 			die();
@@ -952,7 +1216,7 @@ static struct sc {
 	unsigned long m[16], v[16];
 } sc[NSC];
 static int nsc;
-static unsigned char sc_ix[400][2];	/* (each tile's and flip's: its slot + 1, or 0) */
+static unsigned char sc_ix[ART_N][2];	/* (each tile's and flip's: its slot + 1, or 0) */
 
 static const struct sc *sc_get(int t, int flip)
 {
@@ -970,12 +1234,13 @@ static const struct sc *sc_get(int t, int flip)
 	c->t = t;
 	c->flip = flip;
 	for (r = 0; r < 16; r++) {
-		unsigned short w = tiles[t][r], m = w | w << 1 | w >> 1;
+		const unsigned short *b = tile_bits(t);
+		unsigned short w = b[r], m = w | w << 1 | w >> 1;
 
 		if (r)
-			m |= tiles[t][r - 1];
+			m |= b[r - 1];
 		if (r < 15)
-			m |= tiles[t][r + 1];	/* (the outline: the white, grown by one) */
+			m |= b[r + 1];	/* (the outline: the white, grown by one) */
 		if (flip)
 			w = rev16(w), m = rev16(m);
 		c->m[r] = dbl32(m);
@@ -1018,7 +1283,7 @@ static struct ss {
 	unsigned long am[16], av[16], bm[16], bv[16];
 } ss[NSS];
 static int nss_next;
-static unsigned char ss_ix[400][2][8];	/* (its slot + 1, or 0) */
+static unsigned char ss_ix[ART_N][2][8];	/* (its slot + 1, or 0) */
 
 static const struct ss *ss_get(int t, int flip, int sh)
 {
@@ -1165,6 +1430,12 @@ static inline void cpy5(unsigned char *d, const unsigned char *s, int n)
 }
 
 static int draw_moved;			/* (the last frame's view moved: its cost so reckoned) */
+static int draw_full;			/* (and it was drawn whole -- a level's start, back
+					 * from the menu: its cost not reckoned at all. A
+					 * level's first, 15 blanks, made a moving frame's
+					 * reckoned 9, not 3 -- each frame of the first
+					 * scrolling timed that late, coming down a quarter a
+					 * frame: the first run each level lurched) */
 static int rest_sb0;			/* (the view's first byte in the ring: draw's, a frame) */
 static void restore_slow(unsigned char *p, int x0, int x1, int y0, int y1);
 
@@ -1437,7 +1708,7 @@ static void ptile(unsigned char *p, int x, int y, int t)
 	int r;
 
 	for (r = 0; r < 16; r++) {
-		unsigned v = (unsigned short)~tiles[t][r];
+		unsigned v = (unsigned short)~tile_bits(t)[r];
 
 		p[(y + r) * 64 + (x >> 3)] = v >> 8;
 		p[(y + r) * 64 + (x >> 3) + 1] = v;
@@ -1451,7 +1722,7 @@ static void ptile2(unsigned char *p, int x, int y, int t)
 	int r, h, b;
 
 	for (r = 0; r < 16; r++) {
-		unsigned long v = ~dbl32(tiles[t][r]);
+		unsigned long v = ~dbl32(tile_bits(t)[r]);
 
 		for (h = 0; h < 2; h++)
 			if (y + 2 * r + h < 342)
@@ -1597,6 +1868,7 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	int moved = pfull[k] || camx != pcx[k] || camy != pcy[k];
 
 	draw_moved = moved;
+	draw_full = pfull[k];
 
 	rest_sb0 = (camx / 8 - ((camx / 8) & 1)) % RB;
 
@@ -1612,7 +1884,10 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	}
 	for (i = 0; i < nold[k]; i++)		/* (where the sprites were: as it is now) */
 		restore(p, olds[k][i].x0, olds[k][i].x1, olds[k][i].y0, olds[k][i].y1);
-	for (i = 0; i < ntch[k]; i++) {		/* (tiles changed: a coin taken) */
+	for (i = 0; i < ntch[k] && !moved; i++) {	/* (tiles changed: a coin taken; the
+						 * view moved, its copy has them -- the coins,
+						 * turning, were each put on twice: up to 3 blanks a
+						 * frame where they're thick, as a level starts) */
 		int x0 = tch[k][i][0] * 32 - camx, y0 = tch[k][i][1] * 32 - camy;
 
 		if (x0 > -32 && x0 < 512 && y0 > -32 && y0 < PFH)
@@ -1634,10 +1909,13 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 		sprite(p, PX(between(m->ox, m->x, a)), PX(between(m->oy, m->y, a)), f, m->dir > 0);
 	}
 	{
-		int f = dying ? 266 : climbing ? 262 + ((walk_t >> 3) & 1) :
+		int f = dying ? 266 : lift_t ? LIFT_T : dash_t ? SLIDE_T : flap_t ? ((flap_t >> 2) & 1 ? FLAP_T : 260) :
+			climbing ? 262 + ((walk_t >> 3) & 1) :
 			!on_ground ? (bvy < 0 ? 264 : 265) : bvx ? 260 + ((walk_t >> 2) & 1) : 260;
 
 		sprite(p, PX(between(obx, bx, a)) - 3, PX(between(oby, by, a)) - 4, f, face < 0);
+		if (lift_t)
+			sprite(p, PX(between(obx, bx, a)) - 3, PX(between(oby, by, a)) - 4 - 11, KEYUP_T, 0);
 	}
 	hud(p);
 	done = now = vbl_count();
@@ -1652,6 +1930,21 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	ring_ahead(face);		/* (while this page waits to be shown) */
 	fps_n++;
 	if (t - fps_t0 >= 2000) {
+		if (demo) {		/* (the test's demo: the frames a second, in tenths, out the modem port) */
+			char b[24], *e;
+
+			strcpy(b, "agfps ");
+			e = num(b + 6, (int)((long)fps_n * 10000 / (t - fps_t0)));
+			*e++ = '\n';
+			{
+				int fd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+
+				if (fd >= 0) {
+					write(fd, b, e - b);
+					close(fd);
+				}
+			}
+		}
 		if (show_fps) {
 			strcpy(num(fps_msg, fps_n * 1000 / (t - fps_t0)), " fps");
 			msg = fps_msg;
@@ -1760,7 +2053,8 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	}
 	ptile2(p, 232, 278, 260);
 	ptile2(p, 312, 278, 56);
-	ptext(p, (512 - 50 * 6) / 2, 270, "Arrows: run. Space or Up: jump. Up, Down: ladders.");
+	ptext(p, (512 - 50 * 6) / 2, 244, "Arrows: run. Space or Up: jump. Up, Down: ladders.");
+	ptext(p, (512 - 63 * 6) / 2, 258, "Shift: faster. Option: slide. Space in the air: flap (3 times).");
 	flip();
 	pfull[0] = pfull[1] = 1;
 	hud_was[0][0] = hud_was[1][0] = 0;
@@ -1827,11 +2121,13 @@ static int set_full(void)
 static int test_level(void)
 {
 	int fd = open("/tmp/aglevel", O_RDONLY), l = 0;
-	char nb[4] = { 0 };
+	char nb[4] = { 0 }, *q;
 
 	if (fd >= 0) {
 		if (read(fd, nb, 3) > 0)
-			l = atoi(nb) - 1;
+			for (q = nb; *q >= '0' && *q <= '9'; q++)
+				l = l * 10 + *q - '0';
+		l--;
 		close(fd);
 	}
 	return l >= 0 && l < NLEVEL ? l : 0;
@@ -1844,9 +2140,10 @@ int main(void)
 	long t, last;
 	const char *head = "Get every key; the door opens. Stomp the walkers.";
 
-	if (nug_init() < 0)
+	if (nug_init() < 0 || !rings_get() || !(g = zalloc(VROWS * sizeof(*g))) ||
+	    !(lvm = zalloc(VROWS * sizeof(*lvm))))
 		return 1;
-	nug_about("Super Action Guy\nA platformer: five levels, keys and a door.\nThe art: Kenney's 1-Bit Platformer Pack (kenney.nl, CC0).\nPart of Nugget Linux.");
+	nug_about("Super Action Guy\nA platformer: fifteen levels, keys and a door.\nThe art: Kenney's 1-Bit Platformer Pack (kenney.nl, CC0).\nPart of Nugget Linux.");
 	nug_help("Super Action Guy",
 		 "Super Action Guy\n"
 		 "Get every key in the level and the door opens:\n"
@@ -1879,12 +2176,22 @@ int main(void)
 			;
 		return 0;
 	}
-	srand(time(NULL) ^ getpid());
 	coin_make();
+	{
+		const char *q;
+
+		for (q = "#BxMRIKC{}"; *q; q++)
+			solid_of[(int)*q] = 1;
+		anim_of['o'] = 1;
+		anim_of['{'] = anim_of['}'] = 4;
+		for (q = ",\"gyp"; *q; q++)
+			anim_of[(int)*q] = 2;
+	}
 	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
 	test = access("/tmp/agtest", F_OK) == 0;
 	demo = access("/tmp/agdemo", F_OK) == 0;
 	show_fps = access("/tmp/agfps", F_OK) == 0;	/* (a test's: the frames a second) */
+	noanim = access("/tmp/agnoanim", F_OK) == 0;
 	for (;;) {				/* (a game: from the title) */
 		if (!test && !menu(0, head))
 			return 0;
@@ -1904,7 +2211,8 @@ int main(void)
 			 * for both took some frames to catch up as he started to
 			 * run: those frames timed for a blank they missed, drawn
 			 * where things were a moment before -- sluggish) */
-			static long cost_mv = 32, cost_st = 16;
+			static long cost_mv = 48, cost_st = 16;	/* (a moving one's, to start: what it
+							 * comes to -- from 32, the first moves came late) */
 			int mv;
 
 			/* (the desktop's events: every fourth frame -- a system
@@ -2002,7 +2310,7 @@ int main(void)
 				int o = over;
 
 				over = 0;
-				if (!menu(0, o == 2 ? "All five done. Super!" : "Game over."))
+				if (!menu(0, o == 2 ? "All fifteen done. Super!" : "Game over."))
 					return 0;
 				lives = 3;
 				start_level(0);
@@ -2013,10 +2321,15 @@ int main(void)
 				long c = (long)(draw(t, t < last ? 0 : (int)((t - last) * 13) >> 4, show) - vb) * 16;
 				long *e = draw_moved ? &cost_mv : &cost_st;
 
-				*e += (c - *e) >> 2;
+				if (draw_full)
+					e = &c;		/* (drawn whole: not a guide) */
+
+				*e += (c - *e) >> (c > *e ? 1 : 2);	/* (up quicker than down: late,
+							 * a frame lurches; early, it's only waited for) */
 				if (*e < 16)
 					*e = 16;
 			}
 		}
 	}
 }
+

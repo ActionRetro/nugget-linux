@@ -268,7 +268,7 @@ buffer a little bigger than the screen, add columns as they come into
 view, and copy the view from it each frame. To scroll smoothly in steps
 smaller than 8 pixels, keep copies shifted by 4 pixels as well (byte
 copies are much faster than shifting). Super Action Guy (`actionguy.c`,
-`agcopy.S`) and Great Borrow Car 6 (`gbc.c`, `gbcview.S`) both work this
+`agcopy.S`) and Great Borrow Car 6 (`gbcity.c`, `gbcview.S`) both work this
 way.
 
 ## 6. Sound
@@ -330,5 +330,5 @@ the disks by `make-floppy.sh`.
 | `userland/nugapp/solitaire.c` | Dragging |
 | `userland/nugapp/bricks.c` | Animation in a window (`NUG_DIRECT`), on the Plus and the Lisa |
 | `userland/nugapp/actionguy.c` | A full-screen platformer: rings, sprites, smooth scrolling |
-| `userland/nugapp/gbc.c` | A full-screen top-down game: rotation frames, traffic |
+| `userland/nugapp/gbcity.c` | A full-screen top-down game: traffic, four-way vehicles (its art not in the tree) |
 | `userland/nugapp/raycast.c` | A full-screen 3D maze (Time Guy 3D) |

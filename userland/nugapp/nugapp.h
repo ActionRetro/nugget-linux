@@ -155,6 +155,10 @@ int nug_disk(const char *req, void (*k)(const char *line, void *ctx), void *ctx)
 /* short of memory: the desktop asked to free what it can (the Lisa's kept
  * copies of apps, in the RAM disk), and waited for: then try again */
 void nug_room(void);
+/* the machine restarted (the desktop does it, as its Restart: the disks'
+ * changes out first); into 1: into the hard disk's DOOM, if it has it (if
+ * not, the desktop says so, and nothing restarts) */
+void nug_restart(int into);
 void nug_show(void);
 
 int nug_font_h(int font);

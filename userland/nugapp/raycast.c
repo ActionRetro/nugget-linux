@@ -44,6 +44,105 @@
 #include "font6x13.h"	/* (full screen's status line: the desktop's terminal font) */
 #include "raytex.h"	/* the walls' textures (mkraytex.py) */
 #include "raysprites.h"	/* the frog, the pickups, the gun (mkraysprites.py) */
+#include "raypack.h"	/* ... packed (mkraypack.py): those used, unpacked at the start */
+
+/*
+ * The art, unpacked at the start (art_unpack) into pieces of their own:
+ * built in as it is, it made the program 218 KB -- a block of 256 KB to
+ * start it, seldom free after another game had run ("not enough memory").
+ * Packed (raypack.h), the program's under 128 KB; and its pieces, 4 to 16
+ * KB each, fit between what's there. raytex.h's and raysprites.h's own
+ * arrays are left unused (and out of the program): these in their place.
+ */
+#define SPR_PIECE	8192		/* (a piece of the sprites: 4096 of spr_off's 2s) */
+#define SPR_TAIL	64		/* (each the next's start after it: a column's
+					 * wholly in the piece it starts in) */
+#define SPR_PIECES	((SPR_LEN + SPR_PIECE - 1) / SPR_PIECE)
+static unsigned char *texp[TEX_N];	/* each wall's: [column x][row y] */
+static unsigned char *sprp[SPR_PIECES];
+static unsigned short (*spr_offu)[32];
+static unsigned char (*spr_y0u)[32], (*spr_y1u)[32];
+static unsigned char *facep, *gunp;
+static const unsigned char *gun_bmu[4][2][2];
+
+static unsigned char *unpack_back;
+
+/* z unpacked (mkraypack.py's packing), n bytes, into dst's pieces of len
+ * each (and tail more: the next's start) */
+static void unpack(const unsigned char *z, long n, unsigned char *const *dst, long len, int tail)
+{
+	unsigned char *back = unpack_back;	/* (the last 4096: what's copied from;
+					 * art_unpack's, for its while) */
+	unsigned w = 0;
+	long i = 0, in = 0;
+	int k = 0;
+
+#define PUT(c)	do { unsigned char c_ = (c); back[w++ & 4095] = c_; dst[k][in] = c_; \
+		     if (tail && k && in < tail) dst[k - 1][len + in] = c_; \
+		     if (++in == len) in = 0, k++; i++; } while (0)
+	while (i < n) {
+		int flags = *z++, b;
+
+		for (b = 0x80; b && i < n; b >>= 1)
+			if (flags & b)
+				PUT(*z++);
+			else {
+				unsigned d = ((z[0] << 4) | (z[1] >> 4)) + 1;
+				int m = (z[1] & 15) + 3;
+
+				z += 2;
+				while (m-- && i < n)
+					PUT(back[(w - d) & 4095]);
+			}
+	}
+#undef PUT
+}
+
+static int art_unpack(void)
+{
+	unsigned char *tab[4], *one[1];
+	unsigned short *o;
+	int i, j, k;
+	long sum, at;
+
+	if (!(unpack_back = malloc(4096)))
+		return 0;
+
+	for (i = 0; i < TEX_N; i++)
+		if (!(texp[i] = malloc(4096)))
+			return 0;
+	unpack(tex_z, TEX_LEN, texp, 4096, 0);
+	for (i = 0; i < SPR_PIECES; i++)
+		if (!(sprp[i] = calloc(1, SPR_PIECE + SPR_TAIL)))
+			return 0;
+	unpack(spr_z, SPR_LEN, sprp, SPR_PIECE, SPR_TAIL);
+	/* (the columns' places, as steps; their first rows; their last's next) */
+	spr_offu = malloc(SPR_N * sizeof(*spr_offu));
+	spr_y0u = malloc(SPR_N * sizeof(*spr_y0u));
+	spr_y1u = malloc(SPR_N * sizeof(*spr_y1u));
+	if (!spr_offu || !spr_y0u || !spr_y1u)
+		return 0;
+	tab[0] = (unsigned char *)spr_offu, tab[1] = tab[0] + SPR_N * 32;
+	tab[2] = &spr_y0u[0][0], tab[3] = &spr_y1u[0][0];
+	unpack(sprtab_z, SPRTAB_LEN, tab, SPR_N * 32, 0);
+	for (o = &spr_offu[0][0], sum = i = 0; i < SPR_N * 32; i++)
+		sum = (sum + o[i]) & 0xffff, o[i] = sum;
+	if (!(facep = malloc(FACE_LEN)) || !(gunp = malloc(GUN_LEN)))
+		return 0;
+	one[0] = facep;
+	unpack(face_z, FACE_LEN, one, FACE_LEN, 0);
+	one[0] = gunp;
+	unpack(gun_z, GUN_LEN, one, GUN_LEN, 0);
+	for (at = i = 0; i < 4; i++)		/* (gun_bm's order) */
+		for (j = 0; j < 2; j++)
+			for (k = 0; k < 2; k++) {
+				gun_bmu[i][j][k] = gunp + at;
+				at += gun_len[(i * 2 + j) * 2 + k];
+			}
+	free(unpack_back);
+	unpack_back = NULL;
+	return 1;
+}
 
 #define VH	160
 #define COLS	64			/* rays, at most: a column each, 8 pixels wide */
@@ -140,13 +239,16 @@ static int mapn;			/* (this level's size: blocks across) */
 static int win = -1;
 /* the map as the rays see it: 0 open, else the block's kind (1-3) */
 static char mapb[MAPN][MAPN + 1];
-static short sintab[1024 + 256];		/* sin, 1/16384; cos(a) is sintab[a + 256] */
+static short *sintab;			/* [1024 + 256]: sin, 1/16384; cos(a) is sintab[a + 256]
+					 * (this and recip allocated: in the program's data,
+					 * they took it past the 32 KB block) */
 static unsigned char pat[17][4];		/* gray at 0 (white) to 16 (black): a row's 4 bits */
 static short camtab[COLS];		/* each column's place across the view, 1/16384 */
 #define HMAX	(160 * 256 / 32)		/* (the tallest wall: the biggest view's rh, the
 					 * nearest a wall gets, rayfill.S's 32) */
-static long recip[HMAX + 1];		/* 64 * 65536 / h: a wall's texture's step (h 0-HMAX;
-					 * 640 was too few: a wall close by read past it) */
+static long *recip;			/* [HMAX + 1]: 64 * 65536 / h, a wall's texture's step
+					 * (h 0-HMAX; 640 was too few: a wall close by read
+					 * past it) */
 /*
  * The view's size, smaller for speed (- and +, as Wolfenstein's): its rays
  * (cols, each 8 pixels across), its rows worked out (rh: each two screen
@@ -247,13 +349,15 @@ static long now_ms(void)
 }
 
 /* sin by its recurrence, s(n+1) = 2 cos(d) s(n) - s(n-1), in 1/2^30 */
-static void make_tables(void)
+static int make_tables(void)
 {
 	static const unsigned char bayer[4][4] = {
 		{ 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
 	long long c2 = 2147443222LL, s0 = 0, s1 = 6588356, s2;
 	int i, l, y, x;
 
+	if (!(sintab = malloc((1024 + 256) * sizeof(*sintab))) || !(recip = malloc((HMAX + 1) * sizeof(*recip))))
+		return 0;
 	for (i = 0; i < 1024 + 256; i++) {
 		sintab[i] = (short)((s0 + (1 << 15)) >> 16);
 		s2 = ((c2 * s1) >> 30) - s0;
@@ -283,6 +387,7 @@ static void make_tables(void)
 			}
 	for (l = 0; l <= 16; l++)		/* (levels times 4, as the textures') */
 		memset(flat_lv[l], l * 4, 64);
+	return 1;
 }
 
 /* where you are (1/256 of a block) and which way (0-1023) */
@@ -378,7 +483,11 @@ static void door_side(struct col *c, short cam, const struct ray_in *in)
 	r = c->side == 0 ? in->dx + (muls16(in->plx, cam) >> 14) : in->dy + (muls16(in->ply, cam) >> 14);
 	if ((r > 0) != ((v - 1) & 1))		/* (the face toward the ray: that side's) */
 		return;
-	c->tex = &tex[DOOR - 1][0][0] + ((c->tex - &tex[0][0][0]) & 4095);
+	for (v = 0; v < TEX_N; v++)		/* (its column, on the door's own) */
+		if (c->tex >= texp[v] && c->tex < texp[v] + 4096) {
+			c->tex = texp[DOOR - 1] + (c->tex - texp[v]);
+			break;
+		}
 }
 
 /*
@@ -400,7 +509,7 @@ static void cast(void)
 	in.fx = px & 255, in.fy = py & 255;
 	in.here = &mapb[py >> 8][px >> 8];
 	in.rh = rh;
-	in.tex = &tex[0][0][0];
+	in.tex = (const unsigned char *)texp;	/* (the walls' table: rayfill.S) */
 	in.recip = recip;
 	in.camtab = cam_even;
 	in.cols = half;
@@ -764,7 +873,8 @@ static struct ent {
 	char shot;			/* (this aim's shot fired; a pickup's: dropped,
 					 * so less in it) */
 	long d;				/* (this frame: how far, for the order) */
-} ent[NENT];
+} *ent;					/* ([NENT], allocated: in the program's data it
+					 * took it past 32 KB) */
 static int nent, frogs_left;		/* (foes left) */
 static char *panel_at[4];		/* (the time machine's panel: its blocks) */
 static int npanel;
@@ -1426,13 +1536,15 @@ static void drops(const struct ent *f)
  * and its column's pointer, as if all 32 rows were stored) */
 static const unsigned char *spr_rows(int f, int u, int top, int hs, int *y, int *y1)
 {
-	*y = top + mul_dv(hs, spr_y0[f][u]) / 32;
-	*y1 = top + (mul_dv(hs, spr_y1[f][u]) + 31) / 32;
+	unsigned o = spr_offu[f][u];
+
+	*y = top + mul_dv(hs, spr_y0u[f][u]) / 32;
+	*y1 = top + (mul_dv(hs, spr_y1u[f][u]) + 31) / 32;
 	if (*y < 0)
 		*y = 0;
 	if (*y1 > rh)
 		*y1 = rh;
-	return spr_data + 2 * spr_off[f][u] + 1 - spr_y0[f][u];
+	return sprp[o >> 12] + 2 * (o & 4095) + 1 - spr_y0u[f][u];
 }
 
 /* (rows y to y1 at view column c, drawn: to clear next time) */
@@ -1602,8 +1714,8 @@ static void draw_gun(long t)
 {
 	/* (its own picture, 128 square, into fb2: longs) */
 	int on = gun_state(t), f = on & 1, g = full ? back : 2, same = gun_on[g] == on;
-	const unsigned long *b0 = (const unsigned long *)gun_bm[weapon][f][0];
-	const unsigned long *m0 = (const unsigned long *)gun_bm[weapon][f][1];
+	const unsigned long *b0 = (const unsigned long *)gun_bmu[weapon][f][0];
+	const unsigned long *m0 = (const unsigned long *)gun_bmu[weapon][f][1];
 	int kick = KICK * (on >> 4), top = gun_top[weapon][f];
 	int y2 = 2 * rh - 128 - kick, r = y2 < 0 ? -y2 : 0;
 	unsigned long *p;
@@ -1963,7 +2075,7 @@ static void full_hud(long t, const char *m, int fps)
 	if (f != hs[k].face) {
 		hs[k].face = f;
 		for (y = 0; y < 64; y++)
-			memcpy(p + (HB_Y0 + 1 + y) * 64 + HFACE_B, face_bits[f] + y * 8, 8);
+			memcpy(p + (HB_Y0 + 1 + y) * 64 + HFACE_B, facep + f * 64 * 8 + y * 8, 8);
 	}
 	if (!(hud_mapc[k]++ & 1) || !frogs_left)	/* (each page's: every other time it's
 						 * drawn -- a frame's 1%; the button
@@ -2230,27 +2342,31 @@ static struct save {
 	char mapb[MAPN][MAPN + 1];
 	unsigned char opened[MAPN][MAPN + 1], doorface[MAPN][MAPN + 1];
 	struct ent ent[NENT];
-} sv;
+} *sv;					/* (allocated while it's used: in the program's
+					 * data, 6 KB of the 32 KB it may have) */
 static int have_save = -1;		/* (-1: not looked yet) */
 
 static int save_game(void)
 {
 	int fd, ok;
 
-	sv.magic = SAVE_MAGIC, sv.now = now_ms();
-	sv.px = px, sv.py = py, sv.level = level, sv.ang = ang, sv.health = health;
-	memcpy(sv.ammo, ammo, sizeof(ammo));
-	sv.owned = owned, sv.weapon = weapon, sv.nent = nent, sv.frogs_left = frogs_left;
-	sv.any_open = any_open;
-	memcpy(sv.mapb, mapb, sizeof(mapb));
-	memcpy(sv.opened, opened, sizeof(opened));
-	memcpy(sv.doorface, doorface, sizeof(doorface));
-	memcpy(sv.ent, ent, sizeof(ent));
-	fd = open(SAVE_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-	if (fd < 0)
+	if (!(sv = malloc(sizeof(*sv))))
 		return 0;
-	ok = write(fd, &sv, sizeof(sv)) == sizeof(sv);
-	close(fd);
+	sv->magic = SAVE_MAGIC, sv->now = now_ms();
+	sv->px = px, sv->py = py, sv->level = level, sv->ang = ang, sv->health = health;
+	memcpy(sv->ammo, ammo, sizeof(ammo));
+	sv->owned = owned, sv->weapon = weapon, sv->nent = nent, sv->frogs_left = frogs_left;
+	sv->any_open = any_open;
+	memcpy(sv->mapb, mapb, sizeof(mapb));
+	memcpy(sv->opened, opened, sizeof(opened));
+	memcpy(sv->doorface, doorface, sizeof(doorface));
+	memcpy(sv->ent, ent, NENT * sizeof(*ent));
+	fd = open(SAVE_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+	ok = fd >= 0 && write(fd, sv, sizeof(*sv)) == sizeof(*sv);
+	if (fd >= 0)
+		close(fd);
+	free(sv);
+	sv = NULL;
 	if (ok) {			/* (the folder, made if it isn't there; the old one out) */
 		nug_disk("k\t@0:NugPrefs", NULL, NULL);
 		nug_disk("x\t" SAVE_AT, NULL, NULL);
@@ -2263,20 +2379,29 @@ static int save_game(void)
 	return ok;
 }
 
-/* the saved game read in (into sv): 1, or 0 none */
-static int read_save(void)
+/* the saved game read in (into sv, kept if keep): 1, or 0 none */
+static int read_save(int keep)
 {
-	int fd, n = 0;
+	int fd, n = 0, ok;
 
 	unlink(SAVE_TMP);
 	if (nug_disk("c\t" SAVE_AT "\t" SAVE_TMP, NULL, NULL) < 0)
 		return 0;
+	if (!(sv = malloc(sizeof(*sv)))) {
+		unlink(SAVE_TMP);
+		return 0;
+	}
 	if ((fd = open(SAVE_TMP, O_RDONLY)) >= 0) {
-		n = read(fd, &sv, sizeof(sv));
+		n = read(fd, sv, sizeof(*sv));
 		close(fd);
 	}
 	unlink(SAVE_TMP);
-	return n == sizeof(sv) && sv.magic == SAVE_MAGIC;
+	ok = n == sizeof(*sv) && sv->magic == SAVE_MAGIC;
+	if (!ok || !keep) {
+		free(sv);
+		sv = NULL;
+	}
+	return ok;
 }
 
 static int load_game(void)
@@ -2284,18 +2409,18 @@ static int load_game(void)
 	long d;
 	int i;
 
-	if (!read_save())
+	if (!read_save(1))
 		return 0;
-	start_level(sv.level, 1);	/* (its blocks, its name; the rest from sv) */
-	d = now_ms() - sv.now;
-	px = sv.px, py = sv.py, ang = sv.ang, health = sv.health;
-	memcpy(ammo, sv.ammo, sizeof(ammo));
-	owned = sv.owned, weapon = sv.weapon, nent = sv.nent, frogs_left = sv.frogs_left;
-	any_open = sv.any_open;
-	memcpy(mapb, sv.mapb, sizeof(mapb));
-	memcpy(opened, sv.opened, sizeof(opened));
-	memcpy(doorface, sv.doorface, sizeof(doorface));
-	memcpy(ent, sv.ent, sizeof(ent));
+	start_level(sv->level, 1);	/* (its blocks, its name; the rest from sv) */
+	d = now_ms() - sv->now;
+	px = sv->px, py = sv->py, ang = sv->ang, health = sv->health;
+	memcpy(ammo, sv->ammo, sizeof(ammo));
+	owned = sv->owned, weapon = sv->weapon, nent = sv->nent, frogs_left = sv->frogs_left;
+	any_open = sv->any_open;
+	memcpy(mapb, sv->mapb, sizeof(mapb));
+	memcpy(opened, sv->opened, sizeof(opened));
+	memcpy(doorface, sv->doorface, sizeof(doorface));
+	memcpy(ent, sv->ent, NENT * sizeof(*ent));
 	for (i = 0; i < nent; i++) {	/* (their times: from now) */
 		struct ent *e = &ent[i];
 
@@ -2303,6 +2428,8 @@ static int load_game(void)
 		if (e->aim_t)
 			e->aim_t += d;
 	}
+	free(sv);
+	sv = NULL;
 	map_ver++;
 	return 1;
 }
@@ -2322,7 +2449,7 @@ static int menu(int playing)
 	const char *head = "Slaughter your foes, then find the extraction button";
 
 	if (have_save < 0)
-		have_save = read_save();
+		have_save = read_save(0);
 	for (;;) {
 		char *q = vline;
 
@@ -2399,7 +2526,7 @@ int main(void)
 	int frames = 0, r, demo, fps = 0, look = 0;
 	long t, last, fps_t;
 
-	if (nug_init() < 0)
+	if (nug_init() < 0 || !art_unpack())
 		return 1;
 	nug_about("Time Guy 3D\nA time traveller, a medieval keep, frogs.\nThe officer's art by Nmn.\nPart of Nugget Linux.");
 	nug_help("Time Guy 3D",
@@ -2418,7 +2545,8 @@ int main(void)
 		 "N: the level again. - and +: the view's size.\n"
 		 "Escape: the menu (Resume, Save, Load, Options, Quit).\n"
 		 "Command-Q: quit.");
-	make_tables();
+	if (!make_tables() || !(ent = calloc(NENT, sizeof(*ent))))
+		return 1;
 	if (!set_full()) {		/* (full screen; if it can't be, a window -- only
 					 * then: one behind the game drawn for nothing,
 					 * a flash of it before the game) */

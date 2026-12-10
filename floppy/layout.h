@@ -30,6 +30,14 @@
 #define S2_BUILD_ID	36		/* ...must match the disk 2 header */
 #define S2_FLAGS	40		/* ...S2_RAW: the image stored unpacked */
 #define S2_RAW		1
+#define S2_ALT		2		/* ...a hard disk's second system (DOOM): part2_off its
+					 * flag block, the image after it; part2_len its length */
+
+/* The second system's flag block: armed, it's booted (once: stage 2 disarms
+ * it) -- the desktop's "Boot into DOOM" arms it, then restarts. */
+#define ALT_MAGIC	"MacPlusLinuxDOOM"
+#define ALT_HDR_SIZE	512
+#define ALT_ARMED_OFF	16		/* (a long: 1 armed) */
 #define S2_ENTRY	48
 
 /* Disk 2: a 512-byte header, then the rest of the compressed image. */

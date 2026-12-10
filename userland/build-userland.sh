@@ -152,6 +152,6 @@ if [ -n "$NET" ]; then
   # Lisa's are on its ProFile (make-floppy.sh: nugget-plus-apps.dsk)
   echo desktop > $D/etc/disk2
   echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
-  build_nugdesk $D "Calculator Doubles Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
+  build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

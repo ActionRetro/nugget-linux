@@ -198,7 +198,8 @@ static void text(int x, int y, const char *s, int color)
  * word at a time shifted.
  */
 #define BWW	16			/* its row: 16 words (256 pixels) */
-static unsigned short pic[BWW * N * 30], tmp[BWW * N * 30];
+static unsigned short *pic;		/* (BWW * N * 30, allocated: see cg) */
+#define PICSZ	(BWW * N * 30 * 2)
 static int X0 = -1;
 
 /* x0, y0 to x1, y1 (past) of the picture: 0 white, 1 black, 2 inverted */
@@ -271,7 +272,8 @@ static void put_gem(int s, int k, int gx, int gy, int y0, int y1)
  * once, three words a row, not each time (a fall draws dozens a frame).
  * Made again when X0 changes.
  */
-static unsigned short cg[N][KINDS][24][3], cm[N][KINDS][24][3];
+static unsigned short (*cg)[KINDS][24][3], (*cm)[KINDS][24][3];	/* (allocated: in the
+					 * program's data they took its block past 32 KB) */
 
 static void make_cols(void)
 {
@@ -331,7 +333,7 @@ static void pic_all(void)
 {
 	int r, c;
 
-	memset(pic, 0, sizeof(pic));
+	memset(pic, 0, PICSZ);
 	pic_fill(bx - 2 - X0, 0, bx - 1 - X0, N * ch, 1);
 	pic_fill(bx + N * cw + 1 - X0, 0, bx + N * cw + 2 - X0, N * ch, 1);
 	for (r = 0; r < N; r++)
@@ -359,7 +361,7 @@ static void pic_place(void)
 static void push(int x0, int y0, int x1, int y1)
 {
 	const unsigned short *src;
-	int w0, w1, n, r, i;
+	int w0, w1, n;
 
 	x0 -= X0, x1 -= X0;
 	if (x0 < 0)
@@ -374,18 +376,8 @@ static void push(int x0, int y0, int x1, int y1)
 	n = w1 - w0;
 	if (n <= 0 || y0 >= y1)
 		return;
-	if (n == BWW)
-		src = pic + (long)y0 * BWW;
-	else {
-		const unsigned short *s = pic + (long)y0 * BWW + w0;
-		unsigned short *d = tmp;
-
-		for (r = y0; r < y1; r++, s += BWW)
-			for (i = 0; i < n; i++)
-				*d++ = s[i];
-		src = tmp;
-	}
-	nug_bits(win, X0 + w0 * 16, by + y0, n * 16, y1 - y0, src, NUG_COPY);
+	src = pic + (long)y0 * BWW + w0;	/* (its rows as they are: BWW words apart) */
+	nug_bits_stride(win, X0 + w0 * 16, by + y0, n * 16, y1 - y0, src, BWW, NUG_COPY);
 }
 
 static void push_cell(int r, int c)
@@ -930,6 +922,11 @@ int main(void)
 	if (wh < STAT_Y + 6 * (fh + 3))
 		wh = STAT_Y + 6 * (fh + 3);
 	make_gems();
+	cg = malloc(N * sizeof(*cg));
+	cm = malloc(N * sizeof(*cm));
+	pic = malloc(PICSZ);
+	if (!cg || !cm || !pic)
+		return 1;
 	clock_open();
 	srand(time(NULL) ^ getpid());
 	deal();

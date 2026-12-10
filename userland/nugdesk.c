@@ -90,9 +90,6 @@ typedef unsigned short GR_BITMAP;
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 #include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
-#if defined(MACPLUS) && !defined(SINGLE)
-#define DOUBLES	1		/* Doubles (the set's: the Lisa's is an app, in Games) */
-#endif
 #ifdef MACPLUS
 #ifndef SINGLE
 #define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
@@ -130,6 +127,10 @@ typedef unsigned short GR_BITMAP;
 				 * folders (the Lisa's ProFile, a Plus floppy):
 				 * the Apps menu's, each run from a copy on the
 				 * RAM disk (pf_vol: that disk's icon) */
+#endif
+#if defined(MACPLUS) && defined(APPDISK)
+#define ROOMCHECK 1		/* an app's room looked for before it starts;
+				 * short, Free Memory: the desktop started again */
 #endif
 
 static u8 *fb;
@@ -1595,7 +1596,7 @@ struct wmenus {
 struct win {
 	int x, y, w, h;			/* the content */
 	int minw, minh;
-	char title[32];
+	char title[40];
 	const struct win_ops *ops;
 	void *data;
 	int flags;
@@ -1904,6 +1905,10 @@ static void trash_look(void);
 static int front_editor(int *sel);
 static void editor_edit(int copy);
 static void close_editors(void (*k)(void));
+static void do_restart(void);
+#if defined(MACPLUS) && !defined(SINGLE)
+static int doom_arm(void);	/* (ROOMCHECK's: "Boot into DOOM") */
+#endif
 static int drag_hl(void);
 
 /* ---- the menu bar ---- */
@@ -1942,6 +1947,7 @@ static int pf_vol = 2;		/* (the apps disk: the ProFile; on the Plus, the disk
 				 * with an Applications folder, else one with Games --
 				 * where NugPrefs is kept, and an app's "@0") */
 static char pf_dir[NPF];	/* (which: 0 Applications, 1 Games) */
+static long pf_size[NPF];	/* (each one's file, in bytes: its copy's room) */
 static char pf_from[NPF];	/* (the disk each is on: the Plus's, Apps and Games
 				 * floppies, one in each drive) */
 static int npf;
@@ -2004,12 +2010,8 @@ static void nuginstall(void);
 static void floppysaver(void);
 #endif
 #endif
-#ifdef DOUBLES
-static void doubles(void);
-#endif
 #ifdef EDITOR
 static void nugedit(void);
-static void calculator(void);
 static void settings(void);
 #endif
 
@@ -2018,10 +2020,6 @@ static const struct app {
 	void (*run)(void);
 } apps[] = {
 #ifdef EDITOR
-	{ "Calculator", calculator },
-#endif
-#ifdef DOUBLES
-	{ "Doubles", doubles },
 #endif
 	{ "Eyes", eyes },
 #ifdef FLOPPIES
@@ -2119,7 +2117,6 @@ enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, NCAT };
 static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities" };
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
-	{ "Doubles", C_GAMES },
 	{ "FrogSurf", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
@@ -2156,9 +2153,8 @@ static int app_list(struct appent *l, int max)
 		if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK)) {
 #ifdef APPDISK
 			/* (a game on the disk: in Games, not here. The Plus: its
-			 * own Calculator, NugEdit, not the disk's copies -- no
-			 * second program a key goes through, some 100 ms a key
-			 * in NugEdit against 20) */
+			 * own NugEdit, not the disk's copy -- no second program a
+			 * key goes through, some 100 ms a key against 20) */
 #ifdef MACPLUS
 			if (pf_find(apps[i].name) >= 0 && pf_dir[pf_find(apps[i].name)] == 1)
 				continue;
@@ -2179,7 +2175,8 @@ static int app_list(struct appent *l, int max)
 	for (i = 0; i < npf && n < max; i++)
 		if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper")
 #ifdef MACPLUS
-		    && !builtin_app(pf_apps[i])	/* (its own, above) */
+		    && (pf_dir[i] == 1 || !builtin_app(pf_apps[i]))	/* (its own, above; a game
+								 * the disk's: its own's left out) */
 #endif
 		    ) {
 			l[n].name = pf_apps[i], l[n].action = A_PFAPP, l[n].arg = i;
@@ -3162,7 +3159,7 @@ static void wait_box(const char *msg)
 
 #define BW	76
 #define BH	20
-#define ALERT_LINES	4
+#define ALERT_LINES	5
 
 struct alert {
 	char msg[ALERT_LINES][48];
@@ -4573,6 +4570,23 @@ static void about(void)
 	win_add(w);
 }
 
+/* the largest free piece of memory, in bytes (/proc/buddyinfo: how many
+ * of each size, 4 KB, 8 KB ... 4 MB, are free) */
+static unsigned long block_largest(void)
+{
+	char *p = strstr(slurp("/proc/buddyinfo"), "DMA");
+	unsigned long b = 0;
+	int k;
+
+	if (p) {
+		p += 3;
+		for (k = 0; k < 11; k++)
+			if (pnum(&p))
+				b = 4096UL << k;
+	}
+	return b;
+}
+
 /* ---- NugMon: the CPU, memory, the largest free piece ---- */
 
 #define MON_W	80
@@ -4593,7 +4607,6 @@ static void mon_sample(struct mon *m)
 	struct sysinfo si;
 	char *p = slurp("/proc/uptime");
 	unsigned long up = hundredths(&p), idle = hundredths(&p);
-	int k;
 
 	if (m->last_up && up > m->last_up) {
 		unsigned long du = up - m->last_up, di = idle - m->last_idle;
@@ -4608,14 +4621,7 @@ static void mon_sample(struct mon *m)
 		m->free_k = si.freeram * si.mem_unit / 1024;
 		m->total_k = si.totalram * si.mem_unit / 1024;
 	}
-	m->block_k = 0;
-	p = strstr(slurp("/proc/buddyinfo"), "DMA");
-	if (p) {
-		p += 3;
-		for (k = 0; k < 11; k++)
-			if (pnum(&p))
-				m->block_k = 4UL << k;
-	}
+	m->block_k = block_largest() / 1024;
 #ifndef MACPLUS
 	p = slurp("/proc/lisaswap");	/* (KB out on the ProFile) */
 	m->swap_k = pnum(&p);
@@ -4944,7 +4950,9 @@ struct folder {
 	int serial, loading;		/* (a Mac folder's listing, as it comes) */
 	int hl;				/* shown taking a drop */
 	u8 list, sortby;		/* (FINDER) a list, not icons; by name, size, kind */
+	short px, py, pw, ph;		/* (where it was, pw not 0: the desktop started again) */
 };
+static short next_place[4];		/* (folder_open's next: where it was; [2] 0 none) */
 
 static int is_mac(int vol) { return vol == 2 || vol == 3; }
 
@@ -5402,10 +5410,6 @@ static const struct app *builtin(const char *name)
 			return &apps[i];
 	if (!strcasecmp(name, "nugmon"))
 		return builtin("NugMon");
-	if (!strcasecmp(name, "nxcalc"))
-		return builtin("Calculator");
-	if (!strcasecmp(name, "nxdoubles"))
-		return builtin("Doubles");
 	if (!strcasecmp(name, "xeyes"))
 		return builtin("Eyes");
 	if (!strcasecmp(name, "nuginstall"))
@@ -5765,8 +5769,16 @@ static struct win *pend_win[NPEND];
 
 static void folder_show(struct win *w)
 {
+	struct folder *f = w->data;
+
 	folder_fit(w);
 	place(w);
+	if (f->pw) {			/* (as it was before Free Memory) */
+		w->x = min(max(f->px, 1), SW - 40);
+		w->y = min(max(f->py, MBH + TOP), SH - 20);
+		w->w = max(f->pw, w->minw);
+		w->h = max(f->ph, w->minh);
+	}
 	win_add(w);
 }
 
@@ -5801,6 +5813,11 @@ static void folder_open(int vol, const char *path, const char *name)
 	f->sel = -1;
 	f->hl = -1;
 	f->serial = ++folder_serial;
+	f->px = next_place[0];
+	f->py = next_place[1];
+	f->pw = next_place[2];
+	f->ph = next_place[3];
+	next_place[2] = 0;
 	w->data = f;
 	folder_load(f);
 	w->flags = WF_GROW;
@@ -6250,9 +6267,9 @@ static void waitw_draw(struct win *w, struct rect r)
 	int y, tw = 60, th = 50, tx = w->x + 16, ty = w->y + (WAIT_H - th) / 2;
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	rect(w->x, w->y, WAIT_W, WAIT_H, BLACK);
-	rect(w->x + 3, w->y + 3, WAIT_W - 6, WAIT_H - 6, BLACK);
-	rect(w->x + 4, w->y + 4, WAIT_W - 8, WAIT_H - 8, BLACK);
+	rect(w->x, w->y, w->w, WAIT_H, BLACK);
+	rect(w->x + 3, w->y + 3, w->w - 6, WAIT_H - 6, BLACK);
+	rect(w->x + 4, w->y + 4, w->w - 8, WAIT_H - 8, BLACK);
 	for (y = 0; y < th; y++) {
 		int half = (tw / 2) * (th - 1 - y) / (th - 1);
 
@@ -6266,12 +6283,14 @@ static const struct win_ops waitw_ops = { waitw_draw };
 
 static struct win *wait_open(const char *msg)
 {
-	struct win *w = new_win(WAIT_W, WAIT_H, msg, &waitw_ops);
+	/* (as wide as its message needs: "Opening Great Borrow Car 6..."
+	 * ran past the edge) */
+	struct win *w = new_win(max(WAIT_W, 16 + 60 + 20 + str_w(msg) + 20), WAIT_H, msg, &waitw_ops);
 
 	if (!w)
 		return NULL;
 	w->flags = WF_PLAIN | WF_MODAL | WF_NOMOVE;
-	w->x = (SW - WAIT_W) / 2;
+	w->x = (SW - w->w) / 2;
 	w->y = (SH - WAIT_H) / 2;
 	win_add(w);
 	return w;
@@ -6580,7 +6599,88 @@ static void pfc_touched(const char *cmd)
 	}
 }
 
+#ifdef ROOMCHECK
+/*
+ * Room for an app, looked for before it starts. The Plus has no MMU: a
+ * program's memory can't be moved, and each of its pieces needs a free
+ * one as big, a power of two (its copy on the RAM disk, then its data,
+ * bss and stack; its code runs from the copy). Short, the kept copies are
+ * deleted; still short, Free Memory is offered: the desktop quits and
+ * starts again, giving back all its own pieces, scattered across memory
+ * -- the app started first, then its folder windows opened where they
+ * were.
+ */
+static int apps_open(void);
+static void room_ok(int yes);
+static void again_ready(int vol);
+static int again_run;			/* (the app being started after Free Memory: not offered again) */
+static char room_loc[170], room_name[32], room_arg[160];
+
+static unsigned long pow2_up(unsigned long n)
+{
+	unsigned long b = 4096;
+
+	while (b < n)
+		b <<= 1;
+	return b;
+}
+
+/* the piece its data, bss and stack take (binfmt_flat's), 0 unknown */
+static unsigned long app_data_need(const char *path)
+{
+	unsigned char h[40];
+	unsigned long v[9], extra;
+	int fd = open(path, O_RDONLY), n, i;
+
+	if (fd < 0)
+		return 0;
+	n = read(fd, h, sizeof(h));
+	close(fd);
+	if (n < 40 || memcmp(h, "bFLT", 4))
+		return 0;
+	/* (rev, entry, data_start, data_end, bss_end, stack, reloc_start,
+	 * reloc_count, flags) */
+	for (i = 0; i < 9; i++)
+		v[i] = (unsigned long)h[4 * i + 4] << 24 | (unsigned long)h[4 * i + 5] << 16 |
+		       h[4 * i + 6] << 8 | h[4 * i + 7];
+	extra = v[4] - v[3] + v[5];
+	if (v[7] * 4 > extra)
+		extra = v[7] * 4;
+	return pow2_up(v[3] - v[2] + extra + 512);	/* (and its arguments, on its stack) */
+}
+
+/* the largest piece free, the kept copies (but keep) deleted if it's
+ * less than need */
+static unsigned long room_have(unsigned long need, const char *keep)
+{
+	unsigned long b = block_largest();
+
+	if (b >= need || !pfc_free_unused(keep))
+		return b;
+	return block_largest();
+}
+
+/* short: Free Memory offered (the app to start the run_ one) */
+static void room_ask(unsigned long need, unsigned long have)
+{
+	char m[300], a[12], b[12];
+
+	strcpy(room_loc, run_loc);
+	strcpy(room_name, run_title);
+	strcpy(room_arg, run_arg);
+	put_num(a, need / 1024, 0)[0] = 0;
+	put_num(b, have / 1024, 0)[0] = 0;
+	m[0] = 0;
+	cat(m, sizeof(m), "Not enough memory for \"", run_title, "\": it needs ", a,
+	    " KB in one piece, and the largest free is ", b, " KB.\n",
+	    "Free Memory starts the desktop again to make room", apps_open() ?
+	    "; open apps and terminals will quit." : ".", (char *)0);
+	alert(m, "Cancel", "Free Memory", room_ok);
+}
+#endif
+
 static void ran_go(void);
+static void again_after(void);
 
 static void ran(const char *a, int ctx)
 {
@@ -6616,6 +6716,7 @@ static void ran(const char *a, int ctx)
 		cat(m, sizeof(m), "\"", run_title, "\" couldn't be copied to the RAM disk to run (",
 		    field(a, 2, w, sizeof(w)), ").", (char *)0);
 		alert(m, "OK", NULL, NULL);
+		again_after();
 		return;
 	}
 	ran_go();
@@ -6624,7 +6725,7 @@ static void ran(const char *a, int ctx)
 static int app_launch_pf(const char *path, const char *run);
 
 /* its copy there: run */
-static void ran_go(void)
+static void ran_go1(void)
 {
 	char m[200];
 	int slot = run_slot;
@@ -6632,6 +6733,21 @@ static void ran_go(void)
 	run_slot = -1;
 	if (is_app_file(run_path)) {	/* (one of the SDK's: its copy kept, or deleted as it ends) */
 		struct stat st;
+#ifdef ROOMCHECK
+		/* (its data's piece: a second of it, the code's shared) */
+		unsigned long need = app_data_need(run_path), have;
+
+		if (need && (have = room_have(need, run_path)) < need && !again_run) {
+			if (slot >= 0 && !pfc[slot].loc[0]) {	/* (the copy kept, for after) */
+				strcpy(pfc[slot].loc, run_loc);
+				strcpy(pfc[slot].path, run_path);
+				pfc[slot].size = stat(run_path, &st) == 0 ? st.st_size : 0;
+			} else if (slot < 0)
+				unlink(run_path);
+			room_ask(need, have);
+			return;
+		}
+#endif
 
 		if (slot >= 0 && !pfc[slot].loc[0]) {	/* (a new copy: kept) */
 			strcpy(pfc[slot].loc, run_loc);
@@ -6682,6 +6798,12 @@ static void ran_go(void)
 		unlink(run_path);
 		term_run = NULL;
 	}
+}
+
+static void ran_go(void)
+{
+	ran_go1();
+	again_after();
 }
 
 /*
@@ -6748,6 +6870,18 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 		put_num(n, ++run_n, 0)[0] = 0;
 		cat(run_path, sizeof(run_path), "/tmp/.run", n, "-", name, (char *)0);
 	}
+#ifdef ROOMCHECK
+	{	/* (its copy's piece: the file's size, from the disk's listing) */
+		int k = pf_find(name);
+		unsigned long need = k >= 0 ? pow2_up(pf_size[k]) : 0, have;
+
+		if (need && (have = room_have(need, NULL)) < need && !again_run) {
+			run_slot = -1;
+			room_ask(need, have);
+			return;
+		}
+	}
+#endif
 	m[0] = 0;
 	cat(m, sizeof(m), "Opening ", name, "...", (char *)0);
 	run_wait = wait_open(m);
@@ -6780,6 +6914,10 @@ static void pf_listed(const char *a, int ctx)
 			dicons[vol].dim = 0;
 			icon_changed(vol);
 		}
+#ifdef ROOMCHECK
+		if (dir == 1)
+			again_ready(vol);
+#endif
 		return;
 	}
 	if (npf == NPF)
@@ -6795,6 +6933,12 @@ static void pf_listed(const char *a, int ctx)
 		pf_vol = vol;
 	pf_dir[npf] = dir;
 	pf_from[npf] = vol;
+	{
+		char sz[12];
+
+		field(a, 4, sz, sizeof(sz));
+		pf_size[npf] = atol(sz);
+	}
 	strcpy(pf_apps[npf++], name);
 }
 
@@ -6807,6 +6951,7 @@ static void pf_drop(int vol)
 		if (pf_from[i] != vol) {
 			if (k != i) {
 				strcpy(pf_apps[k], pf_apps[i]);
+				pf_size[k] = pf_size[i];
 				pf_dir[k] = pf_dir[i];
 				pf_from[k] = pf_from[i];
 			}
@@ -7617,6 +7762,10 @@ static int trash_ram, trash_mac[2];
 #else
 #define TRASH_VOLS	2		/* (the Plus's two drives) */
 #endif
+/* (what goes in the Trash from vol is kept there: the RAM disk, and a Mac
+ * disk in a drive -- either of the Plus's, not the first alone: from a hard
+ * disk in the second, a file was deleted for good) */
+#define KEEPS_TRASH(vol)	((vol) >= 1 && (vol) <= 1 + TRASH_VOLS)
 
 static void trash_dir(int vol, char *out)
 {
@@ -8103,7 +8252,7 @@ static void do_drop(void)
 	if ((!w && desk == TRASH) || (w && ((struct folder *)w->data)->vol == TRASH)) {
 		if (f->vol == TRASH)
 			return;			/* (in the Trash already) */
-		if (dp.fvol == 1 || dp.fvol == 2) {	/* the RAM disk's, the ProFile's: kept */
+		if (KEEPS_TRASH(dp.fvol)) {	/* the RAM disk's, a Mac disk's: kept */
 			to_trash();
 			return;
 		}
@@ -8293,7 +8442,7 @@ static void grp_begin(void)
 	grp.y = my;
 	grp.confirmed = 0;
 	/* deleted for good, not kept in the Trash (as do_drop asks): asked once */
-	if (!w && desk == TRASH && f->vol != TRASH && f->vol != 1 && f->vol != 2 && writable(f->vol)) {
+	if (!w && desk == TRASH && f->vol != TRASH && !KEEPS_TRASH(f->vol) && writable(f->vol)) {
 		char q[80], nb[8];
 
 		put_num(nb, k, 0)[0] = 0;
@@ -13167,665 +13316,7 @@ static void editor_edit(int copy) { }
 static void close_editors(void (*k)(void)) { k(); }
 #endif
 
-#ifdef DOUBLES
-/* ---- Doubles: the sliding-tile game (desktop/nxdoubles.c's) ---- */
 
-#define DB_N	4
-#define DB_CELL	52
-#define DB_GAP	4
-#define DB_TOP	28
-#define DB_W	(DB_N * DB_CELL + (DB_N + 1) * DB_GAP)
-#define DB_BTNW	72
-#define DB_BTNX	(DB_W - DB_BTNW - DB_GAP)
-
-struct doubles {
-	int board[DB_N][DB_N];
-	long score, best;
-	int over, held, down, dx0, dy0;
-};
-
-static void db_add(struct doubles *d)
-{
-	int free_[DB_N * DB_N], n = 0, i, j;
-
-	for (i = 0; i < DB_N; i++)
-		for (j = 0; j < DB_N; j++)
-			if (!d->board[i][j])
-				free_[n++] = i * DB_N + j;
-	if (!n)
-		return;
-	i = free_[rand() % n];
-	d->board[i / DB_N][i % DB_N] = (rand() % 10) ? 1 : 2;
-}
-
-static int db_slide(struct doubles *d, int *line[DB_N])
-{
-	int v[DB_N], out[DB_N] = { 0 }, n = 0, k = 0, i, changed = 0;
-
-	for (i = 0; i < DB_N; i++)
-		if (*line[i])
-			v[n++] = *line[i];
-	for (i = 0; i < n; i++) {
-		if (i + 1 < n && v[i] == v[i + 1]) {
-			out[k++] = v[i] * 2;
-			d->score += v[i] * 2;
-			i++;
-		} else
-			out[k++] = v[i];
-	}
-	for (i = 0; i < DB_N; i++) {
-		if (*line[i] != out[i])
-			changed = 1;
-		*line[i] = out[i];
-	}
-	return changed;
-}
-
-/* dir: 0 left, 1 right, 2 up, 3 down */
-static int db_move(struct doubles *d, int dir)
-{
-	int i, j, changed = 0;
-
-	for (i = 0; i < DB_N; i++) {
-		int *line[DB_N];
-
-		for (j = 0; j < DB_N; j++)
-			switch (dir) {
-			case 0: line[j] = &d->board[i][j]; break;
-			case 1: line[j] = &d->board[i][DB_N - 1 - j]; break;
-			case 2: line[j] = &d->board[j][i]; break;
-			default: line[j] = &d->board[DB_N - 1 - j][i]; break;
-			}
-		changed |= db_slide(d, line);
-	}
-	return changed;
-}
-
-static int db_can_move(struct doubles *d)
-{
-	int i, j;
-
-	for (i = 0; i < DB_N; i++)
-		for (j = 0; j < DB_N; j++) {
-			if (!d->board[i][j])
-				return 1;
-			if (j + 1 < DB_N && d->board[i][j] == d->board[i][j + 1])
-				return 1;
-			if (i + 1 < DB_N && d->board[i][j] == d->board[i + 1][j])
-				return 1;
-		}
-	return 0;
-}
-
-static void db_new(struct doubles *d)
-{
-	memset(d->board, 0, sizeof(d->board));
-	d->score = 0;
-	d->over = 0;
-	db_add(d);
-	db_add(d);
-}
-
-static struct rect db_tile_rect(struct win *w, int i, int j)
-{
-	int x = w->x + DB_GAP + j * (DB_CELL + DB_GAP), y = w->y + DB_TOP + DB_GAP + i * (DB_CELL + DB_GAP);
-
-	return R(x, y, x + DB_CELL, y + DB_CELL);
-}
-
-static void db_draw(struct win *w, struct rect r)
-{
-	struct doubles *d = w->data;
-	char s[48];
-	int i, j;
-
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	/* the score, New Game */
-	if (d->over)
-		put_num(put_str(s, "No moves left: "), d->score, 0);
-	else
-		put_num(put_str(put_num(put_str(s, "Score "), d->score, 0), "   Best "), d->best, 0);
-	text(w->x + DB_GAP + 2, w->y + (DB_TOP - font_h) / 2, s, BLACK);
-	rect(w->x + DB_BTNX, w->y + 4, DB_BTNW, DB_TOP - 8, BLACK);
-	text(w->x + DB_BTNX + (DB_BTNW - str_w("New Game")) / 2, w->y + (DB_TOP - font_h) / 2,
-	     "New Game", BLACK);
-	if (d->held)
-		fill(w->x + DB_BTNX, w->y + 4, w->x + DB_BTNX + DB_BTNW, w->y + DB_TOP - 4, INVERT);
-	/* the board: gray between its squares */
-	fill(w->x, w->y + DB_TOP, w->x + DB_W, w->y + DB_TOP + DB_W, GRAY);
-	for (i = 0; i < DB_N; i++)
-		for (j = 0; j < DB_N; j++) {
-			struct rect t = db_tile_rect(w, i, j);
-			int v = d->board[i][j], tw;
-
-			if (r_empty(r_and(t, r)))
-				continue;
-			fill(t.x0, t.y0, t.x1, t.y1, WHITE);
-			if (!v) {
-				rect(t.x0, t.y0, DB_CELL, DB_CELL, BLACK);
-				continue;
-			}
-			put_num(s, v, 0);
-			tw = str_w(s);
-			if (v >= 128)
-				fill(t.x0, t.y0, t.x1, t.y1, BLACK);
-			else if (v >= 16) {
-				fill(t.x0, t.y0, t.x1, t.y1, GRAY);
-				fill(t.x0 + (DB_CELL - tw - 8) / 2, t.y0 + (DB_CELL - font_h - 6) / 2,
-				     t.x0 + (DB_CELL - tw - 8) / 2 + tw + 8,
-				     t.y0 + (DB_CELL - font_h - 6) / 2 + font_h + 6, WHITE);
-			}
-			rect(t.x0, t.y0, DB_CELL, DB_CELL, BLACK);
-			if (v < 128)
-				rect(t.x0 + 1, t.y0 + 1, DB_CELL - 2, DB_CELL - 2, BLACK);
-			text(t.x0 + (DB_CELL - tw) / 2, t.y0 + (DB_CELL - font_h) / 2, s,
-			     v >= 128 ? WHITE : BLACK);
-		}
-}
-
-static void db_play(struct win *w, int dir)
-{
-	struct doubles *d = w->data;
-	int before[DB_N][DB_N], i, j;
-
-	if (d->over)
-		return;
-	memcpy(before, d->board, sizeof(before));
-	if (!db_move(d, dir))
-		return;
-	db_add(d);
-	if (d->score > d->best)
-		d->best = d->score;
-	if (!db_can_move(d))
-		d->over = 1;
-	if (quiet())
-		return;
-	for (i = 0; i < DB_N; i++)		/* only the squares that changed */
-		for (j = 0; j < DB_N; j++)
-			if (d->board[i][j] != before[i][j])
-				repaint(db_tile_rect(w, i, j));
-	repaint(R(w->x, w->y, w->x + DB_W, w->y + DB_TOP));
-}
-
-static void db_key(struct win *w, const char *s, int n)
-{
-	struct doubles *d = w->data;
-
-	if (n == 3 && s[0] == 033 && s[1] == '[') {
-		if (s[2] >= 'A' && s[2] <= 'D')
-			db_play(w, s[2] == 'D' ? 0 : s[2] == 'C' ? 1 : s[2] == 'A' ? 2 : 3);
-		return;
-	}
-	if (n != 1)
-		return;
-	if (s[0] == 'n' || s[0] == 'N') {
-		db_new(d);
-		win_redraw(w);
-	} else if (s[0] == 'Q' - '@' || s[0] == 'W' - '@')
-		win_close(w);
-}
-
-static int db_on_button(int x, int y)
-{
-	return y >= 4 && y < DB_TOP - 4 && x >= DB_BTNX && x < DB_BTNX + DB_BTNW;
-}
-
-static void db_click(struct win *w, int x, int y, int dbl)
-{
-	struct doubles *d = w->data;
-
-	if (y < DB_TOP) {
-		if (x >= DB_BTNX && x < DB_BTNX + DB_BTNW) {
-			d->held = 1;
-			win_redraw(w);
-		}
-		return;
-	}
-	d->down = 1;
-	d->dx0 = x;
-	d->dy0 = y;
-}
-
-static void db_up(struct win *w, int x, int y)
-{
-	struct doubles *d = w->data;
-	int dx, dy;
-
-	x -= w->x;
-	y -= w->y;
-	if (d->held) {
-		d->held = 0;
-		if (db_on_button(x, y))
-			db_new(d);
-		win_redraw(w);
-		return;
-	}
-	if (!d->down)
-		return;
-	d->down = 0;
-	dx = x - d->dx0;
-	dy = y - d->dy0;
-	if (dx < 12 && dx > -12 && dy < 12 && dy > -12)
-		return;
-	if ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy))
-		db_play(w, dx < 0 ? 0 : 1);
-	else
-		db_play(w, dy < 0 ? 2 : 3);
-}
-
-static const struct win_ops db_ops = { db_draw, db_key, plain_close, db_click, NULL, NULL, db_up,
-	.app = "Doubles" };
-
-static void doubles(void)
-{
-	struct win *w = new_win(DB_W, DB_TOP + DB_W, "Doubles", &db_ops);
-	struct doubles *d = calloc(1, sizeof(*d));
-
-	if (!w || !d) {
-		free(w);
-		free(d);
-		return;
-	}
-	srand(time(NULL) ^ getpid());
-	db_new(d);
-	w->data = d;
-	center_new(w);
-	win_add(w);
-}
-#endif
-
-#ifdef EDITOR
-/* ---- Calculator (nxcalc's) ---- */
-
-#define CA_W	160
-#define CA_H	200
-#define CA_DISP	35
-#define CA_COLS	4
-#define CA_ROWS	5
-
-static const char *const ca_labels[CA_ROWS * CA_COLS] = {
-	"C", "<-", "+/-", "/",
-	"7", "8", "9", "*",
-	"4", "5", "6", "-",
-	"1", "2", "3", "+",
-	"0", ".", "=", NULL
-};
-
-struct calc {
-	char display[40];
-	double acc;
-	char pending;
-	int entering, dot, held;	/* held: the button down + 1 */
-};
-
-/* a number shown as printf's %.10g would (no stdio's floats: they're big) */
-static void ca_format(double v, char *out)
-{
-	char dig[12], *p = out;
-	int e = 0, i, n, neg = v < 0;
-
-	if (neg)
-		v = -v;
-	if (v < 1e-12) {
-		strcpy(out, "0");
-		return;
-	}
-	if (neg)
-		*p++ = '-';
-	if (v < 1e15 && v == (double)(long long)v) {	/* a whole number */
-		unsigned long long u = (unsigned long long)v;
-
-		if (u < 1000000000ULL)
-			put_num(p, (unsigned long)u, 0);
-		else {			/* (more than a long: in two) */
-			char *q;
-
-			p = put_num(p, (unsigned long)(u / 1000000000ULL), 0);
-			put_num(p, (unsigned long)(u % 1000000000ULL), 9);
-			for (q = p; *q == ' '; q++)
-				*q = '0';
-		}
-		return;
-	}
-	while (v >= 10) {
-		v /= 10;
-		e++;
-	}
-	while (v < 1) {
-		v *= 10;
-		e--;
-	}
-	/* ten digits, rounded */
-	for (i = 0; i < 10; i++) {
-		int d = (int)v;
-
-		dig[i] = '0' + d;
-		v = (v - d) * 10;
-	}
-	if (v >= 5) {
-		for (i = 9; i >= 0; i--) {
-			if (dig[i] < '9') {
-				dig[i]++;
-				break;
-			}
-			dig[i] = '0';
-		}
-		if (i < 0) {			/* 9.99.. up to 10 */
-			memmove(dig + 1, dig, 9);
-			dig[0] = '1';
-			e++;
-		}
-	}
-	for (n = 10; n > 1 && dig[n - 1] == '0'; n--)
-		;
-	if (e >= -4 && e < 10) {
-		if (e < 0) {
-			*p++ = '0';
-			*p++ = '.';
-			for (i = -1; i > e; i--)
-				*p++ = '0';
-			for (i = 0; i < n; i++)
-				*p++ = dig[i];
-		} else {
-			for (i = 0; i <= e; i++)
-				*p++ = i < n ? dig[i] : '0';
-			if (n > e + 1) {
-				*p++ = '.';
-				for (; i < n; i++)
-					*p++ = dig[i];
-			}
-		}
-		*p = 0;
-		return;
-	}
-	*p++ = dig[0];
-	if (n > 1) {
-		*p++ = '.';
-		for (i = 1; i < n; i++)
-			*p++ = dig[i];
-	}
-	*p++ = 'e';
-	*p++ = e < 0 ? '-' : '+';
-	if (e < 0)
-		e = -e;
-	if (e < 10)
-		*p++ = '0';
-	put_num(p, e, 0);
-}
-
-/* a number from text (the display's, a paste's): its end in *end */
-static double ca_parse(const char *s, const char **end)
-{
-	double v = 0, f = 1;
-	int neg = 0, digits = 0, e = 0, eneg = 0;
-
-	if (*s == '-')
-		neg = 1, s++;
-	else if (*s == '+')
-		s++;
-	for (; *s >= '0' && *s <= '9'; s++, digits++)
-		v = v * 10 + (*s - '0');
-	if (*s == '.')
-		for (s++; *s >= '0' && *s <= '9'; s++, digits++)
-			v += (*s - '0') * (f /= 10);
-	if (digits && (*s == 'e' || *s == 'E')) {
-		const char *t = s + 1;
-
-		if (*t == '-' || *t == '+')
-			eneg = *t++ == '-';
-		if (*t >= '0' && *t <= '9') {
-			for (; *t >= '0' && *t <= '9'; t++)
-				e = e * 10 + (*t - '0');
-			s = t;
-			while (e--)
-				v = eneg ? v / 10 : v * 10;
-		}
-	}
-	if (end)
-		*end = digits ? s : NULL;
-	return neg ? -v : v;
-}
-
-static void ca_apply(struct calc *c, double val)
-{
-	if (c->pending == '+')
-		c->acc += val;
-	else if (c->pending == '-')
-		c->acc -= val;
-	else if (c->pending == '*')
-		c->acc *= val;
-	else if (c->pending == '/') {
-		if (val == 0.0) {
-			strcpy(c->display, "Error");
-			c->pending = 0;
-			c->entering = c->dot = 0;
-			return;
-		}
-		c->acc /= val;
-	}
-}
-
-static void ca_press(struct calc *c, const char *label)
-{
-	int l = strlen(c->display);
-	double val;
-
-	if (!strcmp(label, "C")) {
-		c->acc = 0;
-		c->pending = 0;
-		c->entering = c->dot = 0;
-		strcpy(c->display, "0");
-	} else if (!strcmp(label, "<-")) {
-		if (l > 0) {
-			if (c->display[l - 1] == '.')
-				c->dot = 0;
-			c->display[l - 1] = 0;
-			if (!c->display[0])
-				strcpy(c->display, "0");
-		}
-		c->entering = c->display[0] != 0;
-	} else if (!strcmp(label, "+/-")) {
-		if (c->display[0] == '-')
-			memmove(c->display, c->display + 1, l);
-		else if (l && strcmp(c->display, "0") && l < (int)sizeof(c->display) - 1) {
-			memmove(c->display + 1, c->display, l + 1);
-			c->display[0] = '-';
-		}
-	} else if (strchr("+-*/", label[0]) && !label[1]) {
-		val = ca_parse(c->display, NULL);
-		if (!c->pending)
-			c->acc = val;
-		else
-			ca_apply(c, val);
-		c->pending = label[0];
-		c->entering = c->dot = 0;
-		if (strcmp(c->display, "Error"))
-			ca_format(c->acc, c->display);
-	} else if (!strcmp(label, "=")) {
-		val = ca_parse(c->display, NULL);
-		if (c->pending) {
-			ca_apply(c, val);
-			c->pending = 0;
-			if (strcmp(c->display, "Error"))
-				ca_format(c->acc, c->display);
-			c->entering = c->dot = 0;
-		} else
-			ca_format(val, c->display);
-	} else if (!strcmp(label, ".")) {
-		if (!c->dot) {
-			if (!c->entering) {
-				strcpy(c->display, "0.");
-				c->entering = 1;
-			} else if (l < (int)sizeof(c->display) - 1)
-				strcat(c->display, ".");
-			c->dot = 1;
-		}
-	} else if (label[0] >= '0' && label[0] <= '9' && !label[1]) {
-		if (!c->entering) {
-			c->display[0] = label[0];
-			c->display[1] = 0;
-			c->entering = 1;
-		} else if (!strcmp(c->display, "0") && label[0] != '0' && !c->dot) {
-			c->display[0] = label[0];
-		} else if (l < 24) {
-			c->display[l] = label[0];
-			c->display[l + 1] = 0;
-		}
-	}
-}
-
-static struct rect ca_button(struct win *w, int i)
-{
-	int x = w->x + 12 + (i % CA_COLS) * 35, y = w->y + CA_DISP + 10 + (i / CA_COLS) * 29;
-
-	return R(x, y, x + 29, y + 23);
-}
-
-static void ca_draw(struct win *w, struct rect r)
-{
-	struct calc *c = w->data;
-	int i, tw = str_w(c->display), x = CA_W - 12 - tw;
-
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	rect(w->x + 5, w->y + 5, CA_W - 11, CA_DISP - 10, BLACK);
-	text(w->x + (x < 10 ? 10 : x), w->y + 5 + CA_DISP / 2 - 10, c->display, BLACK);
-	for (i = 0; i < CA_ROWS * CA_COLS; i++) {
-		struct rect b = ca_button(w, i);
-
-		rect(b.x0, b.y0, 29, 23, BLACK);
-		if (ca_labels[i])
-			text(b.x0 + 29 / 2 - str_w(ca_labels[i]) / 2, b.y0 + (23 - font_h) / 2,
-			     ca_labels[i], BLACK);
-		if (c->held == i + 1)
-			fill(b.x0, b.y0, b.x1, b.y1, INVERT);
-	}
-}
-
-static int ca_hit(struct win *w, int x, int y)
-{
-	int i;
-
-	for (i = 0; i < CA_ROWS * CA_COLS; i++) {
-		struct rect b = ca_button(w, i);
-
-		if (x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)
-			return i + 1;
-	}
-	return 0;
-}
-
-static void ca_show(struct win *w)
-{
-	if (!quiet() && !w->tile)
-		repaint(R(w->x + 5, w->y + 5, w->x + CA_W - 5, w->y + CA_DISP - 5));
-}
-
-static void ca_click(struct win *w, int x, int y, int dbl)
-{
-	struct calc *c = w->data;
-
-	if ((c->held = ca_hit(w, w->x + x, w->y + y)))
-		win_redraw(w);
-}
-
-static void ca_up(struct win *w, int x, int y)
-{
-	struct calc *c = w->data;
-	int h = c->held;
-
-	if (!h)
-		return;
-	c->held = 0;
-	if (ca_hit(w, x, y) == h && ca_labels[h - 1]) {
-		ca_press(c, ca_labels[h - 1]);
-		ca_show(w);
-	}
-	if (!quiet())
-		repaint(ca_button(w, h - 1));
-}
-
-/*
- * The keyboard: digits and . + - * / as their buttons, Return or = for =,
- * Delete for <-, Esc for C; Command-C copies the number, Command-V puts
- * the clipboard's in, Command-Q and -W close
- */
-static void ca_key(struct win *w, const char *s, int n)
-{
-	struct calc *c = w->data;
-	int ch = (u8)s[0];
-	char k[2] = { 0, 0 };
-
-	if (n != 1)
-		return;
-	if (ch == 'C' - '@') {
-		int fd = open("/tmp/.clipboard", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-
-		if (fd >= 0) {
-			write(fd, c->display, strlen(c->display));
-			close(fd);
-		}
-		return;
-	}
-	if (ch == 'V' - '@') {
-		char b[64], *p = b;
-		int fd = open("/tmp/.clipboard", O_RDONLY), l = 0;
-		const char *e;
-		double v;
-
-		if (fd >= 0) {
-			l = read(fd, b, sizeof(b) - 1);
-			close(fd);
-		}
-		b[l > 0 ? l : 0] = 0;
-		while (*p == ' ' || *p == '\t' || *p == '\n')
-			p++;
-		v = ca_parse(p, &e);
-		if (e) {
-			ca_format(v, c->display);
-			c->entering = 1;
-			c->dot = strchr(c->display, '.') != NULL;
-			ca_show(w);
-		}
-		return;
-	}
-	if (ch == 'Q' - '@' || ch == 'W' - '@') {
-		win_close(w);
-		return;
-	}
-	if ((ch >= '0' && ch <= '9') || (ch && strchr("+-*/.=", ch)))
-		k[0] = ch;
-	else if (ch == '\r' || ch == '\n')
-		k[0] = '=';
-	if (k[0])
-		ca_press(c, k);
-	else if (ch == 8 || ch == 127)
-		ca_press(c, "<-");
-	else if (ch == 033)
-		ca_press(c, "C");
-	else
-		return;
-	ca_show(w);
-}
-
-static const struct win_ops ca_ops = { ca_draw, ca_key, plain_close, ca_click, NULL, NULL, ca_up,
-	.app = "Calculator" };
-
-static void calculator(void)
-{
-	struct win *w = new_win(CA_W, CA_H, "Calculator", &ca_ops);
-	struct calc *c = calloc(1, sizeof(*c));
-
-	if (!w || !c) {
-		free(w);
-		free(c);
-		return;
-	}
-	strcpy(c->display, "0");
-	w->data = c;
-	center_new(w);
-	win_add(w);
-}
-#endif
 
 #if defined(EDITOR) || defined(PROFILE)
 /* ---- the desktop's pattern, kept on a disk (NugPrefs:Desktop) ---- */
@@ -16634,7 +16125,7 @@ static int front_term(void)
 	return !desk_focused() && w && w->ops == &term_ops;
 }
 
-/* a built-in app's window in front (NugEdit, Calculator, Settings...): its
+/* a built-in app's window in front (NugEdit, Settings...): its
  * name and menus the menu bar's, as an app's */
 static const struct win_ops *bar_bops;
 
@@ -18062,6 +17553,16 @@ again:
 		case NP_BEEP:
 			sys_beep();
 			break;
+		case NP_RESTART:	/* (an app's Restart: "Boot into DOOM") */
+#ifdef ROOMCHECK
+			if (len >= 6 && fld(m, 0) == 1 && doom_arm() < 0) {
+				alert("DOOM isn't on this disk.\n"
+				      "It's on the hard disk once it's been built in.", "OK", NULL, NULL);
+				break;
+			}
+#endif
+			close_editors(do_restart);
+			break;
 		case NP_HOT:		/* (where the pointer's a hand, an I-beam) */
 			if (w) {
 				struct awin *a = w->data;
@@ -18530,6 +18031,22 @@ static void sdk_run(int i)
 }
 
 /* at the end: the apps told (their pipes closed), and waited for a little */
+#ifdef ROOMCHECK
+/* apps open, or terminals (Free Memory quits them) */
+static int apps_open(void)
+{
+	int i;
+
+	for (i = 0; i < NAPPC; i++)
+		if (appcs[i].pid > 0)
+			return 1;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &term_ops)
+			return 1;
+	return 0;
+}
+#endif
+
 static void apps_stop(void)
 {
 	int i;
@@ -19148,6 +18665,40 @@ static void do_restart(void)
 	kill(1, SIGTERM);	/* (as reboot: init's) */
 }
 
+#ifdef ROOMCHECK
+/*
+ * "Boot into DOOM" (an app's NP_RESTART 1): the hard disk's second system
+ * armed -- stage 2 boots it, once (floppy/stage2.c). Where its flag block
+ * is: the boot blocks' payload offset (the first, at 0x8C), and there the
+ * stage 2 header's (S2_ALT, its part 2 offset). 0, or -1: no DOOM here.
+ */
+static int doom_arm(void)
+{
+	unsigned char b[512];
+	unsigned long off;
+	int fd = open("/dev/hd0", O_RDWR), r = -1;
+
+	if (fd < 0)
+		return -1;
+	if (read(fd, b, 512) != 512)
+		goto out;
+	off = (unsigned long)b[0x8C] << 24 | b[0x8D] << 16 | b[0x8E] << 8 | b[0x8F];
+	if (off & 511 || lseek(fd, off, SEEK_SET) != (off_t)off || read(fd, b, 512) != 512 ||
+	    memcmp(b, "MacPlusLinuxBoot", 16) || !(b[43] & 2))
+		goto out;
+	off = (unsigned long)b[28] << 24 | b[29] << 16 | b[30] << 8 | b[31];
+	if (off & 511 || lseek(fd, off, SEEK_SET) != (off_t)off || read(fd, b, 512) != 512 ||
+	    memcmp(b, "MacPlusLinuxDOOM", 16))
+		goto out;
+	b[16] = b[17] = b[18] = 0, b[19] = 1;	/* (armed) */
+	if (lseek(fd, off, SEEK_SET) == (off_t)off && write(fd, b, 512) == 512)
+		r = 0;
+out:
+	close(fd);
+	return r;
+}
+#endif
+
 static void do_shutdown(void)
 {
 	hfsd_stop();
@@ -19158,6 +18709,139 @@ static void do_quit(void)
 {
 	quit = 1;
 }
+
+#ifdef ROOMCHECK
+/*
+ * Free Memory: what to do as the desktop starts again (/tmp/.nugdesk-again:
+ * the app to start, "r", and each folder window, "f", where it was), and
+ * the desktop quit -- main then starts it again (again).
+ */
+static int again;
+
+static void do_again(void)
+{
+	int fd = open("/tmp/.nugdesk-again", O_WRONLY | O_CREAT | O_TRUNC, 0644), i, k;
+	char b[400], *q;
+
+	if (fd >= 0) {
+		b[0] = 0;
+		cat(b, sizeof(b), "r\t", room_loc, "\t", room_name, "\t", room_arg, "\n", (char *)0);
+		write(fd, b, strlen(b));
+		for (i = 0; i < nwins; i++)
+			if (wins[i]->ops == &folder_ops && !wins[i]->tile) {
+				struct folder *f = wins[i]->data;
+				int v[5] = { f->vol, wins[i]->x, wins[i]->y, wins[i]->w, wins[i]->h };
+
+				q = put_str(b, "f");
+				for (k = 0; k < 5; k++) {
+					*q++ = '\t';
+					q = put_num(q, v[k], 0);
+				}
+				*q = 0;
+				cat(b, sizeof(b), "\t", f->path, "\t", wins[i]->title, "\n", (char *)0);
+				write(fd, b, strlen(b));
+			}
+		close(fd);
+	}
+	wait_open("Freeing memory...");
+	again = 1;
+	quit = 1;
+}
+
+static void room_ok(int yes)
+{
+	if (yes)
+		close_editors(do_again);
+}
+
+/* (as it starts: what Free Memory left to do) */
+static char *again_todo;
+static char again_loc[170], again_name[32], again_arg[160];
+
+static void again_load(void)
+{
+	char *p = slurp("/tmp/.nugdesk-again"), *e;
+
+	unlink("/tmp/.nugdesk-again");
+	if (!*p || !(again_todo = malloc(strlen(p) + 1)))
+		return;
+	strcpy(again_todo, p);
+	if (p[0] == 'r' && (e = strchr(again_todo, '\n'))) {
+		*e = 0;			/* (its fields: not the newline) */
+		field(again_todo, 1, again_loc, sizeof(again_loc));
+		field(again_todo, 2, again_name, sizeof(again_name));
+		field(again_todo, 3, again_arg, sizeof(again_arg));
+		memmove(again_todo, e + 1, strlen(e + 1) + 1);
+	}
+}
+
+/* the folder windows that were open, those whose disks are here */
+static void again_folders(void)
+{
+	char *l = again_todo, *e, v[8], path[120], title[40];
+	int n[5], k, left = 0;
+
+	if (!again_todo)
+		return;
+	for (; *l; l = e + 1) {
+		if (!(e = strchr(l, '\n')))
+			break;
+		if (l[0] != 'f')
+			continue;
+		*e = 0;			/* (its fields: not the newline) */
+		for (k = 0; k < 5; k++)
+			n[k] = atoi(field(l, k + 1, v, sizeof(v)));
+		if (is_mac(n[0]) && dicons[n[0]].state != VS_HFS) {
+			left = 1;		/* (its disk not yet mounted) */
+			*e = '\n';
+			continue;
+		}
+		field(l, 6, path, sizeof(path));
+		field(l, 7, title, sizeof(title));
+		l[0] = '-';
+		for (k = 0; k < 4; k++)
+			next_place[k] = n[k + 1];
+		folder_open(n[0], path, title);
+		next_place[2] = 0;
+		*e = '\n';
+	}
+	if (!left) {
+		free(again_todo);
+		again_todo = NULL;
+	}
+}
+
+/* a disk's apps listed: the app Free Memory was for, started (its room
+ * not offered again); or, none, the folders */
+static void again_ready(int vol)
+{
+	if (again_name[0] && again_loc[0] == '@' && 2 + again_loc[1] - '0' == vol) {
+		char loc[170], name[32], arg[160];
+
+		strcpy(loc, again_loc);
+		strcpy(name, again_name);
+		strcpy(arg, again_arg);
+		again_name[0] = 0;
+		again_run = 1;
+		pf_run(loc, name, arg[0] ? arg : NULL);
+		if (!run_wait)		/* (started at once, or not at all) */
+			again_after();
+		return;
+	}
+	if (!again_name[0])
+		again_folders();
+}
+
+static void again_after(void)
+{
+	if (!again_run)
+		return;
+	again_run = 0;
+	again_folders();
+}
+#elif defined(APPDISK)
+static void again_after(void) { }
+#endif
 
 /* (each NugEdit with changes asked first) */
 static void restart_ok(int yes)
@@ -20024,6 +19708,9 @@ int main(int argc, char **argv)
 #ifdef MACDISK
 	hfsd_start();
 #endif
+#ifdef ROOMCHECK
+	again_load();
+#endif
 #ifdef FINDER
 	for (i = 0; i < 5; i++) {	/* (the icons' places, till the ProFile says) */
 		dicons[i].x = DIX;
@@ -20281,6 +19968,27 @@ int main(int argc, char **argv)
 #endif
 		ptr_show();
 	}
+#ifdef ROOMCHECK
+	/*
+	 * Free Memory: the desktop started again, the screen left as it is
+	 * (no windows closed one by one, no console between: the new one
+	 * draws over it) -- its apps and terminals ended, the kept copies
+	 * deleted, every file closed.
+	 */
+	if (again) {
+		apps_stop();
+		hfsd_stop();
+		pfc_room();
+		tcsetattr(0, TCSANOW, &saved);
+		unlink("/tmp/.nugdesk");
+		for (i = 3; i < 64; i++)
+			close(i);
+		unsetenv("NUGDESK_SCRIPT");
+		execl("/bin/nugdesk", "nugdesk", (char *)0);
+		restore();	/* (not there: as Quit) */
+		return 1;
+	}
+#endif
 	while (nwins)
 		win_close(wins[nwins - 1]);
 	apps_stop();

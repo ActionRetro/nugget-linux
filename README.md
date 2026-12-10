@@ -77,7 +77,8 @@ The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
 paint program), FrogSurf, NugIRC (an IRC client), NugMUD (a MUD client), Bricks, Bubbles,
 Chuck-a-Puck, Doubles, Facets, Great Borrow Car 6 (a top-down city:
-walk about, borrow any car, drive it; the Plus's), Landmine, Legend of Moof (an action
+walk about, borrow any vehicle, drive it; the Plus's, and only in builds
+made with its tileset), Landmine, Legend of Moof (an action
 dungeon: rescue Moof, the famous dog wizard, from Dark Lord Klank and the
 Minions of Eep, ten floors down; the Plus's), LisaQuest (a roguelike),
 Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a drive they're in
@@ -194,14 +195,17 @@ case-sensitive volume.
   their authors, under their own licenses.
 - Time Guy 3D's officer is by Nmn; its walls, other foes, weapons, pickups
   and HUD face are free-to-use art, most from [OpenGameArt](https://opengameart.org).
-- Super Action Guy's art is Kenney's [1-Bit Platformer Pack](https://kenney.nl) (CC0).
+- Super Action Guy's art is Kenney's [1-Bit Platformer Pack](https://kenney.nl) (CC0),
+  with tiles cut from the "monochrome caves" scene (public domain).
 - Legend of Moof's hero, rat, slime, bat, walls, floors and things are a
   CC0 dungeon pack; its other Minions of Eep are Cole Foster's
   [Small Strangers](https://colefoster.itch.io/small-strangers-gb-studio-monsters)
   (used in the game under its license); Moof, Dark Lord Klank and the
   heart container are the game's own.
-- Great Borrow Car 6's cars are a CC0 top-down car sheet; its city and
-  people are the game's own.
+- Great Borrow Car 6's city, people and vehicles are a bought Game Boy
+  Color city tileset. It isn't in this repository: the game is built only
+  where the tileset is (`GBC/City`), and the disk images built from it
+  include it.
 
 ## Notes
 

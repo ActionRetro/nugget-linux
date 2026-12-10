@@ -1,5 +1,5 @@
 /*
- * gbcview.S: Great Borrow Car 6's drawing (gbc.c), by hand for the 68000:
+ * gbcview.S: Great Borrow Car 6's drawing (gbcity.c), by hand for the 68000:
  * the city's view from the ring it's kept in, onto a page; a frame's rows
  * onto it; and a tile into the ring (and its copies along). Not a5
  * touched: -msep-data's.

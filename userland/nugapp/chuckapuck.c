@@ -191,9 +191,9 @@ static void make_tables(void)
  */
 #define TILE_W	384
 #define TILE_H	96
-static unsigned short tilebuf[TILE_H * TILE_W / 16];
+static unsigned short *tilebuf;	/* ([TILE_H * TILE_W / 16], allocated: see bg) */
 static int t_x0, t_y0, t_w, t_h, t_stride;	/* (the tile: where, a row's bytes) */
-static unsigned char *t_buf = (unsigned char *)tilebuf;
+static unsigned char *t_buf;		/* (tilebuf at the start: main) */
 static unsigned char *cur_row;			/* (row cur_y's, in the tile) */
 static int cur_y = -1;
 
@@ -560,7 +560,8 @@ static unsigned char *sprite_shift(struct sprite *s, int k)
  */
 #define BG_H	200
 #define BG_B	72
-static unsigned char bg[BG_H * BG_B];
+static unsigned char *bg;		/* (BG_H * BG_B, allocated: in the program's data
+					 * it took its block past 32 KB) */
 static int bg_x0, bg_ox = -1, bg_stride;
 
 static void make_bg(int ox)
@@ -575,7 +576,7 @@ static void make_bg(int ox)
 		bg_stride = BG_B;
 	t_buf = bg, t_x0 = bg_x0, t_y0 = yf, t_w = (bg_stride - 2) * 8, t_stride = bg_stride;
 	t_h = yn + 2 - yf < BG_H ? yn + 2 - yf : BG_H;
-	memset(bg, 0, sizeof(bg));
+	memset(bg, 0, BG_H * BG_B);
 	for (y = yf; y < yf + t_h; y++) {
 		cur_y = y;
 		cur_row = bg + mulu16(y - yf, bg_stride);
@@ -1335,8 +1336,9 @@ int main(void)
 	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0;
 	int i, r, smooth, skip_poll = 0, ne, tall, was_direct = 0;
 
-	if (nug_init() < 0)
+	if (nug_init() < 0 || !(bg = calloc(BG_H, BG_B)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)))
 		return 1;
+	t_buf = (unsigned char *)tilebuf;
 	clock_open();
 	nug_about("Chuck-a Puck\n"
 		  "Air hockey against the computer.\n"

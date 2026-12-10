@@ -3,8 +3,10 @@
 set -e
 cd /src/linux
 CROSS=${CROSS:-m68k-linux-gnu-}
-# NET=1: the networking build, in its own tree (macplus_net.config fragment)
+# NET=1: the networking build, in its own tree (macplus_net.config fragment);
+# DOOM=1: DOOM's (macplus_doom.config: no console, printk, floppy or mouse)
 if [ -n "$NET" ]; then V=-net; F=macplus_net.config
+elif [ -n "$DOOM" ]; then V=-doom; F=macplus_doom.config
 else V=; F=; fi
 D=macplus_defconfig
 # LISA=1: the Lisa's kernel, in its own tree
@@ -47,8 +49,8 @@ if [ -n "$LISA" ]; then
   fi
 fi
 # The Plus shows the kernel's messages at boot; MACPLUS_QUIET=1: the Lisa's
-# status lines instead (either way they're in dmesg)
-if [ -z "$LISA" ]; then
+# status lines instead (either way they're in dmesg); DOOM's has no printk
+if [ -z "$LISA" ] && [ -z "$DOOM" ]; then
   want=$([ -n "$MACPLUS_QUIET" ] && echo n || echo y)
   if ! grep -q "^CONFIG_MACPLUS_BOOTLOG=$want" $O/.config; then
     scripts/config --file $O/.config $([ $want = y ] && echo --enable || echo --disable) MACPLUS_BOOTLOG

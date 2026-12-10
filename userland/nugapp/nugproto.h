@@ -67,6 +67,9 @@ enum {
 			 * is a hand (shape 1: a link's) or an I-beam (2: a field
 			 * to type in) -- the desktop changes it as it moves; none:
 			 * the arrow all over */
+	NP_RESTART,	/* how: the machine restarted, as the Special menu's (an
+			 * app's own button); how 1, into the hard disk's second
+			 * system (DOOM: "Boot into DOOM") -- not there, an alert */
 };
 
 /*

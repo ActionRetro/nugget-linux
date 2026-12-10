@@ -18,7 +18,8 @@
  *
  * in: 0 dx, 2 dy, 4 plx, 6 ply (shorts, 1/16384); 8 px, 12 py (1/256);
  * 16 fx, 18 fy (shorts: px, py & 255); 20 here (the map's square);
- * 24 rh; 28 camtab; 32 textures; 36 recip; 40 cols; 44 out; 48 its stride.
+ * 24 rh; 28 camtab; 32 the textures (a table: each's 64 x 64); 36 recip;
+ * 40 cols; 44 out; 48 its stride.
  * out: 0 top, 2 bot, 4 lvl, 6 shade (shorts); 8 tex; 12 v; 16 dv;
  * 20 side (short); 22 the square hit; 26 h, its wall's height.
  */
@@ -191,12 +192,12 @@ cc_walk:
 	cmp.w	#12,%d6			/* (TEX_N - 1: raytex.h's 13) */
 	jle	5f
 4:	moveq	#0,%d6
-5:	moveq	#12,%d7
-	lsl.l	%d7,%d6
+5:	lsl.w	#2,%d6			/* (the walls' table: each's own piece) */
+	move.l	32(%a4),%a1
+	move.l	0(%a1,%d6.w),%d6
 	lsl.w	#6,%d5
 	and.l	#0xffff,%d5
 	add.l	%d5,%d6
-	add.l	32(%a4),%d6
 	move.l	%d6,8(%a3)		/* tex */
 	/* dv: 64 * 65536 / h */
 	move.l	36(%a4),%a1		/* (a table's: every height, 0-1280) */

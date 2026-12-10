@@ -433,7 +433,9 @@ static void font_load(void)
  */
 #define PW	26			/* its row: 26 words (the window's 372, and O) */
 #define PHM	300
-static unsigned short pic[PW * PHM], tbl[PW * PHM], stk[3 * PHM];
+static unsigned short *pic, *tbl, stk[3 * PHM];	/* (pic, tbl: allocated -- in
+					 * the program's data they took its block past 32 KB,
+					 * to 64, seldom free after another game had run) */
 static int O = 1, ph;			/* (O 1: not yet; ph: its rows, the bar's top) */
 
 /* (rowblit.S) */
@@ -441,7 +443,7 @@ void db_rows(unsigned short *d, long dstride, const unsigned short *s, long sstr
 
 /* where c_fill and the rest draw: the picture, the table's copy, or the
  * sprite's (cv, cvw words a row, cvh rows; its 0, 0 the window's cvo, cvt) */
-static unsigned short *cv = pic;
+static unsigned short *cv;
 static int cvw = PW, cvo, cvt, cvh;
 
 static void on(unsigned short *p)
@@ -1345,6 +1347,11 @@ int main(void)
 		wh = nug_screen_h - 52;
 	bar = wh - BAR_H;
 	ph = bar;
+	pic = calloc(PW * PHM, 2);
+	tbl = calloc(PW * PHM, 2);
+	if (!pic || !tbl)
+		return 1;
+	cv = pic;
 	font_load();
 	clock_open();
 	srand(time(NULL) ^ getpid());

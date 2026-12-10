@@ -11,6 +11,7 @@ apps from both drives' disks, each run from its own.)
   mkappsdisk.py build/apps nugget-plus-games.dsk Games Games
   (FOLDER, VOLUME: what's on it, its name; both, as one disk: none)
   writes the .dsk (raw) and the .image (DiskCopy 4.2), for either drive
+  NOFLOPPY="A:B": those left off (a trial's, on the hard disk only)
 """
 import os
 import sys
@@ -34,7 +35,10 @@ def main():
         if not os.path.isdir(d):
             continue
         f = machfs.Folder()
+        skip = [n for n in os.environ.get('NOFLOPPY', '').split(':') if n]
         for name in sorted(os.listdir(d)):
+            if name in skip:
+                continue
             data = open(os.path.join(d, name), 'rb').read()
             app = machfs.File()
             app.type, app.creator = b'APPL', b'NUGL'

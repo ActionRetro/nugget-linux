@@ -1593,6 +1593,28 @@ static void list_close(void)
 /* Return in the window: a full name joins it; else a LIST, filtered by the
  * server (busy networks have tens of thousands of channels: over SLIP at
  * 9600 baud, minutes) */
+/*
+ * A join you asked for: its channel shown at once, saying it's coming --
+ * the server's answer, over a slow line from a busy server, took seconds,
+ * and till then nothing showed. Its answer (or its error, a 4xx: to the
+ * channel in front) comes to it there.
+ */
+static void user_join(const char *name)
+{
+	char c[64];
+	int b;
+
+	snprintf(c, sizeof(c), "%s%s", is_chan(name) ? "" : "#", name);
+	send_line("JOIN %s", c);
+	b = open_buf(c);
+	if (b <= 0)
+		return;
+	if (!bufs[b].names_done)
+		add(b, "-- Joining %s...", c);
+	if (fv && !shown_anywhere(b))
+		switch_to(fv, b);
+}
+
 static void list_search(void)
 {
 	char q[44];
@@ -1604,8 +1626,8 @@ static void list_search(void)
 	memcpy(q, lq, lqn);
 	q[lqn] = 0;
 	if (is_chan(q) && !strchr(q, '*')) {
-		send_line("JOIN %s", q);
 		list_close();
+		user_join(q);
 		return;
 	}
 	nlres = ltop = 0;
@@ -2738,7 +2760,7 @@ static void command(struct view *v, char *s)
 		arg++;
 	if (!strcasecmp(s, "join") || !strcasecmp(s, "j")) {
 		if (*arg)
-			send_line("JOIN %s%s", is_chan(arg) ? "" : "#", arg);
+			user_join(arg);
 		else
 			list_open();
 	} else if (!strcasecmp(s, "part") || !strcasecmp(s, "leave")) {
@@ -2907,8 +2929,13 @@ static void list_click(int x, int y)
 	}
 	if (y < LY0 || y >= LY0 + lnrows * FH || i >= nlres)
 		return;
-	send_line("JOIN %s", lres[i].name);
-	list_close();
+	{
+		char n[64];
+
+		snprintf(n, sizeof(n), "%s", lres[i].name);	/* (list_close: its list gone) */
+		list_close();
+		user_join(n);
+	}
 }
 
 static void paste(struct view *v)

@@ -93,7 +93,8 @@ struct sf {
 /* where each frame's made bytes are (in words from the pool's start, + 1;
  * 0 not made), and its copies shifted right 2, 4, 6 (a byte more a row,
  * in the shifted pool) -- kept small: the Lisa's memory */
-static unsigned short sfo[QA_NFRAMES][2][4];
+static unsigned short (*sfo)[2][4];	/* ([QA_NFRAMES], allocated: in the program's data
+					 * it took its block past 32 KB) */
 /*
  * Their bytes: from one pool, taken once (a malloc each, on a machine
  * without an MMU, was a page each from the kernel -- they ran out, and
@@ -108,7 +109,7 @@ static long pool_used;
 
 static void sf_flush(void)
 {
-	memset(sfo, 0, sizeof(sfo));
+	memset(sfo, 0, QA_NFRAMES * sizeof(*sfo));
 	pool_used = spool_used = 0;
 }
 
@@ -816,11 +817,12 @@ static int ty_px(int y)
  * Only a tile whose frames stay in its square; a torch, a door, drawn.
  */
 #define NTC	48
-static struct {
+static struct tcache {
 	short n;			/* (the frame + 1; 0, none) */
 	unsigned char flip, fl;		/* (flipped; the floor under it) */
 	unsigned char b[4 * 32];
-} tc[NTC];
+} *tc;					/* (NTC of them, allocated: in the program's data
+					 * they took its block past 32 KB) */
 static int ntc;
 
 static int tc_fits(int n, int flip)	/* (a frame within its tile) */
@@ -1187,6 +1189,33 @@ static void shoot(int f, long x, long y, int vx, int vy, int from_hero)
 	}
 }
 
+/* an effect (K_FX): frames f0 on, n of them, each rate steps, at x, y
+ * (SUBs: the tile it's drawn round); gone after the last */
+static void effect(int f0, int n, int rate, long x, long y, int flip)
+{
+	struct ent *e = spawn(K_FX, f0, x, y);
+
+	if (e)
+		e->hp = n, e->state = rate, e->dir = flip ? D_LEFT : D_RIGHT;
+}
+
+/* a weapon met what doesn't break, at x, y (SUBs: the point), going dir:
+ * its spark there, the bits thrown back */
+static void spark(long x, long y, int dir)
+{
+	effect(dir == D_UP ? F_HITU0 : dir == D_DOWN ? F_HITD0 : F_HITH0, 4, 3,
+	       x - 8 * SUB, y - 8 * SUB, dir == D_LEFT);
+}
+
+/* a pot (or jar) broken: it bursts, and may leave something */
+static void break_pot(int tx, int ty)
+{
+	R->t[ty][tx] = T_FLOOR;
+	draw_tile(tx, ty, 0);
+	effect(F_BURST0, 5, 4, tx * 16 * SUB, ty * 16 * SUB, 0);
+	drop(tx * 16 * SUB, ty * 16 * SUB);
+}
+
 static void enter_room(int from);
 
 /* ---- the step: the hero, then the rest ---- */
@@ -1230,14 +1259,40 @@ static void hero_step(void)
 				    hits_box(e, hx + x0 * SUB, hy + y0 * SUB, (x1 - x0) * SUB, (y1 - y0) * SUB))
 					hit_monster(e, 1, hdir);
 			}
-			{	/* (a pot it meets: broken) */
-				int tx = (ax + 8 * SUB) / (16 * SUB), ty = (ay + 10 * SUB) / (16 * SUB);
+			{	/* (the pots it meets: broken -- every one under its reach,
+				 * as the creatures; once only the square ahead, and one
+				 * the blade was seen to cross, beside it, stayed) */
+				long px0 = hx / SUB + x0 + 2, py0 = hy / SUB + y0 + 2;	/* (its reach, less the 2 round it) */
+				long px1 = hx / SUB + x1 - 2, py1 = hy / SUB + y1 - 2;
+				int tx, ty, hit = 0;
 
-				if (tx > 0 && ty > 0 && tx < RW - 1 && ty < RH - 1 && R->t[ty][tx] == T_POT) {
-					R->t[ty][tx] = T_FLOOR;
-					draw_tile(tx, ty, 0);
+				(void)ax, (void)ay;
+				for (ty = py0 / 16; ty <= (py1 - 1) / 16; ty++)
+					for (tx = px0 / 16; tx <= (px1 - 1) / 16; tx++)
+						if (tx > 0 && ty > 0 && tx < RW - 1 && ty < RH - 1 && R->t[ty][tx] == T_POT) {
+							break_pot(tx, ty);
+							hit = 1;
+						}
+				if (hit)
 					sfx(800, 300, 60);
-					drop(tx * 16 * SUB, ty * 16 * SUB);
+				/* (as it comes out: the first thing ahead it can't
+				 * break, if it reaches one -- a wall, a rock: a spark
+				 * there, a clink) */
+				if (atk_t == 8 && !hit) {
+					long cx = hx / SUB + 8, cy = hy / SUB + 8;
+					int d;
+
+					for (d = 6; d <= 20; d += 2) {
+						long px = cx + ddx[hdir] * d, py = cy + ddy[hdir] * d;
+						int t = R->t[py / 16][px / 16];
+
+						if (solid_t(t) && t != T_POT) {
+							px -= ddx[hdir] * 2, py -= ddy[hdir] * 2;
+							spark(px * SUB, py * SUB, hdir);
+							sfx(1400, 900, 30);
+							break;
+						}
+					}
 				}
 			}
 		}
@@ -1551,8 +1606,23 @@ static void shot_step(struct ent *e)
 	int i;
 
 	e->t++;
-	if (blocked(nx + 6 * SUB, ny + 6 * SUB, nx + 10 * SUB, ny + 10 * SUB, 0) || e->t > 200) {
+	if (e->t > 200) {
 		e->kind = K_NONE;
+		return;
+	}
+	if (blocked(nx + 6 * SUB, ny + 6 * SUB, nx + 10 * SUB, ny + 10 * SUB, 0)) {
+		/* (what it met: its point, ahead of its middle) */
+		long px = nx / SUB + 8 + ddx[e->dir] * 2, py = ny / SUB + 8 + ddy[e->dir] * 2;
+		int tx = px / 16, ty = py / 16;
+
+		e->kind = K_NONE;
+		if (px < 0 || py < 0)
+			return;
+		if (e->state && tx > 0 && ty > 0 && tx < RW - 1 && ty < RH - 1 && R->t[ty][tx] == T_POT) {
+			break_pot(tx, ty);	/* (the hero's arrow: a pot breaks) */
+			sfx(800, 300, 60);
+		} else
+			spark((e->x / SUB + 8 + ddx[e->dir] * 4) * SUB, (e->y / SUB + 8 + ddy[e->dir] * 4) * SUB, e->dir);
 		return;
 	}
 	e->x = nx, e->y = ny;
@@ -1608,7 +1678,9 @@ static void step(void)
 		struct ent *e = &ent[i];
 
 		e->t += e->kind == K_ITEM || e->kind == K_FX;
-		if (e->kind == K_MON)
+		if (e->kind == K_FX && e->t >= e->hp * e->state)
+			e->kind = K_NONE;	/* (its last frame shown: gone) */
+		else if (e->kind == K_MON)
 			monster_step(e);
 		else if (e->kind == K_SHOT)
 			shot_step(e);
@@ -1641,6 +1713,9 @@ static void warm_room(void)
 		warm(F_HWALKA0, F_HBACK - F_HWALKA0 + 1, 0);
 		warm(F_HFRONT, 2, 1);
 		warm(F_PUFF0, 3, 0);
+		warm(F_BURST0, 5, 0);
+		warm(F_HITH0, 4, 1);
+		warm(F_HITU0, 8, 0);
 		warm(F_SWL0, 20, 0);
 		warm(F_KEY0, F_GEM3 - F_KEY0 + 1, 0);
 		warm(F_FLOOR, 1, 0);
@@ -1753,12 +1828,18 @@ static void look_of(struct ent *e, int *f, int *flip, int *how)
 		}
 		return;
 	case K_SHOT:
-		if (e->sub == F_ARROWH) {
-			*f = F_ARROWH;
-			*flip = e->vx < 0;
+		if (e->sub == F_ARROWH) {	/* (pointed the way it goes: across,
+						 * flipped for left; down, up its own) */
+			*f = e->dir == D_DOWN ? F_ARROWD : e->dir == D_UP ? F_ARROWU : F_ARROWH;
+			*flip = e->dir == D_LEFT;
 			return;
 		}
 		*f = e->sub + ((e->t >> 2) & (e->sub == F_FIRE0 ? 1 : 3));
+		return;
+	case K_FX:
+		a = e->t / e->state;
+		*f = e->sub + (a < e->hp ? a : e->hp - 1);
+		*flip = e->dir == D_LEFT;
 		return;
 	case K_ITEM:
 		a = (e->t >> 3) & 3;
@@ -2171,7 +2252,7 @@ int main(void)
 	long last, t;
 	int r, paused = 0;
 
-	if (nug_init() < 0)
+	if (nug_init() < 0 || !(tc = calloc(NTC, sizeof(*tc))) || !(sfo = calloc(QA_NFRAMES, sizeof(*sfo))))
 		return 1;
 	nug_about("Legend of Moof\nRescue Moof, the famous dog wizard, from Dark Lord\n"
 		  "Klank and the Minions of Eep.\n"

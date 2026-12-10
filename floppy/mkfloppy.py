@@ -47,6 +47,9 @@ D2_MAGIC = b'MacPlusLinuxDsk2'
 D2_HDR_SIZE = 512
 S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID, S2_FLAGS = 28, 32, 36, 40   # layout.h
 S2_RAW = 1
+S2_ALT = 2                     # layout.h: a hard disk's second system (DOOM)
+ALT_MAGIC = b'MacPlusLinuxDOOM'
+ALT_HDR_SIZE = 512
 RAW_MAX = 0x3A0000 - 0x40000   # layout.h: HEAP_ADDR - COMP_FLOOR
 
 
@@ -84,6 +87,9 @@ def add_apps(vol, src):
     return total
 
 
+ALT = None                     # (--alt: (file name, its data), on the volume too)
+
+
 def hfs(name, data):
     vol = machfs.Volume()
     vol.name = VOLNAME or name
@@ -92,6 +98,11 @@ def hfs(name, data):
     f.type, f.creator = b'BINA', b'????'
     f.data = data
     vol[name] = f
+    if ALT:
+        g = machfs.File()
+        g.type, g.creator = b'BINA', b'????'
+        g.data = ALT[1]
+        vol[ALT[0]] = g
     if APPS:
         add_apps(vol, APPS)
     return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
@@ -156,6 +167,8 @@ def main():
     ap.add_argument('--size', type=int, help='disk size in bytes (a hard disk image); 800K if not given')
     ap.add_argument('--apps', help='a folder with Applications and Games to put on the disk too')
     ap.add_argument('--volname', help="the volume's name (else Linux)")
+    ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
+                    'mkimage.sh\'s): after a flag block, booted once when that\'s armed')
     a = ap.parse_args()
     global APPS, VOLNAME
     APPS, VOLNAME = a.apps, a.volname
@@ -190,6 +203,12 @@ def main():
         assert len(raw) <= RAW_MAX, '%s unpacked is %d bytes, more than %d' % (name, len(raw), RAW_MAX)
         streams = [(name, kind, raw)]
         struct.pack_into('>I', stage2, S2_FLAGS, S2_RAW)
+        if a.alt:
+            global ALT
+            alt_name, alt_path = a.alt.split(',', 1)
+            alt_raw = open(alt_path, 'rb').read()
+            assert len(alt_raw) <= RAW_MAX, '%s unpacked is %d bytes, more than %d' % (alt_name, len(alt_raw), RAW_MAX)
+            ALT = (alt_name, ALT_MAGIC + struct.pack('>I', 0) + bytes(ALT_HDR_SIZE - 20) + alt_raw)
 
     n1 = capacity('Linux') - STAGE2_SIZE
     if a.split:
@@ -234,6 +253,17 @@ def main():
 
     data1 = bytes(stage2) + part1
     disk, data_off = volume('Linux', data1)
+    if ALT:
+        # (the second system: where its flag block is, and its length -- in
+        # the header, which is on the disk already: written again there)
+        alt_off = disk.find(ALT[1][:1024])		# (not the magic alone: stage 2 has it too)
+        assert alt_off > 0 and alt_off % 512 == 0, 'the second system not found, or not block aligned'
+        assert disk[alt_off:alt_off + len(ALT[1])] == ALT[1], 'the second system is not contiguous on disk'
+        struct.pack_into('>II', stage2, S2_PART2_OFF, alt_off, len(ALT[1]) - ALT_HDR_SIZE)
+        struct.pack_into('>I', stage2, S2_FLAGS, S2_RAW | S2_ALT)
+        disk[data_off:data_off + STAGE2_SIZE] = stage2
+        print('the second system, %s: %d bytes at disk offset 0x%x (its flag block)'
+              % (ALT[0], len(ALT[1]) - ALT_HDR_SIZE, alt_off))
 
     code = bytearray(open(a.boot, 'rb').read())
     # boot code starts with: bra.s over two longs, the payload offset and length

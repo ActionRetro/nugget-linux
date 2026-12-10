@@ -13,6 +13,19 @@
 #include "nugapp.h"
 #include "nugproto.h"
 
+/*
+ * malloc's sysconf (an app's that uses malloc): it asks for the page size
+ * and nothing else, but uClibc's sysconf brings opendir, its config file's
+ * parser and with it stdio -- 7 KB of the program for one number. Here,
+ * that number; libc's never linked. (A program of its own that needs
+ * more than the page size: not one built with this.)
+ */
+long sysconf(int name)
+{
+	return name == _SC_PAGESIZE ? 4096 : -1;
+}
+long __GI_sysconf(int name) __attribute__((alias("sysconf")));
+
 int nug_screen_w, nug_screen_h;
 
 /* (a page of their own, taken by nug_init, not bss: the desktop's own
@@ -1269,6 +1282,14 @@ static void wait_done(int code)
 		}
 		nin += n;
 	}
+}
+
+void nug_restart(int into)
+{
+	short f[1] = { into };
+
+	msg(NP_RESTART, 0, f, 1, NULL, 0);
+	nug_show();
 }
 
 void nug_room(void)
