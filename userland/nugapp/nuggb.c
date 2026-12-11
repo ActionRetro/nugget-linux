@@ -631,8 +631,8 @@ static void shown_name(char *t, const char *rom)
 enum { V_X1, V_X2, V_FULL };
 static int vmode = V_X1;			/* (View: the window's 1x, 2x, full screen) */
 static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) */
-static int rate;				/* (or, not 0: drawn this many times a second, by the
-					 * clock -- however far behind) */
+static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
+					 * clock -- however far behind: 2, the start's) */
 static int settings_changed;
 #define SETTINGS	"@0:ROMs:GB Emu Settings"
 #define SETTMP		"/tmp/gbset"
@@ -652,8 +652,7 @@ static void settings_load(void)
 	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6 ||
 					  atoi(p + 5) == 12))
 		skipn = atoi(p + 5);
-	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 5 ||
-					  atoi(p + 5) == 10))
+	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 5))
 		rate = atoi(p + 5);
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
@@ -697,7 +696,7 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE10, M_RATE5, M_RATE2, M_RATE1 };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE5, M_RATE2, M_RATE1 };
 
 static void menus(void)
 {
@@ -719,7 +718,6 @@ static void menus(void)
 	nug_item(m, "Draw 1 Frame in 6", M_SKIP6, 0);
 	nug_item(m, "Draw 1 Frame in 12", M_SKIP12, 0);
 	nug_item(m, "-", 0, 0);
-	nug_item(m, "Draw 10 Times a Second", M_RATE10, 0);
 	nug_item(m, "Draw 5 Times a Second", M_RATE5, 0);
 	nug_item(m, "Draw 2 Times a Second", M_RATE2, 0);
 	nug_item(m, "Draw 1 Time a Second", M_RATE1, 0);
@@ -736,7 +734,6 @@ static void menu_marks(void)
 	nug_item_check(M_SKIP3, !rate && skipn == 3);
 	nug_item_check(M_SKIP6, !rate && skipn == 6);
 	nug_item_check(M_SKIP12, !rate && skipn == 12);
-	nug_item_check(M_RATE10, rate == 10);
 	nug_item_check(M_RATE5, rate == 5);
 	nug_item_check(M_RATE2, rate == 2);
 	nug_item_check(M_RATE1, rate == 1);
@@ -1504,8 +1501,8 @@ static void command(int id)
 		settings_changed = 1;
 		menu_marks();
 		break;
-	case M_RATE10: case M_RATE5: case M_RATE2: case M_RATE1:
-		rate = id == M_RATE10 ? 10 : id == M_RATE5 ? 5 : id == M_RATE2 ? 2 : 1;
+	case M_RATE5: case M_RATE2: case M_RATE1:
+		rate = id == M_RATE5 ? 5 : id == M_RATE2 ? 2 : 1;
 		settings_changed = 1;
 		menu_marks();
 		break;
@@ -1629,9 +1626,9 @@ int main(void)
 		 "full screen (Command-F; Option-~ or Escape: back).\n"
 		 "Draw 1 Frame in 2, 3, 6 or 12: when the game can't\n"
 		 "keep up, fewer frames drawn -- choppier, but the game\n"
-		 "runs faster.  Draw 10, 5, 2 or 1 Times a Second: by\n"
-		 "the clock instead -- as smooth as you choose, however\n"
-		 "slow the game.\n\n"
+		 "runs faster.  Draw 5, 2 or 1 Times a Second (2 to\n"
+		 "start): by the clock instead -- as smooth as you\n"
+		 "choose, however slow the game.\n\n"
 		 "A game's save is kept beside it: NAME.sav, written when\n"
 		 "you leave the game.");
 	menus();
