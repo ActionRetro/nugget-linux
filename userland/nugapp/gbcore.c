@@ -801,15 +801,16 @@ static void mark_row(gb_t *g, int map, int r)
 			mark_line(g, IO(R_WY) + r * 8 + k);
 }
 
-/* (tile t changed -- the first time since the last frame drawn began:
- * each visible map row with it in, each sprite of it) */
-static void mark_tile(gb_t *g, int t)
+/* (each visible row's tiles: tmask, the background's [0] and the window's
+ * [1] -- a tile number, the rows of its map it's in) */
+static void tmask_make(gb_t *g)
 {
 	uint8_t lcdc = IO(R_LCDC);
-	int k, i;
+	int k, r, i;
 
-	for (k = 0; k < 2; k++) {		/* (the background, the window) */
-		int map, r0, nr, c0, r;
+	memset(g->tmask, 0, sizeof(g->tmask));
+	for (k = 0; k < 2; k++) {
+		int map, r0, nr, c0;
 
 		if (!k) {
 			if (!(lcdc & 0x01))
@@ -822,21 +823,51 @@ static void mark_tile(gb_t *g, int t)
 			map = lcdc & 0x40 ? 1 : 0;
 			r0 = 0, nr = (GB_H - IO(R_WY) + 7) >> 3, c0 = 0;
 		}
-		/* (the tile's number in this map, as LCDC has the tiles) */
-		if (lcdc & 0x10 ? t >= 256 : t < 128)
-			continue;
-		{
-			uint8_t n = lcdc & 0x10 ? t : (uint8_t)(t - 256);
+		for (r = r0; r < r0 + nr; r++) {
+			const uint8_t *e = g->vram + 0x1800 + map * 0x400 + (r & 31) * 32;
+			uint32_t bit = 1UL << (r & 31);
 
-			for (r = r0; r < r0 + nr; r++) {
-				const uint8_t *e = g->vram + 0x1800 + map * 0x400 + (r & 31) * 32;
+			for (i = 0; i < 21; i++)
+				g->tmask[k][e[(c0 + i) & 31]] |= bit;
+		}
+	}
+	g->tmask_gen = g->gen + 1;
+}
 
-				for (i = 0; i < 21; i++)
-					if (e[(c0 + i) & 31] == n) {
-						mark_row(g, map, r & 31);
-						break;
-					}
-			}
+/* (a map entry written, v: its row noted for that tile -- the one it held,
+ * still noted too: drawn again, needlessly, at worst) */
+static void tmask_add(gb_t *g, int map, int r, uint8_t v)
+{
+	uint8_t lcdc = IO(R_LCDC);
+
+	if (g->tmask_gen != g->gen + 1)
+		return;
+	if ((lcdc & 0x08 ? 1 : 0) == map)
+		g->tmask[0][v] |= 1UL << r;
+	if ((lcdc & 0x40 ? 1 : 0) == map)
+		g->tmask[1][v] |= 1UL << r;
+}
+
+/* (tile t changed -- the first time since the last frame drawn began:
+ * each visible map row with it in, each sprite of it) */
+static void mark_tile(gb_t *g, int t)
+{
+	uint8_t lcdc = IO(R_LCDC);
+	int k, i;
+
+	if (g->tmask_gen != g->gen + 1)
+		tmask_make(g);
+	/* (the tile's number in the maps, as LCDC has the tiles) */
+	if (!(lcdc & 0x10 ? t >= 256 : t < 128)) {
+		uint8_t n = lcdc & 0x10 ? t : (uint8_t)(t - 256);
+
+		for (k = 0; k < 2; k++) {
+			uint32_t m = g->tmask[k][n];
+			int map = k ? (lcdc & 0x40 ? 1 : 0) : (lcdc & 0x08 ? 1 : 0), r;
+
+			for (r = 0; m; r++, m >>= 1)
+				if (m & 1)
+					mark_row(g, map, r);
 		}
 	}
 	if ((lcdc & 0x02) && t < 256) {		/* (sprites: tiles 0-255) */
@@ -1066,8 +1097,10 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			/* (which tile, or which map row: the lines showing it drawn
 			 * again -- not all of them) */
 			if (g->scr) {
-				if (o >= 0x1800)
+				if (o >= 0x1800) {
 					mark_row(g, (o - 0x1800) >> 10, ((o - 0x1800) >> 5) & 31);
+					tmask_add(g, (o - 0x1800) >> 10, ((o - 0x1800) >> 5) & 31, v);
+				}
 				else if (!g->tseen[o >> 4]) {
 					g->tseen[o >> 4] = 1;
 					mark_tile(g, o >> 4);

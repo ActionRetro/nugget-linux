@@ -727,18 +727,23 @@ static void show(void)
 		return;
 	}
 	if (!((long)s & 1) && !(stride & 1)) {	/* (longs, as both are even) */
-		for (y = 0; y < vh; y++) {
-			uint32_t *d = (uint32_t *)(s + y * stride);
-			const uint32_t *b = (const uint32_t *)(vbuf + y * n);
+		const uint32_t *b = (const uint32_t *)vbuf;
+
+		for (y = 0; y < vh; y++, s += stride) {	/* (a row on: no multiply) */
+			uint32_t *d = (uint32_t *)s;
 
 			for (i = 0; i < n / 4; i++)
-				d[i] = b[i];
+				d[i] = *b++;
 		}
 		return;
 	}
-	for (y = 0; y < vh; y++)
-		for (i = 0; i < n; i++)
-			s[y * stride + i] = vbuf[y * n + i];
+	{
+		const unsigned char *b = vbuf;
+
+		for (y = 0; y < vh; y++, s += stride)
+			for (i = 0; i < n; i++)
+				s[i] = *b++;
+	}
 }
 
 /* (no game in it: white, and what to do -- lines short enough for the

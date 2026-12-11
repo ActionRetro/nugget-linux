@@ -163,6 +163,11 @@ struct gb {
 	 * looked for since the last frame drawn began) */
 	uint8_t ldirty_next[GB_H];
 	uint8_t tseen[384];
+	/* (which rows show each tile number: the background's, the window's --
+	 * made when first wanted after gen changed, added to as the maps are
+	 * written; tmask_gen the gen it was made for, +1) */
+	uint32_t tmask[2][256];
+	uint32_t tmask_gen;
 	int spr_ok;				/* (those lists as OAM and LCDC have them) */
 
 	/* the joypad, serial (a test ROM's output) */
