@@ -340,6 +340,7 @@ static unsigned char *slot[NSLOT], *bank0;
 static short slot_bank[NSLOT];
 static unsigned long slot_used[NSLOT], use_clock;
 static int nslot, bank_misses;
+static unsigned long bank_vbls;		/* (a test's: blanks spent reading banks) */
 
 static signed char slot_of[512];		/* (each bank's slot, or -1: slot_reset) */
 
@@ -366,8 +367,13 @@ static const uint8_t *bank_get(void *ctx, int n)
 	bank_misses++;
 	if (slot_bank[k] >= 0)
 		slot_of[slot_bank[k]] = -1;
-	if (!read_part((long)n * 0x4000, 0x4000, slot[k]))
-		memset(slot[k], 0xff, 0x4000);
+	{
+		unsigned long v0 = vbl_count();
+
+		if (!read_part((long)n * 0x4000, 0x4000, slot[k]))
+			memset(slot[k], 0xff, 0x4000);
+		bank_vbls += vbl_count() - v0;
+	}
 	slot_bank[k] = n;
 	slot_of[n] = k;
 	slot_used[k] = ++use_clock;
@@ -1047,6 +1053,28 @@ static void game_frame(void)
 			;
 		else		/* (in the window: the desktop's time meanwhile) */
 			ioctl(fbfd, MACPLUSFB_WAITVBL, vbl_count());
+	if (test) {			/* (a test's benchmark: frames 600 to 2400, the same each
+					 * run -- the keys by frame -- timed in blanks) */
+		static unsigned long b0, bv0;
+		static long bm0, bb0, bf0;
+		long made, fl, used;
+
+		gb_jit_stats(g, &made, &fl, &used);
+		if (frames == 600) {
+			b0 = vbl_count(), bv0 = bank_vbls, bm0 = bank_misses, bb0 = made, bf0 = fl;
+		}
+		if (frames == 2400) {
+			char m[160], *p = m;
+
+			p = num(cat(p, "gbbench 1800 frames "), (long)(vbl_count() - b0));
+			p = num(cat(p, " blanks; banks read "), bank_misses - bm0);
+			p = num(cat(p, " in "), (long)(bank_vbls - bv0));
+			p = num(cat(p, " blanks; blocks made "), made - bb0);
+			p = num(cat(p, ", code thrown away "), fl - bf0);
+			cat(p, " times\n");
+			say(m);
+		}
+	}
 	if (test && vbl_count() - fps_at >= 120) {	/* (every 2 s: the frames a second) */
 		char b[120], *p = b;
 		long f10 = fps_frames * 6015 / ((long)(vbl_count() - fps_at) * 10), made, fl, used;

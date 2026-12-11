@@ -657,6 +657,18 @@ static void alu8(int k, op_t s)
 		nh_set(k == 4 ? 0x20 : 0);
 		return;
 	}
+	if (!nh_live && (k == 0 || k == 2)) {	/* ADD, SUB: from where it is */
+		alu(k ? SUB : ADD, 0, s, 4);
+		if (zc_live)
+			sr_to(6);
+		return;
+	}
+	if (!nh_live && k == 7) {		/* CP: A, less it, into d2 */
+		mov(0, DR(4), DR(2));
+		alu(SUB, 0, s, 2);
+		sr_to(6);
+		return;
+	}
 	if (s.ea != 1)
 		mov(0, s, DR(1));
 	if (k == 5) {				/* XOR */
@@ -717,6 +729,21 @@ static void incdec8(int r, int dec)
 			wr_hl();
 		} else
 			addq(dec, 1, 0, R(r));
+		return;
+	}
+	if (!nh_live) {			/* (Z wanted, N and H not: Z as it comes, C kept) */
+		if (r == 6) {
+			rd_hl();
+			addq(dec, 1, 0, DR(5));
+			w16(0x57c3);			/* seq d3 */
+			wr_hl();
+		} else {
+			addq(dec, 1, 0, R(r));
+			w16(0x57c3);			/* seq d3 */
+		}
+		imm(ANDI, 0, 0x11, DR(6));
+		imm(ANDI, 0, 0x04, DR(3));
+		alu(OR, 0, DR(3), 6);
 		return;
 	}
 	if (r == 6) {
@@ -841,31 +868,41 @@ static uint8_t *cc_skip(int cc)
  * no; the block's end (a jump, a call, a return), no (as good as never:
  * DAA follows its ADD or SUB, there and then).
  */
+/* (one instruction, as nh_needed has it: 1 it reads N and H -- wanted;
+ * 0 it sets both first, or ends the block -- not; -1 neither: on) */
+static int nh_step(gb_t *g, uint16_t pc, uint8_t op)
+{
+	if (op == 0x27 || op == 0xf5)			/* DAA, PUSH AF */
+		return 1;
+	if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6) ||
+	    (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) ||	/* INC r, DEC r */
+	    (op < 0x40 && (op & 0x0f) == 0x09) ||		/* ADD HL, rr */
+	    op == 0x07 || op == 0x0f || op == 0x17 || op == 0x1f ||
+	    op == 0x2f || op == 0x37 || op == 0x3f || op == 0xf1 || op == 0xe8 || op == 0xf8)
+		return 0;
+	if (op == 0xcb)
+		return (gb_rd(g, pc + 1) & 0xc0) >= 0x80;	/* (RES, SET: not theirs) */
+	switch (op) {				/* (the block's end) */
+	case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
+	case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
+	case 0xd0: case 0xd2: case 0xd4: case 0xd7: case 0xd8: case 0xd9: case 0xda: case 0xdc:
+	case 0xdf: case 0xe7: case 0xe9: case 0xef: case 0xf7: case 0xff: case 0x76: case 0xfb:
+	case 0x10:
+		return 0;
+	}
+	return -1;
+}
+
 static int nh_needed(gb_t *g, uint16_t pc)
 {
 	int n;
 
 	for (n = 0; n < MAXBLOCK; n++) {
 		uint8_t op = gb_rd(g, pc);
+		int r = nh_step(g, pc, op);
 
-		if (op == 0x27 || op == 0xf5)			/* DAA, PUSH AF */
-			return 1;
-		if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6) ||
-		    (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) ||	/* INC r, DEC r */
-		    (op < 0x40 && (op & 0x0f) == 0x09) ||		/* ADD HL, rr */
-		    op == 0x07 || op == 0x0f || op == 0x17 || op == 0x1f ||
-		    op == 0x2f || op == 0x37 || op == 0x3f || op == 0xf1 || op == 0xe8 || op == 0xf8)
-			return 0;
-		if (op == 0xcb)
-			return (gb_rd(g, pc + 1) & 0xc0) >= 0x80;	/* (RES, SET: not theirs) */
-		switch (op) {				/* (the block's end) */
-		case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
-		case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
-		case 0xd0: case 0xd2: case 0xd4: case 0xd7: case 0xd8: case 0xd9: case 0xda: case 0xdc:
-		case 0xdf: case 0xe7: case 0xe9: case 0xef: case 0xf7: case 0xff: case 0x76: case 0xfb:
-		case 0x10:
-			return 0;
-		}
+		if (r >= 0)
+			return r;
 		pc += len_of(op);
 	}
 	return 1;
@@ -945,50 +982,64 @@ static int poll_loop(gb_t *g, uint16_t pc0, int *line)
  * (a jump, a call, a return, C's): whatever's not been set, wanted (the
  * next block may read it).
  */
+/* (one instruction, as zc_needed has it: the flags it reads, *rd, and
+ * sets, *wr -- 1 Z, 2 C; 1 back if it ends the block, or reads them all) */
+static int zc_step(gb_t *g, uint16_t pc, uint8_t op, unsigned *rdp, unsigned *wrp)
+{
+	unsigned rd = 0, wr = 0;
+
+	if (op == 0xcb) {
+		uint8_t b = gb_rd(g, pc + 1);
+
+		if (b < 0x40)		/* rotates, shifts: RL, RR read C */
+			rd = (b & 0xf0) == 0x10 ? 2 : 0, wr = 3;
+		else if (b < 0x80)	/* BIT: Z */
+			wr = 1;
+	} else if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6)) {
+		int k = (op >> 3) & 7;	/* ALU: ADC, SBC read C */
+
+		rd = k == 1 || k == 3 ? 2 : 0, wr = 3;
+	} else if (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5) && op != 0x34 && op != 0x35)
+		wr = 1;			/* INC r, DEC r: Z (C kept) */
+	else if (op == 0x34 || op == 0x35)
+		wr = 1;
+	else if (op == 0x07 || op == 0x0f)
+		wr = 3;
+	else if (op == 0x17 || op == 0x1f)
+		rd = 2, wr = 3;
+	else if (op < 0x40 && (op & 0x0f) == 0x09)	/* ADD HL, rr: C */
+		wr = 2;
+	else if (op == 0x37)
+		wr = 2;
+	else if (op == 0x3f)
+		rd = 2, wr = 2;
+	else if (op == 0xe8 || op == 0xf8)
+		wr = 3;
+	else if (op == 0xf1)
+		wr = 3;
+	else if (op == 0x2f || (op >= 0x40 && op < 0x80 && op != 0x76) || op == 0x00 ||
+		 (op < 0x40 && ((op & 7) == 1 || (op & 7) == 2 || (op & 7) == 3 || (op & 7) == 6)) ||
+		 op == 0xe0 || op == 0xf0 || op == 0xe2 || op == 0xf2 || op == 0xea || op == 0xfa ||
+		 op == 0xf9 || op == 0xf3 || ((op & 0xcf) == 0xc1 && op != 0xf1) || ((op & 0xcf) == 0xc5 && op != 0xf5) ||
+		 op == 0x08)
+		;			/* (neither: loads, stores, INC rr...) */
+	else
+		return 1;	/* (the block's end, or one that reads all) */
+	*rdp = rd, *wrp = wr;
+	return 0;
+}
+
 static int zc_needed(gb_t *g, uint16_t pc)
 {
-	int n, want = 0, set = 0;
+	int n;
+	unsigned want = 0, set = 0;
 
 	for (n = 0; n < MAXBLOCK && set != 3; n++) {
-		uint8_t op = gb_rd(g, pc), rd = 0, wr = 0;
+		uint8_t op = gb_rd(g, pc);
+		unsigned rd, wr;
 
-		if (op == 0xcb) {
-			uint8_t b = gb_rd(g, pc + 1);
-
-			if (b < 0x40)		/* rotates, shifts: RL, RR read C */
-				rd = (b & 0xf0) == 0x10 ? 2 : 0, wr = 3;
-			else if (b < 0x80)	/* BIT: Z */
-				wr = 1;
-		} else if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6)) {
-			int k = (op >> 3) & 7;	/* ALU: ADC, SBC read C */
-
-			rd = k == 1 || k == 3 ? 2 : 0, wr = 3;
-		} else if (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5) && op != 0x34 && op != 0x35)
-			wr = 1;			/* INC r, DEC r: Z (C kept) */
-		else if (op == 0x34 || op == 0x35)
-			wr = 1;
-		else if (op == 0x07 || op == 0x0f)
-			wr = 3;
-		else if (op == 0x17 || op == 0x1f)
-			rd = 2, wr = 3;
-		else if (op < 0x40 && (op & 0x0f) == 0x09)	/* ADD HL, rr: C */
-			wr = 2;
-		else if (op == 0x37)
-			wr = 2;
-		else if (op == 0x3f)
-			rd = 2, wr = 2;
-		else if (op == 0xe8 || op == 0xf8)
-			wr = 3;
-		else if (op == 0xf1)
-			wr = 3;
-		else if (op == 0x2f || (op >= 0x40 && op < 0x80 && op != 0x76) || op == 0x00 ||
-			 (op < 0x40 && ((op & 7) == 1 || (op & 7) == 2 || (op & 7) == 3 || (op & 7) == 6)) ||
-			 op == 0xe0 || op == 0xf0 || op == 0xe2 || op == 0xf2 || op == 0xea || op == 0xfa ||
-			 op == 0xf9 || op == 0xf3 || ((op & 0xcf) == 0xc1 && op != 0xf1) || ((op & 0xcf) == 0xc5 && op != 0xf5) ||
-			 op == 0x08)
-			;			/* (neither: loads, stores, INC rr...) */
-		else
-			return want | (3 & ~set);	/* (the block's end, or one that reads all) */
+		if (zc_step(g, pc, op, &rd, &wr))
+			return want | (3 & ~set);
 		want |= rd & ~set;
 		set |= wr;
 		pc += len_of(op);
@@ -1044,7 +1095,8 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 	struct jit *j = g->jit;
 	uint8_t *start;
 	uint16_t pc = pc0;
-	int n, poll, poll_line;
+	int n, poll, poll_line, nd;
+	uint8_t nhL[MAXBLOCK], zcL[MAXBLOCK];
 
 	if (cp + ROOM > j->end) {
 		if (j->cur + 1 < j->npiece) {
@@ -1072,15 +1124,48 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 	if (sp_guard) {
 		guard_at = cp;
 		w16(0x302c); w16(O_SP);			/* move.w 8(a4),d0 */
-		w16(0xb07c); w16(0);			/* cmp.w #lo,d0 */
-		w16(0x6510);				/* bcs.s fail */
-		w16(0xb07c); w16(0);			/* cmp.w #hi,d0 */
-		w16(0x640a);				/* bcc.s fail */
-		w16(0x43f9); w32(ADDR(g->wram) + 0x4000);	/* lea wram+0x4000,a1 (SP as a word: -0x4000 for C000) */
+		w16(0x0440); w16(0);			/* subi.w #lo,d0 */
+		w16(0x0c40); w16(0);			/* cmpi.w #hi-lo,d0 (unsigned: in range?) */
+		w16(0x6400); w16(0);			/* bcc.w fail (at the block's end) */
+		w16(0x43f9); w32(0);			/* lea work RAM's byte lo,a1 */
 		w16(0xd2c0);				/* adda.w d0,a1 */
-		w16(0x600a);				/* bra.s on */
-		w16(0x303c); w16(pc0);			/* fail: move.w #pc0,d0 */
-		jmp_(ADDR(gb_jit_nosp));
+	}
+	/* (each instruction's N, H and Z, C wanted after it: the block's
+	 * instructions decoded first, then looked at backward -- a scan forward
+	 * from each was the block's length squared in reads) */
+	{
+		uint16_t q = pc0, dpc[MAXBLOCK];
+		uint8_t dop[MAXBLOCK];
+		int i, nhn, zcn;
+
+		for (nd = 0; nd < MAXBLOCK; nd++) {
+			uint8_t o = gb_rd(g, q);
+			int l = len_of(o);
+			unsigned rd, wr;
+
+			if ((pc0 < 0x4000 && q + l > 0x4000) || q + l > 0x8000)
+				break;
+			dop[nd] = o, dpc[nd] = q;
+			q += l;
+			if (zc_step(g, dpc[nd], o, &rd, &wr)) {	/* (the block's end) */
+				nd++;
+				break;
+			}
+		}
+		nhn = nh_needed(g, q);		/* (after the last: as the scan has it) */
+		zcn = zc_needed(g, q);
+		for (i = nd - 1; i >= 0; i--) {
+			int r = nh_step(g, dpc[i], dop[i]);
+			unsigned rd, wr;
+
+			nhL[i] = nhn, zcL[i] = zcn;
+			if (r >= 0)
+				nhn = r;
+			if (zc_step(g, dpc[i], dop[i], &rd, &wr))
+				zcn = 3;
+			else
+				zcn = rd | (zcn & ~wr);
+		}
 	}
 	for (n = 0; ; n++) {
 		uint8_t op = gb_rd(g, pc), op0 = op, b1, b2;
@@ -1097,8 +1182,8 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 		nn = b1 | b2 << 8;
 		next = pc + len;
 		pend += gb_cyc_op[op];
-		nh_live = nh_needed(g, op == 0xcb ? pc + 2 : next);
-		zc_live = zc_needed(g, next);
+		nh_live = n < nd ? nhL[n] : nh_needed(g, next);
+		zc_live = n < nd ? zcL[n] : zc_needed(g, next);
 
 		if (op >= 0x40 && op < 0x80 && op != 0x76) {	/* LD r, r' */
 			r = (op >> 3) & 7, d = op & 7;
@@ -1446,14 +1531,23 @@ static void *translate(gb_t *g, uint16_t pc0)
 
 	if (code && guard_at) {
 		if (!sp_used) {
-			guard_at[0] = 0x60, guard_at[1] = 34;	/* bra.s past it */
+			guard_at[0] = 0x60, guard_at[1] = 22;	/* bra.s past it */
 		} else {
 			long lo = 0xc000L - sp_min, hi = 0xe000L - sp_max;
+			uint32_t a = ADDR(g->wram) + (lo - 0xc000);
+			int d;
 
 			if (lo < 0 || hi > 0xffff || lo >= hi)
-				lo = 0xffff, hi = 0;		/* (never: always made again) */
+				lo = 0, hi = 0;			/* (never: always made again) */
 			guard_at[6] = lo >> 8, guard_at[7] = lo;
-			guard_at[12] = hi >> 8, guard_at[13] = hi;
+			guard_at[10] = (hi - lo) >> 8, guard_at[11] = hi - lo;
+			guard_at[18] = a >> 24, guard_at[19] = a >> 16, guard_at[20] = a >> 8, guard_at[21] = a;
+			/* (the check failing: back, made again without -- here, after the
+			 * block) */
+			d = cp - (guard_at + 14);
+			guard_at[14] = d >> 8, guard_at[15] = d;
+			w16(0x303c); w16(pc0);		/* move.w #pc0,d0 */
+			jmp_(ADDR(gb_jit_nosp));
 		}
 	}
 	return code;

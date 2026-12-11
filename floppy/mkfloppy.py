@@ -105,7 +105,7 @@ def add_roms(vol, src):
     return total
 
 
-ALT = None                     # (--alt: (file name, its data), on the volume too)
+ALT = None                     # (--alt: (file name, its data), in Games:Doom Files too)
 
 
 def hfs(name, data):
@@ -116,13 +116,20 @@ def hfs(name, data):
     f.type, f.creator = b'BINA', b'????'
     f.data = data
     vol[name] = f
+    if APPS:
+        add_apps(vol, APPS)
     if ALT:
+        # (the second system, DOOM: in Games, a folder of its own -- stage 2
+        # finds it by where it is on the disk, written in at the end, not
+        # by its name)
         g = machfs.File()
         g.type, g.creator = b'BINA', b'????'
         g.data = ALT[1]
-        vol[ALT[0]] = g
-    if APPS:
-        add_apps(vol, APPS)
+        if 'Games' not in vol:
+            vol['Games'] = machfs.Folder()
+        d = machfs.Folder()
+        d[ALT[0]] = g
+        vol['Games']['Doom Files'] = d
     if ROMS:
         add_roms(vol, ROMS)
     return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
