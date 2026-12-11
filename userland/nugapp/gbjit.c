@@ -63,7 +63,8 @@ void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
 void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void),
-     gb_jit_rd_p(void), gb_jit_ly(void), gb_jit_stat(void), gb_jit_wr_c(void), gb_jit_wr_mbc(void);
+     gb_jit_rd_p(void), gb_jit_ly(void), gb_jit_stat(void), gb_jit_wr_c(void), gb_jit_wr_mbc(void),
+     gb_jit_ret_ic(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -628,6 +629,23 @@ static void exit_dyn(void)
 {
 	flush();
 	jmp_(ADDR(gb_jit_dispatch));
+}
+
+/*
+ * (a return's exit: where this one went last time remembered in the code
+ * -- its pc, its bank (if 4000-7FFF), its code: straight there if the same
+ * again, the time looked at as that code begins; else gbjit_s.S's ret_ic
+ * finds it, through the hash, and remembers it)
+ */
+static void exit_ret(void)
+{
+	flush();
+	w16(0x0c40); w16(0xffff);		/* cmpi.w #PC,d0 (patched) */
+	w16(0x660e);				/* bne.s: the call */
+	w16(0x0c6c); w16(0); w16(156);		/* cmpi.w #BANK,jbank(a4) (or bra.s past) */
+	w16(0x6606);				/* bne.s: the call */
+	jmp_(ADDR(gb_jit_dispatch));		/* jmp CODE (patched) */
+	jsr_(ADDR(gb_jit_ret_ic));
 }
 
 /* (a loop that only waits, going round again: its turns skipped -- k
@@ -1491,7 +1509,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 					fix(sk);
 				}
 			}
-			exit_dyn();
+			exit_ret();
 			DONE(n + 1);
 		case 0xc0: case 0xc8: case 0xd0: case 0xd8: {	/* RET cc */
 			int p = pend;
@@ -1500,7 +1518,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			pend += 12;
 			pop_word();
 			mov(1, DR(5), DR(0));
-			exit_dyn();
+			exit_ret();
 			fix(sk);
 			pend = p;
 			exit_to(next, linkable(next));

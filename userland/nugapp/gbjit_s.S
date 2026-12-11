@@ -99,6 +99,46 @@ gb_jit_dispatch:
 8:	move.b	#1,155(%a4)			/* (none yet: C makes it) */
 	bra	gb_jit_leave
 
+/*
+ * jsr'd from a return's exit (gbjit.c's exit_ret, 26 bytes to here), its
+ * compare failed: d0.w's code found (else the dispatcher's), remembered
+ * there -- the pc 24 bytes back, the bank 18 (or, below 4000, "bra.s" 20
+ * back over its compare), the code 10 -- and jumped to.
+ */
+	.globl	gb_jit_ret_ic
+gb_jit_ret_ic:
+	move.l	(%sp)+,%a6
+	cmp.w	#0x8000,%d0
+	bcc	gb_jit_dispatch
+	moveq	#0,%d1
+	move.w	%d0,%d1
+	moveq	#0,%d2
+	cmp.w	#0x4000,%d0
+	bcs.s	1f
+	move.w	156(%a4),%d2
+	swap	%d2
+	or.l	%d2,%d1
+	swap	%d2
+1:	lsl.w	#5,%d2
+	eor.w	%d0,%d2
+	and.w	#0xfff,%d2
+	lsl.w	#3,%d2
+	move.l	160(%a4),%a0
+	cmp.l	0(%a0,%d2.w),%d1
+	beq.s	2f
+	eor.w	#8,%d2
+	cmp.l	0(%a0,%d2.w),%d1
+	bne	gb_jit_dispatch			/* (none yet: there, C makes it) */
+2:	move.l	4(%a0,%d2.w),%a0
+	move.w	%d0,-24(%a6)
+	move.w	#0x0c6c,-20(%a6)
+	cmp.w	#0x4000,%d0
+	bcc.s	3f
+	move.w	#0x6004,-20(%a6)		/* (bank 0's: no bank to compare) */
+3:	move.w	156(%a4),-18(%a6)
+	move.l	%a0,-10(%a6)
+	jmp	(%a0)
+
 /* jsr'd from a block's exit, after its "move.w #pc,d0" (10 bytes in all):
  * that pc's code, if there is some -- the exit then made "jmp" to it */
 	.globl	gb_jit_link
