@@ -272,6 +272,13 @@ static int ww = ZW, wh = ZH;
  */
 static unsigned char ntw[SHADES][68], flat_lv[17][64];
 static unsigned char ntw_l[SHADES][68], ntw_r[SHADES][68];	/* (ntw's left half, its right) */
+static unsigned short ntw2[SHADES][68];	/* (ntw's bytes twice: two columns at once) */
+/*
+ * (fast: full screen, while the view turns or moves, every other column
+ * cast and drawn, each beside itself too -- the walls are most of a frame;
+ * still, each its own, as ever. moving: this frame's)
+ */
+static int fast = 1, moving;
 static unsigned char *fb2, *buf2;
 static int w2, s2;
 /*
@@ -320,6 +327,8 @@ void clear_rows(unsigned char *p, long rows, long stride, long bytes, long v);
 /* (full screen's: rows 64 apart, at fixed places) */
 void tex_col64(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
 	       long dv, long ph);
+void tex_col64w(unsigned char *p, long n, const unsigned char *t, const unsigned short *nt2, long v,
+		long dv, long ph);	/* (two columns at once, p even: the view moving) */
 void spr_col64(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
 	       long dv, long ph);
 void spr_col64l(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
@@ -382,6 +391,7 @@ static int make_tables(void)
 				int k = l + i > 16 ? 16 : l + i;
 
 				ntw[i][l * 4 + y] = pat[k][y] << 4 | pat[k][y];
+				ntw2[i][l * 4 + y] = ntw[i][l * 4 + y] * 0x101;
 				ntw_l[i][l * 4 + y] = pat[k][y] << 4;
 				ntw_r[i][l * 4 + y] = pat[k][y];
 			}
@@ -519,6 +529,12 @@ static void cast(void)
 	if (any_open)
 		for (k = 0; k < half; k++)
 			door_side(&col[2 * k], cam_even[k], &in);
+	if (moving) {			/* (each odd column its pair's even one's: the
+					 * pairs start where the screen's byte is even) */
+		for (k = 1; k < cols; k += 2)
+			col[k] = col[(vxb & 1) && k + 1 < cols ? k + 1 : k - 1];
+		return;
+	}
 	in.stride = sizeof(struct col);
 	for (k = 0; k < half; k++) {
 		struct col *c = &col[2 * k + 1];
@@ -706,7 +722,12 @@ static void draw_w(long t)
 			lo = tl;
 		if (bl > hi)
 			hi = bl;
-		if (s2 == 64)			/* (full screen) */
+		if (moving && ((c ^ vxb) & 1) == 0 && c + 1 < cols)	/* (and the next, the same) */
+			tex_col64w(fb2 + row2[tl] + c, bl - tl, L->tex, ntw2[L->shade], L->v > 0 ? L->v : 0,
+				   L->dv, (2 * tl) & 3);
+		else if (moving && ((c ^ vxb) & 1) && c > 0)
+			;			/* (drawn with the one before) */
+		else if (s2 == 64)		/* (full screen) */
 			tex_col64(fb2 + row2[tl] + c, bl - tl, textured ? L->tex : flat_lv[L->lvl],
 				  ntw[textured ? L->shade : 0], textured && L->v > 0 ? L->v : 0,
 				  textured ? L->dv : 0, (2 * tl) & 3);
@@ -2443,7 +2464,7 @@ static int load_game(void)
 static int menu(int playing)
 {
 	static char vline[40];
-	const char *top[5], *opt[2] = { vline, "Back" };
+	const char *top[5], *opt[3] = { vline, NULL, "Back" };
 	int n, nt, it[5];		/* (it: each item's: 0 play, 1 save, 2 load, 3 options, 4 quit) */
 	int sel = 0, in_opt = 0, k, big = full ? FULL_MAX : NSIZE - 2;
 	const char *head = "Slaughter your foes, then find the extraction button";
@@ -2465,9 +2486,10 @@ static int menu(int playing)
 		q = num(strcpy(q, "View: ") + 6, 2 * sizes[size][0]);
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
-		n = in_opt ? 2 : nt;
+		opt[1] = fast ? "While Moving: Fast (blockier)" : "While Moving: Full Detail";
+		n = in_opt ? 3 : nt;
 		if (in_opt)
-			menu_draw(opt, 2, sel, "Options: Left and Right change it");
+			menu_draw(opt, 3, sel, "Options: Left and Right change it");
 		else
 			menu_draw(top, nt, sel, head);
 		do
@@ -2484,7 +2506,10 @@ static int menu(int playing)
 
 			if (n >= 0 && n <= big)
 				set_size(n);
-		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 1)) {
+		} else if (in_opt && (k == M_LEFT || k == M_RIGHT || k == M_OK) && sel == 1) {
+			fast = !fast;	/* (the walls while turning or moving: every other
+					 * column, each twice -- or all of them) */
+		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 2)) {
 			if (in_opt) {
 				in_opt = 0;
 				for (sel = 0; it[sel] != 3; sel++)
@@ -2558,6 +2583,8 @@ int main(void)
 	start_level(0, 0);
 	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (the keyboard's) */
 	demo = access("/tmp/raydemo", F_OK) == 0;
+	if (access("/tmp/rayslow", F_OK) == 0)	/* (a test's: fast off) */
+		fast = 0;
 	if (access("/tmp/raytest", F_OK) == 0) {	/* (a test's: facing a frog, firing) */
 		px = 13 * 256 + 128, py = 8 * 256 + 128, ang = 768;
 		demo = access("/tmp/raynofire", F_OK) == 0 ? 3 : 2;
@@ -2748,6 +2775,13 @@ int main(void)
 		}
 		for (i = 0; i < npanel && !frogs_left; i++)	/* (its button: a blink) */
 			*panel_at[i] = (t / 400) & 1 ? PANEL_LIT : PANEL;
+		{			/* (the view turned or moved since the last frame) */
+			static int la = -1;
+			static long lx, ly;
+
+			moving = fast && full && textured && (ang != la || px != lx || py != ly);
+			la = ang, lx = px, ly = py;
+		}
 		cast();
 		draw(t);
 		sprites(t);

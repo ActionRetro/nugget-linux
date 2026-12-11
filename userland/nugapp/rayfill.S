@@ -465,6 +465,58 @@ copy_w:
 	COL64	tex_col64, 0
 	COL64	spr_col64, 1
 
+/*
+ * void tex_col64w(unsigned char *p, long n, const unsigned char *t,
+ *                 const unsigned short *nt2, long v, long dv, long ph)
+ * As tex_col64, two columns at once (p even): each row's byte a word,
+ * nt2 ntw's bytes twice ([level * 4 + row], a word) -- the view moving,
+ * every other column drawn and doubled (raycast.c's fast).
+ */
+	.macro	ROW64W k, dst
+	move.b	0(%a1,%d6.w),%d7	/* (a texel: under 128, so doubled its high */
+	add.w	%d7,%d7			/* byte stays 0) */
+	move.w	\k*2(%a2,%d7.w),\dst(%a0)
+	move.w	\k*2+2(%a2,%d7.w),\dst+64(%a0)
+	add.w	%d1,%d0
+	addx.w	%d5,%d6
+	.endm
+	.globl	tex_col64w
+	.type	tex_col64w, @function
+tex_col64w:
+	movem.l	%d2-%d7/%a2,-(%sp)
+	move.l	32(%sp),%a0		/* p */
+	move.l	36(%sp),%d2		/* n */
+	move.l	40(%sp),%a1		/* t */
+	move.l	44(%sp),%a2		/* nt2 */
+	move.l	48(%sp),%d0		/* v */
+	move.l	%d0,%d6
+	swap	%d6
+	move.l	52(%sp),%d1		/* dv */
+	move.l	%d1,%d5
+	swap	%d5
+	moveq	#0,%d7
+	tst.l	%d2
+	jle	9f
+	tst.l	56(%sp)
+	jeq	1f
+	ROW64W	2, 0
+	lea	128(%a0),%a0
+	subq.l	#1,%d2
+1:	move.l	%d2,%d3
+	lsr.l	#1,%d2
+	subq.l	#1,%d2
+	jmi	3f
+2:	ROW64W	0, 0
+	ROW64W	2, 128
+	lea	256(%a0),%a0
+	dbra	%d2,2b
+3:	btst	#0,%d3
+	jeq	9f
+	ROW64W	0, 0
+9:	movem.l	(%sp)+,%d2-%d7/%a2
+	rts
+	.size	tex_col64w, . - tex_col64w
+
 
 /*
  * void spr_col64l(unsigned char *p, long n, const unsigned char *t,
