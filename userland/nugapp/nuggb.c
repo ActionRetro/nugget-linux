@@ -125,6 +125,7 @@ static void serial_say(int c)
 int gb_jit_init(gb_t *g);
 void gb_jit_check(gb_t *g, void (*report)(const char *));
 void gb_jit_stats(gb_t *g, long *made, long *flushes, long *used);
+void gb_jit_map(gb_t *g, void (*out)(const char *));
 
 
 /* ---- the screen ---- */
@@ -913,12 +914,17 @@ static void game_open(int which)
 		}
 		ram_have = ram;
 	}
-	jit = access("/tmp/gbnojit", F_OK) != 0 && gb_jit_init(g) == 0;	/* (a test's: the interpreter alone) */
+	jit = access("/tmp/gbnojit", F_OK) != 0 && gb_jit_init(g) == 0;
+	{
+		extern int gb_jit_opt_nosp;	/* (a test's: the stack frame's shortcut off) */
+
+		gb_jit_opt_nosp = access("/tmp/gbnosp", F_OK) == 0;
+	}	/* (a test's: the interpreter alone) */
 	{
 		/* (room left for the desktop: its copy of the screen, while a
 		 * game has it -- 22 KB -- and the rest it needs; not all of it
 		 * banks) */
-		void *hole = zalloc(24576);
+		void *hole = access("/tmp/gbnohole", F_OK) ? zalloc(24576) : NULL;	/* (a test's: none) */
 
 		for (nslot = 0; nslot < NSLOT; nslot++)
 			if (!slot[nslot] && !(slot[nslot] = zalloc(0x4000)))
@@ -1047,8 +1053,37 @@ static void game_frame(void)
 		p = num(cat(p, " used "), used);
 		p = num(cat(p, " lines "), gb_lines);
 		p = num(cat(p, " slots "), nslot);
+		{
+			extern long gb_jit_deopts;
+
+			p = num(cat(p, " deopts "), gb_jit_deopts);
+		}
 		cat(p, "\n");
 		say(b);
+		{			/* (a test's: the code's map, once, when the system's been
+					 * up /tmp/gbmapat's seconds) */
+			static int at = -1;
+			char u[24] = "";
+			int fd;
+
+			if (at < 0) {
+				at = 0;
+				if ((fd = open("/tmp/gbmapat", O_RDONLY)) >= 0) {
+					read(fd, u, sizeof(u) - 1);
+					close(fd);
+					at = atoi(u);
+				}
+			}
+			if (at > 0 && (fd = open("/proc/uptime", O_RDONLY)) >= 0) {
+				read(fd, u, sizeof(u) - 1);
+				close(fd);
+				if (atoi(u) >= at) {
+					at = 0;
+					gb_jit_map(g, say);
+					say("jmap end\n");
+				}
+			}
+		}
 		fps_at = vbl_count();
 		fps_frames = 0;
 	}

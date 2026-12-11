@@ -52,13 +52,16 @@ struct jit {
 	uint8_t *end;
 	long made, flushes;		/* (blocks made; times all were thrown away) */
 	uint32_t link_key;		/* (the key the exit at gb_t's jlink wants) */
+	uint32_t nosp[64];		/* (blocks whose stack frame wasn't in work RAM: made
+					 * again without the shortcut -- their keys) */
+	int nnosp;
 };
 
 /* gbjit_s.S's */
 void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
-void gb_jit_push16(void), gb_jit_pop16(void);
+void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -260,24 +263,160 @@ static void hl_addr(void)
 }
 
 /*
+ * The stack frame's shortcut. C compiled for the Game Boy (SDCC: GBDK's,
+ * GB Studio's engine) keeps its variables on the stack and reaches each
+ * as LD HL,SP+e then (HL) -- most of such a game's memory accesses, each
+ * through the pages (rd_inline's 70-odd cycles). So within a block, HL is
+ * followed while it's SP at the block's start plus a known k (LD HL,SP+e;
+ * INC HL, DEC HL, (HL+), (HL-); pushes and pops moving SP); the block's
+ * start checks that SP plus the least and the most k it uses is in work
+ * RAM, and points a1 at SP's byte there: each such (HL) then one
+ * instruction, k(a1). The check failing (the stack somewhere else), the
+ * block's made again without it (gb_jit_nosp), the old one a jump to that.
+ */
+static void call_rd(void), call_wr(void);
+int gb_jit_opt_nosp;		/* (a test's: the shortcut off -- /tmp/gbnosp) */
+
+static int sp_guard;		/* (this block has the check: a1 SP's byte) */
+static int sp_ok;		/* (SP followed: its change since the start, spd) */
+static int spd;
+static int hl_known, hl_k;	/* (HL is SP at the start plus hl_k) */
+static int sp_used, sp_min, sp_max;	/* (the k's used) */
+static uint8_t *guard_at;
+
+static op_t A1K(int k) { op_t o = { 0x29, 1, (uint32_t)(uint16_t)k }; return o; }	/* d16(a1) */
+
+static void sp_note(int k)
+{
+	if (!sp_used || k < sp_min)
+		sp_min = k;
+	if (!sp_used || k > sp_max)
+		sp_max = k;
+	sp_used = 1;
+}
+
+static void hl_note(void)
+{
+	sp_note(hl_k);
+}
+
+/* (HL)'s byte into d5 */
+static void rd_hl(void)
+{
+	if (sp_guard && hl_known) {
+		hl_note();
+		mov(0, A1K(hl_k), DR(5));
+		return;
+	}
+	hl_addr();
+	call_rd();
+}
+
+/* d5 into (HL) */
+static void wr_hl(void)
+{
+	if (sp_guard && hl_known) {
+		hl_note();
+		mov(0, DR(5), A1K(hl_k));
+		return;
+	}
+	hl_addr();
+	call_wr();
+}
+
+/* (after an instruction: what it did to HL and SP, as followed) */
+static void track(uint8_t op, uint8_t b1)
+{
+	switch (op) {
+	case 0xf8:
+		hl_known = sp_ok;
+		hl_k = spd + (int8_t)b1;
+		return;
+	case 0x23: case 0x22: case 0x2a:
+		hl_k++;
+		return;
+	case 0x2b: case 0x32: case 0x3a:
+		hl_k--;
+		return;
+	case 0xe8:
+		spd += (int8_t)b1;
+		return;
+	case 0x33:			/* INC SP, DEC SP (SDCC drops a byte so) */
+		spd++;
+		return;
+	case 0x3b:
+		spd--;
+		return;
+	case 0xc5: case 0xd5: case 0xe5: case 0xf5:
+		spd -= 2;
+		return;
+	case 0xc1: case 0xd1: case 0xf1:
+		spd += 2;
+		return;
+	case 0xe1:
+		spd += 2;
+		hl_known = 0;
+		return;
+	case 0x31: case 0xf9:
+		sp_ok = 0;
+		return;
+	case 0x21: case 0x09: case 0x19: case 0x29: case 0x39:
+	case 0x24: case 0x25: case 0x2c: case 0x2d: case 0x26: case 0x2e:
+		hl_known = 0;
+		return;
+	case 0xcb:			/* (a CB op on H or L, not BIT) */
+		if (((b1 & 7) == 4 || (b1 & 7) == 5) && (b1 & 0xc0) != 0x40)
+			hl_known = 0;
+		return;
+	}
+	if (op >= 0x60 && op < 0x70)	/* (LD H, r; LD L, r) */
+		hl_known = 0;
+}
+
+/*
  * Reading d0.w's byte into d5, and writing d5 there: in the code itself,
  * through gb_t's rdb and wrb (a3, a2: each page's pointer less its address)
  * -- a call only for the pages without one (I/O, the cartridge's
  * registers, VRAM and OAM written: gbjit_s.S's rd and wr, then C).
  * Reading uses d5 and a0, writing a0 (d1 kept in a6 meanwhile).
  */
+/* (the clock, for C: the block's clocks so far added just for the call,
+ * taken off after -- the code itself adds them at the block's exit) */
+static void slow_in(void)
+{
+	if (pend > 8)
+		imm(ADDI, 2, pend, DR(7));
+	else if (pend)
+		addq(0, pend, 2, DR(7));
+}
+
+static void slow_out(void)
+{
+	if (pend > 8)
+		imm(SUBI, 2, pend, DR(7));
+	else if (pend)
+		addq(1, pend, 2, DR(7));
+}
+
 static void call_rd(void)
 {
-	flush();
+	uint8_t *bq, *br;
+
 	w16(0x3a00);				/* move.w d0,d5 */
 	shf(3, 1, 6, 1, 5);			/* rol.w #6,d5: the page, times 4 */
 	imm(ANDI, 1, 0x3c, DR(5));
 	w16(0x2a33); w16(0x5000);		/* move.l 0(a3,d5.w),d5 */
-	w16(0x6708);				/* beq.s: none */
+	bq = cp;
+	w16(0x6700);				/* beq.s: none */
 	w16(0x2045);				/* movea.l d5,a0 */
 	w16(0x1a30); w16(0x0000);		/* move.b 0(a0,d0.w),d5 */
-	w16(0x6006);				/* bra.s past */
+	br = cp;
+	w16(0x6000);				/* bra.s past */
+	bq[1] = cp - (bq + 2);
+	slow_in();
 	jsr_(ADDR(gb_jit_rd));
+	slow_out();
+	br[1] = cp - (br + 2);
 }
 
 /* (the same, through gbjit_s.S's rd and wr: the stack's, and those that
@@ -287,19 +426,26 @@ static void call_wr_s(void) { flush(); jsr_(ADDR(gb_jit_wr)); }
 
 static void call_wr(void)
 {
-	flush();
+	uint8_t *bq, *br;
+
 	w16(0x2c41);				/* movea.l d1,a6 */
 	w16(0x3200);				/* move.w d0,d1 */
 	shf(3, 1, 6, 1, 1);			/* rol.w #6,d1 */
 	imm(ANDI, 1, 0x3c, DR(1));
 	w16(0x2232); w16(0x1000);		/* move.l 0(a2,d1.w),d1 */
-	w16(0x670a);				/* beq.s: none */
+	bq = cp;
+	w16(0x6700);				/* beq.s: none */
 	w16(0x2041);				/* movea.l d1,a0 */
 	w16(0x220e);				/* move.l a6,d1 */
 	w16(0x1185); w16(0x0000);		/* move.b d5,0(a0,d0.w) */
-	w16(0x6008);				/* bra.s past */
+	br = cp;
+	w16(0x6000);				/* bra.s past */
+	bq[1] = cp - (bq + 2);
 	w16(0x220e);				/* move.l a6,d1 */
+	slow_in();
 	jsr_(ADDR(gb_jit_wr));
+	slow_out();
+	br[1] = cp - (br + 2);
 }
 
 /* F's N and H: nh = H's bit (0x10, in d) moved up, and N */
@@ -448,10 +594,11 @@ static void exit_interp(uint16_t pc)
 }
 
 /* push: d5 for each byte, given by put(hi) */
+/* (the stack's: no clocks added first -- it's memory, its time doesn't
+ * matter to it) */
 static void push_begin(void)
 {
 	mov(1, GF(O_SP), DR(0));
-	flush();
 }
 
 static void push_byte(op_t v)
@@ -469,6 +616,18 @@ static void push_end(void)
 /* a word pushed: d5.w (gbjit_s.S's push16: both bytes at once) */
 static void push_word(op_t v)
 {
+	if (sp_guard && sp_ok) {		/* (the frame's shortcut: SP's bytes off a1) */
+		int k = spd - 2;
+
+		sp_note(k);
+		sp_note(k + 1);
+		mov(1, v, DR(5));
+		mov(0, DR(5), A1K(k));		/* (low, at SP - 2) */
+		shf(1, 0, 8, 1, 5);		/* lsr.w #8,d5 */
+		mov(0, DR(5), A1K(k + 1));	/* (high) */
+		addq(1, 2, 1, GF(O_SP));	/* subq.w #2,SP */
+		return;
+	}
 	push_begin();
 	mov(1, v, DR(5));
 	jsr_(ADDR(gb_jit_push16));
@@ -483,8 +642,16 @@ static void push_const(uint16_t v)
 /* a word popped into d5.w, SP moved on (pop16) */
 static void pop_word(void)
 {
+	if (sp_guard && sp_ok) {		/* (the frame's shortcut) */
+		sp_note(spd);
+		sp_note(spd + 1);
+		mov(0, A1K(spd + 1), DR(5));	/* (high) */
+		shf(1, 1, 8, 1, 5);		/* lsl.w #8,d5 */
+		mov(0, A1K(spd), DR(5));	/* (low) */
+		addq(0, 2, 1, GF(O_SP));	/* addq.w #2,SP */
+		return;
+	}
 	mov(1, GF(O_SP), DR(0));
-	flush();
 	jsr_(ADDR(gb_jit_pop16));
 	mov(1, DR(0), GF(O_SP));
 }
@@ -571,17 +738,15 @@ static void incdec8(int r, int dec)
 {
 	if (!(zc_live & 1) && !nh_live) {	/* (its flags unread: the byte alone) */
 		if (r == 6) {
-			hl_addr();
-			call_rd();
+			rd_hl();
 			addq(dec, 1, 0, DR(5));
-			call_wr();
+			wr_hl();
 		} else
 			addq(dec, 1, 0, R(r));
 		return;
 	}
 	if (r == 6) {
-		hl_addr();
-		call_rd();
+		rd_hl();
 		mov(0, DR(5), DR(1));
 	} else
 		mov(0, R(r), DR(1));
@@ -590,7 +755,7 @@ static void incdec8(int r, int dec)
 	sr_to(3);
 	if (r == 6) {
 		mov(0, DR(1), DR(5));
-		call_wr();
+		wr_hl();
 	} else
 		mov(0, DR(1), R(r));
 	imm(ANDI, 0, 0x11, DR(6));		/* (C kept) */
@@ -857,9 +1022,50 @@ static int zc_needed(gb_t *g, uint16_t pc)
 	return want | (3 & ~set);
 }
 
+/* (the block from pc0 has an LD HL,SP+e, or two or more pushes, pops,
+ * calls, returns: worth the check) */
+static int has_sp_hl(gb_t *g, uint16_t pc)
+{
+	int n, st = 0;
+
+	for (n = 0; n < MAXBLOCK; n++) {
+		uint8_t op = gb_rd(g, pc);
+
+		if (op == 0xf8)
+			return 1;
+		if (op == 0xc5 || op == 0xd5 || op == 0xe5 || (op & 0xcf) == 0xc1 || op == 0xcd ||
+		    (op & 0xe7) == 0xc4 || op == 0xc9 || op == 0xd9 || (op & 0xe7) == 0xc0 || (op & 0xc7) == 0xc7)
+			if (++st >= 2)
+				return 1;
+		switch (op) {			/* (the block's end) */
+		case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
+		case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
+		case 0xd0: case 0xd2: case 0xd4: case 0xd7: case 0xd8: case 0xd9: case 0xda: case 0xdc:
+		case 0xdf: case 0xe7: case 0xe9: case 0xef: case 0xf7: case 0xff: case 0x76: case 0xfb:
+		case 0x10: case 0x27:
+			return 0;
+		}
+		pc += len_of(op);
+	}
+	return 0;
+}
+
+static int sp_off;		/* (fallen back too often -- a game whose stack isn't
+				 * in work RAM: the shortcut off, for all) */
+
+static int nosp_has(struct jit *j, uint32_t key)
+{
+	int i;
+
+	for (i = 0; i < 64 && i < j->nnosp; i++)
+		if (j->nosp[i] == key)
+			return 1;
+	return 0;
+}
+
 #define DONE(k)	do { blk_n = (k); return start; } while (0)
 
-static void *translate(gb_t *g, uint16_t pc0)
+static void *translate_body(gb_t *g, uint16_t pc0)
 {
 	struct jit *j = g->jit;
 	uint8_t *start;
@@ -885,8 +1091,25 @@ static void *translate(gb_t *g, uint16_t pc0)
 	w16(0x6d0a);				/* blt.s +10 */
 	mov(1, IMM(pc0, 1), DR(0));
 	jmp_(ADDR(gb_jit_time));
+	/* (the stack frame's shortcut: its check, the k's filled in at the end) */
+	sp_ok = 1, spd = 0, hl_known = 0, sp_used = 0;
+	guard_at = NULL;
+	sp_guard = !gb_jit_opt_nosp && !sp_off && has_sp_hl(g, pc0) && !nosp_has(j, key_of(g, pc0));
+	if (sp_guard) {
+		guard_at = cp;
+		w16(0x302c); w16(O_SP);			/* move.w 8(a4),d0 */
+		w16(0xb07c); w16(0);			/* cmp.w #lo,d0 */
+		w16(0x6510);				/* bcs.s fail */
+		w16(0xb07c); w16(0);			/* cmp.w #hi,d0 */
+		w16(0x640a);				/* bcc.s fail */
+		w16(0x43f9); w32(ADDR(g->wram) + 0x4000);	/* lea wram+0x4000,a1 (SP as a word: -0x4000 for C000) */
+		w16(0xd2c0);				/* adda.w d0,a1 */
+		w16(0x600a);				/* bra.s on */
+		w16(0x303c); w16(pc0);			/* fail: move.w #pc0,d0 */
+		jmp_(ADDR(gb_jit_nosp));
+	}
 	for (n = 0; ; n++) {
-		uint8_t op = gb_rd(g, pc), b1, b2;
+		uint8_t op = gb_rd(g, pc), op0 = op, b1, b2;
 		uint16_t nn, next;
 		int len = len_of(op), r, d;
 
@@ -906,23 +1129,21 @@ static void *translate(gb_t *g, uint16_t pc0)
 		if (op >= 0x40 && op < 0x80 && op != 0x76) {	/* LD r, r' */
 			r = (op >> 3) & 7, d = op & 7;
 			if (d == 6) {
-				hl_addr();
-				call_rd();
+				rd_hl();
 				mov(0, DR(5), R(r));
 			} else if (r == 6) {
-				hl_addr();
 				mov(0, R(d), DR(5));
-				call_wr();
+				wr_hl();
 			} else if (r != d)
 				mov(0, R(d), R(r));
+			track(op, b1);
 			pc = next;
 			continue;
 		}
 		if (op >= 0x80 && op < 0xc0) {			/* ALU A, r */
 			d = op & 7;
 			if (d == 6) {
-				hl_addr();
-				call_rd();
+				rd_hl();
 				mov(0, DR(5), DR(1));
 				alu8((op >> 3) & 7, DR(1));
 			} else
@@ -945,9 +1166,8 @@ static void *translate(gb_t *g, uint16_t pc0)
 			call_wr();
 			break;
 		case 0x22: case 0x32:				/* LD (HL+/-), A */
-			hl_addr();
 			mov(0, DR(4), DR(5));
-			call_wr();
+			wr_hl();
 			addq(op == 0x32, 1, 1, GF(6));
 			break;
 		case 0x0a: case 0x1a:
@@ -956,8 +1176,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 			mov(0, DR(5), DR(4));
 			break;
 		case 0x2a: case 0x3a:
-			hl_addr();
-			call_rd();
+			rd_hl();
 			mov(0, DR(5), DR(4));
 			addq(op == 0x3a, 1, 1, GF(6));
 			break;
@@ -968,14 +1187,18 @@ static void *translate(gb_t *g, uint16_t pc0)
 		case 0x09: case 0x19: case 0x29: case 0x39:	/* ADD HL, rr */
 			mov(1, GF(6), DR(0));
 			mov(1, GF(O_B + 2 * (op >> 4)), DR(1));
-			mov(1, DR(0), DR(2));
+			if (nh_live)
+				mov(1, DR(0), DR(2));
 			alu(ADD, 1, DR(1), 0);
-			sr_to(3);
+			if (zc_live & 2)		/* (its C: only if it's read) */
+				sr_to(3);
 			mov(1, DR(0), GF(6));
-			imm(ANDI, 0, 0x04, DR(6));
-			imm(ANDI, 1, 0x0001, DR(3));
-			w16(0x6704);
-			imm(ORI, 0, 0x11, DR(6));
+			if (zc_live & 2) {
+				imm(ANDI, 0, 0x04, DR(6));
+				imm(ANDI, 1, 0x0001, DR(3));
+				w16(0x6704);
+				imm(ORI, 0, 0x11, DR(6));
+			}
 			if (nh_live) {
 				eor(1, 1, DR(2));
 				eor(1, 0, DR(2));
@@ -994,9 +1217,8 @@ static void *translate(gb_t *g, uint16_t pc0)
 			mov(0, IMM(b1, 0), R((op >> 3) & 7));
 			break;
 		case 0x36:
-			hl_addr();
 			mov(0, IMM(b1, 0), DR(5));
-			call_wr();
+			wr_hl();
 			break;
 		case 0x07: case 0x0f: case 0x17: case 0x1f:	/* RLCA RRCA RLA RRA */
 			if (op & 0x10)
@@ -1151,8 +1373,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 			d = op & 7;
 			pend += (d == 6 ? ((op & 0xc0) == 0x40 ? 12 : 16) : 8);
 			if (d == 6) {
-				hl_addr();
-				call_rd();
+				rd_hl();
 				mov(0, DR(5), DR(1));
 			} else
 				mov(0, R(d), DR(1));
@@ -1160,7 +1381,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 			if ((op & 0xc0) != 0x40) {		/* (not BIT: the byte back) */
 				if (d == 6) {
 					mov(0, DR(1), DR(5));
-					call_wr();
+					wr_hl();
 				} else
 					mov(0, DR(1), R(d));
 			}
@@ -1201,10 +1422,14 @@ static void *translate(gb_t *g, uint16_t pc0)
 		case 0xe8: case 0xf8:				/* ADD SP,e; LD HL,SP+e -- GBDK's
 								 * stack frames: 1 in 20 of a game's */
 			mov(1, GF(O_SP), DR(0));
-			mov(0, DR(0), DR(2));
-			alu(ADD, 0, IMM(b1, 0), 2);		/* (SP's low byte + e: its C) */
-			w16(0x55c6);				/* scs d6 */
-			imm(ANDI, 0, 0x11, DR(6));		/* (Z clear) */
+			if (zc_live || nh_live) {
+				mov(0, DR(0), DR(2));
+				alu(ADD, 0, IMM(b1, 0), 2);	/* (SP's low byte + e: its C) */
+			}
+			if (zc_live) {
+				w16(0x55c6);			/* scs d6 */
+				imm(ANDI, 0, 0x11, DR(6));	/* (Z clear) */
+			}
 			if (nh_live) {				/* H: from bit 3 */
 				mov(0, DR(0), DR(1));
 				imm(EORI, 0, b1, DR(1));
@@ -1232,10 +1457,35 @@ static void *translate(gb_t *g, uint16_t pc0)
 			exit_interp(pc);
 			DONE(n);
 		}
+		track(op0, b1);
 		pc = next;
 	}
 	return start;
 }
+
+/* a block: made (translate_body), then its stack frame's check filled in
+ * -- SP plus the least k at least C000, plus the most at most DFFF -- or
+ * stepped over, if no (HL) used it */
+static void *translate(gb_t *g, uint16_t pc0)
+{
+	void *code = translate_body(g, pc0);
+
+	if (code && guard_at) {
+		if (!sp_used) {
+			guard_at[0] = 0x60, guard_at[1] = 34;	/* bra.s past it */
+		} else {
+			long lo = 0xc000L - sp_min, hi = 0xe000L - sp_max;
+
+			if (lo < 0 || hi > 0xffff || lo >= hi)
+				lo = 0xffff, hi = 0;		/* (never: always made again) */
+			guard_at[6] = lo >> 8, guard_at[7] = lo;
+			guard_at[12] = hi >> 8, guard_at[13] = hi;
+		}
+	}
+	return code;
+}
+
+long gb_jit_deopts;		/* (a test's: blocks made again without the shortcut) */
 
 /* the code for g's pc (made, if it isn't yet); *ix its place in the hash */
 static void *code_for(gb_t *g, int *ix)
@@ -1338,6 +1588,9 @@ int gb_jit_init(gb_t *g)
 	cp = j->piece[0];
 	j->end = cp + PIECE;
 set:
+	sp_off = 0;			/* (a new game: the shortcut tried again) */
+	gb_jit_deopts = 0;
+	j->nnosp = 0;
 	g->jhash = j->hash;
 	g->jfn_rd = (void *)gb_rd_io;
 	g->jfn_wr = (void *)gb_wr_io;
@@ -1386,6 +1639,12 @@ static void check_block(gb_t *g, void *code, int n, int ix)
 	g->jlink = NULL;
 	gb_jit_enter(g, code);
 	f_out(g);
+	if (g->jexit == 3) {			/* (its check failed: nothing run -- the next
+					 * time round, made again) */
+		memcpy(g, s0, sizeof(*g));
+		g->target = g->cyc;
+		return;
+	}
 	memcpy(s1, g, sizeof(*g));
 	memcpy(g, s0, sizeof(*g));
 	g->target = g->cyc;
@@ -1489,6 +1748,30 @@ void gb_jit_run(gb_t *g)
 		f_out(g);
 		if (g->jlink)		/* (an exit to link: the key it wants, now) */
 			((struct jit *)g->jit)->link_key = key_of(g, g->pc);
+		if (g->jexit == 3) {	/* (its stack frame not in work RAM: made again
+					 * without the shortcut, the old a jump to it) */
+			struct jit *j = g->jit;
+			uint32_t key = key_of(g, g->pc);
+			struct hent *h = find(j, key);
+			long fl = j->flushes;
+
+			if (++gb_jit_deopts > 32)
+				sp_off = 1;
+			j->nosp[j->nnosp++ & 63] = key;
+			if (h) {
+				uint8_t *old = h->code;
+				void *nc;
+
+				h->code = NULL;
+				nc = code_for(g, &ix);
+				if (nc && j->flushes == fl) {
+					old[0] = 0x4e, old[1] = 0xf9;
+					old[2] = ADDR(nc) >> 24, old[3] = ADDR(nc) >> 16;
+					old[4] = ADDR(nc) >> 8, old[5] = ADDR(nc);
+				}
+			}
+			continue;
+		}
 		if (g->jexit == 2)
 			gb_step(g);
 		else if (g->jexit == 1 && g->pc >= 0x8000)
@@ -1522,4 +1805,39 @@ long gb_jit_dump(gb_t *g, uint16_t pc, uint8_t *out, long max)
 		n = max;
 	memcpy(out, s, n);
 	return n;
+}
+
+/* (a test's: the code made -- each block's address and key, "jmap ADDR
+ * KEY" lines -- for a profile's samples to be put to the Game Boy's code;
+ * out takes a chunk of lines at a time) */
+void gb_jit_map(gb_t *g, void (*out)(const char *))
+{
+	static const char hx[] = "0123456789abcdef";
+	static char buf[2048];
+	struct jit *j = g->jit;
+	char *p = buf;
+	int i, k;
+
+	if (!j)
+		return;
+	for (i = 0; i < NHASH; i++) {
+		uint32_t a = ADDR(j->hash[i].code), key = j->hash[i].key;
+
+		if (!j->hash[i].code)
+			continue;
+		memcpy(p, "jmap ", 5), p += 5;
+		for (k = 7; k >= 0; k--)
+			*p++ = hx[(a >> (4 * k)) & 15];
+		*p++ = ' ';
+		for (k = 5; k >= 0; k--)
+			*p++ = hx[(key >> (4 * k)) & 15];
+		*p++ = '\n';
+		if (p - buf > (long)sizeof(buf) - 40) {
+			*p = 0;
+			out(buf);
+			p = buf;
+		}
+	}
+	*p = 0;
+	out(buf);
 }

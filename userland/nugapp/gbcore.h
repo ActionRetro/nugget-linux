@@ -74,6 +74,8 @@ struct gb {
 						 * -128): the I/O page's part that's memory */
 	uint8_t jlcd, jstat, jlyc, jpad2;	/* 308: lcd_on, STAT's bits 3-6, LYC -- copies, for
 						 * gbjit_s.S's LY and STAT, read there */
+	uint8_t *jio;				/* 312: io less FF00, as a word, signed: the sound's
+						 * registers written there straight (nothing plays) */
 
 	/* memory */
 	uint8_t vram[0x2000];
@@ -137,12 +139,14 @@ struct gb {
 	int stile_ok;				/* (stile as BGP and the tiles have it) */
 	/* (a line on the screen as it was last drawn: drawn again only if what
 	 * it shows changed -- gen counts the changes to everything but the
-	 * sprites (VRAM, scrolls, palettes, LCDC, the screen itself); lspr
-	 * each line's sprites then, their OAM bytes: count, then 4 each) */
+	 * sprites (VRAM, scrolls, palettes, LCDC, the screen itself, OAM in
+	 * mid-frame); the sprites, by OAM as the last frame drawn had it: each
+	 * sprite changed since, the lines it was on and is on, ldirty) */
 	uint32_t gen;
 	int scr_dirty;				/* (a line drawn since the front end last looked) */
 	uint32_t line_gen[GB_H];
-	uint8_t lspr[GB_H][41];
+	uint8_t oam_last[0xa0];
+	uint8_t ldirty[GB_H];
 	int spr_ok;				/* (those lists as OAM and LCDC have them) */
 
 	/* the joypad, serial (a test ROM's output) */

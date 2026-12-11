@@ -48,7 +48,7 @@ _Static_assert(offsetof(gb_t, sp) == 8 && offsetof(gb_t, pc) == 10 && offsetof(g
 	       offsetof(gb_t, jexit) == 155 && offsetof(gb_t, jbank) == 156 && offsetof(gb_t, jhash) == 160 &&
 	       offsetof(gb_t, jfn_rd) == 164 && offsetof(gb_t, jfn_wr) == 168 && offsetof(gb_t, jlink) == 172 &&
 	       offsetof(gb_t, rdb) == 176 && offsetof(gb_t, wrb) == 240 &&
-	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308,
+	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308 && offsetof(gb_t, jio) == 312,
 	       "gb_t's places, as gbjit_s.S has them");
 #endif
 
@@ -223,6 +223,7 @@ int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
 	ram_map(g);
 	bias(g, 0, 16);
 	g->jhram = g->hram + 128;
+	g->jio = g->io + 256;
 
 	/* as the boot ROM leaves it (DMG) */
 	g->a = 0x01, g->f = 0xb0, g->b = 0x00, g->c = 0x13;
@@ -601,7 +602,7 @@ static void draw_line_scr(gb_t *g, int ly)
 {
 	uint8_t lcdc = IO(R_LCDC);
 	int sc = g->scale, stride = g->scr_stride, nb = 20 * sc, r;
-	uint8_t *d = g->scr + mul16(ly * sc, stride);
+	uint8_t *d = g->scr + mul16(sc == 2 ? ly << 1 : ly, stride);
 	int win = (lcdc & 0x21) == 0x21 && IO(R_WY) <= ly && IO(R_WX) <= 166;
 	int xs = IO(R_WX) - 7, e = ly & 1, n = 0, i, behind = 0;
 	struct spr s[10];
@@ -609,23 +610,8 @@ static void draw_line_scr(gb_t *g, int ly)
 
 	if (!g->stile_ok)
 		stile_all(g);
-	{
-		/* (as it was last drawn, and its sprites the same: it's there) */
-		uint8_t cur[41], *l = g->lspr[ly];
-		int k = (lcdc & 0x02) ? (spr_lists(g), g->spr_n[ly]) : 0, j;
-
-		cur[0] = k;
-		for (j = 0; j < k; j++)
-			memcpy(cur + 1 + 4 * j, g->oam + g->spr_l[ly][j] * 4, 4);
-		if (g->line_gen[ly] == g->gen && !memcmp(cur, l, 1 + 4 * k)) {
-			if (win)
-				g->win_line++;
-			return;
-		}
-		memcpy(l, cur, 1 + 4 * k);
-		g->line_gen[ly] = g->gen;
-		g->scr_dirty = 1;
-	}
+	g->line_gen[ly] = g->gen;
+	g->scr_dirty = 1;
 	if ((lcdc & 0x02) && (spr_lists(g), g->spr_n[ly])) {
 		n = line_sprites(g, ly, s);
 		for (i = 0; i < n; i++)
@@ -756,6 +742,28 @@ static void draw_line(gb_t *g, int ly)
 	}
 }
 
+/*
+ * Lines up to "to" drawn -- those on the screen as they were last drawn,
+ * no sprite on them changed, not (it's there): looked at here, not in
+ * draw_line, whose frame's setting up was a call's worth each line
+ */
+static void draw_upto(gb_t *g, int to)
+{
+	while (g->line_drawn < to) {
+		int ly = g->line_drawn++;
+
+		if (g->scr && g->line_gen[ly] == g->gen && !g->ldirty[ly]) {
+			uint8_t lcdc = IO(R_LCDC);
+
+			if ((lcdc & 0x21) == 0x21 && IO(R_WY) <= ly && IO(R_WX) <= 166)
+				g->win_line++;
+			gb_lines++;
+			continue;
+		}
+		draw_line(g, ly);
+	}
+}
+
 /* the line a clock's in, and where in it (games read LY and STAT over and
  * over: the 68000's divu, not libgcc's 32-bit divide, a call and a loop) */
 static inline int line_of(int32_t c, int *pos)
@@ -801,8 +809,7 @@ static void catch_up(gb_t *g)
 	}
 	if (to > GB_H)
 		to = GB_H;
-	while (g->line_drawn < to)
-		draw_line(g, g->line_drawn++);
+	draw_upto(g, to);
 }
 
 static int ly_now(gb_t *g)
@@ -972,6 +979,8 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			g->oam[a - 0xfe00] = v;
 			g->vdirty = 1;
 			g->spr_ok = 0;
+			if (g->line_drawn > 0 && g->line_drawn < GB_H)
+				g->gen++;	/* (mid-frame: what's left, all of it) */
 		}
 		return;
 	}
@@ -1089,6 +1098,8 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 				g->oam[i] = b;
 				g->vdirty = 1;
 				g->spr_ok = 0;
+				if (g->line_drawn > 0 && g->line_drawn < GB_H)
+					g->gen++;	/* (mid-frame: all of it) */
 			}
 		}
 		IO(R_DMA) = v;
@@ -1147,8 +1158,8 @@ void gb_events(gb_t *g)
 		vblank_done = 1;
 		if (g->lcd_on) {
 			catch_up(g);
-			while (g->draw && g->line_drawn < GB_H)
-				draw_line(g, g->line_drawn++);
+			if (g->draw)
+				draw_upto(g, GB_H);
 			IO(R_IF) |= 0x01;
 		}
 	}
@@ -1179,6 +1190,26 @@ void gb_frame(gb_t *g)
 	if (g->draw)
 		g->vdirty = 0;
 	drawing = g->draw;
+	if (drawing && g->scr) {
+		/* (each sprite changed since the last frame drawn: the lines it
+		 * was on, and is on, drawn again) */
+		int i, h = IO(R_LCDC) & 0x04 ? 16 : 8;
+
+		memset(g->ldirty, 0, sizeof(g->ldirty));
+		for (i = 0; i < 0xa0; i += 4) {
+			const uint8_t *o = g->oam + i, *l = g->oam_last + i;
+			int k, y, y0;
+
+			if (o[0] == l[0] && o[1] == l[1] && o[2] == l[2] && o[3] == l[3])
+				continue;
+			for (k = 0; k < 2; k++) {
+				y0 = (k ? l[0] : o[0]) - 16;
+				for (y = y0 < 0 ? 0 : y0; y < y0 + h && y < GB_H; y++)
+					g->ldirty[y] = 1;
+			}
+		}
+		memcpy(g->oam_last, g->oam, 0xa0);
+	}
 	g->frame_done = 0;
 	stat_next(g);
 	set_target(g);

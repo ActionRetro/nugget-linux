@@ -50,6 +50,13 @@ gb_jit_time:
 	clr.b	155(%a4)
 	bra.s	gb_jit_leave
 
+/* a block's stack frame not in work RAM (gbjit.c's shortcut's check): back,
+ * jexit 3 -- C makes it again without (pc d0) */
+	.globl	gb_jit_nosp
+gb_jit_nosp:
+	move.b	#3,155(%a4)
+	bra.s	gb_jit_leave
+
 /* one to interpret (pc d0): back, jexit 2 */
 	.globl	gb_jit_interp
 gb_jit_interp:
@@ -342,10 +349,18 @@ gb_jit_wr:
 	rts
 1:	move.l	%a6,%d1
 	cmp.w	#0xff80,%d0			/* (HRAM: there straight) */
-	bcs.s	2f
+	bcs.s	3f
 	cmp.w	#0xffff,%d0
 	beq.s	2f
 	move.l	304(%a4),%a0
+	move.b	%d5,0(%a0,%d0.w)
+	rts
+3:	cmp.w	#0xff10,%d0			/* (the sound's, FF10-FF3F: kept, nothing
+						 * else -- games write them all the time) */
+	bcs.s	2f
+	cmp.w	#0xff40,%d0
+	bcc.s	2f
+	move.l	312(%a4),%a0
 	move.b	%d5,0(%a0,%d0.w)
 	rts
 2:
