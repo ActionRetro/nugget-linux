@@ -165,6 +165,8 @@ struct gb {
 	 * sprite changed since, the lines it was on and is on, ldirty) */
 	uint32_t gen;
 	int scr_dirty;				/* (a line drawn since the front end last looked) */
+	uint8_t scr_line[GB_H];			/* (and which: the front end clears them -- a
+						 * window's copy, only those) */
 	uint32_t line_gen[GB_H];
 	uint8_t oam_last[0xa0] __attribute__((aligned(4)));
 	uint8_t ldirty[GB_H] __attribute__((aligned(4)));

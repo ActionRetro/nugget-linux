@@ -668,6 +668,7 @@ static void draw_line_scr(gb_t *g, int ly)
 		stile_all(g);
 	g->line_gen[ly] = g->gen;
 	g->scr_dirty = 1;
+	g->scr_line[ly] = 1;
 	if ((lcdc & 0x02) && (spr_lists(g), g->spr_n[ly])) {
 		n = line_sprites(g, ly, s);
 		for (i = 0; i < n; i++)
@@ -1269,6 +1270,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 					int y;
 
 					g->scr_dirty = 1;
+					memset(g->scr_line, 1, sizeof(g->scr_line));
 				for (y = 0; y < g->scale * GB_H; y++)
 						memset(g->scr + y * g->scr_stride, 0, GB_W / 8 * g->scale);
 				}

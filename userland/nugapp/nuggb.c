@@ -652,7 +652,7 @@ static void settings_load(void)
 	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6 ||
 					  atoi(p + 5) == 12))
 		skipn = atoi(p + 5);
-	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 2 || atoi(p + 5) == 5 ||
+	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 5 ||
 					  atoi(p + 5) == 10))
 		rate = atoi(p + 5);
 	if ((p = strstr(b, "keys "))) {
@@ -697,7 +697,7 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE10, M_RATE5, M_RATE2 };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE10, M_RATE5, M_RATE2, M_RATE1 };
 
 static void menus(void)
 {
@@ -722,6 +722,7 @@ static void menus(void)
 	nug_item(m, "Draw 10 Times a Second", M_RATE10, 0);
 	nug_item(m, "Draw 5 Times a Second", M_RATE5, 0);
 	nug_item(m, "Draw 2 Times a Second", M_RATE2, 0);
+	nug_item(m, "Draw 1 Time a Second", M_RATE1, 0);
 }
 
 static int loaded, paused;			/* (a game in; Machine's Pause) */
@@ -738,6 +739,7 @@ static void menu_marks(void)
 	nug_item_check(M_RATE10, rate == 10);
 	nug_item_check(M_RATE5, rate == 5);
 	nug_item_check(M_RATE2, rate == 2);
+	nug_item_check(M_RATE1, rate == 1);
 	nug_item_check(M_PAUSE, paused);
 	nug_item_enable(M_PAUSE, loaded);
 	nug_item_enable(M_RESET, loaded);
@@ -753,35 +755,35 @@ static unsigned char vbuf[GB_W / 4 * GB_H * 2] __attribute__((aligned(4)));	/* (
 static char ln[3][32] = { "No game yet.", "Choose one with", "File > Open..." };	/* (no game: what the window says) */
 
 /* the window's picture onto the screen: there at once, if the window's in
- * front; else through the desktop */
-static void show(void)
+ * front -- all of it, or (all 0) only the lines drawn since; else through
+ * the desktop */
+static void show(int all)
 {
-	int stride, y, n = vw / 8, i;
+	int stride, y, n = vw / 8, i, sh = vmode == V_X2;	/* (a row's line: y >> sh) */
 	unsigned char *s = nug_screen_at(win, 0, 0, vw, vh, &stride);
 
 	if (!s) {
 		nug_bits(win, 0, 0, vw, vh, (const unsigned short *)vbuf, NUG_COPY);
 		nug_show();
+		memset(g->scr_line, 0, sizeof(g->scr_line));
 		return;
 	}
-	if (!((long)s & 1) && !(stride & 1)) {	/* (longs, as both are even) */
-		const uint32_t *b = (const uint32_t *)vbuf;
+	for (y = 0; y < vh; y++, s += stride) {
+		const unsigned char *b = vbuf + y * n;
 
-		for (y = 0; y < vh; y++, s += stride) {	/* (a row on: no multiply) */
+		if (!all && !g->scr_line[y >> sh])	/* (not drawn: as it is) */
+			continue;
+		if (!((long)s & 1) && !(stride & 1)) {	/* (longs, as both are even) */
+			const uint32_t *bl = (const uint32_t *)b;
 			uint32_t *d = (uint32_t *)s;
 
 			for (i = 0; i < n / 4; i++)
-				d[i] = *b++;
-		}
-		return;
-	}
-	{
-		const unsigned char *b = vbuf;
-
-		for (y = 0; y < vh; y++, s += stride)
+				d[i] = bl[i];
+		} else
 			for (i = 0; i < n; i++)
-				s[i] = *b++;
+				s[i] = b[i];
 	}
+	memset(g->scr_line, 0, sizeof(g->scr_line));
 }
 
 /* (no game in it: white, and what to do -- lines short enough for the
@@ -812,7 +814,7 @@ static void redraw(void)
 	if (full)
 		return;
 	if (loaded)
-		show();
+		show(1);
 	else
 		show_empty();
 }
@@ -1074,8 +1076,10 @@ static void game_reset(void)
 	machine(g->jit != NULL);	/* (its save RAM as it is: a cartridge's own) */
 	if (full)
 		memset(scr, 0xff, 64 * 342);
-	else
+	else {
 		memset(vbuf, 0, sizeof(vbuf));
+		memset(g->scr_line, 1, sizeof(g->scr_line));	/* (all of it, next shown) */
+	}
 	paused = 0;
 	title();
 	menu_marks();
@@ -1148,7 +1152,7 @@ static void game_frame(void)
 		drawn_at = frames;
 		shown_n++;
 		if (!full && g->scr_dirty)	/* (lines drawn: the window's picture shown) */
-			show();
+			show(0);
 		g->scr_dirty = 0;
 	}
 	/* (behind the real thing's time: from here on, not caught up -- a
@@ -1500,8 +1504,8 @@ static void command(int id)
 		settings_changed = 1;
 		menu_marks();
 		break;
-	case M_RATE10: case M_RATE5: case M_RATE2:
-		rate = id == M_RATE10 ? 10 : id == M_RATE5 ? 5 : 2;
+	case M_RATE10: case M_RATE5: case M_RATE2: case M_RATE1:
+		rate = id == M_RATE10 ? 10 : id == M_RATE5 ? 5 : id == M_RATE2 ? 2 : 1;
 		settings_changed = 1;
 		menu_marks();
 		break;
@@ -1625,8 +1629,8 @@ int main(void)
 		 "full screen (Command-F; Option-~ or Escape: back).\n"
 		 "Draw 1 Frame in 2, 3, 6 or 12: when the game can't\n"
 		 "keep up, fewer frames drawn -- choppier, but the game\n"
-		 "runs faster.  Draw 10, 5 or 2 Times a Second: by the\n"
-		 "clock instead -- as smooth as you choose, however\n"
+		 "runs faster.  Draw 10, 5, 2 or 1 Times a Second: by\n"
+		 "the clock instead -- as smooth as you choose, however\n"
 		 "slow the game.\n\n"
 		 "A game's save is kept beside it: NAME.sav, written when\n"
 		 "you leave the game.");
