@@ -200,6 +200,8 @@ static void mbc_write(gb_t *g, uint16_t a, uint8_t v)
 		ram_map(g);
 }
 
+static void pal_make(uint8_t *t, uint8_t p);
+
 int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
 {
 	static int once;
@@ -277,9 +279,10 @@ int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
 	g->lcd_on = 1;
 	g->jlcd = 1;
 	g->draw = 1;
-	gb_wr_io(g, R_BGP, 0xfc);
-	gb_wr_io(g, R_OBP0, 0xff);
-	gb_wr_io(g, R_OBP1, 0xff);
+	pal_make(g->bgpal, 0xfc);		/* (their tables, as they're set) */
+	pal_make(g->obpal[0], 0xff);
+	pal_make(g->obpal[1], 0xff);
+	g->stile_ok = 0;
 	g->next_stat = NEVER;
 	timer_next = NEVER;
 	vblank_done = 0;
@@ -1321,7 +1324,8 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 		}
 		return;
 	case R_BGP:
-		if (IO(a) != v || !g->bgpal[0xe4]) {
+		if (IO(a) != v) {		/* (the same again -- games set it each
+					 * frame: nothing; a white one, too, as was) */
 			catch_up(g);
 			IO(a) = v;
 			pal_make(g->bgpal, v);
@@ -1331,7 +1335,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 		}
 		return;
 	case R_OBP0: case R_OBP1:
-		if (IO(a) != v || !g->obpal[a - R_OBP0][0xe4]) {
+		if (IO(a) != v) {
 			catch_up(g);
 			IO(a) = v;
 			pal_make(g->obpal[a - R_OBP0], v);
