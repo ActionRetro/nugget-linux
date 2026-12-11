@@ -147,6 +147,12 @@ struct gb {
 	uint32_t line_gen[GB_H];
 	uint8_t oam_last[0xa0];
 	uint8_t ldirty[GB_H];
+	/* (VRAM written: the lines showing what changed marked there and then
+	 * -- in ldirty, those of this frame still to be drawn; in ldirty_next,
+	 * all of them, for the next frame drawn; tseen, the tiles already
+	 * looked for since the last frame drawn began) */
+	uint8_t ldirty_next[GB_H];
+	uint8_t tseen[384];
 	int spr_ok;				/* (those lists as OAM and LCDC have them) */
 
 	/* the joypad, serial (a test ROM's output) */

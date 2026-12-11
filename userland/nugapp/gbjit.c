@@ -1486,6 +1486,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 }
 
 long gb_jit_deopts;		/* (a test's: blocks made again without the shortcut) */
+long gb_jit_exits[4];		/* (a test's: back to C, by why -- time, no code, interpret) */
 
 /* the code for g's pc (made, if it isn't yet); *ix its place in the hash */
 static void *code_for(gb_t *g, int *ix)
@@ -1746,6 +1747,7 @@ void gb_jit_run(gb_t *g)
 		g->jlink = NULL;
 		gb_jit_enter(g, code);
 		f_out(g);
+		gb_jit_exits[g->jexit & 3]++;
 		if (g->jlink)		/* (an exit to link: the key it wants, now) */
 			((struct jit *)g->jit)->link_key = key_of(g, g->pc);
 		if (g->jexit == 3) {	/* (its stack frame not in work RAM: made again

@@ -341,6 +341,13 @@ static short slot_bank[NSLOT];
 static unsigned long slot_used[NSLOT], use_clock;
 static int nslot, bank_misses;
 
+static signed char slot_of[512];		/* (each bank's slot, or -1: slot_reset) */
+
+static void slot_reset(void)
+{
+	memset(slot_of, -1, sizeof(slot_of));
+}
+
 static const uint8_t *bank_get(void *ctx, int n)
 {
 	int i, k = -1;
@@ -348,18 +355,21 @@ static const uint8_t *bank_get(void *ctx, int n)
 	(void)ctx;
 	if (n == 0)
 		return bank0;
-	for (i = 0; i < nslot; i++)
-		if (slot_bank[i] == n) {
-			slot_used[i] = ++use_clock;
-			return slot[i];
-		}
+	n &= 511;
+	if ((k = slot_of[n]) >= 0) {		/* (kept: games switch banks often) */
+		slot_used[k] = ++use_clock;
+		return slot[k];
+	}
 	for (i = 0; i < nslot; i++)		/* (the least lately used) */
 		if (k < 0 || slot_used[i] < slot_used[k])
 			k = i;
 	bank_misses++;
+	if (slot_bank[k] >= 0)
+		slot_of[slot_bank[k]] = -1;
 	if (!read_part((long)n * 0x4000, 0x4000, slot[k]))
 		memset(slot[k], 0xff, 0x4000);
 	slot_bank[k] = n;
+	slot_of[n] = k;
 	slot_used[k] = ++use_clock;
 	return slot[k];
 }
@@ -938,6 +948,7 @@ static void game_open(int which)
 	}
 	for (i = 0; i < nslot; i++)
 		slot_bank[i] = -1;
+	slot_reset();
 	if (ram)
 		memset(sram, 0, ram);
 	cur = which;
@@ -1055,8 +1066,13 @@ static void game_frame(void)
 		p = num(cat(p, " slots "), nslot);
 		{
 			extern long gb_jit_deopts;
+			extern long gb_jit_exits[4];
 
 			p = num(cat(p, " deopts "), gb_jit_deopts);
+			p = num(cat(p, " ex "), gb_jit_exits[0]);
+			p = num(cat(p, " "), gb_jit_exits[1]);
+			p = num(cat(p, " "), gb_jit_exits[2]);
+			gb_jit_exits[0] = gb_jit_exits[1] = gb_jit_exits[2] = 0;
 		}
 		cat(p, "\n");
 		say(b);

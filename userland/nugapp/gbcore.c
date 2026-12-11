@@ -94,9 +94,11 @@ void gb_rom_bank(gb_t *g)
 	int i;
 
 	g->jbank = n;
-	for (i = 0; i < 4; i++)
+	for (i = 0; i < 4; i++) {	/* (rdb: each page less its address, as a word,
+					 * signed -- for 4000-7FFF, all the bank less 4000) */
 		g->rd[4 + i] = p + i * 0x1000;
-	bias(g, 4, 8);
+		g->rdb[4 + i] = p - 0x4000;
+	}
 }
 
 /* the cartridge's RAM, read and written as it is (a small one, MBC3's
@@ -742,6 +744,87 @@ static void draw_line(gb_t *g, int ly)
 	}
 }
 
+/* (a line showing something VRAM changed: drawn again -- now, if this
+ * frame's still to draw it; and in the next frame drawn) */
+static void mark_line(gb_t *g, int ly)
+{
+	if (ly >= 0 && ly < GB_H) {
+		g->ldirty_next[ly] = 1;
+		if (ly >= g->line_drawn)
+			g->ldirty[ly] = 1;
+	}
+}
+
+/* (map 0 or 1's row r changed: the lines showing it, the background's by
+ * SCY, the window's from WY) */
+static void mark_row(gb_t *g, int map, int r)
+{
+	uint8_t lcdc = IO(R_LCDC);
+	int k;
+
+	if ((lcdc & 0x01) && (lcdc & 0x08 ? 1 : 0) == map) {
+		int y0 = r * 8 - IO(R_SCY);
+
+		for (k = 0; k < 8; k++)
+			mark_line(g, (y0 + k) & 255);
+	}
+	if ((lcdc & 0x21) == 0x21 && IO(R_WX) <= 166 && (lcdc & 0x40 ? 1 : 0) == map)
+		for (k = 0; k < 8; k++)
+			mark_line(g, IO(R_WY) + r * 8 + k);
+}
+
+/* (tile t changed -- the first time since the last frame drawn began:
+ * each visible map row with it in, each sprite of it) */
+static void mark_tile(gb_t *g, int t)
+{
+	uint8_t lcdc = IO(R_LCDC);
+	int k, i;
+
+	for (k = 0; k < 2; k++) {		/* (the background, the window) */
+		int map, r0, nr, c0, r;
+
+		if (!k) {
+			if (!(lcdc & 0x01))
+				continue;
+			map = lcdc & 0x08 ? 1 : 0;
+			r0 = IO(R_SCY) >> 3, nr = 19, c0 = IO(R_SCX) >> 3;
+		} else {
+			if ((lcdc & 0x21) != 0x21 || IO(R_WX) > 166 || IO(R_WY) >= GB_H)
+				continue;
+			map = lcdc & 0x40 ? 1 : 0;
+			r0 = 0, nr = (GB_H - IO(R_WY) + 7) >> 3, c0 = 0;
+		}
+		/* (the tile's number in this map, as LCDC has the tiles) */
+		if (lcdc & 0x10 ? t >= 256 : t < 128)
+			continue;
+		{
+			uint8_t n = lcdc & 0x10 ? t : (uint8_t)(t - 256);
+
+			for (r = r0; r < r0 + nr; r++) {
+				const uint8_t *e = g->vram + 0x1800 + map * 0x400 + (r & 31) * 32;
+
+				for (i = 0; i < 21; i++)
+					if (e[(c0 + i) & 31] == n) {
+						mark_row(g, map, r & 31);
+						break;
+					}
+			}
+		}
+	}
+	if ((lcdc & 0x02) && t < 256) {		/* (sprites: tiles 0-255) */
+		int h = lcdc & 0x04 ? 16 : 8, y;
+
+		for (i = 0; i < 0xa0; i += 4) {
+			uint8_t tn = g->oam[i + 2];
+
+			if (h == 16 ? (tn & 0xfe) != (t & 0xfe) : tn != t)
+				continue;
+			for (y = g->oam[i] - 16; y < g->oam[i] - 16 + h; y++)
+				mark_line(g, y);
+		}
+	}
+}
+
 /*
  * Lines up to "to" drawn -- those on the screen as they were last drawn,
  * no sprite on them changed, not (it's there): looked at here, not in
@@ -944,7 +1027,16 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			catch_up(g);
 			g->vram[o] = v;
 			g->vdirty = 1;
-			g->gen++;
+			/* (which tile, or which map row: the lines showing it drawn
+			 * again -- not all of them) */
+			if (g->scr) {
+				if (o >= 0x1800)
+					mark_row(g, (o - 0x1800) >> 10, ((o - 0x1800) >> 5) & 31);
+				else if (!g->tseen[o >> 4]) {
+					g->tseen[o >> 4] = 1;
+					mark_tile(g, o >> 4);
+				}
+			}
 			if (o < 0x1800) {		/* (a tile's: its row decoded again) */
 				const uint8_t *p = g->vram + (o & ~1);
 
@@ -1087,20 +1179,22 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 		int i;
 
 		const uint8_t *src = g->rd[v >> 4];
+		uint8_t buf[0xa0];
 
 		catch_up(g);
 		if (src)
 			src += (v << 8) & 0xfff;
-		for (i = 0; i < 0xa0; i++) {
-			uint8_t b = src ? src[i] : gb_rd(g, (v << 8) | i);
-
-			if (g->oam[i] != b) {
-				g->oam[i] = b;
-				g->vdirty = 1;
-				g->spr_ok = 0;
-				if (g->line_drawn > 0 && g->line_drawn < GB_H)
-					g->gen++;	/* (mid-frame: all of it) */
-			}
+		else {			/* (from I/O's pages: a byte at a time) */
+			for (i = 0; i < 0xa0; i++)
+				buf[i] = gb_rd(g, (v << 8) | i);
+			src = buf;
+		}
+		if (memcmp(g->oam, src, 0xa0)) {	/* (the same again, as often: nothing) */
+			memcpy(g->oam, src, 0xa0);
+			g->vdirty = 1;
+			g->spr_ok = 0;
+			if (g->line_drawn > 0 && g->line_drawn < GB_H)
+				g->gen++;	/* (mid-frame: all of it) */
 		}
 		IO(R_DMA) = v;
 		return;
@@ -1209,6 +1303,11 @@ void gb_frame(gb_t *g)
 			}
 		}
 		memcpy(g->oam_last, g->oam, 0xa0);
+		/* (VRAM written since the last frame drawn began: its lines) */
+		for (i = 0; i < GB_H; i++)
+			g->ldirty[i] |= g->ldirty_next[i];
+		memset(g->ldirty_next, 0, sizeof(g->ldirty_next));
+		memset(g->tseen, 0, sizeof(g->tseen));
 	}
 	g->frame_done = 0;
 	stat_next(g);
