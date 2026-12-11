@@ -631,6 +631,8 @@ static void shown_name(char *t, const char *rom)
 enum { V_X1, V_X2, V_FULL };
 static int vmode = V_X1;			/* (View: the window's 1x, 2x, full screen) */
 static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) */
+static int rate;				/* (or, not 0: drawn this many times a second, by the
+					 * clock -- however far behind) */
 static int settings_changed;
 #define SETTINGS	"@0:ROMs:GB Emu Settings"
 #define SETTMP		"/tmp/gbset"
@@ -650,6 +652,9 @@ static void settings_load(void)
 	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6 ||
 					  atoi(p + 5) == 12))
 		skipn = atoi(p + 5);
+	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 2 || atoi(p + 5) == 5 ||
+					  atoi(p + 5) == 10))
+		rate = atoi(p + 5);
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
 		for (i = 0; i < 8 && *p; i++) {
@@ -670,6 +675,7 @@ static void settings_save(void)
 		return;
 	p = num(cat(p, "view "), vmode);
 	p = num(cat(p, "\nskip "), skipn);
+	p = num(cat(p, "\nrate "), rate);
 	p = cat(p, "\nkeys");
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
@@ -691,7 +697,7 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12 };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE10, M_RATE5, M_RATE2 };
 
 static void menus(void)
 {
@@ -712,6 +718,10 @@ static void menus(void)
 	nug_item(m, "Draw 1 Frame in 3", M_SKIP3, 0);
 	nug_item(m, "Draw 1 Frame in 6", M_SKIP6, 0);
 	nug_item(m, "Draw 1 Frame in 12", M_SKIP12, 0);
+	nug_item(m, "-", 0, 0);
+	nug_item(m, "Draw 10 Times a Second", M_RATE10, 0);
+	nug_item(m, "Draw 5 Times a Second", M_RATE5, 0);
+	nug_item(m, "Draw 2 Times a Second", M_RATE2, 0);
 }
 
 static int loaded, paused;			/* (a game in; Machine's Pause) */
@@ -721,10 +731,13 @@ static void menu_marks(void)
 	nug_item_check(M_X1, vmode == V_X1);
 	nug_item_check(M_X2, vmode == V_X2);
 	nug_item_check(M_FULL, vmode == V_FULL);
-	nug_item_check(M_SKIP2, skipn == 2);
-	nug_item_check(M_SKIP3, skipn == 3);
-	nug_item_check(M_SKIP6, skipn == 6);
-	nug_item_check(M_SKIP12, skipn == 12);
+	nug_item_check(M_SKIP2, !rate && skipn == 2);
+	nug_item_check(M_SKIP3, !rate && skipn == 3);
+	nug_item_check(M_SKIP6, !rate && skipn == 6);
+	nug_item_check(M_SKIP12, !rate && skipn == 12);
+	nug_item_check(M_RATE10, rate == 10);
+	nug_item_check(M_RATE5, rate == 5);
+	nug_item_check(M_RATE2, rate == 2);
 	nug_item_check(M_PAUSE, paused);
 	nug_item_enable(M_PAUSE, loaded);
 	nug_item_enable(M_RESET, loaded);
@@ -1112,8 +1125,12 @@ static void game_frame(void)
 		g->keys = kcur;
 	}
 	/* (drawn: if it's been 4 of our blanks -- 15 a second at most; and
-	 * behind the real thing, only one frame in skipn -- View's) */
-	g->draw = now - shown_at >= 4 && (!behind || frames - drawn_at >= skipn - 1);
+	 * behind the real thing, only one frame in skipn -- View's; or, by
+	 * the clock, rate times a second) */
+	if (rate)
+		g->draw = now - shown_at >= (unsigned long)(60 / rate);
+	else
+		g->draw = now - shown_at >= 4 && (!behind || frames - drawn_at >= skipn - 1);
 	gb_frame(g);
 	frames++;
 	fps_frames++;
@@ -1479,6 +1496,12 @@ static void command(int id)
 		break;
 	case M_SKIP2: case M_SKIP3: case M_SKIP6: case M_SKIP12:
 		skipn = id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : id == M_SKIP6 ? 6 : 12;
+		rate = 0;
+		settings_changed = 1;
+		menu_marks();
+		break;
+	case M_RATE10: case M_RATE5: case M_RATE2:
+		rate = id == M_RATE10 ? 10 : id == M_RATE5 ? 5 : 2;
 		settings_changed = 1;
 		menu_marks();
 		break;
@@ -1602,7 +1625,9 @@ int main(void)
 		 "full screen (Command-F; Option-~ or Escape: back).\n"
 		 "Draw 1 Frame in 2, 3, 6 or 12: when the game can't\n"
 		 "keep up, fewer frames drawn -- choppier, but the game\n"
-		 "runs faster.\n\n"
+		 "runs faster.  Draw 10, 5 or 2 Times a Second: by the\n"
+		 "clock instead -- as smooth as you choose, however\n"
+		 "slow the game.\n\n"
 		 "A game's save is kept beside it: NAME.sav, written when\n"
 		 "you leave the game.");
 	menus();
@@ -1633,6 +1658,13 @@ int main(void)
 			read(fd, k, 3);
 			close(fd);
 			skipn = atoi(k) > 1 ? atoi(k) : 3;
+		}
+		if ((fd = open("/tmp/gbrate", O_RDONLY)) >= 0) {	/* (drawn this many a second) */
+			char k[8] = "";
+
+			read(fd, k, 7);
+			close(fd);
+			rate = atoi(k) > 0 && atoi(k) <= 15 ? atoi(k) : 0;
 		}
 		if ((fd = open("/tmp/gbkeys", O_RDONLY)) >= 0) {
 			static char ks[200];
