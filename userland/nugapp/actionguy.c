@@ -21,6 +21,7 @@
  * The game's own time: steps of 20 ms (50 a second), as many as the time
  * that's passed, whatever the frames.
  */
+#pragma GCC optimize ("O2", "omit-frame-pointer")	/* (the drawing's speed: not the library's -Os) */
 #include <string.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -942,7 +943,8 @@ static void guy_step(void)
 	int up = HELD(KEY_UP) || HELD(KEY_W), down = HELD(KEY_DOWN) || HELD(KEY_S);
 	int jump = HELD(KEY_SPACE) || HELD(KEY_UP) || HELD(KEY_W) || HELD(KEY_Z);
 	int run = HELD(KEY_LEFTSHIFT) || HELD(KEY_RIGHTSHIFT), top = run ? RUNV : MAXV;
-	int opt = HELD(KEY_LEFTALT) || HELD(KEY_RIGHTALT), fly = HELD(KEY_SPACE) || HELD(KEY_Z);
+	int opt = HELD(KEY_LEFTALT) || HELD(KEY_RIGHTALT), fly = HELD(KEY_SPACE) || HELD(KEY_Z) ||
+	    HELD(KEY_W) || HELD(KEY_UP);	/* (W as Space: the jump, and the flap in the air) */
 	int dpress = opt && !dheld, fpress = fly && !fheld;
 	int cx, ny, nx, x0, x1, y, oy;
 
@@ -2070,7 +2072,7 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	ptile2(p, 232, 278, 260);
 	ptile2(p, 312, 278, 56);
 	ptext(p, (512 - 50 * 6) / 2, 244, "Arrows: run. Space or Up: jump. Up, Down: ladders.");
-	ptext(p, (512 - 63 * 6) / 2, 258, "Shift: faster. Option: slide. Space in the air: flap (3 times).");
+	ptext(p, (512 - 68 * 6) / 2, 258, "Shift: faster. Option: slide. Space or W in the air: flap (3 times).");
 	flip();
 	pfull[0] = pfull[1] = 1;
 	hud_was[0][0] = hud_was[1][0] = 0;
@@ -2169,6 +2171,7 @@ int main(void)
 		 "\n"
 		 "Left, Right (or A, D): run.\n"
 		 "Space, Up (or W): jump -- hold it for higher.\n"
+		 "Again in the air: flap (3 times).\n"
 		 "Up, Down at a ladder: climb. Down on a platform:\n"
 		 "through it.\n"
 		 "F: the frames a second, shown or not.\n"
