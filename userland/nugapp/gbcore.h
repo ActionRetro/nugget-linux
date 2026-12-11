@@ -156,6 +156,8 @@ struct gb {
 	uint32_t stile[384][8];			/* (scale 1: its 4 bytes, each a row's 8 bits --
 						 * byte 2 * x's evenness + the row's) */
 	int stile_ok;				/* (stile as BGP and the tiles have it) */
+	uint32_t stb[2][256];			/* (stile's parts: a decoded row's high byte's,
+						 * its low's -- or'd, the row's) */
 	/* (a line on the screen as it was last drawn: drawn again only if what
 	 * it shows changed -- gen counts the changes to everything but the
 	 * sprites (VRAM, scrolls, palettes, LCDC, the screen itself, OAM in

@@ -318,15 +318,19 @@ static void timer_sync(gb_t *g)
 
 static void pal_make(uint8_t *t, uint8_t p)
 {
-	int i, k;
+	uint8_t m[4];
+	int a, b, c, d;
 
-	for (i = 0; i < 256; i++) {
-		int v = 0;
+	for (a = 0; a < 4; a++)
+		m[a] = (p >> (2 * a)) & 3;
+	for (a = 0; a < 4; a++)		/* (4 pixels' colors, each through the palette) */
+		for (b = 0; b < 4; b++)
+			for (c = 0; c < 4; c++) {
+				uint8_t v = m[a] << 6 | m[b] << 4 | m[c] << 2;
 
-		for (k = 0; k < 4; k++)
-			v |= ((p >> (2 * ((i >> (6 - 2 * k)) & 3))) & 3) << (6 - 2 * k);
-		t[i] = v;
-	}
+				for (d = 0; d < 4; d++)
+					*t++ = v | m[d];
+			}
 }
 
 /* 160 pixels of a tile map (bg or window) into out[20]: the screen's
@@ -383,28 +387,36 @@ static void spr_lists(gb_t *g)
 
 long gb_lines;		/* (a test's: lines drawn) */
 
-/* a tile row, as the screen has it (stile) */
-static void stile_make(gb_t *g, int t, int r)
+/* a tile row, as the screen has it (stile): its decoded word's two bytes'
+ * parts, or'd -- stb's, made for the palette and the dither by stile_all */
+static inline void stile_make(gb_t *g, int t, int r)
 {
 	uint16_t w = g->tdec[t][r];
-	uint8_t a = g->bgpal[w >> 8], b = g->bgpal[w & 0xff];
 
-	if (g->scale == 1) {
-		uint8_t *s = (uint8_t *)&g->stile[t][r];
-		int p, e;
-
-		for (p = 0; p < 2; p++)
-			for (e = 0; e < 2; e++)
-				s[2 * p + e] = g->dth1[e][p][a] << 4 | g->dth1[e][p][b];
-		return;
-	}
-	g->stile[t][r] = (uint32_t)(g->dth[0][a] << 8 | g->dth[0][b]) << 16 | (g->dth[1][a] << 8 | g->dth[1][b]);
+	g->stile[t][r] = g->stb[0][w >> 8] | g->stb[1][w & 0xff];
 }
 
 static void stile_all(gb_t *g)
 {
-	int t, r;
+	int t, r, k, x;
 
+	for (k = 0; k < 2; k++)		/* (each byte's part: its 4 pixels' shades
+					 * through BGP, then dithered) */
+		for (x = 0; x < 256; x++) {
+			uint8_t a = g->bgpal[x];
+			uint32_t v;
+
+			if (g->scale == 1) {
+				uint8_t *s = (uint8_t *)&v;
+				int p, e;
+
+				for (p = 0; p < 2; p++)
+					for (e = 0; e < 2; e++)
+						s[2 * p + e] = g->dth1[e][p][a] << (k ? 0 : 4);
+			} else
+				v = (uint32_t)g->dth[0][a] << 8 * (k ? 2 : 3) | (uint32_t)g->dth[1][a] << (k ? 0 : 8);
+			g->stb[k][x] = v;
+		}
 	for (t = 0; t < 384; t++)
 		for (r = 0; r < 8; r++)
 			stile_make(g, t, r);
