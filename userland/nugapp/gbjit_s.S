@@ -442,7 +442,7 @@ gb_jit_wr:
 	rts
 3:	cmp.w	#0xff10,%d0			/* (the sound's, FF10-FF3F: kept, nothing
 						 * else -- games write them all the time) */
-	bcs.s	2f
+	bcs.s	4f
 	cmp.w	#0xff40,%d0
 	bcc.s	2f
 	move.l	312(%a4),%a0
@@ -463,4 +463,34 @@ gb_jit_wr:
 	lea	12(%sp),%sp
 	movem.l	(%sp)+,%d0-%d1/%d5/%a1
 	move.l	12(%a4),%d7
+	rts
+4:	cmp.w	#0x2000,%d0			/* (an MBC5's bank, its low 8 bits, 2000-2FFF:
+						 * games switch it ~20 times a frame -- the
+						 * same bank again as often as not) */
+	bcs.s	2b
+	cmp.w	#0x3000,%d0
+	bcc.s	2b
+	tst.w	328(%a4)			/* (jmask: 0, C's) */
+	beq.s	2b
+	move.l	%d1,%a6
+	move.l	324(%a4),%d1			/* (rom_bank: its bit 8 kept) */
+	and.w	#0x100,%d1
+	move.b	%d5,%d1
+	move.l	%d1,324(%a4)
+	and.w	328(%a4),%d1
+	cmp.w	156(%a4),%d1			/* (jbank: the one mapped) */
+	beq.s	8f
+	move.w	%d1,156(%a4)
+	lsl.w	#4,%d1				/* (its 4 pages in pagetab: rd and rdb, as
+						 * gb_rom_bank sets them) */
+	move.l	332(%a4),%a0
+	add.w	%d1,%a0
+	.irp	i,0,1,2,3
+	move.l	(%a0)+,%d1
+	move.l	%d1,36+\i*4(%a4)
+	beq.s	7f
+	sub.l	#(4+\i)<<12,%d1
+7:	move.l	%d1,192+\i*4(%a4)
+	.endr
+8:	move.l	%a6,%d1
 	rts

@@ -84,6 +84,13 @@ struct gb {
 						 * registers written there straight (nothing plays) */
 	uint8_t *jif, *jie;			/* 316, 320: IF and IE, where they are: an
 						 * interrupt waiting? the code itself looks */
+	int32_t rom_bank;			/* 324: the 4000 page's bank, as the MBC has it */
+	uint16_t jmask;				/* 328: rom_banks - 1, for gbjit_s.S's bank switch
+						 * (an MBC5's, pages from pagetab); 0: C's */
+	uint16_t jpad3;
+	const uint8_t **pagetab;		/* 332: (with page_fn: each bank's 4 pages as the
+						 * front end keeps them, NULL those it hasn't --
+						 * read at each switch, no call) */
 
 	/* memory */
 	uint8_t vram[0x2000];
@@ -96,14 +103,11 @@ struct gb {
 	/* the cartridge */
 	gb_bank_fn bank_fn;
 	gb_page_fn page_fn;			/* (NULL: a bank at a time, bank_fn's) */
-	const uint8_t **pagetab;		/* (with it: each bank's 4 pages as the front end
-						 * keeps them, NULL those it hasn't -- read at each
-						 * switch, no call) */
 	void *bank_ctx;
 	const uint8_t *rom0;			/* bank 0 */
 	int rom_banks;				/* (16 KB) */
 	int mbc;				/* 0 none, 1, 3, 5 */
-	int rom_bank, ram_bank, ram_on, mbc1_mode;
+	int ram_bank, ram_on, mbc1_mode;
 	uint8_t *sram;				/* (the front end's: ram_size bytes) */
 	int ram_size;
 	int sram_dirty;				/* (written since the front end last saved it) */

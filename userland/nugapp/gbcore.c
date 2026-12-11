@@ -49,7 +49,8 @@ _Static_assert(offsetof(gb_t, sp) == 8 && offsetof(gb_t, pc) == 10 && offsetof(g
 	       offsetof(gb_t, jfn_rd) == 164 && offsetof(gb_t, jfn_wr) == 168 && offsetof(gb_t, jlink) == 172 &&
 	       offsetof(gb_t, rdb) == 176 && offsetof(gb_t, wrb) == 240 &&
 	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308 && offsetof(gb_t, jio) == 312 &&
-	       offsetof(gb_t, jif) == 316 && offsetof(gb_t, jie) == 320,
+	       offsetof(gb_t, jif) == 316 && offsetof(gb_t, jie) == 320 &&
+	       offsetof(gb_t, rom_bank) == 324 && offsetof(gb_t, jmask) == 328 && offsetof(gb_t, pagetab) == 332,
 	       "gb_t's places, as gbjit_s.S has them");
 #endif
 
@@ -119,6 +120,7 @@ void gb_set_pages(gb_t *g, gb_page_fn fn, const uint8_t **tab)
 {
 	g->page_fn = fn;
 	g->pagetab = tab;
+	g->jmask = g->mbc == 5 ? g->rom_banks - 1 : 0;
 	gb_rom_bank(g);
 }
 
@@ -895,16 +897,31 @@ static void mark_tile(gb_t *g, int t)
 static void draw_upto(gb_t *g, int to)
 {
 	while (g->line_drawn < to) {
-		int ly = g->line_drawn++;
+		int ly = g->line_drawn, e = ly;
 
-		if (g->scr && g->line_gen[ly] == g->gen && !g->ldirty[ly]) {
-			uint8_t lcdc = IO(R_LCDC);
+		if (g->scr) {		/* (a run of lines as they were: passed over at
+					 * once -- the window's line counter moved on
+					 * for those it's on) */
+			const uint32_t *lg = g->line_gen;
+			const uint8_t *ld = g->ldirty;
+			uint32_t gen = g->gen;
 
-			if ((lcdc & 0x21) == 0x21 && IO(R_WY) <= ly && IO(R_WX) <= 166)
-				g->win_line++;
-			gb_lines++;
-			continue;
+			while (e < to && lg[e] == gen && !ld[e])
+				e++;
+			if (e > ly) {
+				uint8_t lcdc = IO(R_LCDC);
+
+				if ((lcdc & 0x21) == 0x21 && IO(R_WX) <= 166) {
+					int wy = IO(R_WY);
+
+					g->win_line += e - (wy > ly ? (wy < e ? wy : e) : ly);
+				}
+				gb_lines += e - ly;
+				g->line_drawn = e;
+				continue;
+			}
 		}
+		g->line_drawn = ly + 1;
 		draw_line(g, ly);
 	}
 }
