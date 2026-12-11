@@ -626,6 +626,12 @@ static void exit_to(uint16_t pc, int linkable)
 {
 	void *code;
 
+	if (pend > 8 && pend < 128) {	/* (d0's the pc's next, or not wanted: moveq,
+					 * add.l -- 4 bytes, not addi.l's 6, and quicker) */
+		moveq(pend, 0);
+		alu(ADD, 2, DR(0), 7);
+		pend = 0;
+	}
 	flush();
 	if (pc >= 0x8000) {
 		mov(1, IMM(pc, 1), DR(0));
