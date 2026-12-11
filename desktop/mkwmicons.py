@@ -579,6 +579,55 @@ def doom():
     return ic
 
 
+def gbemu():
+    # GB Emu: a handheld, upright -- its screen (a hill, the sun), the pad,
+    # A and B on a slant, select and start, the speaker's slots, its
+    # bottom right corner rounded off
+    ic = Icon()
+    ic.hline(6, 25, 0)
+    ic.vline(6, 0, 31)
+    ic.vline(25, 0, 25)
+    for x, y in ((24, 26), (23, 27), (22, 28), (21, 29), (20, 30)):
+        ic.set(x, y)
+    ic.hline(6, 19, 31)
+    inside = [                  # (x 7..24: the screen, its bezel, the controls)
+        "..................",   # 1
+        ".################.",   # 2
+        ".##............##.",   # 3
+        ".##........##..##.",   # 4  (the sun)
+        ".##.......####.##.",   # 5
+        ".##........##..##.",   # 6
+        ".##............##.",   # 7
+        ".##....#.......##.",   # 8  (a hill)
+        ".##...###......##.",   # 9
+        ".##..#####.....##.",   # 10
+        ".##.#######....##.",   # 11
+        ".################.",   # 12
+        ".################.",   # 13
+        "..................",   # 14
+        "..................",   # 15
+        "..................",   # 16
+        "...##........##...",   # 17 (the pad; A)
+        "...##.......####..",   # 18
+        ".######.....####..",   # 19
+        ".######..##..##...",   # 20 (B)
+        "...##...####......",   # 21
+        "...##...####......",   # 22
+        ".........##.......",   # 23
+        "..................",   # 24
+        "..................",   # 25
+        "....##..##........",   # 26 (select, start)
+        "..........#..#....",   # 27 (the speaker)
+        ".........#..#.....",   # 28
+        "........#..#......",   # 29
+    ]
+    for j, row in enumerate(inside):
+        for i, c in enumerate(row):
+            if c == '#':
+                ic.set(7 + i, 1 + j)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -718,7 +767,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom),
+    ("DOOM", doom), ("GBEMU", gbemu),
 ]
 
 
@@ -736,6 +785,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
+    ("gb emu", "GBEMU"),
 ]
 
 

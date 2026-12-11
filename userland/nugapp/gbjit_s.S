@@ -177,6 +177,89 @@ gb_jit_spin_line:
 	move.l	16(%a4),%d0
 	bra.s	.Lspin_to
 
+/*
+ * gbjit.c's inline cache's calls: its compare failed (the page not the
+ * one it remembers). jsr'd with a word after it -- the block's clocks so
+ * far, for C's -- returned to past that. The access done; and the page
+ * remembered in the code there (the cmpi's page, the lea's pointer:
+ * before the word, 22 and 16 bytes for a read, 26 and 18 for a write) if
+ * its memory never moves: bank 0 (0-3), VRAM read (8-9), work RAM (C-E).
+ * rd_ic keeps all but d5 and a0 (a6 its own); wr_ic all but a0 and a6.
+ */
+	.globl	gb_jit_rd_ic
+gb_jit_rd_ic:
+	move.l	%d1,-(%sp)
+	move.l	4(%sp),%a6			/* (the word) */
+	addq.l	#2,4(%sp)
+	move.w	%d0,%d1
+	rol.w	#6,%d1
+	and.w	#0x3c,%d1			/* (the page, times 4) */
+	move.l	0(%a3,%d1.w),%d5		/* (rdb's) */
+	beq.s	3f
+	move.l	%d5,%a0
+	move.b	0(%a0,%d0.w),%d5
+	lsr.w	#2,%d1				/* (one that stays put?) */
+	cmp.w	#3,%d1
+	bls.s	1f
+	cmp.w	#8,%d1
+	bcs.s	2f
+	cmp.w	#9,%d1
+	bls.s	1f
+	cmp.w	#12,%d1
+	bcs.s	2f
+	cmp.w	#14,%d1
+	bhi.s	2f
+1:	move.w	%d0,%d1				/* (remembered there) */
+	and.w	#0xf000,%d1
+	move.w	%d1,-22(%a6)
+	move.l	%a0,-16(%a6)
+2:	move.l	(%sp)+,%d1
+	rts
+3:	move.l	(%sp)+,%d1			/* (no page: rd's, C -- the block's clocks
+						 * for it meanwhile) */
+	move.w	(%a6),%a0
+	add.l	%a0,%d7
+	move.l	%a6,-(%sp)
+	bsr	gb_jit_rd
+	move.l	(%sp)+,%a6
+	move.w	(%a6),%a0
+	sub.l	%a0,%d7
+	rts
+
+	.globl	gb_jit_wr_ic
+gb_jit_wr_ic:
+	move.l	%d1,-(%sp)
+	move.l	4(%sp),%a6
+	addq.l	#2,4(%sp)
+	move.w	%d0,%d1
+	rol.w	#6,%d1
+	and.w	#0x3c,%d1
+	tst.l	0(%a2,%d1.w)			/* (wrb's) */
+	beq.s	3f
+	move.l	0(%a2,%d1.w),%a0
+	move.b	%d5,0(%a0,%d0.w)
+	lsr.w	#2,%d1				/* (work RAM: C-E) */
+	cmp.w	#12,%d1
+	bcs.s	2f
+	cmp.w	#14,%d1
+	bhi.s	2f
+	move.w	%d0,%d1
+	and.w	#0xf000,%d1
+	move.w	%d1,-26(%a6)
+	move.l	%a0,-18(%a6)
+2:	move.l	(%sp)+,%d1
+	rts
+3:	move.l	(%sp)+,%d1
+	move.l	%a6,-(%sp)
+	move.w	(%a6),%a0
+	add.l	%a0,%d7
+	bsr	gb_jit_wr
+	move.l	(%sp),%a6
+	move.w	(%a6),%a0
+	sub.l	%a0,%d7
+	addq.l	#4,%sp
+	rts
+
 /* d0.w an address -> d5.b its byte. Keeps all but d5 and a0. */
 	.globl	gb_jit_rd
 gb_jit_rd:

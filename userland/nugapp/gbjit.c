@@ -61,7 +61,7 @@ struct jit {
 void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
-void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void);
+void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -380,73 +380,47 @@ static void track(uint8_t op, uint8_t b1)
  * registers, VRAM and OAM written: gbjit_s.S's rd and wr, then C).
  * Reading uses d5 and a0, writing a0 (d1 kept in a6 meanwhile).
  */
-/* (the clock, for C: the block's clocks so far added just for the call,
- * taken off after -- the code itself adds them at the block's exit) */
-static void slow_in(void)
-{
-	if (pend > 8)
-		imm(ADDI, 2, pend, DR(7));
-	else if (pend)
-		addq(0, pend, 2, DR(7));
-}
-
-static void slow_out(void)
-{
-	if (pend > 8)
-		imm(SUBI, 2, pend, DR(7));
-	else if (pend)
-		addq(1, pend, 2, DR(7));
-}
-
+/*
+ * (its inline cache: each such access remembers the page it last found,
+ * patched into the code -- gbjit_s.S's rd_ic and wr_ic do so the first
+ * time, for a page whose memory never moves (bank 0, VRAM to read, work
+ * RAM); then a compare and the access itself. The banked pages (4000-7FFF,
+ * A000-BFFF) and I/O, a call each time. After the call, a word: the
+ * block's clocks so far, for C's.)
+ */
 static void call_rd(void)
 {
-	uint8_t *bq, *br;
-
 	w16(0x3a00);				/* move.w d0,d5 */
-	shf(3, 1, 6, 1, 5);			/* rol.w #6,d5: the page, times 4 */
-	imm(ANDI, 1, 0x3c, DR(5));
-	w16(0x2a33); w16(0x5000);		/* move.l 0(a3,d5.w),d5 */
-	bq = cp;
-	w16(0x6700);				/* beq.s: none */
-	w16(0x2045);				/* movea.l d5,a0 */
+	w16(0x0245); w16(0xf000);		/* andi.w #f000,d5: the page */
+	w16(0x0c45); w16(0x0001);		/* cmpi.w #PAGE,d5 (patched; 1: none yet) */
+	w16(0x660c);				/* bne.s: the call */
+	w16(0x41f9); w32(0);			/* lea PAGE's less its address,a0 (patched) */
 	w16(0x1a30); w16(0x0000);		/* move.b 0(a0,d0.w),d5 */
-	br = cp;
-	w16(0x6000);				/* bra.s past */
-	bq[1] = cp - (bq + 2);
-	slow_in();
-	jsr_(ADDR(gb_jit_rd));
-	slow_out();
-	br[1] = cp - (br + 2);
+	w16(0x6008);				/* bra.s past */
+	jsr_(ADDR(gb_jit_rd_ic));
+	w16(pend);
+}
+
+static void call_wr(void)
+{
+	w16(0x2c41);				/* movea.l d1,a6 */
+	w16(0x3200);				/* move.w d0,d1 */
+	w16(0x0241); w16(0xf000);		/* andi.w #f000,d1 */
+	w16(0x0c41); w16(0x0001);		/* cmpi.w #PAGE,d1 */
+	w16(0x660e);				/* bne.s: the call */
+	w16(0x220e);				/* move.l a6,d1 */
+	w16(0x41f9); w32(0);			/* lea PAGE's,a0 */
+	w16(0x1185); w16(0x0000);		/* move.b d5,0(a0,d0.w) */
+	w16(0x600a);				/* bra.s past */
+	w16(0x220e);				/* move.l a6,d1 */
+	jsr_(ADDR(gb_jit_wr_ic));
+	w16(pend);
 }
 
 /* (the same, through gbjit_s.S's rd and wr: the stack's, and those that
  * are I/O -- smaller code, a call each) */
 static void call_rd_s(void) { flush(); jsr_(ADDR(gb_jit_rd)); }
 static void call_wr_s(void) { flush(); jsr_(ADDR(gb_jit_wr)); }
-
-static void call_wr(void)
-{
-	uint8_t *bq, *br;
-
-	w16(0x2c41);				/* movea.l d1,a6 */
-	w16(0x3200);				/* move.w d0,d1 */
-	shf(3, 1, 6, 1, 1);			/* rol.w #6,d1 */
-	imm(ANDI, 1, 0x3c, DR(1));
-	w16(0x2232); w16(0x1000);		/* move.l 0(a2,d1.w),d1 */
-	bq = cp;
-	w16(0x6700);				/* beq.s: none */
-	w16(0x2041);				/* movea.l d1,a0 */
-	w16(0x220e);				/* move.l a6,d1 */
-	w16(0x1185); w16(0x0000);		/* move.b d5,0(a0,d0.w) */
-	br = cp;
-	w16(0x6000);				/* bra.s past */
-	bq[1] = cp - (bq + 2);
-	w16(0x220e);				/* move.l a6,d1 */
-	slow_in();
-	jsr_(ADDR(gb_jit_wr));
-	slow_out();
-	br[1] = cp - (br + 2);
-}
 
 /* F's N and H: nh = H's bit (0x10, in d) moved up, and N */
 static void nh_from(int dn, int n)
