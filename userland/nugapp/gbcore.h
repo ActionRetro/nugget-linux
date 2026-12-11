@@ -42,6 +42,12 @@ typedef struct gb gb_t;
  * wanted). Bank 0 is asked for once and kept.
  */
 typedef const uint8_t *(*gb_bank_fn)(void *ctx, int bank);
+/*
+ * Or (gb_set_pages) a 4 KB page at a time, as it's first touched: bank's
+ * page (0-3) -- load 0, only if it's kept already (else NULL); 1, read in
+ * if it must be. The front end calls gb_page_gone when it lets one go.
+ */
+typedef const uint8_t *(*gb_page_fn)(void *ctx, int bank, int page, int load);
 
 struct gb {
 	/* the CPU (gbjit.c's code knows these places: keep them first) */
@@ -87,6 +93,10 @@ struct gb {
 
 	/* the cartridge */
 	gb_bank_fn bank_fn;
+	gb_page_fn page_fn;			/* (NULL: a bank at a time, bank_fn's) */
+	const uint8_t **pagetab;		/* (with it: each bank's 4 pages as the front end
+						 * keeps them, NULL those it hasn't -- read at each
+						 * switch, no call) */
 	void *bank_ctx;
 	const uint8_t *rom0;			/* bank 0 */
 	int rom_banks;				/* (16 KB) */
@@ -165,6 +175,10 @@ struct gb {
 
 /* a cartridge's header: what's needed; 0, or -1 (not one we can run) */
 int gb_init(gb_t *g, gb_bank_fn fn, void *ctx);
+/* the cartridge's banks a page at a time from now on (bank 0 still bank_fn's) */
+void gb_set_pages(gb_t *g, gb_page_fn fn, const uint8_t **tab);
+/* (the front end's: that page let go -- its pointers taken away, if mapped) */
+void gb_page_gone(gb_t *g, int bank, int page);
 /* drawn straight onto a screen from now on (scr NULL: into fb): its
  * pixel 0's byte, a row's bytes, the scale (1, 2); dth set first */
 void gb_scr_set(gb_t *g, uint8_t *scr, int stride, int scale);

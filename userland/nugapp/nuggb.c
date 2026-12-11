@@ -38,7 +38,7 @@
 
 #define X0	12		/* (the picture's left: in bytes, 96 pixels) */
 #define Y0	27		/* (its top: 288 rows of the 342) */
-#define NSLOT	16		/* (banks kept: 256 KB) */
+#define NSLOT	64		/* (pages kept: 4 KB each -- 256 KB) */
 #define PART	"/tmp/gbpart"
 #define SAVE	"/tmp/gbsave"
 
@@ -336,47 +336,71 @@ static int read_part(long off, long len, unsigned char *dst)
 	return read_file(PART, dst, len) == len;
 }
 
-static unsigned char *slot[NSLOT], *bank0;
-static short slot_bank[NSLOT];
+/*
+ * The cartridge, kept: bank 0 whole; the other banks a 4 KB page at a time,
+ * as the game first touches each (gbcore's gb_set_pages) -- a game switches
+ * banks often, for a few bytes or a routine, and a bank's other pages may
+ * never be wanted; the least lately used let go when there's no room.
+ */
+static unsigned char *slot[NSLOT], *bank0;	/* (4 KB pages) */
+static short slot_key[NSLOT];			/* (bank * 4 + page; -1, none) */
 static unsigned long slot_used[NSLOT], use_clock;
 static int nslot, bank_misses;
 static unsigned long bank_vbls;		/* (a test's: blanks spent reading banks) */
-
-static signed char slot_of[512];		/* (each bank's slot, or -1: slot_reset) */
+static const uint8_t *pagetab[512 * 4];	/* (each bank's pages kept, or NULL: gbcore reads
+					 * it at each switch) */
+static gb_t *page_g;			/* (the machine: told of a page let go) */
 
 static void slot_reset(void)
 {
-	memset(slot_of, -1, sizeof(slot_of));
+	int i;
+
+	memset(pagetab, 0, sizeof(pagetab));
+	for (i = 0; i < nslot; i++)
+		slot_key[i] = -1, slot_used[i] = 0;
 }
 
+/* (bank 0 -- and, as gb_init maps bank 1 before the pages are set, that
+ * too for a moment: never read) */
 static const uint8_t *bank_get(void *ctx, int n)
 {
-	int i, k = -1;
+	(void)ctx;
+	(void)n;
+	return bank0;
+}
+
+/* a page first touched: read in, in place of the one read longest ago (not
+ * one the game has mapped now) */
+static const uint8_t *page_get(void *ctx, int bank, int page, int load)
+{
+	int key = (bank & 511) << 2 | page, i, k = -1;
 
 	(void)ctx;
-	if (n == 0)
-		return bank0;
-	n &= 511;
-	if ((k = slot_of[n]) >= 0) {		/* (kept: games switch banks often) */
-		slot_used[k] = ++use_clock;
-		return slot[k];
-	}
-	for (i = 0; i < nslot; i++)		/* (the least lately used) */
+	if (pagetab[key] || !load)
+		return pagetab[key];
+	for (i = 0; i < nslot; i++) {
+		int o = slot_key[i];
+
+		if (o >= 0 && page_g && (o >> 2) == page_g->jbank)
+			continue;		/* (mapped now) */
 		if (k < 0 || slot_used[i] < slot_used[k])
 			k = i;
+	}
 	bank_misses++;
-	if (slot_bank[k] >= 0)
-		slot_of[slot_bank[k]] = -1;
+	if (slot_key[k] >= 0) {
+		pagetab[slot_key[k]] = NULL;
+		gb_page_gone(page_g, slot_key[k] >> 2, slot_key[k] & 3);
+	}
 	{
 		unsigned long v0 = vbl_count();
 
-		if (!read_part((long)n * 0x4000, 0x4000, slot[k]))
-			memset(slot[k], 0xff, 0x4000);
+		if (!read_part((long)bank * 0x4000 + page * 0x1000, 0x1000, slot[k]))
+			memset(slot[k], 0xff, 0x1000);
 		bank_vbls += vbl_count() - v0;
 	}
-	slot_bank[k] = n;
-	slot_of[n] = k;
+	slot_key[k] = key;
 	slot_used[k] = ++use_clock;
+	pagetab[key] = slot[k];
 	return slot[k];
 }
 
@@ -862,6 +886,8 @@ static int machine(int jit)
 
 	if (gb_init(g, bank_get, NULL) < 0)
 		return 0;
+	page_g = g;
+	gb_set_pages(g, page_get, pagetab);	/* (the other banks a page at a time) */
 	if (jit) {			/* (gb_init cleared it: its place again) */
 		gb_jit_init(g);
 		if (access("/tmp/gbjitcheck", F_OK) == 0)	/* (a test's: each new block checked) */
@@ -894,7 +920,7 @@ static void game_close(void)
 static void game_open(int which)
 {
 	char nm[32];
-	int ram, jit, i;
+	int ram, jit;
 
 	game_close();
 	if (which < 0 || which >= nrom)
@@ -942,18 +968,36 @@ static void game_open(int which)
 		 * banks) */
 		void *hole = access("/tmp/gbnohole", F_OK) ? zalloc(24576) : NULL;	/* (a test's: none) */
 
-		for (nslot = 0; nslot < NSLOT; nslot++)
-			if (!slot[nslot] && !(slot[nslot] = zalloc(0x4000)))
+		/* (16 KB at a time, each four pages: what's left between is the
+		 * desktop's and the system's -- taken 4 KB at a time, it all went,
+		 * and the desktop stopped) */
+		for (nslot = 0; nslot + 4 <= NSLOT; nslot += 4) {
+			unsigned char *c = slot[nslot];
+			int k;
+
+			if (!c && !(c = zalloc(0x4000)))
 				break;
+			for (k = 0; k < 4; k++)
+				slot[nslot + k] = c + k * 0x1000;
+		}
 		if (hole)
 			munmap(hole, 24576);
+		if (test) {		/* (a test's: /tmp/gbpages, fewer pages kept) */
+			int fd = open("/tmp/gbpages", O_RDONLY);
+			char k[8] = "";
+
+			if (fd >= 0) {
+				read(fd, k, 7);
+				close(fd);
+				if (atoi(k) >= 8 && atoi(k) < nslot)
+					nslot = atoi(k) & ~3;
+			}
+		}
 	}
-	if (nslot < 2) {
+	if (nslot < 8) {
 		say_in_window("Not enough memory.", NULL);
 		return;
 	}
-	for (i = 0; i < nslot; i++)
-		slot_bank[i] = -1;
 	slot_reset();
 	if (ram)
 		memset(sram, 0, ram);
@@ -1091,7 +1135,7 @@ static void game_frame(void)
 		p = num(cat(p, " flushes "), fl);
 		p = num(cat(p, " used "), used);
 		p = num(cat(p, " lines "), gb_lines);
-		p = num(cat(p, " slots "), nslot);
+		p = num(cat(p, " slots "), nslot / 4);	/* (as banks: 4 pages each) */
 		{
 			extern long gb_jit_deopts;
 			extern long gb_jit_exits[4];

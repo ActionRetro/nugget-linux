@@ -460,9 +460,23 @@ static void rd_const(uint16_t a, int dn)
 		mov(0, IMM(G->rom0[a], 0), DR(dn));
 		return;
 	}
-	if (a < 0x8000) {			/* the bank's: through its page */
-		mov(2, GF(O_RD + 4 * (a >> 12)), (op_t){ 0x08, 0, 0 });	/* movea.l ...,a0 */
-		mov(0, (op_t){ 0x28, 1, a & 0xfff }, DR(dn));		/* d16(a0) */
+	if (a < 0x8000) {			/* the bank's: through its page, if it's in */
+		uint8_t *bq, *br;
+
+		w16(0x2a2c); w16(O_RD + 4 * (a >> 12));	/* move.l rd(a4),d5 */
+		bq = cp;
+		w16(0x6700);				/* beq.s: not in yet */
+		w16(0x2045);				/* movea.l d5,a0 */
+		mov(0, (op_t){ 0x28, 1, a & 0xfff }, DR(dn));	/* move.b d16(a0),dn */
+		br = cp;
+		w16(0x6000);				/* bra.s past */
+		bq[1] = cp - (bq + 2);
+		mov(1, IMM(a, 1), DR(0));		/* (rd_ic: the page brought in, by C) */
+		jsr_(ADDR(gb_jit_rd_ic));
+		w16(pend);
+		if (dn != 5)
+			mov(0, DR(5), DR(dn));
+		br[1] = cp - (br + 2);
 		return;
 	}
 	if (a < 0xa000) {

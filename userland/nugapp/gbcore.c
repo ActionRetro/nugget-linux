@@ -90,14 +90,42 @@ static void bias(gb_t *g, int i0, int i1)
 void gb_rom_bank(gb_t *g)
 {
 	int n = g->rom_bank & (g->rom_banks - 1);	/* (a power of 2) */
-	const uint8_t *p = g->bank_fn(g->bank_ctx, n);
+	const uint8_t *p;
 	int i;
 
 	g->jbank = n;
+	if (g->page_fn) {		/* (a page at a time: those kept, mapped -- the
+					 * front end's table; the rest as they're touched,
+					 * gb_rd_io) */
+		const uint8_t **t = g->pagetab + (n << 2);
+
+		for (i = 0; i < 4; i++) {
+			p = t[i];
+			g->rd[4 + i] = p;
+			g->rdb[4 + i] = p ? p - ((4 + i) << 12) : NULL;
+		}
+		return;
+	}
+	p = g->bank_fn(g->bank_ctx, n);
 	for (i = 0; i < 4; i++) {	/* (rdb: each page less its address, as a word,
 					 * signed -- for 4000-7FFF, all the bank less 4000) */
 		g->rd[4 + i] = p + i * 0x1000;
 		g->rdb[4 + i] = p - 0x4000;
+	}
+}
+
+void gb_set_pages(gb_t *g, gb_page_fn fn, const uint8_t **tab)
+{
+	g->page_fn = fn;
+	g->pagetab = tab;
+	gb_rom_bank(g);
+}
+
+void gb_page_gone(gb_t *g, int bank, int page)
+{
+	if (g->page_fn && bank == g->jbank) {
+		g->rd[4 + page] = NULL;
+		g->rdb[4 + page] = NULL;
 	}
 }
 
@@ -970,6 +998,14 @@ static void stat_next(gb_t *g)
 
 uint8_t gb_rd_io(gb_t *g, uint16_t a)
 {
+	if (a >= 0x4000 && a < 0x8000 && g->page_fn) {	/* (the bank's page, first touched) */
+		int i = a >> 12;
+		const uint8_t *p = g->page_fn(g->bank_ctx, g->jbank, i - 4, 1);
+
+		g->rd[i] = p;
+		g->rdb[i] = p - (i << 12);
+		return p[a & 0xfff];
+	}
 	if (a >= 0xa000 && a < 0xc000) {		/* (the cartridge's RAM, off; MBC3's clock) */
 		if (!g->ram_on)
 			return 0xff;
