@@ -5,7 +5,7 @@
  * block, the first time it's taken), and reading and writing the Game
  * Boy's memory.
  *
- * In translated code: a4 the gb_t, d7 the clock (gb_t's cyc), d4 A, d6 the
+ * In translated code: a4 the gb_t, d7 the clock (gb_t's cyc), d4 A, d3 HL, d6 the
  * flags as the 68000's CCR (Z: bit 2; C: bits 0 and 4, C and X), F's N and
  * H in gb_t's nh; a3 gb_t's rdb, a2 its wrb (the pages, for reading and
  * writing in the code itself: gbjit.c's rd_inline, wr_inline). a5 never touched (-msep-data's: C's data).
@@ -32,6 +32,7 @@ gb_jit_enter:
 	moveq	#0,%d4
 	move.b	(%a4),%d4
 	move.w	152(%a4),%d6
+	move.w	6(%a4),%d3			/* (HL: d3, while in here) */
 	jmp	(%a0)
 
 /* back to C: d0.w the pc to go on from (gb_t's jexit set) */
@@ -41,6 +42,7 @@ gb_jit_leave:
 	move.l	%d7,12(%a4)
 	move.b	%d4,(%a4)
 	move.w	%d6,152(%a4)
+	move.w	%d3,6(%a4)
 	movem.l	(%sp)+,%d2-%d7/%a2-%a6
 	rts
 
@@ -159,9 +161,9 @@ gb_jit_spin_line:
 	divu.w	#456,%d0
 	move.l	%d0,%d2
 	swap	%d2				/* (where in the line) */
-	move.w	%d0,%d3				/* (the line) */
+	move.w	%d0,%a0			/* (the line: d3 is HL) */
 	mulu.w	#456,%d0			/* (its start) */
-	cmp.w	#144,%d3
+	cmp.w	#144,%a0
 	bcc.s	3f
 	cmp.w	#80,%d2
 	bcs.s	2f

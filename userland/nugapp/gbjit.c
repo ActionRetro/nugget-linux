@@ -253,16 +253,52 @@ static void flush(void)
 	pend = 0;
 }
 
-/* the GB's register r (B C D E H L (HL) A): not (HL) */
+/*
+ * HL lives in d3 in the translated code (gbjit_s.S's way in loads it, its
+ * way out keeps it): L its low byte, H the high -- the most used of the
+ * pairs, the pointer of most memory reached.
+ */
+int gb_jit_bad_r;		/* (a test's: R(4), H, asked for -- never should be) */
+
+/* the GB's register r (B C D E L A; not H, not (HL)) as an operand */
 static op_t R(int r)
 {
-	return r == 7 ? DR(4) : GF(O_B + r);
+	if (r == 4)
+		gb_jit_bad_r++;
+	return r == 7 ? DR(4) : r == 5 ? DR(3) : GF(O_B + r);
+}
+
+/* a pair (BC DE HL SP) as a word operand */
+static op_t RW(int k)
+{
+	return k == 2 ? DR(3) : GF(O_B + 2 * k);
+}
+
+/* the GB's register r's byte into Dn (H: d3's high byte) */
+static void rd8(int r, int dn)
+{
+	if (r == 4) {
+		mov(1, DR(3), DR(dn));
+		shf(1, 0, 8, 1, dn);		/* lsr.w #8,dn */
+	} else
+		mov(0, R(r), DR(dn));
+}
+
+/* Dn's byte into the GB's register r */
+static void wr8(int r, int dn)
+{
+	if (r == 4) {
+		shf(3, 0, 8, 1, 3);		/* ror.w #8,d3 */
+		mov(0, DR(dn), DR(3));
+		shf(3, 0, 8, 1, 3);
+	} else
+		mov(0, DR(dn), R(r));
 }
 
 /* (HL)'s address into d0 */
 static void hl_addr(void)
 {
-	mov(1, GF(6), DR(0));
+	mov(1, DR(3), DR(0));
 }
 
 /*
@@ -754,7 +790,9 @@ static void incdec8(int r, int dec)
 			rd_hl();
 			addq(dec, 1, 0, DR(5));
 			wr_hl();
-		} else
+		} else if (r == 4)		/* (H: d3's high byte) */
+			imm(dec ? SUBI : ADDI, 1, 0x100, DR(3));
+		else
 			addq(dec, 1, 0, R(r));
 		return;
 	}
@@ -762,33 +800,38 @@ static void incdec8(int r, int dec)
 		if (r == 6) {
 			rd_hl();
 			addq(dec, 1, 0, DR(5));
-			w16(0x57c3);			/* seq d3 */
+			w16(0x57c2);			/* seq d2 */
 			wr_hl();
+		} else if (r == 4) {
+			shf(3, 0, 8, 1, 3);		/* ror.w #8,d3 */
+			addq(dec, 1, 0, DR(3));
+			w16(0x57c2);			/* seq d2 */
+			shf(3, 0, 8, 1, 3);
 		} else {
 			addq(dec, 1, 0, R(r));
-			w16(0x57c3);			/* seq d3 */
+			w16(0x57c2);			/* seq d2 */
 		}
 		imm(ANDI, 0, 0x11, DR(6));
-		imm(ANDI, 0, 0x04, DR(3));
-		alu(OR, 0, DR(3), 6);
+		imm(ANDI, 0, 0x04, DR(2));
+		alu(OR, 0, DR(2), 6);
 		return;
 	}
 	if (r == 6) {
 		rd_hl();
 		mov(0, DR(5), DR(1));
 	} else
-		mov(0, R(r), DR(1));
+		rd8(r, 1);
 	mov(0, DR(1), DR(2));
 	addq(dec, 1, 0, DR(1));
-	sr_to(3);
+	sr_to(0);
+	imm(ANDI, 0, 0x11, DR(6));		/* (C kept) */
+	imm(ANDI, 0, 0x04, DR(0));
+	alu(OR, 0, DR(0), 6);
 	if (r == 6) {
 		mov(0, DR(1), DR(5));
 		wr_hl();
 	} else
-		mov(0, DR(1), R(r));
-	imm(ANDI, 0, 0x11, DR(6));		/* (C kept) */
-	imm(ANDI, 0, 0x04, DR(3));
-	alu(OR, 0, DR(3), 6);
+		wr8(r, 1);
 	if (nh_live) {
 		eor(0, 1, DR(2));
 		nh_from(2, dec);
@@ -835,10 +878,10 @@ static void cb_op(int op)
 		break;
 	case 1:					/* BIT */
 		bit_(0, b, DR(1));
-		sr_to(3);
-		imm(ANDI, 0, 0x04, DR(3));
+		sr_to(2);
+		imm(ANDI, 0, 0x04, DR(2));
 		imm(ANDI, 0, 0x11, DR(6));
-		alu(OR, 0, DR(3), 6);
+		alu(OR, 0, DR(2), 6);
 		nh_set(0x20);
 		break;
 	case 2:
@@ -1215,12 +1258,17 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			r = (op >> 3) & 7, d = op & 7;
 			if (d == 6) {
 				rd_hl();
-				mov(0, DR(5), R(r));
+				wr8(r, 5);
 			} else if (r == 6) {
-				mov(0, R(d), DR(5));
+				rd8(d, 5);
 				wr_hl();
-			} else if (r != d)
-				mov(0, R(d), R(r));
+			} else if (r != d) {
+				if (r == 4 || d == 4) {		/* (H: through d1) */
+					rd8(d, 1);
+					wr8(r, 1);
+				} else
+					mov(0, R(d), R(r));
+			}
 			track(op, b1);
 			pc = next;
 			continue;
@@ -1231,6 +1279,9 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 				rd_hl();
 				mov(0, DR(5), DR(1));
 				alu8((op >> 3) & 7, DR(1));
+			} else if (d == 4) {
+				rd8(4, 1);
+				alu8((op >> 3) & 7, DR(1));
 			} else
 				alu8((op >> 3) & 7, R(d));
 			pc = next;
@@ -1240,7 +1291,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 		case 0x00:
 			break;
 		case 0x01: case 0x11: case 0x21:
-			mov(1, IMM(nn, 1), GF(O_B + 2 * (op >> 4)));
+			mov(1, IMM(nn, 1), RW(op >> 4));
 			break;
 		case 0x31:
 			mov(1, IMM(nn, 1), GF(O_SP));
@@ -1253,7 +1304,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 		case 0x22: case 0x32:				/* LD (HL+/-), A */
 			mov(0, DR(4), DR(5));
 			wr_hl();
-			addq(op == 0x32, 1, 1, GF(6));
+			addq(op == 0x32, 1, 1, DR(3));
 			break;
 		case 0x0a: case 0x1a:
 			mov(1, GF(O_B + 2 * (op >> 4)), DR(0));
@@ -1263,30 +1314,27 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 		case 0x2a: case 0x3a:
 			rd_hl();
 			mov(0, DR(5), DR(4));
-			addq(op == 0x3a, 1, 1, GF(6));
+			addq(op == 0x3a, 1, 1, DR(3));
 			break;
 		case 0x03: case 0x13: case 0x23: case 0x33:	/* INC rr */
 		case 0x0b: case 0x1b: case 0x2b: case 0x3b:	/* DEC rr */
-			addq(op & 8, 1, 1, GF(O_B + 2 * (op >> 4)));
+			addq(op & 8, 1, 1, RW(op >> 4));
 			break;
 		case 0x09: case 0x19: case 0x29: case 0x39:	/* ADD HL, rr */
-			mov(1, GF(6), DR(0));
-			mov(1, GF(O_B + 2 * (op >> 4)), DR(1));
+			mov(1, RW(op >> 4), DR(1));
 			if (nh_live)
-				mov(1, DR(0), DR(2));
-			alu(ADD, 1, DR(1), 0);
-			if (zc_live & 2)		/* (its C: only if it's read) */
-				sr_to(3);
-			mov(1, DR(0), GF(6));
-			if (zc_live & 2) {
+				mov(1, DR(3), DR(2));
+			alu(ADD, 1, DR(1), 3);		/* add.w d1,d3 */
+			if (zc_live & 2) {		/* (its C: only if it's read) */
+				sr_to(0);
 				imm(ANDI, 0, 0x04, DR(6));
-				imm(ANDI, 1, 0x0001, DR(3));
+				imm(ANDI, 1, 0x0001, DR(0));
 				w16(0x6704);
 				imm(ORI, 0, 0x11, DR(6));
 			}
 			if (nh_live) {
 				eor(1, 1, DR(2));
-				eor(1, 0, DR(2));
+				eor(1, 3, DR(2));
 				imm(ANDI, 1, 0x1000, DR(2));
 				shf(1, 0, 7, 1, 2);		/* lsr.w #7,d2: to 0x20 */
 				mov(0, DR(2), GF(O_NH));
@@ -1299,7 +1347,12 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			incdec8((op >> 3) & 7, 1);
 			break;
 		case 0x06: case 0x0e: case 0x16: case 0x1e: case 0x26: case 0x2e: case 0x3e:
-			mov(0, IMM(b1, 0), R((op >> 3) & 7));
+			if (op == 0x26) {			/* (H: d3's high byte) */
+				imm(ANDI, 1, 0x00ff, DR(3));
+				if (b1)
+					imm(ORI, 1, b1 << 8, DR(3));
+			} else
+				mov(0, IMM(b1, 0), R((op >> 3) & 7));
 			break;
 		case 0x36:
 			mov(0, IMM(b1, 0), DR(5));
@@ -1372,7 +1425,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			DONE(n + 1);
 		}
 		case 0xe9:					/* JP HL */
-			mov(1, GF(6), DR(0));
+			mov(1, DR(3), DR(0));
 			exit_dyn();
 			DONE(n + 1);
 		case 0xcd:					/* CALL nn */
@@ -1428,7 +1481,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 		}
 		case 0xc1: case 0xd1: case 0xe1:		/* POP */
 			pop_word();
-			mov(1, DR(5), GF(O_B + 2 * ((op >> 4) & 3)));
+			mov(1, DR(5), RW((op >> 4) & 3));
 			break;
 		case 0xf1:					/* POP AF */
 			pop_word();
@@ -1448,7 +1501,7 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			}
 			break;
 		case 0xc5: case 0xd5: case 0xe5:		/* PUSH */
-			push_word(GF(O_B + 2 * ((op >> 4) & 3)));
+			push_word(RW((op >> 4) & 3));
 			break;
 		case 0xf5:					/* PUSH AF */
 			push_begin();
@@ -1469,14 +1522,14 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 				rd_hl();
 				mov(0, DR(5), DR(1));
 			} else
-				mov(0, R(d), DR(1));
+				rd8(d, 1);
 			cb_op(op);
 			if ((op & 0xc0) != 0x40) {		/* (not BIT: the byte back) */
 				if (d == 6) {
 					mov(0, DR(1), DR(5));
 					wr_hl();
 				} else
-					mov(0, DR(1), R(d));
+					wr8(d, 1);
 			}
 			break;
 		}
@@ -1530,10 +1583,10 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 				nh_from(1, 0);
 			}
 			imm(ADDI, 1, (uint16_t)(int16_t)(int8_t)b1, DR(0));
-			mov(1, DR(0), op == 0xe8 ? GF(O_SP) : GF(6));
+			mov(1, DR(0), op == 0xe8 ? GF(O_SP) : DR(3));
 			break;
 		case 0xf9:					/* LD SP, HL */
-			mov(1, GF(6), GF(O_SP));
+			mov(1, DR(3), GF(O_SP));
 			break;
 		case 0xf3:					/* DI */
 			clr(0, GF(O_IME));
