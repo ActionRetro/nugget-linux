@@ -404,6 +404,28 @@ static const uint8_t *page_get(void *ctx, int bank, int page, int load)
 	return slot[k];
 }
 
+/* (the translator's code full: a chunk of pages -- the last 16 KB, its 4
+ * let go -- for it, while 64 KB are left; NULL, none to spare) */
+static void *more_room(void)
+{
+	unsigned char *c;
+	int i;
+
+	if (nslot - 4 < 16)
+		return NULL;
+	nslot -= 4;
+	c = slot[nslot];
+	for (i = nslot; i < nslot + 4; i++) {
+		if (slot_key[i] >= 0) {
+			pagetab[slot_key[i]] = NULL;
+			gb_page_gone(page_g, slot_key[i] >> 2, slot_key[i] & 3);
+		}
+		slot_key[i] = -1;
+		slot[i] = NULL;		/* (the translator's now: freed by it) */
+	}
+	return c;
+}
+
 static void save_name(char *d)
 {
 	cat(cat(d, rom_loc), ".sav");
@@ -962,6 +984,11 @@ static void game_open(int which)
 		ram_have = ram;
 	}
 	jit = access("/tmp/gbnojit", F_OK) != 0 && gb_jit_init(g) == 0;
+	{
+		extern void *(*gb_jit_more)(void);
+
+		gb_jit_more = more_room;
+	}
 	{
 		extern int gb_jit_opt_nosp;	/* (a test's: the stack frame's shortcut off) */
 

@@ -27,7 +27,8 @@
 
 #define NHASH		4096	/* (gbjit_s.S's mask: 4095) */
 #define PIECE		32768		/* (the code's room: pieces of this) */
-#define NPIECE		4
+#define NPIECE		12		/* (4 our own; the rest 16 KB each, the front
+					 * end's -- gb_jit_more -- when they're full) */
 #define MAXBLOCK	32		/* (instructions a block, at most) */
 #define ROOM		4096		/* (a block's worst: room left for one) */
 
@@ -49,7 +50,8 @@ struct jit {
 	uint8_t chk[NHASH];		/* (a check's: times it's been checked) */
 	void (*check)(const char *);	/* (on: the interpreter checks each new block) */
 	uint8_t *piece[NPIECE];
-	int npiece, cur;
+	long psize[NPIECE];
+	int npiece, nbase, cur;
 	uint8_t *end;
 	long made, flushes;		/* (blocks made; times all were thrown away) */
 	uint32_t link_key;		/* (the key the exit at gb_t's jlink wants) */
@@ -79,15 +81,25 @@ static uint8_t *cp;		/* (where the next goes) */
  * of a block's making) */
 static inline __attribute__((always_inline)) void w16(unsigned v)
 {
+#ifdef __mc68000__			/* (the code's words even: one store) */
+	*(uint16_t *)cp = v;
+#else
 	cp[0] = v >> 8;
 	cp[1] = v;
+#endif
 	cp += 2;
 }
 
 static inline __attribute__((always_inline)) void w32(uint32_t v)
 {
+#ifdef __mc68000__
+	*(uint16_t *)cp = v >> 16;
+	*(uint16_t *)(cp + 2) = v;
+	cp += 4;
+#else
 	w16(v >> 16);
 	w16(v & 0xffff);
+#endif
 }
 
 /* an operand: its effective address (mode << 3 | register) and extension */
@@ -316,7 +328,8 @@ static void hl_addr(void)
  * block's made again without it (gb_jit_nosp), the old one a jump to that.
  */
 static void call_rd(void), call_wr(void);
-int gb_jit_opt_nosp;		/* (a test's: the shortcut off -- /tmp/gbnosp) */
+int gb_jit_opt_nosp;
+void *(*gb_jit_more)(void);	/* (the front end's: 16 KB more room for code, or NULL) */		/* (a test's: the shortcut off -- /tmp/gbnosp) */
 
 static int sp_guard;		/* (this block has the check: a1 SP's byte) */
 static int sp_ok;		/* (SP followed: its change since the start, spd) */
@@ -1190,10 +1203,21 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 	uint16_t dpc[MAXBLOCK];
 
 	if (cp + ROOM > j->end) {
+		void *p;
+
 		if (j->cur + 1 < j->npiece) {
 			j->cur++;
 			cp = j->piece[j->cur];
-			j->end = cp + PIECE;
+			j->end = cp + j->psize[j->cur];
+		} else if (j->npiece < NPIECE && gb_jit_more && (p = gb_jit_more())) {
+			/* (all full: more room, if the front end can spare it,
+			 * before all of it's thrown away -- made again, it's
+			 * seconds of a scene's start) */
+			j->piece[j->npiece] = p;
+			j->psize[j->npiece] = 16384;
+			j->cur = j->npiece++;
+			cp = p;
+			j->end = cp + 16384;
 		} else
 			return NULL;
 	}
@@ -1799,6 +1823,10 @@ int gb_jit_init(gb_t *g)
 
 	if (j) {
 		memset(j->hash, 0, NHASH * sizeof(struct hent));
+		while (j->npiece > j->nbase) {	/* (the front end's room: given back) */
+			j->npiece--;
+			munmap(j->piece[j->npiece], j->psize[j->npiece]);
+		}
 		j->cur = 0;
 		cp = j->piece[0];
 		j->end = cp + PIECE;
@@ -1823,8 +1851,12 @@ int gb_jit_init(gb_t *g)
 
 		if (p == MAP_FAILED)
 			break;
+		j->psize[j->npiece] = PIECE;
 		j->piece[j->npiece++] = p;
+		if (j->npiece == 4)
+			break;
 	}
+	j->nbase = j->npiece;
 	if (!j->npiece) {
 		j = NULL;
 		return -1;
@@ -2032,7 +2064,14 @@ void gb_jit_stats(gb_t *g, long *made, long *flushes, long *used)
 
 	*made = j ? j->made : 0;
 	*flushes = j ? j->flushes : 0;
-	*used = j ? (long)j->cur * PIECE + (cp - j->piece[j->cur]) : 0;
+	*used = 0;
+	if (j) {
+		int i;
+
+		for (i = 0; i < j->cur; i++)
+			*used += j->psize[i];
+		*used += cp - j->piece[j->cur];
+	}
 }
 
 /* (for gbhost: the code made, as bytes) */
