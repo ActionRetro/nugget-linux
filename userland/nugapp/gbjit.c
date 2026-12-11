@@ -63,7 +63,7 @@ void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
 void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void),
-     gb_jit_rd_p(void);
+     gb_jit_rd_p(void), gb_jit_ly(void), gb_jit_stat(void), gb_jit_wr_c(void), gb_jit_wr_mbc(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -536,6 +536,24 @@ static void rd_const(uint16_t a, int dn)
 		mov(0, ABS(ADDR(G->hram + (a - 0xff80))), DR(dn));
 		return;
 	}
+	if (a == 0xffff) {
+		mov(0, ABS(ADDR(&G->ie)), DR(dn));
+		return;
+	}
+	if (a >= 0xff00 && a < 0xff80) {	/* (I/O: most registers read as written --
+					 * there straight; LY and STAT, gbjit_s.S's) */
+		if (a == 0xff44 || a == 0xff41) {
+			flush();
+			jsr_(ADDR(a == 0xff44 ? gb_jit_ly : gb_jit_stat));
+			if (dn != 5)
+				mov(0, DR(5), DR(dn));
+			return;
+		}
+		if (a != 0xff00 && a != 0xff04 && a != 0xff05 && a != 0xff07 && a != 0xff0f) {
+			mov(0, ABS(ADDR(G->io + (a - 0xff00))), DR(dn));
+			return;
+		}
+	}
 	mov(1, IMM(a, 1), DR(0));
 	if (a >= 0xa000 && a < 0xc000)
 		call_rd();
@@ -557,13 +575,20 @@ static int wr_const(uint16_t a, int dn)
 		mov(0, DR(dn), ABS(ADDR(G->hram + (a - 0xff80))));
 		return 0;
 	}
+	if (a >= 0xff10 && a < 0xff40) {	/* (the sound's: kept, nothing else) */
+		mov(0, DR(dn), ABS(ADDR(G->io + (a - 0xff00))));
+		return 0;
+	}
 	if (dn != 5)
 		mov(0, DR(dn), DR(5));
 	mov(1, IMM(a, 1), DR(0));
 	if (a >= 0xa000 && a < 0xc000)
 		call_wr();
-	else
-		call_wr_s();
+	else {				/* (the rest: C's -- or an MBC5's bank,
+					 * gbjit_s.S's) */
+		flush();
+		jsr_(ADDR(a >= 0x2000 && a < 0x3000 ? gb_jit_wr_mbc : gb_jit_wr_c));
+	}
 	return a < 0x8000;
 }
 

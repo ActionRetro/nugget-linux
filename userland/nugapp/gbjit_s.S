@@ -348,9 +348,9 @@ gb_jit_rd:
 	rts
 3:	cmp.w	#0xff44,%d0			/* (LY, STAT: games read them over and over --
 						 * worked out here, not in C) */
-	beq.s	gb_jit_ly
+	beq.s	.Lly
 	cmp.w	#0xff41,%d0
-	beq.s	gb_jit_stat
+	beq.s	.Lstat
 2:	move.l	%d7,12(%a4)			/* (C's: the clock as it is) */
 	movem.l	%d0-%d1/%a1,-(%sp)
 	moveq	#0,%d5
@@ -371,7 +371,9 @@ gb_jit_rd:
  * gb_t's jlcd, jstat, jlyc (copies: lcd_on, STAT's bits 3-6, LYC). d5 the
  * byte; keeps all but d5 and a0.
  */
+	.globl	gb_jit_ly
 gb_jit_ly:
+.Lly:
 	moveq	#0,%d5
 	tst.b	308(%a4)			/* (the LCD off: 0) */
 	beq.s	9f
@@ -385,7 +387,9 @@ gb_jit_ly:
 2:	and.l	#0xff,%d5
 9:	rts
 
+	.globl	gb_jit_stat
 gb_jit_stat:
+.Lstat:
 	move.l	%d1,%a0
 	moveq	#0,%d5
 	move.b	309(%a4),%d5			/* (its bits 3-6) */
@@ -514,6 +518,9 @@ gb_jit_wr:
 	move.l	312(%a4),%a0
 	move.b	%d5,0(%a0,%d0.w)
 	rts
+/* (gbjit.c's writes to a known address that's C's: straight here) */
+	.globl	gb_jit_wr_c
+gb_jit_wr_c:
 2:
 	move.l	%d7,12(%a4)
 	movem.l	%d0-%d1/%d5/%a1,-(%sp)
@@ -530,6 +537,9 @@ gb_jit_wr:
 	movem.l	(%sp)+,%d0-%d1/%d5/%a1
 	move.l	12(%a4),%d7
 	rts
+/* (and its writes to 2000-2FFF: here) */
+	.globl	gb_jit_wr_mbc
+gb_jit_wr_mbc:
 4:	cmp.w	#0x2000,%d0			/* (an MBC5's bank, its low 8 bits, 2000-2FFF:
 						 * games switch it ~20 times a frame -- the
 						 * same bank again as often as not) */
