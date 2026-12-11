@@ -25,7 +25,7 @@ case "$*" in
   all) WHAT=all ;;
   *) echo "usage: $0 shell|set|hd|all"; exit 1 ;;
 esac
-if [ $WHAT = all ]; then "$0" shell && exec "$0" set hd; fi
+if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
 NET=; [ $WHAT = shell ] || NET=1
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}

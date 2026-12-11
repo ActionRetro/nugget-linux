@@ -17,6 +17,9 @@ tar xf ~/src/busybox-$BB_VER.tar.bz2 && cd busybox-$BB_VER
 # ls: no lstat a name when listing names (the type from readdir does), and
 # its colors without printf -- most of the wait before ls printed (see it)
 patch -s -p1 < $U/busybox-ls.patch
+# mount: its NFS fallback's host lookup (no NFS in our kernels) brought in
+# the resolver -- 8 KB, the single disk's last room (see the patch)
+patch -s -p1 < $U/busybox-mount-nonfs.patch
 /src/linux/scripts/kconfig/merge_config.sh -m -Q -O . $FRAGS >/dev/null
 yes "" | make ARCH=m68k CROSS_COMPILE=$CROSS oldconfig >/dev/null
 make ARCH=m68k CROSS_COMPILE=$CROSS -j$(nproc) busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
