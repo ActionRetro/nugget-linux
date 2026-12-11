@@ -4190,10 +4190,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..7bfe285a1
+index 000000000..f4c8ef99f
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,611 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4411,8 +4411,14 @@ index 000000000..7bfe285a1
 +			VIA_T1LH = (T1_LATCH_OF(t1_latched) >> 8) & 0xff;
 +		}
 +	}
-+	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR))
-+		macplus_kbd_interrupt();	/* SR access clears the flag */
++	if (IS_ENABLED(CONFIG_INPUT) && macplus_adb && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
++		macplus_adb_poll();
++	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_SR)) {
++		if (macplus_adb)
++			macplus_adb_interrupt();	/* (the SE, the Classic) */
++		else
++			macplus_kbd_interrupt();	/* SR access clears the flag */
++	}
 +	if (IS_ENABLED(CONFIG_INPUT) && (ifr & VIA_INT_T2))
 +		macplus_kbd_t2();		/* (the keyboard's turnaround) */
 +	if (IS_ENABLED(CONFIG_MACPLUS_PROF) && (ifr & (VIA_INT_T1 | VIA_INT_CA1)))
@@ -4697,7 +4703,18 @@ index 000000000..7bfe285a1
 +
 +	register_console(&macplus_early_console);
 +	macplus_screen_console_start();
-+	pr_info("Apple Macintosh Plus, 68000 without MMU\n");
++	/*
++	 * Which Mac: the ROM's version word (at 0x400008, where the ROM is on
++	 * all of them) -- the Plus's 0x0075; the SE's and the Classic's 0x0276
++	 * (and later), whose keyboard and mouse are on the Apple Desktop Bus.
++	 */
++	{
++		u16 rom = *(volatile u16 *)0x400008;
++
++		macplus_adb = rom != 0x0075;
++		pr_info("Apple Macintosh %s (ROM %04x), 68000 without MMU\n",
++			macplus_adb ? "SE or Classic" : "Plus", rom);
++	}
 +	pr_info("macplus: serial time constant %u (%u ticks)\n",
 +		macplus_scc_tc, macplus_scc_ticks);
 +
@@ -9020,10 +9037,10 @@ index 000000000..9856155c1
 +	rts
 diff --git a/arch/m68k/68000/macplus/keyboard.c b/arch/m68k/68000/macplus/keyboard.c
 new file mode 100644
-index 000000000..cd39b889e
+index 000000000..1c1bc8e76
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/keyboard.c
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,597 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus keyboard (M0110 / M0110A), on the VIA shift register.
@@ -9216,12 +9233,14 @@ index 000000000..cd39b889e
 +	switch (mac) {
 +	case 0x37: return KEY_LEFTCTRL;	/* Command */
 +	case 0x3A: return KEY_LEFTALT;	/* Option */
-+	/* M0110A arrow keys report keypad codes */
-+	case 0x4D: return KEY_UP;
-+	case 0x48: return KEY_DOWN;
-+	case 0x46: return KEY_LEFT;
-+	case 0x42: return KEY_RIGHT;
 +	}
++	if (!macplus_adb)
++		switch (mac) {	/* M0110A arrow keys report keypad codes */
++		case 0x4D: return KEY_UP;
++		case 0x48: return KEY_DOWN;
++		case 0x46: return KEY_LEFT;
++		case 0x42: return KEY_RIGHT;
++		}
 +	return mac < 128 ? mac_to_linux_keycodes[mac] : 0;
 +}
 +
@@ -9247,16 +9266,24 @@ index 000000000..cd39b889e
 +	last_activity = jiffies;
 +}
 +
++static void report_mac(unsigned int mac, bool up);
++
 +static void kbd_report(u8 b)
 +{
 +	unsigned int mac = (b >> 1) & 0x3F;
-+	bool up = b & 0x80;
-+	unsigned int key;
 +
 +	if (keypad_next) {
 +		keypad_next = false;
 +		mac |= 0x40;
 +	}
++	report_mac(mac, b & 0x80);
++}
++
++/* a key (its Mac keycode) down or up, to the input layer */
++static void report_mac(unsigned int mac, bool up)
++{
++	unsigned int key;
++
 +	key = mac_to_linux(mac);
 +	if (!key || !kbd_dev)
 +		return;
@@ -9390,6 +9417,189 @@ index 000000000..cd39b889e
 +	mod_timer(&kbd_watchdog, jiffies + HZ / 2);
 +}
 +
++/*
++ * ---- The Apple Desktop Bus: the SE's and the Classic's keyboard and mouse ----
++ *
++ * The same VIA, another protocol: an ADB transceiver behind its shift
++ * register, driven by port B's state lines ST0/ST1 (bits 4 and 5: command,
++ * even byte, odd byte, idle), its /INT on bit 3 (as drivers/macintosh/
++ * via-macii.c, whose state machine this is, cut down: no request queue,
++ * only Talk Register 0 to the keyboard (address 2) and the mouse (3) --
++ * where the ROM leaves them). Left idle after a Talk, the transceiver
++ * repeats it on its own and interrupts with the reply when there's one;
++ * a device with something to say asserts a service request (SRQ), and the
++ * other one's then asked.
++ */
++int macplus_adb;			/* (config.c: an ADB machine -- not the Plus) */
++
++#define ADB_CTLR_IRQ	0x08		/* port B: the transceiver's /INT (input) */
++#define ADB_ST_MASK	0x30		/* port B: ST0, ST1 (outputs) */
++#define ADB_ST_CMD	0x00
++#define ADB_ST_EVEN	0x10
++#define ADB_ST_ODD	0x20
++#define ADB_ST_IDLE	0x30
++#define ACR_SR_OUT	0x10		/* (with ACR_SR_IN_EXT: shift out, external clock) */
++#define ADB_TALK0(a)	(((a) << 4) | 0x0C)
++#define ADB_DEVS	((1 << 2) | (1 << 3))	/* the keyboard, the mouse */
++
++static enum { ADB_IDLE, ADB_SENDING, ADB_READING } adb_state;
++static u8 adb_reply[8];			/* (the command byte, then the data) */
++static int adb_len;
++static bool adb_timeout, adb_srq;
++static u8 adb_sent;			/* the command being sent */
++static u8 adb_last_cmd;			/* the last one the transceiver took */
++static u8 adb_last_talk;		/* ... of them, the last Talk */
++static u8 adb_poll_cmd = ADB_TALK0(2);	/* ... and Talk Register 0 */
++
++static void adb_start(u8 cmd)
++{
++	VIA_ACR |= ACR_SR_OUT;
++	VIA_SR = cmd;
++	VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_CMD;
++	adb_sent = cmd;
++	adb_state = ADB_SENDING;
++	adb_timeout = adb_srq = false;
++}
++
++/* (the device to ask next: the same, unless another wants asking) */
++static u8 adb_next_poll(void)
++{
++	unsigned int a = adb_poll_cmd >> 4;
++
++	if ((adb_srq && adb_last_cmd == adb_poll_cmd) || !(ADB_DEVS & (1 << a))) {
++		unsigned int higher = ADB_DEVS & -(1 << (a + 1));
++
++		a = ffs(higher ? higher : ADB_DEVS) - 1;
++	}
++	return ADB_TALK0(a);
++}
++
++/* a device's Register 0: the keyboard's two keys, the mouse's move */
++static void adb_deliver(void)
++{
++	unsigned int a = adb_reply[0] >> 4;
++	int i;
++
++	if (a == 2 && kbd_dev) {
++		for (i = 1; i < adb_len && i < 3; i++) {
++			u8 b = adb_reply[i];
++
++			if (b == 0xFF || (b & 0x7F) == 0x7F)
++				continue;	/* (none; the power key) */
++			report_mac(b & 0x7F, b & 0x80);
++		}
++	} else if (a == 3 && adb_len >= 3) {
++		int dy = (s8)(adb_reply[1] << 1) >> 1, dx = (s8)(adb_reply[2] << 1) >> 1;
++
++		macplus_mouse_adb(dx, dy, !(adb_reply[1] & 0x80));
++	}
++}
++
++/* Called from the VIA interrupt handler when the shift register flag is set. */
++void macplus_adb_interrupt(void)
++{
++	u8 status = VIA_ORB & (ADB_ST_MASK | ADB_CTLR_IRQ), x;
++
++	switch (adb_state) {
++	case ADB_IDLE:
++		x = VIA_SR;
++		adb_timeout = adb_srq = false;
++		if (status & ADB_CTLR_IRQ) {	/* (nothing: a timeout) */
++			adb_len = 0;
++			break;
++		}
++		/* (/INT asserted while idle: an autopoll reply, buffered) */
++		adb_state = ADB_READING;
++		adb_reply[0] = x;
++		adb_len = 1;
++		VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
++		break;
++	case ADB_SENDING:
++		if (status == (ADB_ST_CMD | ADB_CTLR_IRQ)) {	/* (taken) */
++			adb_last_cmd = adb_sent;
++			adb_last_talk = adb_sent;
++			adb_poll_cmd = adb_sent;
++			adb_reply[0] = adb_sent;
++		} else		/* (/INT asserted: an autopoll reply came first --
++				 * its first byte lost, the shift register out) */
++			adb_reply[0] = adb_last_talk;
++		adb_state = ADB_READING;
++		adb_len = 1;
++		VIA_ACR &= ~ACR_SR_OUT;
++		(void)VIA_SR;
++		if ((VIA_ORB & ADB_ST_MASK) == ADB_ST_CMD)
++			VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_EVEN;
++		else
++			VIA_ORB ^= ADB_ST_MASK;
++		break;
++	case ADB_READING:
++		x = VIA_SR;
++		if (!(status & ADB_CTLR_IRQ)) {
++			if (status == ADB_ST_EVEN && adb_len == 1) {
++				adb_timeout = true;
++			} else if (status == ADB_ST_ODD && adb_len == 2) {
++				adb_srq = true;
++			} else {		/* (the end of the reply) */
++				adb_state = ADB_IDLE;
++				if (adb_timeout)
++					adb_len = 0;
++				if (adb_len > 1)
++					adb_deliver();
++				break;
++			}
++		}
++		if (adb_len < (int)sizeof(adb_reply))
++			adb_reply[adb_len++] = x;
++		VIA_ORB ^= ADB_ST_MASK;
++		break;
++	}
++	if (adb_state == ADB_IDLE) {
++		u8 cmd = adb_next_poll();
++
++		if (cmd != adb_last_cmd) {
++			adb_start(cmd);
++		} else {	/* (the transceiver goes on asking it) */
++			VIA_ACR &= ~ACR_SR_OUT;
++			(void)VIA_SR;
++			VIA_ORB = (VIA_ORB & ~ADB_ST_MASK) | ADB_ST_IDLE;
++		}
++	}
++}
++
++/*
++ * Asked by us, too: the transceiver's own polling (idle after a Talk)
++ * stopped after a few dozen turns (MAME's, the real chip's program), so
++ * from the VIA interrupt -- the timer's tick, and each blank while the
++ * mouse is open -- the keyboard and the mouse in turn, if the bus is free.
++ * (They keep their keys and moves till asked: nothing's lost between.)
++ */
++void macplus_adb_poll(void)
++{
++	static u8 turn;
++
++	if (!macplus_adb || adb_state != ADB_IDLE)
++		return;
++	turn ^= 1;
++	adb_start(ADB_TALK0(turn ? 3 : 2));
++}
++
++static void __init adb_init(void)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	VIA_DDRB = (VIA_DDRB | ADB_ST_MASK) & ~ADB_CTLR_IRQ;
++	VIA_ORB |= ADB_ST_IDLE;
++	VIA_ACR = (VIA_ACR & ~ACR_SR_MASK) | ACR_SR_IN_EXT;
++	(void)VIA_SR;
++	VIA_IFR = VIA_INT_SR;
++	VIA_IER = VIA_IER_SET | VIA_INT_SR;
++	adb_state = ADB_IDLE;
++	adb_start(ADB_TALK0(2));
++	local_irq_restore(flags);
++	pr_info("Apple Desktop Bus: keyboard and mouse on the VIA\n");
++}
++
 +static int __init macplus_kbd_init(void)
 +{
 +	unsigned long flags;
@@ -9398,8 +9608,8 @@ index 000000000..cd39b889e
 +	kbd_dev = input_allocate_device();
 +	if (!kbd_dev)
 +		return -ENOMEM;
-+	kbd_dev->name = "Macintosh Plus keyboard";
-+	kbd_dev->phys = "via/kbd";
++	kbd_dev->name = macplus_adb ? "ADB keyboard" : "Macintosh Plus keyboard";
++	kbd_dev->phys = macplus_adb ? "via/adb" : "via/kbd";
 +	kbd_dev->id.bustype = BUS_HOST;
 +	__set_bit(EV_KEY, kbd_dev->evbit);
 +	__set_bit(EV_REP, kbd_dev->evbit);
@@ -9413,6 +9623,10 @@ index 000000000..cd39b889e
 +		return err;
 +	}
 +
++	if (macplus_adb) {		/* (the SE, the Classic) */
++		adb_init();
++		return 0;
++	}
 +	timer_setup(&kbd_watchdog, kbd_watchdog_fn, 0);
 +	local_irq_save(flags);
 +	VIA_IFR = VIA_INT_SR;
@@ -9426,10 +9640,10 @@ index 000000000..cd39b889e
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..f4c55e2f5
+index 000000000..1bd5ec3c4
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,332 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -9586,11 +9800,21 @@ index 000000000..f4c55e2f5
 +	LM_CRSRCOUPLE = 0xff;
 +}
 +
++static bool adb_down;			/* (an ADB mouse's button) */
++
++/* an ADB mouse's move (keyboard.c's, from the VIA interrupt) */
++void macplus_mouse_adb(int dx, int dy, bool down)
++{
++	mouse_dx += dx;
++	mouse_dy += dy;
++	adb_down = down;
++}
++
 +/* From the VIA interrupt, 60 times a second while the mouse is open. */
 +void macplus_mouse_vbl(void)
 +{
 +	unsigned short sr;
-+	bool down = !(VIA_ORB & PB_BUTTON);
++	bool down = macplus_adb ? adb_down : !(VIA_ORB & PB_BUTTON);
 +	s16 dx, dy, v, h;
 +	int vdx = 0, vdy = 0;	/* Mini vMac's pointer (vmac_moved) */
 +
@@ -9602,7 +9826,7 @@ index 000000000..f4c55e2f5
 +						 * machine each one; the moves come by the
 +						 * SCC's interrupts anyway) */
 +
-+		if (!(++poll & 3))
++		if (!(++poll & 3) && !macplus_adb)
 +			macplus_scc_mouse_poll();	/* catch a stuck DCD latch */
 +	}
 +	sr = macplus_hard_irq_save();		/* the SCC handler adds to these */
@@ -9661,8 +9885,9 @@ index 000000000..f4c55e2f5
 +
 +	mouse_dx = mouse_dy = 0;
 +	macplus_hard_irq_restore(sr);
-+	mouse_down = !(VIA_ORB & PB_BUTTON);
-+	macplus_scc_mouse(true, &dcd_a, &dcd_b);
++	mouse_down = macplus_adb ? adb_down : !(VIA_ORB & PB_BUTTON);
++	if (!macplus_adb)		/* (ADB's: the moves come by the VIA) */
++		macplus_scc_mouse(true, &dcd_a, &dcd_b);
 +	VIA_IFR = VIA_INT_CA1;
 +	VIA_IER = VIA_IER_SET | VIA_INT_CA1;
 +	return 0;
@@ -9672,7 +9897,8 @@ index 000000000..f4c55e2f5
 +{
 +	VIA_IER = VIA_INT_CA1;
 +	VIA_IFR = VIA_INT_CA1;
-+	macplus_scc_mouse(false, NULL, NULL);
++	if (!macplus_adb)
++		macplus_scc_mouse(false, NULL, NULL);
 +}
 +
 +#if KCURSOR
@@ -11532,10 +11758,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..c4625f8b5
+index 000000000..020828362
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,152 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -11654,6 +11880,11 @@ index 000000000..c4625f8b5
 +void macplus_tick_catchup(unsigned int mark, unsigned long via_ticks);
 +void macplus_kbd_interrupt(void);
 +void macplus_kbd_t2(void);
++/* ADB (the SE, the Classic: keyboard.c's): not the Plus's keyboard and mouse */
++extern int macplus_adb;
++void macplus_adb_interrupt(void);
++void macplus_adb_poll(void);		/* (from the tick and the blank: a Talk, if idle) */
++void macplus_mouse_adb(int dx, int dy, bool down);	/* (mouse.c: an ADB mouse's move) */
 +extern bool (*macplus_scc_fast_irq)(void);	/* level 2, at IPL 7: true for a kick */
 +extern void (*macplus_scc_kick)(void);		/* deferred work, irq context */
 +/* f called at each vertical blank (while the mouse is open: the desktop),
