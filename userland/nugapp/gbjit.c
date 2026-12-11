@@ -62,7 +62,8 @@ struct jit {
 void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
-void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void);
+void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void),
+     gb_jit_rd_p(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -423,9 +424,10 @@ static void track(uint8_t op, uint8_t b1)
  * (its inline cache: each such access remembers the page it last found,
  * patched into the code -- gbjit_s.S's rd_ic and wr_ic do so the first
  * time, for a page whose memory never moves (bank 0, VRAM to read, work
- * RAM); then a compare and the access itself. The banked pages (4000-7FFF,
- * A000-BFFF) and I/O, a call each time. After the call, a word: the
- * block's clocks so far, for C's.)
+ * RAM); then a compare and the access itself. A read that finds another
+ * page (banked, I/O, or a second one) is rewritten instead: a lookup
+ * through rdb, there, a call only for no page. After the call, a word:
+ * the block's clocks so far, for C's.)
  */
 static void call_rd(void)
 {
@@ -510,8 +512,8 @@ static void rd_const(uint16_t a, int dn)
 		br = cp;
 		w16(0x6000);				/* bra.s past */
 		bq[1] = cp - (bq + 2);
-		mov(1, IMM(a, 1), DR(0));		/* (rd_ic: the page brought in, by C) */
-		jsr_(ADDR(gb_jit_rd_ic));
+		mov(1, IMM(a, 1), DR(0));		/* (rd_p: the page brought in, by C) */
+		jsr_(ADDR(gb_jit_rd_p));
 		w16(pend);
 		if (dn != 5)
 			mov(0, DR(5), DR(dn));

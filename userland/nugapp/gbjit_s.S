@@ -204,21 +204,54 @@ gb_jit_rd_ic:
 	cmp.w	#3,%d1
 	bls.s	1f
 	cmp.w	#8,%d1
-	bcs.s	2f
+	bcs.s	5f
 	cmp.w	#9,%d1
 	bls.s	1f
 	cmp.w	#12,%d1
-	bcs.s	2f
+	bcs.s	5f
 	cmp.w	#14,%d1
-	bhi.s	2f
-1:	move.w	%d0,%d1				/* (remembered there) */
+	bhi.s	5f
+1:	cmp.w	#1,-22(%a6)			/* (none remembered yet: this one) */
+	bne.s	5f
+	move.w	%d0,%d1				/* (remembered there) */
 	and.w	#0xf000,%d1
 	move.w	%d1,-22(%a6)
 	move.l	%a0,-16(%a6)
 2:	move.l	(%sp)+,%d1
 	rts
+5:	bsr.s	.Lrd_any			/* (a banked page, or a second one: the
+						 * lookup in the code itself from now on) */
+	move.l	(%sp)+,%d1
+	rts
 3:	move.l	(%sp)+,%d1			/* (no page: rd's, C -- the block's clocks
 						 * for it meanwhile) */
+	bsr.s	.Lrd_any
+	bra.s	.Lrd_p
+
+/*
+ * (a read's code rewritten, the same 30 bytes before its word: any page,
+ * through rdb, there; none, gb_jit_rd_p)
+ *	move.w d0,d5; rol.w #6,d5; andi.w #0x3c,d5; move.l 0(a3,d5.w),d5
+ *	beq.s 1f; movea.l d5,a0; move.b 0(a0,d0.w),d5; bra.s past
+ *   1:	jsr gb_jit_rd_p; (the word)
+ */
+.Lrd_any:
+	move.l	#0x3a00ed5d,-30(%a6)
+	move.l	#0x0245003c,-26(%a6)
+	move.l	#0x2a335000,-22(%a6)
+	move.l	#0x670a2045,-18(%a6)
+	move.l	#0x1a300000,-14(%a6)
+	move.w	#0x600a,-10(%a6)
+	lea	gb_jit_rd_p(%pc),%a0		/* (pc-relative: the text's not relocated) */
+	move.l	%a0,-4(%a6)
+	rts
+
+/* (rd, with the block's clocks for C's: the word after the jsr) */
+	.globl	gb_jit_rd_p
+gb_jit_rd_p:
+	move.l	(%sp),%a6
+	addq.l	#2,(%sp)
+.Lrd_p:
 	move.w	(%a6),%a0
 	add.l	%a0,%d7
 	move.l	%a6,-(%sp)
@@ -242,16 +275,49 @@ gb_jit_wr_ic:
 	move.b	%d5,0(%a0,%d0.w)
 	lsr.w	#2,%d1				/* (work RAM: C-E) */
 	cmp.w	#12,%d1
-	bcs.s	2f
+	bcs.s	5f
 	cmp.w	#14,%d1
-	bhi.s	2f
+	bhi.s	5f
+	cmp.w	#1,-26(%a6)			/* (none remembered yet: this one) */
+	bne.s	5f
 	move.w	%d0,%d1
 	and.w	#0xf000,%d1
 	move.w	%d1,-26(%a6)
 	move.l	%a0,-18(%a6)
 2:	move.l	(%sp)+,%d1
 	rts
+5:	bsr.s	.Lwr_any			/* (another page: the lookup in the code) */
+	move.l	(%sp)+,%d1
+	rts
 3:	move.l	(%sp)+,%d1
+	bsr.s	.Lwr_any
+	bra.s	.Lwr_p
+
+/*
+ * (a write's code rewritten, the same 36 bytes before its word)
+ *	movea.l d1,a6; move.w d0,d1; rol.w #6,d1; andi.w #0x3c,d1
+ *	move.l 0(a2,d1.w),d1; beq.s 1f; movea.l d1,a0; move.l a6,d1
+ *	move.b d5,0(a0,d0.w); bra.s past; (2 bytes)
+ *   1:	move.l a6,d1; jsr gb_jit_wr_p; (the word)
+ */
+.Lwr_any:
+	move.l	#0x2c413200,-36(%a6)
+	move.l	#0xed590241,-32(%a6)
+	move.l	#0x003c2232,-28(%a6)
+	move.l	#0x1000670c,-24(%a6)
+	move.l	#0x2041220e,-20(%a6)
+	move.l	#0x11850000,-16(%a6)
+	move.w	#0x600c,-12(%a6)
+	lea	gb_jit_wr_p(%pc),%a0		/* (pc-relative: the text's not relocated) */
+	move.l	%a0,-4(%a6)
+	rts
+
+/* (wr, with the block's clocks for C's: the word after the jsr) */
+	.globl	gb_jit_wr_p
+gb_jit_wr_p:
+	move.l	(%sp),%a6
+	addq.l	#2,(%sp)
+.Lwr_p:
 	move.l	%a6,-(%sp)
 	move.w	(%a6),%a0
 	add.l	%a0,%d7
