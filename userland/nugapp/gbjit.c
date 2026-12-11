@@ -38,6 +38,7 @@
 #define O_RD		20
 #define O_IME		148
 #define O_IMENEXT	149
+#define O_HALTED	150
 #define O_NH		154
 
 struct hent { uint32_t key; void *code; };
@@ -1554,7 +1555,29 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			mov(0, IMM(1, 0), GF(O_IME));
 			break;
 		}
-		default:	/* (HALT, DAA, STOP, none such) */
+		case 0x76: {					/* HALT */
+			/* (the clock on to the next event, halted: C sees to it --
+			 * an interrupt, or on waiting; IME off and one waiting,
+			 * it doesn't halt, as gb_step has it: on) */
+			uint8_t *s1, *s2;
+
+			flush();
+			w16(0x4a2c); w16(O_IME);		/* tst.b ime(a4) */
+			s1 = bcc_w(CC_NE);
+			irq_waiting();
+			s2 = bcc_w(CC_EQ);
+			exit_to(next, linkable(next));
+			fix(s1);
+			fix(s2);
+			mov(0, IMM(1, 0), GF(O_HALTED));
+			alu(CMP, 2, GF(O_TARGET), 7);	/* cmp.l target(a4),d7 */
+			w16(0x6c04);				/* bge.s: past it already */
+			mov(2, GF(O_TARGET), DR(7));		/* move.l target(a4),d7 */
+			mov(1, IMM(next, 1), DR(0));
+			jmp_(ADDR(gb_jit_time));
+			DONE(n + 1);
+		}
+		default:	/* (DAA, STOP, none such) */
 			pend -= gb_cyc_op[op];
 			exit_interp(pc);
 			DONE(n);
