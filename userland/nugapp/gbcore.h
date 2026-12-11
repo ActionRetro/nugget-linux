@@ -78,8 +78,10 @@ struct gb {
 	uint8_t *wrb[16];			/* 240 */
 	uint8_t *jhram;				/* 304: HRAM less FF80, as a word, signed (FF80 is
 						 * -128): the I/O page's part that's memory */
-	uint8_t jlcd, jstat, jlyc, jpad2;	/* 308: lcd_on, STAT's bits 3-6, LYC -- copies, for
-						 * gbjit_s.S's LY and STAT, read there */
+	uint8_t jlcd, jstat, jlyc, jp1;		/* 308: lcd_on, STAT's bits 3-6, LYC -- copies, for
+						 * gbjit_s.S's LY and STAT, read there; P1 as it
+						 * reads (its select bits and keys: set as either
+						 * changes) */
 	uint8_t *jio;				/* 312: io less FF00, as a word, signed: the sound's
 						 * registers written there straight (nothing plays) */
 	uint8_t *jif, *jie;			/* 316, 320: IF and IE, where they are: an

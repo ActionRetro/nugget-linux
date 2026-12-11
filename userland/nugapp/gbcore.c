@@ -1047,6 +1047,19 @@ static void stat_next(gb_t *g)
 
 /* ---- I/O ---- */
 
+/* (P1, the joypad, as it reads: its select bits, the keys held -- kept in
+ * jp1, for the translated code's reads) */
+static void p1_set(gb_t *g)
+{
+	uint8_t v = IO(R_P1) | 0xcf;
+
+	if (!(v & 0x10))
+		v &= ~(g->keys & 0x0f);
+	if (!(v & 0x20))
+		v &= ~(g->keys >> 4);
+	g->jp1 = v;
+}
+
 uint8_t gb_rd_io(gb_t *g, uint16_t a)
 {
 	if (a >= 0x4000 && a < 0x8000 && g->page_fn) {	/* (the bank's page, first touched) */
@@ -1075,15 +1088,9 @@ uint8_t gb_rd_io(gb_t *g, uint16_t a)
 	if (a >= 0xff80)
 		return a == 0xffff ? g->ie : g->hram[a - 0xff80];
 	switch (a) {
-	case R_P1: {
-		uint8_t v = IO(R_P1) | 0xcf;
-
-		if (!(v & 0x10))
-			v &= ~(g->keys & 0x0f);
-		if (!(v & 0x20))
-			v &= ~(g->keys >> 4);
-		return v;
-	}
+	case R_P1:
+		p1_set(g);
+		return g->jp1;
 	case R_DIV:
 		return (g->cyc - g->div_base) >> 8;
 	case R_TIMA:
@@ -1178,6 +1185,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 	switch (a) {
 	case R_P1:
 		IO(R_P1) = v & 0x30;
+		p1_set(g);
 		return;
 	case R_SC:
 		IO(R_SC) = v;
@@ -1366,6 +1374,8 @@ void gb_events(gb_t *g)
 void gb_frame(gb_t *g)
 {
 	int drawing;
+
+	p1_set(g);			/* (the keys, as the front end has them now) */
 
 	/* (nothing shown changed since the last frame drawn: that one again) */
 	if (g->draw && !g->vdirty && g->fb_valid)

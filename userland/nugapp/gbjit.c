@@ -550,7 +550,11 @@ static void rd_const(uint16_t a, int dn)
 				mov(0, DR(5), DR(dn));
 			return;
 		}
-		if (a != 0xff00 && a != 0xff04 && a != 0xff05 && a != 0xff07 && a != 0xff0f) {
+		if (a == 0xff00) {		/* (P1: as it reads, kept) */
+			mov(0, GF(311), DR(dn));
+			return;
+		}
+		if (a != 0xff04 && a != 0xff05 && a != 0xff07 && a != 0xff0f) {
 			mov(0, ABS(ADDR(G->io + (a - 0xff00))), DR(dn));
 			return;
 		}
