@@ -72,6 +72,8 @@ struct gb {
 	uint8_t *wrb[16];			/* 240 */
 	uint8_t *jhram;				/* 304: HRAM less FF80, as a word, signed (FF80 is
 						 * -128): the I/O page's part that's memory */
+	uint8_t jlcd, jstat, jlyc, jpad2;	/* 308: lcd_on, STAT's bits 3-6, LYC -- copies, for
+						 * gbjit_s.S's LY and STAT, read there */
 
 	/* memory */
 	uint8_t vram[0x2000];

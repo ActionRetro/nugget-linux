@@ -34,6 +34,7 @@
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)
 #define MACPLUSFB_VBLADDR _IOR('F', 0x95, unsigned long)
+#define MACPLUSFB_GAME	_IOW('F', 0x94, int)
 
 #define X0	12		/* (the picture's left: in bytes, 96 pixels) */
 #define Y0	27		/* (its top: 288 rows of the 342) */
@@ -44,6 +45,7 @@
 static int win = -1, fbfd = -1, kfd = -1, grabbed;
 static unsigned char *scr;			/* (the alternate page: ours, shown) */
 static int full;				/* (the screen ours now) */
+static int gmode;				/* (game mode on: game_mode_set) */
 static volatile unsigned long *vblp;
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
@@ -181,8 +183,9 @@ static void leave_full(void)
 		return;
 	if (!test)
 		ioctl(fbfd, MACPLUSFB_PAGE, 0);
-	nug_fullscreen(0);
+	nug_fullscreen(0);		/* (game mode off with it: ours to turn on again) */
 	full = 0;
+	gmode = 0;
 }
 
 /* (a byte of the picture -- 4 pixels, 2 bits each -- as 8 of ours: its top
@@ -982,18 +985,26 @@ static void game_frame(void)
 		resync = 0;
 	}
 	g->keys = pad();
-	if (keyscript) {
-		const char *p = keyscript;
+	if (keyscript) {		/* (a test's: read once, then each frame a look) */
+		static long kfr[32];
+		static uint8_t kval[32], kcur;
+		static int nk = -1, ki;
 
-		while (p && *p) {
-			long fr = atol(p);
-			const char *c = strchr(p, ':');
+		if (nk < 0) {
+			const char *p = keyscript, *c;
 
-			if (c && frames >= fr)
-				g->keys = strtol(c + 1, NULL, 16);
-			if ((p = strchr(p, ',')))
-				p++;
+			for (nk = 0; p && *p && nk < 32; nk++) {
+				kfr[nk] = atol(p);
+				kval[nk] = (c = strchr(p, ':')) ? strtol(c + 1, NULL, 16) : 0;
+				if ((p = strchr(p, ',')))
+					p++;
+			}
 		}
+		if (frames == 0)
+			ki = 0, kcur = 0;
+		while (ki < nk && frames >= kfr[ki])
+			kcur = kval[ki++];
+		g->keys = kcur;
 	}
 	/* (drawn: if it's been 4 of our blanks -- 15 a second at most; and
 	 * behind the real thing, only one frame in skipn -- View's) */
@@ -1363,6 +1374,21 @@ static void keys(void)
 		set_view(V_X1);
 }
 
+/*
+ * Game mode while a game runs in the window too, as full screen has it
+ * (the SDK's, then): the system's tick half as often -- some 5% more of
+ * the machine. It also sends the mouse's moves on a fourth as often; GB
+ * Emu doesn't use them (a mouse game in a window would want it off). Off
+ * while paused, a dialog's up, the window's behind.
+ */
+static void game_mode_set(int on)
+{
+	if (on != gmode && fbfd >= 0) {
+		ioctl(fbfd, MACPLUSFB_GAME, on);
+		gmode = on;
+	}
+}
+
 /* nothing to run: wait a while for the desktop, or a key */
 static void idle(void)
 {
@@ -1460,11 +1486,15 @@ int main(void)
 		keys();
 		if (quit)
 			break;
-		if (loaded && !paused && dwin < 0 && (full || nug_direct(win)))
+		if (loaded && !paused && dwin < 0 && (full || nug_direct(win))) {
+			game_mode_set(1);
 			game_frame();
-		else
+		} else {
+			game_mode_set(0);
 			idle();
+		}
 	}
+	game_mode_set(0);
 	game_close();
 	settings_save();
 	leave_full();

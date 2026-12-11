@@ -48,7 +48,7 @@ _Static_assert(offsetof(gb_t, sp) == 8 && offsetof(gb_t, pc) == 10 && offsetof(g
 	       offsetof(gb_t, jexit) == 155 && offsetof(gb_t, jbank) == 156 && offsetof(gb_t, jhash) == 160 &&
 	       offsetof(gb_t, jfn_rd) == 164 && offsetof(gb_t, jfn_wr) == 168 && offsetof(gb_t, jlink) == 172 &&
 	       offsetof(gb_t, rdb) == 176 && offsetof(gb_t, wrb) == 240 &&
-	       offsetof(gb_t, jhram) == 304,
+	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308,
 	       "gb_t's places, as gbjit_s.S has them");
 #endif
 
@@ -235,6 +235,7 @@ int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
 	IO(R_OBP0) = IO(R_OBP1) = 0xff;
 	IO(0xff26) = 0xf1;
 	g->lcd_on = 1;
+	g->jlcd = 1;
 	g->draw = 1;
 	gb_wr_io(g, R_BGP, 0xfc);
 	gb_wr_io(g, R_OBP0, 0xff);
@@ -1034,7 +1035,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			if (v & 0x80) {		/* (on: the frame begins again, line 0 now) */
 				int32_t d = g->cyc;
 
-				g->lcd_on = 1;
+				g->lcd_on = g->jlcd = 1;
 				g->cyc -= d, g->target -= d, g->div_base -= d, g->tima_t -= d;
 				if (timer_next != NEVER)
 					timer_next -= d;
@@ -1042,7 +1043,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 				g->win_line = 0;
 				vblank_done = 0;
 			} else {
-				g->lcd_on = 0;
+				g->lcd_on = g->jlcd = 0;
 				if (g->draw)
 					memset(g->fb, 0, sizeof(g->fb));
 				if (g->draw && g->scr) {	/* (off: white) */
@@ -1060,6 +1061,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 		return;
 	case R_STAT:
 		IO(R_STAT) = v & 0x78;
+		g->jstat = v & 0x78;
 		g->stat_line = stat_level(g);
 		stat_next(g);
 		g->target = g->cyc;
@@ -1068,6 +1070,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 		return;
 	case R_LYC:
 		IO(R_LYC) = v;
+		g->jlyc = v;
 		stat_next(g);
 		g->target = g->cyc;
 		return;

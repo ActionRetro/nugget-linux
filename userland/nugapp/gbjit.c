@@ -58,6 +58,7 @@ struct jit {
 void gb_jit_enter(gb_t *g, void *code);
 void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
+void gb_jit_push16(void), gb_jit_pop16(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -465,12 +466,27 @@ static void push_end(void)
 	mov(1, DR(0), GF(O_SP));
 }
 
-static void push_const(uint16_t v)
+/* a word pushed: d5.w (gbjit_s.S's push16: both bytes at once) */
+static void push_word(op_t v)
 {
 	push_begin();
-	push_byte(IMM(v >> 8, 0));
-	push_byte(IMM(v & 0xff, 0));
+	mov(1, v, DR(5));
+	jsr_(ADDR(gb_jit_push16));
 	push_end();
+}
+
+static void push_const(uint16_t v)
+{
+	push_word(IMM(v, 1));
+}
+
+/* a word popped into d5.w, SP moved on (pop16) */
+static void pop_word(void)
+{
+	mov(1, GF(O_SP), DR(0));
+	flush();
+	jsr_(ADDR(gb_jit_pop16));
+	mov(1, DR(0), GF(O_SP));
 }
 
 /* F into d5 (from d6 and nh) */
@@ -1073,15 +1089,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 			exit_to(op & 0x38, 1);
 			DONE(n + 1);
 		case 0xc9: case 0xd9:				/* RET, RETI */
-			mov(1, GF(O_SP), DR(0));
-			call_rd_s();
-			mov(0, DR(5), DR(1));
-			addq(0, 1, 1, DR(0));
-			call_rd_s();
-			addq(0, 1, 1, DR(0));
-			mov(1, DR(0), GF(O_SP));
-			shf(1, 1, 8, 1, 5);			/* lsl.w #8,d5 */
-			mov(0, DR(1), DR(5));
+			pop_word();
 			mov(1, DR(5), DR(0));
 			if (op == 0xd9) {			/* (IME on: and C looks, now) */
 				mov(0, IMM(1, 0), GF(O_IME));
@@ -1095,15 +1103,7 @@ static void *translate(gb_t *g, uint16_t pc0)
 			uint8_t *sk = cc_skip((op >> 3) & 3);
 
 			pend += 12;
-			mov(1, GF(O_SP), DR(0));
-			call_rd_s();
-			mov(0, DR(5), DR(1));
-			addq(0, 1, 1, DR(0));
-			call_rd_s();
-			addq(0, 1, 1, DR(0));
-			mov(1, DR(0), GF(O_SP));
-			shf(1, 1, 8, 1, 5);
-			mov(0, DR(1), DR(5));
+			pop_word();
 			mov(1, DR(5), DR(0));
 			exit_dyn();
 			fix(sk);
@@ -1111,10 +1111,16 @@ static void *translate(gb_t *g, uint16_t pc0)
 			exit_to(next, linkable(next));
 			DONE(n + 1);
 		}
-		case 0xc1: case 0xd1: case 0xe1: case 0xf1:	/* POP */
-			mov(1, GF(O_SP), DR(0));
-			call_rd_s();
-			if (op == 0xf1) {			/* F: into d6, nh */
+		case 0xc1: case 0xd1: case 0xe1:		/* POP */
+			pop_word();
+			mov(1, DR(5), GF(O_B + 2 * ((op >> 4) & 3)));
+			break;
+		case 0xf1:					/* POP AF */
+			pop_word();
+			mov(1, DR(5), DR(1));
+			shf(1, 0, 8, 1, 1);			/* lsr.w #8,d1: A */
+			mov(0, DR(1), DR(4));
+			{				/* F: into d6, nh */
 				moveq(0, 6);
 				bit_(0, 7, DR(5));
 				w16(0x6704);
@@ -1124,19 +1130,10 @@ static void *translate(gb_t *g, uint16_t pc0)
 				imm(ORI, 0, 0x11, DR(6));
 				imm(ANDI, 0, 0x60, DR(5));
 				mov(0, DR(5), GF(O_NH));
-			} else
-				mov(0, DR(5), GF(O_B + 2 * ((op >> 4) & 3) + 1));
-			addq(0, 1, 1, DR(0));
-			call_rd_s();
-			mov(0, DR(5), op == 0xf1 ? DR(4) : GF(O_B + 2 * ((op >> 4) & 3)));
-			addq(0, 1, 1, DR(0));
-			mov(1, DR(0), GF(O_SP));
+			}
 			break;
 		case 0xc5: case 0xd5: case 0xe5:		/* PUSH */
-			push_begin();
-			push_byte(GF(O_B + 2 * ((op >> 4) & 3)));
-			push_byte(GF(O_B + 2 * ((op >> 4) & 3) + 1));
-			push_end();
+			push_word(GF(O_B + 2 * ((op >> 4) & 3)));
 			break;
 		case 0xf5:					/* PUSH AF */
 			push_begin();

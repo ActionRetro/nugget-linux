@@ -182,12 +182,17 @@ gb_jit_rd:
 	move.b	0(%a0,%d0.w),%d5
 	rts
 1:	cmp.w	#0xff80,%d0			/* (HRAM: there straight) */
-	bcs.s	2f
+	bcs.s	3f
 	cmp.w	#0xffff,%d0
 	beq.s	2f
 	move.l	304(%a4),%a0
 	move.b	0(%a0,%d0.w),%d5
 	rts
+3:	cmp.w	#0xff44,%d0			/* (LY, STAT: games read them over and over --
+						 * worked out here, not in C) */
+	beq.s	gb_jit_ly
+	cmp.w	#0xff41,%d0
+	beq.s	gb_jit_stat
 2:	move.l	%d7,12(%a4)			/* (C's: the clock as it is) */
 	movem.l	%d0-%d1/%a1,-(%sp)
 	moveq	#0,%d5
@@ -200,6 +205,126 @@ gb_jit_rd:
 	move.l	%d0,%d5
 	movem.l	(%sp)+,%d0-%d1/%a1
 	move.l	12(%a4),%d7			/* (the LCD turned on: the clock from 0) */
+	rts
+
+/*
+ * LY and STAT, as gbcore.c's ly_now and stat_mode have them: the line the
+ * clock's in (d7: clocks since the frame began, 456 a line), where in it;
+ * gb_t's jlcd, jstat, jlyc (copies: lcd_on, STAT's bits 3-6, LYC). d5 the
+ * byte; keeps all but d5 and a0.
+ */
+gb_jit_ly:
+	moveq	#0,%d5
+	tst.b	308(%a4)			/* (the LCD off: 0) */
+	beq.s	9f
+	move.l	%d7,%d5
+	bpl.s	1f
+	moveq	#0,%d5
+1:	divu.w	#456,%d5			/* (the line, low; where in it, high) */
+	cmp.w	#153,%d5
+	bls.s	2f
+	move.w	#153,%d5
+2:	and.l	#0xff,%d5
+9:	rts
+
+gb_jit_stat:
+	move.l	%d1,%a0
+	moveq	#0,%d5
+	move.b	309(%a4),%d5			/* (its bits 3-6) */
+	or.b	#0x80,%d5
+	tst.b	308(%a4)
+	beq.s	9f				/* (off: mode 0, no LY = LYC) */
+	move.l	%d7,%d1
+	bpl.s	1f
+	moveq	#0,%d1
+1:	divu.w	#456,%d1
+	cmp.w	#153,%d1
+	bls.s	2f
+	move.w	#153,%d1
+2:	cmp.b	310(%a4),%d1			/* (LY = LYC) */
+	bne.s	3f
+	or.b	#0x04,%d5
+3:	cmp.w	#144,%d1
+	bcs.s	4f
+	or.b	#0x01,%d5			/* (mode 1: the blank) */
+	bra.s	9f
+4:	swap	%d1				/* (where in the line) */
+	cmp.w	#80,%d1
+	bcc.s	5f
+	or.b	#0x02,%d5			/* (mode 2: OAM) */
+	bra.s	9f
+5:	cmp.w	#252,%d1
+	bcc.s	9f				/* (mode 0: the line's blank) */
+	or.b	#0x03,%d5			/* (mode 3: drawing) */
+9:	move.l	%a0,%d1
+	rts
+
+/*
+ * The stack's: d0.w SP. push16: d5.w pushed (its high byte at SP - 1, its
+ * low at SP - 2), d0 then SP - 2. pop16: d5.w popped (SP's byte low, SP +
+ * 1's high), d0 then SP + 2. Both bytes in one page (as nearly always): its
+ * pointer once, no calls; else a byte at a time, through rd and wr. Keep
+ * all but d0, d5, a0 and a6.
+ */
+	.globl	gb_jit_push16
+	.type	gb_jit_push16, @function
+gb_jit_push16:
+	subq.w	#2,%d0
+	move.l	%d1,%a6
+	move.w	%d0,%d1
+	and.w	#0xfff,%d1
+	cmp.w	#0xfff,%d1			/* (SP - 1 on the next page) */
+	beq.s	8f
+	move.w	%d0,%d1
+	rol.w	#6,%d1
+	and.w	#0x3c,%d1
+	move.l	0(%a2,%d1.w),%d1		/* (wrb's) */
+	beq.s	8f
+	move.l	%d1,%a0
+	move.b	%d5,0(%a0,%d0.w)		/* (low) */
+	move.w	%d5,%d1
+	lsr.w	#8,%d1
+	move.b	%d1,1(%a0,%d0.w)		/* (high) */
+	move.l	%a6,%d1
+	rts
+8:	move.l	%a6,%d1
+	addq.w	#1,%d0
+	move.w	%d5,-(%sp)
+	lsr.w	#8,%d5
+	bsr	gb_jit_wr			/* (high, at SP - 1) */
+	move.w	(%sp)+,%d5
+	subq.w	#1,%d0
+	bra	gb_jit_wr			/* (low, at SP - 2) */
+
+	.globl	gb_jit_pop16
+	.type	gb_jit_pop16, @function
+gb_jit_pop16:
+	move.l	%d1,%a6
+	move.w	%d0,%d1
+	and.w	#0xfff,%d1
+	cmp.w	#0xfff,%d1			/* (SP + 1 on the next page) */
+	beq.s	8f
+	move.w	%d0,%d1
+	rol.w	#6,%d1
+	and.w	#0x3c,%d1
+	move.l	0(%a3,%d1.w),%d1		/* (rdb's) */
+	beq.s	8f
+	move.l	%d1,%a0
+	move.b	1(%a0,%d0.w),%d5		/* (high) */
+	lsl.w	#8,%d5
+	move.b	0(%a0,%d0.w),%d5		/* (low) */
+	addq.w	#2,%d0
+	move.l	%a6,%d1
+	rts
+8:	move.l	%a6,%d1
+	bsr	gb_jit_rd			/* (low) */
+	move.w	%d5,-(%sp)
+	addq.w	#1,%d0
+	bsr	gb_jit_rd			/* (high) */
+	lsl.w	#8,%d5
+	move.b	1(%sp),%d5
+	addq.l	#2,%sp
+	addq.w	#1,%d0
 	rts
 
 /* d0.w an address, d5.b its byte to write. Keeps all but a0 and a6. */
