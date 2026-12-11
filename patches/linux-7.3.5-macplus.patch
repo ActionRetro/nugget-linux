@@ -4190,10 +4190,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..af2def747
+index 000000000..7bfe285a1
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,578 @@
+@@ -0,0 +1,594 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4337,6 +4337,14 @@ index 000000000..af2def747
 + * FBIO_WAITFORVSYNC: a game's page flips, each after the blank) */
 +unsigned long macplus_vbls;
 +DECLARE_WAIT_QUEUE_HEAD(macplus_vbl_wq);
++#ifdef CONFIG_NET
++/* the last blank's time on the VIA clock (macplusfb's MACPLUSFB_BEAM: where
++ * the beam is, for a game drawing where it isn't): locked, as the sound's
++ * is, to the earliest the interrupt comes -- a frame's exactly 13024 VIA
++ * ticks, so a late one is put back where it should have been */
++u32 macplus_vbl_t;
++#define VBL_FRAME_T	13024
++#endif
 +
 +void macplus_vbl_add(void (*f)(void))
 +{
@@ -4365,6 +4373,14 @@ index 000000000..af2def747
 +	if (!ifr)
 +		return IRQ_NONE;
 +	if (ifr & VIA_INT_CA1) {
++#ifdef CONFIG_NET
++		u32 now = macplus_via_clock(), pred = macplus_vbl_t + VBL_FRAME_T;
++		s32 late = now - pred;
++
++		/* (late: where it should have been, nudged an eighth of the way
++		 * to when it came -- the clock's own drift followed) */
++		macplus_vbl_t = late > 0 && late < 2600 ? pred + (late >> 3) : now;
++#endif
 +		macplus_vbls++;
 +		if (wq_has_sleeper(&macplus_vbl_wq))
 +			wake_up(&macplus_vbl_wq);
@@ -13880,10 +13896,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..9e3ffa4b1
+index 000000000..e7c9ee5a5
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,387 @@
+@@ -0,0 +1,414 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -13949,9 +13965,22 @@ index 000000000..9e3ffa4b1
 + * thousands of cycles), and the wait's time free for its own work.
 + */
 +#define MACPLUSFB_VBLADDR	_IOR('F', 0x95, unsigned long)
++/*
++ * Where the beam is: the screen's row it's drawing now (0..341; below 0, or
++ * from 342, the blank between frames), to some 7 rows (the VIA clock's
++ * grain) -- for a game that draws where the beam isn't, so a thing's never
++ * seen half moved. The blank's interrupt comes as the last row's done; the
++ * frame is 370 rows of 35.2 VIA ticks, 28 of them the blank. (The
++ * networking kernels': -ENOTTY without.)
++ */
++#define MACPLUSFB_BEAM		_IOR('F', 0x96, int)
 +static pid_t game_tgid;
 +extern unsigned long macplus_vbls;
 +extern struct wait_queue_head macplus_vbl_wq;
++#ifdef CONFIG_NET
++extern u32 macplus_vbl_t;
++u32 macplus_via_clock(void);
++#endif
 +
 +static int macplusfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 +{
@@ -13984,6 +14013,20 @@ index 000000000..9e3ffa4b1
 +		return put_user((unsigned long)&macplus_vbls, (unsigned long __user *)arg);
 +	case MACPLUSFB_ALT:
 +		return put_user((unsigned long)MACPLUS_ALT_SCREEN, (unsigned long __user *)arg);
++#ifdef CONFIG_NET
++	case MACPLUSFB_BEAM: {
++		u32 e;
++		int row;
++
++		local_irq_save(flags);	/* (the clock's own: a wrap not yet seen, counted) */
++		e = macplus_via_clock() - macplus_vbl_t;
++		local_irq_restore(flags);
++		if (e >= 13024)		/* (a blank missed: as far into this frame) */
++			e %= 13024;
++		row = (int)((e * 1862) >> 16) - 28;	/* (35.2 ticks a row) */
++		return put_user(row, (int __user *)arg);
++	}
++#endif
 +	}
 +	return -ENOTTY;
 +}

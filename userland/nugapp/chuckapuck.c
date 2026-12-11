@@ -25,6 +25,7 @@
 #include <sched.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
+#include <linux/fb.h>
 #include "nugapp.h"
 
 #define FRAME	40			/* ms a frame (the Lisa's tick) */
@@ -123,17 +124,99 @@ static inline long muls16(short a, short b)
 static volatile unsigned long *vblp;
 static unsigned long vbl0;
 
+static int fbfd = -1;
+static unsigned long fb_base;		/* (the screen's first byte) */
+
 static void clock_open(void)
 {
 	unsigned long a = 0;
-	int fd = open("/dev/fb0", O_RDWR);
+	struct fb_fix_screeninfo fix;
 
-	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+	fbfd = open("/dev/fb0", O_RDWR);
+	if (fbfd >= 0 && ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
 		vblp = (volatile unsigned long *)a;
 		vbl0 = *vblp & 0x7fffffff;
 	}
-	if (fd >= 0)
-		close(fd);
+	if (fbfd >= 0 && ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) == 0)
+		fb_base = fix.smem_start;
+}
+
+/*
+ * The beam: the Plus shows the screen top to bottom, 60 times a second,
+ * as it's being drawn on -- a thing drawn while the beam goes over it is
+ * seen half where it was, half where it is (torn), for a frame. So what's
+ * drawn on the screen itself is drawn where the beam isn't: before it
+ * gets there, or behind it (macplusfb's MACPLUSFB_BEAM says where it is,
+ * to some 7 rows). Not had (the Lisa; the single disk's kernel): drawn
+ * at once, as before.
+ */
+#define MACPLUSFB_BEAM		_IOR('F', 0x96, int)
+static int beam_ok = 1;
+static int row_cost = 256;		/* (beam rows a row of ours takes to draw, 8.8:
+					 * measured as it's drawn) */
+
+static int beam(void)
+{
+	int r;
+
+	if (fbfd < 0 || !beam_ok || !fb_base || ioctl(fbfd, MACPLUSFB_BEAM, &r) != 0) {
+		beam_ok = 0;
+		return -1000;
+	}
+	return r;
+}
+
+/* the screen's rows a to c - 1 about to be drawn: first, the beam out of
+ * the way -- it's past them; or it won't get to them before they're done;
+ * or (drawn no faster than it goes) it's already started down them, ahead */
+static void beam_clear(int a, int c)
+{
+	int b, d, n;
+
+	if (!beam_ok || a >= c)
+		return;
+	d = ((c - a) * row_cost >> 8) + 2;
+	for (n = 0; n < 400; n++) {
+		if ((b = beam()) == -1000)
+			return;
+		if (b >= c + 8 || b + d + 8 <= a || (row_cost >= 256 && b >= a + 8 && b < 342))
+			return;
+	}
+}
+
+/* (rows drawn from beam b0 to now: how long a row takes, kept) */
+static void beam_took(int b0, int rows)
+{
+	int b1 = beam();
+
+	if (b0 > -1000 && b1 > b0 && rows > 4) {
+		int c = ((b1 - b0) << 8) / rows;
+
+		row_cost = (row_cost * 3 + c) >> 2;
+	}
+}
+
+static int classic;			/* (C: your paddle a square that inverts what's under it,
+					 * as Shufflepuck's) */
+
+/* (bits x0 to x1 - 1 of a row inverted) */
+static void invert_bits(unsigned char *row, int x0, int x1)
+{
+	int b0, b1, i;
+	unsigned char m0, m1;
+
+	if (x1 <= x0)
+		return;
+	b0 = x0 >> 3, b1 = (x1 - 1) >> 3;
+	m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
+	if (b0 == b1) {
+		row[b0] ^= m0 & m1;
+		return;
+	}
+	row[b0] ^= m0;
+	for (i = b0 + 1; i < b1; i++)
+		row[i] ^= 0xff;
+	row[b1] ^= m1;
 }
 
 static long now_ms(void)
@@ -586,6 +669,8 @@ static void make_bg(int ox)
 	t_buf = sb, t_x0 = sx0, t_y0 = sy0, t_w = sw, t_h = sh, t_stride = ss;
 }
 
+static int win_row0 = -1;		/* (the window's top on the screen, drawn on directly) */
+
 /* x0, y0 to x1, y1 made and sent, a tile at a time */
 static void render(int x0, int y0, int x1, int y1)
 {
@@ -626,7 +711,7 @@ static void render(int x0, int y0, int x1, int y1)
 			for (i = n = 0; i < 3; i++) {
 				struct thing *t = order[i];
 
-				if (t->nx1 <= t_x0 || t->nx0 >= t_x0 + t_w)
+				if (t->nx1 <= t_x0 || t->nx0 >= t_x0 + t_w || (classic && t == &you))
 					continue;
 				in[n].sp = &spn[t->kind];
 				in[n].spr = t == &you ? you_spr : NULL;
@@ -678,8 +763,19 @@ static void render(int x0, int y0, int x1, int y1)
 							row_spans(row, sp->x0[r], sp->x1[r], sp->c[r], sp->n[r],
 								  in[i].off, t_w, gray);
 					}
+				if (classic && y >= you.ny0 && y < you.ny1)	/* (your square: over all) */
+					invert_bits(row, you.nx0 - t_x0 < 0 ? 0 : you.nx0 - t_x0,
+						    you.nx1 - t_x0 > t_w ? t_w : you.nx1 - t_x0);
 			}
-			nug_bits(win, t_x0, t_y0, t_w, t_h, tilebuf, NUG_COPY);
+			if (win_row0 >= 0 && nug_direct(win)) {
+				int b0;
+
+				beam_clear(win_row0 + t_y0, win_row0 + t_y0 + t_h);
+				b0 = beam();
+				nug_bits(win, t_x0, t_y0, t_w, t_h, tilebuf, NUG_COPY);
+				beam_took(b0, t_h);
+			} else
+				nug_bits(win, t_x0, t_y0, t_w, t_h, tilebuf, NUG_COPY);
 		}
 }
 
@@ -734,13 +830,71 @@ static int apart(const int *a, int x0, int y0, int x1, int y1)
 	return a[2] <= x0 || a[0] >= x1 || a[3] <= y0 || a[1] >= y1;
 }
 
+/*
+ * (classic) your square, as paddle_direct: where it was, the table again;
+ * where it is, the table inverted -- each row once, straight onto the
+ * screen
+ */
+static int paddle_classic(void)
+{
+	int ox = nug_screen_x(win), x0, y0, x1, y1, y, i, stride, wb, b0, b1, bt;
+	unsigned char *scr;
+
+	if (you.bx0 < 0)
+		return 0;
+	if (ox != bg_ox)
+		make_bg(ox);
+	if (bg_x0)
+		return 0;			/* (the window not on a byte) */
+	x0 = (you.nx0 < you.bx0 ? you.nx0 : you.bx0) - 8;
+	x1 = (you.nx1 > you.bx1 ? you.nx1 : you.bx1) + 8;
+	y0 = you.ny0 < you.by0 ? you.ny0 : you.by0;
+	y1 = you.ny1 > you.by1 ? you.ny1 : you.by1;
+	for (i = 0; i < 2; i++) {		/* (the puck's and theirs, old and new: apart) */
+		struct thing *t = i ? &puck : &them;
+		int a[4] = { t->nx0, t->ny0, t->nx1, t->ny1 }, b[4] = { t->bx0, t->by0, t->bx1, t->by1 };
+
+		if (!apart(a, x0, y0, x1, y1) || (t->bx0 >= 0 && !apart(b, x0, y0, x1, y1)))
+			return 0;
+	}
+	if (y0 < fy)
+		y0 = fy;
+	if (y1 > wh)
+		y1 = wh;
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > ww)
+		x1 = ww;
+	if (!(scr = nug_screen_at(win, x0, y0, x1, y1, &stride)))
+		return 0;
+	wb = (ww - bg_x0) >> 3;
+	b0 = (x0 - bg_x0) >> 3;
+	b1 = (x1 - bg_x0 + 7) >> 3;
+	if (b1 > wb)
+		b1 = wb;
+	win_row0 = ((unsigned long)scr - fb_base) / stride;
+	beam_clear(win_row0 + y0, win_row0 + y1);
+	bt = beam();
+	for (y = y0; y < y1; y++) {
+		unsigned char *row = scr + mulu16(y, stride);
+
+		row_copy(row + b0, bg_row(y) + b0, b1 - b0);
+		if (y >= you.ny0 && y < you.ny1)
+			invert_bits(row, you.nx0 < 0 ? 0 : you.nx0, you.nx1 > ww ? ww : you.nx1);
+	}
+	beam_took(bt, y1 - y0);
+	return 1;
+}
+
 static int paddle_direct(void)
 {
 	struct sprite *p = you_spr;
-	int ox = nug_screen_x(win), L, off, first, nb1, wb, ob0, ob1, x0, y0, x1, y1, y, i, stride;
+	int ox = nug_screen_x(win), L, off, first, nb1, wb, ob0, ob1, x0, y0, x1, y1, y, i, stride, bt;
 	const unsigned char *d;
 	unsigned char *scr;
 
+	if (classic)
+		return paddle_classic();
 	if (!p || you.bx0 < 0)
 		return 0;
 	if (ox != bg_ox)
@@ -782,6 +936,9 @@ static int paddle_direct(void)
 		ob0 = 0;
 	if (ob1 > wb)
 		ob1 = wb;
+	win_row0 = ((unsigned long)scr - fb_base) / stride;
+	beam_clear(win_row0 + y0, win_row0 + y1);
+	bt = beam();
 	for (y = y0; y < y1; y++) {
 		unsigned char *row = scr + mulu16(y, stride);
 		const unsigned char *g = bg_row(y);
@@ -809,6 +966,7 @@ static int paddle_direct(void)
 			}
 		}
 	}
+	beam_took(bt, y1 - y0);
 	return 1;
 }
 
@@ -846,6 +1004,13 @@ static void draw_things(int all)
 		if (t == &you)
 			you_spr = sprite_of(&spn[1]);
 	}
+	if (nug_direct(win)) {			/* (the window's top on the screen: for the beam) */
+		int st;
+		unsigned char *sp = nug_screen_at(win, 0, fy, 8, fy + 1, &st);
+
+		win_row0 = sp && fb_base ? (int)(((unsigned long)sp - fb_base) / st) : -1;
+	} else
+		win_row0 = -1;
 	if (all)
 		render(0, fy, ww, wh);
 	else {
@@ -1387,6 +1552,7 @@ int main(void)
 		 "\n"
 		 "P or Escape pauses (and gives the pointer back).\n"
 		 "N starts a new game. F shows the frame rate.\n"
+		 "C: your paddle a square that inverts what's under it.\n"
 		 "A lets the computer play your paddle too (A again: you play).");
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES | NUG_NOPOINTER,
 			      "Chuck-a Puck")) < 0)
@@ -1478,6 +1644,9 @@ int main(void)
 							started = 1;
 							serve(1);
 						}
+					} else if (c == 'c' || c == 'C') {
+						classic = !classic;	/* (your paddle: the square, or the paddle) */
+						draw_all();
 					} else if (c == 'f' || c == 'F') {
 						show_fps = !show_fps;
 						draw_status();
