@@ -1079,6 +1079,15 @@ static void game_frame(void)
 	gb_frame(g);
 	frames++;
 	fps_frames++;
+	if (test && g->jit) {		/* (a test's: /tmp/gbretrans, all made again each frame
+					 * -- to see the making's own cost) */
+		static int rt = -1;
+
+		if (rt < 0)
+			rt = access("/tmp/gbretrans", F_OK) == 0;
+		if (rt)
+			gb_jit_init(g);
+	}
 	if (g->draw) {
 		shown_at = now;
 		drawn_at = frames;
@@ -1099,13 +1108,17 @@ static void game_frame(void)
 			ioctl(fbfd, MACPLUSFB_WAITVBL, vbl_count());
 	if (test) {			/* (a test's benchmark: frames 600 to 2400, the same each
 					 * run -- the keys by frame -- timed in blanks) */
-		static unsigned long b0, bv0;
+		static unsigned long b0, bv0, bt0;
 		static long bm0, bb0, bf0;
 		long made, fl, used;
+		extern volatile unsigned long *gb_jit_clock;
+		extern unsigned long gb_jit_tvbls;
 
+		gb_jit_clock = vblp;
 		gb_jit_stats(g, &made, &fl, &used);
 		if (frames == 600) {
 			b0 = vbl_count(), bv0 = bank_vbls, bm0 = bank_misses, bb0 = made, bf0 = fl;
+			bt0 = gb_jit_tvbls;
 		}
 		if (frames == 2400) {
 			char m[160], *p = m;
@@ -1115,7 +1128,8 @@ static void game_frame(void)
 			p = num(cat(p, " in "), (long)(bank_vbls - bv0));
 			p = num(cat(p, " blanks; blocks made "), made - bb0);
 			p = num(cat(p, ", code thrown away "), fl - bf0);
-			cat(p, " times\n");
+			p = num(cat(p, " times; translating "), (long)(gb_jit_tvbls - bt0));
+			cat(p, " blanks\n");
 			say(m);
 		}
 	}

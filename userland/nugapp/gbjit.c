@@ -72,14 +72,16 @@ extern int gb_irq(gb_t *g);
 
 static uint8_t *cp;		/* (where the next goes) */
 
-static void w16(unsigned v)
+/* (inline: a call each word -- most instructions two to four -- was most
+ * of a block's making) */
+static inline __attribute__((always_inline)) void w16(unsigned v)
 {
 	cp[0] = v >> 8;
 	cp[1] = v;
 	cp += 2;
 }
 
-static void w32(uint32_t v)
+static inline __attribute__((always_inline)) void w32(uint32_t v)
 {
 	w16(v >> 16);
 	w16(v & 0xffff);
@@ -93,7 +95,7 @@ static op_t GF(int off) { op_t o = { 0x2c, 1, (uint32_t)off }; return o; }	/* d1
 static op_t ABS(uint32_t a) { op_t o = { 0x39, 2, a }; return o; }
 static op_t IMM(uint32_t v, int sz) { op_t o = { 0x3c, (uint8_t)(sz == 2 ? 2 : 1), v }; return o; }
 
-static void ext(op_t o)
+static inline __attribute__((always_inline)) void ext(op_t o)
 {
 	if (o.n == 1)
 		w16(o.x & 0xffff);
@@ -884,7 +886,7 @@ static uint8_t *cc_skip(int cc)
  */
 /* (one instruction, as nh_needed has it: 1 it reads N and H -- wanted;
  * 0 it sets both first, or ends the block -- not; -1 neither: on) */
-static int nh_step(gb_t *g, uint16_t pc, uint8_t op)
+static int nh_step(uint8_t op, uint8_t b1)
 {
 	if (op == 0x27 || op == 0xf5)			/* DAA, PUSH AF */
 		return 1;
@@ -895,7 +897,7 @@ static int nh_step(gb_t *g, uint16_t pc, uint8_t op)
 	    op == 0x2f || op == 0x37 || op == 0x3f || op == 0xf1 || op == 0xe8 || op == 0xf8)
 		return 0;
 	if (op == 0xcb)
-		return (gb_rd(g, pc + 1) & 0xc0) >= 0x80;	/* (RES, SET: not theirs) */
+		return (b1 & 0xc0) >= 0x80;	/* (RES, SET: not theirs) */
 	switch (op) {				/* (the block's end) */
 	case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
 	case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
@@ -913,7 +915,7 @@ static int nh_needed(gb_t *g, uint16_t pc)
 
 	for (n = 0; n < MAXBLOCK; n++) {
 		uint8_t op = gb_rd(g, pc);
-		int r = nh_step(g, pc, op);
+		int r = nh_step(op, op == 0xcb ? gb_rd(g, pc + 1) : 0);
 
 		if (r >= 0)
 			return r;
@@ -998,13 +1000,11 @@ static int poll_loop(gb_t *g, uint16_t pc0, int *line)
  */
 /* (one instruction, as zc_needed has it: the flags it reads, *rd, and
  * sets, *wr -- 1 Z, 2 C; 1 back if it ends the block, or reads them all) */
-static int zc_step(gb_t *g, uint16_t pc, uint8_t op, unsigned *rdp, unsigned *wrp)
+static int zc_step(uint8_t op, uint8_t b, unsigned *rdp, unsigned *wrp)
 {
 	unsigned rd = 0, wr = 0;
 
 	if (op == 0xcb) {
-		uint8_t b = gb_rd(g, pc + 1);
-
 		if (b < 0x40)		/* rotates, shifts: RL, RR read C */
 			rd = (b & 0xf0) == 0x10 ? 2 : 0, wr = 3;
 		else if (b < 0x80)	/* BIT: Z */
@@ -1052,41 +1052,13 @@ static int zc_needed(gb_t *g, uint16_t pc)
 		uint8_t op = gb_rd(g, pc);
 		unsigned rd, wr;
 
-		if (zc_step(g, pc, op, &rd, &wr))
+		if (zc_step(op, op == 0xcb ? gb_rd(g, pc + 1) : 0, &rd, &wr))
 			return want | (3 & ~set);
 		want |= rd & ~set;
 		set |= wr;
 		pc += len_of(op);
 	}
 	return want | (3 & ~set);
-}
-
-/* (the block from pc0 has an LD HL,SP+e, or two or more pushes, pops,
- * calls, returns: worth the check) */
-static int has_sp_hl(gb_t *g, uint16_t pc)
-{
-	int n, st = 0;
-
-	for (n = 0; n < MAXBLOCK; n++) {
-		uint8_t op = gb_rd(g, pc);
-
-		if (op == 0xf8)
-			return 1;
-		if (op == 0xc5 || op == 0xd5 || op == 0xe5 || (op & 0xcf) == 0xc1 || op == 0xcd ||
-		    (op & 0xe7) == 0xc4 || op == 0xc9 || op == 0xd9 || (op & 0xe7) == 0xc0 || (op & 0xc7) == 0xc7)
-			if (++st >= 2)
-				return 1;
-		switch (op) {			/* (the block's end) */
-		case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
-		case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
-		case 0xd0: case 0xd2: case 0xd4: case 0xd7: case 0xd8: case 0xd9: case 0xda: case 0xdc:
-		case 0xdf: case 0xe7: case 0xe9: case 0xef: case 0xf7: case 0xff: case 0x76: case 0xfb:
-		case 0x10: case 0x27:
-			return 0;
-		}
-		pc += len_of(op);
-	}
-	return 0;
 }
 
 static int sp_off;		/* (fallen back too often -- a game whose stack isn't
@@ -1110,7 +1082,9 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 	uint8_t *start;
 	uint16_t pc = pc0;
 	int n, poll, poll_line, nd;
-	uint8_t nhL[MAXBLOCK], zcL[MAXBLOCK];
+	uint8_t nhL[MAXBLOCK], zcL[MAXBLOCK], dop[MAXBLOCK], db1[MAXBLOCK], db2[MAXBLOCK];
+	uint8_t drd[MAXBLOCK], dwr[MAXBLOCK], dend[MAXBLOCK];
+	uint16_t dpc[MAXBLOCK];
 
 	if (cp + ROOM > j->end) {
 		if (j->cur + 1 < j->npiece) {
@@ -1131,25 +1105,11 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 	w16(0x6d0a);				/* blt.s +10 */
 	mov(1, IMM(pc0, 1), DR(0));
 	jmp_(ADDR(gb_jit_time));
-	/* (the stack frame's shortcut: its check, the k's filled in at the end) */
-	sp_ok = 1, spd = 0, hl_known = 0, sp_used = 0;
-	guard_at = NULL;
-	sp_guard = !gb_jit_opt_nosp && !sp_off && has_sp_hl(g, pc0) && !nosp_has(j, key_of(g, pc0));
-	if (sp_guard) {
-		guard_at = cp;
-		w16(0x302c); w16(O_SP);			/* move.w 8(a4),d0 */
-		w16(0x0440); w16(0);			/* subi.w #lo,d0 */
-		w16(0x0c40); w16(0);			/* cmpi.w #hi-lo,d0 (unsigned: in range?) */
-		w16(0x6400); w16(0);			/* bcc.w fail (at the block's end) */
-		w16(0x43f9); w32(0);			/* lea work RAM's byte lo,a1 */
-		w16(0xd2c0);				/* adda.w d0,a1 */
-	}
 	/* (each instruction's N, H and Z, C wanted after it: the block's
 	 * instructions decoded first, then looked at backward -- a scan forward
 	 * from each was the block's length squared in reads) */
 	{
-		uint16_t q = pc0, dpc[MAXBLOCK];
-		uint8_t dop[MAXBLOCK];
+		uint16_t q = pc0;
 		int i, nhn, zcn;
 
 		for (nd = 0; nd < MAXBLOCK; nd++) {
@@ -1160,29 +1120,68 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			if ((pc0 < 0x4000 && q + l > 0x4000) || q + l > 0x8000)
 				break;
 			dop[nd] = o, dpc[nd] = q;
+			db1[nd] = l > 1 ? gb_rd(g, q + 1) : 0;
+			db2[nd] = l > 2 ? gb_rd(g, q + 2) : 0;
 			q += l;
-			if (zc_step(g, dpc[nd], o, &rd, &wr)) {	/* (the block's end) */
+			dend[nd] = zc_step(o, db1[nd], &rd, &wr);
+			drd[nd] = rd, dwr[nd] = wr;
+			if (dend[nd]) {				/* (the block's end) */
 				nd++;
 				break;
 			}
 		}
-		nhn = nh_needed(g, q);		/* (after the last: as the scan has it) */
-		zcn = zc_needed(g, q);
-		for (i = nd - 1; i >= 0; i--) {
-			int r = nh_step(g, dpc[i], dop[i]);
+		/* (after the last: as the scan has it -- if the block goes on there;
+		 * ended by a jump, those after don't matter) */
+		{
 			unsigned rd, wr;
+
+			(void)rd, (void)wr;
+			if (nd && dend[nd - 1] && nh_step(dop[nd - 1], db1[nd - 1]) == 0)	/* (a jump...) */
+				nhn = 0, zcn = 3;
+			else
+				nhn = nh_needed(g, q), zcn = zc_needed(g, q);
+		}
+		for (i = nd - 1; i >= 0; i--) {
+			int r = nh_step(dop[i], db1[i]);
 
 			nhL[i] = nhn, zcL[i] = zcn;
 			if (r >= 0)
 				nhn = r;
-			if (zc_step(g, dpc[i], dop[i], &rd, &wr))
+			if (dend[i])
 				zcn = 3;
 			else
-				zcn = rd | (zcn & ~wr);
+				zcn = drd[i] | (zcn & ~dwr[i]);
 		}
 	}
+	/* (the stack frame's shortcut: its check, the k's filled in at the end) */
+	sp_ok = 1, spd = 0, hl_known = 0, sp_used = 0;
+	guard_at = NULL;
+	sp_guard = 0;
+	if (!gb_jit_opt_nosp && !sp_off && !nosp_has(j, key_of(g, pc0))) {
+		int i, st = 0;			/* (an LD HL,SP+e, or two or more stack ops) */
+
+		for (i = 0; i < nd && !sp_guard; i++) {
+			uint8_t op = dop[i];
+
+			if (op == 0xf8)
+				sp_guard = 1;
+			else if (op == 0xc5 || op == 0xd5 || op == 0xe5 || (op & 0xcf) == 0xc1 || op == 0xcd ||
+				 (op & 0xe7) == 0xc4 || op == 0xc9 || op == 0xd9 || (op & 0xe7) == 0xc0 ||
+				 (op & 0xc7) == 0xc7)
+				sp_guard = ++st >= 2;
+		}
+	}
+	if (sp_guard) {
+		guard_at = cp;
+		w16(0x302c); w16(O_SP);			/* move.w 8(a4),d0 */
+		w16(0x0440); w16(0);			/* subi.w #lo,d0 */
+		w16(0x0c40); w16(0);			/* cmpi.w #hi-lo,d0 (unsigned: in range?) */
+		w16(0x6400); w16(0);			/* bcc.w fail (at the block's end) */
+		w16(0x43f9); w32(0);			/* lea work RAM's byte lo,a1 */
+		w16(0xd2c0);				/* adda.w d0,a1 */
+	}
 	for (n = 0; ; n++) {
-		uint8_t op = gb_rd(g, pc), op0 = op, b1, b2;
+		uint8_t op = n < nd ? dop[n] : gb_rd(g, pc), op0 = op, b1, b2;
 		uint16_t nn, next;
 		int len = len_of(op), r, d;
 
@@ -1191,8 +1190,10 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			blk_n = n;
 			break;
 		}
-		b1 = gb_rd(g, pc + 1);
-		b2 = gb_rd(g, pc + 2);
+		if (n < nd)		/* (decoded already) */
+			b1 = db1[n], b2 = db2[n];
+		else
+			b1 = gb_rd(g, pc + 1), b2 = gb_rd(g, pc + 2);
 		nn = b1 | b2 << 8;
 		next = pc + len;
 		pend += gb_cyc_op[op];
@@ -1568,6 +1569,8 @@ static void *translate(gb_t *g, uint16_t pc0)
 }
 
 long gb_jit_deopts;		/* (a test's: blocks made again without the shortcut) */
+volatile unsigned long *gb_jit_clock;	/* (a test's: the blanks' count, to time translating) */
+unsigned long gb_jit_tvbls;
 long gb_jit_exits[4];		/* (a test's: back to C, by why -- time, no code, interpret) */
 
 /* the code for g's pc (made, if it isn't yet); *ix its place in the hash */
@@ -1582,7 +1585,13 @@ static void *code_for(gb_t *g, int *ix)
 		*ix = find(j, key) - j->hash;
 		return code;
 	}
-	code = translate(g, g->pc);
+	{
+		unsigned long t0 = gb_jit_clock ? *gb_jit_clock : 0;
+
+		code = translate(g, g->pc);
+		if (gb_jit_clock)
+			gb_jit_tvbls += *gb_jit_clock - t0;
+	}
 	if (!code) {				/* (full: all of it thrown away) */
 		memset(j->hash, 0, NHASH * sizeof(struct hent));
 		j->cur = 0;
