@@ -192,7 +192,9 @@ static void shf(int type, int left, int cnt, int sz, int dn)
 	w16(0xe000 | (cnt & 7) << 9 | left << 8 | sz << 6 | type << 3 | dn);
 }
 
-static void sr_to(int dn) { w16(0x40c0 | dn); }		/* move.w sr,Dn */
+static uint8_t *sr_end;		/* (just after the last move.w sr,d6: the CCR there
+				 * is d6's -- a branch can test it) */
+static void sr_to(int dn) { w16(0x40c0 | dn); if (dn == 6) sr_end = cp; }	/* move.w sr,Dn */
 static void to_ccr(int dn) { w16(0x44c0 | dn); }	/* move.w Dn,ccr */
 static void jsr_(uint32_t a) { w16(0x4eb9); w32(a); }
 static void jmp_(uint32_t a) { w16(0x4ef9); w32(a); }
@@ -989,6 +991,9 @@ extern const uint8_t gb_cyc_op[256];
 /* a conditional's test: branch (to the not-taken code) if cc fails */
 static uint8_t *cc_skip(int cc)
 {
+	if (sr_end == cp)	/* (the flags just set: the CCR itself -- NZ skips
+				 * if Z, Z if NZ, NC if C, C if NC) */
+		return bcc_w(cc == 0 ? CC_EQ : cc == 1 ? CC_NE : cc == 2 ? 5 : 4);
 	bit_(0, cc < 2 ? 2 : 0, DR(6));
 	/* NZ, NC: skip if the bit's set; Z, C: if it's clear */
 	return bcc_w(cc & 1 ? CC_EQ : CC_NE);
