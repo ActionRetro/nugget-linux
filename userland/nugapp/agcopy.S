@@ -183,3 +183,108 @@ popc:	.irp	h,0,1,1,2,1,2,2,3,1,2,2,3,2,3,3,4
 	move.w	%d0,64(%a4)		/* goes on from there) */
 	move.w	%d0,(%a4)+
 23:	rts
+
+/*
+ * long ag_plan_row(const unsigned short *lv, long sub, unsigned char *pl,
+ *                  unsigned char *ph, long vlo, long vhi, const unsigned char *rlo,
+ *                  const unsigned char *rhi, unsigned char *out)
+ *   actionguy.c's view_plan, a row of 16 cells by hand (most of a frame's
+ *   planning in C): lv the level's row from the view's first cell, each
+ *   tile's rows (none past the level's end: 17 read); sub, the view's
+ *   between tiles -- each cell's the two's. pl, ph the rows drawn there on
+ *   this page last (each cell's span), made the new ones; the span drawn
+ *   now -- the new and the old together, within vlo..vhi -- out as (cell,
+ *   lo, hi) bytes for each that has one; their number back. rlo, rhi: a
+ *   byte's lowest set bit, and past its highest. Sky that was sky: two
+ *   tests.
+ */
+	.macro	PLAN	sub
+1:	move.w	(%a0)+,%d0		/* (the cell's tiles' rows) */
+	.if	\sub
+	or.w	(%a0),%d0		/* (and the next's) */
+	.endif
+	jne	3f
+	tst.b	(%a2)			/* (none: drawn there before?) */
+	jne	2f
+	addq.l	#1,%a1			/* (sky, and sky before) */
+	addq.l	#1,%a2
+	dbra	%d7,1b
+	jra	9f
+2:	moveq	#0,%d1			/* (none now: its old span made black) */
+	moveq	#0,%d2
+	jra	5f
+3:	moveq	#0,%d1
+	move.b	%d0,%d1			/* (the low tile's rows) */
+	move.w	%d0,%d2
+	lsr.w	#8,%d2			/* (the high's) */
+	jeq	4f
+	tst.b	%d1
+	jeq	31f
+	move.b	0(%a3,%d1.w),%d1	/* nlo: the low's lowest */
+	jra	32f
+31:	move.b	0(%a3,%d2.w),%d1	/* nlo: 8 + the high's lowest */
+	addq.b	#8,%d1
+32:	move.b	0(%a4,%d2.w),%d2	/* nhi: 8 + past the high's highest */
+	addq.b	#8,%d2
+	jra	5f
+4:	move.b	0(%a4,%d1.w),%d2	/* (the high's none) nhi: past the low's highest */
+	move.b	0(%a3,%d1.w),%d1	/* nlo: the low's lowest */
+5:	moveq	#0,%d3
+	move.b	(%a1),%d3		/* a: the old span */
+	moveq	#0,%d6
+	move.b	(%a2),%d6		/* b */
+	move.b	%d1,(%a1)+		/* (the new one, for next time) */
+	move.b	%d2,(%a2)+
+	cmp.w	%d6,%d3
+	jcs	6f
+	move.w	%d1,%d3			/* (no old one: the new) */
+	move.w	%d2,%d6
+	jra	7f
+6:	cmp.w	%d2,%d1			/* (an old one: and the new, if any) */
+	jcc	7f
+	cmp.w	%d1,%d3
+	jls	61f
+	move.w	%d1,%d3
+61:	cmp.w	%d2,%d6
+	jcc	7f
+	move.w	%d2,%d6
+7:	cmp.w	%d4,%d3			/* (within vlo..vhi) */
+	jcc	71f
+	move.w	%d4,%d3
+71:	cmp.w	%d5,%d6
+	jls	72f
+	move.w	%d5,%d6
+72:	cmp.w	%d6,%d3
+	jcc	8f
+	moveq	#15,%d0			/* (out: the cell, lo, hi) */
+	sub.w	%d7,%d0
+	move.b	%d0,(%a6)+
+	move.b	%d3,(%a6)+
+	move.b	%d6,(%a6)+
+8:	dbra	%d7,1b
+9:
+	.endm
+
+	.globl	ag_plan_row
+ag_plan_row:
+	movem.l	%d2-%d7/%a2-%a4/%a6,-(%sp)	/* (10: the arguments from 44(sp)) */
+	move.l	44(%sp),%a0		/* lv */
+	move.l	52(%sp),%a1		/* pl */
+	move.l	56(%sp),%a2		/* ph */
+	move.l	60(%sp),%d4		/* vlo */
+	move.l	64(%sp),%d5		/* vhi */
+	move.l	68(%sp),%a3		/* rlo */
+	move.l	72(%sp),%a4		/* rhi */
+	move.l	76(%sp),%a6		/* out */
+	moveq	#15,%d7
+	tst.l	48(%sp)			/* sub */
+	jne	20f
+	PLAN	0
+	jra	30f
+20:	PLAN	1
+30:	move.l	%a6,%d0
+	sub.l	76(%sp),%d0		/* (bytes out: 3 each) */
+	divu.w	#3,%d0
+	and.l	#0xffff,%d0
+	movem.l	(%sp)+,%d2-%d7/%a2-%a4/%a6
+	rts

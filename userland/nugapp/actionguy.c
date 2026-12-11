@@ -152,7 +152,7 @@ static long vbl_now(void)
 /* ---- the level ---- */
 
 static char (*g)[MAXW + 1];		/* [VROWS]: its characters (aglevels.h's) */
-static unsigned short (*lvm)[MAXW];	/* [VROWS]: the level's tiles: the rows of each with
+static unsigned short (*lvm)[MAXW + 1];	/* [VROWS]: the level's tiles: the rows of each with
 					 * any white -- a bit a row; 0, black. (These two
 					 * allocated: levels 256 wide, 15 KB) */
 /*
@@ -827,9 +827,10 @@ static void start_level(int l)
 	coyote = jbuf = 0;
 	dash_t = dash_cd = flaps = flap_t = lift_t = 0;
 	face = 1;
-	for (y = 0; y < VROWS; y++)		/* (the tiles' rows with white in them) */
-		for (x = 0; x < lw; x++)
-			lvm[y][x] = tile_rows(tile_of(x, y));
+	for (y = 0; y < VROWS; y++)		/* (the tiles' rows with white in them; none
+						 * past the level's end -- ag_plan_row reads on) */
+		for (x = 0; x <= MAXW; x++)
+			lvm[y][x] = x < lw ? tile_rows(tile_of(x, y)) : 0;
 	ntch[0] = ntch[1] = 0;
 	cam_ty = PX(by) * 2 - 200;
 	cam_follow(1);
@@ -1582,6 +1583,9 @@ static unsigned short clr_d[(NCY + 1) * 16];	/* (the view moved up or down: what
 static unsigned short clr_rows[(NCY + 1) * 16];
 static int nclr;
 
+long ag_plan_row(const unsigned short *lv, long sub, unsigned char *pl, unsigned char *ph, long vlo, long vhi,
+		 const unsigned char *rlo, const unsigned char *rhi, unsigned char *out);	/* (agcopy.S) */
+
 /* (its own function, not inlined into main: there, short of registers,
  * nearly every variable lived on the stack -- most of a frame's time) */
 static void __attribute__((noinline)) view_plan(int all)
@@ -1627,67 +1631,52 @@ static void __attribute__((noinline)) view_plan(int all)
 		int vhi = (PFH - sy0) / 2 > 16 ? 16 : (PFH - sy0) / 2, n = 0, lo_all = 16, hi_all = 0;
 		unsigned char *pl = span_lo[k][cy], *ph = span_hi[k][cy];
 		const unsigned short *lv = ty < VROWS ? &lvm[ty][c0] : NULL;
-		unsigned char cl[16], lo[16], hi[16];
 
 		if (vlo >= vhi)
 			continue;
-		for (cx = 0; cx < 16; cx++) {
-			unsigned short m = 0;
-			int a, b, nlo = 0, nhi = 0;
+		{			/* (the row's cells, by hand: agcopy.S) */
+			static const unsigned short none[17];
+			static unsigned short rsx[17];		/* (a span row's place in the ring) */
+			unsigned char out[48];
+			const unsigned char *t, *te;
 
-			if (lv && cx < lim) {
-				m = lv[cx];
-				if (sub && cx + 1 < lim)
-					m |= lv[cx + 1];
-			}
-			if (!m && !ph[cx])
-				continue;	/* (sky, and sky before: most of them) */
-			if (m) {
-				nlo = m & 0xff ? row_lo[m & 0xff] : 8 + row_lo[m >> 8];
-				nhi = m >> 8 ? 8 + row_hi[m >> 8] : row_hi[m & 0xff];
-			}
-			a = pl[cx], b = ph[cx];
-			if (a >= b)
-				a = nlo, b = nhi;
-			else if (nlo < nhi) {
-				a = a < nlo ? a : nlo;
-				b = b > nhi ? b : nhi;
-			}
-			pl[cx] = nlo, ph[cx] = nhi;
-			a = a < vlo ? vlo : a;
-			b = b > vhi ? vhi : b;
-			if (a < b) {
-				cl[n] = cx, lo[n] = a, hi[n] = b, n++;
-				lo_all = a < lo_all ? a : lo_all;
-				hi_all = b > hi_all ? b : hi_all;
-			}
-		}
-		if (!n)
-			continue;
-		if (n >= 10) {			/* (most of the band: its rows whole, movem) */
-			struct vop *o = &vops[nvop++];
-
-			o->d = (sy0 + 2 * lo_all) * 64;
-			o->s = r + (unsigned short)(ty * 16 + lo_all) * (unsigned short)RS;
-			o->rows = hi_all - lo_all;
-			o->tr = ty * 16 + lo_all;
-			o->whole = 1;
-			continue;
-		}
-		{
-			const unsigned char *src = r + (unsigned short)(ty * 16) * (unsigned short)RS;
-			int i;
-
-			for (i = 0; i < n; i++) {
+			if (!rsx[1])
+				for (n = 0; n < 17; n++)
+					rsx[n] = n * RS;
+			n = ag_plan_row(lv ? lv : none, sub, pl, ph, vlo, vhi, row_lo, row_hi, out);
+			if (!n)
+				continue;
+			te = out + 3 * n;
+			if (n >= 10) {		/* (most of the band: its rows whole, movem) */
 				struct vop *o = &vops[nvop++];
-				int sb = sb0 + 4 * cl[i];
 
-				if (sb >= RB)
-					sb -= RB;	/* (a long across the ring's end: its first 4 again after it) */
-				o->d = (sy0 + 2 * lo[i]) * 64 + 4 * cl[i];
-				o->s = src + (unsigned short)lo[i] * (unsigned short)RS + sb;
-				o->rows = hi[i] - lo[i];
-				o->whole = 0;
+				for (t = out; t < te; t += 3) {
+					lo_all = t[1] < lo_all ? t[1] : lo_all;
+					hi_all = t[2] > hi_all ? t[2] : hi_all;
+				}
+				o->d = (sy0 + 2 * lo_all) * 64;
+				o->s = r + (unsigned short)(ty * 16) * (unsigned short)RS + rsx[lo_all];
+				o->rows = hi_all - lo_all;
+				o->tr = ty * 16 + lo_all;
+				o->whole = 1;
+				continue;
+			}
+			{
+				const unsigned char *src = r + (unsigned short)(ty * 16) * (unsigned short)RS;
+				unsigned short d0 = sy0 * 64;
+				struct vop *o = &vops[nvop];
+
+				for (t = out; t < te; t += 3, o++) {
+					int sb = sb0 + (t[0] << 2);
+
+					if (sb >= RB)
+						sb -= RB;	/* (a long across the ring's end: its first 4 again after it) */
+					o->d = d0 + (t[1] << 7) + (t[0] << 2);
+					o->s = src + rsx[t[1]] + sb;
+					o->rows = t[2] - t[1];
+					o->whole = 0;
+				}
+				nvop += n;
 			}
 		}
 	}
