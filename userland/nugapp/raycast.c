@@ -349,10 +349,20 @@ static int kfd = -1, grabbed;		/* (the keyboard's events, ours: grabbed) */
 static unsigned char held[KEY_MAX / 8 + 1];
 #define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
 
+static volatile unsigned long *vblp;	/* (the kernel's count of blanks: MACPLUSFB_VBLADDR's) */
+
+/* the time, in ms: the blanks counted (16.625 ms each, 60.15 a second) --
+ * the system's clock moves only at its tick, 40 ms: a frame often found no
+ * time gone, nothing moved, the same view drawn again */
 static long now_ms(void)
 {
 	struct timespec t;
 
+	if (vblp) {
+		unsigned long n = *vblp & 0x7fffffff;
+
+		return (long)(n * 16 + (n * 5 >> 3));
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
@@ -582,8 +592,6 @@ static inline long mul_dv(long dv, unsigned short n)
  * system call, no sleep (each a trip through the scheduler). (An older
  * kernel: asked, and slept for, as before.)
  */
-static volatile unsigned long *vblp;
-
 static void vbl_after(unsigned long n)
 {
 	if (!vblp)
@@ -2553,6 +2561,12 @@ int main(void)
 
 	if (nug_init() < 0 || !art_unpack())
 		return 1;
+	if ((fbfd = open("/dev/fb0", O_RDWR)) >= 0) {	/* (the blanks' count: the clock) */
+		unsigned long a = 0;
+
+		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+			vblp = (volatile unsigned long *)a;
+	}
 	nug_about("Time Guy 3D\nA time traveller, a medieval keep, frogs.\nThe officer's art by Nmn.\nPart of Nugget Linux.");
 	nug_help("Time Guy 3D",
 		 "Time Guy 3D\n"
