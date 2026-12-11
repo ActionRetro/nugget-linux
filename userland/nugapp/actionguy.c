@@ -1577,8 +1577,14 @@ static struct vop {
 	unsigned char tr;		/* (whole: the ring row) */
 } vops[(NCY + 1) * 16];
 static int nvop, vop_clear, vop_sb0;
+static unsigned short clr_d[(NCY + 1) * 16];	/* (the view moved up or down: what to make
+						 * black first -- a cell's 4 bytes, rows of them) */
+static unsigned short clr_rows[(NCY + 1) * 16];
+static int nclr;
 
-static void view_plan(int all)
+/* (its own function, not inlined into main: there, short of registers,
+ * nearly every variable lived on the stack -- most of a frame's time) */
+static void __attribute__((noinline)) view_plan(int all)
 {
 	int odd = (camx / 8) & 1, sb0 = (camx / 8 - odd) % RB, k = back, cy, cx;
 	int c0 = camx >> 5, sub = (camx & 31) != 0, ty0 = camy >> 5, off = camy & 31;
@@ -1590,8 +1596,29 @@ static void view_plan(int all)
 	/* the view up or down since this page was drawn (or drawn whole): its
 	 * cells' rows all moved -- the page made black, the white drawn on it
 	 * (black filled at once: far quicker than copied a row at a time) */
-	vop_clear = all || span_camy[k] != camy;
-	if (vop_clear) {
+	vop_clear = all || span_camy[k] < 0;
+	nclr = 0;
+	if (!vop_clear && span_camy[k] != camy) {
+		/* (moved up or down, not drawn whole: only what's on it made
+		 * black -- each cell's rows drawn there, where they were -- not
+		 * all of it, 20 KB, mostly black already) */
+		int ooff = span_camy[k] & 31;
+
+		for (cy = 0; cy <= NCY; cy++)
+			for (cx = 0; cx < 16; cx++) {
+				int a = span_lo[k][cy][cx], b = span_hi[k][cy][cx], y0, y1;
+
+				if (a >= b)
+					continue;
+				y0 = cy * 32 - ooff + 2 * a, y1 = cy * 32 - ooff + 2 * b;
+				y0 = y0 < 0 ? 0 : y0, y1 = y1 > PFH ? PFH : y1;
+				if (y0 < y1) {
+					clr_d[nclr] = y0 * 64 + 4 * cx;
+					clr_rows[nclr++] = y1 - y0;
+				}
+			}
+	}
+	if (vop_clear || span_camy[k] != camy) {
 		memset(span_hi[k], 0, sizeof(span_hi[k]));
 		span_camy[k] = camy;
 	}
@@ -1676,6 +1703,17 @@ static void view_do(unsigned char *p)
 
 	if (vop_clear)
 		memset(p + PF, 0xff, PFH * 64);
+	{
+		int i;
+
+		for (i = 0; i < nclr; i++) {
+			unsigned long *q = (unsigned long *)(p + PF + clr_d[i]);
+			int r;
+
+			for (r = clr_rows[i]; r > 0; r--, q += 16)
+				*q = 0xffffffff;
+		}
+	}
 	for (; o < e; o++)
 		if (o->whole)
 			ag_rows(p + PF + o->d, o->s, vop_sb0, o->rows, ones, o->tr, pm_none, 1);
