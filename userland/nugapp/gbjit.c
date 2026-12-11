@@ -575,6 +575,16 @@ static void spin(int k, int line)
 	jsr_(ADDR(line ? gb_jit_spin_line : gb_jit_spin));
 }
 
+/* (an interrupt waiting -- IF and IE, both -- d1 nonzero, Z clear) */
+static void irq_waiting(void)
+{
+	w16(0x206c); w16(316);			/* movea.l jif(a4),a0 */
+	w16(0x1210);				/* move.b (a0),d1 */
+	w16(0x206c); w16(320);			/* movea.l jie(a4),a0 */
+	w16(0xc210);				/* and.b (a0),d1 */
+	w16(0x0201); w16(0x001f);		/* andi.b #0x1f,d1 */
+}
+
 /* back to C to interpret the one at pc */
 static void exit_interp(uint16_t pc)
 {
@@ -1388,9 +1398,17 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			pop_word();
 			mov(1, DR(5), DR(0));
 			if (op == 0xd9) {			/* (IME on: and C looks, now) */
+				/* (IME on: and C looks -- only if an interrupt's
+				 * waiting; else on, through the dispatcher) */
 				mov(0, IMM(1, 0), GF(O_IME));
 				flush();
-				mov(2, DR(7), GF(O_TARGET));
+				irq_waiting();
+					{
+					uint8_t *sk = bcc_w(CC_EQ);	/* (none) */
+
+					mov(2, DR(7), GF(O_TARGET));
+					fix(sk);
+				}
 			}
 			exit_dyn();
 			DONE(n + 1);
@@ -1520,12 +1538,22 @@ static void *translate_body(gb_t *g, uint16_t pc0)
 			clr(0, GF(O_IME));
 			clr(0, GF(O_IMENEXT));
 			break;
-		case 0xfb:					/* EI: C sees to it */
-			mov(0, IMM(1, 0), GF(O_IMENEXT));
+		case 0xfb: {					/* EI */
+			/* (no interrupt waiting: IME on now, and on -- one can only
+			 * come at an event, after the next instruction anyway; one
+			 * waiting: C sees to it, after the next) */
+			uint8_t *sk;
+
 			flush();
+			irq_waiting();
+			sk = bcc_w(CC_EQ);
+			mov(0, IMM(1, 0), GF(O_IMENEXT));
 			mov(2, DR(7), GF(O_TARGET));
 			exit_to(next, 0);
-			DONE(n + 1);
+			fix(sk);
+			mov(0, IMM(1, 0), GF(O_IME));
+			break;
+		}
 		default:	/* (HALT, DAA, STOP, none such) */
 			pend -= gb_cyc_op[op];
 			exit_interp(pc);

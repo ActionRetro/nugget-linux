@@ -1139,7 +1139,7 @@ static void game_frame(void)
 		}
 	}
 	if (test && vbl_count() - fps_at >= 120) {	/* (every 2 s: the frames a second) */
-		char b[120], *p = b;
+		char b[200], *p = b;		/* (room: the line has grown) */
 		long f10 = fps_frames * 6015 / ((long)(vbl_count() - fps_at) * 10), made, fl, used;
 		extern long gb_lines;
 

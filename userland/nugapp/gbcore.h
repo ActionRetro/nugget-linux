@@ -82,6 +82,8 @@ struct gb {
 						 * gbjit_s.S's LY and STAT, read there */
 	uint8_t *jio;				/* 312: io less FF00, as a word, signed: the sound's
 						 * registers written there straight (nothing plays) */
+	uint8_t *jif, *jie;			/* 316, 320: IF and IE, where they are: an
+						 * interrupt waiting? the code itself looks */
 
 	/* memory */
 	uint8_t vram[0x2000];

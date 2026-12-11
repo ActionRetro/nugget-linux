@@ -48,7 +48,8 @@ _Static_assert(offsetof(gb_t, sp) == 8 && offsetof(gb_t, pc) == 10 && offsetof(g
 	       offsetof(gb_t, jexit) == 155 && offsetof(gb_t, jbank) == 156 && offsetof(gb_t, jhash) == 160 &&
 	       offsetof(gb_t, jfn_rd) == 164 && offsetof(gb_t, jfn_wr) == 168 && offsetof(gb_t, jlink) == 172 &&
 	       offsetof(gb_t, rdb) == 176 && offsetof(gb_t, wrb) == 240 &&
-	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308 && offsetof(gb_t, jio) == 312,
+	       offsetof(gb_t, jhram) == 304 && offsetof(gb_t, jlcd) == 308 && offsetof(gb_t, jio) == 312 &&
+	       offsetof(gb_t, jif) == 316 && offsetof(gb_t, jie) == 320,
 	       "gb_t's places, as gbjit_s.S has them");
 #endif
 
@@ -254,6 +255,8 @@ int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
 	bias(g, 0, 16);
 	g->jhram = g->hram + 128;
 	g->jio = g->io + 256;
+	g->jif = &IO(R_IF);
+	g->jie = &g->ie;
 
 	/* as the boot ROM leaves it (DMG) */
 	g->a = 0x01, g->f = 0xb0, g->b = 0x00, g->c = 0x13;
