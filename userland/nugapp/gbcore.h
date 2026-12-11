@@ -55,7 +55,8 @@ struct gb {
 	uint16_t sp, pc;			/* 8, 10 */
 	int32_t cyc;				/* 12: clocks since the frame began */
 	int32_t target;				/* 16: run till cyc reaches it */
-	const uint8_t *rd[16];			/* 20: reading a 4 KB page (NULL: gb_rd_io) */
+	const uint8_t *rd[16];			/* 20: reading a 4 KB page (NULL: gb_rd_io) --
+						 * not 4000-7FFF's: rdb's, they're switched there */
 	uint8_t *wr[16];			/* 84: writing one (NULL: gb_wr_io) */
 	uint8_t ime, ime_next, halted, stopped;	/* 148 */
 	/* the translator's (gbjit.c, gbjit_s.S: these places fixed too) */
@@ -209,9 +210,10 @@ void gb_rom_bank(gb_t *g);		/* (the 4000-7FFF page: rom_bank's) */
 
 static inline uint8_t gb_rd(gb_t *g, uint16_t a)
 {
-	const uint8_t *p = g->rd[a >> 12];
+	const uint8_t *p = g->rdb[a >> 12];	/* (rdb, not rd: 4000-7FFF's kept
+						 * only there, by gbjit_s.S) */
 
-	return p ? p[a & 0xfff] : gb_rd_io(g, a);
+	return p ? p[(int16_t)a] : gb_rd_io(g, a);
 }
 
 static inline void gb_wr(gb_t *g, uint16_t a, uint8_t v)

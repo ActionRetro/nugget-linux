@@ -1275,12 +1275,12 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 	case R_DMA: {
 		int i;
 
-		const uint8_t *src = g->rd[v >> 4];
+		const uint8_t *src = g->rdb[v >> 4];
 		uint8_t buf[0xa0];
 
 		catch_up(g);
 		if (src)
-			src += (v << 8) & 0xfff;
+			src += (int16_t)(v << 8);
 		else {			/* (from I/O's pages: a byte at a time) */
 			for (i = 0; i < 0xa0; i++)
 				buf[i] = gb_rd(g, (v << 8) | i);

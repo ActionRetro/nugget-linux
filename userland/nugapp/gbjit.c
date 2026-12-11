@@ -505,11 +505,11 @@ static void rd_const(uint16_t a, int dn)
 	if (a < 0x8000) {			/* the bank's: through its page, if it's in */
 		uint8_t *bq, *br;
 
-		w16(0x2a2c); w16(O_RD + 4 * (a >> 12));	/* move.l rd(a4),d5 */
+		w16(0x2a2c); w16(176 + 4 * (a >> 12));	/* move.l rdb(a4),d5 */
 		bq = cp;
 		w16(0x6700);				/* beq.s: not in yet */
 		w16(0x2045);				/* movea.l d5,a0 */
-		mov(0, (op_t){ 0x28, 1, a & 0xfff }, DR(dn));	/* move.b d16(a0),dn */
+		mov(0, (op_t){ 0x28, 1, a }, DR(dn));	/* move.b d16(a0),dn */
 		br = cp;
 		w16(0x6000);				/* bra.s past */
 		bq[1] = cp - (bq + 2);

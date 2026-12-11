@@ -602,8 +602,7 @@ gb_jit_wr_mbc:
 	move.l	332(%a4),%a0
 	add.w	%d1,%a0
 	.irp	i,0,1,2,3
-	move.l	(%a0)+,%d1
-	move.l	%d1,36+\i*4(%a4)
+	move.l	(%a0)+,%d1			/* (rdb alone: C reads it too) */
 	beq.s	7f
 	sub.l	#(4+\i)<<12,%d1
 7:	move.l	%d1,192+\i*4(%a4)
