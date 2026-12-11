@@ -20,6 +20,10 @@
  *
  * Copyright (C) 2026 the Nugget Linux port. GPL-2.0-or-later.
  */
+/* (speed, not size, for the machine and its translator: the app's -Os
+ * made them a call where an instruction would do) */
+#pragma GCC optimize ("O2")
+
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
