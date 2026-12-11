@@ -647,7 +647,8 @@ static void settings_load(void)
 	b[n] = 0;
 	if ((p = strstr(b, "view ")) && atoi(p + 5) >= V_X1 && atoi(p + 5) <= V_FULL)
 		vmode = atoi(p + 5);
-	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6))
+	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6 ||
+					  atoi(p + 5) == 12))
 		skipn = atoi(p + 5);
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
@@ -690,7 +691,7 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6 };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12 };
 
 static void menus(void)
 {
@@ -710,6 +711,7 @@ static void menus(void)
 	nug_item(m, "Draw 1 Frame in 2", M_SKIP2, 0);
 	nug_item(m, "Draw 1 Frame in 3", M_SKIP3, 0);
 	nug_item(m, "Draw 1 Frame in 6", M_SKIP6, 0);
+	nug_item(m, "Draw 1 Frame in 12", M_SKIP12, 0);
 }
 
 static int loaded, paused;			/* (a game in; Machine's Pause) */
@@ -722,6 +724,7 @@ static void menu_marks(void)
 	nug_item_check(M_SKIP2, skipn == 2);
 	nug_item_check(M_SKIP3, skipn == 3);
 	nug_item_check(M_SKIP6, skipn == 6);
+	nug_item_check(M_SKIP12, skipn == 12);
 	nug_item_check(M_PAUSE, paused);
 	nug_item_enable(M_PAUSE, loaded);
 	nug_item_enable(M_RESET, loaded);
@@ -1474,8 +1477,8 @@ static void command(int id)
 	case M_X1: case M_X2: case M_FULL:
 		set_view(id == M_X1 ? V_X1 : id == M_X2 ? V_X2 : V_FULL);
 		break;
-	case M_SKIP2: case M_SKIP3: case M_SKIP6:
-		skipn = id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : 6;
+	case M_SKIP2: case M_SKIP3: case M_SKIP6: case M_SKIP12:
+		skipn = id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : id == M_SKIP6 ? 6 : 12;
 		settings_changed = 1;
 		menu_marks();
 		break;
@@ -1597,8 +1600,9 @@ int main(void)
 		 "Command-P: pause.  Command-R: reset.\n"
 		 "View: a window, 1x or 2x (Command-1, Command-2), or the\n"
 		 "full screen (Command-F; Option-~ or Escape: back).\n"
-		 "Draw 1 Frame in 2, 3 or 6: when the game can't keep up,\n"
-		 "fewer frames drawn -- choppier, but the game runs faster.\n\n"
+		 "Draw 1 Frame in 2, 3, 6 or 12: when the game can't\n"
+		 "keep up, fewer frames drawn -- choppier, but the game\n"
+		 "runs faster.\n\n"
 		 "A game's save is kept beside it: NAME.sav, written when\n"
 		 "you leave the game.");
 	menus();
