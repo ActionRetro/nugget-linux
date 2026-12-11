@@ -26,6 +26,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <stddef.h>
 #include <sys/mman.h>
 #include "gbcore.h"
 
@@ -50,8 +51,9 @@ struct hent { uint32_t key; void *code; };
 
 struct jit {
 	struct hent *hash;
-	uint8_t blkn[NHASH];		/* (each block's instructions, as it runs them) */
-	uint8_t chk[NHASH];		/* (a check's: times it's been checked) */
+	uint8_t *blkn;			/* (a check's, NULL else: each block's instructions,
+					 * as it runs them) */
+	uint8_t *chk;			/* (a check's: times it's been checked) */
 	void (*check)(const char *);	/* (on: the interpreter checks each new block) */
 	uint8_t *piece[NPIECE];
 	long psize[NPIECE];
@@ -1797,15 +1799,19 @@ static void *code_for(gb_t *g, int *ix)
 			h = o;
 		else if (h->code) {
 			*o = *h;
-			j->blkn[oi] = j->blkn[hi];
-			j->chk[oi] = j->chk[hi];
+			if (j->chk) {
+				j->blkn[oi] = j->blkn[hi];
+				j->chk[oi] = j->chk[hi];
+			}
 		}
 	}
 	h->key = key;
 	h->code = code;
 	*ix = h - j->hash;
-	j->blkn[*ix] = blk_n;
-	j->chk[*ix] = 0;
+	if (j->chk) {
+		j->blkn[*ix] = blk_n;
+		j->chk[*ix] = 0;
+	}
 	if (g->jlink && j->link_key == key) {	/* (the exit that came here: straight to it --
 						 * that one's own: an interrupt taken meanwhile,
 						 * its handler's code is the next made, not this) */
@@ -1893,18 +1899,35 @@ static void f_in(gb_t *g)
 
 /* a check (gb_jit_check): the block run as translated, then the same
  * instructions interpreted from the state before; any difference said */
+static gb_t *s0, *s1;		/* (a check's: the machine before, and after the block --
+				 * up to fb: the CPU's, memory, the cartridge's, the
+				 * timer's, the LCD's timing; not the picture's caches) */
+#define CHK_SZ	offsetof(gb_t, fb)
+
+/* (a test's, at the start, while there's room in one piece: a check's two
+ * machines' parts -- 32 KB each, as the system rounds them) */
+void gb_jit_check_room(void)
+{
+	if (s0)
+		return;
+	s0 = mmap(NULL, CHK_SZ, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	s1 = mmap(NULL, CHK_SZ, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (s0 == MAP_FAILED || s1 == MAP_FAILED)
+		s0 = NULL;
+}
+
 static void check_block(gb_t *g, void *code, int n, int ix)
 {
-	static gb_t *s0, *s1;
 	struct jit *j = g->jit;
 	char m[120], *p;
 	const char *what = NULL;
 	int i, a = 0, b = 0;
 
 	if (!s0) {
-		s0 = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		s1 = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-		if (s0 == MAP_FAILED || s1 == MAP_FAILED) {
+		gb_jit_check_room();
+		if (!s0) {
+			if (j->check)
+				j->check("jit check: no room -- off\n");
 			j->check = NULL;
 			s0 = NULL;
 			return;
@@ -1912,7 +1935,7 @@ static void check_block(gb_t *g, void *code, int n, int ix)
 	}
 	if (n < 0)
 		return;
-	memcpy(s0, g, sizeof(*g));
+	memcpy(s0, g, CHK_SZ);
 	g->target = g->cyc + 1;			/* (the block alone: the next one's start sees
 						 * the time up, and comes back) */
 	f_in(g);
@@ -1922,21 +1945,34 @@ static void check_block(gb_t *g, void *code, int n, int ix)
 	f_out(g);
 	if (g->jexit == 3) {			/* (its check failed: nothing run -- the next
 					 * time round, made again) */
-		memcpy(g, s0, sizeof(*g));
+		memcpy(g, s0, CHK_SZ);
+		gb_rom_bank(g);		/* (a page let go meanwhile: rdb as it is now) */
 		g->target = g->cyc;
 		return;
 	}
-	memcpy(s1, g, sizeof(*g));
-	memcpy(g, s0, sizeof(*g));
+	memcpy(s1, g, CHK_SZ);
+	memcpy(g, s0, CHK_SZ);
+	gb_rom_bank(g);			/* (a page read in by the block may have let
+					 * go one rdb had: as pagetab has them now) */
 	g->target = g->cyc;
 	for (i = 0; i < n; i++)
 		gb_step(g);
 #define CK(f, nm) if (!what && s1->f != g->f) what = nm, a = s1->f, b = g->f
 	CK(a, "A");
-	if (!what && (s1->f & 0x90) != (g->f & 0x90))	/* (N and H: computed only where they're read) */
-		what = "F", a = s1->f, b = g->f; CK(b, "B"); CK(c, "C"); CK(d, "D"); CK(e, "E");
+	{			/* (F: Z and C where what follows reads them -- the
+				 * translator leaves them, else; N and H, the same) */
+		int zc = zc_needed(g, g->pc), fm = (zc & 1 ? FZ : 0) | (zc & 2 ? FC : 0);
+
+		if (!what && (s1->f & fm) != (g->f & fm))
+			what = "F", a = s1->f, b = g->f;
+	}
+	CK(b, "B"); CK(c, "C"); CK(d, "D"); CK(e, "E");
 	CK(h, "H"); CK(l, "L"); CK(sp, "SP"); CK(pc, "PC"); CK(cyc, "cycles");
-	CK(ime, "IME"); CK(ime_next, "EI"); CK(ie, "IE");
+	/* (EI: on now, if nothing's waiting -- not after the next, as the
+	 * interpreter has it: the same, then) */
+	if (!what && (s1->ime | s1->ime_next) != (g->ime | g->ime_next))
+		what = "IME", a = s1->ime << 4 | s1->ime_next, b = g->ime << 4 | g->ime_next;
+	CK(ie, "IE");
 	if (!what && memcmp(s1->wram, g->wram, sizeof(g->wram)))
 		what = "work RAM";
 	if (!what && memcmp(s1->hram, g->hram, sizeof(g->hram)))
@@ -1961,9 +1997,9 @@ static void check_block(gb_t *g, void *code, int n, int ix)
 		memcpy(p, " jit ", 5); p += 5; HEX(a, 4);
 		memcpy(p, " int ", 5); p += 5; HEX(b, 4);
 		memcpy(p, " (op", 4); p += 4;
-		for (k = 0; k < 3; k++) {
+		for (i = 0; i < 3; i++) {	/* (not k: HEX's own) */
 			*p++ = ' ';
-			HEX(gb_rd(g, s0->pc + k), 2);
+			HEX(gb_rd(g, s0->pc + i), 2);
 		}
 		memcpy(p, ")\n", 3); p += 2;
 		*p = 0;
@@ -1976,8 +2012,21 @@ static void check_block(gb_t *g, void *code, int n, int ix)
 /* checks on (report: where they're said) */
 void gb_jit_check(gb_t *g, void (*report)(const char *))
 {
-	if (g->jit)
-		((struct jit *)g->jit)->check = report;
+	struct jit *j = g->jit;
+
+	if (j && !j->chk) {		/* (its arrays: only now -- 8 KB) */
+		uint8_t *p = mmap(NULL, 2 * NHASH, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		if (p == MAP_FAILED) {
+			report("jit check: no room -- off\n");
+			return;
+		}
+		memset(p, 0, 2 * NHASH);
+		j->blkn = p;
+		j->chk = p + NHASH;
+	}
+	if (j)
+		j->check = report;
 	check_block(g, NULL, -1, 0);		/* (its room taken now) */
 }
 

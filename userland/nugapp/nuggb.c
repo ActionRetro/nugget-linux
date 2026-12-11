@@ -984,6 +984,9 @@ static void game_open(int which)
 		ram_have = ram;
 	}
 	jit = access("/tmp/gbnojit", F_OK) != 0 && gb_jit_init(g) == 0;
+	if (jit && access("/tmp/gbjitcheck", F_OK) == 0)	/* (a test's: its room taken
+								 * now, before the pages') */
+		gb_jit_check(g, say);
 	{
 		extern void *(*gb_jit_more)(void);
 
@@ -1614,6 +1617,11 @@ int main(void)
 		read(fd, b, sizeof(b) - 1);
 		close(fd);
 		test = atoi(b) > 0 ? atoi(b) : 1;
+		if (access("/tmp/gbjitcheck", F_OK) == 0) {	/* (its room, first) */
+			extern void gb_jit_check_room(void);
+
+			gb_jit_check_room();
+		}
 		vmode = access("/tmp/gbfull", F_OK) == 0 ? V_FULL : access("/tmp/gbx2", F_OK) == 0 ? V_X2 : V_X1;
 		if ((fd = open("/tmp/gbskip", O_RDONLY)) >= 0) {	/* (1 frame drawn in this many) */
 			char k[4] = "";
