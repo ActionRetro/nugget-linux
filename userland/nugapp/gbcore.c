@@ -200,6 +200,8 @@ static void mbc_write(gb_t *g, uint16_t a, uint8_t v)
 		ram_map(g);
 }
 
+typedef uint32_t __attribute__((may_alias)) u32a;	/* (4 bytes of a byte array as one) */
+
 static void pal_make(uint8_t *t, uint8_t p);
 
 int gb_init(gb_t *g, gb_bank_fn fn, void *ctx)
@@ -1413,7 +1415,7 @@ void gb_frame(gb_t *g)
 			const uint8_t *o = g->oam + i, *l = g->oam_last + i;
 			int k, y, y0;
 
-			if (o[0] == l[0] && o[1] == l[1] && o[2] == l[2] && o[3] == l[3])
+			if (*(const u32a *)o == *(const u32a *)l)	/* (its 4 bytes as one) */
 				continue;
 			for (k = 0; k < 2; k++) {
 				y0 = (k ? l[0] : o[0]) - 16;
@@ -1423,8 +1425,8 @@ void gb_frame(gb_t *g)
 		}
 		memcpy(g->oam_last, g->oam, 0xa0);
 		/* (VRAM written since the last frame drawn began: its lines) */
-		for (i = 0; i < GB_H; i++)
-			g->ldirty[i] |= g->ldirty_next[i];
+		for (i = 0; i < GB_H / 4; i++)	/* (4 lines at a time) */
+			((u32a *)g->ldirty)[i] |= ((u32a *)g->ldirty_next)[i];
 		memset(g->ldirty_next, 0, sizeof(g->ldirty_next));
 		memset(g->tseen, 0, sizeof(g->tseen));
 	}

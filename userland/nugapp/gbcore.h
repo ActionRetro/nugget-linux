@@ -98,7 +98,7 @@ struct gb {
 	/* memory */
 	uint8_t vram[0x2000];
 	uint8_t wram[0x2000];
-	uint8_t oam[0xa0];
+	uint8_t oam[0xa0] __attribute__((aligned(4)));
 	uint8_t hram[0x80];
 	uint8_t io[0x80];
 	uint8_t ie;
@@ -166,13 +166,13 @@ struct gb {
 	uint32_t gen;
 	int scr_dirty;				/* (a line drawn since the front end last looked) */
 	uint32_t line_gen[GB_H];
-	uint8_t oam_last[0xa0];
-	uint8_t ldirty[GB_H];
+	uint8_t oam_last[0xa0] __attribute__((aligned(4)));
+	uint8_t ldirty[GB_H] __attribute__((aligned(4)));
 	/* (VRAM written: the lines showing what changed marked there and then
 	 * -- in ldirty, those of this frame still to be drawn; in ldirty_next,
 	 * all of them, for the next frame drawn; tseen, the tiles already
 	 * looked for since the last frame drawn began) */
-	uint8_t ldirty_next[GB_H];
+	uint8_t ldirty_next[GB_H] __attribute__((aligned(4)));
 	uint8_t tseen[384];
 	/* (which rows show each tile number: the background's, the window's --
 	 * made when first wanted after gen changed, added to as the maps are
