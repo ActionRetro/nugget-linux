@@ -1,0 +1,241 @@
+/*
+ * gbjit_s.S: what gbjit.c's translated code needs around it, by hand --
+ * the way in from C and back, the dispatcher (a Game Boy address's code,
+ * by its bank), the linker (a block's exit made a jump straight to the next
+ * block, the first time it's taken), and reading and writing the Game
+ * Boy's memory.
+ *
+ * In translated code: a4 the gb_t, d7 the clock (gb_t's cyc), d4 A, d6 the
+ * flags as the 68000's CCR (Z: bit 2; C: bits 0 and 4, C and X), F's N and
+ * H in gb_t's nh; a3 gb_t's rdb, a2 its wrb (the pages, for reading and
+ * writing in the code itself: gbjit.c's rd_inline, wr_inline). a5 never touched (-msep-data's: C's data).
+ *
+ * gb_t's places (gbcore.h; gbcore.c checks them): sp 8, pc 10, cyc 12,
+ * target 16, rd 20, wr 84, jccr 152, jexit 155, jbank 156, jhash 160,
+ * jfn_rd 164, jfn_wr 168, jlink 172.
+ *
+ * Copyright (C) 2026 the Nugget Linux port. GPL-2.0-or-later.
+ */
+	.text
+	.even
+
+/* void gb_jit_enter(gb_t *g, void *code) */
+	.globl	gb_jit_enter
+	.type	gb_jit_enter, @function
+gb_jit_enter:
+	movem.l	%d2-%d7/%a2-%a6,-(%sp)		/* (11: 44 bytes) */
+	move.l	48(%sp),%a4
+	move.l	52(%sp),%a0
+	lea	240(%a4),%a2			/* (wrb) */
+	lea	176(%a4),%a3			/* (rdb) */
+	move.l	12(%a4),%d7
+	moveq	#0,%d4
+	move.b	(%a4),%d4
+	move.w	152(%a4),%d6
+	jmp	(%a0)
+
+/* back to C: d0.w the pc to go on from (gb_t's jexit set) */
+	.globl	gb_jit_leave
+gb_jit_leave:
+	move.w	%d0,10(%a4)
+	move.l	%d7,12(%a4)
+	move.b	%d4,(%a4)
+	move.w	%d6,152(%a4)
+	movem.l	(%sp)+,%d2-%d7/%a2-%a6
+	rts
+
+/* time's up (the clock reached target): back, jexit 0 */
+	.globl	gb_jit_time
+gb_jit_time:
+	clr.b	155(%a4)
+	bra.s	gb_jit_leave
+
+/* one to interpret (pc d0): back, jexit 2 */
+	.globl	gb_jit_interp
+gb_jit_interp:
+	move.b	#2,155(%a4)
+	bra.s	gb_jit_leave
+
+/* d0.w: a pc -- its code (its bank's, at 4000-7FFF), or back to C. The
+ * key: pc, and the bank above it (bank 0 for 0000-3FFF); its place in the
+ * hash: (bank << 5 ^ pc) & 4095, 8 bytes each (key, code) -- that and
+ * its pair's other (the place ^ 1), two ways */
+	.globl	gb_jit_dispatch
+gb_jit_dispatch:
+	cmp.l	16(%a4),%d7
+	bge	gb_jit_time
+	cmp.w	#0x8000,%d0
+	bcc.s	8f				/* (RAM: C interprets it) */
+	moveq	#0,%d1
+	move.w	%d0,%d1
+	moveq	#0,%d2
+	cmp.w	#0x4000,%d0
+	bcs.s	1f
+	move.w	156(%a4),%d2
+	swap	%d2				/* (the bank, above) */
+	or.l	%d2,%d1
+	swap	%d2
+1:	lsl.w	#5,%d2
+	eor.w	%d0,%d2
+	and.w	#0xfff,%d2
+	lsl.w	#3,%d2
+	move.l	160(%a4),%a0
+	cmp.l	0(%a0,%d2.w),%d1
+	beq.s	2f
+	eor.w	#8,%d2				/* (its pair's other) */
+	cmp.l	0(%a0,%d2.w),%d1
+	bne.s	8f
+2:	move.l	4(%a0,%d2.w),%a0
+	jmp	(%a0)
+8:	move.b	#1,155(%a4)			/* (none yet: C makes it) */
+	bra	gb_jit_leave
+
+/* jsr'd from a block's exit, after its "move.w #pc,d0" (10 bytes in all):
+ * that pc's code, if there is some -- the exit then made "jmp" to it */
+	.globl	gb_jit_link
+gb_jit_link:
+	move.l	(%sp)+,%a1
+	sub.w	#10,%a1
+	moveq	#0,%d1
+	move.w	%d0,%d1
+	moveq	#0,%d2
+	cmp.w	#0x4000,%d0
+	bcs.s	1f
+	move.w	156(%a4),%d2
+	swap	%d2
+	or.l	%d2,%d1
+	swap	%d2
+1:	lsl.w	#5,%d2
+	eor.w	%d0,%d2
+	and.w	#0xfff,%d2
+	lsl.w	#3,%d2
+	move.l	160(%a4),%a0
+	cmp.l	0(%a0,%d2.w),%d1
+	beq.s	2f
+	eor.w	#8,%d2
+	cmp.l	0(%a0,%d2.w),%d1
+	bne.s	8f
+2:	move.l	4(%a0,%d2.w),%a0
+	move.w	#0x4ef9,(%a1)			/* jmp abs.l */
+	move.l	%a0,2(%a1)
+	jmp	(%a0)
+8:	move.l	%a1,172(%a4)			/* (C patches it, the code made) */
+	move.b	#1,155(%a4)
+	bra	gb_jit_leave
+
+/* a loop that only waits, about to go round again (gbjit.c's poll_loop):
+ * d1.w its clocks a turn -- whole turns skipped, up to the time's target
+ * (the next event). Uses d0-d3. */
+	.globl	gb_jit_spin
+gb_jit_spin:
+.Lspin:	move.l	16(%a4),%d0
+.Lspin_to:
+	sub.l	%d7,%d0
+	ble.s	9f
+	cmp.l	#0x80000,%d0			/* (a frame's at most: divu's quotient fits) */
+	bcc.s	9f
+	divu.w	%d1,%d0
+	mulu.w	%d1,%d0
+	add.l	%d0,%d7
+9:
+.Lspin_done:
+	rts
+
+/* the same, for one that reads LY or STAT: up to the next line, or mode
+ * (80 clocks into a line, 252), if that's sooner */
+	.globl	gb_jit_spin_line
+gb_jit_spin_line:
+	move.l	%d7,%d0
+	bmi.s	.Lspin_done
+	cmp.l	#154*456,%d0
+	bcc.s	.Lspin
+	divu.w	#456,%d0
+	move.l	%d0,%d2
+	swap	%d2				/* (where in the line) */
+	move.w	%d0,%d3				/* (the line) */
+	mulu.w	#456,%d0			/* (its start) */
+	cmp.w	#144,%d3
+	bcc.s	3f
+	cmp.w	#80,%d2
+	bcs.s	2f
+	cmp.w	#252,%d2
+	bcc.s	3f
+	add.l	#252,%d0
+	bra.s	4f
+2:	add.l	#80,%d0
+	bra.s	4f
+3:	add.l	#456,%d0
+4:	cmp.l	16(%a4),%d0
+	ble.s	.Lspin_to
+	move.l	16(%a4),%d0
+	bra.s	.Lspin_to
+
+/* d0.w an address -> d5.b its byte. Keeps all but d5 and a0. */
+	.globl	gb_jit_rd
+gb_jit_rd:
+	move.w	%d0,%d5
+	rol.w	#6,%d5				/* (the page, times 4) */
+	and.w	#0x3c,%d5
+	move.l	0(%a3,%d5.w),%d5		/* (rdb's: the page less its address) */
+	beq.s	1f
+	move.l	%d5,%a0
+	move.b	0(%a0,%d0.w),%d5
+	rts
+1:	cmp.w	#0xff80,%d0			/* (HRAM: there straight) */
+	bcs.s	2f
+	cmp.w	#0xffff,%d0
+	beq.s	2f
+	move.l	304(%a4),%a0
+	move.b	0(%a0,%d0.w),%d5
+	rts
+2:	move.l	%d7,12(%a4)			/* (C's: the clock as it is) */
+	movem.l	%d0-%d1/%a1,-(%sp)
+	moveq	#0,%d5
+	move.w	%d0,%d5
+	move.l	%d5,-(%sp)
+	move.l	%a4,-(%sp)
+	move.l	164(%a4),%a0
+	jsr	(%a0)				/* gb_rd_io(g, a) */
+	addq.l	#8,%sp
+	move.l	%d0,%d5
+	movem.l	(%sp)+,%d0-%d1/%a1
+	move.l	12(%a4),%d7			/* (the LCD turned on: the clock from 0) */
+	rts
+
+/* d0.w an address, d5.b its byte to write. Keeps all but a0 and a6. */
+	.globl	gb_jit_wr
+gb_jit_wr:
+	move.l	%d1,%a6
+	move.w	%d0,%d1
+	rol.w	#6,%d1
+	and.w	#0x3c,%d1
+	move.l	0(%a2,%d1.w),%d1		/* (wrb's) */
+	beq.s	1f
+	move.l	%d1,%a0
+	move.l	%a6,%d1
+	move.b	%d5,0(%a0,%d0.w)
+	rts
+1:	move.l	%a6,%d1
+	cmp.w	#0xff80,%d0			/* (HRAM: there straight) */
+	bcs.s	2f
+	cmp.w	#0xffff,%d0
+	beq.s	2f
+	move.l	304(%a4),%a0
+	move.b	%d5,0(%a0,%d0.w)
+	rts
+2:
+	move.l	%d7,12(%a4)
+	movem.l	%d0-%d1/%d5/%a1,-(%sp)
+	moveq	#0,%d1
+	move.b	%d5,%d1
+	move.l	%d1,-(%sp)
+	moveq	#0,%d1
+	move.w	%d0,%d1
+	move.l	%d1,-(%sp)
+	move.l	%a4,-(%sp)
+	move.l	168(%a4),%a0
+	jsr	(%a0)				/* gb_wr_io(g, a, v) */
+	lea	12(%sp),%sp
+	movem.l	(%sp)+,%d0-%d1/%d5/%a1
+	move.l	12(%a4),%d7
+	rts

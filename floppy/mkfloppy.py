@@ -66,6 +66,7 @@ def dc42(data, name):
 
 APPS = None        # --apps: a folder of Applications and Games for the volume
 VOLNAME = None     # --volname: the volume's name, if not the file's
+ROMS = None        # --roms: a folder of Game Boy cartridges (.gb) for the volume's ROMs
 
 
 def add_apps(vol, src):
@@ -87,6 +88,23 @@ def add_apps(vol, src):
     return total
 
 
+def add_roms(vol, src):
+    """src's Game Boy cartridges (.gb, .gbc) in a folder ROMs, for the Game
+    Boy app (the user's own: never in the repository -- gbemu/, ignored)"""
+    f, total = machfs.Folder(), 0
+    for name in sorted(os.listdir(src)):
+        if not name.lower().endswith(('.gb', '.gbc')):
+            continue
+        r = machfs.File()
+        r.type, r.creator = b'BINA', b'????'
+        r.data = open(os.path.join(src, name), 'rb').read()
+        f[name[:31]] = r
+        total += len(r.data)
+    if total:
+        vol['ROMs'] = f
+    return total
+
+
 ALT = None                     # (--alt: (file name, its data), on the volume too)
 
 
@@ -105,6 +123,8 @@ def hfs(name, data):
         vol[ALT[0]] = g
     if APPS:
         add_apps(vol, APPS)
+    if ROMS:
+        add_roms(vol, ROMS)
     return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
 
 
@@ -166,12 +186,13 @@ def main():
     ap.add_argument('--split', type=int, help='at most this many compressed bytes on disk 1')
     ap.add_argument('--size', type=int, help='disk size in bytes (a hard disk image); 800K if not given')
     ap.add_argument('--apps', help='a folder with Applications and Games to put on the disk too')
+    ap.add_argument('--roms', help='a folder of Game Boy cartridges (.gb) to put in a ROMs folder on it')
     ap.add_argument('--volname', help="the volume's name (else Linux)")
     ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
                     'mkimage.sh\'s): after a flag block, booted once when that\'s armed')
     a = ap.parse_args()
-    global APPS, VOLNAME
-    APPS, VOLNAME = a.apps, a.volname
+    global APPS, VOLNAME, ROMS
+    APPS, VOLNAME, ROMS = a.apps, a.volname, a.roms
     assert a.out.endswith('.dsk')
     global DISK
     if a.size:

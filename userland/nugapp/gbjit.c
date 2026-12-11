@@ -1,0 +1,1528 @@
+/*
+ * gbjit.c: the Game Boy's code, from its ROM, translated for the 68000 a
+ * block at a time (a straight run of instructions, to a jump: 32 at most)
+ * and kept, by its address and bank -- run instead of interpreted.
+ *
+ * The translated code (gbjit_s.S has its registers): a4 the gb_t, d7 the
+ * clock, d4 A, d6 the flags as the 68000's own CCR (Z, and C kept in both
+ * C and X: ADC, RL and the rest use X); F's N and H in gb_t's nh. B, C, D,
+ * E, H, L and SP stay in gb_t -- a 68000 instruction reaches each (d16(a4))
+ * as cheaply as most would a register. Memory at a known place is reached
+ * as it is (work RAM, HRAM: their own addresses; bank 0's ROM: its byte,
+ * there and then); through a register, gbjit_s.S's rd and wr (a page's
+ * pointer, or C for the rest). A block's clocks are added at its exits
+ * (and before C's I/O, which wants the time); each exit looks at the time
+ * (the next event) and goes on to the next block -- the first time through
+ * the dispatcher, then (in the same bank) a jump patched straight to it.
+ *
+ * Not translated (C's interpreter does them, one at a time): code in RAM,
+ * DAA, HALT, STOP, and the rest that's seldom.
+ *
+ * Copyright (C) 2026 the Nugget Linux port. GPL-2.0-or-later.
+ */
+#include <stdint.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "gbcore.h"
+
+#define NHASH		4096	/* (gbjit_s.S's mask: 4095) */
+#define PIECE		32768		/* (the code's room: pieces of this) */
+#define NPIECE		4
+#define MAXBLOCK	32		/* (instructions a block, at most) */
+#define ROOM		4096		/* (a block's worst: room left for one) */
+
+/* gb_t's places (gbcore.h) */
+#define O_B		2
+#define O_SP		8
+#define O_TARGET	16
+#define O_RD		20
+#define O_IME		148
+#define O_IMENEXT	149
+#define O_NH		154
+
+struct hent { uint32_t key; void *code; };
+
+struct jit {
+	struct hent *hash;
+	uint8_t blkn[NHASH];		/* (each block's instructions, as it runs them) */
+	uint8_t chk[NHASH];		/* (a check's: times it's been checked) */
+	void (*check)(const char *);	/* (on: the interpreter checks each new block) */
+	uint8_t *piece[NPIECE];
+	int npiece, cur;
+	uint8_t *end;
+	long made, flushes;		/* (blocks made; times all were thrown away) */
+	uint32_t link_key;		/* (the key the exit at gb_t's jlink wants) */
+};
+
+/* gbjit_s.S's */
+void gb_jit_enter(gb_t *g, void *code);
+void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(void);
+void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
+extern void gb_step(gb_t *g);
+extern int gb_irq(gb_t *g);
+
+#define ADDR(f)		((uint32_t)(uintptr_t)(f))
+
+
+/* ---- the 68000's instructions, as words ---- */
+
+static uint8_t *cp;		/* (where the next goes) */
+
+static void w16(unsigned v)
+{
+	cp[0] = v >> 8;
+	cp[1] = v;
+	cp += 2;
+}
+
+static void w32(uint32_t v)
+{
+	w16(v >> 16);
+	w16(v & 0xffff);
+}
+
+/* an operand: its effective address (mode << 3 | register) and extension */
+typedef struct { uint16_t ea; uint8_t n; uint32_t x; } op_t;
+
+static op_t DR(int n) { op_t o = { (uint16_t)n, 0, 0 }; return o; }
+static op_t GF(int off) { op_t o = { 0x2c, 1, (uint32_t)off }; return o; }	/* d16(a4) */
+static op_t ABS(uint32_t a) { op_t o = { 0x39, 2, a }; return o; }
+static op_t IMM(uint32_t v, int sz) { op_t o = { 0x3c, (uint8_t)(sz == 2 ? 2 : 1), v }; return o; }
+
+static void ext(op_t o)
+{
+	if (o.n == 1)
+		w16(o.x & 0xffff);
+	else if (o.n == 2)
+		w32(o.x);
+}
+
+/* sizes: 0 byte, 1 word, 2 long (MOVE's own: 1, 3, 2) */
+static void mov(int sz, op_t s, op_t d)
+{
+	static const int msz[3] = { 1, 3, 2 };
+
+	w16(msz[sz] << 12 | (d.ea & 7) << 9 | (d.ea >> 3) << 6 | s.ea);
+	ext(s);
+	ext(d);
+}
+
+#define ADD	0xd000
+#define SUB	0x9000
+#define AND	0xc000
+#define OR	0x8000
+#define CMP	0xb000
+
+static void alu(int base, int sz, op_t s, int dn)	/* op <ea>,Dn */
+{
+	w16(base | dn << 9 | sz << 6 | s.ea);
+	ext(s);
+}
+
+static void eor(int sz, int dn, op_t d)			/* eor Dn,<ea> */
+{
+	w16(0xb000 | dn << 9 | (4 + sz) << 6 | d.ea);
+	ext(d);
+}
+
+#define ADDI	0x0600
+#define SUBI	0x0400
+#define ANDI	0x0200
+#define ORI	0x0000
+#define EORI	0x0a00
+
+static void imm(int base, int sz, uint32_t v, op_t d)
+{
+	w16(base | sz << 6 | d.ea);
+	if (sz == 2)
+		w32(v);
+	else
+		w16(v & (sz ? 0xffff : 0xff));
+	ext(d);
+}
+
+static void addq(int sub, int q, int sz, op_t d)
+{
+	w16(0x5000 | (q & 7) << 9 | (sub ? 0x100 : 0) | sz << 6 | d.ea);
+	ext(d);
+}
+
+static void moveq(int v, int dn) { w16(0x7000 | dn << 9 | (v & 0xff)); }
+static void clr(int sz, op_t d) { w16(0x4200 | sz << 6 | d.ea); ext(d); }
+static void not_(int sz, op_t d) { w16(0x4600 | sz << 6 | d.ea); ext(d); }
+
+/* btst 0, bchg 1, bclr 2, bset 3: #bit */
+static void bit_(int t, int b, op_t d)
+{
+	w16(0x0800 | t << 6 | d.ea);
+	w16(b);
+	ext(d);
+}
+
+/* a shift or rotate of Dn: type 0 AS, 1 LS, 2 ROX, 3 RO; left 1 */
+static void shf(int type, int left, int cnt, int sz, int dn)
+{
+	w16(0xe000 | (cnt & 7) << 9 | left << 8 | sz << 6 | type << 3 | dn);
+}
+
+static void sr_to(int dn) { w16(0x40c0 | dn); }		/* move.w sr,Dn */
+static void to_ccr(int dn) { w16(0x44c0 | dn); }	/* move.w Dn,ccr */
+static void jsr_(uint32_t a) { w16(0x4eb9); w32(a); }
+static void jmp_(uint32_t a) { w16(0x4ef9); w32(a); }
+
+#define CC_NE	6
+#define CC_EQ	7
+#define CC_CS	5
+#define CC_LT	13
+
+/* bcc.w, its displacement filled in later (fix) */
+static uint8_t *bcc_w(int cc)
+{
+	uint8_t *at = cp;
+
+	w16(0x6000 | cc << 8);
+	w16(0);
+	return at;
+}
+
+static void fix(uint8_t *at)
+{
+	int d = cp - (at + 2);
+
+	at[2] = d >> 8;
+	at[3] = d;
+}
+
+
+/* ---- the hash: code by key (pc, and its bank above) ---- */
+
+static uint32_t key_of(gb_t *g, uint16_t pc)
+{
+	return pc < 0x4000 ? pc : (uint32_t)g->jbank << 16 | pc;
+}
+
+static struct hent *hent_of(struct jit *j, uint32_t key)
+{
+	return &j->hash[(((key >> 16) << 5) ^ (key & 0xffff)) & (NHASH - 1)];
+}
+
+/* (two ways: a key's place, and its pair's other) */
+static struct hent *find(struct jit *j, uint32_t key)
+{
+	struct hent *h = hent_of(j, key);
+
+	if (h->key == key && h->code)
+		return h;
+	h = &j->hash[(h - j->hash) ^ 1];
+	return h->key == key && h->code ? h : NULL;
+}
+
+static void *lookup(struct jit *j, uint32_t key)
+{
+	struct hent *h = find(j, key);
+
+	return h ? h->code : NULL;
+}
+
+
+/* ---- translating ---- */
+
+static gb_t *G;
+static struct jit *J;
+static int pend;		/* (clocks so far, not yet added to d7) */
+static int blk_n;		/* (the block's instructions, as it runs them) */
+static int nh_live = 1;		/* (the instruction being translated: its N and H wanted) */
+static int zc_live = 3;		/* (and its Z, its C: 1, 2) */
+static int src_romx;		/* (the block's in 4000-7FFF: its bank's) */
+
+static void flush(void)
+{
+	if (!pend)
+		return;
+	if (pend <= 8)
+		addq(0, pend, 2, DR(7));
+	else
+		imm(ADDI, 2, pend, DR(7));
+	pend = 0;
+}
+
+/* the GB's register r (B C D E H L (HL) A): not (HL) */
+static op_t R(int r)
+{
+	return r == 7 ? DR(4) : GF(O_B + r);
+}
+
+/* (HL)'s address into d0 */
+static void hl_addr(void)
+{
+	mov(1, GF(6), DR(0));
+}
+
+/*
+ * Reading d0.w's byte into d5, and writing d5 there: in the code itself,
+ * through gb_t's rdb and wrb (a3, a2: each page's pointer less its address)
+ * -- a call only for the pages without one (I/O, the cartridge's
+ * registers, VRAM and OAM written: gbjit_s.S's rd and wr, then C).
+ * Reading uses d5 and a0, writing a0 (d1 kept in a6 meanwhile).
+ */
+static void call_rd(void)
+{
+	flush();
+	w16(0x3a00);				/* move.w d0,d5 */
+	shf(3, 1, 6, 1, 5);			/* rol.w #6,d5: the page, times 4 */
+	imm(ANDI, 1, 0x3c, DR(5));
+	w16(0x2a33); w16(0x5000);		/* move.l 0(a3,d5.w),d5 */
+	w16(0x6708);				/* beq.s: none */
+	w16(0x2045);				/* movea.l d5,a0 */
+	w16(0x1a30); w16(0x0000);		/* move.b 0(a0,d0.w),d5 */
+	w16(0x6006);				/* bra.s past */
+	jsr_(ADDR(gb_jit_rd));
+}
+
+/* (the same, through gbjit_s.S's rd and wr: the stack's, and those that
+ * are I/O -- smaller code, a call each) */
+static void call_rd_s(void) { flush(); jsr_(ADDR(gb_jit_rd)); }
+static void call_wr_s(void) { flush(); jsr_(ADDR(gb_jit_wr)); }
+
+static void call_wr(void)
+{
+	flush();
+	w16(0x2c41);				/* movea.l d1,a6 */
+	w16(0x3200);				/* move.w d0,d1 */
+	shf(3, 1, 6, 1, 1);			/* rol.w #6,d1 */
+	imm(ANDI, 1, 0x3c, DR(1));
+	w16(0x2232); w16(0x1000);		/* move.l 0(a2,d1.w),d1 */
+	w16(0x670a);				/* beq.s: none */
+	w16(0x2041);				/* movea.l d1,a0 */
+	w16(0x220e);				/* move.l a6,d1 */
+	w16(0x1185); w16(0x0000);		/* move.b d5,0(a0,d0.w) */
+	w16(0x6008);				/* bra.s past */
+	w16(0x220e);				/* move.l a6,d1 */
+	jsr_(ADDR(gb_jit_wr));
+}
+
+/* F's N and H: nh = H's bit (0x10, in d) moved up, and N */
+static void nh_from(int dn, int n)
+{
+	if (!nh_live)
+		return;
+	imm(ANDI, 0, 0x10, DR(dn));
+	alu(ADD, 0, DR(dn), dn);		/* (0x10 to 0x20: H) */
+	if (n)
+		imm(ORI, 0, 0x40, DR(dn));
+	mov(0, DR(dn), GF(O_NH));
+}
+
+static void nh_set(int v)
+{
+	if (!nh_live)
+		return;
+	if (v)
+		mov(0, IMM(v, 0), GF(O_NH));
+	else
+		clr(0, GF(O_NH));
+}
+
+/* d6's X the same as its C (after an op that sets C but not X) */
+static void x_from_c(void)
+{
+	imm(ANDI, 0, 0x05, DR(6));		/* (Z and C) */
+	bit_(0, 0, DR(6));
+	w16(0x6704);				/* beq.s +4 */
+	imm(ORI, 0, 0x10, DR(6));
+}
+
+/* load a known address's byte into Dn */
+static void rd_const(uint16_t a, int dn)
+{
+	if (a < 0x4000) {			/* bank 0: the byte itself */
+		mov(0, IMM(G->rom0[a], 0), DR(dn));
+		return;
+	}
+	if (a < 0x8000) {			/* the bank's: through its page */
+		mov(2, GF(O_RD + 4 * (a >> 12)), (op_t){ 0x08, 0, 0 });	/* movea.l ...,a0 */
+		mov(0, (op_t){ 0x28, 1, a & 0xfff }, DR(dn));		/* d16(a0) */
+		return;
+	}
+	if (a < 0xa000) {
+		mov(0, ABS(ADDR(G->vram + (a - 0x8000))), DR(dn));
+		return;
+	}
+	if (a >= 0xc000 && a < 0xfe00) {
+		mov(0, ABS(ADDR(G->wram + ((a - 0xc000) & 0x1fff))), DR(dn));
+		return;
+	}
+	if (a >= 0xfe00 && a < 0xfea0) {
+		mov(0, ABS(ADDR(G->oam + (a - 0xfe00))), DR(dn));
+		return;
+	}
+	if (a >= 0xff80 && a < 0xffff) {
+		mov(0, ABS(ADDR(G->hram + (a - 0xff80))), DR(dn));
+		return;
+	}
+	mov(1, IMM(a, 1), DR(0));
+	if (a >= 0xa000 && a < 0xc000)
+		call_rd();
+	else
+		call_rd_s();
+	if (dn != 5)
+		mov(0, DR(5), DR(dn));
+}
+
+/* store Dn at a known address; 1 if it may have changed a bank (the block
+ * ends) */
+static int wr_const(uint16_t a, int dn)
+{
+	if ((a >= 0xc000 && a < 0xfe00)) {
+		mov(0, DR(dn), ABS(ADDR(G->wram + ((a - 0xc000) & 0x1fff))));
+		return 0;
+	}
+	if (a >= 0xff80 && a < 0xffff) {
+		mov(0, DR(dn), ABS(ADDR(G->hram + (a - 0xff80))));
+		return 0;
+	}
+	if (dn != 5)
+		mov(0, DR(dn), DR(5));
+	mov(1, IMM(a, 1), DR(0));
+	if (a >= 0xa000 && a < 0xc000)
+		call_wr();
+	else
+		call_wr_s();
+	return a < 0x8000;
+}
+
+/* an exit to pc: its clocks added, then on -- to its code straight, if
+ * it's there and may be (linkable), else the linker (which patches this
+ * exit, then) or the dispatcher. (The time's looked at as a block begins:
+ * once a block, not at each of its exits.) */
+static void exit_to(uint16_t pc, int linkable)
+{
+	void *code;
+
+	flush();
+	if (pc >= 0x8000) {
+		mov(1, IMM(pc, 1), DR(0));
+		jmp_(ADDR(gb_jit_dispatch));
+		return;
+	}
+	if (linkable && (code = lookup(J, key_of(G, pc)))) {
+		jmp_(ADDR(code));
+		return;
+	}
+	mov(1, IMM(pc, 1), DR(0));
+	if (linkable)
+		jsr_(ADDR(gb_jit_link));
+	else
+		jmp_(ADDR(gb_jit_dispatch));
+}
+
+/* (a jump's target: linkable if it's in bank 0, or in the bank this block's in) */
+static int linkable(uint16_t to)
+{
+	return to < 0x4000 || (to < 0x8000 && src_romx);
+}
+
+/* an exit through the dispatcher: d0 the pc (already there) */
+static void exit_dyn(void)
+{
+	flush();
+	jmp_(ADDR(gb_jit_dispatch));
+}
+
+/* (a loop that only waits, going round again: its turns skipped -- k
+ * clocks each -- up to when what it reads may change) */
+static void spin(int k, int line)
+{
+	flush();
+	mov(1, IMM(k, 1), DR(1));
+	jsr_(ADDR(line ? gb_jit_spin_line : gb_jit_spin));
+}
+
+/* back to C to interpret the one at pc */
+static void exit_interp(uint16_t pc)
+{
+	flush();
+	mov(1, IMM(pc, 1), DR(0));
+	jmp_(ADDR(gb_jit_interp));
+}
+
+/* push: d5 for each byte, given by put(hi) */
+static void push_begin(void)
+{
+	mov(1, GF(O_SP), DR(0));
+	flush();
+}
+
+static void push_byte(op_t v)
+{
+	addq(1, 1, 1, DR(0));			/* subq.w #1,d0 */
+	mov(0, v, DR(5));
+	call_wr_s();
+}
+
+static void push_end(void)
+{
+	mov(1, DR(0), GF(O_SP));
+}
+
+static void push_const(uint16_t v)
+{
+	push_begin();
+	push_byte(IMM(v >> 8, 0));
+	push_byte(IMM(v & 0xff, 0));
+	push_end();
+}
+
+/* F into d5 (from d6 and nh) */
+static void f_to_d5(void)
+{
+	moveq(0, 5);
+	bit_(0, 2, DR(6));
+	w16(0x6704);
+	imm(ORI, 0, 0x80, DR(5));
+	bit_(0, 0, DR(6));
+	w16(0x6704);
+	imm(ORI, 0, 0x10, DR(5));
+	alu(OR, 0, GF(O_NH), 5);
+}
+
+/* the 8-bit ALU on A: src (not (HL): that's loaded into d1 first) */
+static void alu8(int k, op_t s)
+{
+	if (k == 7 && !zc_live && !nh_live)	/* (CP, its flags all unread: nothing) */
+		return;
+	if (k == 4 || k == 6) {			/* AND, OR */
+		alu(k == 4 ? AND : OR, 0, s, 4);
+		if (zc_live) {
+			sr_to(6);
+			imm(ANDI, 0, 0x04, DR(6));
+		}
+		nh_set(k == 4 ? 0x20 : 0);
+		return;
+	}
+	if (s.ea != 1)
+		mov(0, s, DR(1));
+	if (k == 5) {				/* XOR */
+		eor(0, 1, DR(4));
+		if (zc_live) {
+			sr_to(6);
+			imm(ANDI, 0, 0x04, DR(6));
+		}
+		nh_set(0);
+		return;
+	}
+	if (nh_live)
+		mov(0, DR(4), DR(0));		/* (A before) */
+	switch (k) {
+	case 0:
+		alu(ADD, 0, DR(1), 4);
+		break;
+	case 1:
+		to_ccr(6);
+		w16(0x003c); w16(0x0004);	/* ori #4,ccr: Z, as ADDX wants it */
+		w16(0xd901);			/* addx.b d1,d4 */
+		break;
+	case 2:
+		alu(SUB, 0, DR(1), 4);
+		break;
+	case 3:
+		to_ccr(6);
+		w16(0x003c); w16(0x0004);
+		w16(0x9901);			/* subx.b d1,d4 */
+		break;
+	default:				/* CP: into d2, A as it was */
+		mov(0, DR(4), DR(2));
+		alu(SUB, 0, DR(1), 2);
+		sr_to(6);
+		if (nh_live) {
+			eor(0, 1, DR(0));
+			eor(0, 2, DR(0));
+			nh_from(0, 1);
+		}
+		return;
+	}
+	if (zc_live)
+		sr_to(6);
+	if (nh_live) {
+		eor(0, 1, DR(0));
+		eor(0, 4, DR(0));
+		nh_from(0, k >= 2);
+	}
+}
+
+/* INC r, DEC r */
+static void incdec8(int r, int dec)
+{
+	if (!(zc_live & 1) && !nh_live) {	/* (its flags unread: the byte alone) */
+		if (r == 6) {
+			hl_addr();
+			call_rd();
+			addq(dec, 1, 0, DR(5));
+			call_wr();
+		} else
+			addq(dec, 1, 0, R(r));
+		return;
+	}
+	if (r == 6) {
+		hl_addr();
+		call_rd();
+		mov(0, DR(5), DR(1));
+	} else
+		mov(0, R(r), DR(1));
+	mov(0, DR(1), DR(2));
+	addq(dec, 1, 0, DR(1));
+	sr_to(3);
+	if (r == 6) {
+		mov(0, DR(1), DR(5));
+		call_wr();
+	} else
+		mov(0, DR(1), R(r));
+	imm(ANDI, 0, 0x11, DR(6));		/* (C kept) */
+	imm(ANDI, 0, 0x04, DR(3));
+	alu(OR, 0, DR(3), 6);
+	if (nh_live) {
+		eor(0, 1, DR(2));
+		nh_from(2, dec);
+	}
+}
+
+/* CB: the op on d1 (the byte), its flags */
+static void cb_op(int op)
+{
+	int b = (op >> 3) & 7;
+
+	if (!zc_live && (op >> 6) == 0) {	/* (its flags unread: the byte alone) */
+		switch (b) {
+		case 0: shf(3, 1, 1, 0, 1); break;
+		case 1: shf(3, 0, 1, 0, 1); break;
+		case 2: to_ccr(6); shf(2, 1, 1, 0, 1); break;
+		case 3: to_ccr(6); shf(2, 0, 1, 0, 1); break;
+		case 4: shf(0, 1, 1, 0, 1); break;
+		case 5: shf(0, 0, 1, 0, 1); break;
+		case 6: shf(3, 1, 4, 0, 1); break;
+		default: shf(1, 0, 1, 0, 1); break;
+		}
+		nh_set(0);
+		return;
+	}
+	if (!(zc_live & 1) && !nh_live && (op >> 6) == 1)
+		return;				/* (BIT, unread) */
+	switch (op >> 6) {
+	case 0:
+		switch (b) {
+		case 0: shf(3, 1, 1, 0, 1); sr_to(6); x_from_c(); break;	/* RLC */
+		case 1: shf(3, 0, 1, 0, 1); sr_to(6); x_from_c(); break;	/* RRC */
+		case 2: to_ccr(6); shf(2, 1, 1, 0, 1); sr_to(6); break;		/* RL */
+		case 3: to_ccr(6); shf(2, 0, 1, 0, 1); sr_to(6); break;		/* RR */
+		case 4: shf(0, 1, 1, 0, 1); sr_to(6); break;			/* SLA */
+		case 5: shf(0, 0, 1, 0, 1); sr_to(6); break;			/* SRA */
+		case 6: shf(3, 1, 4, 0, 1); sr_to(6);				/* SWAP */
+			imm(ANDI, 0, 0x04, DR(6)); break;
+		default: shf(1, 0, 1, 0, 1); sr_to(6); break;			/* SRL */
+		}
+		/* (ROXL/ROXR set Z by the result -- all of these do) */
+		imm(ANDI, 0, 0x15, DR(6));
+		nh_set(0);
+		break;
+	case 1:					/* BIT */
+		bit_(0, b, DR(1));
+		sr_to(3);
+		imm(ANDI, 0, 0x04, DR(3));
+		imm(ANDI, 0, 0x11, DR(6));
+		alu(OR, 0, DR(3), 6);
+		nh_set(0x20);
+		break;
+	case 2:
+		bit_(2, b, DR(1));
+		break;
+	default:
+		bit_(3, b, DR(1));
+		break;
+	}
+}
+
+static uint8_t lens[256];
+
+static int len_of(uint8_t op)
+{
+	return lens[op];
+}
+
+static void lens_make(void)
+{
+	static const uint8_t l2[] = { 0x06, 0x0e, 0x16, 0x1e, 0x26, 0x2e, 0x36, 0x3e, 0x18, 0x20, 0x28,
+				      0x30, 0x38, 0xc6, 0xce, 0xd6, 0xde, 0xe6, 0xee, 0xf6, 0xfe, 0xcb,
+				      0xe0, 0xf0, 0xe8, 0xf8, 0x10 };
+	static const uint8_t l3[] = { 0x01, 0x11, 0x21, 0x31, 0x08, 0xc2, 0xc3, 0xca, 0xd2, 0xda, 0xc4,
+				      0xcc, 0xd4, 0xdc, 0xcd, 0xea, 0xfa };
+	unsigned i;
+
+	memset(lens, 1, sizeof(lens));
+	for (i = 0; i < sizeof(l2); i++)
+		lens[l2[i]] = 2;
+	for (i = 0; i < sizeof(l3); i++)
+		lens[l3[i]] = 3;
+}
+
+extern const uint8_t gb_cyc_op[256];
+
+/* a conditional's test: branch (to the not-taken code) if cc fails */
+static uint8_t *cc_skip(int cc)
+{
+	bit_(0, cc < 2 ? 2 : 0, DR(6));
+	/* NZ, NC: skip if the bit's set; Z, C: if it's clear */
+	return bcc_w(cc & 1 ? CC_EQ : CC_NE);
+}
+
+/*
+ * One block, from pc: its code (in the cache), or NULL (no room: all
+ * thrown away -- try again).
+ */
+/*
+ * F's N and H, as the instruction before pc set them: needed? Only DAA
+ * (here, C's: the block ends at it) and PUSH AF read them; nearly every
+ * arithmetic instruction sets both, before. So: the instructions from pc
+ * on, in the block -- one that reads them, yes; one that sets both first,
+ * no; the block's end (a jump, a call, a return), no (as good as never:
+ * DAA follows its ADD or SUB, there and then).
+ */
+static int nh_needed(gb_t *g, uint16_t pc)
+{
+	int n;
+
+	for (n = 0; n < MAXBLOCK; n++) {
+		uint8_t op = gb_rd(g, pc);
+
+		if (op == 0x27 || op == 0xf5)			/* DAA, PUSH AF */
+			return 1;
+		if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6) ||
+		    (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5)) ||	/* INC r, DEC r */
+		    (op < 0x40 && (op & 0x0f) == 0x09) ||		/* ADD HL, rr */
+		    op == 0x07 || op == 0x0f || op == 0x17 || op == 0x1f ||
+		    op == 0x2f || op == 0x37 || op == 0x3f || op == 0xf1 || op == 0xe8 || op == 0xf8)
+			return 0;
+		if (op == 0xcb)
+			return (gb_rd(g, pc + 1) & 0xc0) >= 0x80;	/* (RES, SET: not theirs) */
+		switch (op) {				/* (the block's end) */
+		case 0x18: case 0x20: case 0x28: case 0x30: case 0x38: case 0xc0: case 0xc2: case 0xc3:
+		case 0xc4: case 0xc7: case 0xc8: case 0xc9: case 0xca: case 0xcc: case 0xcd: case 0xcf:
+		case 0xd0: case 0xd2: case 0xd4: case 0xd7: case 0xd8: case 0xd9: case 0xda: case 0xdc:
+		case 0xdf: case 0xe7: case 0xe9: case 0xef: case 0xf7: case 0xff: case 0x76: case 0xfb:
+		case 0x10:
+			return 0;
+		}
+		pc += len_of(op);
+	}
+	return 1;
+}
+
+/*
+ * A loop that only waits -- reads something, looks at it, back to its
+ * start (a line's number, STAT, a flag an interrupt sets): each time round
+ * the same, nothing changed, until what it reads does. Then the time it'd
+ * spend can be skipped: its turns, whole, up to the next event (the time's
+ * target -- an interrupt's, the next frame's), or for LY and STAT the next
+ * change of line or mode -- the same as running it, turn for turn, just
+ * not each one. So: from pc, instructions that read a known address (not
+ * DIV, TIMA: they count by themselves), move registers, compare and test,
+ * then a conditional jump back to pc; each register (and flag) they read
+ * either never written in the loop, or written in it first. 0, not one;
+ * else its turn's clocks, and *line: it reads LY or STAT.
+ */
+static int poll_loop(gb_t *g, uint16_t pc0, int *line)
+{
+	uint16_t pc;
+	int n, k, pass;
+	unsigned w = 0, def;		/* (registers B C D E H L - A, then Z 8, C 9) */
+
+	*line = 0;
+	for (pass = 0; pass < 2; pass++) {	/* (the first: what's written; the second:
+						 * read before it's written, that's not) */
+		pc = pc0, k = 0, def = 0;
+		for (n = 0; ; n++) {
+			uint8_t op = gb_rd(g, pc), b1 = gb_rd(g, pc + 1);
+			unsigned rd = 0, wr = 0;
+
+			if (n == 8)
+				return 0;
+			if (op == 0xf0 || op == 0xfa) {			/* LDH A, (n); LD A, (nn) */
+				uint16_t a = op == 0xf0 ? 0xff00 | b1 : (uint16_t)(b1 | gb_rd(g, pc + 2) << 8);
+
+				if (a == 0xff04 || a == 0xff05 || (a >= 0xa000 && a < 0xc000 && g->mbc == 3))
+					return 0;
+				if (a == 0xff41 || a == 0xff44)
+					*line = 1;
+				wr = 1 << 7;
+			} else if (op >= 0x40 && op < 0x80 && (op & 7) != 6 && ((op >> 3) & 7) != 6)
+				rd = 1 << (op & 7), wr = 1 << ((op >> 3) & 7);	/* LD r, r' */
+			else if (op >= 0xa0 && op < 0xc0 && (op & 7) != 6)	/* AND XOR OR CP r */
+				rd = 1 << 7 | 1 << (op & 7), wr = (op < 0xb8 ? 1 << 7 : 0) | 3 << 8;
+			else if (op == 0xe6 || op == 0xee || op == 0xf6 || op == 0xfe)	/* ... n */
+				rd = 1 << 7, wr = (op != 0xfe ? 1 << 7 : 0) | 3 << 8;
+			else if (op == 0xcb && (b1 & 0xc0) == 0x40 && (b1 & 7) != 6)	/* BIT b, r */
+				rd = 1 << (b1 & 7), wr = 1 << 8;
+			else if ((op == 0x20 || op == 0x28 || op == 0x30 || op == 0x38 ||
+				  op == 0xc2 || op == 0xca || op == 0xd2 || op == 0xda) &&
+				 (op < 0x40 ? (uint16_t)(pc + 2 + (int8_t)b1) :
+					      (uint16_t)(b1 | gb_rd(g, pc + 2) << 8)) == pc0) {
+				rd = (op & 0x10) ? 1 << 9 : 1 << 8;		/* the jump back */
+				if (pass && (rd & ~def & w))
+					return 0;
+				k += gb_cyc_op[op] + 4;
+				break;
+			} else
+				return 0;
+			if (pass && (rd & ~def & w))
+				return 0;
+			def |= wr;
+			w |= wr;
+			k += gb_cyc_op[op] + (op == 0xcb ? 8 : 0);
+			pc += len_of(op);
+		}
+	}
+	return k;
+}
+
+/*
+ * F's Z and C, as the instruction before pc set them: wanted (1 Z, 2 C)?
+ * Like nh_needed: the instructions from pc on, in the block -- one that
+ * reads a flag, it's wanted; one that sets it first, not. The block's end
+ * (a jump, a call, a return, C's): whatever's not been set, wanted (the
+ * next block may read it).
+ */
+static int zc_needed(gb_t *g, uint16_t pc)
+{
+	int n, want = 0, set = 0;
+
+	for (n = 0; n < MAXBLOCK && set != 3; n++) {
+		uint8_t op = gb_rd(g, pc), rd = 0, wr = 0;
+
+		if (op == 0xcb) {
+			uint8_t b = gb_rd(g, pc + 1);
+
+			if (b < 0x40)		/* rotates, shifts: RL, RR read C */
+				rd = (b & 0xf0) == 0x10 ? 2 : 0, wr = 3;
+			else if (b < 0x80)	/* BIT: Z */
+				wr = 1;
+		} else if ((op >= 0x80 && op < 0xc0) || (op >= 0xc6 && (op & 7) == 6)) {
+			int k = (op >> 3) & 7;	/* ALU: ADC, SBC read C */
+
+			rd = k == 1 || k == 3 ? 2 : 0, wr = 3;
+		} else if (op < 0x40 && ((op & 7) == 4 || (op & 7) == 5) && op != 0x34 && op != 0x35)
+			wr = 1;			/* INC r, DEC r: Z (C kept) */
+		else if (op == 0x34 || op == 0x35)
+			wr = 1;
+		else if (op == 0x07 || op == 0x0f)
+			wr = 3;
+		else if (op == 0x17 || op == 0x1f)
+			rd = 2, wr = 3;
+		else if (op < 0x40 && (op & 0x0f) == 0x09)	/* ADD HL, rr: C */
+			wr = 2;
+		else if (op == 0x37)
+			wr = 2;
+		else if (op == 0x3f)
+			rd = 2, wr = 2;
+		else if (op == 0xe8 || op == 0xf8)
+			wr = 3;
+		else if (op == 0xf1)
+			wr = 3;
+		else if (op == 0x2f || (op >= 0x40 && op < 0x80 && op != 0x76) || op == 0x00 ||
+			 (op < 0x40 && ((op & 7) == 1 || (op & 7) == 2 || (op & 7) == 3 || (op & 7) == 6)) ||
+			 op == 0xe0 || op == 0xf0 || op == 0xe2 || op == 0xf2 || op == 0xea || op == 0xfa ||
+			 op == 0xf9 || op == 0xf3 || ((op & 0xcf) == 0xc1 && op != 0xf1) || ((op & 0xcf) == 0xc5 && op != 0xf5) ||
+			 op == 0x08)
+			;			/* (neither: loads, stores, INC rr...) */
+		else
+			return want | (3 & ~set);	/* (the block's end, or one that reads all) */
+		want |= rd & ~set;
+		set |= wr;
+		pc += len_of(op);
+	}
+	return want | (3 & ~set);
+}
+
+#define DONE(k)	do { blk_n = (k); return start; } while (0)
+
+static void *translate(gb_t *g, uint16_t pc0)
+{
+	struct jit *j = g->jit;
+	uint8_t *start;
+	uint16_t pc = pc0;
+	int n, poll, poll_line;
+
+	if (cp + ROOM > j->end) {
+		if (j->cur + 1 < j->npiece) {
+			j->cur++;
+			cp = j->piece[j->cur];
+			j->end = cp + PIECE;
+		} else
+			return NULL;
+	}
+	G = g;
+	J = j;
+	pend = 0;
+	src_romx = pc0 >= 0x4000;
+	start = cp;
+	poll = poll_loop(g, pc0, &poll_line);
+	/* (the time: up, back to C with this block's pc) */
+	alu(CMP, 2, GF(O_TARGET), 7);		/* cmp.l target(a4),d7 */
+	w16(0x6d0a);				/* blt.s +10 */
+	mov(1, IMM(pc0, 1), DR(0));
+	jmp_(ADDR(gb_jit_time));
+	for (n = 0; ; n++) {
+		uint8_t op = gb_rd(g, pc), b1, b2;
+		uint16_t nn, next;
+		int len = len_of(op), r, d;
+
+		if (n >= MAXBLOCK || (pc0 < 0x4000 && pc + len > 0x4000) || pc + len > 0x8000) {
+			exit_to(pc, linkable(pc));
+			blk_n = n;
+			break;
+		}
+		b1 = gb_rd(g, pc + 1);
+		b2 = gb_rd(g, pc + 2);
+		nn = b1 | b2 << 8;
+		next = pc + len;
+		pend += gb_cyc_op[op];
+		nh_live = nh_needed(g, op == 0xcb ? pc + 2 : next);
+		zc_live = zc_needed(g, next);
+
+		if (op >= 0x40 && op < 0x80 && op != 0x76) {	/* LD r, r' */
+			r = (op >> 3) & 7, d = op & 7;
+			if (d == 6) {
+				hl_addr();
+				call_rd();
+				mov(0, DR(5), R(r));
+			} else if (r == 6) {
+				hl_addr();
+				mov(0, R(d), DR(5));
+				call_wr();
+			} else if (r != d)
+				mov(0, R(d), R(r));
+			pc = next;
+			continue;
+		}
+		if (op >= 0x80 && op < 0xc0) {			/* ALU A, r */
+			d = op & 7;
+			if (d == 6) {
+				hl_addr();
+				call_rd();
+				mov(0, DR(5), DR(1));
+				alu8((op >> 3) & 7, DR(1));
+			} else
+				alu8((op >> 3) & 7, R(d));
+			pc = next;
+			continue;
+		}
+		switch (op) {
+		case 0x00:
+			break;
+		case 0x01: case 0x11: case 0x21:
+			mov(1, IMM(nn, 1), GF(O_B + 2 * (op >> 4)));
+			break;
+		case 0x31:
+			mov(1, IMM(nn, 1), GF(O_SP));
+			break;
+		case 0x02: case 0x12:				/* LD (BC/DE), A */
+			mov(1, GF(O_B + 2 * (op >> 4)), DR(0));
+			mov(0, DR(4), DR(5));
+			call_wr();
+			break;
+		case 0x22: case 0x32:				/* LD (HL+/-), A */
+			hl_addr();
+			mov(0, DR(4), DR(5));
+			call_wr();
+			addq(op == 0x32, 1, 1, GF(6));
+			break;
+		case 0x0a: case 0x1a:
+			mov(1, GF(O_B + 2 * (op >> 4)), DR(0));
+			call_rd();
+			mov(0, DR(5), DR(4));
+			break;
+		case 0x2a: case 0x3a:
+			hl_addr();
+			call_rd();
+			mov(0, DR(5), DR(4));
+			addq(op == 0x3a, 1, 1, GF(6));
+			break;
+		case 0x03: case 0x13: case 0x23: case 0x33:	/* INC rr */
+		case 0x0b: case 0x1b: case 0x2b: case 0x3b:	/* DEC rr */
+			addq(op & 8, 1, 1, GF(O_B + 2 * (op >> 4)));
+			break;
+		case 0x09: case 0x19: case 0x29: case 0x39:	/* ADD HL, rr */
+			mov(1, GF(6), DR(0));
+			mov(1, GF(O_B + 2 * (op >> 4)), DR(1));
+			mov(1, DR(0), DR(2));
+			alu(ADD, 1, DR(1), 0);
+			sr_to(3);
+			mov(1, DR(0), GF(6));
+			imm(ANDI, 0, 0x04, DR(6));
+			imm(ANDI, 1, 0x0001, DR(3));
+			w16(0x6704);
+			imm(ORI, 0, 0x11, DR(6));
+			if (nh_live) {
+				eor(1, 1, DR(2));
+				eor(1, 0, DR(2));
+				imm(ANDI, 1, 0x1000, DR(2));
+				shf(1, 0, 7, 1, 2);		/* lsr.w #7,d2: to 0x20 */
+				mov(0, DR(2), GF(O_NH));
+			}
+			break;
+		case 0x04: case 0x0c: case 0x14: case 0x1c: case 0x24: case 0x2c: case 0x34: case 0x3c:
+			incdec8((op >> 3) & 7, 0);
+			break;
+		case 0x05: case 0x0d: case 0x15: case 0x1d: case 0x25: case 0x2d: case 0x35: case 0x3d:
+			incdec8((op >> 3) & 7, 1);
+			break;
+		case 0x06: case 0x0e: case 0x16: case 0x1e: case 0x26: case 0x2e: case 0x3e:
+			mov(0, IMM(b1, 0), R((op >> 3) & 7));
+			break;
+		case 0x36:
+			hl_addr();
+			mov(0, IMM(b1, 0), DR(5));
+			call_wr();
+			break;
+		case 0x07: case 0x0f: case 0x17: case 0x1f:	/* RLCA RRCA RLA RRA */
+			if (op & 0x10)
+				to_ccr(6);
+			shf(op & 0x10 ? 2 : 3, !(op & 8), 1, 0, 4);
+			if (zc_live) {
+				w16(0x55c6);			/* scs d6 */
+				imm(ANDI, 0, 0x11, DR(6));	/* (Z clear) */
+			}
+			nh_set(0);
+			break;
+		case 0x2f:					/* CPL */
+			not_(0, DR(4));
+			if (nh_live)
+				imm(ORI, 0, 0x60, GF(O_NH));
+			break;
+		case 0x37:					/* SCF */
+			imm(ANDI, 0, 0x04, DR(6));
+			imm(ORI, 0, 0x11, DR(6));
+			nh_set(0);
+			break;
+		case 0x3f:					/* CCF */
+			imm(EORI, 0, 0x11, DR(6));
+			nh_set(0);
+			break;
+		case 0x08:					/* LD (nn), SP */
+			mov(1, IMM(nn, 1), DR(0));
+			mov(0, GF(O_SP + 1), DR(5));
+			call_wr_s();
+			addq(0, 1, 1, DR(0));
+			mov(0, GF(O_SP), DR(5));
+			call_wr_s();
+			break;
+		case 0x18:					/* JR */
+			pc = next + (int8_t)b1;
+			exit_to(pc, linkable(pc));
+			DONE(n + 1);
+		case 0x20: case 0x28: case 0x30: case 0x38: {	/* JR cc */
+			uint16_t to = next + (int8_t)b1;
+			int p = pend;
+			uint8_t *sk = cc_skip((op >> 3) & 3);
+
+			pend += 4;
+			if (to == pc0 && poll)
+				spin(poll, poll_line);
+			exit_to(to, linkable(to));
+			fix(sk);
+			pend = p;
+			exit_to(next, linkable(next));
+			DONE(n + 1);
+		}
+		case 0xc3:					/* JP nn */
+			exit_to(nn, linkable(nn));
+			DONE(n + 1);
+		case 0xc2: case 0xca: case 0xd2: case 0xda: {	/* JP cc, nn */
+			int p = pend;
+			uint8_t *sk = cc_skip((op >> 3) & 3);
+
+			pend += 4;
+			if (nn == pc0 && poll)
+				spin(poll, poll_line);
+			exit_to(nn, linkable(nn));
+			fix(sk);
+			pend = p;
+			exit_to(next, linkable(next));
+			DONE(n + 1);
+		}
+		case 0xe9:					/* JP HL */
+			mov(1, GF(6), DR(0));
+			exit_dyn();
+			DONE(n + 1);
+		case 0xcd:					/* CALL nn */
+			push_const(next);
+			exit_to(nn, linkable(nn));
+			DONE(n + 1);
+		case 0xc4: case 0xcc: case 0xd4: case 0xdc: {	/* CALL cc, nn */
+			int p = pend;
+			uint8_t *sk = cc_skip((op >> 3) & 3);
+
+			pend += 12;
+			push_const(next);
+			exit_to(nn, linkable(nn));
+			fix(sk);
+			pend = p;
+			exit_to(next, linkable(next));
+			DONE(n + 1);
+		}
+		case 0xc7: case 0xcf: case 0xd7: case 0xdf: case 0xe7: case 0xef: case 0xf7: case 0xff:
+			push_const(next);			/* RST */
+			exit_to(op & 0x38, 1);
+			DONE(n + 1);
+		case 0xc9: case 0xd9:				/* RET, RETI */
+			mov(1, GF(O_SP), DR(0));
+			call_rd_s();
+			mov(0, DR(5), DR(1));
+			addq(0, 1, 1, DR(0));
+			call_rd_s();
+			addq(0, 1, 1, DR(0));
+			mov(1, DR(0), GF(O_SP));
+			shf(1, 1, 8, 1, 5);			/* lsl.w #8,d5 */
+			mov(0, DR(1), DR(5));
+			mov(1, DR(5), DR(0));
+			if (op == 0xd9) {			/* (IME on: and C looks, now) */
+				mov(0, IMM(1, 0), GF(O_IME));
+				flush();
+				mov(2, DR(7), GF(O_TARGET));
+			}
+			exit_dyn();
+			DONE(n + 1);
+		case 0xc0: case 0xc8: case 0xd0: case 0xd8: {	/* RET cc */
+			int p = pend;
+			uint8_t *sk = cc_skip((op >> 3) & 3);
+
+			pend += 12;
+			mov(1, GF(O_SP), DR(0));
+			call_rd_s();
+			mov(0, DR(5), DR(1));
+			addq(0, 1, 1, DR(0));
+			call_rd_s();
+			addq(0, 1, 1, DR(0));
+			mov(1, DR(0), GF(O_SP));
+			shf(1, 1, 8, 1, 5);
+			mov(0, DR(1), DR(5));
+			mov(1, DR(5), DR(0));
+			exit_dyn();
+			fix(sk);
+			pend = p;
+			exit_to(next, linkable(next));
+			DONE(n + 1);
+		}
+		case 0xc1: case 0xd1: case 0xe1: case 0xf1:	/* POP */
+			mov(1, GF(O_SP), DR(0));
+			call_rd_s();
+			if (op == 0xf1) {			/* F: into d6, nh */
+				moveq(0, 6);
+				bit_(0, 7, DR(5));
+				w16(0x6704);
+				imm(ORI, 0, 0x04, DR(6));
+				bit_(0, 4, DR(5));
+				w16(0x6704);
+				imm(ORI, 0, 0x11, DR(6));
+				imm(ANDI, 0, 0x60, DR(5));
+				mov(0, DR(5), GF(O_NH));
+			} else
+				mov(0, DR(5), GF(O_B + 2 * ((op >> 4) & 3) + 1));
+			addq(0, 1, 1, DR(0));
+			call_rd_s();
+			mov(0, DR(5), op == 0xf1 ? DR(4) : GF(O_B + 2 * ((op >> 4) & 3)));
+			addq(0, 1, 1, DR(0));
+			mov(1, DR(0), GF(O_SP));
+			break;
+		case 0xc5: case 0xd5: case 0xe5:		/* PUSH */
+			push_begin();
+			push_byte(GF(O_B + 2 * ((op >> 4) & 3)));
+			push_byte(GF(O_B + 2 * ((op >> 4) & 3) + 1));
+			push_end();
+			break;
+		case 0xf5:					/* PUSH AF */
+			push_begin();
+			push_byte(DR(4));
+			addq(1, 1, 1, DR(0));
+			f_to_d5();
+			call_wr_s();
+			push_end();
+			break;
+		case 0xc6: case 0xce: case 0xd6: case 0xde: case 0xe6: case 0xee: case 0xf6: case 0xfe:
+			alu8((op >> 3) & 7, IMM(b1, 0));
+			break;
+		case 0xcb: {
+			op = b1;
+			d = op & 7;
+			pend += (d == 6 ? ((op & 0xc0) == 0x40 ? 12 : 16) : 8);
+			if (d == 6) {
+				hl_addr();
+				call_rd();
+				mov(0, DR(5), DR(1));
+			} else
+				mov(0, R(d), DR(1));
+			cb_op(op);
+			if ((op & 0xc0) != 0x40) {		/* (not BIT: the byte back) */
+				if (d == 6) {
+					mov(0, DR(1), DR(5));
+					call_wr();
+				} else
+					mov(0, DR(1), R(d));
+			}
+			break;
+		}
+		case 0xe0:					/* LDH (n), A */
+			if (wr_const(0xff00 | b1, 4)) {
+				pc = next;
+				exit_to(pc, linkable(pc));
+				DONE(n + 1);
+			}
+			break;
+		case 0xf0:
+			rd_const(0xff00 | b1, 4);
+			break;
+		case 0xe2:					/* LD (C), A */
+			mov(1, IMM(0xff00, 1), DR(0));
+			mov(0, GF(O_B + 1), DR(0));
+			mov(0, DR(4), DR(5));
+			call_wr_s();
+			break;
+		case 0xf2:
+			mov(1, IMM(0xff00, 1), DR(0));
+			mov(0, GF(O_B + 1), DR(0));
+			call_rd_s();
+			mov(0, DR(5), DR(4));
+			break;
+		case 0xea:					/* LD (nn), A */
+			if (wr_const(nn, 4)) {
+				pc = next;
+				exit_to(pc, linkable(pc) && pc < 0x4000);
+				DONE(n + 1);
+			}
+			break;
+		case 0xfa:
+			rd_const(nn, 4);
+			break;
+		case 0xe8: case 0xf8:				/* ADD SP,e; LD HL,SP+e -- GBDK's
+								 * stack frames: 1 in 20 of a game's */
+			mov(1, GF(O_SP), DR(0));
+			mov(0, DR(0), DR(2));
+			alu(ADD, 0, IMM(b1, 0), 2);		/* (SP's low byte + e: its C) */
+			w16(0x55c6);				/* scs d6 */
+			imm(ANDI, 0, 0x11, DR(6));		/* (Z clear) */
+			if (nh_live) {				/* H: from bit 3 */
+				mov(0, DR(0), DR(1));
+				imm(EORI, 0, b1, DR(1));
+				eor(0, 2, DR(1));
+				nh_from(1, 0);
+			}
+			imm(ADDI, 1, (uint16_t)(int16_t)(int8_t)b1, DR(0));
+			mov(1, DR(0), op == 0xe8 ? GF(O_SP) : GF(6));
+			break;
+		case 0xf9:					/* LD SP, HL */
+			mov(1, GF(6), GF(O_SP));
+			break;
+		case 0xf3:					/* DI */
+			clr(0, GF(O_IME));
+			clr(0, GF(O_IMENEXT));
+			break;
+		case 0xfb:					/* EI: C sees to it */
+			mov(0, IMM(1, 0), GF(O_IMENEXT));
+			flush();
+			mov(2, DR(7), GF(O_TARGET));
+			exit_to(next, 0);
+			DONE(n + 1);
+		default:	/* (HALT, DAA, STOP, none such) */
+			pend -= gb_cyc_op[op];
+			exit_interp(pc);
+			DONE(n);
+		}
+		pc = next;
+	}
+	return start;
+}
+
+/* the code for g's pc (made, if it isn't yet); *ix its place in the hash */
+static void *code_for(gb_t *g, int *ix)
+{
+	struct jit *j = g->jit;
+	uint32_t key = key_of(g, g->pc);
+	void *code = lookup(j, key);
+	struct hent *h;
+
+	if (code) {
+		*ix = find(j, key) - j->hash;
+		return code;
+	}
+	code = translate(g, g->pc);
+	if (!code) {				/* (full: all of it thrown away) */
+		memset(j->hash, 0, NHASH * sizeof(struct hent));
+		j->cur = 0;
+		cp = j->piece[0];
+		j->end = cp + PIECE;
+		j->flushes++;
+		g->jlink = NULL;
+		code = translate(g, g->pc);
+		if (!code)
+			return NULL;
+	}
+	j->made++;
+	h = hent_of(j, key);		/* (its place, if it's free; else its pair's other, if
+					 * that is; else the one there to the other, this first
+					 * -- always that, two at a pair took each other's place
+					 * in turn, and were made again and again) */
+	{
+		struct hent *o = &j->hash[(h - j->hash) ^ 1];
+		int hi = h - j->hash, oi = o - j->hash;
+
+		if (h->code && !o->code)
+			h = o;
+		else if (h->code) {
+			*o = *h;
+			j->blkn[oi] = j->blkn[hi];
+			j->chk[oi] = j->chk[hi];
+		}
+	}
+	h->key = key;
+	h->code = code;
+	*ix = h - j->hash;
+	j->blkn[*ix] = blk_n;
+	j->chk[*ix] = 0;
+	if (g->jlink && j->link_key == key) {	/* (the exit that came here: straight to it --
+						 * that one's own: an interrupt taken meanwhile,
+						 * its handler's code is the next made, not this) */
+		uint8_t *s = g->jlink;
+
+		s[0] = 0x4e, s[1] = 0xf9;
+		s[2] = ADDR(code) >> 24, s[3] = ADDR(code) >> 16, s[4] = ADDR(code) >> 8, s[5] = ADDR(code);
+		g->jlink = NULL;
+	}
+	return code;
+}
+
+/* the translator for g (its room taken the first time, kept: emptied for
+ * a new game); 0, or -1 (no room: the interpreter alone) */
+int gb_jit_init(gb_t *g)
+{
+	static struct jit *j;
+	int i;
+
+	if (j) {
+		memset(j->hash, 0, NHASH * sizeof(struct hent));
+		j->cur = 0;
+		cp = j->piece[0];
+		j->end = cp + PIECE;
+		goto set;
+	}
+	lens_make();
+	j = mmap(NULL, sizeof(*j), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (j == MAP_FAILED) {
+		j = NULL;
+		return -1;
+	}
+	memset(j, 0, sizeof(*j));
+	j->hash = mmap(NULL, NHASH * sizeof(struct hent), PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (j->hash == MAP_FAILED) {
+		j = NULL;
+		return -1;
+	}
+	memset(j->hash, 0, NHASH * sizeof(struct hent));
+	for (i = 0; i < NPIECE; i++) {
+		void *p = mmap(NULL, PIECE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+
+		if (p == MAP_FAILED)
+			break;
+		j->piece[j->npiece++] = p;
+	}
+	if (!j->npiece) {
+		j = NULL;
+		return -1;
+	}
+	j->cur = 0;
+	cp = j->piece[0];
+	j->end = cp + PIECE;
+set:
+	g->jhash = j->hash;
+	g->jfn_rd = (void *)gb_rd_io;
+	g->jfn_wr = (void *)gb_wr_io;
+	g->jit = j;
+	return 0;
+}
+
+/* (F, as d6 and nh have it, and back) */
+static void f_out(gb_t *g)
+{
+	g->f = (g->jccr & 4 ? FZ : 0) | (g->jccr & 1 ? FC : 0) | (g->nh & 0x60);
+}
+
+static void f_in(gb_t *g)
+{
+	g->jccr = (g->f & FZ ? 4 : 0) | (g->f & FC ? 0x11 : 0);
+	g->nh = g->f & 0x60;
+}
+
+/* a check (gb_jit_check): the block run as translated, then the same
+ * instructions interpreted from the state before; any difference said */
+static void check_block(gb_t *g, void *code, int n, int ix)
+{
+	static gb_t *s0, *s1;
+	struct jit *j = g->jit;
+	char m[120], *p;
+	const char *what = NULL;
+	int i, a = 0, b = 0;
+
+	if (!s0) {
+		s0 = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		s1 = mmap(NULL, sizeof(*g), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (s0 == MAP_FAILED || s1 == MAP_FAILED) {
+			j->check = NULL;
+			s0 = NULL;
+			return;
+		}
+	}
+	if (n < 0)
+		return;
+	memcpy(s0, g, sizeof(*g));
+	g->target = g->cyc + 1;			/* (the block alone: the next one's start sees
+						 * the time up, and comes back) */
+	f_in(g);
+	g->jexit = 0;
+	g->jlink = NULL;
+	gb_jit_enter(g, code);
+	f_out(g);
+	memcpy(s1, g, sizeof(*g));
+	memcpy(g, s0, sizeof(*g));
+	g->target = g->cyc;
+	for (i = 0; i < n; i++)
+		gb_step(g);
+#define CK(f, nm) if (!what && s1->f != g->f) what = nm, a = s1->f, b = g->f
+	CK(a, "A");
+	if (!what && (s1->f & 0x90) != (g->f & 0x90))	/* (N and H: computed only where they're read) */
+		what = "F", a = s1->f, b = g->f; CK(b, "B"); CK(c, "C"); CK(d, "D"); CK(e, "E");
+	CK(h, "H"); CK(l, "L"); CK(sp, "SP"); CK(pc, "PC"); CK(cyc, "cycles");
+	CK(ime, "IME"); CK(ime_next, "EI"); CK(ie, "IE");
+	if (!what && memcmp(s1->wram, g->wram, sizeof(g->wram)))
+		what = "work RAM";
+	if (!what && memcmp(s1->hram, g->hram, sizeof(g->hram)))
+		what = "HRAM";
+	if (!what && memcmp(s1->vram, g->vram, sizeof(g->vram)))
+		what = "VRAM";
+	if (!what && memcmp(s1->oam, g->oam, sizeof(g->oam)))
+		what = "OAM";
+	if (!what && memcmp(s1->io, g->io, sizeof(g->io)))
+		what = "I/O";
+	if (what && j->check) {
+		static const char hx[] = "0123456789abcdef";
+		int k;
+
+		p = m;
+#define HEX(v, nd) for (k = (nd) - 1; k >= 0; k--) *p++ = hx[((v) >> (4 * k)) & 15]
+		memcpy(p, "jit: block ", 11); p += 11;
+		HEX(s0->pc, 4); *p++ = ' '; *p++ = 'b'; HEX(s0->jbank, 2);
+		*p++ = ' '; *p++ = 'n'; HEX(n, 2); *p++ = ':'; *p++ = ' ';
+		while (*what)
+			*p++ = *what++;
+		memcpy(p, " jit ", 5); p += 5; HEX(a, 4);
+		memcpy(p, " int ", 5); p += 5; HEX(b, 4);
+		memcpy(p, " (op", 4); p += 4;
+		for (k = 0; k < 3; k++) {
+			*p++ = ' ';
+			HEX(gb_rd(g, s0->pc + k), 2);
+		}
+		memcpy(p, ")\n", 3); p += 2;
+		*p = 0;
+		j->check(m);
+	}
+	(void)ix;
+	g->target = g->cyc;			/* (gb_frame sees to the next event) */
+}
+
+/* checks on (report: where they're said) */
+void gb_jit_check(gb_t *g, void (*report)(const char *))
+{
+	if (g->jit)
+		((struct jit *)g->jit)->check = report;
+	check_block(g, NULL, -1, 0);		/* (its room taken now) */
+}
+
+void gb_jit_run(gb_t *g)
+{
+	if (g->ime_next) {
+		g->ime_next = 0;
+		g->ime = 1;
+		if (!g->halted)
+			gb_step(g);
+	}
+	gb_irq(g);
+	if (g->halted) {
+		if (g->cyc < g->target)
+			g->cyc = g->target;
+		return;
+	}
+	while (g->cyc < g->target && !g->halted && !g->ime_next) {
+		void *code;
+		int ix;
+
+		if (g->pc >= 0x8000 || !(code = code_for(g, &ix))) {
+			/* (OAM's copy -- from HRAM, as it must be -- waits for it:
+			 * DEC A, JR NZ back, A times: all at once) */
+			if (g->pc >= 0xff80 && g->pc < 0xfffd && g->hram[g->pc - 0xff80] == 0x3d &&
+			    g->hram[g->pc - 0xff7f] == 0x20 && g->hram[g->pc - 0xff7e] == 0xfd) {
+				int n = g->a ? g->a : 256;
+
+				if (g->cyc + n * 16 - 4 <= g->target) {
+					g->cyc += n * 16 - 4;
+					g->a = 0;
+					g->f = (g->f & FC) | FZ | FN;
+					g->pc += 3;
+					continue;
+				}
+			}
+			gb_step(g);
+			continue;
+		}
+		if (((struct jit *)g->jit)->check && ((struct jit *)g->jit)->chk[ix] < 3) {
+			((struct jit *)g->jit)->chk[ix]++;
+			check_block(g, code, ((struct jit *)g->jit)->blkn[ix], ix);
+			continue;
+		}
+		f_in(g);
+		g->jexit = 0;
+		g->jlink = NULL;
+		gb_jit_enter(g, code);
+		f_out(g);
+		if (g->jlink)		/* (an exit to link: the key it wants, now) */
+			((struct jit *)g->jit)->link_key = key_of(g, g->pc);
+		if (g->jexit == 2)
+			gb_step(g);
+		else if (g->jexit == 1 && g->pc >= 0x8000)
+			gb_step(g);
+	}
+}
+
+/* (a test's: blocks made, times all thrown away, the room used now) */
+void gb_jit_stats(gb_t *g, long *made, long *flushes, long *used)
+{
+	struct jit *j = g->jit;
+
+	*made = j ? j->made : 0;
+	*flushes = j ? j->flushes : 0;
+	*used = j ? (long)j->cur * PIECE + (cp - j->piece[j->cur]) : 0;
+}
+
+/* (for gbhost: the code made, as bytes) */
+long gb_jit_dump(gb_t *g, uint16_t pc, uint8_t *out, long max)
+{
+	uint8_t *s;
+	long n;
+
+	if (!g->jit)
+		return 0;
+	s = translate(g, pc);
+	if (!s)
+		return 0;
+	n = cp - s;
+	if (n > max)
+		n = max;
+	memcpy(out, s, n);
+	return n;
+}

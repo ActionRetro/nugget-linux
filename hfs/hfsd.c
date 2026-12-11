@@ -28,6 +28,15 @@
  *   v D NAME       initialize: an empty Mac disk (formatted first if it
  *                  must be): "v ok", "v err WHY"
  *   j D            unmount and eject: "j ok"
+ *   g LOC OFF LEN TO  part of a Mac file (LEN bytes from OFF) into a Unix
+ *                  file: "g ok N" (N read), "g err WHY" -- a Game Boy
+ *                  cartridge's bank, read as it's wanted
+ *   p LOC          where a Mac file's data is on its disk, to be read there
+ *                  straight (a Game Boy cartridge's banks): "e START COUNT"
+ *                  for each run of it (512-byte blocks), then "p ok DEVICE
+ *                  SIZE", or "p err WHY"
+ *   b FROM TO      copy a file as it is (binary: no line ends changed,
+ *                  BINA), FROM Unix, TO a Mac disk: "b ok", "b err WHY"
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,13 +49,25 @@
 #include <sys/stat.h>
 #include <sys/ioctl.h>
 #include <linux/fd.h>
-#include "hfs.h"
+#include "libhfs.h"	/* (hfs.h, and libhfs's own: the "p" request's blocks) */
+#include "file.h"
 
 static hfsvol *vol[2];
 static char line[512];
 static char *buf;		/* 4 KB, for copies */
 
 /* drive 1: the external floppy, or the HD20 (/dev/hd0) on that port */
+/* (the "p" request's: a file's block, where it is on the disk -- libhfs's
+ * f_doblock, given this instead of reading it) */
+static unsigned long blk_where;
+
+static int blk_at(hfsvol *v, unsigned int anum, unsigned int index, block *bp)
+{
+	(void)bp;
+	blk_where = v->vstart + v->mdb.drAlBlSt + (unsigned long)anum * v->lpa + index;
+	return 0;
+}
+
 static const char *dev_of(int d)
 {
 	if (d && !access("/dev/hd0", F_OK))	/* (before an external floppy) */
@@ -458,7 +479,7 @@ static void do_init(int d, const char *name)
 
 int hfsd_main(int argc, char *argv[])
 {
-	char *f[4];
+	char *f[5];
 	int n, d, d2;
 	const char *p, *p2;
 
@@ -470,17 +491,17 @@ int hfsd_main(int argc, char *argv[])
 		return 1;
 	while (fgets(line, sizeof(line), stdin)) {
 		line[strcspn(line, "\n")] = 0;
-		for (n = 0, f[0] = line; n < 4; ) {
+		for (n = 0, f[0] = line; n < 5; ) {
 			char *t = strchr(f[n], '\t');
 
 			n++;
 			if (!t)
 				break;
 			*t = 0;
-			if (n < 4)
+			if (n < 5)
 				f[n] = t + 1;
 		}
-		while (n < 4)
+		while (n < 5)
 			f[n++] = "";
 		d = f[1][0] == '1' || (f[1][0] == '@' && f[1][1] == '1');	/* ("1", or an app's "@1") */
 		errno = 0;
@@ -538,6 +559,83 @@ int hfsd_main(int argc, char *argv[])
 			printf("s\t%c\n", k ? k : '-');
 			break;
 		}
+		case 'g': {
+			hfsfile *ih;
+			long off = atol(f[2]), len = atol(f[3]), got = 0;
+			int ofd;
+
+			if ((d = hfs_place(f[1], &p, 'g')) == -2)
+				break;
+			if (d < 0 || !(ih = hfs_open(vol[d], p))) {
+				fail('g');
+				break;
+			}
+			ofd = open(f[4], O_WRONLY | O_CREAT | O_TRUNC, 0644);
+			if (ofd < 0 || hfs_seek(ih, off, HFS_SEEK_SET) != off) {
+				if (ofd >= 0)
+					close(ofd);
+				hfs_close(ih);
+				fail('g');
+				break;
+			}
+			while (got < len) {
+				char buf[2048];
+				long n = hfs_read(ih, buf, len - got < (long)sizeof(buf) ? len - got : (long)sizeof(buf));
+
+				if (n <= 0 || write(ofd, buf, n) != n)
+					break;
+				got += n;
+			}
+			close(ofd);
+			hfs_close(ih);
+			printf("g\tok\t%ld\n", got);
+			break;
+		}
+		case 'p': {
+			hfsfile *ih;
+			hfsdirent e;
+			unsigned long nb, b, run0 = 0, runn = 0;
+
+			if ((d = hfs_place(f[1], &p, 'p')) == -2)
+				break;
+			if (d < 0 || hfs_stat(vol[d], p, &e) < 0 || !(ih = hfs_open(vol[d], p))) {
+				fail('p');
+				break;
+			}
+			nb = (e.u.file.dsize + 511) / 512;
+			for (b = 0; b < nb; b++) {
+				unsigned long at;
+
+				blk_where = ~0UL;
+				if (f_doblock(ih, b, NULL, blk_at) < 0 || blk_where == ~0UL)
+					break;
+				at = blk_where;
+				if (runn && at == run0 + runn)
+					runn++;
+				else {
+					if (runn)
+						printf("e\t%lu\t%lu\n", run0, runn);
+					run0 = at, runn = 1;
+				}
+			}
+			hfs_close(ih);
+			if (b < nb) {
+				fail('p');
+				break;
+			}
+			if (runn)
+				printf("e\t%lu\t%lu\n", run0, runn);
+			printf("p\tok\t%s\t%lu\n", dev_of(d), (unsigned long)e.u.file.dsize);
+			break;
+		}
+		case 'b':
+			if ((d = hfs_place(f[1], &p, 'b')) == -2 || (d2 = hfs_place(f[2], &p2, 'b')) == -2)
+				break;
+			if (d < 0 && d2 >= 0 && copy_file(d, p, d2, p2, "BINA", "????", 0))
+				printf("b\tok\n");
+			else
+				fail('b');
+			break;
 		case 'f':
 			do_flush(d);
 			printf("f\tok\n");

@@ -90,6 +90,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     $B "$A/Games/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
     CFLAGS=-I/tmp $B "$A/Games/Time Guy 3D" $N/raycast.c $N/rayfill.S
     CFLAGS=-I/tmp $B "$A/Games/Super Action Guy" $N/actionguy.c $N/agcopy.S
+    CFLAGS="-I/tmp -O2 -DGB_JIT" $B "$A/Games/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
     if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
       CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -include $N/nugstdio.h" \
         STACK=8192 $B $A/Applications/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
@@ -123,10 +124,14 @@ else
     # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
+    # (the user's Game Boy cartridges, if gbemu/ has any: a ROMs folder --
+    # in the disk images, never the repository)
+    # (GBROMS: another folder of them, a test's)
+    ROMS=; ls ${GBROMS:-../gbemu}/*.gb >/dev/null 2>&1 && ROMS="--roms ${GBROMS:-../gbemu}"
     if [ -f ../doom/build/image.bin ]; then
-      mk nugget-plus-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin
+      mk nugget-plus-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else
-      mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps
+      mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
     python3 -I mkhda.py nugget-plus-hd.dsk build/scsidrvr.bin nugget-plus-hd.hda
