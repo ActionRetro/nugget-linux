@@ -457,10 +457,10 @@ static void on(unsigned short *p)
  * pat (8 rows, its corner at x0, y0) */
 enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT, C_FELT };
 
-/* the table's felt (8 rows: black about three in four, not in lines --
- * the classic's green, in black and white), from the window's corner, so
- * its parts meet */
-static const unsigned char felt[8] = { 0xee, 0xbb, 0xdd, 0x77, 0xee, 0xdb, 0xbd, 0x77 };
+/* the table's felt (8 rows: a black dot here and there, one in eight,
+ * not in lines -- a grain, quiet behind the cards), from the window's
+ * corner, so its parts meet */
+static const unsigned char felt[8] = { 0x82, 0x10, 0x00, 0x44, 0x01, 0x20, 0x08, 0x00 };
 
 static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
 {
@@ -1250,6 +1250,10 @@ static void down(int x, int y, int clicks)
 		return;
 	drag_p = p;
 	drag_k = k;
+	/* (the mouse read here till it's let go: each blank's move drawn, the
+	 * card the pointer meanwhile -- through the desktop, a move each 2
+	 * blanks at best, and each a wake of it and of us: still jumpy) */
+	nug_capture(win, 1);
 	drag_dx = x - PX(pile_col(p));
 	drag_dy = y - card_y(p, k);
 	dragged = 0;
@@ -1298,6 +1302,7 @@ static void up(int x, int y)
 {
 	int s = drag_p, d;
 
+	nug_capture(win, 0);		/* (the pointer back, where the card's let go) */
 	drag_p = -1;
 	if (s < 0)
 		return;
@@ -1486,7 +1491,7 @@ int main(void)
 			break;
 		case NUG_EXPOSE:
 			if (sp_on)		/* (a drag: given up) */
-				sp_on = 0, drag_p = -1, drag_due = 0;
+				sp_on = 0, drag_p = -1, drag_due = 0, nug_capture(win, 0);
 			lit_p = -1;
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();

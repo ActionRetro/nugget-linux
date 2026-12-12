@@ -17303,14 +17303,16 @@ static int cap_drain;			/* (the reports left meanwhile: to drop) */
 
 static void pointer_to(int x, int y, int b);
 
-static int cap_ok(struct win *w)	/* (still in front, leased, no pointer) */
+static int cap_ok(struct win *w)	/* (still in front, leased) */
 {
 	struct awin *a;
 
 	if (!nwins || wins[nwins - 1] != w || w->ops != &aw_ops)
 		return 0;
 	a = w->data;
-	return a->c && a->leased && a->noptr;
+	return a->c && a->leased;	/* (not only a game with no pointer: Solitaire,
+					 * a card being dragged -- the card the pointer
+					 * meanwhile, each blank's move its own) */
 }
 
 static void capture_end(int x, int y, int tell)
