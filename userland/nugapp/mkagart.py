@@ -41,6 +41,8 @@ USED = sorted(set(ground_sets() + [
     63, 64, 66,                    # sky
     123, 124, 125, 126,            # conveyors
     166,                           # spikes, hanging
+    71, 51,                        # a block that falls, and about to
+    74, 75,                        # signs: up there, down there
     13, 18, 35, 36, 223, 248, 12,          # cloud, tall grass, dead tree, sprout,
                                            # fence, torch, gravestone
 ] + list(range(260, 267)) + list(range(320, 325)) + list(range(360, 365)) + list(range(380, 385))))
@@ -52,6 +54,44 @@ CAVE = [
     50,                                            # a girder (the factory's platforms)
     103, 243, 118, 120, 122, 76,                   # chain, pillar, mushroom, plant, rock, vent
 ]
+
+
+# (drawn here: the flamethrowers and their flames -- # white. Each of the
+# flames' a pair, flickering; the down ones these flipped top to bottom)
+FIRE = {
+    'body': [".....##..##.....", "....###.####....", "...####..####...", "...#####.#####..",
+             "..###.##..####..", "..##..###..###..", "..###..###.###..", "...###.####.##..",
+             "...####.#####...", "..####..##.###..", "..###..###..##..", "..##..####.###..",
+             "...#.#####.##...", "...###.###.##...", "....####..###...", "....###..###...."],
+    'tip':  ["........#.......", ".......##.......", ".......#........", "......##...#....",
+             ".....###..##....", ".....##..##.....", "....###..##.....", "....##..###.#...",
+             "...###.###..#...", "...##..##..##...", "..###.###.###...", "..##..###.##....",
+             "..###.##..###...", "...###.###.##...", "...####.#####...", "....###..###...."],
+    'spark': ["................", "................", "................", "................",
+              "................", "................", "................", "................",
+              "................", "................", "......#.........", ".....##...#.....",
+              "....####.##.....", "....#######.....", "...#########....", "...####.####...."],
+    'nozzle': ["....########....", "....#......#....", "....#.####.#....", "..###.#..#.###..",
+               "..#...#..#...#..", "################", "#..............#", "#.############.#",
+               "#.#..#....#..#.#", "#.#..#....#..#.#", "#.############.#", "#..............#",
+               "#.##..####..##.#", "#..............#", "#..............#", "################"],
+}
+
+
+def fire_art():
+    """FIRE_T on: the body (2), the tip (2), the spark -- up, then the same
+    down -- and the nozzle, up and down (12)"""
+    def rows(pic):
+        return [sum(0x8000 >> x for x in range(16) if r[x] == '#') for r in pic]
+
+    def mirror(v):
+        return sum(0x8000 >> (15 - x) for x in range(16) if v & (0x8000 >> x))
+
+    body, tip, spark = rows(FIRE['body']), rows(FIRE['tip']), rows(FIRE['spark'])
+    body2 = [mirror(v) for v in body[4:] + body[:4]]       # (risen 4, and turned: a flicker)
+    tip2 = [mirror(v) for v in tip]
+    up = [body, body2, tip, tip2, spark]
+    return up + [r[::-1] for r in up] + [rows(FIRE['nozzle']), rows(FIRE['nozzle'])[::-1]]
 
 
 def sheet(path, w):
@@ -76,18 +116,24 @@ def cell(raw, w, t):
 
 def main():
     k, c = sheet(KENNEY, 320), sheet(CAVES, 256)
-    art = [cell(k, 320, t) for t in USED] + [cell(c, 256, t) for t in CAVE]
-    tix = [255] * (CAVE_T + len(CAVE))
+    fire = fire_art()
+    art = [cell(k, 320, t) for t in USED] + [cell(c, 256, t) for t in CAVE] + fire
+    tix = [255] * (CAVE_T + len(CAVE) + len(fire))
     for i, t in enumerate(USED):
         tix[t] = i
     for i in range(len(CAVE)):
         tix[CAVE_T + i] = len(USED) + i
+    for i in range(len(fire)):
+        tix[CAVE_T + len(CAVE) + i] = len(USED) + len(CAVE) + i
     assert len(art) < 255
     print('/* agart.h: made by mkagart.py -- from Kenney\'s 1-Bit Platformer Pack')
     print(' * (CC0, kenney.nl) and "monochrome caves" (public domain): the tiles')
     print(' * the game draws, 16 rows of 16 bits each, 1 white */')
     print('#define CAVE_T\t%d' % CAVE_T)
     print('#define NCAVE\t%d' % len(CAVE))
+    print('#define FIRE_T\t%d\t/* (the flames, up: body 2, tip 2, spark; down the same; the nozzle up, down) */'
+          % (CAVE_T + len(CAVE)))
+    print('#define NFIRE\t%d' % len(fire))
     for i, t in enumerate(CAVE):
         print('#define C%d\t%d' % (t, CAVE_T + i))
     print('static const unsigned short tiles[%d][16] = {' % len(art))

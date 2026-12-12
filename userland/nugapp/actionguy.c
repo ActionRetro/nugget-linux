@@ -1,6 +1,6 @@
 /*
  * actionguy.c: Super Action Guy -- a platformer, full screen, on the SDK
- * (nugapp.h). He runs and jumps through fifteen levels: get every key, and the door opens;
+ * (nugapp.h). He runs, jumps and flies through twenty levels: get every key, and the door opens;
  * coins for the count, hearts for lives; stomp the walkers, keep off the
  * fliers and the spikes, and don't fall.
  *
@@ -169,7 +169,7 @@ static unsigned short (*lvm)[MAXW + 1];	/* [VROWS]: the level's tiles: the rows 
 #define BELT_T	(SWAY_T + 2 * NPLANT)	/* (a conveyor running: its middle, its ends 4 on, 8 on -- its pattern a
 					 * pixel on each time -- it's 4 across) */
 static const short plant_t[NPLANT] = { 16, 38, 18, 36, C120 };
-#define ART_N	(CAVE_T + NCAVE)	/* (and past those, the caves' tiles: agart.h) */
+#define ART_N	(FIRE_T + NFIRE)	/* (and past those, the caves' tiles, the flames': agart.h) */
 static unsigned short coin_art[7 + 2 * NPLANT + 12][16];
 static int belt_ph;			/* (the conveyors: how far they've run) */
 static int plant_ph;			/* (the wind: where its gust is) */
@@ -395,6 +395,12 @@ static int tile_of(int x, int y)
 	case 'm': return 53;
 	case '>': return 186;
 	case '!': return 185;
+	case 'A': return 74;		/* (signs: up there, down there -- what's off the screen) */
+	case 'Q': return 75;
+	case 'J': return FIRE_T + 10;	/* (flamethrowers: up, down) */
+	case 'L': return FIRE_T + 11;
+	case 'X': return 71;		/* (a block that falls, a moment after he's on it; */
+	case 'Z': return 51;		/*  about to) */
 	}
 	return -1;
 }
@@ -668,15 +674,24 @@ static void anim_draw(void)
 
 /* (positions in 1/16 of a pixel, the level's) */
 #define PX(v)	((v) >> 4)
-enum { M_BLOB, M_BEETLE, M_DRONE, M_BAT };
+enum { M_BLOB, M_BEETLE, M_DRONE, M_BAT, M_FLAME };
 #define NMOB	48
 static struct mob {
 	char kind, dir, dead;		/* (dead: steps left squashed; -1 gone) */
 	int x, y, vy, by;		/* (by: a flier's middle) */
+	int hx, range, amp;		/* (a drone: its home, how far either side; a bat: how far up and down) */
 	int ox, oy;			/* (a step ago: drawn between) */
 	int t;
 } mob[NMOB];
 static int nmob;
+
+/* (the blocks that fall, once he's on one: crumbs_step) */
+#define NCRUMB	24
+#define CR_WARN	60			/* (steps from his landing on it: shaking) */
+#define CR_FALL	100			/* (gone) */
+#define CR_BACK	(CR_FALL + 250)		/* (back) */
+static struct { short x, y, t; } crumb[NCRUMB];
+static int ncrumb;
 
 /* He: the box he's in (10 by 12 pixels, its picture 3 left of it, 4
  * above), its speeds; on the ground, on a ladder; how long since it left
@@ -766,6 +781,8 @@ static void cam_follow(int at_once)
 	}
 }
 
+static int test_x;			/* (/tmp/agx: a test's start, its column) */
+
 static void start_level(int l)
 {
 	int x, y;
@@ -778,7 +795,7 @@ static void start_level(int l)
 	if (lw > MAXW)
 		lw = MAXW;
 	coins = coins_all = keys = keys_all = 0;
-	nmob = has_belt = 0;
+	nmob = has_belt = ncrumb = 0;
 	for (y = 0; y < VROWS; y++) {
 		const char *r = levels[l].row[y];	/* (its runs: mkaglevels.py's) */
 
@@ -795,8 +812,8 @@ static void start_level(int l)
 		g[y][lw] = 0;
 		for (x = 0; x < lw; x++) {
 			char c = g[y][x];
-			int k = c == 'w' ? M_BLOB : c == 'b' ? M_BEETLE : c == 'f' ? M_DRONE :
-				c == 'v' ? M_BAT : -1;
+			int k = c == 'w' ? M_BLOB : c == 'b' ? M_BEETLE : c == 'f' || c == 'F' ? M_DRONE :
+				c == 'v' || c == 'U' ? M_BAT : c == 'J' || c == 'L' ? M_FLAME : -1;
 
 			if (c == 'o')
 				coins_all++;
@@ -818,9 +835,22 @@ static void start_level(int l)
 				m->y = m->by = (y * 16) << 4;
 				m->dir = x & 1 ? 1 : -1;
 				m->t = x * 5;
-				g[y][x] = ' ';
+				m->hx = m->x;		/* (f: 4 tiles either side, F: 8; v: 1.5 up and down, U: 4) */
+				m->range = (c == 'F' ? 8 * 16 : 4 * 16) << 4;
+				m->amp = c == 'U' ? 64 : 24;
+				if (k == M_FLAME) {	/* (the nozzle stays, a tile; its flame a foe:
+							 * up or down, how long found as it starts) */
+					m->dir = c == 'J' ? -1 : 1;
+					m->t = 0;
+					m->range = 0;
+				} else
+					g[y][x] = ' ';
 			}
 		}
+	}
+	if (test_x > 0 && test_x < lw) {	/* (a test's: started over that column, up high) */
+		bx = (test_x * 16 + 3) << 4;
+		by = (2 * 16) << 4;
 	}
 	bvx = bvy = 0;
 	on_ground = climbing = dying = won_t = 0;
@@ -879,6 +909,48 @@ FAST int standable(int x0, int x1, int y, int down)
 static int demo;			/* (a test's, /tmp/agdemo: he runs, to and fro, and
 					 * can't die -- the level again instead) */
 static void start_level(int l);
+
+/*
+ * The blocks that fall (X): stood on, one waits 2 s -- shaking (Z) its
+ * last 0.8 -- then goes; back 5 s later, once he's not where it was (or
+ * a way he needed back would be gone for good)
+ */
+
+static void crumb_start(int x, int y)
+{
+	int i;
+
+	if (at(x, y) != 'X' || ncrumb == NCRUMB)
+		return;
+	for (i = 0; i < ncrumb; i++)
+		if (crumb[i].x == x && crumb[i].y == y)
+			return;
+	crumb[ncrumb].x = x, crumb[ncrumb].y = y, crumb[ncrumb++].t = 0;
+}
+
+static void crumbs_step(void)
+{
+	int i;
+
+	for (i = 0; i < ncrumb; i++) {
+		int x = crumb[i].x, y = crumb[i].y, t = ++crumb[i].t;
+
+		if (t == CR_WARN)
+			set_at(x, y, 'Z');
+		else if (t == CR_FALL) {
+			set_at(x, y, ' ');
+			sfx(140, 60, 120);
+		} else if (t >= CR_BACK) {
+			int x0 = PX(bx) >> 4, x1 = (PX(bx) + BW - 1) >> 4;
+			int y0 = PX(by) >> 4, y1 = (PX(by) + BH - 1) >> 4;
+
+			if (x >= x0 && x <= x1 && y >= y0 && y <= y1)
+				continue;	/* (he's there: when he isn't) */
+			set_at(x, y, 'X');
+			crumb[i--] = crumb[--ncrumb];
+		}
+	}
+}
 
 static void die(void)
 {
@@ -1099,6 +1171,8 @@ static void guy_step(void)
 		bvy = 0;
 		by = PX(by) << 4;		/* (on it exactly: no creeping down) */
 		walk_t += bvx != 0;
+		crumb_start(x0 >> 4, (PX(by) + BH) >> 4);	/* (a block that falls: under either foot) */
+		crumb_start(x1 >> 4, (PX(by) + BH) >> 4);
 	}
 hits:
 	if (demo && PX(by) + BH > 17 * 16 && bvy > 0) {	/* (the test's demo: no pits -- level 1's
@@ -1143,14 +1217,30 @@ static void mob_step(struct mob *m)
 			m->dead = -1;
 		return;
 	}
-	if (m->kind == M_BAT) {
-		m->y = m->by + wave[(m->t >> 2) & 15] * 24;
+	if (m->kind == M_FLAME) {
+		if (!m->range) {	/* (its length: to what's solid, 5 at most; facing
+					 * another flamethrower, its share of the way) */
+			int tx = PX(m->x) >> 4, ty = PX(m->y) >> 4, n = 0;
+			char e;
+
+			while (n < 8 && !SOLID(e = at(tx, ty + m->dir * (n + 1))))
+				n++;
+			e = at(tx, ty + m->dir * (n + 1));
+			if (e == (m->dir < 0 ? 'L' : 'J'))
+				n = m->dir < 0 ? n / 2 : (n + 1) / 2;
+			m->range = n < 1 ? 1 : n > 5 ? 5 : n;
+		}
+		return;
+	}
+	if (m->kind == M_BAT) {		/* (a big patrol, slower) */
+		m->y = m->by + wave[(m->t >> (m->amp > 24 ? 3 : 2)) & 15] * m->amp;
 		return;
 	}
 	nx = m->x + m->dir * speed;
 	x0 = PX(nx) + 2;
 	if (m->kind == M_DRONE) {
-		if (box_solid(x0, PX(m->y) + 3, x0 + 11, PX(m->y) + 12))
+		if (box_solid(x0, PX(m->y) + 3, x0 + 11, PX(m->y) + 12) ||
+		    (m->dir > 0 ? nx > m->hx + m->range : nx < m->hx - m->range))
 			m->dir = -m->dir;
 		else
 			m->x = nx;
@@ -1189,6 +1279,31 @@ static void mob_step(struct mob *m)
 	}
 }
 
+/* a flamethrower's now: 0 off, 1 about to (a spark at its mouth), 2 on --
+ * 3.2 s round, 1.2 of it burning; those along a row a beat apart, one
+ * facing down half a round from the one facing up */
+#define FL_ROUND	160
+static int flame_state(const struct mob *m)
+{
+	int s = (m->t + (PX(m->x) >> 4) * 20 + (m->dir > 0 ? FL_ROUND / 2 : 0)) % FL_ROUND;
+
+	return s < 84 ? 0 : s < 100 ? 1 : 2;
+}
+
+/* how far it reaches now, burning: shooting out, a tile each 3 steps; at
+ * its end, drawn back in, a tile each 2 */
+static int flame_len(const struct mob *m)
+{
+	int s = (m->t + (PX(m->x) >> 4) * 20 + (m->dir > 0 ? FL_ROUND / 2 : 0)) % FL_ROUND, n;
+
+	if (s < 100)
+		return 0;
+	n = (s - 100) / 3 + 1;
+	if (n > (FL_ROUND - s + 1) / 2)
+		n = (FL_ROUND - s + 1) / 2;
+	return n < 1 ? 1 : n > m->range ? m->range : n;
+}
+
 /* He against the foes: on top of a walker, a stomp; else hurt */
 static void mob_hits(void)
 {
@@ -1200,6 +1315,15 @@ static void mob_hits(void)
 		struct mob *m = &mob[i];
 		int x0 = PX(m->x) + 2, x1 = x0 + 12, y0 = PX(m->y) + (m->kind <= M_BEETLE ? 5 : 3), y1 = y0 + 10;
 
+		if (m->kind == M_FLAME) {	/* (burning: its column, a little in from its edges) */
+			int len = flame_len(m), top = m->dir < 0 ? PX(m->y) - len * 16 + 3 : PX(m->y) + 16,
+			    bot = m->dir < 0 ? PX(m->y) : PX(m->y) + 16 + len * 16 - 3;
+
+			if (flame_state(m) == 2 && ax1 > PX(m->x) + 3 && ax0 < PX(m->x) + 13 &&
+			    ay1 > top && ay0 < bot)
+				die();
+			continue;
+		}
 		if (m->dead || ax1 <= x0 || ax0 >= x1 || ay1 <= y0 || ay0 >= y1)
 			continue;
 		if (dash_t) {			/* (slid into: knocked out) */
@@ -1948,6 +2072,35 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 		struct mob *m = &mob[i];
 		int f, base = m->kind == M_BLOB ? 320 : m->kind == M_BEETLE ? 360 : m->kind == M_DRONE ? 380 : 383;
 
+		if (m->kind == M_FLAME) {	/* (its column, one box to put right after) */
+			int st = flame_state(m), fx = PX(m->x), fy = PX(m->y), d = m->dir, fl = (m->t >> 2) & 1;
+			int n0 = nold[k], j, down = d > 0 ? 5 : 0;
+
+			if (st == 1)
+				sprite(p, fx, fy + d * 16, FIRE_T + down + 4, 0);
+			else if (st == 2) {
+				int len = flame_len(m);
+
+				for (j = 1; j <= len; j++)	/* (each tile the other frame
+								 * to its neighbor's: rippling) */
+					sprite(p, fx, fy + d * 16 * j,
+					       FIRE_T + down + (j == len ? 2 : 0) + ((fl + j) & 1), 0);
+			}
+			if (nold[k] > n0 + 1 && !pfull[k]) {
+				struct box *o = &olds[k][n0];
+
+				for (j = n0 + 1; j < nold[k]; j++) {
+					struct box *q = &olds[k][j];
+
+					o->x0 = q->x0 < o->x0 ? q->x0 : o->x0;
+					o->x1 = q->x1 > o->x1 ? q->x1 : o->x1;
+					o->y0 = q->y0 < o->y0 ? q->y0 : o->y0;
+					o->y1 = q->y1 > o->y1 ? q->y1 : o->y1;
+				}
+				nold[k] = n0 + 1;
+			}
+			continue;
+		}
 		if (m->dead < 0)
 			continue;
 		f = m->dead ? (m->kind <= M_BEETLE ? base + 4 : base) :
@@ -2176,6 +2329,13 @@ static int test_level(void)
 		l--;
 		close(fd);
 	}
+	if ((fd = open("/tmp/agx", O_RDONLY)) >= 0) {
+		memset(nb, 0, sizeof(nb));
+		if (read(fd, nb, 3) > 0)
+			for (q = nb, test_x = 0; *q >= '0' && *q <= '9'; q++)
+				test_x = test_x * 10 + *q - '0';
+		close(fd);
+	}
 	return l >= 0 && l < NLEVEL ? l : 0;
 }
 
@@ -2189,7 +2349,7 @@ int main(void)
 	if (nug_init() < 0 || !rings_get() || !(g = zalloc(VROWS * sizeof(*g))) ||
 	    !(lvm = zalloc(VROWS * sizeof(*lvm))))
 		return 1;
-	nug_about("Super Action Guy\nA platformer: fifteen levels, keys and a door.\nThe art: Kenney's 1-Bit Platformer Pack (kenney.nl, CC0).\nPart of Nugget Linux.");
+	nug_about("Super Action Guy\nA platformer: twenty levels, keys and a door.\nThe art: Kenney's 1-Bit Platformer Pack (kenney.nl, CC0).\nPart of Nugget Linux.");
 	nug_help("Super Action Guy",
 		 "Super Action Guy\n"
 		 "Get every key in the level and the door opens:\n"
@@ -2227,7 +2387,7 @@ int main(void)
 	{
 		const char *q;
 
-		for (q = "#BxMRIKC{}"; *q; q++)
+		for (q = "#BxMRIKC{}XZJL"; *q; q++)
 			solid_of[(int)*q] = 1;
 		anim_of['o'] = 1;
 		anim_of['{'] = anim_of['}'] = 4;
@@ -2341,6 +2501,7 @@ int main(void)
 				for (i = 0; i < nmob; i++)
 					mob[i].ox = mob[i].x, mob[i].oy = mob[i].y;
 				guy_step();
+				crumbs_step();
 				coins_turn();
 				for (i = 0; i < nmob; i++)	/* (those near the view: the rest wait) */
 					if (PX(mob[i].x) * 2 > camx - 512 && PX(mob[i].x) * 2 < camx + 1024)
@@ -2357,7 +2518,7 @@ int main(void)
 				int o = over;
 
 				over = 0;
-				if (!menu(0, o == 2 ? "All fifteen done. Super!" : "Game over."))
+				if (!menu(0, o == 2 ? "All twenty done. Super!" : "Game over."))
 					return 0;
 				lives = 3;
 				start_level(0);

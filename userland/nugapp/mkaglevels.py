@@ -1,36 +1,46 @@
 #!/usr/bin/env python3
-"""Super Action Guy's levels (actionguy.c's aglevels.h), built from pieces placed by
-column and row (20 rows; the ground's top row 17 unless said), so no row's
-spaces are counted by hand. A level is as wide as its last piece, rounded
-up to 16 columns (the camera's step is half the screen: 16).
+"""Super Action Guy's levels (actionguy.c's aglevels.h): twenty, made for
+running, jumping and flying (his ears: 3 flaps a time off the ground), put
+together from pieces left to right, the ground's height carried from one
+to the next (its top row gy; rows to 19 below it). A level is as wide as
+its pieces, rounded up to 16 columns (the camera's step: half the screen).
 
 Characters (actionguy.c's):
   the ground: # grass, B stone, M the factory's metal, R the castle's
   stones, I steel, K brick, C the caves' cobbles, x crate; { } conveyors
-  (carrying him left, right)
+  (carrying him left, right); X a block that falls, 2 s after he's on it
+  (back 5 s later)
   = a platform you jump up through (its look the level's theme's), H ladder,
   ^ spikes, V spikes hanging (from above)
   o coin, k key (all of them open the door), h heart (a life), D the door,
   P where he starts
-  foes: w blob, b beetle (walk), f drone (flies to and fro), v bat (up and
-  down)
-  only to look at: " grass, , flowers, m mushroom, > sign, ! sign, c cloud,
-  u bush, t tree, g tall grass, z dead tree, y sprout, l fence, q torch,
-  r gravestone, j chain, i pillar, e (caves') mushroom, p plant, a rock,
-  n vent
+  foes: w blob, b beetle (walk; stomp them), f drone (to and fro, 4 tiles
+  either way; not to be stomped), F drone (8 either way), v bat (up and
+  down 1.5 tiles), U bat (4 up and down, slower)
+  flamethrowers: J in a floor, burning up; L in a ceiling, burning down
+  (to what's solid, 5 tiles at most; two facing, half the way each, in
+  turn): on 1.2 s of every 3.2, a spark first; along a row, a beat apart
+  signs: A something up there, Q something down there (off the screen),
+  > the way on, ! look out
+  only to look at: " grass, , flowers, m mushroom, c cloud, g tall grass,
+  z dead tree, y sprout, l fence, q torch, r gravestone, j chain,
+  i pillar, e (caves') mushroom, p plant, a rock, n vent
 
-Each level has a theme (THEMES): its ground, its towers', its platforms'
-look, and what's scattered to look at (decorate). The levels are put
-together from pieces (s_...); every level, each key and the door, is
-checked reachable from the start (check), or no aglevels.h.
+Each level is checked (check, with agsim.py: his moves as the game steps
+them, flaps and all, at walking speed): the door and every key reachable
+from the start, or no aglevels.h. Coins go where only flying gets him too
+(hide).
 
   mkaglevels.py > aglevels.h"""
 
 import random
 import sys
 
+import agsim
+
 ROWS = 20
 LEVELS = []
+SOLIDS = agsim.SOLIDS
 
 # the themes: (their number in actionguy.c: the platforms' look), ground,
 # towers, what grows on the ground, what's in the sky, what hangs
@@ -53,6 +63,7 @@ class L:
         LEVELS.append(self)
 
     def put(self, x, y, c):
+        assert 1 <= y < ROWS and 0 <= x < self.w, (self.name, 'put', x, y, c)
         self.g[y][x] = c
         return self
 
@@ -75,9 +86,12 @@ class L:
             self.coins(x0 + 1, x1 - 1, y - 1)
         return self
 
-    def coins(self, x0, x1, y):
-        for x in range(x0, x1 + 1, 2):
-            self.g[y][x] = 'o'
+    def coins(self, x0, x1, y, step=2):
+        if y < 1:
+            return self
+        for x in range(x0, x1 + 1, step):
+            if self.g[y][x] == ' ':
+                self.g[y][x] = 'o'
         return self
 
     def ladder(self, x, y0, y1):
@@ -89,7 +103,273 @@ class L:
         return [''.join(r) for r in self.g]
 
 
-SOLIDS = set('#BxMRIKC{}')
+# ---- a level, built: pieces left to right, the ground's height carried ----
+
+class B:
+    def __init__(self, name, theme, gy=17, roof=None, seed=1):
+        self.lv = L(name, 256, theme)
+        self.t = self.lv.t
+        self.gy, self.roof, self.seed = gy, roof, seed
+        self.lv.ground(0, 5, gy).put(1, gy - 1, 'P')
+        self.x = 6
+
+    # (the ground at gy from x0 to x1)
+    def gr(self, x0, x1, top=None):
+        self.lv.ground(x0, x1, self.gy if top is None else top)
+
+    def flat(self, w=8, foes='', coins=True):
+        """level ground; walkers on it, fliers over it"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + w - 1)
+        if coins and w >= 6:
+            lv.coins(x + 2, x + w - 3, gy - 1, 3)
+        for i, f in enumerate(foes):
+            fx = x + (i + 1) * w // (len(foes) + 1)
+            lv.put(fx, gy - 1 if f in 'wb' else gy - 4, f)
+        self.x += w
+        return self
+
+    def gap(self, w=4, foe='', key=False, item=None):
+        """a pit, w wide (5 or more: flying), ground 3 wide beyond; a flier
+        in it (f, F a drone across it, U a bat rising out of it), a key or
+        a heart over its middle"""
+        x, gy, lv = self.x, self.gy, self.lv
+        lv.coins(x + 1, x + w - 2, gy - (3 if w <= 4 else 5))
+        for i, f in enumerate(foe):
+            fx = x + (i + 1) * w // (len(foe) + 1)
+            lv.put(fx, gy if f == 'U' else gy - (3 if w <= 6 else 5), f)
+        if key or item:
+            lv.put(x + w // 2, gy - 6, 'k' if key else item)
+        self.x += w
+        self.gr(self.x, self.x + 2)
+        self.x += 3
+        return self
+
+    def crumbles(self, w=6, foe='', key=False):
+        """a pit with blocks that fall across it: keep going"""
+        x, gy, lv = self.x, self.gy, self.lv
+        lv.block(x, gy, x + w - 1, gy, 'X')
+        lv.coins(x + 1, x + w - 2, gy - 1)
+        for i, f in enumerate(foe):
+            lv.put(x + (i + 1) * w // (len(foe) + 1), gy - 4, f)
+        if key:
+            lv.put(x + w // 2, gy - 3, 'k')
+        self.x += w
+        self.gr(self.x, self.x + 2)
+        self.x += 3
+        return self
+
+    def stairs(self, n=3, rise=2, foe='', key=False):
+        """blocks that fall, up a stair over a pit, to higher ground"""
+        x, gy, lv = self.x, self.gy, self.lv
+        n = max(1, min(n, (gy - 10) // rise))  # (the ground kept to row 10 or lower)
+        for i in range(n):
+            lv.block(x + 1 + 3 * i, gy - rise * (i + 1), x + 2 + 3 * i, gy - rise * (i + 1), 'X')
+            lv.put(x + 1 + 3 * i, gy - rise * (i + 1) - 1, 'o')
+        if foe:
+            lv.put(x + 3 * n // 2, gy - rise * n - 3, foe)
+        self.gy = gy - rise * n
+        if key:
+            lv.put(x + 3 * n + 2, self.gy - 3, 'k')
+        self.x = x + 3 * n + 1
+        self.gr(self.x, self.x + 3)
+        self.x += 4
+        return self
+
+    def wall(self, h=5, w=3, item=None, foe=''):
+        """a wall to get over (a jump to 3; past that, flying), coins on it"""
+        x, gy, lv = self.x, self.gy, self.lv
+        h = min(h, gy - 5)
+        self.gr(x, x + w + 4)
+        lv.block(x + 2, gy - h, x + 1 + w, gy - 1)
+        lv.coins(x + 2, x + 1 + w, gy - h - 1, 1)
+        if item:
+            lv.put(x + 2 + w // 2, gy - h - 1, item)
+        for f in foe:
+            lv.put(x + 2 + w // 2, max(1, gy - h - 4), f)
+        self.x += w + 5
+        return self
+
+    def cliff(self, h=4, ledge=False, foe='', item=None):
+        """the ground up h (past 3, flying; a ledge half way, if asked)"""
+        x, gy, lv = self.x, self.gy, self.lv
+        h = max(1, min(h, gy - 10))
+        self.gr(x, x + 2)
+        if ledge:
+            lv.plat(x, x + 2, gy - h // 2 - 1, coins=False)
+        for i, f in enumerate(foe):
+            lv.put(x + 1, gy - 2 - 3 * i, f)
+        self.gy = gy - h
+        self.x = x + 3
+        self.gr(self.x, self.x + 3)
+        if item:
+            lv.put(self.x + 2, self.gy - 1, item)
+        self.x += 4
+        return self
+
+    def drop(self, h=3):
+        """the ground down h"""
+        x = self.x
+        self.gr(x, x + 2)
+        self.gy += h
+        self.gr(x + 3, x + 5)
+        self.x += 6
+        return self
+
+    def ladder(self, h=6, item=None):
+        """a tower with a ladder up its side, coins on top"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + 10)
+        lv.block(x + 3, gy - h, x + 7, gy - 1).ladder(x + 2, gy - h, gy - 1)
+        lv.coins(x + 4, x + 7, gy - h - 1, 1)
+        if item:
+            lv.put(x + 7, gy - h - 1, item)
+        self.x += 11
+        return self
+
+    def high(self, h=8, item=None, foe=''):
+        """a ledge h up over the ground -- out of sight from it, an up sign
+        under it -- coins on it, and maybe more"""
+        x, gy, lv = self.x, self.gy, self.lv
+        h = min(h, gy - 3)                      # (the room there is above)
+        self.gr(x, x + 9)
+        ly = gy - h
+        lv.block(x + 4, ly, x + 6, ly, self.t['block'] if self.t['ground'] == '#' else self.t['ground'])
+        lv.coins(x + 4, x + 6, ly - 1, 1)
+        if item:
+            lv.put(x + 5, ly - 1, item)
+        lv.put(x + 2, gy - 1, 'A')
+        for f in foe:
+            lv.put(x + 8, gy - 4, f)
+        self.x += 10
+        return self
+
+    def low(self, item=None, foe=''):
+        """a room under the ground, down a hole -- a down sign by it --
+        coins in it, and maybe more; back up the hole, flying"""
+        x, gy, lv = self.x, self.gy, self.lv
+        assert gy <= 14, (lv.name, 'low: the ground too low for a room under it')
+        self.gr(x, x + 12)
+        for y in range(gy, ROWS - 1):          # (the hole and the room: cleared)
+            for xx in range(x + 3, x + 5):
+                lv.g[y][xx] = ' '
+        for y in range(gy + 2, ROWS - 1):
+            for xx in range(x + 3, x + 12):
+                lv.g[y][xx] = ' '
+        lv.coins(x + 6, x + 11, ROWS - 2, 1)
+        if item:
+            lv.put(x + 10, ROWS - 2, item)
+        for f in foe:
+            lv.put(x + 8, ROWS - 2 if f in 'wb' else ROWS - 4, f)
+        lv.put(x + 1, gy - 1, 'Q')
+        self.x += 13
+        return self
+
+    def islands(self, n=3, w=6, dys=(0, -2, 1, -1, 2), foe='', key=False):
+        """islands 3 wide over a pit, w apart, up and down"""
+        x, gy, lv = self.x, self.gy, self.lv
+        ix = x
+        for i in range(n):
+            ix = x + w + (w + 3) * i
+            y = gy + dys[i % len(dys)]
+            lv.block(ix, y, ix + 2, y, self.t['block'] if self.t['ground'] == '#' else self.t['ground'])
+            lv.put(ix + 1, y - 1, 'o')
+            if i < len(foe):
+                f = foe[i]
+                lv.put(ix - w // 2, gy if f == 'U' else gy - 4, f)
+            if key and i == n - 1:
+                lv.put(ix + 1, y - 4, 'k')
+        self.x = ix + 3 + w
+        self.gr(self.x, self.x + 2)
+        self.x += 3
+        return self
+
+    def spikes(self, w=8, foe=''):
+        """spikes on the ground, platforms over them"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + w + 3)
+        lv.block(x + 2, gy - 1, x + w + 1, gy - 1, '^')
+        for px in range(x + 2, x + w + 1, 4):
+            lv.plat(px, px + 1, gy - 3, coins=False).put(px, gy - 4, 'o')
+        for i, f in enumerate(foe):
+            lv.put(x + 4 + 4 * i, gy - 6, f)
+        self.x += w + 4
+        return self
+
+    def belt(self, w=8, d='{', foe=''):
+        """a conveyor over spikes, carrying him back (or on)"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + w + 5)
+        lv.block(x + 3, gy - 1, x + 2 + w, gy - 1, '^')
+        lv.block(x + 3, gy - 3, x + 2 + w, gy - 3, d).coins(x + 4, x + 1 + w, gy - 4)
+        for f in foe:
+            lv.put(x + 3 + w // 2, gy - 7, f)
+        self.x += w + 6
+        return self
+
+    def icicles(self, w=10, foe=''):
+        """a low roof, spikes hanging from it: walk (or slide) under"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + w + 3)
+        lv.block(x + 2, gy - 6, x + w + 1, gy - 4)
+        for i in range(x + 3, x + w + 1, 2):
+            lv.put(i, gy - 3, 'V')
+        lv.coins(x + 3, x + w, gy - 1)
+        for f in foe:
+            lv.put(x + 2 + w // 2, gy - 1, f)
+        self.x += w + 4
+        return self
+
+    def trench(self, w=6, foe=''):
+        """a trench, three down, flamethrowers along its floor burning up
+        past its top: over it, between them"""
+        x, gy, lv = self.x, self.gy, self.lv
+        fl = min(gy + 3, ROWS - 1)             # (as deep as the level goes)
+        self.gr(x, x + 1)
+        self.gr(x + 2, x + 1 + w, fl)
+        for i in range(0, w, 2):
+            lv.put(x + 2 + i, fl, 'J')
+        lv.coins(x + 3, x + w, gy - 4)
+        for f in foe:
+            lv.put(x + 2 + w // 2, gy - 6, f)
+        self.gr(x + 2 + w, x + 4 + w)
+        self.x += w + 5
+        return self
+
+    def gate(self, w=7):
+        """a way under a wall that goes to the top: flamethrowers in its
+        roof and its floor, burning in turn -- under the ones from above,
+        over (flying) the ones from below"""
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + w + 3)
+        lv.block(x + 2, 1, x + 1 + w, gy - 6)
+        for i in range(1, w, 3):
+            lv.put(x + 2 + i, gy - 6, 'L').put(x + 2 + i, gy, 'J')
+        lv.coins(x + 3, x + w, gy - 4, 3)
+        self.x += w + 4
+        return self
+
+    def heart(self):
+        x, gy, lv = self.x, self.gy, self.lv
+        self.gr(x, x + 5)
+        lv.plat(x + 1, x + 4, gy - 3, coins=False).put(x + 2, gy - 4, 'h')
+        self.x += 6
+        return self
+
+    def done(self):
+        """the door at the end; the level cut to its width; a roof, what's
+        to look at, the coins only flying gets"""
+        lv, x, gy = self.lv, self.x, self.gy
+        w = (x + 9 + 15) // 16 * 16
+        assert w <= 256, (lv.name, w)
+        lv.w = w
+        lv.g = [r[:w] for r in lv.g]
+        self.gr(x, w - 1)
+        lv.put(w - 3, gy - 1, 'D').put(w - 6, gy - 1, '>')
+        if self.roof:
+            ceiling(lv, 0, w - 1, rows=self.roof[0], icicles=self.roof[1], seed=self.seed)
+        decorate(lv, self.seed)
+        return lv
 
 
 def decorate(lv, seed):
@@ -99,20 +379,18 @@ def decorate(lv, seed):
     g, t = lv.g, lv.t
     for x in range(lv.w):
         for y in range(1, ROWS - 1):
-            if g[y][x] == ' ' and g[y + 1][x] in SOLIDS and g[y + 1][x] not in '{}x' and \
-               g[y - 1][x] == ' ' and rnd.random() < 0.22:
+            if g[y][x] == ' ' and g[y + 1][x] in SOLIDS and g[y + 1][x] not in '{}xXZ' and \
+               g[y + 1][x] not in 'JL' and g[y - 1][x] == ' ' and rnd.random() < 0.22:
                 c = rnd.choice(t['deco'])
                 if c == 'i':           # (a pillar: up from the ground, 2 or 3)
                     h = rnd.choice((2, 3))
                     if all(g[y - k][x] == ' ' for k in range(h + 1)):
                         for k in range(h):
                             g[y - k][x] = 'i'
-                elif c == 'x':
-                    pass               # (crates aren't scattered: they're solid)
-                else:
+                elif c != 'x':         # (crates aren't scattered: they're solid)
                     g[y][x] = c
     if t['sky']:
-        for x in range(2, lv.w - 2, 1):
+        for x in range(2, lv.w - 2):
             y = rnd.randrange(1, 7)
             if rnd.random() < 0.08 and all(g[yy][xx] == ' ' for yy in range(y - 1, y + 3)
                                             for xx in range(x - 2, x + 3)):
@@ -127,491 +405,261 @@ def decorate(lv, seed):
                     g[k][x] = 'j'
 
 
-def perches(lv, n, seed):
-    """ledges up high over open ground -- above the view as he runs, out
-    of a jump's reach, a flap or two more: coins on each, for whoever
-    looks"""
-    rnd = random.Random(seed * 7 + 3)
-    g, placed, x = lv.g, 0, 8
-    while x < lv.w - 10 and placed < n:
-        y = rnd.choice((8, 9, 9, 10))       # (the ledge's row; ground's at 17)
-        if all(g[17][xx] in SOLIDS and g[16][xx] in ' o' for xx in range(x - 1, x + 4)) and \
-           all(g[yy][xx] in ' o' for yy in range(3, 16) for xx in range(x - 2, x + 5)):
-            lv.block(x, y, x + 2, y, lv.t['ground'])
-            lv.coins(x, x + 2, y - 1).put(x + 1, y - 1, 'o')
-            placed += 1
-            x += lv.w // (n + 1)
-        else:
-            x += 1
-
-
 def ceiling(lv, x0, x1, rows=2, icicles=0.0, seed=0):
     """a ceiling, rows thick (the cave's, the castle's): spikes hanging
     from it here and there, over nothing he'd stand under to jump"""
     rnd = random.Random(seed)
     for y in range(rows):
         for x in range(x0, x1 + 1):
-            lv.g[y][x] = lv.t['ground'] if lv.t['ground'] != '#' else 'B'
+            if lv.g[y][x] == ' ':
+                lv.g[y][x] = lv.t['ground'] if lv.t['ground'] != '#' else 'B'
     for x in range(x0, x1 + 1):
         if rnd.random() < icicles and lv.g[rows][x] == ' ' and \
            all(lv.g[y][x] == ' ' for y in range(rows, 14)):
             lv.g[rows][x] = 'V'
 
 
-# ---- pieces: each a stretch of the level (its own ground); returns its width ----
+# ---- the levels: flying from the first, harder as they go ----
 
-def s_flat(lv, x, w=8, foe=None):
-    lv.ground(x, x + w - 1).coins(x + 2, x + w - 3, 16)
-    if foe:
-        lv.put(x + w // 2, 16, foe)
-    return w
-
-
-def s_gap(lv, x, gap=3, foe=None):
-    lv.ground(x, x + 3).ground(x + 4 + gap, x + 7 + gap).coins(x + 4, x + 3 + gap, 14)
-    if foe:
-        lv.put(x + 6 + gap, 16, foe)
-    return 8 + gap
+def lv1():      # running, a jump, then the ears: a wall, a wide pit
+    b = B("First Flight", 'meadow', seed=101)
+    b.flat(10, 'w').gap(3).flat(6).wall(5, item='k').flat(8, 'w').gap(7, 'f')
+    b.flat(6).high(7).flat(8, 'b').gap(8).flat(6, 'w')
+    return b.done()
 
 
-def s_plats(lv, x, key=False, foe=None):
-    lv.ground(x, x + 13).plat(x + 2, x + 6, 14).plat(x + 7, x + 11, 11)
-    if key:
-        lv.put(x + 9, 9, 'k')
-    if foe:
-        lv.put(x + 12, 16, foe)
-    return 14
+def lv2():      # blocks that fall
+    b = B("Crumble Lane", 'meadow', seed=102)
+    b.flat(8, 'w').crumbles(5).flat(6, 'b').gap(6, 'f').crumbles(8, 'f')
+    b.flat(6).stairs(3).flat(6, 'w').high(8, item='k').drop(6).flat(6)
+    b.gap(9, 'F').flat(8, 'wb').heart().crumbles(10, 'f').flat(6, 'w')
+    return b.done()
 
 
-def s_tower(lv, x, h=6, key=False, foe=None):
-    lv.ground(x, x + 11).block(x + 3, 17 - h, x + 8, 16).ladder(x + 2, 17 - h, 16)
-    lv.coins(x + 4, x + 7, 16 - h)
-    if key:
-        lv.put(x + 8, 16 - h, 'k')
-    if foe:
-        lv.put(x + 10, 16, foe)
-    return 12
+def lv3():      # under the hill: the key's down a hole
+    b = B("Under the Hill", 'meadow', gy=13, seed=103)
+    b.flat(8, 'w').gap(4).flat(6, 'b').low(item='k').flat(8, 'wf').wall(4)
+    b.flat(6).gap(8, 'F').flat(6, 'b').high(8, item='h').crumbles(6)
+    b.flat(8, 'ww').low().flat(6, 'b')
+    return b.done()
 
 
-def s_spikes(lv, x, w=6, foe=None):
-    lv.ground(x, x + w + 5).block(x + 3, 16, x + 2 + w, 16, '^').plat(x + 3, x + 2 + w, 14)
-    if foe:
-        lv.put(x + 4 + w // 2, 10, foe)
-    return w + 6
+def lv4():      # out over the clouds
+    b = B("Drone Sky", 'sky', gy=15, seed=104)
+    b.flat(6).islands(3, 5, foe='ff').flat(4).gap(9, 'F', key=True).flat(6, 'w')
+    b.islands(4, 6, dys=(0, -3, -1, 1), foe='fUf').flat(6, 'b').high(9, item='h')
+    b.gap(10, 'FU').flat(4).crumbles(7, 'f').flat(6, 'w')
+    return b.done()
 
 
-def s_bridge(lv, x, n=2, foe=None):
-    lv.ground(x, x + 3)
-    for i in range(n):
-        lv.plat(x + 6 + 6 * i, x + 8 + 6 * i, 15 if i % 2 == 0 else 14)
-    e = x + 6 + 6 * n
-    lv.ground(e, e + 3)
-    if foe:
-        lv.put(x + 7 + 3 * n, 11, foe)
-    return 6 + 6 * n + 4
+def lv5():      # the caves: bats, holes, hanging spikes
+    b = B("Bat Hollow", 'cave', gy=14, roof=(2, 0.2), seed=105)
+    b.flat(8, 'b').icicles(8).flat(4).low(item='k', foe='v').flat(6, 'w')
+    b.cliff(5, foe='vv').flat(6, 'b').gap(7, 'U').drop(3).crumbles(6)
+    b.flat(6, 'w').trench(5).flat(4).islands(3, 5, foe='UvU').flat(8, 'bw')
+    return b.done()
 
 
-def s_climb(lv, x, key=False, foe=None):
-    # (steps up -- springs once -- a jump each, or a flap or two)
-    lv.ground(x, x + 13).plat(x + 1, x + 4, 14).plat(x + 5, x + 10, 11)
-    if key:
-        lv.put(x + 8, 10, 'k')
-    if foe:
-        lv.put(x + 11, 16, foe)
-    return 14
+def lv6():      # deeper: falling stairs, a key under, a key over
+    b = B("Echo Caverns", 'cave', gy=14, roof=(1, 0.15), seed=106)
+    b.flat(6, 'w').stairs(2, rise=2, foe='v').flat(6, 'b').drop(4).flat(4)
+    b.gap(8, 'U', key=True).flat(6, 'w').low(item='h', foe='b').flat(4)
+    b.islands(4, 5, dys=(0, 1, -2, 0), foe='vUvU').flat(6).gate(7).flat(4).icicles(10, 'w')
+    b.flat(4).crumbles(8, 'v').flat(6, 'bb')
+    return b.done()
 
 
-def s_crates(lv, x, foe=None):
-    lv.ground(x, x + 11)
-    for i in range(3):
-        lv.block(x + 3 + i, 16 - i, x + 3 + i, 16, 'x')
-    lv.block(x + 6, 14, x + 7, 16, 'x').coins(x + 5, x + 7, 13)
-    if foe:
-        lv.put(x + 10, 16, foe)
-    return 12
+def lv7():      # long ways over: wide drones
+    b = B("Windy Gaps", 'meadow', seed=107)
+    b.flat(8, 'w').gap(10, 'F').flat(6, 'b').stairs(3, foe='f').flat(4)
+    b.high(6, item='k').drop(6).flat(4, 'w').gap(11, 'FF').flat(6)
+    b.wall(7, foe='f').flat(6, 'ww').crumbles(9, 'F').flat(6, 'b').heart()
+    b.gap(8, 'Ff').flat(8, 'wb')
+    return b.done()
 
 
-def s_cave(lv, x, w=12, foe=None):
-    lv.ground(x, x + w - 1).block(x + 1, 10, x + w - 2, 12).coins(x + 2, x + w - 3, 16)
-    if foe:
-        lv.put(x + w // 2, 16, foe)
-    return w
+def lv8():      # a keep: ladders and walls, a moat of spikes
+    b = B("The Old Keep", 'castle', seed=108)
+    b.flat(8, 'w').ladder(6, item='k').flat(6, 'b').spikes(8, 'vv').flat(4)
+    b.wall(8, foe='v').flat(6, 'w').cliff(4, ledge=True).flat(6, 'bb')
+    b.gap(7, 'U').flat(4).high(9, item='h').drop(4).flat(6, 'w').ladder(7, item='k')
+    b.flat(8, 'wb')
+    return b.done()
 
 
-def s_shaft(lv, x, key=False, foe=None):
-    lv.ground(x, x + 10).block(x + 4, 7, x + 6, 16).ladder(x + 3, 7, 16).coins(x + 4, x + 6, 6)
-    if key:
-        lv.put(x + 5, 5, 'k')
-    if foe:
-        lv.put(x + 9, 12, foe)
-    return 11
+def lv9():      # its walls: up the battlements, over the drops
+    b = B("Battlements", 'castle', seed=109, roof=(1, 0.1))
+    b.flat(6, 'w').cliff(6, ledge=True, foe='v').flat(6, 'b').crumbles(7, 'f')
+    b.flat(4).gap(9, 'FU', key=True).flat(6, 'w').drop(6).spikes(10, 'vvf')
+    b.flat(6, 'b').cliff(5, foe='vv').flat(6, 'ww').stairs(2, rise=2)
+    b.flat(6, 'b').drop(5).flat(8, 'wb')
+    return b.done()
 
 
-def s_heart(lv, x):
-    lv.ground(x, x + 5).plat(x + 1, x + 4, 14, coins=False).put(x + 2, 13, 'h')
-    return 6
+def lv10():     # under the keep: rooms down holes
+    b = B("Dungeon Deep", 'castle', gy=12, roof=(1, 0.2), seed=110)
+    b.flat(8, 'w').low(item='k', foe='w').flat(6, 'b').icicles(8, 'b')
+    b.flat(4).gap(8, 'U').flat(6, 'w').trench(7).flat(4).low(item='k', foe='v').flat(4)
+    b.crumbles(8, 'v').flat(6, 'bw').gate(7).flat(4).low(item='h').flat(6, 'w')
+    return b.done()
 
 
-def s_steps(lv, x, n=4, key=False, foe=None):
-    """up, a step a tile, a top across, and down again"""
-    lv.ground(x, x + 2 * n + 5)
-    for i in range(n):
-        lv.block(x + 2 + i, 16 - i, x + 2 + i, 16)
-        lv.block(x + 2 * n + 3 - i, 16 - i, x + 2 * n + 3 - i, 16)
-    lv.block(x + n + 2, 17 - n, x + n + 3, 16).coins(x + n + 2, x + n + 3, 16 - n)
-    if key:
-        lv.put(x + n + 3, 15 - n, 'k')
-    if foe:
-        lv.put(x + n + 2, 12 - n, foe)
-    return 2 * n + 6
+def lv11():     # the factory: belts, falling blocks, drones
+    b = B("Gear Works", 'factory', roof=(1, 0.0), seed=111)
+    b.flat(8, 'w').belt(7, foe='f').flat(4).trench(5).flat(4).crumbles(6, 'f').flat(6, 'b')
+    b.belt(8, '}', 'f').flat(6, 'w').high(8, item='k').gap(9, 'F').flat(6, 'bb')
+    b.stairs(3, foe='f').flat(6, 'w').drop(6).gate(7).flat(4).belt(9, foe='F').flat(6, 'wb').heart()
+    return b.done()
 
 
-def s_valley(lv, x, w=8, foe=None):
-    """down two, along, up two"""
-    lv.ground(x, x + 2).ground(x + 3, x + 3, top=18).ground(x + 4, x + 3 + w, top=19)
-    lv.ground(x + 4 + w, x + 4 + w, top=18).ground(x + 5 + w, x + 7 + w)
-    lv.coins(x + 5, x + 2 + w, 18)
-    if foe:
-        lv.put(x + 4 + w // 2, 18, foe)
-    return w + 8
+def lv12():     # up the chimneys
+    b = B("Smokestacks", 'factory', roof=(1, 0.0), seed=112)
+    b.flat(6, 'w').cliff(6, ledge=True, foe='vv').flat(6, 'b').wall(5, foe='f')
+    b.flat(4).gap(10, 'FF', key=True).flat(6, 'w').drop(6).trench(7, 'f').flat(4)
+    b.cliff(7, ledge=True, foe='vvv').flat(6, 'bw').high(8, item='k').flat(4)
+    b.drop(7).gate(10).flat(4).belt(8, '}', 'f').flat(8, 'wb')
+    return b.done()
 
 
-def s_columns(lv, x, n=4, foe=None, key=False):
-    """columns over a pit, each higher, then lower: hop across"""
-    lv.ground(x, x + 2)
-    hs = [14, 12, 10, 12, 14, 13][:n]
-    for i, top in enumerate(hs):
-        cx = x + 5 + 4 * i
-        lv.block(cx, top, cx + 1, ROWS - 1)
-        lv.put(cx, top - 1, 'o')
-        if key and i == n // 2:
-            lv.put(cx + 1, top - 3, 'k')
-    e = x + 5 + 4 * n + 1
-    lv.ground(e, e + 2)
-    if foe:
-        lv.put(x + 5 + 4 * (n // 2) + 2, 8, foe)
-    return e + 3 - x
+def lv13():     # the line: belts over spikes, bats rising
+    b = B("Assembly Line", 'factory', gy=15, roof=(1, 0.0), seed=113)
+    b.flat(6, 'b').belt(9, foe='f').flat(4).trench(7).flat(4).islands(3, 6, foe='UfU').flat(6, 'w')
+    b.spikes(10, 'vfv').flat(6, 'bb').crumbles(8, 'F', key=True).flat(4)
+    b.belt(10, '}', 'F').flat(6, 'w').heart().gate(10).flat(4).gap(9, 'UU').flat(8, 'wb')
+    return b.done()
 
 
-def s_float(lv, x, n=3, foe=None, key=False):
-    """islands in the air over a pit: 3 wide, up and down"""
-    lv.ground(x, x + 2)
-    ys = [15, 13, 14, 12, 15][:n]
-    for i, y in enumerate(ys):
-        ix = x + 5 + 6 * i
-        lv.block(ix, y, ix + 2, y, lv.t['ground'] if lv.t['ground'] != 'C' else 'C')
-        lv.coins(ix + 1, ix + 1, y - 1)
-        if key and i == n - 1:
-            lv.put(ix + 2, y - 2, 'k')
-    e = x + 5 + 6 * n
-    lv.ground(e, e + 2)
-    if foe:
-        lv.put(x + 3 + 3 * n, 9, foe)
-    return e + 3 - x
+def lv14():     # high up: islands far apart
+    b = B("Cloud Nine", 'sky', gy=14, seed=114)
+    b.flat(6).islands(3, 8, foe='FUF').flat(4, 'w').high(9, item='k')
+    b.crumbles(10, 'F').flat(6, 'b').islands(4, 7, dys=(0, -2, 1, -1), foe='fUfU', key=True)
+    b.flat(6, 'w').gap(11, 'FF').flat(8, 'wb')
+    return b.done()
 
 
-def s_belt(lv, x, w=8, d='{', foe=None):
-    """a conveyor over spikes, carrying him back (or on)"""
-    lv.ground(x, x + w + 5).block(x + 3, 16, x + 2 + w, 16, '^')
-    lv.block(x + 3, 14, x + 2 + w, 14, d).coins(x + 4, x + 1 + w, 13)
-    if foe:
-        lv.put(x + 3 + w // 2, 10, foe)
-    return w + 6
+def lv15():     # the sky's fortress: walls in the clouds
+    b = B("Sky Fortress", 'sky', seed=115)
+    b.flat(6, 'w').wall(8, foe='f').flat(4).gap(9, 'UU').flat(6, 'b')
+    b.cliff(6, ledge=True, foe='vv').flat(6, 'w').crumbles(9, 'F', key=True).flat(4)
+    b.wall(7, item='k', foe='f').drop(6).flat(6, 'bb').islands(3, 7, foe='UFU')
+    b.flat(6, 'w').heart().gap(10, 'FU').flat(8, 'wb')
+    return b.done()
 
 
-def s_belts(lv, x, key=False, foe=None):
-    """conveyors up a stair, each the other way"""
-    lv.ground(x, x + 19)
-    lv.block(x + 2, 16, x + 6, 16, '}').block(x + 8, 14, x + 12, 14, '{').block(x + 14, 12, x + 18, 12, '}')
-    lv.coins(x + 9, x + 11, 13).coins(x + 15, x + 17, 11)
-    if key:
-        lv.put(x + 18, 10, 'k')
-    if foe:
-        lv.put(x + 10, 16, foe)
-    return 20
+def lv16():     # nothing stays put
+    b = B("Crumble Canyon", 'meadow', gy=15, seed=116)
+    b.flat(6, 'w').crumbles(10, 'f').flat(4).stairs(3, foe='f').flat(4, 'b')
+    b.crumbles(11, 'F', key=True).flat(4).drop(4).flat(4).stairs(2, rise=3)
+    b.flat(6, 'w').low(item='h', foe='w').flat(4).crumbles(9, 'fU').flat(6, 'bw')
+    b.gap(10, 'F').flat(8, 'wb')
+    return b.done()
 
 
-def s_icicles(lv, x, w=10, foe=None):
-    """a low roof, spikes hanging from it: no jumping -- slide by"""
-    lv.ground(x, x + w + 3).block(x + 2, 9, x + w + 1, 12)
-    for i in range(x + 3, x + w + 1, 2):
-        lv.put(i, 13, 'V')
-    lv.coins(x + 3, x + w, 16)
-    if foe:
-        lv.put(x + 2 + w // 2, 16, foe)
-    return w + 4
+def lv17():     # the deep hollows
+    b = B("Hollow Depths", 'cave', gy=12, roof=(1, 0.2), seed=117)
+    b.flat(6, 'b').low(item='k', foe='b').flat(4).gap(8, 'U').flat(6, 'w')
+    b.icicles(10, 'b').flat(4).trench(7).flat(4).low(item='k', foe='v').flat(4, 'w').crumbles(8, 'v')
+    b.flat(6, 'bb').islands(3, 6, foe='UvU').flat(6).gate(10).flat(4).low(item='h').flat(6, 'wb')
+    return b.done()
 
 
-def s_moat(lv, x, w=5, foe=None):
-    """a castle's moat: spikes in a pit, a bridge over"""
-    lv.ground(x, x + 2).ground(x + 3, x + 2 + w, top=19).block(x + 3, 18, x + 2 + w, 18, '^')
-    lv.ground(x + 3 + w, x + 5 + w).plat(x + 2, x + 3 + w, 16, coins=False).coins(x + 3, x + 2 + w, 15)
-    if foe:
-        lv.put(x + 3 + w // 2, 15, foe)
-    return w + 6
+def lv18():     # the factory's worst
+    b = B("Iron Gauntlet", 'factory', roof=(1, 0.0), seed=118)
+    b.flat(6, 'w').belt(9, foe='F').flat(4).cliff(6, ledge=True, foe='vv').flat(4, 'b')
+    b.crumbles(9, 'fU', key=True).flat(4).drop(6).trench(9, 'f').flat(4).spikes(12, 'vfvf').flat(6, 'ww')
+    b.stairs(3, foe='f').flat(4, 'b').gap(11, 'FF').flat(4).wall(6, item='k', foe='f')
+    b.drop(6).gate(10).flat(4).belt(10, '}', 'F').flat(6, 'bw').heart().flat(8, 'wb')
+    return b.done()
 
 
-def s_wall(lv, x, h=4, key=False, foe=None):
-    """a wall to climb (a ladder its near side), a drop the far"""
-    lv.ground(x, x + 9).block(x + 3, 17 - h, x + 5, 16).ladder(x + 2, 17 - h, 16)
-    lv.plat(x + 6, x + 8, 17 - h, coins=False).coins(x + 3, x + 5, 16 - h)
-    if key:
-        lv.put(x + 7, 16 - h, 'k')
-    if foe:
-        lv.put(x + 8, 16, foe)
-    return 10
+def lv19():     # the storm: the hardest flying
+    b = B("Storm Peaks", 'sky', gy=16, seed=119)
+    b.flat(6, 'w').gap(11, 'FU').flat(4).cliff(7, ledge=True, foe='vv').flat(4)
+    b.islands(4, 8, dys=(0, -1, 1, 0), foe='FUFU', key=True).flat(4, 'b')
+    b.crumbles(11, 'FU').flat(4).high(9, item='k').drop(4).flat(4)
+    b.gap(11, 'FF').flat(6, 'wb').heart().islands(3, 8, foe='UFU').flat(8, 'wb')
+    return b.done()
 
 
-def build(name, w, theme, pieces, roof=None, seed=1):
-    """the pieces in turn after a start; the room left spread between them
-    (flat stretches), the door at the end; a roof (rows, icicles) over it
-    all, and what's to look at"""
-    used = 4 + 8 + sum(widths(pieces, theme))
-    w = max(w, (used + 2 * len(pieces) + 15) // 16 * 16)   # (room: at least 2 between pieces)
-    if w > 256:
-        raise SystemExit('mkaglevels: %s: %d too long' % (name, w - 256))
-    lv = L(name, w, theme)
-    spare = w - used
-    lv.ground(0, 3).put(1, 16, 'P')
-    x, n = 4, len(pieces)
-    for i, (f, kw) in enumerate(pieces):
-        x += f(lv, x, **kw)
-        pad = spare // n + (1 if i < spare % n else 0)
-        if pad:
-            lv.ground(x, x + pad - 1)
-            if pad >= 5:
-                lv.coins(x + 1, x + pad - 2, 16)
-            x += pad
-    lv.ground(x, w - 1).put(w - 3, 16, 'D').put(w - 6, 16, '>')
-    perches(lv, 1 + w // 80, seed)
-    if roof:
-        ceiling(lv, 0, w - 1, rows=roof[0], icicles=roof[1], seed=seed)
-    decorate(lv, seed)
-    return lv
+def lv20():     # the last: a little of everything, three keys
+    b = B("The Last Door", 'castle', gy=14, roof=(1, 0.1), seed=120)
+    b.flat(6, 'w').low(item='k', foe='w').flat(4).cliff(5, foe='vv').flat(4, 'b')
+    b.crumbles(9, 'F').flat(4).gap(10, 'FU', key=True).flat(6, 'ww').drop(5)
+    b.spikes(10, 'vfv').flat(6, 'b').gate(7).flat(4).stairs(3, foe='f').flat(4).high(8, item='h')
+    b.gap(11, 'FF').flat(4).wall(7, item='k', foe='f').flat(8, 'wbw')
+    return b.done()
 
 
-def widths(pieces, theme):         # (each piece's, drawn in a scratch level to measure)
-    scratch = L.__new__(L)
-    scratch.w = 1024
-    scratch.t = THEMES[theme]
-    scratch.g = [[' '] * 1024 for _ in range(ROWS)]
-    return [f(scratch, 0, **kw) for f, kw in pieces]
-
-
-def hand(name, w, theme, f, roof=None, seed=1):
-    """a level drawn by hand (f), then a roof and what's to look at"""
-    lv = L(name, w, theme)
-    f(lv)
-    perches(lv, 1, seed)
-    if roof:
-        ceiling(lv, 0, w - 1, rows=roof[0], icicles=roof[1], seed=seed)
-    decorate(lv, seed)
-    return lv
-
-
-# ---- the levels ----
-
-K = {'key': True}
-
-# 1: running, jumping, a pit, a blob; one key
-hand("Green Meadow", 48, 'meadow', lambda lv: (
-    lv.ground(0, 15).ground(19, 47)
-    .plat(9, 15, 14).plat(30, 35, 14).plat(13, 19, 11).plat(29, 34, 11)
-    .plat(38, 42, 11, coins=False).plat(34, 39, 8)
-    .put(40, 10, 'k').put(1, 16, 'P').put(45, 16, 'D').put(25, 16, 'w').put(23, 16, '>')), seed=11)
-
-# 2: ladders, spikes; two keys
-hand("Ladder Hill", 64, 'meadow', lambda lv: (
-    lv.ground(0, 63)
-    .block(13, 12, 22, 16, '#').ladder(12, 12, 16)
-    .plat(14, 20, 9).plat(25, 29, 12, coins=False).put(27, 11, 'k')
-    .plat(31, 37, 10)
-    .put(39, 16, '^').put(40, 16, '^').coins(44, 48, 16)
-    .ladder(57, 3, 16).plat(52, 56, 3, coins=False).put(54, 2, 'k')
-    .put(1, 16, 'P').put(61, 16, 'D').put(27, 16, 'w').put(46, 16, 'b').put(51, 16, '>')), seed=12)
-
-# 3: in the clouds: islands, pits all the way, drones
-build("Sky Bridges", 80, 'sky', [
-    (s_float, {'n': 3}), (s_bridge, {'n': 2, 'foe': 'f'}), (s_float, {'n': 4, 'key': True, 'foe': 'f'}),
-    (s_flat, {'w': 6, 'foe': 'w'})], seed=13)
-
-# 4: the caves: cobbles, a roof, mushrooms; conveyors' first
-build("Mushroom Hollow", 112, 'cave', [
-    (s_valley, {'foe': 'w'}), (s_cave, {'foe': 'b'}), (s_steps, {'n': 3, 'key': True}),
-    (s_belt, {'w': 6, 'd': '}'}), (s_plats, {'key': True, 'foe': 'v'})], roof=(2, 0.25), seed=14)
-
-# 5: a castle: towers, a moat, torches; two keys
-build("Stone Keep", 128, 'castle', [
-    (s_moat, {}), (s_tower, {'h': 6, 'key': True, 'foe': 'w'}), (s_wall, {'h': 4, 'foe': 'b'}),
-    (s_moat, {'w': 6, 'foe': 'v'}), (s_steps, {'n': 4, 'key': True}), (s_heart, {})], seed=15)
-
-# 6: the factory: conveyors, crates, metal
-build("Conveyor Works", 144, 'factory', [
-    (s_crates, {'foe': 'w'}), (s_belt, {'w': 7}), (s_belts, {'key': True}),
-    (s_columns, {'n': 3}), (s_belt, {'w': 8, 'foe': 'f'}), (s_tower, {'h': 5, 'key': True, 'foe': 'b'})],
-    roof=(1, 0.0), seed=16)
-
-# 7: pits and bridges, out in the open
-build("Pit Patrol", 160, 'meadow', [
-    (s_bridge, {'n': 2}), (s_plats, {'key': True, 'foe': 'b'}), (s_valley, {'w': 6, 'foe': 'w'}),
-    (s_climb, K), (s_crates, {'foe': 'w'}), (s_bridge, {'n': 2, 'foe': 'f'}),
-    (s_columns, {'n': 4})], seed=17)
-
-# 8: deeper: hanging spikes, bats, a low roof to slide under
-build("Bat Caves", 176, 'cave', [
-    (s_cave, {'foe': 'b'}), (s_shaft, K), (s_icicles, {'w': 10, 'foe': 'w'}), (s_gap, {}),
-    (s_tower, {'h': 6, 'key': True, 'foe': 'v'}), (s_valley, {'w': 8, 'foe': 'b'}), (s_heart, {})],
-    roof=(2, 0.3), seed=18)
-
-# 9: steps over spikes
-build("Flutter Fields", 176, 'meadow', [
-    (s_climb, K), (s_spikes, {'w': 5}), (s_climb, {'foe': 'w'}), (s_gap, {'gap': 4, 'foe': 'b'}),
-    (s_climb, K), (s_spikes, {'w': 6, 'foe': 'f'}), (s_steps, {'n': 4, 'key': True}), (s_heart, {})],
-    seed=19)
-
-# 10: the castle's yard: graves, moats, walls
-build("Grave Keep", 192, 'castle', [
-    (s_moat, {'foe': 'v'}), (s_wall, {'h': 5, 'key': True, 'foe': 'b'}), (s_tower, {'h': 7, 'foe': 'v'}),
-    (s_moat, {'w': 7}), (s_icicles, {'w': 8, 'foe': 'b'}), (s_steps, {'n': 4, 'key': True, 'foe': 'v'}),
-    (s_moat, {'w': 6, 'foe': 'f'}), (s_wall, {'h': 6, 'key': True})], roof=(1, 0.15), seed=20)
-
-# 11: high in the clouds: islands and columns
-build("Cloud Hop", 208, 'sky', [
-    (s_float, {'n': 4, 'foe': 'f'}), (s_columns, {'n': 5, 'key': True}), (s_bridge, {'n': 3, 'foe': 'f'}),
-    (s_float, {'n': 5, 'key': True}), (s_climb, {'foe': 'w'}), (s_heart, {}),
-    (s_float, {'n': 4, 'key': True, 'foe': 'f'})], seed=21)
-
-# 12: the factory floor: belts each way, drones
-build("Factory Floor", 224, 'factory', [
-    (s_belts, {'key': True, 'foe': 'b'}), (s_belt, {'w': 8, 'foe': 'f'}), (s_crates, {'foe': 'w'}),
-    (s_icicles, {'w': 10, 'foe': 'b'}), (s_columns, {'n': 4, 'key': True}), (s_belt, {'w': 9, 'd': '}', 'foe': 'f'}),
-    (s_heart, {}), (s_belts, {'foe': 'w'}), (s_shaft, {'key': True, 'foe': 'f'})], roof=(1, 0.0), seed=22)
-
-# 13: the deep caves: everything the caves have
-build("Deep Caves", 240, 'cave', [
-    (s_icicles, {'w': 12, 'foe': 'w'}), (s_shaft, {'key': True, 'foe': 'v'}), (s_valley, {'w': 10, 'foe': 'b'}),
-    (s_float, {'n': 4, 'foe': 'v'}), (s_belt, {'w': 8}), (s_steps, {'n': 5, 'key': True, 'foe': 'v'}),
-    (s_heart, {}), (s_icicles, {'w': 10, 'foe': 'b'}), (s_columns, {'n': 5, 'key': True, 'foe': 'v'})],
-    roof=(2, 0.3), seed=23)
-
-# 14: the high road: towers and bridges in the sky
-build("High Road", 240, 'sky', [
-    (s_tower, {'h': 6, 'foe': 'v'}), (s_bridge, {'n': 3, 'foe': 'f'}), (s_shaft, K),
-    (s_spikes, {'w': 6, 'foe': 'v'}), (s_climb, {'key': True, 'foe': 'b'}), (s_float, {'n': 5, 'foe': 'f'}),
-    (s_tower, {'h': 8, 'key': True, 'foe': 'v'}), (s_columns, {'n': 6, 'foe': 'f'}), (s_heart, {}),
-    (s_spikes, {'w': 6, 'foe': 'f'}), (s_plats, {'key': True, 'foe': 'w'}), (s_gap, {'gap': 4})], seed=24)
-
-# 15: the gauntlet: the factory's, and all of it
-build("The Gauntlet", 256, 'factory', [
-    (s_spikes, {'w': 6, 'foe': 'f'}), (s_belt, {'w': 9, 'foe': 'f'}), (s_tower, {'h': 7, 'key': True, 'foe': 'v'}),
-    (s_icicles, {'w': 12, 'foe': 'b'}), (s_belts, {'key': True, 'foe': 'w'}),
-    (s_columns, {'n': 6, 'key': True, 'foe': 'f'}), (s_heart, {}),
-    (s_belt, {'w': 9, 'd': '}', 'foe': 'f'}), (s_float, {'n': 5, 'key': True, 'foe': 'f'}),
-    (s_valley, {'w': 8, 'foe': 'b'}), (s_tower, {'h': 8, 'key': True, 'foe': 'v'})], roof=(1, 0.1), seed=25)
+for f in (lv1, lv2, lv3, lv4, lv5, lv6, lv7, lv8, lv9, lv10,
+          lv11, lv12, lv13, lv14, lv15, lv16, lv17, lv18, lv19, lv20):
+    f()
 
 
 # ---- the check: every key and the door reachable from the start ----
 
-def check(lv, up_to=3, across=None, judge=True):
-    """(he, as a tile: stands where his tile's free and the one under it
-    solid, a platform or a ladder, or on a ladder; walks, climbs, falls;
-    jumps up to 3 tiles up and 4 across (5 rising 2 or less, 6 falling),
-    standing tile to standing tile -- 3, 4, 5 tiles of gap, a little under
-    what he can (JUMPV, GRAV, MAXV: some 63 pixels across rising 3, 72
-    rising 2, 84 level) -- where the air's clear: from his column up to above
-    the higher end, across at that height, and down to where he lands.
-    Spikes, and falling off the bottom, end him.)"""
-    g, W = lv.g, lv.w
-
-    def cell(x, y):
-        if x < 0 or x >= W:
-            return 'B'
-        if y < 0:
-            return ' '
-        if y >= ROWS:
-            return None
-        return g[y][x]
-
-    def free(x, y):
-        c = cell(x, y)
-        return c is not None and c not in SOLIDS and c != 'V'
+def reach(lv, flaps=True):
+    """where he can stand (tiles: the row he's in), and every tile he
+    touches getting about -- walking, climbing, and the moves agsim.py
+    steps (with flaps, or without)"""
+    gr = agsim.Grid(lv.g, lv.w)
+    strats = agsim.strategies(flaps)
 
     def stand(x, y):
-        if not free(x, y) or cell(x, y) == '^' or y >= ROWS:
+        if y >= ROWS or y < 0 or gr.solid(x, y) or gr.at(x, y) in '^V':
             return False
-        if cell(x, y) == 'H':
+        if gr.at(x, y) == 'H':
             return True
-        b = cell(x, y + 1)
-        return b is not None and (b in SOLIDS or b in '=H')
+        b = gr.at(x, y + 1)
+        return b in SOLIDS or b in '=H'
 
-    def land(x, y):
-        while y < ROWS:
-            if not free(x, y) or cell(x, y) == '^':
-                return None
-            if stand(x, y):
-                return (x, y)
-            y += 1
-        return None
-
-    start = [(x, y) for y in range(ROWS) for x in range(W) if g[y][x] == 'P'][0]
-    seen, todo = {start}, [start]
+    start = [(x, y) for y in range(ROWS) for x in range(lv.w) if lv.g[y][x] == 'P'][0]
+    seen, todo, touched = {start}, [start], {start}
     while todo:
         x, y = todo.pop()
         nxt = []
-        for d in (-1, 1):
-            if free(x + d, y) and cell(x + d, y) != '^':
-                nxt.append(land(x + d, y))
-        if cell(x, y) == 'H' or cell(x, y + 1) == 'H':
-            if cell(x, y - 1) == 'H' or (cell(x, y) == 'H' and free(x, y - 1)):
+        for d in (-1, 1):                       # (a step along, or off a ledge: falling)
+            if stand(x + d, y):
+                nxt.append((x + d, y))
+        if gr.at(x, y) == 'H' or gr.at(x, y + 1) == 'H':    # (a ladder)
+            if gr.at(x, y - 1) == 'H' or (gr.at(x, y) == 'H' and not gr.solid(x, y - 1)):
                 nxt.append((x, y - 1))
-            if cell(x, y + 1) == 'H':
+            if gr.at(x, y + 1) == 'H':
                 nxt.append((x, y + 1))
-        up = up_to
-        for ty in range(y - up, min(ROWS, y + 9)):
-            dy = ty - y
-            reach = across or (4 if dy <= -3 else 5 if dy <= 1 else 6)
-            for tx in range(x - reach, x + reach + 1):
-                if (tx, ty) == (x, y) or not stand(tx, ty):
-                    continue
-                peak = min(y, ty) - 1
-                lo, hi = min(x, tx), max(x, tx)
-                if all(free(x, r) for r in range(peak, y + 1)) and \
-                   all(free(tx, r) for r in range(peak, ty + 1)) and \
-                   all(free(cx, peak) for cx in range(lo, hi + 1)):
-                    nxt.append((tx, ty))
+        for s in strats:
+            t = set()
+            p = agsim.fly(gr, x, y, s, t)
+            if p:
+                nxt.append(p)
+                touched |= t
         for p in nxt:
-            if p and p not in seen:
+            if p not in seen and 0 <= p[0] < lv.w and 0 <= p[1] < ROWS and stand(*p):
                 seen.add(p)
                 todo.append(p)
+                touched.add(p)
+    return seen, touched
 
-    if not judge:
-        return seen
 
-    def got(kx, ky):               # (stood on, or reached by a jump from under it)
-        return any((x, y) in seen for x in range(kx - 1, kx + 2) for y in range(ky, ky + 4)
-                   if all(free(x, r) for r in range(ky, y + 1)))
-
+def check(lv):
+    seen, touched = reach(lv)
     for y in range(ROWS):
-        for x in range(W):
-            c = g[y][x]
-            if c == 'k' and not got(x, y):
+        for x in range(lv.w):
+            c = lv.g[y][x]
+            if c == 'k' and (x, y) not in touched:
                 raise SystemExit('mkaglevels: %s: the key at %d, %d out of reach' % (lv.name, x, y))
             if c == 'D' and (x, y) not in seen:
                 raise SystemExit('mkaglevels: %s: the door at %d, %d out of reach' % (lv.name, x, y))
+    return seen, touched
 
 
-def hide(lv, most=4):
-    """coins hidden where only flying gets him -- up off the ground with
-    his ears (3 flaps: 9 tiles up, more than a jump's 3, or 4 at its
-    best): where he can stand, then, that no jump reaches; a few, apart,
-    a coin or three each"""
-    jump = check(lv, up_to=4, across=5, judge=False)
-    fly = check(lv, up_to=9, across=6, judge=False)
-    spots = sorted((x, y) for x, y in fly - jump
-                   if 2 <= y <= 15 and lv.g[y][x] not in 'okhDHP=^V' and lv.g[y][x] not in SOLIDS)
+def hide(lv, seen, most=5):
+    """coins where only flying gets him -- where he can stand, then, that
+    no jump reaches; a few, apart, a coin or three each"""
+    jump, _ = reach(lv, flaps=False)
+    spots = sorted((x, y) for x, y in seen - jump
+                   if 2 <= y <= 17 and lv.g[y][x] == ' ')
     placed, last = 0, -99
     for x, y in spots:
-        if placed == most or x - last < 20 or x < 6 or x > lv.w - 6:
+        if placed == most or x - last < 24 or x < 6 or x > lv.w - 6:
             continue
         for xx in (x, x + 1, x + 2):
             if (xx, y) in spots:
@@ -653,14 +701,14 @@ def unruns(z, w):                  # (a check: as actionguy.c's start_level)
 
 
 def main():
-    print('/* aglevels.h: made by mkaglevels.py (its pieces, placed) */')
-    print('#define NLEVEL\t%d' % len(LEVELS))
-    print('static const struct blev {')
-    print('\tconst char *name;')
-    print('\tshort w;')
-    print('\tchar theme;\t\t/* (its platforms\' look: 0 meadow, 1 cave, 2 castle, 3 factory, 4 sky) */')
-    print('\tconst char *row[%d];\t/* (runs: ~, its length + 32, the character) */' % ROWS)
-    print('} levels[NLEVEL] = {')
+    out = ['/* aglevels.h: made by mkaglevels.py (its pieces, placed) */',
+           '#define NLEVEL\t%d' % len(LEVELS),
+           'static const struct blev {',
+           '\tconst char *name;',
+           '\tshort w;',
+           '\tchar theme;\t\t/* (its platforms\' look: 0 meadow, 1 cave, 2 castle, 3 factory, 4 sky) */',
+           '\tconst char *row[%d];\t/* (runs: ~, its length + 32, the character) */' % ROWS,
+           '} levels[NLEVEL] = {']
     for lv in LEVELS:
         rows = lv.rows()
         assert not any('~' in r for r in rows), lv.name
@@ -668,15 +716,20 @@ def main():
         assert sum(r.count('D') for r in rows) >= 1, lv.name
         assert sum(r.count('k') for r in rows) >= 1, lv.name
         assert lv.w % 16 == 0 and lv.w >= 32 and lv.w <= 256, lv.name
-        assert sum(r.count(c) for r in rows for c in 'wbfv') <= 48, lv.name
-        check(lv)
-        sys.stderr.write('%s: %d hidden\n' % (lv.name, hide(lv)))
-        print('\t{ "%s", %d, %d, {' % (lv.name, lv.w, lv.t['n']))
+        foes = sum(r.count(c) for r in rows for c in 'wbfvFU')
+        assert foes + sum(r.count(c) for r in rows for c in 'JL') <= 48, (lv.name, foes)  # (NMOB)
+        seen, _ = check(lv)
+        n = hide(lv, seen)
+        rows = lv.rows()
+        sys.stderr.write('%-16s %3d wide, %2d foes, %d keys, %d hidden\n' % (
+            lv.name, lv.w, foes, sum(r.count('k') for r in rows), n))
+        out.append('\t{ "%s", %d, %d, {' % (lv.name, lv.w, lv.t['n']))
         for r in rows:
             assert unruns(runs(r), lv.w) == r, lv.name
-            print('\t\t"%s",' % runs(r).replace('\\', '\\\\').replace('"', '\\"'))
-        print('\t} },')
-    print('};')
+            out.append('\t\t"%s",' % runs(r).replace('\\', '\\\\').replace('"', '\\"'))
+        out.append('\t} },')
+    out.append('};')
+    print('\n'.join(out))
 
 
 if __name__ == '__main__':
