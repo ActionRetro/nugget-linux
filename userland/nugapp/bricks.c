@@ -651,6 +651,9 @@ int main(void)
 			}
 		} else
 			nug_capture(win, 0);
+		nug_game(smooth && nug_captured(win));	/* (the tick half as often, the
+							 * mouse's moves read in place, none
+							 * through the input layer) */
 		/* (smooth: the events looked for each third turn -- each look a
 		 * system call, a few ms here, and a turn is a step drawn; but the
 		 * mouse read here each turn, all that's waiting taken: one event
@@ -678,6 +681,10 @@ int main(void)
 			case NUG_MOVE:		/* (the paddle follows the mouse) */
 				if (demo)
 					;
+				else if (nug_captured(win))
+					paddle_to(e.x);	/* (read here each blank: where it
+							 * is, at once -- glided to, a frame
+							 * behind) */
 				else if (running && !paused && nug_direct(win))
 					paddle_glide(e.x, now_ms());
 				else
