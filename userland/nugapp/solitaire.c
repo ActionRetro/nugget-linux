@@ -1534,7 +1534,7 @@ static void tp_button(void)
 
 static void tp_draw(void)
 {
-	static const char *say = "A pattern for the table:";
+	static const char *say = "Select a pattern:";
 	int i;
 
 	nug_fill(dlg, 0, 0, TP_W, TP_H, NUG_WHITE);
