@@ -123,10 +123,9 @@ static int won(void)
 
 /* ---- the sounds (plucked: each fades; queued, so nothing waits) ---- */
 
-/* the table's pattern: the classic dark gray (black three in four, even --
- * darker than the desktop's) unless another's chosen (Settings: Table
+/* the table's pattern: white unless another's chosen (Settings: Table
  * Pattern), from the window's corner, so its parts meet */
-static unsigned char felt[8] = { 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd };
+static unsigned char felt[8];
 
 /* (a dark one: the empty places outlined in white on it, else in gray) */
 static int felt_dark(void)
@@ -1554,8 +1553,8 @@ static void tp_open(void)
 		dlg = 0;
 		return;
 	}
-	dlg_held = 0;
-	tp_draw();
+	dlg_held = 0;			/* (drawn at its first expose, which comes as it
+					 * opens: drawn here too, it was drawn twice, seen) */
 }
 
 static void tp_close(void)
