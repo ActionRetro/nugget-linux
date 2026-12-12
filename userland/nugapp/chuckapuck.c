@@ -1590,16 +1590,30 @@ static int hit(struct thing *p)
 					 * paddle's radii together) */
 static long g_dx, g_dy;			/* each step's share of the way */
 
-/* (x, y) kept in your half, inside the sides */
+/* (x, y) kept in your half, inside the sides -- and in front of your end,
+ * but for the goal's mouth: a quarter of the paddle into it, where what
+ * goes behind the end fits the mouth (less toward its sides) */
+#define DEEP	(PAD_R / 2)			/* (a quarter of its width) */
+#define DEEP_X	(GOAL - 28)			/* (its part behind the end, 28 a side
+						 * that deep, inside the mouth) */
 static void you_keep(long *x, long *y)
 {
-	long lo = (long)PAD_R << 8, hi = (long)(TL / 2 - PAD_R) << 8;
+	long lo, hi = (long)(TL / 2 - PAD_R) << 8;
 	long side = (long)(TW / 2 - PAD_R) << 8;
+	int ax;
 
 	if (*x < -side)
 		*x = -side;
 	if (*x > side)
 		*x = side;
+	ax = (*x < 0 ? -*x : *x) >> 8;
+	if (ax <= DEEP_X)
+		lo = PAD_R - DEEP;
+	else if (ax < GOAL)
+		lo = PAD_R - DEEP + (ax - DEEP_X) * DEEP / (GOAL - DEEP_X);
+	else
+		lo = PAD_R;
+	lo <<= 8;
 	if (*y < lo)
 		*y = lo;
 	if (*y > hi)
