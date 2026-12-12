@@ -785,20 +785,57 @@ static void cap_push(int type)
 
 /* (a move as the desktop's pointer makes it: Nano-X's acceleration, the
  * kernel's cursor's -- the mouse read here went no further than its raw
- * counts, slower than the pointer for the same hand) */
-static int cap_accel(int d)
+ * counts, slower than the pointer for the same hand. Over n blanks' worth
+ * of moves at once (a frame missed: the kernel's reports of 2 blanks
+ * merged), its threshold n times as far -- the speed's, not the batch's:
+ * else a missed frame's move, two blanks' counts as one fast flick, went
+ * more than twice as far, the paddle jumped) */
+static int cap_accel(int d, int n)
 {
-	int a = d < 0 ? -d : d;
+	int a = d < 0 ? -d : d, t = 5 * n;
 
-	if (a > 5)
-		a = 5 + (a - 5) * 3;
+	if (a > t)
+		a = t + (a - t) * 3;
 	return d < 0 ? -a : a;
+}
+
+/* (the blanks since the last read with moves in it, 1 to 4: macplusfb's
+ * count; not had (the Lisa), 1) */
+#define MACPLUSFB_VBLADDR_	_IOR('F', 0x95, unsigned long)
+static volatile unsigned long *cap_vbl;
+static unsigned long cap_vbl_last;
+static int cap_vbl_tried;
+
+static int cap_blanks(void)
+{
+	unsigned long v;
+	int n;
+
+	if (!cap_vbl_tried) {
+		int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+		unsigned long a = 0;
+
+		cap_vbl_tried = 1;
+		if (fd >= 0) {
+			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a)
+				cap_vbl = (volatile unsigned long *)a;
+			close(fd);
+		}
+		if (cap_vbl)
+			cap_vbl_last = (*cap_vbl & 0x7fffffff) - 1;
+	}
+	if (!cap_vbl)
+		return 1;
+	v = *cap_vbl & 0x7fffffff;	/* (its top bit a flag) */
+	n = (long)(v - cap_vbl_last);
+	cap_vbl_last = v;
+	return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 
 static void cap_read(void)
 {
 	unsigned char b[48];
-	int n, i;
+	int n, i, nb = 0;
 
 	if (!cap_win || cap_fd < 0)
 		return;
@@ -817,8 +854,10 @@ static void cap_read(void)
 				cap_b = cap_pk[0] & 1;
 				cap_push(cap_b ? NUG_DOWN : NUG_UP);
 			}
-			cap_x += cap_accel((signed char)cap_pk[1]);
-			cap_y -= cap_accel((signed char)cap_pk[2]);
+			if (!nb)
+				nb = cap_blanks();
+			cap_x += cap_accel((signed char)cap_pk[1], nb);
+			cap_y -= cap_accel((signed char)cap_pk[2], nb);
 			if (cap_x < 0)
 				cap_x = 0;
 			if (cap_x >= dr[cap_win].w)
