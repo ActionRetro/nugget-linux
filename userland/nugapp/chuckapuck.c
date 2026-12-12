@@ -32,8 +32,10 @@
 #include "nugapp.h"
 
 #define FRAME	40			/* ms a frame (the Lisa's tick) */
-#define STEP	8			/* ms a physics step (a power of 2: shifts) */
-#define STEP_SH	3
+#define STEP	16			/* ms a physics step (a power of 2: shifts) --
+					 * a frame's, at 60 a second: 8, two a frame,
+					 * were a quarter of the real Plus's time */
+#define STEP_SH	4
 #define WIN_AT	7			/* the points that win */
 
 /* the table, in units: x -TW/2..TW/2 across, y 0 (your end) to TL */
@@ -113,19 +115,25 @@ static long tm(void)
 	static unsigned long v0;
 	static unsigned int t0;
 	static long acc;
+	static unsigned int lat;
 	unsigned long v;
-	unsigned int now, lat;
-	long d, e;
+	unsigned int now;
+	long d;
 
 	if (!show_fps || !vblp)
 		return 0;
 	v = *vblp;
 	now = VIA_T1H << 8;
-	lat = (VIA_T1LH << 8 | VIA_T1LL) + 2;
+	if (v != v0 || !lat)			/* (a VIA read's slow: the latch once a blank) */
+		lat = (VIA_T1LH << 8 | VIA_T1LL) + 2;
 	d = now <= t0 ? (long)(t0 - now) : (long)(t0 + lat - now);
-	e = (long)(v - v0) * 13024;		/* (the blanks': 13024 ticks each) */
-	while (e > d + (long)(lat >> 1))	/* (reloads missed) */
-		d += lat;
+	if (v - v0 > 1) {			/* (reloads missed: the blanks' 13024 ticks
+						 * each say how many) */
+		long e = (long)(v - v0) * 13024;
+
+		while (e > d + (long)(lat >> 1))
+			d += lat;
+	}
 	if (v0)
 		acc += d;
 	v0 = v, t0 = now;
@@ -1819,10 +1827,10 @@ static void step(long t)
 
 	puck.x += puck.vx << STEP_SH;
 	puck.y += puck.vy << STEP_SH;
-	puck.vx -= (puck.vx >> 9) + (puck.vx >> 11);	/* (the air's little drag: 5/2048 a
-							 * step, its speed half in some 2.2 s --
-							 * 1/256 was 1.4: it stopped too soon) */
-	puck.vy -= (puck.vy >> 9) + (puck.vy >> 11);
+	puck.vx -= (puck.vx >> 8) + (puck.vx >> 10);	/* (the air's little drag: 5/1024 a
+							 * 16 ms step, its speed half in some 2.2 s --
+							 * 1/128 was 1.4: it stopped too soon) */
+	puck.vy -= (puck.vy >> 8) + (puck.vy >> 10);
 	/* (the paddles first: a hit pushes the puck out of one, maybe past a
 	 * wall, which then puts it back) */
 	/* (a strike: a blip, yours a little higher; a wall: a quiet tick, if

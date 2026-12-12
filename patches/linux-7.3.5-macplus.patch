@@ -4234,10 +4234,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..3af1ba15d
+index 000000000..31ffb7a64
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,628 @@
+@@ -0,0 +1,636 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4286,12 +4286,14 @@ index 000000000..3af1ba15d
 + * for; t1_latched, the latch's (the next period's); t1_want, asked for.
 + */
 +static u8 t1_cur = 1, t1_latched = 1, t1_want = 1;
-+static u8 game_mouse;		/* (on as 2: the game reads the mouse itself) */
++static u8 game_mouse;		/* (on as 2: the game reads the mouse itself; 3:
++				 * from macplus_mouse_tot, in place -- none of
++				 * its moves to the input layer meanwhile) */
 +
 +void macplus_game_mode(int on)
 +{
 +	t1_want = on ? 2 : 1;
-+	game_mouse = on == 2;
++	game_mouse = on >= 2 ? on : 0;
 +}
 +
 +int macplus_game_mode_on(void)
@@ -4304,6 +4306,12 @@ index 000000000..3af1ba15d
 +int macplus_game_mouse(void)
 +{
 +	return t1_want == 2 && game_mouse;
++}
++
++/* (and from the totals: the input layer not told of its moves at all) */
++int macplus_game_counts(void)
++{
++	return t1_want == 2 && game_mouse == 3;
 +}
 +
 +/* (the running period's time so far, its latch lat) */
@@ -8529,10 +8537,10 @@ index 000000000..3c5facca4
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..35796d0eb
+index 000000000..03e9a9af8
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,419 @@
+@@ -0,0 +1,427 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -8614,9 +8622,13 @@ index 000000000..35796d0eb
 +
 +/*
 + * The blanks' count (config.c's VIA interrupt), and after it, in this
-+ * order, the SCC's interrupts: the mouse's steps done by the fast path
-+ * below, and the rest (inthandler2). A game reads them in place, from
-+ * MACPLUSFB_VBLADDR's address (Chuck-a Puck's F line).
++ * order: the SCC's interrupts (the mouse's steps done by the fast path
++ * below, and the rest: inthandler2); "NMS1", saying what follows; the
++ * mouse's moves so far, x and y (as REL_X and REL_Y: right, down), and
++ * its button (bit 0 down, the rest its changes' count) -- mouse.c's, at
++ * each blank. A game reads them in place, from MACPLUSFB_VBLADDR's
++ * address: the mouse with no system call (the SDK's nug_capture), and
++ * Chuck-a Puck's F line.
 + */
 +asm(".data\n"
 +"	.even\n"
@@ -8626,6 +8638,10 @@ index 000000000..35796d0eb
 +"	.long	0\n"
 +"macplus_scc_irqs:\n"
 +"	.long	0, 0\n"
++"	.long	0x4E4D5331\n"
++"	.globl	macplus_mouse_tot\n"
++"macplus_mouse_tot:\n"
++"	.long	0, 0, 0\n"
 +"	.text\n");
 +
 +#ifdef CONFIG_MACPLUS_MOUSE
@@ -9966,10 +9982,10 @@ index 000000000..1c1bc8e76
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..237cb1ba6
+index 000000000..db6e2164d
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,334 @@
+@@ -0,0 +1,348 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -10172,6 +10188,20 @@ index 000000000..237cb1ba6
 +		kcursor_vbl(dx, dy);
 +	dx += vdx;
 +	dy += vdy;
++	{				/* (the totals a game reads in place: ints.c) */
++		static bool tot_down;
++
++		macplus_mouse_tot[0] += dx;
++		macplus_mouse_tot[1] += dy;
++		if (down != tot_down) {
++			tot_down = down;
++			macplus_mouse_tot[2] = ((macplus_mouse_tot[2] + 2) & ~1L) | down;
++		}
++	}
++	if (macplus_game_counts())	/* (read there, by the game alone: the input
++					 * layer's work each blank -- mousedev, a
++					 * read -- some 6% of the machine, spared) */
++		return;
 +	/*
 +	 * The cursor's moved already (or a full-screen game has the screen, in
 +	 * game mode, and wants no mouse): tell the server about motion (a
@@ -12117,10 +12147,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..ad0af8971
+index 000000000..f5961f53a
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,168 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -12270,6 +12300,8 @@ index 000000000..ad0af8971
 +void macplus_game_mode(int on);		/* config.c: the tick half as often, or not */
 +int macplus_game_mode_on(void);		/* (and whether it is) */
 +int macplus_game_mouse(void);		/* (on as 2: the game reads the mouse) */
++int macplus_game_counts(void);		/* (3: from macplus_mouse_tot only) */
++extern long macplus_mouse_tot[3];	/* (ints.c: x, y, the button) */
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
@@ -14502,10 +14534,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..91bf1b269
+index 000000000..e7383095a
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,415 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -14613,7 +14645,8 @@ index 000000000..91bf1b269
 +		return put_user(n, (unsigned long __user *)arg);
 +	case MACPLUSFB_GAME:
 +		game_tgid = arg ? current->tgid : 0;
-+		macplus_game_mode(arg == 2 ? 2 : arg != 0);	/* (2: a game reading the mouse) */
++		macplus_game_mode(arg == 2 || arg == 3 ? arg : arg != 0);	/* (2: a game reading
++						 * the mouse; 3: its totals, in place) */
 +		return 0;
 +	case MACPLUSFB_VBLADDR:
 +		return put_user((unsigned long)&macplus_vbls, (unsigned long __user *)arg);

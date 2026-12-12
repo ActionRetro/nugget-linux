@@ -726,6 +726,13 @@ static int rd(int nb)
 /* (the screen's blanks so far, macplusfb's count: 0 if it's not had, the Lisa) */
 #define MACPLUSFB_VBLADDR_	_IOR('F', 0x95, unsigned long)
 
+/* the kernel's totals of the mouse's moves (x, y: right, down) and its
+ * button (bit 0 down, the rest its changes' count), at each blank, read in
+ * place -- after the blanks' count, where the Plus's kernel has them (not
+ * the Lisa's): nug_capture's mouse with no system call, and none of its
+ * moves through the input layer meanwhile (game mode 3) */
+static volatile long *kms;
+
 static int vbl_count(unsigned long *v)
 {
 	static volatile unsigned long *p;
@@ -737,8 +744,11 @@ static int vbl_count(unsigned long *v)
 
 		tried = 1;
 		if (fd >= 0) {
-			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a)
+			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a) {
 				p = (volatile unsigned long *)a;
+				if (p[3] == 0x4E4D5331)	/* ("NMS1": the mouse's totals after) */
+					kms = (volatile long *)(p + 4);
+			}
 			close(fd);
 		}
 	}
@@ -798,6 +808,7 @@ static void lease_peek(void)
  * the moves after it as one).
  */
 static int cap_fd = -1, cap_want, cap_x, cap_y, cap_b, cap_n, cap_moved;
+static long cap_tx, cap_ty, cap_tb;	/* (kms as last read) */
 static unsigned char cap_pk[3];
 static struct nug_event cap_q[6];
 static int cap_qn;
@@ -856,6 +867,61 @@ static int cap_accel(int d, int n)
 	return d < 0 ? -a : a;
 }
 
+/* (what's come so far dropped: from here on, only what comes) */
+static void cap_drain(void)
+{
+	unsigned char b[48];
+	unsigned long v;
+
+	if (vbl_count(&v) && kms) {
+		cap_tx = kms[0], cap_ty = kms[1], cap_tb = kms[2];
+		return;
+	}
+	while (read(cap_fd, b, sizeof(b)) > 0)
+		;
+}
+
+static void cap_clamp(void)
+{
+	if (cap_x < 0)
+		cap_x = 0;
+	if (cap_x >= dr[cap_win].w)
+		cap_x = dr[cap_win].w - 1;
+	if (cap_y < 0)
+		cap_y = 0;
+	if (cap_y >= dr[cap_win].h)
+		cap_y = dr[cap_win].h - 1;
+}
+
+/* (from the kernel's totals: the button first, where it was, then the
+ * moves, as one) */
+static void cap_read_kms(void)
+{
+	long dx = kms[0] - cap_tx, dy = kms[1] - cap_ty, b = kms[2];
+
+	cap_tx += dx, cap_ty += dy;
+	if (b != cap_tb) {
+		int down = b & 1;
+
+		if (down == cap_b) {	/* (down and up again, or up and down, between
+					 * two looks: a click) */
+			cap_push(cap_b ? NUG_UP : NUG_DOWN);
+			cap_push(cap_b ? NUG_DOWN : NUG_UP);
+		} else
+			cap_push(down ? NUG_DOWN : NUG_UP);
+		cap_b = down;
+		cap_tb = b;
+	}
+	if (dx || dy) {
+		int nb = cap_blanks();
+
+		cap_x += cap_accel((int)dx, nb);
+		cap_y += cap_accel((int)dy, nb);
+		cap_clamp();
+		cap_push(cap_b ? NUG_DRAG : NUG_MOVE);
+	}
+}
+
 static void cap_read(void)
 {
 	unsigned char b[48];
@@ -863,6 +929,10 @@ static void cap_read(void)
 
 	if (!cap_win || cap_fd < 0)
 		return;
+	if (kms) {
+		cap_read_kms();
+		return;
+	}
 	while ((n = read(cap_fd, b, sizeof(b))) > 0) {
 		for (i = 0; i < n; i++) {
 			if (cap_n == 0 && !(b[i] & 8))
@@ -882,14 +952,7 @@ static void cap_read(void)
 				nb = cap_blanks();
 			cap_x += cap_accel((signed char)cap_pk[1], nb);
 			cap_y -= cap_accel((signed char)cap_pk[2], nb);
-			if (cap_x < 0)
-				cap_x = 0;
-			if (cap_x >= dr[cap_win].w)
-				cap_x = dr[cap_win].w - 1;
-			if (cap_y < 0)
-				cap_y = 0;
-			if (cap_y >= dr[cap_win].h)
-				cap_y = dr[cap_win].h - 1;
+			cap_clamp();
 			cap_moved = 1;
 		}
 		if (n < (int)sizeof(b))
@@ -921,10 +984,7 @@ void nug_capture(int win, int on)
 		if (ptr_win == win) {	/* (read here at once, from where the desktop last
 					 * had it, the button as it was: its answer comes a
 					 * moment later -- a card dragged jumped meanwhile) */
-			unsigned char b[48];
-
-			while (read(cap_fd, b, sizeof(b)) > 0)
-				;
+			cap_drain();
 			cap_win = win;
 			cap_x = ptr_x, cap_y = ptr_y, cap_b = ptr_b;
 			cap_n = cap_moved = cap_qn = 0;
@@ -968,8 +1028,12 @@ static void game_mode(int on)
  * kernel. Not over a full screen's own) */
 void nug_game(int on)
 {
+	unsigned long v;
+
 	if (on && game_fd < 0)
-		game_mode(2);
+		game_mode(vbl_count(&v) && kms ? 3 : 2);	/* (3: none of the mouse's
+								 * moves to the input layer:
+								 * read from kms) */
 	else if (!on && game_fd >= 0)
 		game_mode(0);
 }
@@ -1026,8 +1090,6 @@ int nug_fullscreen(int on)
 /* NE_CAPTURE: given (from x, y), or not, or taken back */
 static void cap_answer(int win, int on, int x, int y)
 {
-	unsigned char b[48];
-
 	if (!on) {			/* (not given, or taken back) */
 		if (cap_win == win)
 			cap_win = 0, cap_qn = 0;
@@ -1046,8 +1108,7 @@ static void cap_answer(int win, int on, int x, int y)
 		cap_early = cap_own = 0;
 		return;
 	}
-	while (read(cap_fd, b, sizeof(b)) > 0)	/* (the reports before it) */
-		;
+	cap_drain();			/* (the reports before it) */
 	cap_win = win;
 	cap_x = x, cap_y = y;
 	cap_b = ptr_b;			/* (the button as it is: down, a drag's -- 0 made
