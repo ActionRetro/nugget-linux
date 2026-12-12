@@ -987,6 +987,14 @@ void nug_capture(int win, int on)
 			cap_drain();
 			cap_win = win;
 			cap_x = ptr_x, cap_y = ptr_y, cap_b = ptr_b;
+			if (skc && skc->on) {	/* (where the pointer is now, the kernel's:
+						 * the moves since the press -- the desktop's
+						 * word of it a moment late -- not dropped, a
+						 * card dragged left behind them, under where
+						 * the pointer had gone) */
+				cap_x = skc->x - dr[win].x, cap_y = skc->y - dr[win].y;
+				cap_clamp();
+			}
 			cap_n = cap_moved = cap_qn = 0;
 			cap_early = cap_own = 1;
 		}
@@ -1002,6 +1010,15 @@ void nug_capture(int win, int on)
 }
 
 int nug_captured(int win) { return win && cap_win == win; }
+
+int nug_pointer(int win, int *x, int *y)
+{
+	if (!skc || !skc->on || !nug_direct(win))
+		return 0;
+	*x = skc->x - dr[win].x;
+	*y = skc->y - dr[win].y;
+	return 1;
+}
 
 /*
  * Game mode, while the screen's ours: the system's tick half as often

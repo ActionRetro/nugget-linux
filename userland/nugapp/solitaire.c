@@ -1158,6 +1158,7 @@ static int hit(int x, int y, int *kp)
 /* the drag: the cards themselves, a sprite (drag_x, drag_y: where they're
  * to be drawn next, at the screen's blank) */
 static int drag_p = -1, drag_k, drag_dx, drag_dy, drag_due, drag_x, drag_y, dragged;
+static int press_x, press_y;		/* (where it was pressed: moved from, a drag) */
 
 /* the pile what's dragged is over, and would go to: -1 none (x, y where
  * the pointer is) */
@@ -1321,6 +1322,7 @@ static void down(int x, int y, int clicks)
 	drag_k = k;
 	drag_dx = x - PX(pile_col(p));
 	drag_dy = y - card_y(p, k);
+	press_x = x, press_y = y;
 	dragged = 0;
 	lift(p, k);		/* (now, not at the first move: nothing seen changes) */
 }
@@ -1707,7 +1709,13 @@ int main(void)
 		 * the picture made for where it is then, idle; made at the first
 		 * click instead, the deck's first card waited for the whole
 		 * table) */
-		int r = next_event(&e, drag_due ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
+		int px, py;
+		/* (a card pressed, not yet moved: the pointer watched each blank,
+		 * the kernel's -- the drag begun as it moves, not when the
+		 * desktop's word of it comes, a move each few blanks and a
+		 * moment late, the card lifted and still meanwhile) */
+		int watch = drag_p >= 0 && !dragged && sp_on && vblp && nug_pointer(win, &px, &py);
+		int r = next_event(&e, drag_due || watch ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
 
 		if (r < 0)
 			break;
@@ -1718,6 +1726,16 @@ int main(void)
 		if (r == 0) {		/* (the events all taken: the drag drawn) */
 			if (drag_due)
 				drag_draw();
+			else if (watch) {
+				if (nug_pointer(win, &px, &py) && (px != press_x || py != press_y))
+					drag(px, py);
+				else {
+					unsigned long v = *vblp;
+
+					while (*vblp == v)
+						;
+				}
+			}
 			else if (!sp_on) {
 				waits++;
 				if (pic_moved())

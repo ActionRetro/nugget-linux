@@ -235,6 +235,12 @@ int nug_queued(void);
  */
 void nug_capture(int win, int on);
 int nug_captured(int win);	/* 1: the mouse is read here now */
+/* where the pointer is now, in win (leased), as the kernel moves it -- not
+ * the desktop's word of it, a move each few blanks and a moment late: 1,
+ * or 0 if that's not to be had (not on the screen itself, not the Plus's
+ * kernel pointer, or it's hidden). A press held: to start a drag the
+ * moment it moves */
+int nug_pointer(int win, int *x, int *y);
 
 /*
  * Game mode for a game in a window, while it's in play with the mouse read
