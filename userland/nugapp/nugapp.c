@@ -1048,9 +1048,11 @@ void nug_game(int on)
 	unsigned long v;
 
 	if (on && game_fd < 0)
-		game_mode(vbl_count(&v) && kms ? 3 : 2);	/* (3: none of the mouse's
-								 * moves to the input layer:
-								 * read from kms) */
+		game_mode(cap_win && vbl_count(&v) && kms ? 3 : 2);	/* (3: none of the
+								 * mouse's moves to the input
+								 * layer: read from kms -- only
+								 * with the mouse ours, else the
+								 * desktop's pointer froze) */
 	else if (!on && game_fd >= 0)
 		game_mode(0);
 }
