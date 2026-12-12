@@ -276,6 +276,25 @@ static void kl_done(const char *where)
 }
 #endif
 
+/* (the screen's blanks counted, by the kernel, read where it keeps them
+ * -- MACPLUSFB_VBLADDR: no MMU; 16.6 ms each. The clock's 40 ms steps
+ * were too coarse to pace an app's drags by: see blank_ms) */
+#define MACPLUSFB_VBLADDR _IOR('F', 0x95, unsigned long)
+static volatile unsigned long *vbl_cnt;
+
+static long long now_ms(void);
+
+/* ms, by the blanks (16.6 ms apart), where the clock (now_ms) moves by 40 */
+static long long blank_ms(void)
+{
+	unsigned long n;
+
+	if (!vbl_cnt)
+		return now_ms();
+	n = *vbl_cnt;
+	return (long long)n * 16 + (n * 5 >> 3);
+}
+
 static long long now_ms(void)
 {
 	static long base = -1;
@@ -16052,7 +16071,7 @@ static void aw_tick(struct win *w)
 		 * kernel, and the desktop's own pointer lagged) */
 		long long t = 0;
 
-		if (a->noptr && (t = loop_ms) - a->mt < 30) {
+		if (a->noptr && (t = blank_ms()) - a->mt < 30) {
 			move_held = 1;
 			return;
 		}
@@ -16066,11 +16085,17 @@ static void aw_tick(struct win *w)
 	/* (a drag's too at most each 30 ms, the last where it stopped: each
 	 * one the game's wake and a switch there and back -- on the Plus a
 	 * card dragged in Solitaire was mostly that, and jerky) */
-	if (loop_ms - a->dt < 30) {
-		move_held = 1;
-		return;
+	{
+		long long t = blank_ms();	/* (by the blanks: the clock's 40 ms steps
+						 * made it each 40 or 80 -- a fast drag a jump
+						 * or two) */
+
+		if (t - a->dt < 30) {
+			move_held = 1;
+			return;
+		}
+		a->dt = t;
 	}
-	a->dt = loop_ms;
 	a->lx = f[0];
 	a->ly = f[1];
 	app_send(a->c, NE_DRAG, a->id, f, 2, NULL, 0);
@@ -19690,6 +19715,12 @@ int main(int argc, char **argv)
 		}
 	}
 	fb_fd = fbfd = open("/dev/fb0", O_RDWR);
+	{
+		unsigned long va = 0;
+
+		if (fbfd >= 0 && ioctl(fbfd, MACPLUSFB_VBLADDR, &va) == 0 && va)
+			vbl_cnt = (volatile unsigned long *)va;
+	}
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix)) {
 		say("nugdesk: no screen (/dev/fb0)\n");
 		return 1;

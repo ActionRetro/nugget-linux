@@ -455,11 +455,19 @@ static void on(unsigned short *p)
 
 /* x0, y0 to x1, y1 (the window's; past): white, black, gray, inverted, or
  * pat (8 rows, its corner at x0, y0) */
-enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT };
+enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT, C_FELT };
+
+/* the table's felt (8 rows: black about three in four, not in lines --
+ * the classic's green, in black and white), from the window's corner, so
+ * its parts meet */
+static const unsigned char felt[8] = { 0xee, 0xbb, 0xdd, 0x77, 0xee, 0xdb, 0xbd, 0x77 };
 
 static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
 {
 	int ax = x0, ay = y0, rot, w, w0, w1, y;
+
+	if (how == C_FELT)
+		how = C_PAT, pat = felt, ax = ay = 0;
 
 	if (x0 < cvo)
 		x0 = cvo;
@@ -594,16 +602,20 @@ static void show(int x0, int y0, int x1, int y1)
 static const char *const ranks[13] = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "10",
 					"J", "Q", "K" };
 
-/* (a card's corners rounded: the corner pixels white) */
-static void corners(int x, int y)
+/* (a card's corners rounded: the corner pixels what's under them -- its
+ * top's a card's (white) if it's on one, the felt if not; its foot's the
+ * felt, or the next card over them) */
+static void corners(int x, int y, int on_card)
 {
-	c_fill(x, y, x + 1, y + 1, C_WHITE, NULL);
-	c_fill(x + cw - 1, y, x + cw, y + 1, C_WHITE, NULL);
-	c_fill(x, y + chh - 1, x + 1, y + chh, C_WHITE, NULL);
-	c_fill(x + cw - 1, y + chh - 1, x + cw, y + chh, C_WHITE, NULL);
+	int t = on_card ? C_WHITE : C_FELT;
+
+	c_fill(x, y, x + 1, y + 1, t, NULL);
+	c_fill(x + cw - 1, y, x + cw, y + 1, t, NULL);
+	c_fill(x, y + chh - 1, x + 1, y + chh, C_FELT, NULL);
+	c_fill(x + cw - 1, y + chh - 1, x + cw, y + chh, C_FELT, NULL);
 }
 
-static void draw_card(int x, int y, int c, int face)
+static void draw_card(int x, int y, int c, int face, int on_card)
 {
 	static const unsigned char back[8] = { 0x88, 0x55, 0x22, 0x55, 0x88, 0x55, 0x22, 0x55 };
 
@@ -611,7 +623,7 @@ static void draw_card(int x, int y, int c, int face)
 	c_frame(x, y, x + cw, y + chh);
 	if (!face) {
 		c_fill(x + 3, y + 3, x + cw - 3, y + chh - 3, C_PAT, back);
-		corners(x, y);
+		corners(x, y, on_card);
 		return;
 	}
 	{
@@ -623,16 +635,16 @@ static void draw_card(int x, int y, int c, int face)
 		c_bits(x + (cw - sw[BIG]) / 2, y + fh + 2 + (chh - fh - 2 - sh[BIG]) / 2, sh[BIG],
 		       suit_bits[SUIT(c)][BIG], 0);
 	}
-	corners(x, y);
+	corners(x, y, on_card);
 }
 
-/* an empty place: a gray outline */
+/* an empty place: a white outline on the felt */
 static void empty_place(int x, int y)
 {
-	c_fill(x, y, x + cw, y + 1, C_GRAY, NULL);
-	c_fill(x, y + chh - 1, x + cw, y + chh, C_GRAY, NULL);
-	c_fill(x, y, x + 1, y + chh, C_GRAY, NULL);
-	c_fill(x + cw - 1, y, x + cw, y + chh, C_GRAY, NULL);
+	c_fill(x, y, x + cw, y + 1, C_WHITE, NULL);
+	c_fill(x, y + chh - 1, x + cw, y + chh, C_WHITE, NULL);
+	c_fill(x, y, x + 1, y + chh, C_WHITE, NULL);
+	c_fill(x + cw - 1, y, x + cw, y + chh, C_WHITE, NULL);
 }
 
 /* pile p's place in the window */
@@ -650,30 +662,36 @@ static void pic_pile(int p)
 	int x = PX(pile_col(p)), k;
 
 	if (p < TAB) {
-		c_fill(x, TOPY, x + cw, TOPY + chh, C_WHITE, NULL);
+		c_fill(x, TOPY, x + cw, TOPY + chh, C_FELT, NULL);
 		if (!g.n[p]) {
 			empty_place(x, TOPY);
-			if (p == STOCK && g.n[WASTE])	/* (a ring: click to turn it over) */
-				c_frame(x + cw / 2 - 6, TOPY + chh / 2 - 4, x + cw / 2 + 6, TOPY + chh / 2 + 4);
+			if (p == STOCK && g.n[WASTE]) {	/* (a ring: click to turn it over) */
+				int rx0 = x + cw / 2 - 6, ry0 = TOPY + chh / 2 - 4, rx1 = rx0 + 12, ry1 = ry0 + 8;
+
+				c_fill(rx0, ry0, rx1, ry0 + 1, C_WHITE, NULL);
+				c_fill(rx0, ry1 - 1, rx1, ry1, C_WHITE, NULL);
+				c_fill(rx0, ry0, rx0 + 1, ry1, C_WHITE, NULL);
+				c_fill(rx1 - 1, ry0, rx1, ry1, C_WHITE, NULL);
+			}
 			return;
 		}
-		draw_card(x, TOPY, top(p), p != STOCK);
+		draw_card(x, TOPY, top(p), p != STOCK, 0);
 		return;
 	}
-	c_fill(x, tt, x + cw + 1, ph, C_WHITE, NULL);
+	c_fill(x, tt, x + cw + 1, ph, C_FELT, NULL);
 	if (!g.n[p]) {
 		empty_place(x, tt);
 		return;
 	}
 	for (k = 0; k < g.n[p]; k++)
-		draw_card(x, card_y(p, k), g.card[p][k], k >= g.up[p]);
+		draw_card(x, card_y(p, k), g.card[p][k], k >= g.up[p], k > 0);
 }
 
 static void pic_all(void)
 {
 	int p;
 
-	c_fill(0, 0, ww, ph, C_WHITE, NULL);
+	c_fill(0, 0, ww, ph, C_FELT, NULL);
 	for (p = 0; p < NPILES; p++)
 		pic_pile(p);
 }
@@ -914,13 +932,13 @@ static void sprite_make(int p, int k, int c, int face)
 	cvo = 0;
 	if (k < 0) {
 		sp_h = chh;
-		draw_card(0, 0, c, face);
+		draw_card(0, 0, c, face, 0);
 	} else {
 		int y0 = card_y(p, k);
 
 		sp_h = card_y(p, g.n[p] - 1) - y0 + chh;
 		for (i = k; i < g.n[p]; i++)
-			draw_card(0, card_y(p, i) - y0, g.card[p][i], p < TAB || i >= g.up[p]);
+			draw_card(0, card_y(p, i) - y0, g.card[p][i], p < TAB || i >= g.up[p], i > k);
 	}
 	on(pic);
 }
@@ -930,18 +948,25 @@ static void sprite_make(int p, int k, int c, int face)
 static void sprite_draw(void)
 {
 	int px = sp_x - O, sh = px & 15, w0 = px >> 4, r, k;
-	unsigned short M[3], m[4];
+	unsigned short M[3], m[4], C[3], mc[4];
 
 	for (k = 0; k < 3; k++) {	/* (the card's pixels, in 48) */
 		int b = cw - 16 * k;
 
 		M[k] = b >= 16 ? 0xffff : b <= 0 ? 0 : (unsigned short)~(0xffffu >> b);
+		C[k] = M[k];		/* (its top and foot rows: the corners not -- the felt there) */
+		if (k == 0)
+			C[k] &= 0x7fff;
+		if (cw - 1 >= 16 * k && cw - 1 < 16 * k + 16)
+			C[k] &= ~(0x8000 >> (cw - 1 - 16 * k));
 	}
-	for (k = 0; k < 4; k++)
+	for (k = 0; k < 4; k++) {
 		m[k] = (unsigned short)(((k ? (unsigned)M[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)M[k] : 0) >> sh));
+		mc[k] = (unsigned short)(((k ? (unsigned)C[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)C[k] : 0) >> sh));
+	}
 	for (r = 0; r < sp_h; r++) {
 		int y = sp_y + r;
-		const unsigned short *s = stk + r * 3;
+		const unsigned short *s = stk + r * 3, *mm = r == 0 || r == sp_h - 1 ? mc : m;
 		unsigned short *d;
 
 		if (y < 0 || y >= ph)
@@ -952,7 +977,7 @@ static void sprite_draw(void)
 				unsigned short v = (unsigned short)(((k ? (unsigned)s[k - 1] : 0) << (16 - sh)) |
 								    ((k < 3 ? (unsigned)s[k] : 0) >> sh));
 
-				d[k] = (d[k] & ~m[k]) | (v & m[k]);
+				d[k] = (d[k] & ~mm[k]) | (v & mm[k]);
 			}
 	}
 }
@@ -1142,9 +1167,9 @@ static void lift(int p, int k)
 
 	pic_place();
 	if (p >= TAB) {
-		c_fill(x, card_y(p, k), x + cw + 1, ph, C_WHITE, NULL);
+		c_fill(x, card_y(p, k), x + cw + 1, ph, C_FELT, NULL);
 		if (k > 0)
-			draw_card(x, card_y(p, k - 1), g.card[p][k - 1], k - 1 >= g.up[p]);
+			draw_card(x, card_y(p, k - 1), g.card[p][k - 1], k - 1 >= g.up[p], k - 1 > 0);
 		else
 			empty_place(x, tt);
 	} else {
@@ -1332,7 +1357,7 @@ static void deal_show(void)
 				fly(x, y, 70);
 				sp_on = 0;
 			}
-			draw_card(x, y, c, j == i);	/* (landed: in the table too) */
+			draw_card(x, y, c, j == i, j > 0);	/* (landed: in the table too) */
 			db_rows(tbl + y * PW, PW * 2, pic + y * PW, PW * 2, PW, y + chh > ph ? ph - y : chh);
 			dirty(x, y, x + cw, y + chh);
 		}
