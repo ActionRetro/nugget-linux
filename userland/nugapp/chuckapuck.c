@@ -1075,12 +1075,15 @@ static int paddle_classic(void)
 	return 1;
 }
 
-#define BAND	8			/* (rows: the table back, then the things, a few
-					 * rows at a time) */
+/*
+ * Where these draw: row y, byte j (the window's) at dst + (y - dy) * stride
+ * + j - dx -- the screen itself (dy, dx 0), or a tile: a few rows of it,
+ * from byte dx.
+ */
+#define AT(y, j)	(dst + mulu16((y) - dy, stride) + (j) - dx)
 
-/* the table back on the screen itself, rows ya to yb, bytes b0 to b1 (the
- * window's) -- off the table, white */
-static void table_rows(unsigned char *scr, int stride, int ya, int yb, int b0, int b1)
+/* the table back, rows ya to yb, bytes b0 to b1 -- off the table, white */
+static void table_rows(unsigned char *dst, int stride, int dy, int dx, int ya, int yb, int b0, int b1)
 {
 	int gy1 = yf + BG_H < yn + 2 ? yf + BG_H : yn + 2, m;
 
@@ -1088,25 +1091,25 @@ static void table_rows(unsigned char *scr, int stride, int ya, int yb, int b0, i
 		return;
 	if (ya < yf) {
 		m = yb < yf ? yb : yf;
-		rows_copy(scr + mulu16(ya, stride) + b0, stride, zr + b0, 0, b1 - b0, m - ya);
+		rows_copy(AT(ya, b0), stride, zr + b0, 0, b1 - b0, m - ya);
 		ya = m;
 	}
 	if (ya < yb && ya < gy1) {
 		m = yb < gy1 ? yb : gy1;
-		rows_copy(scr + mulu16(ya, stride) + b0, stride, bg + mulu16(ya - yf, bg_stride) + b0,
+		rows_copy(AT(ya, b0), stride, bg + mulu16(ya - yf, bg_stride) + b0,
 			  bg_stride, b1 - b0, m - ya);
 		ya = m;
 	}
 	if (ya < yb)
-		rows_copy(scr + mulu16(ya, stride) + b0, stride, zr + b0, 0, b1 - b0, yb - ya);
+		rows_copy(AT(ya, b0), stride, zr + b0, 0, b1 - b0, yb - ya);
 }
 
 /*
- * A thing's picture (d: at its shift, on words) on the screen itself, its
- * rows ya to yb, from byte a of its rows (even), nw words: on the table
- * (on), or on what's there already (the screen's own: !on).
+ * A thing's picture (d: at its shift, on words), its rows ya to yb, from
+ * byte a of its rows (even), nw words: on the table (on), or on what's
+ * there already (!on).
  */
-static void pic_rows(unsigned char *scr, int stride, struct thing *t, struct sprite *p,
+static void pic_rows(unsigned char *dst, int stride, int dy, int dx, struct thing *t, struct sprite *p,
 		     const unsigned char *d, int xb, int ya, int yb, int a, int nw, int on)
 {
 	int nbw = p->nbw, pl = mulu16(p->h, nbw), L = t->sx + p->left, gy1, m;
@@ -1123,16 +1126,16 @@ static void pic_rows(unsigned char *scr, int stride, struct thing *t, struct spr
 			m = yb < gy1 ? yb : gy1, g = bg + mulu16(ya - yf, bg_stride), gs = bg_stride;
 		else
 			m = yb, g = zr, gs = 0;
-		spr_rows(scr + mulu16(ya, stride) + xb + a, stride, on ? g + xb + a : NULL, gs,
+		spr_rows(AT(ya, xb + a), stride, on ? g + xb + a : NULL, gs,
 			 d + off, (odd ? b2 : b1) + off, (odd ? b1 : b2) + off, nbw, nw, m - ya);
 		ya = m;
 	}
 }
 
 /*
- * A thing on the screen itself, as an old game's sprite: where it was, the
- * table back; where it is, the table with its picture in -- the beam out
- * of the way of all of it first, so the table alone isn't seen between.
+ * A thing on the screen itself, as an old game's sprite: where it is, the
+ * table with its picture in; where it was, the table back -- each byte
+ * written once, the beam out of the way first.
  * Its picture on words (16 shifts, its first word the screen's), a long
  * at a time. Only when the others are well away (they're drawn in turn,
  * far to near, by group_direct or render); 0: not done.
@@ -1186,15 +1189,19 @@ static int thing_direct(struct thing *t, struct sprite *p)
 	win_row0 = screen_row(scr, stride);
 	beam_clear(win_row0 + y0, win_row0 + y1);
 	bt = beam();
-	/* (8 rows at a time, each the table back then the picture: not all
-	 * the table and then all the picture -- the beam, had it come by
-	 * between, would have seen the table alone) */
-	for (i = y0; i < y1; i += BAND) {
-		int e = i + BAND < y1 ? i + BAND : y1;
+	/* (each byte once: where it is, its picture on the table; where it
+	 * was and isn't, the table -- not the table first and then it, all
+	 * of it seen gone had the screen been shown between: Snow shows it
+	 * at the blank, the beam aside) */
+	{
+		int pa = t->ny0, pe = t->ny0 + p->h, oa = t->by0 < fy ? fy : t->by0;
+		int oe = t->by1 > wh ? wh : t->by1, ra = oa > pa ? oa : pa, re = oe < pe ? oe : pe;
 
-		table_rows(scr, stride, t->by0 > i ? t->by0 : i, t->by1 < e ? t->by1 : e, ob0, ob1);
-		pic_rows(scr, stride, t, p, d, xb, t->ny0 > i ? t->ny0 : i,
-			 t->ny0 + p->h < e ? t->ny0 + p->h : e, 0, nbw >> 1, 1);
+		pic_rows(scr, stride, 0, 0, t, p, d, xb, pa, pe, 0, nbw >> 1, 1);
+		table_rows(scr, stride, 0, 0, oa, oe < pa ? oe : pa, ob0, ob1);
+		table_rows(scr, stride, 0, 0, oa > pe ? oa : pe, oe, ob0, ob1);
+		table_rows(scr, stride, 0, 0, ra, re, ob0, ob1 < xb ? ob1 : xb);
+		table_rows(scr, stride, 0, 0, ra, re, ob0 > xb + nbw ? ob0 : xb + nbw, ob1);
 	}
 	beam_took(bt, y1 - y0);
 	return 1;
@@ -1248,17 +1255,19 @@ static int group_direct(int x0, int y0, int x1, int y1)
 	b1 = (x1 + 7) >> 3;
 	b0 -= (wo + b0) & 1;			/* (on the screen's words) */
 	b1 += (wo + b1) & 1;
-	if (b0 < 0 || b1 > wbytes)
+	if (b0 < 0 || b1 > wbytes || b1 - b0 > TILE_W / 8)
 		return 0;
 	if (!(scr = nug_screen_at(win, x0, y0, x1, y1, &stride)))
 		return 0;
 	win_row0 = screen_row(scr, stride);
 	beam_clear(win_row0 + y0, win_row0 + y1);
 	bt = beam();
-	for (y = y0; y < y1; y += BAND) {	/* (a few rows at a time: thing_direct's) */
-		int ey = y + BAND < y1 ? y + BAND : y1;
+	for (y = y0; y < y1; y += TILE_H) {	/* (made in the tile, then copied: each
+						 * byte of the screen written once) */
+		int ey = y + TILE_H < y1 ? y + TILE_H : y1;
+		unsigned char *tile = (unsigned char *)tilebuf;
 
-		table_rows(scr, stride, y, ey, b0, b1);
+		table_rows(tile, b1 - b0, y, b0, y, ey, b0, b1);
 		for (i = 0; i < 3; i++) {	/* (each thing, far to near, cut to it) */
 			struct thing *t = order[i];
 			struct sprite *p = t_spr[t->kind];
@@ -1267,8 +1276,9 @@ static int group_direct(int x0, int y0, int x1, int y1)
 			int ya = t->ny0 < y ? y : t->ny0, ye = t->ny0 + p->h < ey ? t->ny0 + p->h : ey;
 
 			if (a < e && ya < ye)
-				pic_rows(scr, stride, t, p, d[i], xb, ya, ye, a - xb, (e - a) >> 1, 0);
+				pic_rows(tile, b1 - b0, y, b0, t, p, d[i], xb, ya, ye, a - xb, (e - a) >> 1, 0);
 		}
+		rows_copy(scr + mulu16(y, stride) + b0, stride, tile, b1 - b0, b1 - b0, ey - y);
 	}
 	beam_took(bt, y1 - y0);
 	return 1;
