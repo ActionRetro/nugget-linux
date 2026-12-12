@@ -14,10 +14,12 @@
  * The game is a flat table, TW by TL units, in 1/256 units for the
  * physics; drawing goes through tables made once (each depth's screen row
  * and scale), so placing a thing is a few short multiplies. Each frame
- * only the boxes the things moved through are made again, in a bitmap
- * (the table's lines, then the things, far to near) sent at once. The
- * frame loop -- the clock, the screen drawn on
- * directly, the mouse read here in play -- is Bricks's (bricks.c).
+ * only the boxes the things moved through are drawn again, straight on
+ * the screen: the table's lines back, then each thing's picture made as
+ * the game opens (thing_direct, group_direct; a bitmap made and sent,
+ * render, when the screen's not had). The frame loop -- the clock, the
+ * screen drawn on directly, the mouse read here in play -- is Bricks's
+ * (bricks.c).
  */
 #include <string.h>
 #include <stdlib.h>
@@ -156,7 +158,7 @@ static int beam_ok = 1;
 static int row_cost = 256;		/* (beam rows a row of ours takes to draw, 8.8:
 					 * measured as it's drawn) */
 
-static int beam(void)
+static int beam_sys(void)
 {
 	int r;
 
@@ -165,6 +167,58 @@ static int beam(void)
 		return -1000;
 	}
 	return r;
+}
+
+/*
+ * The beam without asking the kernel (a system call: some 8 rows of the
+ * beam's own time, three a tile drawn -- a quarter of a frame): from the
+ * VIA's timer, as the kernel works it out, but from the blank this frame
+ * was drawn after (bl_mark: the main loop saw the blank's count change
+ * and noted the timer then) -- its counter's high byte read (the low
+ * byte's read clears its interrupt), 256 ticks, some 7 rows. Where the
+ * beam was at that moment, worked out against the kernel's each 32nd
+ * frame (bl_off). In that frame only (the blanks' count moved on: the
+ * kernel's).
+ */
+#define VIA_REG(n)	(*(volatile unsigned char *)(0xEFE1FE + ((n) << 9)))
+static unsigned long bl_v;		/* (the blank the mark's from) */
+static unsigned int bl_t1;		/* (the timer then, high byte) */
+static int bl_off = -1000, bl_n;	/* (the beam's row at the mark) */
+
+static unsigned int bl_since(void)	/* (rows since the mark) */
+{
+	unsigned int now = VIA_REG(5) << 8, lat = VIA_REG(7) << 8 | VIA_REG(6), e;
+
+	e = now <= bl_t1 ? bl_t1 - now : bl_t1 + lat + 2 - now;	/* (the counter reloaded) */
+	return mulu16(e, 1862) >> 16;	/* (35.2 ticks a row) */
+}
+
+static void bl_mark(unsigned long v)
+{
+	bl_v = v;
+	bl_t1 = VIA_REG(5) << 8;
+	if (bl_off == -1000 || !(++bl_n & 31)) {
+		int b = beam_sys();
+
+		if (b == -1000)
+			return;
+		b -= bl_since();
+		bl_off = bl_off == -1000 ? b : (bl_off * 3 + b) >> 2;
+	}
+}
+
+static int beam(void)
+{
+	if (bl_off != -1000 && vblp) {	/* (past the frame: the next one's, as the
+					 * kernel's -- a frame that ran over asked
+					 * it each look, and ran further over) */
+		int r = bl_off + bl_since();
+
+		while (r >= 342)
+			r -= 370;
+		return r;
+	}
+	return beam_sys();
 }
 
 /* the screen's rows a to c - 1 about to be drawn: first, the beam out of
@@ -177,7 +231,7 @@ static void beam_clear(int a, int c)
 	if (!beam_ok || a >= c)
 		return;
 	d = ((c - a) * row_cost >> 8) + 2;
-	for (n = 0; n < 400; n++) {
+	for (n = 0; n < 3000; n++) {	/* (a look's a few VIA reads now, not a system call) */
 		if ((b = beam()) == -1000)
 			return;
 		if (b >= c + 8 || b + d + 8 <= a || (row_cost >= 256 && b >= a + 8 && b < 342))
@@ -188,8 +242,12 @@ static void beam_clear(int a, int c)
 /* (rows drawn from beam b0 to now: how long a row takes, kept) */
 static void beam_took(int b0, int rows)
 {
-	int b1 = beam();
+	static unsigned char n;
+	int b1;
 
+	if (++n & 7)			/* (each 8th: a divide, a library call) */
+		return;
+	b1 = beam();
 	if (b0 > -1000 && b1 > b0 && rows > 4) {
 		int c = ((b1 - b0) << 8) / rows;
 
@@ -225,7 +283,13 @@ static long now_ms(void)
 	struct timespec t;
 
 	if (vblp)
-		return (long)((*vblp & 0x7fffffff) - vbl0) * 133 >> 3;
+	{
+		unsigned long b = (*vblp & 0x7fffffff) - vbl0;	/* (blanks, each 133/8 ms:
+								 * shifts, not a multiply --
+								 * a library call) */
+
+		return (long)((b << 7) + (b << 2) + b) >> 3;
+	}
 	clock_gettime(CLOCK_MONOTONIC, &t);
 	return t.tv_sec * 1000L + t.tv_nsec / 1000000L;
 }
@@ -296,7 +360,7 @@ struct spans {
 	short x0[SPR_H][SPANS], x1[SPR_H][SPANS];
 	unsigned char c[SPR_H][SPANS];
 };
-static struct spans spn[3];
+static struct spans *spn[3];		/* (each kind's, this frame: make_spans) */
 static struct spans *rec_s;		/* (put: record, into this) */
 static int rec_r, rec_sx;
 
@@ -307,8 +371,11 @@ void row_spans(unsigned char *row, const short *x0, const short *x1, const unsig
 	       long n, long off, long w, long gray);
 void row_copy(unsigned char *dst, const unsigned char *src, long n);
 void sprite_put(unsigned char *dst, const unsigned char *im, const unsigned char *b, long n);
-void paint_row(unsigned char *dst, const unsigned char *bg, const unsigned char *im,
-	       const unsigned char *b, long n);
+void spr_rows(unsigned char *dst, long dstride, const unsigned char *bg, long bgstride,
+	      const unsigned char *im, const unsigned char *b, const unsigned char *b2,
+	      long sstride, long nw, long rows);
+void rows_copy(unsigned char *dst, long dstride, const unsigned char *src, long sstride,
+	       long n, long rows);
 
 /* row y, x0 to x1, in the tile: black, white or gray (a checkerboard) */
 static void put(int y, int x0, int x1, int color)
@@ -395,6 +462,9 @@ static const unsigned char circ[17] = {
  * to the pixel.
  */
 #define ZQ	40
+#if ZQ != 40 || TL > 720
+#error "place's z / ZQ (1639 / 65536) is for ZQ 40, z to 720"
+#endif
 
 static void place(const struct thing *t, int *sx, int *sy, int *rx, int *ry)
 {
@@ -406,7 +476,8 @@ static void place(const struct thing *t, int *sx, int *sy, int *rx, int *ry)
 		z = TL;
 	*sx = cx + (muls16(x, xm_z[z]) >> 8);
 	*sy = row_z[z];
-	zs = z / ZQ * ZQ + ZQ / 2;		/* (the middle of its step) */
+	zs = (mulu16(z, 1639) >> 16) * ZQ + ZQ / 2;	/* (the middle of its step: z / ZQ,
+							 * exact to TL, without a divide) */
 	if (zs > TL)
 		zs = TL;
 	*rx = mulu16(t->r, xm_z[zs]) >> 8;
@@ -462,9 +533,9 @@ static void cyl_row(int y, int sx, int base, int rx, int ry, int h, int side, in
 
 /* a thing's heights: the puck's side, a paddle's base and knob */
 static int puck_h(int rx) { return rx / 4 > 1 ? rx / 4 : 1; }
-static int base_h(int rx) { return rx / 6 > 1 ? rx / 6 : 1; }
+static int base_h(int rx) { int k = mulu16(rx, 10923) >> 16; return k > 1 ? k : 1; }	/* (rx / 6) */
 static int knob_h(int rx) { return rx / 2 > 2 ? rx / 2 : 2; }
-static int knob_r(int r) { return r * 2 / 5 > 1 ? r * 2 / 5 : 1; }
+static int knob_r(int r) { int k = mulu16(r * 2, 13108) >> 16; return k > 1 ? k : 1; }	/* (r * 2 / 5) */
 
 /* its heights, this frame's (once a frame: they're divides), and its top row */
 static int thing_top(struct thing *t, int sy, int rx, int ry)
@@ -505,12 +576,50 @@ static int overlap(const int *a, const int *b)
 static struct thing *order[3];		/* (this frame's, far to near) */
 
 
-static void make_spans(struct thing *t, struct spans *sp)
+/* (two sizes' keys the same: 7 ints, compared here -- the library's
+ * memcmp a byte at a time, 4% of a frame's time) */
+static int key_eq(const int *a, const int *b)
 {
-	int key[7] = { t->kind, t->rx, t->ry, t->h, t->krx, t->kry, t->kh }, r;
+	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3] &&
+	       a[4] == b[4] && a[5] == b[5] && a[6] == b[6];
+}
 
-	if (!memcmp(key, sp->key, sizeof(key)))
-		return;
+/*
+ * A thing's spans at its size, kept: the last NSC sizes made (the puck and
+ * theirs change size as they go nearer or further, some 18 steps -- each
+ * made again every few frames, its rows' ellipses worked out, 4% of a
+ * frame's time). Not had (no memory): one a kind, made again as before.
+ */
+#define NSC	12
+static struct spans *sc_tab, sc_own[3];
+static long sc_used[NSC], sc_clock;
+static unsigned char sc_ok[NSC];
+
+static struct spans *make_spans(struct thing *t)
+{
+	int key[7] = { t->kind, t->rx, t->ry, t->h, t->krx, t->kry, t->kh }, r, i, k = 0;
+	struct spans *sp = spn[t->kind];
+
+	if (sp && key_eq(key, sp->key))
+		return sp;
+	if (!sc_tab)
+		sc_tab = calloc(NSC, sizeof(struct spans));
+	if (sc_tab) {
+		for (i = 0; i < NSC; i++)
+			if (sc_ok[i] && key_eq(key, sc_tab[i].key)) {
+				sc_used[i] = ++sc_clock;
+				return spn[t->kind] = &sc_tab[i];
+			}
+		for (i = 1; i < NSC && sc_ok[k]; i++)	/* (a free one, else the oldest:
+							 * not this frame's, the newest) */
+			if (!sc_ok[i] || sc_used[i] < sc_used[k])
+				k = i;
+		sp = &sc_tab[k];
+		sc_ok[k] = 1;
+		sc_used[k] = ++sc_clock;
+	} else
+		sp = &sc_own[t->kind];
+	spn[t->kind] = sp;
 	memcpy(sp->key, key, sizeof(key));
 	sp->h = t->ny1 - t->ny0 < SPR_H ? t->ny1 - t->ny0 : SPR_H;
 	rec_s = sp;
@@ -521,60 +630,75 @@ static void make_spans(struct thing *t, struct spans *sp)
 		draw_row(t, t->ny0 + r);
 	}
 	rec_s = NULL;
+	return sp;
 }
 
 /*
- * Your paddle, as pictures: at each size (as it comes nearer or goes
- * further) its rows drawn once from its spans into a mask and its bits --
+ * Your paddle, as pictures (and the puck and theirs: drawn the same way,
+ * thing_direct, their black put in as it is): at each size (as it comes
+ * nearer or goes further) its rows drawn once from its spans into a mask
+ * and its bits --
  * the mask only its white (and gray), what's under it put back; its black
  * not in the mask, so what's under it is kept and inverted (the bits, put
  * in with an exclusive or) --
  * twice, for the gray's two ways of lining up -- and kept (the last
- * NSPR sizes); a frame puts each row in with sprite_put, a call a row, not
- * a call a span (it's the biggest thing, and the one moved most).
+ * NSPR sizes a kind); a frame puts it in a long at a time (spr_rows, its
+ * rows shifted onto the screen's words: sprite_w), not a span at a time.
  */
-#define NSPR	9
+#define NSPR	20			/* (the most a kind keeps: the puck's 19 sizes) */
 struct sprite {
 	int key[7];			/* (the spans' size it was made from) */
 	int h, nb, left;		/* rows, bytes a row, its left from the middle */
 	unsigned char *m, *b;		/* mask, then bits (gray one way, then the other) */
 	unsigned char *sh[8];		/* (shifted right 0-7, made when first wanted: a
 					 * row nb + 1 bytes; the mask inverted, then the
-					 * two bits) */
+					 * two bits -- render's) */
+	unsigned char *w[16];		/* (on words: shifted right 0-15 from one, a row
+					 * nbw bytes, even; the mask inverted, the bits
+					 * -- and the puck's the other gray's: the
+					 * screen's own drawing's, a long at a time) */
+	int nbw;
 	long used;
 };
-static struct sprite sprs[NSPR];
-static struct sprite *you_spr;		/* (this frame's) */
+static struct sprite sprs[3][NSPR];	/* (each kind's own: the puck's, yours, theirs) */
+static const int nspr[3] = { NSPR, 10, 10 };
+static struct sprite *t_spr[3];		/* (this frame's, each kind's) */
+#define you_spr	t_spr[1]
 static long spr_clock;
 
 /* the picture of a size (as the spans' key), if it's been made */
 static struct sprite *sprite_find(const int *key)
 {
+	struct sprite *q = sprs[key[0]];
 	int i;
 
-	for (i = 0; i < NSPR; i++)
-		if (sprs[i].m && !memcmp(sprs[i].key, key, sizeof(sprs[i].key))) {
-			sprs[i].used = ++spr_clock;
-			return &sprs[i];
+	for (i = 0; i < nspr[key[0]]; i++)
+		if (q[i].m && key_eq(q[i].key, key)) {
+			q[i].used = ++spr_clock;
+			return &q[i];
 		}
 	return NULL;
 }
 
 static struct sprite *sprite_of(const struct spans *sp)
 {
-	struct sprite *s = sprite_find(sp->key);
+	struct sprite *s = sprite_find(sp->key), *q = sprs[sp->key[0]];
 	int i, r, k, left = 32767, right = -32767, sz;
 
 	if (s)
 		return s;
-	for (i = 0; i < NSPR; i++)		/* (a free one, else the oldest) */
-		if (!s || !sprs[i].m || (s->m && sprs[i].used < s->used))
-			s = &sprs[i];
+	for (i = 0; i < nspr[sp->key[0]]; i++)	/* (a free one, else the oldest) */
+		if (!s || !q[i].m || (s->m && q[i].used < s->used))
+			s = &q[i];
 	free(s->m);
 	s->m = NULL;
 	for (i = 0; i < 8; i++) {
 		free(s->sh[i]);
 		s->sh[i] = NULL;
+	}
+	for (i = 0; i < 16; i++) {
+		free(s->w[i]);
+		s->w[i] = NULL;
 	}
 	for (r = 0; r < sp->h; r++)
 		for (k = 0; k < sp->n[r]; k++) {
@@ -588,6 +712,7 @@ static struct sprite *sprite_of(const struct spans *sp)
 	s->h = sp->h;
 	s->left = left;
 	s->nb = (right - left + 7) >> 3;
+	s->nbw = ((s->nb * 8 + 15 + 15) >> 4) << 1;
 	sz = s->h * s->nb;
 	if (!(s->m = calloc(3, sz)))
 		return NULL;
@@ -598,7 +723,7 @@ static struct sprite *sprite_of(const struct spans *sp)
 
 			if (a >= e)
 				continue;
-			span(s->m + r * s->nb, a, e, c == NUG_BLACK ? 0 : 0xff);
+			span(s->m + r * s->nb, a, e, c == NUG_BLACK && sp->key[0] == 1 ? 0 : 0xff);
 			for (v = 0; v < 2; v++)
 				span(s->b + v * sz + r * s->nb, a, e,
 				     c == NUG_BLACK ? 0xff : c == NUG_WHITE ? 0 : v ? 0x55 : 0xaa);
@@ -639,6 +764,33 @@ static unsigned char *sprite_shift(struct sprite *s, int k)
 	return s->sh[k] = d;
 }
 
+/* its rows on words, shifted right k bits (0-15), once, kept */
+static unsigned char *sprite_w(struct sprite *s, int k)
+{
+	int nbw = s->nbw, planes = s->key[0] == 0 ? 3 : 2, sz = s->h * s->nb, kb = k >> 3, kr = k & 7;
+	int pl = mulu16(s->h, nbw), q, r, j;
+	unsigned char *d;
+
+	if (s->w[k])
+		return s->w[k];
+	if (!(d = malloc(planes * pl)))
+		return NULL;
+	for (q = 0; q < planes; q++) {
+		const unsigned char *src = s->m + q * sz;
+		unsigned char *o = d + q * pl;
+
+		for (r = 0; r < s->h; r++, src += s->nb, o += nbw)
+			for (j = 0; j < nbw; j++) {
+				int i0 = j - kb, i1 = i0 - 1;
+				unsigned int v = (i0 >= 0 && i0 < s->nb ? src[i0] >> kr : 0) |
+						 (kr && i1 >= 0 && i1 < s->nb ? (src[i1] << (8 - kr)) & 0xff : 0);
+
+				o[j] = q ? v : ~v;	/* (the mask: inverted, its 1s what's kept) */
+			}
+	}
+	return s->w[k] = d;
+}
+
 /*
  * The table's own picture, its lines on white, made once (again if the
  * window moves: it's lined up with the screen's bytes, as the tiles are):
@@ -646,9 +798,13 @@ static unsigned char *sprite_shift(struct sprite *s, int k)
  */
 #define BG_H	200
 #define BG_B	72
-static unsigned char *bg;		/* (BG_H * BG_B, allocated: in the program's data
-					 * it took its block past 32 KB) */
+static unsigned char *bg, *bg_raw;	/* (BG_H * BG_B, allocated: in the program's data
+					 * it took its block past 32 KB. bg: bg_raw, or a
+					 * byte on -- its bytes even as the screen's are,
+					 * for the long moves) */
 static int bg_x0, bg_ox = -1, bg_stride;
+static unsigned short zrow_w[BG_B / 2 + 1];	/* (rows off the table: white; words: even) */
+static unsigned char *zr = (unsigned char *)zrow_w;	/* (lined up as bg) */
 
 static void make_bg(int ox)
 {
@@ -657,7 +813,9 @@ static void make_bg(int ox)
 
 	bg_ox = ox;
 	bg_x0 = (8 - (ox & 7)) & 7;		/* (on a screen byte) */
-	bg_stride = ((ww - bg_x0 + 7) >> 3) + 2;
+	bg = bg_raw + (((ox + bg_x0) >> 3) & 1);	/* (its first byte as odd as the screen's) */
+	zr = (unsigned char *)zrow_w + (((ox + bg_x0) >> 3) & 1);
+	bg_stride = (((ww - bg_x0 + 7) >> 3) + 2 + 1) & ~1;	/* (even: each row lined up) */
 	if (bg_stride > BG_B)
 		bg_stride = BG_B;
 	t_buf = bg, t_x0 = bg_x0, t_y0 = yf, t_w = (bg_stride - 2) * 8, t_stride = bg_stride;
@@ -673,6 +831,20 @@ static void make_bg(int ox)
 }
 
 static int win_row0 = -1;		/* (the window's top on the screen, drawn on directly) */
+
+/* (the screen's row of scr: a divide -- a library call -- once, not each
+ * frame: the window's where it was, mostly) */
+static int screen_row(const unsigned char *scr, int stride)
+{
+	static const unsigned char *last;
+	static int row;
+
+	if (scr != last) {
+		last = scr;
+		row = ((unsigned long)scr - fb_base) / stride;
+	}
+	return row;
+}
 
 /* x0, y0 to x1, y1 made and sent, a tile at a time */
 static void render(int x0, int y0, int x1, int y1)
@@ -716,7 +888,7 @@ static void render(int x0, int y0, int x1, int y1)
 
 				if (t->nx1 <= t_x0 || t->nx0 >= t_x0 + t_w || (classic && t == &you))
 					continue;
-				in[n].sp = &spn[t->kind];
+				in[n].sp = make_spans(t);	/* (as they are now: made if not) */
 				in[n].spr = t == &you ? you_spr : NULL;
 				in[n].y0 = t->ny0;
 				in[n].y1 = t->ny0 + in[n].sp->h;
@@ -783,49 +955,46 @@ static void render(int x0, int y0, int x1, int y1)
 }
 
 /*
- * Your paddle's pictures, every size it has in your half (ZQ's steps) and
- * every shift, made as the game opens: made as it first came to each,
- * mid-game, each was a pause of a frame or more -- the paddle jumped.
+ * Each thing's pictures, every size it has where it goes (ZQ's steps:
+ * a paddle's half, the puck's whole table) and every shift, made as the
+ * game opens: made as it first came to each, mid-game, each was a pause
+ * of a frame or more -- the paddle jumped.
  */
-static void sprites_all(void)
+static void sprites_kind(const struct thing *src, int z0, int z1)
 {
-	struct thing t = you;
+	struct thing t = *src;
 	int z;
 
-	for (z = PAD_R; z <= TL / 2 - PAD_R + ZQ; z += ZQ) {
+	for (z = z0; z <= z1 + ZQ; z += ZQ) {
 		struct sprite *p;
 		int k;
 
-		t.y = (long)(z < TL / 2 - PAD_R ? z : TL / 2 - PAD_R) << 8;
+		t.y = (long)(z < z1 ? z : z1) << 8;
 		place(&t, &t.sx, &t.sy, &t.rx, &t.ry);
 		t.nx0 = t.sx - t.rx;
 		t.ny0 = thing_top(&t, t.sy, t.rx, t.ry);
 		t.nx1 = t.sx + t.rx + 1;
 		t.ny1 = t.sy + t.ry + 1;
-		make_spans(&t, &spn[1]);
-		if (!(p = sprite_of(&spn[1])))
+		if (!(p = sprite_of(make_spans(&t))))
 			continue;
-		for (k = 0; k < 8; k++)
-			sprite_shift(p, k);
+		for (k = 0; k < 16; k++)
+			sprite_w(p, k);
 	}
 }
 
-/*
- * Your paddle on the screen itself, as an old game's sprite: each row of
- * where it is now the table's row with its picture in (paint_row), and of
- * where it was only what that doesn't cover, the table put back -- one
- * pass, straight to the screen; not its boxes made in a tile, the table
- * and it, then copied (three times its bytes, twice when it went far).
- * Only when the puck and theirs are well away (they're drawn in turn, far
- * to near, by render); 0: not done, render's way then.
- */
-static unsigned char zrow[BG_B];	/* (rows off the table: white) */
+static void sprites_all(void)
+{
+	sprites_kind(&you, PAD_R, TL / 2 - PAD_R);
+	sprites_kind(&puck, PUCK_R, TL - PUCK_R);
+	sprites_kind(&them, TL / 2 + PAD_R, TL - PAD_R);
+}
+
 
 static const unsigned char *bg_row(int y)
 {
 	if (y >= yf && y < yf + BG_H && y <= yn + 1)
 		return bg + mulu16(y - yf, bg_stride);
-	return zrow;
+	return zr;
 }
 
 static int apart(const int *a, int x0, int y0, int x1, int y1)
@@ -875,7 +1044,7 @@ static int paddle_classic(void)
 	b1 = (x1 - bg_x0 + 7) >> 3;
 	if (b1 > wb)
 		b1 = wb;
-	win_row0 = ((unsigned long)scr - fb_base) / stride;
+	win_row0 = screen_row(scr, stride);
 	beam_clear(win_row0 + y0, win_row0 + y1);
 	bt = beam();
 	for (y = y0; y < y1; y++) {
@@ -906,39 +1075,164 @@ static int paddle_classic(void)
 	return 1;
 }
 
-static int paddle_direct(void)
+#define BAND	8			/* (rows: the table back, then the things, a few
+					 * rows at a time) */
+
+/* the table back on the screen itself, rows ya to yb, bytes b0 to b1 (the
+ * window's) -- off the table, white */
+static void table_rows(unsigned char *scr, int stride, int ya, int yb, int b0, int b1)
 {
-	struct sprite *p = you_spr;
-	int ox = nug_screen_x(win), L, off, first, nb1, wb, ob0, ob1, x0, y0, x1, y1, y, i, stride, bt;
+	int gy1 = yf + BG_H < yn + 2 ? yf + BG_H : yn + 2, m;
+
+	if (ya >= yb || b0 >= b1)
+		return;
+	if (ya < yf) {
+		m = yb < yf ? yb : yf;
+		rows_copy(scr + mulu16(ya, stride) + b0, stride, zr + b0, 0, b1 - b0, m - ya);
+		ya = m;
+	}
+	if (ya < yb && ya < gy1) {
+		m = yb < gy1 ? yb : gy1;
+		rows_copy(scr + mulu16(ya, stride) + b0, stride, bg + mulu16(ya - yf, bg_stride) + b0,
+			  bg_stride, b1 - b0, m - ya);
+		ya = m;
+	}
+	if (ya < yb)
+		rows_copy(scr + mulu16(ya, stride) + b0, stride, zr + b0, 0, b1 - b0, yb - ya);
+}
+
+/*
+ * A thing's picture (d: at its shift, on words) on the screen itself, its
+ * rows ya to yb, from byte a of its rows (even), nw words: on the table
+ * (on), or on what's there already (the screen's own: !on).
+ */
+static void pic_rows(unsigned char *scr, int stride, struct thing *t, struct sprite *p,
+		     const unsigned char *d, int xb, int ya, int yb, int a, int nw, int on)
+{
+	int nbw = p->nbw, pl = mulu16(p->h, nbw), L = t->sx + p->left, gy1, m;
+	const unsigned char *b1 = d + pl, *b2 = p->key[0] == 0 ? d + pl + pl : b1;
+
+	gy1 = yf + BG_H < yn + 2 ? yf + BG_H : yn + 2;
+	while (ya < yb) {
+		const unsigned char *g;
+		int gs, off = mulu16(ya - t->ny0, nbw) + a, odd = (L + ya) & 1;
+
+		if (ya < yf)
+			m = yb < yf ? yb : yf, g = zr, gs = 0;
+		else if (ya < gy1)
+			m = yb < gy1 ? yb : gy1, g = bg + mulu16(ya - yf, bg_stride), gs = bg_stride;
+		else
+			m = yb, g = zr, gs = 0;
+		spr_rows(scr + mulu16(ya, stride) + xb + a, stride, on ? g + xb + a : NULL, gs,
+			 d + off, (odd ? b2 : b1) + off, (odd ? b1 : b2) + off, nbw, nw, m - ya);
+		ya = m;
+	}
+}
+
+/*
+ * A thing on the screen itself, as an old game's sprite: where it was, the
+ * table back; where it is, the table with its picture in -- the beam out
+ * of the way of all of it first, so the table alone isn't seen between.
+ * Its picture on words (16 shifts, its first word the screen's), a long
+ * at a time. Only when the others are well away (they're drawn in turn,
+ * far to near, by group_direct or render); 0: not done.
+ */
+static int thing_direct(struct thing *t, struct sprite *p)
+{
+	int ox = nug_screen_x(win), wo, L, al, xb, nbw, wbytes, ob0, ob1, x0, y0, x1, y1, i, stride, bt;
 	const unsigned char *d;
 	unsigned char *scr;
 
-	if (classic)
-		return paddle_classic();
-	if (!p || you.bx0 < 0)
+	if (!p || t->bx0 < 0)
 		return 0;
 	if (ox != bg_ox)
 		make_bg(ox);
 	if (bg_x0)
 		return 0;			/* (the window not on a byte) */
-	L = you.sx + p->left;
-	off = L - bg_x0;
-	first = off >> 3;
-	nb1 = p->nb + 1;
+	wo = ox >> 3;
+	L = t->sx + p->left;
+	al = ox + L;			/* (its left on the screen) */
+	xb = ((al >> 4) << 1) - wo;	/* (its first word, in the window's bytes) */
+	nbw = p->nbw;
+	wbytes = ww >> 3;
+	if (al < 0 || xb < 0 || xb + nbw > wbytes || t->ny0 < fy || t->ny0 + p->h > wh)
+		return 0;
+	ob0 = t->bx0 >> 3;
+	ob1 = (t->bx1 + 7) >> 3;
+	if (ob0 < 0)
+		ob0 = 0;
+	if (ob1 > wbytes)
+		ob1 = wbytes;
 	/* (all it touches, the old box and the new picture, and a byte more) */
-	x0 = (first < ((you.bx0 - bg_x0) >> 3) ? first * 8 : you.bx0) - 8;
-	x1 = ((first + nb1) * 8 > you.bx1 ? (first + nb1) * 8 : you.bx1) + 8;
-	y0 = you.ny0 < you.by0 ? you.ny0 : you.by0;
-	y1 = you.ny0 + p->h > you.by1 ? you.ny0 + p->h : you.by1;
-	for (i = 0; i < 2; i++) {		/* (the puck's and theirs, old and new) */
-		struct thing *t = i ? &puck : &them;
-		int a[4] = { t->nx0, t->ny0, t->nx1, t->ny1 }, b[4] = { t->bx0, t->by0, t->bx1, t->by1 };
+	x0 = (xb * 8 < t->bx0 ? xb * 8 : t->bx0) - 8;
+	x1 = ((xb + nbw) * 8 > t->bx1 ? (xb + nbw) * 8 : t->bx1) + 8;
+	y0 = t->ny0 < t->by0 ? t->ny0 : t->by0;
+	y1 = t->ny0 + p->h > t->by1 ? t->ny0 + p->h : t->by1;
+	for (i = 0; i < 3; i++) {		/* (the others, old and new) */
+		struct thing *o = i == 0 ? &them : i == 1 ? &puck : &you;
+		int a[4] = { o->nx0, o->ny0, o->nx1, o->ny1 }, b[4] = { o->bx0, o->by0, o->bx1, o->by1 };
 
-		if (!apart(a, x0, y0, x1, y1) || (t->bx0 >= 0 && !apart(b, x0, y0, x1, y1)))
+		if (o != t && (!apart(a, x0, y0, x1, y1) || (o->bx0 >= 0 && !apart(b, x0, y0, x1, y1))))
 			return 0;
 	}
-	if (!(d = sprite_shift(p, off & 7)))
+	if (!(d = sprite_w(p, al & 15)))
 		return 0;
+	if (y0 < fy)
+		y0 = fy;
+	if (y1 > wh)
+		y1 = wh;
+	if (!(scr = nug_screen_at(win, x0 < 0 ? 0 : x0, y0, x1 > ww ? ww : x1, y1, &stride)))
+		return 0;
+	win_row0 = screen_row(scr, stride);
+	beam_clear(win_row0 + y0, win_row0 + y1);
+	bt = beam();
+	/* (8 rows at a time, each the table back then the picture: not all
+	 * the table and then all the picture -- the beam, had it come by
+	 * between, would have seen the table alone) */
+	for (i = y0; i < y1; i += BAND) {
+		int e = i + BAND < y1 ? i + BAND : y1;
+
+		table_rows(scr, stride, t->by0 > i ? t->by0 : i, t->by1 < e ? t->by1 : e, ob0, ob1);
+		pic_rows(scr, stride, t, p, d, xb, t->ny0 > i ? t->ny0 : i,
+			 t->ny0 + p->h < e ? t->ny0 + p->h : e, 0, nbw >> 1, 1);
+	}
+	beam_took(bt, y1 - y0);
+	return 1;
+}
+
+static int paddle_direct(void)
+{
+	return classic ? paddle_classic() : thing_direct(&you, you_spr);
+}
+
+/*
+ * Things near each other (the puck at a paddle), x0, y0 to x1, y1 (their
+ * boxes, old and new, as one): on the screen itself too -- the table put
+ * back over all of it, then each thing's picture on it, far to near, cut
+ * to it; the beam out of the way first, so none of that's seen half done.
+ * Not a tile of the table and the things made and then copied: that was
+ * most of a frame's drawing. 0: not done (render's way then).
+ */
+static int group_direct(int x0, int y0, int x1, int y1)
+{
+	int ox = nug_screen_x(win), wo, b0, b1, wbytes, i, y, stride, bt;
+	const unsigned char *d[3];
+	unsigned char *scr;
+
+	if (classic)
+		return 0;
+	if (ox != bg_ox)
+		make_bg(ox);
+	if (bg_x0)
+		return 0;
+	wo = ox >> 3;
+	for (i = 0; i < 3; i++) {		/* (each one's picture, at its shift) */
+		struct thing *t = order[i];
+		struct sprite *p = t_spr[t->kind];
+
+		if (!p || ox + t->sx + p->left < 0 || !(d[i] = sprite_w(p, (ox + t->sx + p->left) & 15)))
+			return 0;
+	}
 	if (y0 < fy)
 		y0 = fy;
 	if (y1 > wh)
@@ -947,43 +1241,33 @@ static int paddle_direct(void)
 		x0 = 0;
 	if (x1 > ww)
 		x1 = ww;
+	if (x0 >= x1 || y0 >= y1)
+		return 1;
+	wbytes = ww >> 3;
+	b0 = x0 >> 3;
+	b1 = (x1 + 7) >> 3;
+	b0 -= (wo + b0) & 1;			/* (on the screen's words) */
+	b1 += (wo + b1) & 1;
+	if (b0 < 0 || b1 > wbytes)
+		return 0;
 	if (!(scr = nug_screen_at(win, x0, y0, x1, y1, &stride)))
 		return 0;
-	wb = (ww - bg_x0) >> 3;
-	ob0 = (you.bx0 - bg_x0) >> 3;
-	ob1 = (you.bx1 - bg_x0 + 7) >> 3;
-	if (ob0 < 0)
-		ob0 = 0;
-	if (ob1 > wb)
-		ob1 = wb;
-	win_row0 = ((unsigned long)scr - fb_base) / stride;
+	win_row0 = screen_row(scr, stride);
 	beam_clear(win_row0 + y0, win_row0 + y1);
 	bt = beam();
-	for (y = y0; y < y1; y++) {
-		unsigned char *row = scr + mulu16(y, stride);
-		const unsigned char *g = bg_row(y);
-		int a = 0, e = 0;
+	for (y = y0; y < y1; y += BAND) {	/* (a few rows at a time: thing_direct's) */
+		int ey = y + BAND < y1 ? y + BAND : y1;
 
-		if (y >= you.ny0 && y < you.ny0 + p->h) {	/* (where it is: the table, it in) */
-			int o;
+		table_rows(scr, stride, y, ey, b0, b1);
+		for (i = 0; i < 3; i++) {	/* (each thing, far to near, cut to it) */
+			struct thing *t = order[i];
+			struct sprite *p = t_spr[t->kind];
+			int xb = (((ox + t->sx + p->left) >> 4) << 1) - wo;
+			int a = xb < b0 ? b0 : xb, e = xb + p->nbw < b1 ? xb + p->nbw : b1;
+			int ya = t->ny0 < y ? y : t->ny0, ye = t->ny0 + p->h < ey ? t->ny0 + p->h : ey;
 
-			a = first < 0 ? 0 : first;
-			e = first + nb1 < wb ? first + nb1 : wb;
-			o = mulu16(y - you.ny0, nb1) + a - first;
-			if (a < e)
-				paint_row(row + a, g + a, d + o,
-					  d + ((L + y) & 1 ? 2 : 1) * p->h * nb1 + o, e - a);
-		}
-		if (y >= you.by0 && y < you.by1) {	/* (where it was, not under it now) */
-			if (a >= e)
-				row_copy(row + ob0, g + ob0, ob1 - ob0);
-			else {
-				if (ob0 < a)
-					row_copy(row + ob0, g + ob0, (ob1 < a ? ob1 : a) - ob0);
-				if (ob1 > e && (ob0 > e ? ob0 : e) < ob1)
-					row_copy(row + (ob0 > e ? ob0 : e), g + (ob0 > e ? ob0 : e),
-						 ob1 - (ob0 > e ? ob0 : e));
-			}
+			if (a < e && ya < ye)
+				pic_rows(scr, stride, t, p, d[i], xb, ya, ye, a - xb, (e - a) >> 1, 0);
 		}
 	}
 	beam_took(bt, y1 - y0);
@@ -1014,36 +1298,38 @@ static void draw_things(int all)
 		t->ny0 = thing_top(t, t->sy, t->rx, t->ry);
 		t->nx1 = t->sx + t->rx + 1;
 		t->ny1 = t->sy + t->ry + 1;
-		if (t == &you) {	/* (its picture made already: its spans not needed) */
+		{
 			int key[7] = { t->kind, t->rx, t->ry, t->h, t->krx, t->kry, t->kh };
+			struct sprite **q = &t_spr[t->kind];
 
-			if ((you_spr = sprite_find(key)))
-				continue;
+			if (!*q || !key_eq((*q)->key, key))	/* (the last frame's, mostly) */
+				*q = sprite_find(key);
+			if (!*q)		/* (its spans: render's, made there if it's
+						 * wanted -- the puck's size changes each few
+						 * frames, its spans made again each time) */
+				*q = sprite_of(make_spans(t));
 		}
-		make_spans(t, &spn[t->kind]);
-		if (t == &you)
-			you_spr = sprite_of(&spn[1]);
 	}
 	if (nug_direct(win)) {			/* (the window's top on the screen: for the beam) */
 		int st;
 		unsigned char *sp = nug_screen_at(win, 0, fy, 8, fy + 1, &st);
 
-		win_row0 = sp && fb_base ? (int)(((unsigned long)sp - fb_base) / st) : -1;
+		win_row0 = sp && fb_base ? screen_row(sp, st) : -1;
 	} else
 		win_row0 = -1;
 	if (all)
 		render(0, fy, ww, wh);
 	else {
-		int fast = (you.bx0 != you.nx0 || you.by0 != you.ny0 || you.bx1 != you.nx1 ||
-			    you.by1 != you.ny1) && paddle_direct();
-
 		for (i = 0; i < 3; i++) {
 			struct thing *t = th[i];
 			int *q = r[n];
 
 			if (t->bx0 == t->nx0 && t->by0 == t->ny0 && t->bx1 == t->nx1 && t->by1 == t->ny1)
 				continue;
-			if (t == &you && fast) {	/* (drawn already, on the screen itself) */
+			/* (apart from the others: on the screen itself, as a
+			 * sprite -- a tile of the table and all three things, made
+			 * and copied, cost several times as much) */
+			if (t == &you ? paddle_direct() : thing_direct(t, t_spr[t->kind])) {
 				n_rend++;
 				continue;
 			}
@@ -1072,7 +1358,10 @@ static void draw_things(int all)
 					j = i;		/* (looked at again) */
 				}
 		for (i = 0; i < n; i++)
-			render(r[i][0], r[i][1], r[i][2], r[i][3]);
+			if (!group_direct(r[i][0], r[i][1], r[i][2], r[i][3]))
+				render(r[i][0], r[i][1], r[i][2], r[i][3]);
+			else
+				n_rend++;
 	}
 	for (i = 0; i < 3; i++) {
 		struct thing *t = th[i];
@@ -1315,8 +1604,15 @@ static void glide(int n)
 	you_keep(&tx, &ty);
 	if (n < 1)
 		n = 1;
-	g_dx = (tx - you.x) / n;
-	g_dy = (ty - you.y) / n;
+	tx -= you.x, ty -= you.y;
+	if (n == 2) {				/* (at 60 a second, mostly: halves, not a
+						 * divide -- a library call; as it rounds) */
+		g_dx = (tx + (tx < 0)) >> 1;
+		g_dy = (ty + (ty < 0)) >> 1;
+	} else {
+		g_dx = tx / n;
+		g_dy = ty / n;
+	}
 }
 
 static int hit(struct thing *p);
@@ -1332,8 +1628,8 @@ static int you_step(void)
 	you.vx = g_dx >> STEP_SH;
 	you.vy = g_dy >> STEP_SH;
 	for (i = 0; i < k; i++) {
-		you.x += g_dx / k;
-		you.y += g_dy / k;
+		you.x += k == 1 ? g_dx : g_dx / k;	/* (one, mostly: no divide) */
+		you.y += k == 1 ? g_dy : g_dy / k;
 		struck |= hit(&you);
 	}
 	you_keep(&you.x, &you.y);
@@ -1523,7 +1819,7 @@ int main(void)
 	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0;
 	int i, r, smooth, skip_poll = 0, ne, tall, was_direct = 0;
 
-	if (nug_init() < 0 || !(bg = calloc(BG_H, BG_B)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)))
+	if (nug_init() < 0 || !(bg = bg_raw = calloc(BG_H * BG_B + 2, 1)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)))
 		return 1;
 	t_buf = (unsigned char *)tilebuf;
 	clock_open();
@@ -1603,6 +1899,7 @@ int main(void)
 			}
 		} else
 			nug_capture(win, 0);
+		nug_game(smooth && nug_captured(win));	/* (the tick half as often in play) */
 		/* (the mouse read here: looked at each time round, and all that's
 		 * waiting taken -- one event each third time round, the paddle
 		 * went to where the mouse was a while before, in jumps) */
@@ -1761,6 +2058,8 @@ int main(void)
 			while ((v = *vblp) == seen)
 				;
 			seen = v;
+			if (beam_ok)
+				bl_mark(v);
 		}
 		drawn_t = t;
 		if (nug_direct(win) && !was_direct)

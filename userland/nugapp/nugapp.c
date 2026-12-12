@@ -723,11 +723,50 @@ static int rd(int nb)
  */
 #define NE_DONE_HERE	0xff		/* (not one of the desktop's) */
 
+/* (the screen's blanks so far, macplusfb's count: 0 if it's not had, the Lisa) */
+#define MACPLUSFB_VBLADDR_	_IOR('F', 0x95, unsigned long)
+
+static int vbl_count(unsigned long *v)
+{
+	static volatile unsigned long *p;
+	static int tried;
+
+	if (!tried) {
+		int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+		unsigned long a = 0;
+
+		tried = 1;
+		if (fd >= 0) {
+			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a)
+				p = (volatile unsigned long *)a;
+			close(fd);
+		}
+	}
+	if (!p)
+		return 0;
+	*v = *p & 0x7fffffff;		/* (its top bit a flag) */
+	return 1;
+}
+
+static unsigned long rd_v = ~0UL;	/* (the blank the desktop's messages were last
+					 * read in, by lease_peek or nug_event's look:
+					 * a game's frame read them three or four
+					 * times, a system call each, half a ms) */
+
 static void lease_peek(void)
 {
-	int p, len, n;
+	unsigned long v;
+	int p, len, n, fresh = 1;
 
-	if (nin < NP_MAX) {
+	if (vbl_count(&v)) {		/* (read in this blank or the last -- the last
+					 * three, while a game reads the mouse here:
+					 * enough, the desktop waits LEASE_WAIT, 300
+					 * ms, to see the lease's given back) */
+		fresh = v - rd_v >= (cap_win ? 4 : 2);
+		if (fresh)
+			rd_v = v;
+	}
+	if (nin < NP_MAX && fresh) {
 		n = rd(1);
 		if (n > 0)
 			nin += n;
@@ -763,6 +802,24 @@ static unsigned char cap_pk[3];
 static struct nug_event cap_q[6];
 static int cap_qn;
 
+/* (the blanks since the last read with moves in it, 1 to 4: macplusfb's
+ * count; not had (the Lisa), 1) */
+static unsigned long cap_vbl_last;
+
+static int cap_blanks(void)
+{
+	unsigned long v;
+	int n;
+
+	if (!vbl_count(&v))
+		return 1;
+	if (!cap_vbl_last)
+		cap_vbl_last = v - 1;
+	n = (long)(v - cap_vbl_last);
+	cap_vbl_last = v;
+	return n < 1 ? 1 : n > 4 ? 4 : n;
+}
+
 static void cap_push(int type)
 {
 	struct nug_event *q;
@@ -797,39 +854,6 @@ static int cap_accel(int d, int n)
 	if (a > t)
 		a = t + (a - t) * 3;
 	return d < 0 ? -a : a;
-}
-
-/* (the blanks since the last read with moves in it, 1 to 4: macplusfb's
- * count; not had (the Lisa), 1) */
-#define MACPLUSFB_VBLADDR_	_IOR('F', 0x95, unsigned long)
-static volatile unsigned long *cap_vbl;
-static unsigned long cap_vbl_last;
-static int cap_vbl_tried;
-
-static int cap_blanks(void)
-{
-	unsigned long v;
-	int n;
-
-	if (!cap_vbl_tried) {
-		int fd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
-		unsigned long a = 0;
-
-		cap_vbl_tried = 1;
-		if (fd >= 0) {
-			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a)
-				cap_vbl = (volatile unsigned long *)a;
-			close(fd);
-		}
-		if (cap_vbl)
-			cap_vbl_last = (*cap_vbl & 0x7fffffff) - 1;
-	}
-	if (!cap_vbl)
-		return 1;
-	v = *cap_vbl & 0x7fffffff;	/* (its top bit a flag) */
-	n = (long)(v - cap_vbl_last);
-	cap_vbl_last = v;
-	return n < 1 ? 1 : n > 4 ? 4 : n;
 }
 
 static void cap_read(void)
@@ -931,12 +955,23 @@ static int game_fd = -1;
 static void game_mode(int on)
 {
 	if (on && game_fd < 0 && (game_fd = open("/dev/fb0", O_RDWR | O_CLOEXEC)) >= 0)
-		ioctl(game_fd, MACPLUSFB_GAME, 1);
+		ioctl(game_fd, MACPLUSFB_GAME, on);
 	else if (!on && game_fd >= 0) {
 		ioctl(game_fd, MACPLUSFB_GAME, 0);
 		close(game_fd);
 		game_fd = -1;
 	}
+}
+
+/* (a game in a window, its mouse read here: the tick half as often meanwhile
+ * as in full screen, the mouse's moves still every blank -- 2 to the
+ * kernel. Not over a full screen's own) */
+void nug_game(int on)
+{
+	if (on && game_fd < 0)
+		game_mode(2);
+	else if (!on && game_fd >= 0)
+		game_mode(0);
 }
 
 /*
@@ -1222,10 +1257,29 @@ int nug_event(struct nug_event *e, int timeout_ms)
 		 * is another system call each time; with one, poll: lighter than
 		 * select. A round trip on the Lisa: 42 ms through select, 37
 		 * through poll, 33 through a read alone, lisa/test/rtt.sh) */
-		if (timeout_ms == 0) {		/* (a look: the read alone) */
-			cap_read();
-			if (cap_qn)
-				continue;
+		if (timeout_ms == 0) {		/* (a look: the read alone -- once a
+						 * blank at most, each: a game's frame
+						 * looked again and again, after each
+						 * move, a system call each time, some
+						 * 0.3 ms; the mouse's moves come at the
+						 * blank, the desktop's answers keep) */
+			static unsigned long cap_seen = ~0UL;
+			unsigned long v;
+			int have = vbl_count(&v);
+
+			if (!have || v != cap_seen) {
+				cap_seen = v;
+				cap_read();
+				if (cap_qn)
+					continue;
+			}
+			if (have && v - rd_v < (cap_win ? 4 : 1)) {	/* (a game reading the
+									 * mouse here: its keys
+									 * a few blanks late) */
+				e->type = NUG_NONE;
+				return 0;
+			}
+			rd_v = v;
 			n = rd(1);
 			if (n == -2) {
 				e->type = NUG_NONE;

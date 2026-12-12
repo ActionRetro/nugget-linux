@@ -196,32 +196,146 @@ sprite_put:
 	.size	sprite_put, . - sprite_put
 
 /*
- * void paint_row(unsigned char *dst, const unsigned char *bg,
- *                const unsigned char *im, const unsigned char *b, long n)
- * Your paddle's row on the screen itself, in one pass: each of n bytes the
- * table's (bg), kept where im (the mask, inverted) has 1s, the paddle's
- * (b) exclusive-ored in -- the table under it and the paddle at once, no tile, no
- * copy of it after (chuckapuck.c's paddle_direct).
+ * void spr_rows(unsigned char *dst, long dstride, const unsigned char *bg,
+ *               long bgstride, const unsigned char *im, const unsigned char *b,
+ *               const unsigned char *b2, long sstride, long nw, long rows)
+ * A thing's picture, rows of nw words, onto the screen itself: each word
+ * the table's (bg; or, bg NULL, the screen's own -- dst read), kept where
+ * im (the mask, inverted) has 1s, the picture's bits exclusive-ored in --
+ * from b and b2 a row each in turn (the gray's two ways of lining up).
+ * All even: a long at a time, then a word -- not a byte at a time, as
+ * sprite_put (chuckapuck.c's thing_direct and group_direct; its pictures
+ * on words, 16 shifts).
  */
-	.globl	paint_row
-	.type	paint_row, @function
-paint_row:
-	movem.l	%d2/%a2-%a3,-(%sp)	/* (the arguments now from 16(sp)) */
-	move.l	16(%sp),%a0		/* dst */
-	move.l	20(%sp),%a1		/* bg */
-	move.l	24(%sp),%a2		/* im */
-	move.l	28(%sp),%a3		/* b */
-	move.l	32(%sp),%d1
-	subq.l	#1,%d1
-	jmi	2f
-1:	move.b	(%a1)+,%d0
-	and.b	(%a2)+,%d0
-	move.b	(%a3)+,%d2
-	eor.b	%d2,%d0
-	move.b	%d0,(%a0)+
-	dbra	%d1,1b
-2:	movem.l	(%sp)+,%d2/%a2-%a3
+	.globl	spr_rows
+	.type	spr_rows, @function
+spr_rows:
+	movem.l	%d2-%d7/%a2-%a4,-(%sp)	/* (the arguments now from 40(sp)) */
+	move.l	40(%sp),%a0		/* dst */
+	move.l	48(%sp),%a1		/* bg */
+	move.l	56(%sp),%a2		/* im */
+	move.l	60(%sp),%a3		/* b: this row's */
+	move.l	64(%sp),%a4		/* b2: the next's */
+	move.l	72(%sp),%d5		/* nw */
+	move.l	76(%sp),%d6		/* rows */
+	subq.l	#1,%d6
+	jmi	9f
+	move.l	%d5,%d0
+	add.l	%d0,%d0			/* (a row's bytes) */
+	move.l	44(%sp),%d2
+	sub.l	%d0,%d2			/* (dst: on to the next row) */
+	move.l	52(%sp),%d3
+	sub.l	%d0,%d3			/* (bg: the same) */
+	move.l	68(%sp),%d4
+	sub.l	%d0,%d4			/* (the picture: the same) */
+	lsr.l	#1,%d5
+	subq.l	#1,%d5			/* (longs a row, less one: dbra's; -1 none) */
+	move.l	%a1,%d0
+	jeq	5f			/* (no table: the screen's own) */
+1:	move.l	%d5,%d7
+	jmi	3f
+2:	move.l	(%a1)+,%d0
+	and.l	(%a2)+,%d0
+	move.l	(%a3)+,%d1
+	eor.l	%d1,%d0
+	move.l	%d0,(%a0)+
+	dbra	%d7,2b
+3:	btst	#0,75(%sp)		/* (an odd word: nw's low byte) */
+	jeq	4f
+	move.w	(%a1)+,%d0
+	and.w	(%a2)+,%d0
+	move.w	(%a3)+,%d1
+	eor.w	%d1,%d0
+	move.w	%d0,(%a0)+
+4:	add.l	%d2,%a0
+	add.l	%d3,%a1
+	add.l	%d4,%a2
+	add.l	%d4,%a3			/* (read across: on by the rest) */
+	add.l	68(%sp),%a4		/* (not read: on by a whole row) */
+	exg	%a3,%a4			/* (the next row: the other gray) */
+	dbra	%d6,1b
+	jra	9f
+5:	move.l	%d5,%d7			/* (the screen's own: dst kept where the mask says) */
+	jmi	7f
+6:	move.l	(%a0),%d0
+	and.l	(%a2)+,%d0
+	move.l	(%a3)+,%d1
+	eor.l	%d1,%d0
+	move.l	%d0,(%a0)+
+	dbra	%d7,6b
+7:	btst	#0,75(%sp)
+	jeq	8f
+	move.w	(%a0),%d0
+	and.w	(%a2)+,%d0
+	move.w	(%a3)+,%d1
+	eor.w	%d1,%d0
+	move.w	%d0,(%a0)+
+8:	add.l	%d2,%a0
+	add.l	%d4,%a2
+	add.l	%d4,%a3
+	add.l	68(%sp),%a4
+	exg	%a3,%a4
+	dbra	%d6,5b
+9:	movem.l	(%sp)+,%d2-%d7/%a2-%a4
 	rts
-	.size	paint_row, . - paint_row
+	.size	spr_rows, . - spr_rows
+
+/*
+ * void rows_copy(unsigned char *dst, long dstride, const unsigned char *src,
+ *                long sstride, long n, long rows)
+ * The table's rows back, n bytes each (sstride 0: the same row each time,
+ * the white off the table): row_copy's, its rows in one call.
+ */
+	.globl	rows_copy
+	.type	rows_copy, @function
+rows_copy:
+	movem.l	%d2-%d5,-(%sp)		/* (the arguments now from 20(sp)) */
+	move.l	20(%sp),%a0
+	move.l	28(%sp),%a1
+	move.l	36(%sp),%d2		/* n */
+	move.l	40(%sp),%d3		/* rows */
+	subq.l	#1,%d3
+	jmi	9f
+	tst.l	%d2
+	jle	9f
+	move.l	%a0,%d0
+	move.l	%a1,%d1
+	or.l	%d1,%d0
+	btst	#0,%d0
+	jne	5f			/* (odd: a byte at a time) */
+1:	move.l	%a0,%d4			/* (this row's starts) */
+	move.l	%a1,%d5
+	move.l	%d2,%d1
+	lsr.l	#2,%d1
+	subq.l	#1,%d1
+	jmi	3f
+2:	move.l	(%a1)+,(%a0)+
+	dbra	%d1,2b
+3:	move.l	%d2,%d1
+	and.l	#3,%d1
+	subq.l	#1,%d1
+	jmi	4f
+31:	move.b	(%a1)+,(%a0)+
+	dbra	%d1,31b
+4:	move.l	%d4,%a0
+	move.l	%d5,%a1
+	add.l	24(%sp),%a0
+	add.l	32(%sp),%a1
+	dbra	%d3,1b
+	jra	9f
+5:	move.l	%a0,%d4
+	move.l	%a1,%d5
+	move.l	%d2,%d1
+	subq.l	#1,%d1
+6:	move.b	(%a1)+,(%a0)+
+	dbra	%d1,6b
+	move.l	%d4,%a0
+	move.l	%d5,%a1
+	add.l	24(%sp),%a0
+	add.l	32(%sp),%a1
+	dbra	%d3,5b
+9:	movem.l	(%sp)+,%d2-%d5
+	rts
+	.size	rows_copy, . - rows_copy
 
 	.section .note.GNU-stack,"",@progbits	/* (no executable stack: the linker asks) */

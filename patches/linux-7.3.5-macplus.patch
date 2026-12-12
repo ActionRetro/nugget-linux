@@ -4234,10 +4234,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..0b45a2140
+index 000000000..1d9d916a3
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,619 @@
+@@ -0,0 +1,628 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4286,15 +4286,24 @@ index 000000000..0b45a2140
 + * for; t1_latched, the latch's (the next period's); t1_want, asked for.
 + */
 +static u8 t1_cur = 1, t1_latched = 1, t1_want = 1;
++static u8 game_mouse;		/* (on as 2: the game reads the mouse itself) */
 +
 +void macplus_game_mode(int on)
 +{
 +	t1_want = on ? 2 : 1;
++	game_mouse = on == 2;
 +}
 +
 +int macplus_game_mode_on(void)
 +{
 +	return t1_want == 2;
++}
++
++/* game mode, the game reading the mouse (a game in a window, nug_capture):
++ * its moves every blank, not held for the desktop's sake */
++int macplus_game_mouse(void)
++{
++	return t1_want == 2 && game_mouse;
 +}
 +
 +/* (the running period's time so far, its latch lat) */
@@ -9826,10 +9835,10 @@ index 000000000..1c1bc8e76
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..f7ad39492
+index 000000000..164f7139e
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,333 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -10038,9 +10047,10 @@ index 000000000..f7ad39492
 +	 * down (a drag) or changing; and when it stops, so the server knows
 +	 * where it came to rest. No cursor and no game mode -- a game in a
 +	 * window reading the mouse itself (nug_capture): every frame, or its
-+	 * paddle moves in jumps.
++	 * paddle moves in jumps -- in game mode too, if it asked for it as
++	 * that (MACPLUSFB_GAME 2: the tick half as often, the mouse its own).
 +	 */
-+	if ((KCURSOR && kcur.on) || macplus_game_mode_on()) {
++	if ((KCURSOR && kcur.on) || (macplus_game_mode_on() && !macplus_game_mouse())) {
 +		static s16 held_dx, held_dy;
 +		static u8 held;
 +
@@ -11975,10 +11985,10 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..523a3599d
+index 000000000..ad0af8971
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,166 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Apple Macintosh Plus (68000, no MMU) hardware definitions.
@@ -12127,6 +12137,7 @@ index 000000000..523a3599d
 +void macplus_vbl_del(void (*f)(void));
 +void macplus_game_mode(int on);		/* config.c: the tick half as often, or not */
 +int macplus_game_mode_on(void);		/* (and whether it is) */
++int macplus_game_mouse(void);		/* (on as 2: the game reads the mouse) */
 +
 +/* Really mask everything, the SCC included (see irqflags.h). */
 +static inline unsigned short macplus_hard_irq_save(void)
@@ -14357,7 +14368,7 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..e7c9ee5a5
+index 000000000..91bf1b269
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
 @@ -0,0 +1,414 @@
@@ -14468,7 +14479,7 @@ index 000000000..e7c9ee5a5
 +		return put_user(n, (unsigned long __user *)arg);
 +	case MACPLUSFB_GAME:
 +		game_tgid = arg ? current->tgid : 0;
-+		macplus_game_mode(arg != 0);
++		macplus_game_mode(arg == 2 ? 2 : arg != 0);	/* (2: a game reading the mouse) */
 +		return 0;
 +	case MACPLUSFB_VBLADDR:
 +		return put_user((unsigned long)&macplus_vbls, (unsigned long __user *)arg);

@@ -237,6 +237,15 @@ void nug_capture(int win, int on);
 int nug_captured(int win);	/* 1: the mouse is read here now */
 
 /*
+ * Game mode for a game in a window, while it's in play with the mouse read
+ * here (on the Plus): the system's tick half as often -- its interrupt was
+ * a long frame each time it came, a frame missed -- as in full screen,
+ * and the mouse's moves still every blank. Off when it's paused or the
+ * mouse is given back; the kernel's off anyway when the app's gone.
+ */
+void nug_game(int on);
+
+/*
  * Sound: one voice, the Plus's (with the networking set; on the Lisa, and
  * the single disk, nothing plays). Notes are queued and played in turn
  * while the app goes on; nothing waits. The volume is the Settings
