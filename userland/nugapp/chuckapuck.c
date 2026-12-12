@@ -73,6 +73,9 @@ struct thing {
 	int h, krx, kry, kh;		/* (and its heights: the puck's side or a paddle's
 					 * base; a paddle's knob's half-sizes and height) */
 	int nx0, ny0, nx1, ny1;		/* (this frame's box) */
+	long px, py;			/* (where it was when those were worked out:
+					 * still there, they stand) */
+	int placed;
 };
 static struct thing puck, you, them;
 static long you_tx, you_ty;		/* where the mouse puts your paddle */
@@ -1358,6 +1361,11 @@ static void draw_things(int all)
 	for (i = 0; i < 3; i++) {
 		struct thing *t = th[i];
 
+		if (!all && t->placed && t->x == t->px && t->y == t->py && t_spr[t->kind])
+			continue;	/* (not moved: as it was -- its place, size and
+					 * picture worked out each frame were a few
+					 * per cent of the Plus) */
+		t->px = t->x, t->py = t->y, t->placed = 1;
 		place(t, &t->sx, &t->sy, &t->rx, &t->ry);
 		t->nx0 = t->sx - t->rx;
 		t->ny0 = thing_top(t, t->sy, t->rx, t->ry);
@@ -1375,13 +1383,16 @@ static void draw_things(int all)
 				*q = sprite_of(make_spans(t));
 		}
 	}
-	if (nug_direct(win)) {			/* (the window's top on the screen: for the beam) */
+	if (!nug_direct(win))
+		win_row0 = -1;
+	else if (all || win_row0 < 0) {		/* (the window's top on the screen: for the
+						 * beam -- once; moved, it's all drawn again,
+						 * and thing_direct's own look sets it too) */
 		int st;
 		unsigned char *sp = nug_screen_at(win, 0, fy, 8, fy + 1, &st);
 
 		win_row0 = sp && fb_base ? screen_row(sp, st) : -1;
-	} else
-		win_row0 = -1;
+	}
 	if (all)
 		render(0, fy, ww, wh);
 	else {
@@ -1693,7 +1704,10 @@ static void glide(int n)
 	if (n < 1)
 		n = 1;
 	tx -= you.x, ty -= you.y;
-	if (n == 2) {				/* (at 60 a second, mostly: halves, not a
+	if (n == 1) {				/* (at 60 a second: a step a frame) */
+		g_dx = tx;
+		g_dy = ty;
+	} else if (n == 2) {			/* (a frame missed: halves, not a
 						 * divide -- a library call; as it rounds) */
 		g_dx = (tx + (tx < 0)) >> 1;
 		g_dy = (ty + (ty < 0)) >> 1;
@@ -1896,7 +1910,15 @@ static void aim(int x, int y)
 		z = 0;
 	you_ty = (long)z << 8;
 	/* (the x at that depth: back through its scale) */
-	you_tx = ((long)(x - cx) << 16) / xm_z[z];
+	{
+		static int lz = -1;
+		static long inv;	/* (2^24 / its scale: the divide once a depth,
+					 * not each move -- a library call) */
+
+		if (z != lz)
+			lz = z, inv = (1L << 24) / xm_z[z];
+		you_tx = ((long)(x - cx) * inv) >> 8;
+	}
 }
 
 /* ---- the app ---- */
@@ -1976,11 +1998,15 @@ int main(void)
 		/* (nothing moving: wait for an event) */
 		if ((!running && !point_t) || paused || over)
 			w = !paused && (you.x != you_tx || you.y != you_ty) ? FRAME : -1;	/* (your paddle on its way: drawn there) */
-		smooth = running && !paused && nug_direct(win);
+		/* (in play, or between points -- the paddle still yours: the mouse
+		 * kept, not the desktop's a moment, the frames as in play: given
+		 * back after each goal, its moves through the desktop cost a game
+		 * second most of a second, 17 frames) */
+		smooth = (running || (point_t && !over)) && !paused && nug_direct(win);
 		if (smooth)
 			w = 0;
 		/* (in play, on the screen itself: the mouse read here) */
-		if (nug_direct(win) && running && !paused && !demo) {
+		if (smooth && !demo) {
 			if (!nug_captured(win) && (t - cap_t >= 1000 || t < cap_t)) {
 				cap_t = t;
 				nug_capture(win, 1);
