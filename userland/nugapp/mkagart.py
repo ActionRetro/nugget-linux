@@ -94,6 +94,44 @@ def fire_art():
     return up + [r[::-1] for r in up] + [rows(FIRE['nozzle']), rows(FIRE['nozzle'])[::-1]]
 
 
+# (the block that falls, breaking: its tile (71) cracked -- a crack, then
+# more -- the more cracked shaken a pixel over, then in four pieces (each
+# its quarter, in place in its tile: drawn where the block was, then
+# flown) and two bits of rubble. X are cracks: black where they cross)
+CRACK1 = ["................", "........X.......", ".......X........", ".......X........",
+          "........X.......", "........X.......", ".......X........", "......X.........",
+          "......X.........", "................", "................", "................",
+          "................", "................", "................", "................"]
+CRACK2 = ["................", "........X.......", ".......X........", ".......X....X...",
+          "........X..X....", "........XXX.....", ".......X........", "..XX..X.........",
+          "....XXX.........", "......XX........", ".......X........", "........XX......",
+          ".........X......", "........X.......", "........X.......", "................"]
+RUBBLE = [["................", "................", "................", "................",
+           "................", "................", "......##........", ".....####.......",
+           "......###.......", "................", "................", "................",
+           "................", "................", "................", "................"],
+          ["................", "................", "................", "................",
+           "................", "................", "................", ".......#........",
+           "......###.......", ".......##.......", "................", "................",
+           "................", "................", "................", "................"]]
+
+
+def crumb_art(block):
+    """CRUMB_T on: cracked, more, more shaken; its quarters (4); rubble (2)"""
+    def rows(pic, ch='#'):
+        return [sum(0x8000 >> x for x in range(16) if r[x] == ch) for r in pic]
+
+    c1 = [b & ~k for b, k in zip(block, rows(CRACK1, 'X'))]
+    c2 = [b & ~k for b, k in zip(block, rows(CRACK2, 'X'))]
+    shaken = [(v >> 1) & 0xffff for v in c2]
+    quarters = []
+    for qy in (0, 1):
+        for qx in (0, 1):
+            m = 0xff00 if qx == 0 else 0x00ff
+            quarters.append([v & m if (r >= 8) == bool(qy) else 0 for r, v in enumerate(c2)])
+    return [c1, c2, shaken] + quarters + [rows(r) for r in RUBBLE]
+
+
 def sheet(path, w):
     raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', path, '-f', 'rawvideo',
                                    '-pix_fmt', 'gray', '-'])
@@ -117,13 +155,14 @@ def cell(raw, w, t):
 def main():
     k, c = sheet(KENNEY, 320), sheet(CAVES, 256)
     fire = fire_art()
-    art = [cell(k, 320, t) for t in USED] + [cell(c, 256, t) for t in CAVE] + fire
-    tix = [255] * (CAVE_T + len(CAVE) + len(fire))
+    crumb = crumb_art(cell(k, 320, 71))
+    art = [cell(k, 320, t) for t in USED] + [cell(c, 256, t) for t in CAVE] + fire + crumb
+    tix = [255] * (CAVE_T + len(CAVE) + len(fire) + len(crumb))
     for i, t in enumerate(USED):
         tix[t] = i
     for i in range(len(CAVE)):
         tix[CAVE_T + i] = len(USED) + i
-    for i in range(len(fire)):
+    for i in range(len(fire) + len(crumb)):
         tix[CAVE_T + len(CAVE) + i] = len(USED) + len(CAVE) + i
     assert len(art) < 255
     print('/* agart.h: made by mkagart.py -- from Kenney\'s 1-Bit Platformer Pack')
@@ -134,6 +173,9 @@ def main():
     print('#define FIRE_T\t%d\t/* (the flames, up: body 2, tip 2, spark; down the same; the nozzle up, down) */'
           % (CAVE_T + len(CAVE)))
     print('#define NFIRE\t%d' % len(fire))
+    print('#define CRUMB_T\t%d\t/* (the block that falls: cracked, more, shaken; its quarters 4; rubble 2) */'
+          % (CAVE_T + len(CAVE) + len(fire)))
+    print('#define NCRUMBT\t%d' % len(crumb))
     for i, t in enumerate(CAVE):
         print('#define C%d\t%d' % (t, CAVE_T + i))
     print('static const unsigned short tiles[%d][16] = {' % len(art))

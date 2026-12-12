@@ -169,7 +169,8 @@ static unsigned short (*lvm)[MAXW + 1];	/* [VROWS]: the level's tiles: the rows 
 #define BELT_T	(SWAY_T + 2 * NPLANT)	/* (a conveyor running: its middle, its ends 4 on, 8 on -- its pattern a
 					 * pixel on each time -- it's 4 across) */
 static const short plant_t[NPLANT] = { 16, 38, 18, 36, C120 };
-#define ART_N	(FIRE_T + NFIRE)	/* (and past those, the caves' tiles, the flames': agart.h) */
+#define ART_N	(CRUMB_T + NCRUMBT)	/* (and past those, the caves' tiles, the flames', the
+					 * falling block's breaking: agart.h) */
 static unsigned short coin_art[7 + 2 * NPLANT + 12][16];
 static int belt_ph;			/* (the conveyors: how far they've run) */
 static int plant_ph;			/* (the wind: where its gust is) */
@@ -399,8 +400,10 @@ static int tile_of(int x, int y)
 	case 'Q': return 75;
 	case 'J': return FIRE_T + 10;	/* (flamethrowers: up, down) */
 	case 'L': return FIRE_T + 11;
-	case 'X': return 71;		/* (a block that falls, a moment after he's on it; */
-	case 'Z': return 51;		/*  about to) */
+	case 'X': return 71;		/* (a block that falls, a moment after he's on it: */
+	case 'Y': return CRUMB_T;	/*  cracking, */
+	case 'Z': return CRUMB_T + 1;	/*  cracked more, */
+	case 'W': return CRUMB_T + 2;	/*  and shaking, a pixel over) */
 	}
 	return -1;
 }
@@ -687,11 +690,16 @@ static int nmob;
 
 /* (the blocks that fall, once he's on one: crumbs_step) */
 #define NCRUMB	24
-#define CR_WARN	60			/* (steps from his landing on it: shaking) */
-#define CR_FALL	100			/* (gone) */
+#define CR_CRACK 25			/* (steps from his landing on it: a crack; */
+#define CR_WARN	55			/*  more, and shaking, faster as it goes; */
+#define CR_FALL	100			/*  broken, its pieces flying) */
 #define CR_BACK	(CR_FALL + 250)		/* (back) */
 static struct { short x, y, t; } crumb[NCRUMB];
 static int ncrumb;
+/* (a broken one's pieces: bits_step) */
+#define NBIT	24
+static struct bit { int x, y, vx, vy, ox, oy; short t, tile; } bits[NBIT];
+static int nbits;
 
 /* He: the box he's in (10 by 12 pixels, its picture 3 left of it, 4
  * above), its speeds; on the ground, on a ladder; how long since it left
@@ -795,7 +803,7 @@ static void start_level(int l)
 	if (lw > MAXW)
 		lw = MAXW;
 	coins = coins_all = keys = keys_all = 0;
-	nmob = has_belt = ncrumb = 0;
+	nmob = has_belt = ncrumb = nbits = 0;
 	for (y = 0; y < VROWS; y++) {
 		const char *r = levels[l].row[y];	/* (its runs: mkaglevels.py's) */
 
@@ -916,6 +924,46 @@ static void start_level(int l);
  * a way he needed back would be gone for good)
  */
 
+/* the pieces of a block broken (its quarters, rubble): flying, falling,
+ * each its own sprite, gone off the bottom (or after 2 s) */
+
+static void bits_burst(int cx, int cy)
+{
+	static const signed char v[6][3] = {	/* (quarter or rubble: vx, vy, tile) */
+		{ -14, -46, 3 }, { 14, -46, 4 }, { -20, -24, 5 }, { 20, -24, 6 },
+		{ -6, -60, 7 }, { 8, -54, 8 } };
+	int i;
+
+	for (i = 0; i < 6 && nbits < NBIT; i++) {
+		struct bit *b = &bits[nbits++];
+
+		b->x = b->ox = (cx * 16) << 4;
+		b->y = b->oy = (cy * 16) << 4;
+		b->vx = v[i][0] + ((cx * 7 + i * 5) & 7) - 3;	/* (a little each its own) */
+		b->vy = v[i][1];
+		b->t = 0;
+		b->tile = CRUMB_T + v[i][2];
+	}
+}
+
+static void bits_step(void)
+{
+	int i;
+
+	for (i = 0; i < nbits; i++) {
+		struct bit *b = &bits[i];
+
+		b->ox = b->x, b->oy = b->y;
+		b->vy += GRAV;
+		if (b->vy > MAXFALL)
+			b->vy = MAXFALL;
+		b->x += b->vx;
+		b->y += b->vy;
+		if (++b->t > 100 || PX(b->y) > VROWS * 16 + 16)
+			bits[i--] = bits[--nbits];	/* (gone: the last in its place, looked at next) */
+	}
+}
+
 static void crumb_start(int x, int y)
 {
 	int i;
@@ -935,11 +983,18 @@ static void crumbs_step(void)
 	for (i = 0; i < ncrumb; i++) {
 		int x = crumb[i].x, y = crumb[i].y, t = ++crumb[i].t;
 
-		if (t == CR_WARN)
-			set_at(x, y, 'Z');
-		else if (t == CR_FALL) {
+		if (t == CR_CRACK)
+			set_at(x, y, 'Y');
+		else if (t >= CR_WARN && t < CR_FALL) {
+			/* (shaking: a pixel over and back, every 4 steps, then 2) */
+			int every = t < CR_FALL - 20 ? 4 : 2;
+
+			if (!((t - CR_WARN) % every))
+				set_at(x, y, ((t - CR_WARN) / every) & 1 ? 'W' : 'Z');
+		} else if (t == CR_FALL) {
 			set_at(x, y, ' ');
-			sfx(140, 60, 120);
+			bits_burst(x, y);
+			sfx(180, 50, 160);
 		} else if (t >= CR_BACK) {
 			int x0 = PX(bx) >> 4, x1 = (PX(bx) + BW - 1) >> 4;
 			int y0 = PX(by) >> 4, y1 = (PX(by) + BH - 1) >> 4;
@@ -2107,6 +2162,9 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 		    m->kind <= M_BEETLE ? base + ((m->t >> 3) & 3) : base + ((m->t >> 2) & 1);
 		sprite(p, PX(between(m->ox, m->x, a)), PX(between(m->oy, m->y, a)), f, m->dir > 0);
 	}
+	for (i = 0; i < nbits; i++)		/* (a broken block's pieces) */
+		sprite(p, PX(between(bits[i].ox, bits[i].x, a)), PX(between(bits[i].oy, bits[i].y, a)),
+		       bits[i].tile, 0);
 	{
 		int f = dying ? 266 : lift_t ? LIFT_T : dash_t ? SLIDE_T : flap_t ? ((flap_t >> 2) & 1 ? FLAP_T : 260) :
 			climbing ? 262 + ((walk_t >> 3) & 1) :
@@ -2387,7 +2445,7 @@ int main(void)
 	{
 		const char *q;
 
-		for (q = "#BxMRIKC{}XZJL"; *q; q++)
+		for (q = "#BxMRIKC{}XYZWJL"; *q; q++)
 			solid_of[(int)*q] = 1;
 		anim_of['o'] = 1;
 		anim_of['{'] = anim_of['}'] = 4;
@@ -2502,6 +2560,7 @@ int main(void)
 					mob[i].ox = mob[i].x, mob[i].oy = mob[i].y;
 				guy_step();
 				crumbs_step();
+				bits_step();
 				coins_turn();
 				for (i = 0; i < nmob; i++)	/* (those near the view: the rest wait) */
 					if (PX(mob[i].x) * 2 > camx - 512 && PX(mob[i].x) * 2 < camx + 1024)
