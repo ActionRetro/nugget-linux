@@ -13927,7 +13927,9 @@ static void st_said(const char *m);
 
 static void sntp_read(void)
 {
-	int n = read(sntp_fd, sntp_buf + sntp_n, sizeof(sntp_buf) - 1 - sntp_n), st = 1;
+	/* (st 0 unless waitpid says otherwise: the main loop's waitpid(-1) may
+	 * have reaped sntp first -- it prints only a time it got, checked below) */
+	int n = read(sntp_fd, sntp_buf + sntp_n, sizeof(sntp_buf) - 1 - sntp_n), st = 0;
 	long u = 0;
 	const char *p;
 
@@ -13939,8 +13941,8 @@ static void sntp_read(void)
 	fd_unwatch(sntp_fd);
 	close(sntp_fd);
 	sntp_fd = -1;
-	if (sntp_pid > 0)
-		waitpid(sntp_pid, &st, 0);
+	if (sntp_pid > 0 && waitpid(sntp_pid, &st, 0) != sntp_pid)
+		st = 0;
 	sntp_buf[sntp_n] = 0;
 	for (p = sntp_buf; *p >= '0' && *p <= '9'; p++)
 		u = u * 10 + *p - '0';
