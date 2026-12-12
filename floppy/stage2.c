@@ -286,6 +286,8 @@ static void text_at(int y, const char *s)
 	}
 }
 
+static u8 doom_start;		/* (the second system's, DOOM, loaded: so said) */
+
 static void message(const char *s)
 {
 	text_at(MSG_Y, s);
@@ -492,6 +494,7 @@ void stage2_main(void)
 			off = s2_header.part2_off + ALT_HDR_SIZE;	/* (DOOM's) */
 			total = len1 = s2_header.part2_len;
 			message("LOADING DOOM");
+			doom_start = 1;
 		}
 		if (len1 > high)
 			low = (len1 - high + 511) & ~511UL;
@@ -613,7 +616,7 @@ static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_sta
 		/* (the low part first: the high part is above where it goes) */
 		memcpy((void *)KERNEL_ADDR, (void *)COMP_FLOOR, raw_low);
 		memcpy((void *)(KERNEL_ADDR + raw_low), unpack_in, unpack_len - raw_low);
-		message("STARTING LINUX");
+		message(doom_start ? "STARTING DOOM" : "STARTING LINUX");
 		__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
 		__builtin_unreachable();
 	}
