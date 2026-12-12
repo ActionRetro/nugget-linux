@@ -25,7 +25,8 @@
  * The keys held, not typed (the keyboard's events, /dev/input/event0, the
  * keyboard ours alone while we're in front): W and S or Up and Down,
  * forward and back; A and D or Left and Right, or the mouse, turning;
- * Space, Command, Return or a click, the cannon; Option, a door opened (or the time machine). N: the
+ * Command, Return or a click, the cannon; Space or Option, a door opened
+ * (or the time machine). N: the
  * level again (or the game, once it's over). - and +: the view smaller
  * or bigger (faster or slower). Escape:
  * the menu (as it starts: Start Game, Options -- the view's size
@@ -281,6 +282,10 @@ static unsigned short ntw2[SHADES][68];	/* (ntw's bytes twice: two columns at on
  * sideways: a step aside this frame)
  */
 static int fast = 1, moving, sideways;
+/* (the mouse's turning: Options' Mouse Speed, 1-5 -- of the 1024, a count
+ * turns mspeed_f[ms] / 2: 3, 2 a count, the default) */
+static int mspeed = 3;
+static const unsigned char mspeed_f[6] = { 0, 2, 3, 4, 6, 8 };
 static unsigned char *fb2, *buf2;
 static int w2, s2;
 /*
@@ -1526,7 +1531,7 @@ static void fire(long t)
 			kill_t = t;
 			sfx(260, 60, 400);
 			if (!frogs_left)
-				msg = "All gone! Find the extraction button (GO, lit) and press Option",
+				msg = "All gone! Find the extraction button (GO, lit) and press Space",
 				msg_t = 0;	/* (till you're gone) */
 		} else
 			sfx(500, 300, 80);
@@ -2473,8 +2478,8 @@ static int load_game(void)
  */
 static int menu(int playing)
 {
-	static char vline[40];
-	const char *top[5], *opt[3] = { vline, NULL, "Back" };
+	static char vline[40], mline[24];
+	const char *top[5], *opt[4] = { vline, NULL, mline, "Back" };
 	int n, nt, it[5];		/* (it: each item's: 0 play, 1 save, 2 load, 3 options, 4 quit) */
 	int sel = 0, in_opt = 0, k, big = full ? FULL_MAX : NSIZE - 2;
 	const char *head = "Slaughter your foes, then find the extraction button";
@@ -2497,9 +2502,11 @@ static int menu(int playing)
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
 		opt[1] = fast ? "While Turning: Fast (blockier)" : "While Turning: Full Detail";
-		n = in_opt ? 3 : nt;
+		q = num(strcpy(mline, "Mouse Speed: ") + 13, mspeed);
+		strcpy(q, mspeed == 3 ? "  (usual)" : "");
+		n = in_opt ? 4 : nt;
 		if (in_opt)
-			menu_draw(opt, 3, sel, "Options: Left and Right change it");
+			menu_draw(opt, 4, sel, "Options: Left and Right change it");
 		else
 			menu_draw(top, nt, sel, head);
 		do
@@ -2519,7 +2526,12 @@ static int menu(int playing)
 		} else if (in_opt && (k == M_LEFT || k == M_RIGHT || k == M_OK) && sel == 1) {
 			fast = !fast;	/* (the walls while turning or stepping aside: every other
 					 * column, each twice -- or all of them) */
-		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 2)) {
+		} else if (in_opt && (k == M_LEFT || k == M_RIGHT) && sel == 2) {
+			int m = mspeed + (k == M_RIGHT ? 1 : -1);
+
+			if (m >= 1 && m <= 5)
+				mspeed = m;
+		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 3)) {
 			if (in_opt) {
 				in_opt = 0;
 				for (sel = 0; it[sel] != 3; sel++)
@@ -2576,14 +2588,15 @@ int main(void)
 		 "in time, who shoot back. Get rid of them all,\n"
 		 "then find the extraction button (GO) on your\n"
 		 "time machine: it lights up. Face it and press\n"
-		 "Option to go on. Twenty levels, each bigger.\n"
+		 "Space to go on. Twenty levels, each bigger.\n"
 		 "\n"
 		 "W and S (or the arrows): forward and back.\n"
 		 "A and D, or the mouse: turn. Q and E: step\n"
-		 "left, right. Space, Command, Return or a\n"
-		 "click: fire.\n"
+		 "left, right. Command, Return or a click:\n"
+		 "fire.\n"
 		 "1 to 4: knife, pistol, machine gun, cannon.\n"
-		 "Option: open a door (or use the time machine).\n"
+		 "Space or Option: open a door (or use the time\n"
+		 "machine).\n"
 		 "N: the level again. - and +: the view's size.\n"
 		 "Escape: the menu (Resume, Save, Load, Options, Quit).\n"
 		 "Command-Q: quit.");
@@ -2734,12 +2747,12 @@ int main(void)
 						t = last = now_ms();
 						break;
 					}
-					if (k == KEY_SPACE || k == KEY_LEFTCTRL || k == KEY_RIGHTCTRL ||
+					if (k == KEY_LEFTCTRL || k == KEY_RIGHTCTRL ||
 					    k == KEY_ENTER || k == KEY_KPENTER)
 						if (!dead && !won)
 							fire(t);
-					if ((k == KEY_LEFTALT || k == KEY_RIGHTALT) && !dead && !won)
-						use(t);
+					if ((k == KEY_SPACE || k == KEY_LEFTALT || k == KEY_RIGHTALT) && !dead && !won)
+						use(t);	/* (Space too: the action -- a door, the machine) */
 					if (k == KEY_N)
 						start_level(won ? 0 : level, !(dead || won) && level);
 					if (k >= KEY_1 && k <= KEY_4 && (owned >> (k - KEY_1) & 1))
@@ -2769,7 +2782,8 @@ int main(void)
 
 				if (a > th)
 					a += a - th;
-				ang = (ang + (mdx < 0 ? -2 * a : 2 * a)) & 1023;
+				a = a * mspeed_f[mspeed] >> 1;
+				ang = (ang + (mdx < 0 ? -a : a)) & 1023;
 				if (mpress)
 					fire(t);
 			} else
@@ -2804,7 +2818,7 @@ int main(void)
 				if (t - fire_t > 1500 && demo != 3)
 					fire(t);
 			}
-			if (weap[weapon].autofire && (mdown || HELD(KEY_SPACE) || HELD(KEY_LEFTCTRL) ||
+			if (weap[weapon].autofire && (mdown || HELD(KEY_LEFTCTRL) ||
 			    HELD(KEY_RIGHTCTRL) || HELD(KEY_ENTER) || HELD(KEY_KPENTER))) {
 				int n;		/* (the machine gun: while it's held, ten a second) */
 

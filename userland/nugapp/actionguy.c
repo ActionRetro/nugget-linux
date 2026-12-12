@@ -2225,7 +2225,28 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 
 /* ---- the menus ---- */
 
-enum { K_NONE, K_UP, K_DOWN, K_OK, K_BACK, K_QUIT };
+enum { K_NONE, K_UP, K_DOWN, K_OK, K_BACK, K_QUIT, K_LEFT, K_RIGHT, K_CODE };
+
+/* (the title's code, typed: JUMPY -- a level to start at, chosen there.
+ * Kept till the game's quit) */
+static int unlocked, pick;
+static int code_at;			/* (how much of it's been typed) */
+static const char code[] = "jumpy";
+static const unsigned short code_k[] = { KEY_J, KEY_U, KEY_M, KEY_P, KEY_Y };
+
+/* a letter typed: 1 when it ends the code */
+static int code_key(int c)
+{
+	if (c == code[code_at])
+		code_at++;
+	else
+		code_at = c == code[0];
+	if (code_at == 5) {
+		code_at = 0;
+		return 1;
+	}
+	return 0;
+}
 
 static void grab_check(void)
 {
@@ -2251,11 +2272,16 @@ static int menu_key(void)
 			if (e.type != NUG_KEY || !e.n)
 				continue;
 			if (e.key[0] == 033 && e.n >= 3 && e.key[1] == '[')
-				return e.key[2] == 'A' ? K_UP : e.key[2] == 'B' ? K_DOWN : K_NONE;
+				return e.key[2] == 'A' ? K_UP : e.key[2] == 'B' ? K_DOWN :
+				       e.key[2] == 'D' ? K_LEFT : e.key[2] == 'C' ? K_RIGHT : K_NONE;
 			if (e.key[0] == '\r' || e.key[0] == ' ')
 				return K_OK;
 			if (e.key[0] == 033)
 				return K_BACK;
+			if (e.key[0] >= 'a' && e.key[0] <= 'z' && code_key(e.key[0]))
+				return K_CODE;
+			if (e.key[0] >= 'A' && e.key[0] <= 'Z' && code_key(e.key[0] | 0x20))
+				return K_CODE;
 		}
 		if (n < 0)
 			return K_QUIT;
@@ -2281,6 +2307,19 @@ static int menu_key(void)
 					return K_OK;
 				if (k == KEY_ESC)
 					return K_BACK;
+				if (k == KEY_LEFT || k == KEY_A)
+					return K_LEFT;
+				if (k == KEY_RIGHT || k == KEY_D)
+					return K_RIGHT;
+				{
+					int j, c = 0;
+
+					for (j = 0; j < 5; j++)
+						if (k == code_k[j])
+							c = code[j];
+					if (code_key(c))	/* (another key: the code begun again) */
+						return K_CODE;
+				}
 			}
 		FD_ZERO(&rd);
 		FD_SET(top, &rd);
@@ -2306,12 +2345,22 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 	for (i = 0; i < n; i++) {
 		int y = 176 + i * 24;
 
-		ptext(p, (512 - (int)strlen(line[i]) * 6) / 2, y, line[i]);
-		if (i == sel) {
-			int r, c;
+		int lx = (512 - (int)strlen(line[i]) * 6) / 2;
 
+		ptext(p, lx, y, line[i]);
+		if (i == sel) {
+			int r, c, c0 = lx / 8 - 2, c1 = (lx + (int)strlen(line[i]) * 6) / 8 + 3;
+
+			if (c0 > 22)		/* (the bar at least as it was: a short line's) */
+				c0 = 22;
+			if (c1 < 42)
+				c1 = 42;
+			if (c0 < 0)
+				c0 = 0;
+			if (c1 > 64)
+				c1 = 64;
 			for (r = y - 5; r < y + 17; r++)
-				for (c = 22; c < 42; c++)
+				for (c = c0; c < c1; c++)
 					p[r * 64 + c] ^= 0xff;
 		}
 	}
@@ -2331,20 +2380,40 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 /* 0 quit, 1 play (or go on), 2 the level again */
 static int menu(int playing, const char *head)
 {
+	static char start[64];
 	const char *top[3];
-	int n = 0, sel = 0, k, it[3];
+	int n, sel = 0, k, it[3];
 
-	if (playing) {
-		top[n] = "Resume", it[n++] = 1;
-		top[n] = "Restart Level", it[n++] = 2;
-	} else
-		top[n] = "Start Game", it[n++] = 1;
-	top[n] = "Quit", it[n++] = 0;
 	for (;;) {
+		n = 0;
+		if (playing) {
+			top[n] = "Resume", it[n++] = 1;
+			top[n] = "Restart Level", it[n++] = 2;
+		} else if (unlocked) {	/* (the code typed: where to start, Left and Right) */
+			char *q = start;
+
+			q = num(strcpy(q, "< Start: Level ") + 15, pick + 1);
+			*q++ = ',', *q++ = ' ';
+			strcpy(q, levels[pick].name);
+			strcat(q, " >");
+			top[n] = start, it[n++] = 1;
+		} else
+			top[n] = "Start Game", it[n++] = 1;
+		top[n] = "Quit", it[n++] = 0;
 		menu_draw(top, n, sel, head);
 		k = menu_key();
 		if (k == K_QUIT)
 			return 0;
+		if (k == K_CODE && !playing && !unlocked) {
+			unlocked = 1;
+			head = "Level select! Left and Right choose.";
+			sel = 0;
+			continue;
+		}
+		if ((k == K_LEFT || k == K_RIGHT) && !playing && unlocked && sel == 0) {
+			pick = (pick + (k == K_RIGHT ? 1 : NLEVEL - 1)) % NLEVEL;
+			continue;
+		}
 		if (k == K_UP)
 			sel = (sel + n - 1) % n;
 		else if (k == K_DOWN)
@@ -2471,7 +2540,7 @@ int main(void)
 		if (!test && !menu(0, head))
 			return 0;
 		lives = 3;
-		start_level(test ? test_level() : 0);
+		start_level(test ? test_level() : pick);
 		test = 0;
 
 
@@ -2600,7 +2669,7 @@ int main(void)
 				if (!menu(0, o == 2 ? "All twenty done. Super!" : "Game over."))
 					return 0;
 				lives = 3;
-				start_level(0);
+				start_level(pick);	/* (0, but for the code's level) */
 				last = vbl_now();
 				continue;
 			}
