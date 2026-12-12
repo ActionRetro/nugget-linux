@@ -921,7 +921,8 @@ static void take(int x, int y)
 			nug_play("T300 V6 G5/32 C6/16");
 		}
 		msg_t = 100;
-		lift_t = 36;		/* (held up as he goes: not a stop -- stopped, he'd
+		lift_t = 15;		/* (0.3 s: enough to see he has it; held up as
+					 * he goes: not a stop -- stopped, he'd
 					 * drop down a hole he was jumping, or into a foe) */
 	} else if (c == 'h') {
 		set_at(x, y, ' ');
