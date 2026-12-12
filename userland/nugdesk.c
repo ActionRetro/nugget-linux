@@ -1876,7 +1876,6 @@ static void cut_to(char *out, const char *s, int w)
 		out[n - 1] = out[n - 2] = '.';
 }
 
-#ifdef FINDER
 /* a name on two lines of w: broken at a space if there's one in the first
  * line's room, else where it's full; the second cut, if it must be */
 static void wrap2(const char *s, int w, char *l1, char *l2)
@@ -1902,7 +1901,7 @@ static void wrap2(const char *s, int w, char *l1, char *l2)
 		cut_to(l2, s + k, w);
 	}
 }
-#endif
+
 
 static int mac_ready(void);
 static int has_settings(void);
@@ -4947,13 +4946,9 @@ static void eyes(void)
 
 /* ---- folders: a directory's files, as icons ---- */
 
-#ifdef FINDER
+/* (a name on two lines, in every build -- the single disk's too) */
 #define CELLW	84		/* ("Applications" and more on a line) */
-#define CELLH	66		/* (a name on two lines) */
-#else
-#define CELLW	72
-#define CELLH	54
-#endif
+#define CELLH	66
 #define SBW	16
 
 enum { K_FOLDER, K_APP, K_TEXT, K_FILE, K_MACAPP, K_SHORT };	/* (K_SHORT: a shortcut in the Trash) */
@@ -5022,24 +5017,7 @@ static int is_text(const char *path, const struct stat *st)
 
 static void make_label(struct item *it)
 {
-	int n = strlen(it->name);
-
-#ifdef FINDER
 	wrap2(it->name, CELLW - LABEL_IN, it->label, it->label2);
-	return;
-#endif
-	it->label2[0] = 0;
-
-	if (n > (int)sizeof(it->label) - 1)
-		n = sizeof(it->label) - 1;
-	while (n > 1 && text_w(it->name, n) > CELLW - LABEL_IN)
-		n--;
-	memcpy(it->label, it->name, n);
-	it->label[n] = 0;
-	if (n < (int)strlen(it->name) && n > 2) {
-		it->label[n - 1] = '.';
-		it->label[n - 2] = '.';
-	}
 }
 
 static void child(char *out, const char *dir, const char *name)
