@@ -274,11 +274,13 @@ static unsigned char ntw[SHADES][68], flat_lv[17][64];
 static unsigned char ntw_l[SHADES][68], ntw_r[SHADES][68];	/* (ntw's left half, its right) */
 static unsigned short ntw2[SHADES][68];	/* (ntw's bytes twice: two columns at once) */
 /*
- * (fast: full screen, while the view turns or moves, every other column
- * cast and drawn, each beside itself too -- the walls are most of a frame;
- * still, each its own, as ever. moving: this frame's)
+ * (fast: full screen, while the view turns or steps aside, every other
+ * column cast and drawn, each beside itself too -- the walls are most of a
+ * frame, and sideways it looks like a blur; walking on, or still, each its
+ * own, as ever: going forward the halving showed. moving: this frame's;
+ * sideways: a step aside this frame)
  */
-static int fast = 1, moving;
+static int fast = 1, moving, sideways;
 static unsigned char *fb2, *buf2;
 static int w2, s2;
 /*
@@ -2494,7 +2496,7 @@ static int menu(int playing)
 		q = num(strcpy(q, "View: ") + 6, 2 * sizes[size][0]);
 		q = num(strcpy(q, " x ") + 3, 2 * sizes[size][1]);
 		strcpy(q, size < 2 ? "  (faster)" : size > 2 ? "  (slower)" : "");
-		opt[1] = fast ? "While Moving: Fast (blockier)" : "While Moving: Full Detail";
+		opt[1] = fast ? "While Turning: Fast (blockier)" : "While Turning: Full Detail";
 		n = in_opt ? 3 : nt;
 		if (in_opt)
 			menu_draw(opt, 3, sel, "Options: Left and Right change it");
@@ -2515,7 +2517,7 @@ static int menu(int playing)
 			if (n >= 0 && n <= big)
 				set_size(n);
 		} else if (in_opt && (k == M_LEFT || k == M_RIGHT || k == M_OK) && sel == 1) {
-			fast = !fast;	/* (the walls while turning or moving: every other
+			fast = !fast;	/* (the walls while turning or stepping aside: every other
 					 * column, each twice -- or all of them) */
 		} else if (k == M_BACK || (in_opt && k == M_OK && sel == 2)) {
 			if (in_opt) {
@@ -2758,7 +2760,8 @@ int main(void)
 				ang = (ang - rate * dt / 1000) & 1023;
 			if (tr)
 				ang = (ang + rate * dt / 1000) & 1023;
-			if (HELD(KEY_Q) || HELD(KEY_E)) {	/* (a step aside: a quarter turn left) */
+			sideways = HELD(KEY_Q) || HELD(KEY_E);
+			if (sideways) {		/* (a step aside: a quarter turn left) */
 				long lx = sintab[ang] * mv >> 14, ly = sintab[(ang - 256) & 1023] * mv >> 14;
 
 				if (HELD(KEY_Q))
@@ -2789,12 +2792,13 @@ int main(void)
 		}
 		for (i = 0; i < npanel && !frogs_left; i++)	/* (its button: a blink) */
 			*panel_at[i] = (t / 400) & 1 ? PANEL_LIT : PANEL;
-		{			/* (the view turned or moved since the last frame) */
+		{			/* (the view turned, or stepped aside, since the last
+					 * frame -- not walked on: that's drawn in full) */
 			static int la = -1;
-			static long lx, ly;
 
-			moving = fast && full && textured && (ang != la || px != lx || py != ly);
-			la = ang, lx = px, ly = py;
+			moving = fast && full && textured && (ang != la || sideways);
+			la = ang;
+			sideways = 0;
 		}
 		cast();
 		draw(t);
