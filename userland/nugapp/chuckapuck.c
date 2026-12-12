@@ -877,10 +877,27 @@ static int paddle_classic(void)
 	bt = beam();
 	for (y = y0; y < y1; y++) {
 		unsigned char *row = scr + mulu16(y, stride);
+		const unsigned char *g = bg_row(y);
 
-		row_copy(row + b0, bg_row(y) + b0, b1 - b0);
-		if (y >= you.ny0 && y < you.ny1)
-			invert_bits(row, you.nx0 < 0 ? 0 : you.nx0, you.nx1 > ww ? ww : you.nx1);
+		if (y >= you.ny0 && y < you.ny1) {
+			/* (its rows: the table and it inverted, each byte written
+			 * once -- the table first, then inverted, the beam saw some
+			 * rows between: white lines through the square) */
+			int ix0 = you.nx0 < 0 ? 0 : you.nx0, ix1 = you.nx1 > ww ? ww : you.nx1, i;
+
+			for (i = b0; i < b1; i++) {
+				int p0 = i * 8;
+				unsigned char m = 0;
+
+				if (ix1 > p0 && ix0 < p0 + 8) {
+					int a = ix0 > p0 ? ix0 - p0 : 0, e = ix1 < p0 + 8 ? ix1 - p0 : 8;
+
+					m = (unsigned char)((0xff >> a) & (0xff << (8 - e)));
+				}
+				row[i] = g[i] ^ m;
+			}
+		} else
+			row_copy(row + b0, g + b0, b1 - b0);
 	}
 	beam_took(bt, y1 - y0);
 	return 1;
@@ -1423,8 +1440,10 @@ static void step(long t)
 
 	puck.x += puck.vx << STEP_SH;
 	puck.y += puck.vy << STEP_SH;
-	puck.vx -= puck.vx >> 8;		/* (the air's little drag) */
-	puck.vy -= puck.vy >> 8;
+	puck.vx -= (puck.vx >> 9) + (puck.vx >> 11);	/* (the air's little drag: 5/2048 a
+							 * step, its speed half in some 2.2 s --
+							 * 1/256 was 1.4: it stopped too soon) */
+	puck.vy -= (puck.vy >> 9) + (puck.vy >> 11);
 	/* (the paddles first: a hit pushes the puck out of one, maybe past a
 	 * wall, which then puts it back) */
 	/* (a strike: a blip, yours a little higher; a wall: a quiet tick, if
@@ -1573,14 +1592,6 @@ int main(void)
 		smooth = running && !paused && nug_direct(win);
 		if (smooth)
 			w = 0;
-		if (smooth && vblp) {	/* (a frame a blank: then the mouse's moves, the steps, drawn) */
-			static unsigned long seen;
-			unsigned long v;
-
-			while ((v = *vblp) == seen)
-				;
-			seen = v;
-		}
 		/* (in play, on the screen itself: the mouse read here) */
 		if (nug_direct(win) && running && !paused && !demo) {
 			if (!nug_captured(win) && (t - cap_t >= 1000 || t < cap_t)) {
@@ -1735,6 +1746,19 @@ int main(void)
 			in_flight = 0;		/* (given up on: lost) */
 		if (in_flight)
 			continue;
+		if (smooth && vblp) {	/* (a frame a blank: the mouse's moves and the steps
+					 * first, then the blank, then drawn -- the beam at the
+					 * top, above all of it, nothing to wait for. The
+					 * blank first, the steps after, the beam was down
+					 * among the paddles by then: a wait for it to pass,
+					 * a blank missed, the paddle behind the mouse) */
+			static unsigned long seen;
+			unsigned long v;
+
+			while ((v = *vblp) == seen)
+				;
+			seen = v;
+		}
 		drawn_t = t;
 		if (nug_direct(win) && !was_direct)
 			draw_all();
