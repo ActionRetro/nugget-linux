@@ -1789,6 +1789,19 @@ int main(void)
 				draw_all();
 				break;
 			}
+			if (O != 1 && !pic_moved()) {
+				/* (another window moved off part of ours: the picture's
+				 * as the table is -- that part sent from it, not all of
+				 * it made again first, the felt and every card, at each
+				 * step of a window dragged across: the machine all ours
+				 * meanwhile, the pointer stuck) */
+				nug_clip(win, e.x, e.y, e.x1, e.y1);
+				show(e.x, e.y, e.x1, e.y1);
+				if (e.y1 > bar)
+					draw_bar(1);
+				nug_clip_off();
+				break;
+			}
 			lit_p = -1;
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
