@@ -694,9 +694,10 @@ static int nmob;
 
 /* (the blocks that fall, once he's on one: crumbs_step) */
 #define NCRUMB	24
-#define CR_CRACK 25			/* (steps from his landing on it: a crack; */
-#define CR_WARN	55			/*  more, and shaking, faster as it goes; */
-#define CR_FALL	100			/*  broken, its pieces flying) */
+#define CR_CRACK 2			/* (steps from his landing on it: a crack, at
+					 * once; */
+#define CR_WARN	10			/*  more, and shaking, faster as it goes; */
+#define CR_FALL	36			/*  broken, its pieces flying: 0.7 s) */
 #define CR_BACK	(CR_FALL + 250)		/* (back) */
 static struct { short x, y, t; } crumb[NCRUMB];
 static int ncrumb;
@@ -991,7 +992,7 @@ static void crumbs_step(void)
 			set_at(x, y, 'Y');
 		else if (t >= CR_WARN && t < CR_FALL) {
 			/* (shaking: a pixel over and back, every 4 steps, then 2) */
-			int every = t < CR_FALL - 20 ? 4 : 2;
+			int every = t < CR_FALL - 12 ? 4 : 2;
 
 			if (!((t - CR_WARN) % every))
 				set_at(x, y, ((t - CR_WARN) / every) & 1 ? 'W' : 'Z');
