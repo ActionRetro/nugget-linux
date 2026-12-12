@@ -99,7 +99,11 @@ static unsigned long slot_ar[RC][3];	/* (each's rows with something that turns: 
 					 * 1, 2, 4 -- so coins_turn looks at those alone) */
 static int kfd = -1, grabbed;
 static unsigned char held[KEY_MAX / 8 + 1];
-#define HELD(k)	(held[(k) >> 3] & (1 << ((k) & 7)))
+/* (and pressed since the game last stepped: a tap down and up again
+ * between two frames -- quick, when frames are slow -- still a step's
+ * press, not lost: a flap missed, he didn't get up there) */
+static unsigned char tapped[KEY_MAX / 8 + 1];
+#define HELD(k)	((held[(k) >> 3] | tapped[(k) >> 3]) & (1 << ((k) & 7)))
 
 /* what each page had drawn on it over the level: the sprites' boxes
  * (bytes x0 to x1, rows y0 to y1, the screen's) */
@@ -1632,7 +1636,9 @@ static inline void cpy5(unsigned char *d, const unsigned char *s, int n)
 	}
 }
 
-static int draw_moved;			/* (the last frame's view moved: its cost so reckoned) */
+static int draw_moved;			/* (the last frame's view moved: its cost so reckoned --
+					 * 2 up or down: what was there made black first, a
+					 * third more than across) */
 static int draw_full;			/* (and it was drawn whole -- a level's start, back
 					 * from the menu: its cost not reckoned at all. A
 					 * level's first, 15 blanks, made a moving frame's
@@ -2096,7 +2102,7 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	camy = (between(ocam_fy, cam_fy, a) >> 4) & ~1;
 	int moved = pfull[k] || camx != pcx[k] || camy != pcy[k];
 
-	draw_moved = moved;
+	draw_moved = moved ? (camy != pcy[k] ? 2 : 1) : 0;
 	draw_full = pfull[k];
 
 	rest_sb0 = (camx / 8 - ((camx / 8) & 1)) % RB;
@@ -2225,7 +2231,7 @@ static void grab_check(void)
 	if (kfd >= 0 && !grabbed) {
 		grabbed = 1;
 		ioctl(kfd, EVIOCGRAB, 1);
-		memset(held, 0, sizeof(held));
+		memset(held, 0, sizeof(held)), memset(tapped, 0, sizeof(tapped));
 	}
 }
 
@@ -2479,7 +2485,7 @@ int main(void)
 			 * for both took some frames to catch up as he started to
 			 * run: those frames timed for a blank they missed, drawn
 			 * where things were a moment before -- sluggish) */
-			static long cost_mv = 48, cost_st = 16;	/* (a moving one's, to start: what it
+			static long cost_vm = 56, cost_mv = 48, cost_st = 16;	/* (a moving one's, to start: what it
 							 * comes to -- from 32, the first moves came late) */
 			int mv;
 
@@ -2498,6 +2504,8 @@ int main(void)
 					if (ev[i].type != EV_KEY || ev[i].code >= KEY_MAX)
 						continue;
 					k = ev[i].code;
+					if (ev[i].value == 1)
+						tapped[k >> 3] |= 1 << (k & 7);
 					if (ev[i].value)
 						held[k >> 3] |= 1 << (k & 7);
 					else
@@ -2518,7 +2526,7 @@ int main(void)
 							return 0;
 						if (m == 2)
 							start_level(level);
-						memset(held, 0, sizeof(held));
+						memset(held, 0, sizeof(held)), memset(tapped, 0, sizeof(tapped));
 						last = vbl_now();
 					}
 				}
@@ -2549,11 +2557,18 @@ int main(void)
 				 * one, it came late, and the scrolling's start lurched) */
 				int tx = PX(bx) * 2 + BW - 256 + face * 32, d = (cam_hx << 4) - cam_fx;
 
+				int sy = PX(by) * 2 - camy;
+
 				if (d >= 4 * 16 || d <= -4 * 16 || cam_vmove ||
 				    (bvx > 0 && tx > cam_hx + 16) || (bvx < 0 && tx < cam_hx - 16))
 					mv = 1;
+				/* (up or down: costlier again -- easing so, or about
+				 * to, him rising or falling near the view's edge) */
+				if (cam_vmove || ((cam_fy >> 4) & ~1) != pcy[back] ||
+				    (!on_ground && ((bvy < 0 && sy < 96) || (bvy > 0 && sy > PFH - 96))))
+					mv = 2;
 			}
-			show = vb + (((mv ? cost_mv : cost_st) + 8) >> 4);	/* (the nearest blank: none waited for) */
+			show = vb + (((mv == 2 ? cost_vm : mv ? cost_mv : cost_st) + 8) >> 4);	/* (the nearest blank: none waited for) */
 			if ((long)(show - (flip_vbl + 2)) < 0)
 				show = flip_vbl + 2;
 			t = vbl_ms(show);
@@ -2562,6 +2577,7 @@ int main(void)
 				for (i = 0; i < nmob; i++)
 					mob[i].ox = mob[i].x, mob[i].oy = mob[i].y;
 				guy_step();
+				memset(tapped, 0, sizeof(tapped));	/* (seen: a step's) */
 				crumbs_step();
 				bits_step();
 				coins_turn();
@@ -2589,7 +2605,7 @@ int main(void)
 			}
 			{
 				long c = (long)(draw(t, t < last ? 0 : (int)((t - last) * 13) >> 4, show) - vb) * 16;
-				long *e = draw_moved ? &cost_mv : &cost_st;
+				long *e = draw_moved == 2 ? &cost_vm : draw_moved ? &cost_mv : &cost_st;
 
 				if (draw_full)
 					e = &c;		/* (drawn whole: not a guide) */
