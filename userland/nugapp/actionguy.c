@@ -1009,7 +1009,8 @@ static void crumbs_step(void)
 
 static void die(void)
 {
-	if (dying || won_t)
+	if (dying || won_t || over)	/* (over: the game's done -- the frame's
+					 * last steps don't die again) */
 		return;
 	if (demo) {
 		start_level(level);
@@ -1082,6 +1083,8 @@ static void guy_step(void)
 	if (lift_t)				/* (a key held up a moment, as he moves) */
 		lift_t--;
 
+	if (over)
+		return;
 	if (dying) {			/* (falling, through everything) */
 		bvy += GRAV;
 		by += bvy;
