@@ -94,31 +94,48 @@ static long t_draw;
  * physics, the events -- the mouse; f_ the last second's) */
 static long t_spin, t_phys, t_ev;
 static int f_draw, f_spin, f_phys, f_ev;
+static int n_expose, f_expose, f_irq, f_irq2;	/* (exposures; the SCC's interrupts: the
+					 * mouse's fast, the rest -- the kernel's, after
+					 * the blanks' count) */
 static int beam_sys(void);
 static volatile unsigned long *vblp;
 
-/* (for those: the time in the beam's rows, the blanks' count and where in
- * this one, from the kernel -- now_ms has a blank's steps, and the loop
- * starts at one: what came after it, all within it, seemed to take none.
- * F on only: a system call, some 8 rows, each) */
+/* (for those: the time, in the VIA timer's ticks (783,360 a second) -- its
+ * counter's high byte, 256 ticks, no system call (the kernel's beam, at
+ * some 8 rows each, cost the game 5 ms a frame on the Plus, F on). It
+ * runs down and reloads from its latch (the tick's period); between two
+ * looks, as many reloads as the blanks gone by say. F on only) */
+#define VIA_T1H		(*(volatile unsigned char *)(0xEFE1FE + (5 << 9)))
+#define VIA_T1LL	(*(volatile unsigned char *)(0xEFE1FE + (6 << 9)))
+#define VIA_T1LH	(*(volatile unsigned char *)(0xEFE1FE + (7 << 9)))
 static long tm(void)
 {
+	static unsigned long v0;
+	static unsigned int t0;
+	static long acc;
 	unsigned long v;
-	int b;
+	unsigned int now, lat;
+	long d, e;
 
 	if (!show_fps || !vblp)
 		return 0;
-	do {
-		v = *vblp;
-		b = beam_sys();
-	} while (*vblp != v);
-	return b == -1000 ? 0 : (long)v * 370 + b + 28;
+	v = *vblp;
+	now = VIA_T1H << 8;
+	lat = (VIA_T1LH << 8 | VIA_T1LL) + 2;
+	d = now <= t0 ? (long)(t0 - now) : (long)(t0 + lat - now);
+	e = (long)(v - v0) * 13024;		/* (the blanks': 13024 ticks each) */
+	while (e > d + (long)(lat >> 1))	/* (reloads missed) */
+		d += lat;
+	if (v0)
+		acc += d;
+	v0 = v, t0 = now;
+	return acc;
 }
 
-/* (rows to ms: 370 a 16.67 ms frame) */
+/* (ticks to ms) */
 static int rows_ms(long r)
 {
-	return (int)(r * 45 / 1000);
+	return (int)(r / 783);
 }
 static int in_flight;			/* (through the desktop: a frame not yet drawn) */
 static long flight_t;	/* (F: the time in each, a second) */
@@ -1451,7 +1468,10 @@ static void draw_status(void)
 		p = strcpy(num(p, f_draw), " B") + 2;
 		p = strcpy(num(p, f_spin), " P") + 2;
 		p = strcpy(num(p, f_phys), " E") + 2;
-		p = num(p, f_ev);
+		p = strcpy(num(p, f_ev), " I") + 2;
+		p = strcpy(num(p, f_irq), "/") + 1;
+		p = strcpy(num(p, f_irq2), " X") + 2;
+		p = num(p, f_expose);
 		if (!nug_direct(win))
 			strcpy(p, " DD");	/* (the desktop draws) */
 		else if (running && !nug_captured(win))
@@ -2027,6 +2047,7 @@ int main(void)
 				}
 				break;
 			case NUG_EXPOSE:
+				n_expose++;
 				nug_clip(win, e.x, e.y, e.x1, e.y1);
 				draw_all();
 				nug_clip_off();
@@ -2092,6 +2113,13 @@ int main(void)
 			f_draw = rows_ms(t_draw), f_spin = rows_ms(t_spin), f_phys = rows_ms(t_phys), f_ev = rows_ms(t_ev);
 			n_drawn = n_moves = 0;
 			t_draw = t_spin = t_phys = t_ev = 0;
+			f_expose = n_expose, n_expose = 0;
+			if (vblp) {
+				static unsigned long i0, i1;
+
+				f_irq = vblp[1] - i0, f_irq2 = vblp[2] - i1;
+				i0 = vblp[1], i1 = vblp[2];
+			}
 			fps_t = t;
 
 			if (show_fps && running && t - status_t >= 1000)

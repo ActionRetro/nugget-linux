@@ -4234,7 +4234,7 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..1d9d916a3
+index 000000000..3af1ba15d
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
 @@ -0,0 +1,628 @@
@@ -4388,7 +4388,7 @@ index 000000000..1d9d916a3
 +static void (*macplus_vbl_hooks[2])(void);
 +/* the vertical blanks so far, and who waits for the next (macplusfb's
 + * FBIO_WAITFORVSYNC: a game's page flips, each after the blank) */
-+unsigned long macplus_vbls;
++extern unsigned long macplus_vbls;	/* (ints.c: the mouse's counts after it) */
 +DECLARE_WAIT_QUEUE_HEAD(macplus_vbl_wq);
 +#ifdef CONFIG_NET
 +/* the last blank's time on the VIA clock (macplusfb's MACPLUSFB_BEAM: where
@@ -8529,10 +8529,10 @@ index 000000000..3c5facca4
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..edd4e0e55
+index 000000000..35796d0eb
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,419 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -8612,6 +8612,22 @@ index 000000000..edd4e0e55
 +	}
 +}
 +
++/*
++ * The blanks' count (config.c's VIA interrupt), and after it, in this
++ * order, the SCC's interrupts: the mouse's steps done by the fast path
++ * below, and the rest (inthandler2). A game reads them in place, from
++ * MACPLUSFB_VBLADDR's address (Chuck-a Puck's F line).
++ */
++asm(".data\n"
++"	.even\n"
++"	.globl	macplus_vbls\n"
++"	.globl	macplus_scc_irqs\n"
++"macplus_vbls:\n"
++"	.long	0\n"
++"macplus_scc_irqs:\n"
++"	.long	0, 0\n"
++"	.text\n");
++
 +#ifdef CONFIG_MACPLUS_MOUSE
 +/*
 + * The mouse's steps, straight from the level 2 vector. Each is an SCC
@@ -8659,11 +8675,13 @@ index 000000000..edd4e0e55
 +"	lea	0x9FFFF8,%a1\n"
 +"	moveq	#1,%d3\n"
 +"	jbsr	5f\n"
-+"2:	moveb	#0x38,0xBFFFFB\n"	/* reset highest IUS */
++"2:	addql	#1,macplus_scc_irqs\n"
++"	moveb	#0x38,0xBFFFFB\n"	/* reset highest IUS */
 +"	nop\n"
 +"	moveml	%sp@+,%d0-%d5/%a0-%a1\n"
 +"	rte\n"
-+"9:	moveml	%sp@+,%d0-%d5/%a0-%a1\n"
++"9:	addql	#1,macplus_scc_irqs+4\n"
++"	moveml	%sp@+,%d0-%d5/%a0-%a1\n"
 +"	movew	#0x2200,%sr\n"		/* (IPL 2, as the vector came: in one --
 +					 * through 0, the SCC, still asking, came
 +					 * in again, and again, and the stack ran
