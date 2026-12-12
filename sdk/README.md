@@ -61,10 +61,10 @@ python3 -m venv .venv && .venv/bin/pip install machfs
 or a release download):
 
 - A Macintosh Plus with a Floppy Emu (or real floppies). The 5 MB hard disk
-  image, `nugget-plus-hd.dsk` in the Floppy Emu's HD20 mode, is the
+  image, `nugget-68k-hd.dsk` in the Floppy Emu's HD20 mode, is the
   easiest: everything on one disk, and room for your apps.
 - [Snow](https://snowemu.com), an emulator that runs the floppies and the
-  SCSI disk image (`nugget-plus-hd.hda`), and lets you insert your app's
+  SCSI disk image (`nugget-68k-hd.hda`), and lets you insert your app's
   floppy in a second drive.
 - MAME (`macplus`), for scripted tests and profiling (see section 7).
 

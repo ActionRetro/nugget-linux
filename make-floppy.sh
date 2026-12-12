@@ -1,19 +1,16 @@
 #!/bin/bash
 # Nugget Linux for the Mac Plus. The same disks boot a real Plus, MAME,
 # Snow and Mini vMac (the kernel finds out which: early.c, floppy.c).
-#   ./make-floppy.sh shell -> floppy/nugget-plus-shell.dsk: one 800K floppy,
-#                             a shell and the desktop, no networking (2 MB);
-#                             and nugget-plus-hd-2mb.dsk/.hda: the 2 MB system
-#                             on a hard disk, the desktop and the apps
-#                             (the set build's: hd remakes it with its own)
-#   ./make-floppy.sh set   -> floppy/nugget-plus-1.dsk and -2.dsk: the
+#   ./make-floppy.sh shell -> floppy/nugget-68k-800k.dsk: one 800K floppy,
+#                             a shell and the desktop, no networking
+#   ./make-floppy.sh set   -> floppy/nugget-68k-1.dsk and -2.dsk: the
 #                             desktop with networking (EN/SC, DaynaPORT,
-#                             SLIP), and nugget-plus-apps.dsk and -games.dsk,
+#                             SLIP), and nugget-68k-apps.dsk and -games.dsk,
 #                             the apps and the games, for either drive once
 #                             it's up
-#   ./make-floppy.sh hd    -> floppy/nugget-plus-hd.dsk: the set and the
-#                             apps on one 5 MB disk, for a Floppy Emu in
-#                             HD20 mode or Mini vMac; and nugget-plus-hd.hda,
+#   ./make-floppy.sh hd    -> floppy/nugget-68k-hd.dsk: the set and the
+#                             apps on one hard disk, for a Floppy Emu in
+#                             HD20 mode or Mini vMac; and nugget-68k-hd.hda,
 #                             the same as a SCSI disk (BlueSCSI, Snow)
 #   ./make-floppy.sh all   -> all of them
 # Each floppy as .dsk (raw) and .image (DiskCopy 4.2). SPLIT=<bytes> caps
@@ -56,14 +53,23 @@ fi
 
 # image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
 # or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST2MB=${NUGDESK_TEST2MB:-} $VOLS macplus-build bash -c '
+docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
   set -e
   [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
   (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
   /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
   W=/home/build/work
   if [ -n "$NET" ]; then
-    /scripts/mkimage.sh $W/rootfs-desktop /out/image.bin
+    D=$W/rootfs-desktop
+    # (NUGDESK_TEST=file, under floppy/: a test, never a release -- the
+    # desktop started at the login, driven by that script, NUGDESK_SCRIPT
+    # in nugdesk.c: deterministic in MAME, whose ADB mouse is not)
+    if [ -n "$NUGDESK_TEST" ]; then
+      rm -rf /tmp/rootd && cp -a $D /tmp/rootd && D=/tmp/rootd
+      cp /floppy/$NUGDESK_TEST $D/etc/nugdesk.script
+      printf "export NUGDESK_SCRIPT=/etc/nugdesk.script\n[ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.t ] && : > /tmp/.t && exec /bin/nugdesk\n" >> $D/etc/profile
+    fi
+    /scripts/mkimage.sh $D /out/image.bin
     /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
     # the apps floppy'"'"'s programs: the Lisa'"'"'s (lisa/mkrootfs.sh), and FrogSurf
     # on the network (not the modem)
@@ -103,88 +109,44 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     ls -l $A/Applications $A/Games | grep -v total
   else
     /scripts/mkimage.sh $W/rootfs /out/image.bin
-    # (and the 2 MB system, for the hard disks: its own kernel -- the root
-    # read from the disk, not kept in RAM -- and that root, unpacked, apart)
-    SMALL=1 /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
-    ${CROSS}objcopy -O binary $W/kbuild-small/vmlinux /floppy/build/kernel-2mb.bin
-    # (its kernel has no devtmpfs: the nodes of /dev in the root, as on the Lisa --
-    # genromfs makes @name,type,major,minor into one; the minors asm/macplus.h fixes)
-    rm -rf /tmp/root2; cp -a $W/rootfs-2mb /tmp/root2; mkdir -p /tmp/root2/dev/input
-    (cd /tmp/root2/dev; for d in console,c,5,1 tty,c,5,0 tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
-       tty3,c,4,3 null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 fb0,c,29,0 \
-       ptyp0,c,2,0 ptyp1,c,2,1 ptyp2,c,2,2 ptyp3,c,2,3 ttyp0,c,3,0 ttyp1,c,3,1 \
-       ttyp2,c,3,2 ttyp3,c,3,3 ttyS0,c,4,64 ttyS1,c,4,65 hd0,c,10,246 \
-       fd0,c,10,247 fd1,c,10,248 sound,c,10,249 kcursor,c,10,250 \
-       input/mice,c,13,63 input/event0,c,13,64 input/event1,c,13,65; do
-       case $d in */*) touch "${d%%/*}/@${d#*/}" ;; *) touch "@$d" ;; esac; done)
-    # (NUGDESK_TEST2MB=file, under floppy/: a test, never a release -- the
-    # desktop driven by that script, NUGDESK_SCRIPT in nugdesk.c, in MAME)
-    if [ -n "$NUGDESK_TEST2MB" ]; then
-      cp /floppy/$NUGDESK_TEST2MB /tmp/root2/etc/nugdesk.script
-      sed -i "1i export NUGDESK_SCRIPT=/etc/nugdesk.script" /tmp/root2/etc/profile
-    fi
-    genromfs -f /floppy/build/root-2mb.romfs -d /tmp/root2 -V macplus
-    KERNEL=small=/floppy/build/kernel-2mb.bin /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
+    /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
   fi'
 cd floppy
 mk() {	# out.dsk [mkfloppy options]
   local out=$1; shift
-  $PY -I mkfloppy.py --header bootblock-header.bin --boot ${BOOT:-boot.bin} --stage2 ${STAGE2:-build/stage2.bin} "$@" --out $out
-}
-# The 2 MB system on a hard disk -- an HD20's (Floppy Emu) and a SCSI disk's
-# (BlueSCSI): the shell build's kernel (compressed) and root (unpacked after
-# it and left there, read by the kernel as it's wanted), and the set build's
-# apps beside, less those that need networking or 4 MB (FrogSurf, NugIRC,
-# NugMUD; DOOM). Made by whichever build comes second (all: the set's).
-mk2mb() {
-  [ -f build/stream-small.bin ] && [ -f build/root-2mb.romfs ] || return 0
-  local apps=
-  if [ -d build/apps ]; then
-    rm -rf build/apps-2mb && cp -a build/apps build/apps-2mb
-    rm -rf build/apps-2mb/Applications/{FrogSurf,NugIRC,NugMUD} build/apps-2mb/Games/DOOM
-    apps="--apps build/apps-2mb"
-  fi
-  BOOT=build/boot-small.bin STAGE2=build/stage2-small.bin mk nugget-plus-hd-2mb.dsk \
-    --stream small,,build/stream-small.bin --root build/root-2mb.romfs $apps $ROMS \
-    --size $((5 * 1024 * 1024)) --volname "Nugget HD" --packed
-  python3 -I mkhda.py nugget-plus-hd-2mb.dsk build/scsidrvr.bin nugget-plus-hd-2mb.hda
-  FILES="$FILES nugget-plus-hd-2mb.dsk nugget-plus-hd-2mb.hda"
+  $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin "$@" --out $out
 }
 # (the user's Game Boy cartridges, if gbemu/ has any: a ROMs folder -- in
 # the hard disks, never the repository; GBROMS: another folder of them)
 ROMS=; ls ${GBROMS:-../gbemu}/*.gb >/dev/null 2>&1 && ROMS="--roms ${GBROMS:-../gbemu}"
 if [ $WHAT = shell ]; then
-  # (the shell system fits a 2 MB Mac: its loader the small one -- stage 2
-  # below 2 MB's top, at least 2 MB asked for; layout.h's S2_SMALL)
-  BOOT=build/boot-small.bin STAGE2=build/stage2-small.bin mk nugget-plus-shell.dsk --stream base,,build/stream-base.bin
-  [ ! -f nugget-plus-shell-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
-  FILES="nugget-plus-shell.dsk nugget-plus-shell.image"
-  mk2mb
+  mk nugget-68k-800k.dsk --stream base,,build/stream-base.bin
+  [ ! -f nugget-68k-800k-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
+  FILES="nugget-68k-800k.dsk nugget-68k-800k.image"
 else
   S="--stream desktop,DESKTOP,build/stream-desktop.bin"
-  FILES="nugget-plus-apps.dsk nugget-plus-apps.image nugget-plus-games.dsk nugget-plus-games.image"
+  FILES="nugget-68k-apps.dsk nugget-68k-apps.image nugget-68k-games.dsk nugget-68k-games.image"
   if [ $WHAT != hd ]; then
-    # (mkfloppy names disk 2 after disk 1: nugget-plus-2)
-    mk nugget-plus.dsk $S ${SPLIT:+--split $SPLIT}
-    mv nugget-plus.dsk nugget-plus-1.dsk && mv nugget-plus.image nugget-plus-1.image
-    FILES="nugget-plus-1.dsk nugget-plus-1.image nugget-plus-2.dsk nugget-plus-2.image $FILES"
+    # (mkfloppy names disk 2 after disk 1: nugget-68k-2)
+    mk nugget-68k.dsk $S ${SPLIT:+--split $SPLIT}
+    mv nugget-68k.dsk nugget-68k-1.dsk && mv nugget-68k.image nugget-68k-1.image
+    FILES="nugget-68k-1.dsk nugget-68k-1.image nugget-68k-2.dsk nugget-68k-2.image $FILES"
   fi
   if [ $WHAT != set ]; then
     # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
     # isn't ours to pass on: its own system, booted from the desktop's
     # "Boot into DOOM"; the disk then 10 MB)
     if [ -f ../doom/build/image.bin ]; then
-      mk nugget-plus-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
+      mk nugget-68k-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
     else
-      mk nugget-plus-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
+      mk nugget-68k-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
     fi
     # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    python3 -I mkhda.py nugget-plus-hd.dsk build/scsidrvr.bin nugget-plus-hd.hda
-    FILES="nugget-plus-hd.dsk nugget-plus-hd.hda $FILES"
-    mk2mb	# (and the 2 MB one, with these apps, if the shell build's been)
+    python3 -I mkhda.py nugget-68k-hd.dsk build/scsidrvr.bin nugget-68k-hd.hda
+    FILES="nugget-68k-hd.dsk nugget-68k-hd.hda $FILES"
   fi
-  $PY -I mkappsdisk.py build/apps nugget-plus-apps.dsk Applications Apps
-  NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-plus-games.dsk Games Games	# (DOOM: the hard disk's only)
+  $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
+  NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)
 fi
 ls -l $FILES
 cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)

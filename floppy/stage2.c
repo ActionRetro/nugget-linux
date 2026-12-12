@@ -447,7 +447,7 @@ void stage2_main(void)
 	u32 mt = *(volatile u32 *)0x108;
 
 	if (mt < MIN_MEMTOP) {
-		message(MIN_MEMTOP == 0x200000 ? "NEEDS 2 MB OF RAM" : "NEEDS 4 MB OF RAM");
+		message("NEEDS 4 MB OF RAM");
 		halt_with(0xF0);
 	}
 	if (mt > 0x400000)

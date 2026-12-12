@@ -7,7 +7,6 @@ ROOT=$1; OUT=$2
 CROSS=${CROSS:-m68k-linux-gnu-}
 K=/home/build/work/kbuild${NET:+-net}
 [ -n "$DOOM" ] && K=/home/build/work/kbuild-doom
-[ -n "$SMALL" ] && K=/home/build/work/kbuild-small
 [ -n "$LISA" ] && K=/home/build/work/kbuild-lisa
 genromfs -f /tmp/rom.bin -d "$ROOT" -V macplus
 bss=0x$(${CROSS}nm $K/vmlinux | awk '/ __bss_start$/{print $1}')

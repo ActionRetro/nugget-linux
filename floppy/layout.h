@@ -18,15 +18,8 @@
 #define HEAP_BELOW	0x60000		/* decompressor work area (MemTop less this); data ends there */
 #define HEAP_END_BELOW	0x41000
 #define STACK_BELOW	0x20000		/* stage 2 stack once interrupts are off */
-#ifdef S2_SMALL
-/* (a system that fits 2 MB -- the shell's: stage 2 below 2 MB's top, and
- * above where the kernel unpacks to on a 4 MB Mac too) */
-#define STAGE2_ADDR	0x1C0000	/* stage 2, 16 KB */
-#define MIN_MEMTOP	0x200000
-#else
 #define STAGE2_ADDR	0x3C0000	/* stage 2, 16 KB */
-#define MIN_MEMTOP	0x400000
-#endif
+#define MIN_MEMTOP	0x400000	/* 4 MB: boot.S says so, and stops, with less */
 #define STAGE2_SIZE	0x4000		/* payload bytes [0, 16 KB) are stage 2 */
 
 /* Header at the start of stage 2 (= start of the disk 1 payload). */

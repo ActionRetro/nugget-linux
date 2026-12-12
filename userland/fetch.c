@@ -90,6 +90,26 @@ static const char *const logo[] = {
 };
 #define BLANK		"                        "
 #endif
+
+/* the machine: the Lisa's, or the Mac's from its ROM -- the Plus's version
+ * word 0x0075; the SE's and the Classic's 0x0276, the Classic's ROM 512 KB
+ * (its second 256 KB not the first again, as the SE's mirror is) */
+static const char *host(void)
+{
+#ifdef LISA
+	return HOST;
+#else
+	const unsigned char *r = (const unsigned char *)0x400000;
+	int i;
+
+	if ((r[8] << 8 | r[9]) == 0x0075)
+		return HOST;
+	for (i = 0; i < 64; i++)
+		if (r[i] != r[0x40000 + i])
+			return "Apple Macintosh Classic";
+	return "Apple Macintosh SE";
+#endif
+}
 #define NLOGO	((int)(sizeof(logo) / sizeof(logo[0])))
 static int rows;
 
@@ -204,10 +224,12 @@ int main(void)
 		    "OS: Nugget Linux (no MMU, BusyBox userland)\n");
 	}
 #else
-	put("OS: Nugget Linux (no MMU, BusyBox userland)\n");
+	put("OS: Nugget Linux 68K (no MMU, BusyBox userland)\n");
 #endif
 	row();
-	put("Host: " HOST "\n");
+	put("Host: ");
+	put(host());
+	put("\n");
 	row();
 	put("Kernel: ");
 	put(u.release);

@@ -7,8 +7,8 @@ them from a Mac application (MacPaint's, say) that Linux can't run. (One
 disk each now: together they no longer fit one floppy. The desktop takes
 apps from both drives' disks, each run from its own.)
 
-  mkappsdisk.py build/apps nugget-plus-apps.dsk Applications Apps
-  mkappsdisk.py build/apps nugget-plus-games.dsk Games Games
+  mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
+  mkappsdisk.py build/apps nugget-68k-games.dsk Games Games
   (FOLDER, VOLUME: what's on it, its name; both, as one disk: none)
   writes the .dsk (raw) and the .image (DiskCopy 4.2), for either drive
   NOFLOPPY="A:B": those left off (a trial's, on the hard disk only)

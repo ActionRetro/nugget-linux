@@ -5,12 +5,12 @@ the Lisa's too; the Nano-X desktop described below is no longer built**
 (`build-desktop.sh` and the Nano-X apps here are kept for reference).
 NugDesk still uses Microwindows' fonts and the apps' icons from here, and
 FrogSurf runs on the SDK's part of Nano-X (`userland/nugapp/nugnx.c`). The
-apps and games are on a floppy of their own (`nugget-plus-apps.dsk`): see
+apps and games are on a floppy of their own (`nugget-68k-apps.dsk`): see
 the main README and `lisa/NOTES.md` ("NugDesk on the Plus").
 
 Nano-X (Microwindows) on the Mac Plus screen, on the two-disk set
-(`./make-floppy.sh set` → `floppy/nugget-plus-1.dsk` and
-`floppy/nugget-plus-2.dsk`), with networking. At the shell on the Mac's own
+(`./make-floppy.sh set` → `floppy/nugget-68k-1.dsk` and
+`floppy/nugget-68k-2.dsk`), with networking. At the shell on the Mac's own
 console, type `desktop`; Quit Desktop (in the menu bar's triangle menu) comes
 back to the shell.
 

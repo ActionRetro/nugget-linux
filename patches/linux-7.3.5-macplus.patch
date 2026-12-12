@@ -4234,10 +4234,10 @@ index 000000000..7d145a0dc
 +obj-$(CONFIG_MACPLUS_DAYNA) += dayna.o
 diff --git a/arch/m68k/68000/macplus/config.c b/arch/m68k/68000/macplus/config.c
 new file mode 100644
-index 000000000..6a66c46b3
+index 000000000..0b45a2140
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/config.c
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,619 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Apple Macintosh Plus board setup: timer, early console, reset.
@@ -4692,8 +4692,7 @@ index 000000000..6a66c46b3
 +late_initcall(macplus_rtc_init);
 +
 +/*
-+ * The floppy loader's header (floppy/layout.h) is still at 0x3C0000 (or,
-+ * the small system's, 0x1C0000) when
++ * The floppy loader's header (floppy/layout.h) is still at 0x3C0000 when
 + * we start: nothing has allocated the top of RAM yet. Its boot drive
 + * (the Sony driver's number: 1 internal, 2 external) goes on the command
 + * line as nugget.boot=fd0/fd1 for nuggetinstall. Not there when MAME loads
@@ -4706,17 +4705,10 @@ index 000000000..6a66c46b3
 +
 +static void __init macplus_read_loader_header(void)
 +{
-+	/* (the small system's stage 2 at 0x1C0000 -- below a 2 MB Mac's
-+	 * top -- the others' at 0x3C0000; only where there's RAM) */
-+	static const u32 at[] = { 0x3C0000, 0x1C0000 };
-+	const u8 *h = NULL;
-+	int i;
++	const u8 *h = (const u8 *)0x3C0000;
 +
-+	for (i = 0; i < ARRAY_SIZE(at) && !h; i++)
-+		if (at[i] + 64 <= macplus_memtop &&
-+		    !memcmp((const u8 *)at[i], "MacPlusLinuxBoot", 16))
-+			h = (const u8 *)at[i];
-+	if (h) {
++	if (0x3C0000 + 64 <= macplus_memtop &&
++	    !memcmp(h, "MacPlusLinuxBoot", 16)) {
 +		s16 ref = *(const s16 *)(h + 26);
 +		u32 root = *(const u32 *)(h + 44);	/* (S2_ROOT_OFF: in the payload) */
 +
@@ -6466,10 +6458,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..557777d0f
+index 000000000..3c5facca4
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,2015 @@
+@@ -0,0 +1,2056 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -8341,12 +8333,12 @@ index 000000000..557777d0f
 +/*
 + * ---- The root on /dev/hd0: hd0root ----
 + *
-+ * A system small enough for 2 MB keeps its root's ROMfs on the disk it
-+ * booted from (an HD20, a SCSI disk -- unpacked there, after the kernel:
-+ * stage 2's S2_ROOT_OFF), not in RAM: an MTD device reading it through
-+ * hd0, as the kernel's root (root=mtd0: the only one). Programs run from
-+ * it are read in (each once, shared), not run in place: the root's
-+ * 450 KB no longer all in RAM, only what's running.
++ * The hard disk's system keeps its root's ROMfs on the disk it booted from
++ * (an HD20, a SCSI disk -- unpacked there, after the kernel: stage 2's
++ * S2_ROOT_OFF), not in RAM: an MTD device reading it through hd0, as the
++ * kernel's root (root=mtd0: the only one). Programs run from it are read
++ * in (each once, shared), not run in place: the root no longer all in
++ * RAM, only what's running.
 + */
 +static u32 hdroot_off;
 +
@@ -8354,6 +8346,42 @@ index 000000000..557777d0f
 +{
 +	return hd.scsi >= 0 ? scsi_rw(false, block, n) :
 +	       hd.vmac ? vmac_rw(false, block, n) : hd_retry(hd_read, block, n);
++}
++
++/*
++ * A few chunks of the root kept (each HD_MAXREAD blocks, one read command,
++ * the least lately used going first): romfs looks a name up, an inode, a
++ * directory, in many small reads close together, and each read was a
++ * command of its own -- a small program took 5 s to start, where the
++ * root in RAM took 1. The root never changes on the disk: nothing to
++ * invalidate.
++ */
++#define HDC_N		4
++#define HDC_BLOCKS	HD_MAXREAD
++static struct { u32 block; u32 used; u8 *data; } hdc[HDC_N];
++static u32 hdc_clock;
++
++static const u8 *hdroot_chunk(u32 block)	/* (its first block: HDC_BLOCKS-aligned) */
++{
++	int i, old = 0;
++
++	for (i = 0; i < HDC_N; i++) {
++		if (hdc[i].data && hdc[i].block == block) {
++			hdc[i].used = ++hdc_clock;
++			return hdc[i].data;
++		}
++		if (hdc[i].used < hdc[old].used)
++			old = i;
++	}
++	hdc[old].block = ~0U;		/* (its contents about to go) */
++	if (hd_rd(block, HDC_BLOCKS))
++		return NULL;
++	if (!hdc[old].data)		/* (no room for the cache: hd.buf itself) */
++		return hd.buf;
++	memcpy(hdc[old].data, hd.buf, HDC_BLOCKS * 512);
++	hdc[old].block = block;
++	hdc[old].used = ++hdc_clock;
++	return hdc[old].data;
 +}
 +
 +static int hdroot_read(struct mtd_info *mtd, loff_t from, size_t len, size_t *retlen,
@@ -8367,15 +8395,16 @@ index 000000000..557777d0f
 +		hd_select();
 +	while (len) {
 +		u32 pos = hdroot_off + (u32)from;
-+		u32 block = pos >> 9;
-+		unsigned int off = pos & 511;
-+		int n = min_t(size_t, (off + len + 511) / 512, HD_MAXREAD);
-+		size_t l = min_t(size_t, len, n * 512 - off);
++		u32 block = (pos >> 9) & ~(HDC_BLOCKS - 1);
++		unsigned int off = pos - block * 512;
++		size_t l = min_t(size_t, len, HDC_BLOCKS * 512 - off);
++		const u8 *d = hdroot_chunk(block);
 +
-+		r = hd_rd(block, n);
-+		if (r)
++		if (!d) {
++			r = -EIO;
 +			break;
-+		memcpy(buf, hd.buf + off, l);
++		}
++		memcpy(buf, d + off, l);
 +		buf += l;
 +		from += l;
 +		len -= l;
@@ -8403,6 +8432,10 @@ index 000000000..557777d0f
 +	u8 h[16];
 +	int r;
 +
++	for (r = 0; r < HDC_N; r++) {	/* (the cache: one may be missing) */
++		hdc[r].data = kmalloc(HDC_BLOCKS * 512, GFP_KERNEL);
++		hdc[r].block = ~0U;
++	}
 +	hdroot_off = macplus_root_off;
 +	hdroot_mtd.size = 16;
 +	if (hdroot_read(&hdroot_mtd, 0, 16, &got, h) || memcmp(h, "-rom1fs-", 8)) {
@@ -11177,10 +11210,10 @@ index 11835eb59..b131af4a2 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..9295fb296 100644
+index cff990c31..4ee0e7c0d 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
-@@ -3,6 +3,121 @@ comment "Machine Types"
+@@ -3,6 +3,120 @@ comment "Machine Types"
  
  if M68KCLASSIC
  
@@ -11194,10 +11227,10 @@ index cff990c31..9295fb296 100644
 +config NUGGET_LOW_KERNEL
 +	bool
 +	help
-+	  2 MB: the kernel's memory (slab, stacks, the page cache) from the
++	  The Lisa's 2 MB: the kernel's memory (slab, stacks, the page cache) from the
 +	  lowest free block, programs' from the top (alloc_pages_run), so
 +	  the kernel's pages don't break up the room a program's code needs
-+	  in one piece. Selected by the Lisa and the 2 MB Plus system.
++	  in one piece. Selected by the Lisa.
 +
 +config MACPLUS
 +	bool "Apple Macintosh Plus (68000, NOMMU)"
@@ -11249,10 +11282,9 @@ index cff990c31..9295fb296 100644
 +	depends on MACPLUS && MACPLUS_FLOPPY
 +	select MACPLUS_SCSI
 +	select MTD
-+	select NUGGET_LOW_KERNEL
 +	help
-+	  The 2 MB system's: the loader leaves the root's ROMfs on the disk
-+	  (an HD20 or a SCSI disk), and floppy.c's hd0root reads it from
++	  The hard disk's system: the loader leaves the root's ROMfs on the
++	  disk (an HD20 or a SCSI disk), and floppy.c's hd0root reads it from
 +	  there as an MTD device -- only what runs taken into RAM.
 +
 +config MACPLUS_SCSI
@@ -11546,6 +11578,18 @@ index 000000000..86261f941
 +# CONFIG_LEGACY_PTYS is not set
 +# CONFIG_FRAMEBUFFER_CONSOLE is not set
 +# CONFIG_PROC_FS is not set
+diff --git a/arch/m68k/configs/macplus_hdroot.config b/arch/m68k/configs/macplus_hdroot.config
+new file mode 100644
+index 000000000..226575594
+--- /dev/null
++++ b/arch/m68k/configs/macplus_hdroot.config
+@@ -0,0 +1,6 @@
++# The hard disk's kernel (docker/kbuild.sh HDROOT=1, on top of
++# macplus_net.config): its root read from the disk it booted from (floppy.c's
++# hd0root, an MTD device on /dev/hd0), not kept in RAM after the kernel --
++# only what runs is taken into RAM
++CONFIG_MACPLUS_HDROOT=y
++# CONFIG_MTD_UCLINUX is not set
 diff --git a/arch/m68k/configs/macplus_net.config b/arch/m68k/configs/macplus_net.config
 new file mode 100644
 index 000000000..fdbffa0bd
@@ -11596,22 +11640,6 @@ index 000000000..fdbffa0bd
 +# epoll: the desktop server waits with it (Nano-X srvmain.c): a select()
 +# set up and took down a wait on every fd, each time
 +CONFIG_EPOLL=y
-diff --git a/arch/m68k/configs/macplus_small.config b/arch/m68k/configs/macplus_small.config
-new file mode 100644
-index 000000000..30c98af90
---- /dev/null
-+++ b/arch/m68k/configs/macplus_small.config
-@@ -0,0 +1,10 @@
-+# The 2 MB system's kernel (docker/kbuild.sh SMALL=1): the shell's, with the
-+# SCSI disk, and its root read from the disk it booted from (floppy.c's
-+# hd0root: an MTD device on /dev/hd0), not kept in RAM after the kernel
-+CONFIG_MACPLUS_HDROOT=y
-+# CONFIG_MTD_UCLINUX is not set
-+# As the Lisa's (2 MB too): no printk (~90 KB: its code, buffers and every
-+# message's text) and no devtmpfs (its thread, and each node in RAM): /dev
-+# is in the root, made by make-floppy.sh (asm/macplus.h's fixed minors)
-+# CONFIG_PRINTK is not set
-+# CONFIG_DEVTMPFS is not set
 diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
 index df1f6b450..363ce08db 100644
 --- a/arch/m68k/include/asm/div64.h
@@ -11947,7 +11975,7 @@ index 000000000..b9aceb38a
 +#endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
-index 000000000..1be67f0a9
+index 000000000..523a3599d
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus.h
 @@ -0,0 +1,165 @@
@@ -11972,9 +12000,9 @@ index 000000000..1be67f0a9
 +#define MACPLUS_SCREEN_W	512
 +#define MACPLUS_SCREEN_H	342
 +#define MACPLUS_SCREEN_STRIDE	64
-+/* The misc devices' minors: fixed (none Linux has taken), so a root without
-+ * devtmpfs (the 2 MB system's) can carry their /dev nodes; the floppies'
-+ * are fd0's + the drive */
++/* The misc devices' minors: fixed (none Linux has taken), the same every
++ * boot, so a root without devtmpfs could carry their /dev nodes; the
++ * floppies' are fd0's + the drive */
 +#define MACPLUS_MINOR_HD0	246
 +#define MACPLUS_MINOR_FD0	247	/* (and fd1, 248) */
 +#define MACPLUS_MINOR_SOUND	249
@@ -15236,7 +15264,7 @@ index b2813ff13..bf9ca0757 100644
  	show_val_kb(m, "SwapTotal:      ", i.totalswap);
  	show_val_kb(m, "SwapFree:       ", i.freeswap);
 diff --git a/fs/ramfs/file-nommu.c b/fs/ramfs/file-nommu.c
-index fb471bf88..83211aaba 100644
+index fb471bf88..a9df17f7c 100644
 --- a/fs/ramfs/file-nommu.c
 +++ b/fs/ramfs/file-nommu.c
 @@ -15,6 +15,9 @@
@@ -15249,7 +15277,7 @@ index fb471bf88..83211aaba 100644
  #include <linux/mman.h>
  #include <linux/sched.h>
  #include <linux/slab.h>
-@@ -84,19 +87,66 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
+@@ -84,19 +87,61 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
  
  	/* allocate enough contiguous pages to be able to satisfy the
  	 * request */
@@ -15276,17 +15304,12 @@ index fb471bf88..83211aaba 100644
 +	/*
 +	 * The Plus: an aligned power of two, else any run of pages
 +	 * (alloc_pages_run: a program's code runs from this copy, and needs
-+	 * only to be in one piece); the 2 MB system's, a run first -- from
-+	 * the top, where programs' memory goes (CONFIG_NUGGET_LOW_KERNEL).
++	 * only to be in one piece).
 +	 */
 +	{
 +		void *run = NULL;
 +
-+#ifdef CONFIG_NUGGET_LOW_KERNEL
-+		pages = NULL;
-+#else
 +		pages = alloc_pages(gfp | __GFP_NORETRY | __GFP_NOWARN, order);
-+#endif
 +		if (!pages)
 +			run = alloc_pages_run(npages);
 +		if (run) {
@@ -15317,7 +15340,7 @@ index fb471bf88..83211aaba 100644
  
  	/* clear the memory we allocated */
  	newsize = PAGE_SIZE * npages;
-@@ -128,6 +178,43 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
+@@ -128,6 +173,43 @@ int ramfs_nommu_expand_for_mapping(struct inode *inode, size_t newsize)
  	return ret;
  }
  
@@ -16314,7 +16337,7 @@ index 526ad50e3..8596045b1 100644
  
  #ifdef CONFIG_NUMA
 diff --git a/mm/nommu.c b/mm/nommu.c
-index 6e0f9c7da..01d837c56 100644
+index 6e0f9c7da..9e473331d 100644
 --- a/mm/nommu.c
 +++ b/mm/nommu.c
 @@ -19,6 +19,7 @@
@@ -16452,8 +16475,8 @@ index 6e0f9c7da..01d837c56 100644
 +#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
 +/*
 + * The Plus: the page cache's clean pages, dropped (as drop_caches does,
-+ * which needs sysctl). A root read from the disk (hd0root: the 2 MB
-+ * system) leaves its files' pages scattered through free memory, which
++ * which needs sysctl). A root read from the disk (hd0root: the hard
++ * disk's system) leaves its files' pages scattered through free memory, which
 + * kswapd never reclaims while there's plenty free -- but a program's
 + * code wants a run of free pages, which they break up.
 + */
@@ -16495,7 +16518,7 @@ index 6e0f9c7da..01d837c56 100644
  
  	/*
  	 * Invoke the file's mapping function so that it can keep track of
-@@ -956,9 +1070,70 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -956,9 +1070,64 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	if (sysctl_nr_trim_pages && total - point >= sysctl_nr_trim_pages)
  		total = point;
  
@@ -16538,14 +16561,8 @@ index 6e0f9c7da..01d837c56 100644
 +	 * will do (a program's memory can start anywhere) -- what used to fail
 +	 * once memory was in pieces, though there was enough of it.
 +	 */
-+#ifdef CONFIG_NUGGET_LOW_KERNEL
-+	/* (2 MB: from the top, as the Lisa's -- the kernel's pages gather at
-+	 * the bottom, page_alloc.c's __rmqueue_smallest) */
-+	base = NULL;
-+#else
 +	base = alloc_pages_exact(total << PAGE_SHIFT,
 +				 GFP_KERNEL | __GFP_NORETRY | __GFP_NOWARN);
-+#endif
 +	if (!base) {
 +		total = point;
 +		base = alloc_pages_run(total);
@@ -16566,7 +16583,7 @@ index 6e0f9c7da..01d837c56 100644
  
  	atomic_long_add(total, &mmap_pages_allocated);
  
-@@ -971,6 +1146,11 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -971,6 +1140,11 @@ static int do_mmap_private(struct vm_area_struct *vma,
  	vma->vm_start = region->vm_start;
  	vma->vm_end   = region->vm_start + len;
  
@@ -16578,7 +16595,7 @@ index 6e0f9c7da..01d837c56 100644
  	if (vma->vm_file) {
  		/* read the contents of a file into the copy */
  		loff_t fpos;
-@@ -978,6 +1158,35 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -978,6 +1152,35 @@ static int do_mmap_private(struct vm_area_struct *vma,
  		fpos = vma_start_pgoff(vma);
  		fpos <<= PAGE_SHIFT;
  
@@ -16614,18 +16631,18 @@ index 6e0f9c7da..01d837c56 100644
  		ret = kernel_read(vma->vm_file, base, len, &fpos);
  		if (ret < 0)
  			goto error_free;
-@@ -985,27 +1194,104 @@ static int do_mmap_private(struct vm_area_struct *vma,
+@@ -985,27 +1188,104 @@ static int do_mmap_private(struct vm_area_struct *vma,
  		/* clear the last little bit */
  		if (ret < len)
  			memset(base + ret, 0, len - ret);
 +#if defined(CONFIG_NUGGET) && !defined(CONFIG_LISA)
 +		/*
 +		 * The Plus: the file's pages in the page cache, dropped now its
-+		 * copy's made -- a root read from the disk (hd0root: the 2 MB
-+		 * system) would otherwise keep each program twice, the cached
++		 * copy's made -- a root read from the disk (hd0root: the hard
++		 * disk's system) would otherwise keep each program twice, the cached
 +		 * pages scattered through free memory (and counted free by
 +		 * nobody: the desktop's room check saw 32 KB in one piece).
-+		 * The root in RAM (the other systems) has none to drop.
++		 * The root in RAM (the floppies') has none to drop.
 +		 */
 +		invalidate_mapping_pages(vma->vm_file->f_mapping, 0, -1);
 +#endif
@@ -16720,7 +16737,7 @@ index 6e0f9c7da..01d837c56 100644
  /*
   * handle mapping creation for uClinux
   */
-@@ -1035,6 +1321,12 @@ unsigned long do_mmap(struct file *file,
+@@ -1035,6 +1315,12 @@ unsigned long do_mmap(struct file *file,
  				    &capabilities);
  	if (ret < 0)
  		return ret;
@@ -16733,7 +16750,7 @@ index 6e0f9c7da..01d837c56 100644
  
  	if (current->mm->map_count >= get_sysctl_max_map_count())
  		return -ENOMEM;
-@@ -1124,9 +1416,36 @@ unsigned long do_mmap(struct file *file,
+@@ -1124,9 +1410,36 @@ unsigned long do_mmap(struct file *file,
  			vma->vm_start = start;
  			vma->vm_end = start + len;
  
@@ -16772,7 +16789,7 @@ index 6e0f9c7da..01d837c56 100644
  				ret = do_mmap_shared_file(vma);
  				if (ret < 0) {
  					vma->vm_region = NULL;
-@@ -1183,12 +1502,26 @@ unsigned long do_mmap(struct file *file,
+@@ -1183,12 +1496,26 @@ unsigned long do_mmap(struct file *file,
  	if (ret < 0)
  		goto error_just_free;
  
@@ -16802,7 +16819,7 @@ index 6e0f9c7da..01d837c56 100644
  
  	/* okay... we have a mapping; now we have to register it */
  	result = vma->vm_start;
-@@ -1197,6 +1530,22 @@ unsigned long do_mmap(struct file *file,
+@@ -1197,6 +1524,22 @@ unsigned long do_mmap(struct file *file,
  
  share:
  	BUG_ON(!vma->vm_region);
@@ -16825,7 +16842,7 @@ index 6e0f9c7da..01d837c56 100644
  	vma_iter_config(&vmi, vma->vm_start, vma->vm_end);
  	if (vma_iter_prealloc(&vmi, vma))
  		goto error_vma_iter_prealloc;
-@@ -1250,6 +1599,10 @@ unsigned long do_mmap(struct file *file,
+@@ -1250,6 +1593,10 @@ unsigned long do_mmap(struct file *file,
  	show_mem();
  	ret = -ENOMEM;
  
@@ -16836,7 +16853,7 @@ index 6e0f9c7da..01d837c56 100644
  	/* in case that the region is allocated via do_mmap_private() */
  	if ((region->vm_usage == 1) && (region->vm_flags & VM_MAPPED_COPY))
  		free_page_series(region->vm_start, region->vm_top);
-@@ -1495,6 +1848,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
+@@ -1495,6 +1842,8 @@ int do_munmap(struct mm_struct *mm, unsigned long start, size_t len, struct list
  			goto erase_whole_vma;
  		if (start < vma->vm_start || end > vma->vm_end)
  			return -EINVAL;
@@ -16845,7 +16862,7 @@ index 6e0f9c7da..01d837c56 100644
  		if (offset_in_page(start))
  			return -EINVAL;
  		if (end != vma->vm_end && offset_in_page(end))
-@@ -1600,6 +1955,13 @@ static unsigned long do_mremap(unsigned long addr,
+@@ -1600,6 +1949,13 @@ static unsigned long do_mremap(unsigned long addr,
  	if (new_len > vma->vm_region->vm_end - vma->vm_region->vm_start)
  		return (unsigned long) -ENOMEM;
  
@@ -16859,7 +16876,7 @@ index 6e0f9c7da..01d837c56 100644
  	/* all checks complete - do it */
  	vma->vm_end = vma->vm_start + new_len;
  	return vma->vm_start;
-@@ -1686,14 +2048,41 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
+@@ -1686,14 +2042,41 @@ static int __access_remote_vm(struct mm_struct *mm, unsigned long addr,
  		/* don't overrun this mapping */
  		if (addr + len >= vma->vm_end)
  			len = vma->vm_end - addr;
@@ -16905,7 +16922,7 @@ index 6e0f9c7da..01d837c56 100644
  		else
  			len = 0;
  	} else {
-@@ -1772,7 +2161,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
+@@ -1772,7 +2155,7 @@ static int __copy_remote_vm_str(struct mm_struct *mm, unsigned long addr,
  
  	/* only read mappings where it is permitted */
  	if (vma->vm_flags & VM_MAYREAD) {
@@ -16914,7 +16931,7 @@ index 6e0f9c7da..01d837c56 100644
  		if (ret < 0)
  			ret = len - 1;
  	}
-@@ -1931,3 +2320,93 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
+@@ -1931,3 +2314,93 @@ int dup_mmap(struct mm_struct *mm, struct mm_struct *oldmm)
  	mmap_write_unlock(oldmm);
  	return 0;
  }
@@ -17086,7 +17103,7 @@ index 5f372f6e2..f227d8faa 100644
  	/*
  	 * Kill all user processes sharing victim->mm in other thread groups, if
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 8714425ff..ba8a7eb25 100644
+index 8714425ff..1eb7f548b 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -679,6 +679,10 @@ static inline int pindex_to_order(unsigned int pindex)
@@ -17106,7 +17123,7 @@ index 8714425ff..ba8a7eb25 100644
  
 +#ifdef CONFIG_NUGGET_LOW_KERNEL
 +	/*
-+	 * The Lisa (and the 2 MB Plus): the lowest free block big enough, of any order (and any of
++	 * The Lisa: the lowest free block big enough, of any order (and any of
 +	 * the ordinary types: with ~550 KB, mobility isn't grouped), so the
 +	 * kernel's memory -- slab, stacks, the page cache, none of it movable
 +	 * -- gathers at the bottom, and programs' (alloc_pages_run: from the
@@ -17179,7 +17196,7 @@ index 8714425ff..ba8a7eb25 100644
 +			continue;
 +		}
 +#ifdef CONFIG_NUGGET_LOW_KERNEL
-+		/* (the Lisa, the 2 MB Plus: the highest run, its top nr pages -- programs'
++		/* (the Lisa: the highest run, its top nr pages -- programs'
 +		 * memory from the top, the kernel's from the bottom, where
 +		 * __rmqueue_smallest takes the lowest) */
 +		if (len >= nr) {

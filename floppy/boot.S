@@ -8,11 +8,7 @@
 | file's data on the disk.
 
 #include "layout.h"
-#ifdef S2_SMALL
-#include "boot_msg2.inc"
-#else
 #include "boot_msg.inc"
-#endif
 
 	.text
 	.globl	_start
@@ -23,7 +19,7 @@ payload_off:
 payload_len:
 	.long	0			| patched: payload length
 1:
-	| Everything is laid out for MIN_MEMTOP (4 MB; the shell's, 2 MB).
+	| Everything is laid out for MIN_MEMTOP (4 MB).
 	| With less, say so on screen and stop (no System, so no alerts).
 	cmpi.l	#MIN_MEMTOP,0x108	| MemTop
 	bhs.s	2f
@@ -97,8 +93,4 @@ fail:
 pb:	.space	50			| IOParam block
 
 #define MSG_DATA
-#ifdef S2_SMALL
-#include "boot_msg2.inc"
-#else
 #include "boot_msg.inc"
-#endif

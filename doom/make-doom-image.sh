@@ -26,6 +26,6 @@ docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/buil
   /floppy/build.sh doom=/doom/build/image.bin | grep -E "image|error"'
 cd floppy
 ${PY:-../.venv/bin/python} -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
-  --stream doom,,build/stream-doom.bin --size $((5 * 1024 * 1024)) --volname "Doom" --out ../doom/build/nugget-plus-doom.dsk
-python3 -I mkhda.py ../doom/build/nugget-plus-doom.dsk build/scsidrvr.bin ../doom/build/nugget-plus-doom.hda
-ls -l ../doom/build/nugget-plus-doom.*
+  --stream doom,,build/stream-doom.bin --size $((5 * 1024 * 1024)) --volname "Doom" --out ../doom/build/nugget-68k-doom.dsk
+python3 -I mkhda.py ../doom/build/nugget-68k-doom.dsk build/scsidrvr.bin ../doom/build/nugget-68k-doom.hda
+ls -l ../doom/build/nugget-68k-doom.*

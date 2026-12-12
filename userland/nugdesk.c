@@ -91,12 +91,8 @@ typedef unsigned short GR_BITMAP;
 #include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
 #ifdef MACPLUS
-#if !defined(SINGLE) || defined(HD2MB)
-#define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's;
-				 * the 2 MB hard disk's -- HD2MB, the single disk's
-				 * desktop with the disk's apps) */
-#endif
 #ifndef SINGLE
+#define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
 #define EDITOR	1		/* NugEdit (the set's) */
 #endif
 #include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
@@ -126,7 +122,7 @@ typedef unsigned short GR_BITMAP;
 #define APPMENUS 1
 #define SND_PANEL	1	/* (sound: the networking kernels' /dev/sound) */
 #endif
-#if defined(PROFILE) || (defined(MACPLUS) && (!defined(SINGLE) || defined(HD2MB)))
+#if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE))
 #define APPDISK	1		/* apps on a disk, in its Applications and Games
 				 * folders (the Lisa's ProFile, a Plus floppy):
 				 * the Apps menu's, each run from a copy on the
@@ -649,6 +645,16 @@ static void sysfont_6x11(void)
 #define ROM_SIZE	((ROM_BASE[8] << 8 | ROM_BASE[9]) == 0x0075 ? 0x20000UL : 0x40000UL)
 
 static unsigned rd16(const u8 *p) { return p[0] << 8 | p[1]; }
+
+/* the Mac, from its ROM: the Plus's version word 0x0075; the SE's and the
+ * Classic's 0x0276, the Classic's ROM 512 KB (its second 256 KB not the
+ * first again, as the SE's mirror is) */
+static const char *mac_model(void)
+{
+	if (rd16(ROM_BASE + 8) == 0x0075)
+		return "Macintosh Plus";
+	return memcmp(ROM_BASE, ROM_BASE + 0x40000, 64) ? "Macintosh Classic" : "Macintosh SE";
+}
 static unsigned long rd32(const u8 *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
 
 /* FONT 12 in the ROM: its data, or NULL */
@@ -4514,8 +4520,10 @@ static void about(void)
 			p++;
 		ram = (hexnum(p) + 0x5900) / 1024;
 	}
-	strcpy(a->lines[0], "Nugget Linux on the Macintosh Plus");
-	strcpy(a->lines[3], "Computer: Macintosh Plus, Motorola 68000 at 7.83 MHz");
+	strcpy(a->lines[0], "Nugget Linux 68K");
+	p = put_str(a->lines[3], "Computer: ");
+	p = put_str(p, mac_model());
+	put_str(p, ", Motorola 68000 at 7.83 MHz");
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
 #else
 	ram = 2048;

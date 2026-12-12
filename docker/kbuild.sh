@@ -5,10 +5,11 @@ cd /src/linux
 CROSS=${CROSS:-m68k-linux-gnu-}
 # NET=1: the networking build, in its own tree (macplus_net.config fragment);
 # DOOM=1: DOOM's (macplus_doom.config: no console, printk, floppy or mouse);
-# SMALL=1: the 2 MB system's (macplus_small.config: its root on the disk)
-if [ -n "$NET" ]; then V=-net; F=macplus_net.config
+# HDROOT=1 (with NET=1): the hard disk's (macplus_hdroot.config too: its
+# root read from the disk, not kept in RAM)
+if [ -n "$NET" ] && [ -n "$HDROOT" ]; then V=-nethd; F="macplus_net.config macplus_hdroot.config"
+elif [ -n "$NET" ]; then V=-net; F=macplus_net.config
 elif [ -n "$DOOM" ]; then V=-doom; F=macplus_doom.config
-elif [ -n "$SMALL" ]; then V=-small; F=macplus_small.config	# (SMALL=1: the 2 MB system's)
 else V=; F=; fi
 D=macplus_defconfig
 # LISA=1: the Lisa's kernel, in its own tree
