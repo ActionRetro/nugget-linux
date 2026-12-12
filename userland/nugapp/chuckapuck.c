@@ -90,6 +90,36 @@ static int show_fps, fps, frames;
  * moves, the ms each such frame's drawing took) */
 static int f_drawn, f_moves, f_ms, n_drawn, n_moves, n_rend;
 static long t_draw;
+/* (F, what each second went to, ms: drawing, the wait for the blank, the
+ * physics, the events -- the mouse; f_ the last second's) */
+static long t_spin, t_phys, t_ev;
+static int f_draw, f_spin, f_phys, f_ev;
+static int beam_sys(void);
+static volatile unsigned long *vblp;
+
+/* (for those: the time in the beam's rows, the blanks' count and where in
+ * this one, from the kernel -- now_ms has a blank's steps, and the loop
+ * starts at one: what came after it, all within it, seemed to take none.
+ * F on only: a system call, some 8 rows, each) */
+static long tm(void)
+{
+	unsigned long v;
+	int b;
+
+	if (!show_fps || !vblp)
+		return 0;
+	do {
+		v = *vblp;
+		b = beam_sys();
+	} while (*vblp != v);
+	return b == -1000 ? 0 : (long)v * 370 + b + 28;
+}
+
+/* (rows to ms: 370 a 16.67 ms frame) */
+static int rows_ms(long r)
+{
+	return (int)(r * 45 / 1000);
+}
 static int in_flight;			/* (through the desktop: a frame not yet drawn) */
 static long flight_t;	/* (F: the time in each, a second) */
 static int demo;			/* (A: it plays your paddle too) */
@@ -1412,14 +1442,20 @@ static void draw_status(void)
 	if (paused)
 		strcpy(r, "Paused: P goes on");
 	else if (show_fps) {		/* (F: what's slow, said) */
-		p = strcpy(num(r, fps), " fps, ") + 6;
-		p = strcpy(num(p, f_drawn), " drawn, ") + 8;
-		p = strcpy(num(p, f_moves), " moves, ") + 8;
-		p = strcpy(num(p, f_ms), " ms");
+		/* (7f 6d 11m D72 B30 P50 E400: fps, frames drawn, the mouse's
+		 * moves; ms of the second drawing, at the blank, in physics,
+		 * in events) */
+		p = strcpy(num(r, fps), "f ") + 2;
+		p = strcpy(num(p, f_drawn), "d ") + 2;
+		p = strcpy(num(p, f_moves), "m D") + 3;
+		p = strcpy(num(p, f_draw), " B") + 2;
+		p = strcpy(num(p, f_spin), " P") + 2;
+		p = strcpy(num(p, f_phys), " E") + 2;
+		p = num(p, f_ev);
 		if (!nug_direct(win))
-			strcpy(p + 3, " (desktop draws)");
+			strcpy(p, " DD");	/* (the desktop draws) */
 		else if (running && !nug_captured(win))
-			strcpy(p + 3, " (desktop's mouse)");
+			strcpy(p, " DM");	/* (the desktop's mouse) */
 	} else if (said)
 		strcpy(r, said);
 	else
@@ -1840,7 +1876,7 @@ static void aim(int x, int y)
 int main(void)
 {
 	struct nug_event e;
-	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0;
+	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0, ev0 = 0;
 	int i, r, smooth, skip_poll = 0, ne, tall, was_direct = 0;
 
 	if (nug_init() < 0 || !(bg = bg_raw = calloc(BG_H * BG_B + 2, 1)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)))
@@ -1928,6 +1964,7 @@ int main(void)
 		 * waiting taken -- one event each third time round, the paddle
 		 * went to where the mouse was a while before, in jumps) */
 		ne = 0;
+		ev0 = tm();
 		if (smooth && !nug_captured(win) && ++skip_poll < 3) {
 			r = 0;
 			e.type = NUG_NONE;
@@ -2012,6 +2049,7 @@ int main(void)
 			goto again;
 		}
 		t = now_ms();
+		t_ev += tm() - ev0;
 		if (w < 0)
 			last = t;
 		if (t >= next)
@@ -2023,7 +2061,7 @@ int main(void)
 			serve(point_to);
 		}
 		if (running && !paused) {
-			long n = el + carry;
+			long n = el + carry, p0 = tm();
 
 			if (n > 200)
 				n = 200;
@@ -2032,6 +2070,7 @@ int main(void)
 				step(t);
 			carry = n;
 			sfx_flush(t);
+			t_phys += tm() - p0;
 		} else if (!paused) {			/* (between points: the paddles still move) */
 			if (demo)
 				steer(&you, you_tx, you_ty, 520, el > 0 ? (el > 200 ? 200 : el) : 1);
@@ -2050,8 +2089,9 @@ int main(void)
 			f_moves = n_moves;
 
 			f_ms = n_drawn ? t_draw / n_drawn : 0;
+			f_draw = rows_ms(t_draw), f_spin = rows_ms(t_spin), f_phys = rows_ms(t_phys), f_ev = rows_ms(t_ev);
 			n_drawn = n_moves = 0;
-			t_draw = 0;
+			t_draw = t_spin = t_phys = t_ev = 0;
 			fps_t = t;
 
 			if (show_fps && running && t - status_t >= 1000)
@@ -2079,9 +2119,12 @@ int main(void)
 			static unsigned long seen;
 			unsigned long v;
 
+			long s0 = tm();
+
 			while ((v = *vblp) == seen)
 				;
 			seen = v;
+			t_spin += tm() - s0;
 			if (beam_ok)
 				bl_mark(v);
 		}
@@ -2089,15 +2132,13 @@ int main(void)
 		if (nug_direct(win) && !was_direct)
 			draw_all();
 		else {
-			long d0 = show_fps ? now_ms() : 0;
+			long d0 = tm();
 
 			n_rend = 0;
 			draw_things(0);
-			if (n_rend) {
+			t_draw += tm() - d0;
+			if (n_rend)
 				n_drawn++;
-				if (show_fps)
-					t_draw += now_ms() - d0;
-			}
 		}
 		was_direct = nug_direct(win);
 		if (!was_direct) {
