@@ -3077,6 +3077,40 @@ static void tile_pieces(struct win *w, struct rect r, int i)
 	clip = old;
 }
 
+/* a live window's change, others partly over it: only the parts that show
+ * (through repaint, the windows over it were drawn again too -- an app's,
+ * with no picture kept here, white and then its own drawing, each time
+ * NugMon looked) -- r less the windows from i on (those in front of it) */
+static void win_pieces(struct win *w, struct rect r, int i)
+{
+	struct rect o, old = clip;
+
+	for (; i < nwins; i++) {
+		if (wins[i]->tile)
+			continue;
+		o = w_outer(wins[i]);
+		if (r_empty(r_and(r, o)))
+			continue;
+		if (o.y0 > r.y0)
+			win_pieces(w, R(r.x0, r.y0, r.x1, o.y0), i + 1);
+		if (o.y1 < r.y1)
+			win_pieces(w, R(r.x0, o.y1, r.x1, r.y1), i + 1);
+		if (o.x0 > r.x0)
+			win_pieces(w, R(r.x0, max(r.y0, o.y0), o.x0, min(r.y1, o.y1)), i + 1);
+		if (o.x1 < r.x1)
+			win_pieces(w, R(o.x1, max(r.y0, o.y0), r.x1, min(r.y1, o.y1)), i + 1);
+		return;
+	}
+	if (r_empty(r))
+		return;
+	ptr_hide_r(r);
+	clip = r;
+	live_update = 1;
+	w->ops->draw(w, r);
+	live_update = 0;
+	clip = old;
+}
+
 static void live_redraw(struct win *w)
 {
 	struct rect r, old = clip;
@@ -3086,6 +3120,27 @@ static void live_redraw(struct win *w)
 	if (w->tile && (w->flags & WF_LIVE) && w->ops->tile && !tile_clear(w)) {
 		tile_pieces(w, tile_rect(w->tile - 1), 0);
 		return;
+	}
+	if (!w->tile && !w_clear(w)) {	/* (the parts that show: not the windows
+					 * over it drawn again) */
+		int i;
+
+		for (i = 0; i < nwins && wins[i] != w; i++)
+			;
+		if (i < nwins) {
+			struct rect c = w_content(w);
+
+			if (c.x0 < 0)
+				c.x0 = 0;
+			if (c.y0 < MBH)
+				c.y0 = MBH;
+			if (c.x1 > SW)
+				c.x1 = SW;
+			if (c.y1 > SH)
+				c.y1 = SH;
+			win_pieces(w, c, i + 1);
+			return;
+		}
 	}
 	if (w->tile ? !(w->flags & WF_LIVE) || !tile_clear(w) : !w_clear(w)) {
 		win_redraw(w);
