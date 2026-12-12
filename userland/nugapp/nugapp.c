@@ -1032,6 +1032,33 @@ int nug_blank(void)
 	return 1;
 }
 
+int nug_mouse(int *dx, int *dy, int *down, int *presses)
+{
+	static long lx, ly, lb;
+	static int started;
+	unsigned long v;
+	long x, y, b, c;
+
+	*dx = *dy = *down = *presses = 0;
+	if (!vbl_count(&v) || !kms)
+		return 0;
+	x = kms[0], y = kms[1], b = kms[2];
+	if (!started) {
+		started = 1;
+		lx = x, ly = y, lb = b;
+		*down = b & 1;
+		return 1;
+	}
+	*dx = (int)(x - lx), *dy = (int)(y - ly);
+	c = (b >> 1) - (lb >> 1);		/* (its changes since: down and up in turn) */
+	if (c < 0)
+		c = 0;
+	*presses = (int)(lb & 1 ? c >> 1 : (c + 1) >> 1);
+	*down = b & 1;
+	lx = x, ly = y, lb = b;
+	return 1;
+}
+
 int nug_pointer(int win, int *x, int *y)
 {
 	if (!skc || !skc->on || !nug_direct(win))

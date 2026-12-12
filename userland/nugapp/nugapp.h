@@ -248,6 +248,12 @@ int nug_button(void);
 /* the next of the screen's blanks: waited for (on the Plus, the kernel's
  * count, looked at in place); 0 if there's no such count (the Lisa) */
 int nug_blank(void);
+/* the mouse itself, as the kernel counts it at each blank (no desktop, no
+ * pointer: a full-screen game's own): its moves since the last call, raw
+ * (right, down: no acceleration), the button now, and the presses since
+ * (a click between two calls counted too). 1, or 0 if it's not to be had
+ * (not the Plus's kernel). The first call only starts the count */
+int nug_mouse(int *dx, int *dy, int *down, int *presses);
 
 /*
  * Game mode for a game in a window, while it's in play with the mouse read

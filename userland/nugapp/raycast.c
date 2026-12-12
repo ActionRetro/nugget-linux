@@ -24,8 +24,8 @@
  *
  * The keys held, not typed (the keyboard's events, /dev/input/event0, the
  * keyboard ours alone while we're in front): W and S or Up and Down,
- * forward and back; A and D or Left and Right, turning; Space, Command or
- * Return, the cannon; Option, a door opened (or the time machine). N: the
+ * forward and back; A and D or Left and Right, or the mouse, turning;
+ * Space, Command, Return or a click, the cannon; Option, a door opened (or the time machine). N: the
  * level again (or the game, once it's over). - and +: the view smaller
  * or bigger (faster or slower). Escape:
  * the menu (as it starts: Start Game, Options -- the view's size
@@ -2579,8 +2579,9 @@ int main(void)
 		 "Option to go on. Twenty levels, each bigger.\n"
 		 "\n"
 		 "W and S (or the arrows): forward and back.\n"
-		 "A and D: turn. Q and E: step left, right.\n"
-		 "Space, Command or Return: fire.\n"
+		 "A and D, or the mouse: turn. Q and E: step\n"
+		 "left, right. Space, Command, Return or a\n"
+		 "click: fire.\n"
 		 "1 to 4: knife, pistol, machine gun, cannon.\n"
 		 "Option: open a door (or use the time machine).\n"
 		 "N: the level again. - and +: the view's size.\n"
@@ -2673,6 +2674,7 @@ int main(void)
 	for (;;) {
 		struct input_event ev[16];
 		long dt, mv;
+		int mdown;		/* (the mouse's button: held, the machine gun) */
 		int n, i, k;
 
 		/* (the desktop's events: every fourth frame -- a system call or
@@ -2721,6 +2723,11 @@ int main(void)
 					if (k == KEY_ESC) {	/* (the menu: Resume, Save, Load, Options, Quit) */
 						if (!menu(1))
 							return 0;
+						{	/* (the mouse's moves meanwhile: not turned on) */
+							int a, b, c, d;
+
+							nug_mouse(&a, &b, &c, &d);
+						}
 						if (!full)
 							border();
 						memset(held, 0, sizeof(held));
@@ -2746,6 +2753,28 @@ int main(void)
 		last = t;
 		if (dt > 500)		/* (a slow frame: held keys still take you as far) */
 			dt = 500;
+		/*
+		 * The mouse, full screen and the keys ours (in a window it's the
+		 * desktop's, for its menus): left and right turn -- 2 of the
+		 * 1024 a count, twice that past 4 counts a blank (a quick flick
+		 * round, a slow one to aim); a click fires, held the machine
+		 * gun's too. The kernel's counts, read in place: no desktop.
+		 */
+		mdown = 0;
+		{
+			int mdx, mdy, mpress;
+
+			if (nug_mouse(&mdx, &mdy, &mdown, &mpress) && full && grabbed && !dead && !won) {
+				int a = mdx < 0 ? -mdx : mdx, th = 4 * (dt > 16 ? (int)(dt >> 4) : 1);
+
+				if (a > th)
+					a += a - th;
+				ang = (ang + (mdx < 0 ? -2 * a : 2 * a)) & 1023;
+				if (mpress)
+					fire(t);
+			} else
+				mdown = 0;
+		}
 		if (!dead && !won) {
 			/* (2.5 blocks a second. Turning: a twelfth of a turn a second
 			 * as it starts, half a turn by 0.6 s held -- a tap about 3
@@ -2775,7 +2804,7 @@ int main(void)
 				if (t - fire_t > 1500 && demo != 3)
 					fire(t);
 			}
-			if (weap[weapon].autofire && (HELD(KEY_SPACE) || HELD(KEY_LEFTCTRL) ||
+			if (weap[weapon].autofire && (mdown || HELD(KEY_SPACE) || HELD(KEY_LEFTCTRL) ||
 			    HELD(KEY_RIGHTCTRL) || HELD(KEY_ENTER) || HELD(KEY_KPENTER))) {
 				int n;		/* (the machine gun: while it's held, ten a second) */
 
