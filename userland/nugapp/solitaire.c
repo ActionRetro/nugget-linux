@@ -464,6 +464,7 @@ static const unsigned char felt[8] = { 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77,
 static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
 {
 	int ax = x0, ay = y0, rot, w, w0, w1, y;
+	unsigned short pw[8];
 
 	if (how == C_FELT)
 		how = C_PAT, pat = felt, ax = ay = 0;
@@ -481,6 +482,17 @@ static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char 
 	rot = (cvo - ax) & 7;
 	x0 -= cvo, x1 -= cvo;
 	w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
+	if (how == C_PAT) {		/* (its 8 rows as words, turned, once -- not in each
+					 * word of each row: the felt as quick to draw as white) */
+		int i;
+
+		for (i = 0; i < 8; i++) {
+			unsigned b = pat[i];
+
+			b = (b << rot | b >> (8 - rot)) & 0xff;
+			pw[i] = (unsigned short)(b << 8 | b);
+		}
+	}
 	for (w = w0; w <= w1; w++) {
 		unsigned short m = 0xffff, *d = cv + (y0 - cvt) * cvw + w;
 
@@ -488,27 +500,31 @@ static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char 
 			m &= 0xffffu >> (x0 & 15);
 		if (w == w1)
 			m &= ~(0xffffu >> (((x1 - 1) & 15) + 1));
-		for (y = y0; y < y1; y++, d += cvw)
-			switch (how) {
-			case C_WHITE:
+		switch (how) {		/* (which, once a column: each loop its own) */
+		case C_WHITE:
+			for (y = y0; y < y1; y++, d += cvw)
 				*d &= ~m;
-				break;
-			case C_BLACK:
+			break;
+		case C_BLACK:
+			for (y = y0; y < y1; y++, d += cvw)
 				*d |= m;
-				break;
-			case C_GRAY:	/* (black where the window's x + y is odd) */
+			break;
+		case C_GRAY:		/* (black where the window's x + y is odd) */
+			for (y = y0; y < y1; y++, d += cvw)
 				*d = (*d & ~m) | (((cvo + y) & 1 ? 0xaaaa : 0x5555) & m);
-				break;
-			case C_INVERT:
+			break;
+		case C_INVERT:
+			for (y = y0; y < y1; y++, d += cvw)
 				*d ^= m;
-				break;
-			default: {
-				unsigned b = pat[(y - ay) & 7];
-
-				b = (b << rot | b >> (8 - rot)) & 0xff;
-				*d = (*d & ~m) | ((b << 8 | b) & m);
-			}
-			}
+			break;
+		default:
+			if (m == 0xffff)	/* (a whole word: just the row's) */
+				for (y = y0; y < y1; y++, d += cvw)
+					*d = pw[(y - ay) & 7];
+			else
+				for (y = y0; y < y1; y++, d += cvw)
+					*d = (*d & ~m) | (pw[(y - ay) & 7] & m);
+		}
 	}
 }
 
@@ -1385,6 +1401,7 @@ static void deal_show(void)
 
 int main(void)
 {
+	int waits = 0;		/* (the looks for the lease, so far) */
 	struct nug_event e;
 	int i, s, z;
 
@@ -1446,13 +1463,23 @@ int main(void)
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "Solitaire")) < 0)
 		return 1;
 	for (;;) {
-		int r = next_event(&e, drag_due ? 0 : -1);
+		/* (till the window's on the screen itself -- the desktop's lease,
+		 * a moment after it opens -- a look each 100 ms, a few seconds:
+		 * the picture made for where it is then, idle; made at the first
+		 * click instead, the deck's first card waited for the whole
+		 * table) */
+		int r = next_event(&e, drag_due ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
 
 		if (r < 0)
 			break;
 		if (r == 0) {		/* (the events all taken: the drag drawn) */
 			if (drag_due)
 				drag_draw();
+			else if (!sp_on) {
+				waits++;
+				if (pic_moved())
+					pic_place();
+			}
 			continue;
 		}
 		switch (e.type) {
