@@ -1011,6 +1011,27 @@ void nug_capture(int win, int on)
 
 int nug_captured(int win) { return win && cap_win == win; }
 
+int nug_button(void)
+{
+	unsigned long v;
+
+	if (!vbl_count(&v) || !kms)
+		return -1;
+	return kms[2] & 1;
+}
+
+int nug_blank(void)
+{
+	unsigned long v, w;
+
+	if (!vbl_count(&v))
+		return 0;
+	do
+		vbl_count(&w);
+	while (w == v);
+	return 1;
+}
+
 int nug_pointer(int win, int *x, int *y)
 {
 	if (!skc || !skc->on || !nug_direct(win))

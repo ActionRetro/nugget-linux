@@ -819,12 +819,33 @@ static void aim_at(int x, int y)
 
 	if (dy < 4)
 		dy = 4;
-	for (a = 8; a <= 172; a++) {	/* (|dx sin - dy cos|: least along it) */
-		e = dx * sn(a) - dy * cs(a);
+	if (dx > 4000)
+		dx = 4000;
+	if (dx < -4000)
+		dx = -4000;
+	if (dy > 4000)
+		dy = 4000;
+	/* (|dx sin - dy cos|: least along it -- each 8th angle, then the 15
+	 * round the best: one least, the line's, in 8 to 172. Each of the 165
+	 * looked at, two library multiplies each, was some 4 ms on the Plus:
+	 * too much for each blank's move. 16 bits by 16, muls) */
+	for (a = 8; a <= 172; a += 8) {
+		e = (long)(short)dx * (short)sn(a) - (long)(short)dy * (short)cs(a);
 		if (e < 0)
 			e = -e;
 		if (e < best)
 			best = e, ba = a;
+	}
+	{
+		int lo = ba - 7 < 8 ? 8 : ba - 7, hi = ba + 7 > 172 ? 172 : ba + 7;
+
+		for (a = lo; a <= hi; a++) {
+			e = (long)(short)dx * (short)sn(a) - (long)(short)dy * (short)cs(a);
+			if (e < 0)
+				e = -e;
+			if (e < best)
+				best = e, ba = a;
+		}
 	}
 	set_aim(ba);
 }
@@ -932,15 +953,36 @@ int main(void)
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT | NUG_MOVES, "Bubbles")) < 0)
 		return 1;
 	for (;;) {
+		/* (aiming, on the screen itself: the pointer, the kernel's, looked
+		 * at each blank -- the aim moved with it, not at the desktop's
+		 * word of each move, some 15 a second; those words passed over
+		 * meanwhile, a moment late, the aim jumped back) */
+		static int apx = -1, apy, still;
+		int px, py, watch = !flying && !paused && !over && !cleared && still < 30 &&
+				    nug_pointer(win, &px, &py);
+
 		menus_now();
-		r = nug_event(&e, flying && !paused ? 0 : -1);
+		r = nug_event(&e, (flying && !paused) || watch ? 0 : -1);
 		if (r < 0)
 			break;
+		if (r == 0 && watch) {
+			if (px != apx || py != apy) {
+				apx = px, apy = py;
+				aim_at(px, py);
+				still = 0;
+			} else
+				still++;	/* (half a second still: the desktop's next
+						 * move wakes it, not a look each blank) */
+			nug_blank();
+			continue;
+		}
+		if (r > 0 && (e.type == NUG_MOVE || e.type == NUG_DRAG || e.type == NUG_DOWN))
+			still = 0;
 		if (r > 0)
 			switch (e.type) {
 			case NUG_MOVE:
 			case NUG_DRAG:
-				if (!flying && !paused && !over && !cleared)
+				if (!flying && !paused && !over && !cleared && !watch)
 					aim_at(e.x, e.y);
 				break;
 			case NUG_DOWN:

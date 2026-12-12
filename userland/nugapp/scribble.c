@@ -2563,13 +2563,37 @@ int main(int argc, char **argv)
 		wh = nug_screen_h - 60;
 	layout();
 	menus_make();
-	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE | NUG_GROW, "Scribble")) < 0)
+	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_ASK_CLOSE | NUG_GROW | NUG_DIRECT, "Scribble")) < 0)
 		return 1;
 	title();
 	for (;;) {
+		/* (a stroke, on the screen itself: the pointer, the kernel's,
+		 * followed each blank -- a point each, at once, not the desktop's
+		 * word of each move, late and fewer: a quick curve was a few
+		 * straight lines, behind the hand. The button's let go seen at
+		 * once too. The desktop's moves meanwhile passed over: drawn to,
+		 * a moment old, they'd cut back across the stroke) */
+		static int spx, spy, followed;	/* (this stroke followed so: the
+						 * desktop's moves passed over till
+						 * it's let go, those after too) */
+		int px, py, follow = down && !sb_drag && tool != T_SPRAY && dwin < 0 && swin < 0 &&
+				     nug_button() == 1 && nug_pointer(win, &px, &py);
+
 		menus_now();		/* (the menu bar's items on or off, as now) */
-		if (quit_now || (r = nug_event(&e, down && tool == T_SPRAY ? 100 : -1)) < 0)
+		if (quit_now || (r = nug_event(&e, follow ? 0 : down && tool == T_SPRAY ? 100 : -1)) < 0)
 			break;
+		if (r == 0 && follow) {
+			followed = 1;
+			if (px != spx || py != spy) {
+				spx = px, spy = py;
+				tool_drag(px - CX + vx, py - CY + vy);
+				flush();
+			}
+			nug_blank();
+			continue;
+		}
+		if (r > 0 && e.type == NUG_DOWN)
+			spx = e.x, spy = e.y, followed = 0;
 		if (r == 0) {			/* (the spray, held still) */
 			if (down)
 				spray(lx, ly);
@@ -2645,6 +2669,8 @@ int main(int argc, char **argv)
 		case NUG_DRAG:
 			if (sb_drag)
 				bar_drag(e.x, e.y);
+			else if (follow || followed)
+				;		/* (followed already, each blank) */
 			else if (down) {
 				/* (a shape's outline: only where the pointer's got
 				 * to, if it's moved on again already) */

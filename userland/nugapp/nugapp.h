@@ -241,6 +241,13 @@ int nug_captured(int win);	/* 1: the mouse is read here now */
  * kernel pointer, or it's hidden). A press held: to start a drag the
  * moment it moves */
 int nug_pointer(int win, int *x, int *y);
+/* the button, as the kernel has it at each blank: 1 down, 0 up, -1 not to
+ * be had (not the Plus's kernel) -- let go, known at once, not when the
+ * desktop's word of it comes */
+int nug_button(void);
+/* the next of the screen's blanks: waited for (on the Plus, the kernel's
+ * count, looked at in place); 0 if there's no such count (the Lisa) */
+int nug_blank(void);
 
 /*
  * Game mode for a game in a window, while it's in play with the mouse read
