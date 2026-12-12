@@ -4802,7 +4802,11 @@ static void nugmon(void)
 
 /* ---- Eyes: two eyes that follow the pointer ---- */
 
-#define EYES_MS	150
+#define EYES_MS	150		/* (the windows that tick: looked at so often) */
+#define EYES_GAP 33		/* (Eyes: the pupils moved at most each other blank,
+				 * by the blanks' count -- as the games time things:
+				 * the clock's 40 ms steps, and 150 ms, were jerky) */
+static int eyes_pend;		/* (the pointer moved, the pupils not yet: look soon) */
 #define EGAP	4
 #define MAXEH	40
 
@@ -4923,11 +4927,18 @@ static void eyes_tick(struct win *w)
 	struct eyes *e = w->data;
 	struct rect t;
 
-	if ((mx == e->lmx && my == e->lmy) || loop_ms - e->at < EYES_MS)
+	long long now;
+
+	if (mx == e->lmx && my == e->lmy)
 		return;
+	now = blank_ms();
+	if (now - e->at < EYES_GAP && now >= e->at) {
+		eyes_pend = 1;		/* (the main loop's wait: short, till then) */
+		return;
+	}
 	e->lmx = mx;
 	e->lmy = my;
-	e->at = loop_ms;
+	e->at = now;
 	if (w->tile) {
 		t = tile_rect(w->tile - 1);
 		if (eyes_aim(&e->small, t.x0, t.y0))
@@ -19823,6 +19834,17 @@ int main(int argc, char **argv)
 				tv.tv_sec = 0;
 				tv.tv_usec = EYES_MS * 1000;
 			}
+		if (sw_end) {			/* (a test script's sweep: its steps) */
+			tv.tv_sec = 0;
+			tv.tv_usec = 16000;
+		}
+		if (eyes_pend) {		/* (the pupils' last move, still to draw) */
+			eyes_pend = 0;
+			if (tv.tv_sec || tv.tv_usec > EYES_GAP * 1000) {
+				tv.tv_sec = 0;
+				tv.tv_usec = EYES_GAP * 1000;
+			}
+		}
 #ifdef FINDER
 		if (ren.pend) {			/* (a rename to start soon) */
 			tv.tv_sec = 0;
