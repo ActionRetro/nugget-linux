@@ -999,10 +999,19 @@ static void keep_table(void)
 
 /* the sprite made: cards k to the top of pile p (as they lie), or one
  * card c (k -1), face up or down */
+/* (the sprite shifted, each of the 16 ways once it's wanted: 4 words a row,
+ * sp_h rows each -- shifted anew each frame, a column of cards was most of
+ * a frame on the Plus, the drag behind the hand. Not had (no memory for
+ * it): shifted as it's drawn) */
+static unsigned short *shc;
+static int shc_rows;
+static unsigned short shc_ok;		/* (bit n: shift n made) */
+
 static void sprite_make(int p, int k, int c, int face)
 {
 	int i;
 
+	shc_ok = 0;
 	memset(stk, 0, sizeof(stk));
 	cv = stk, cvw = 3, cvt = 0, cvh = PHM;
 	cvo = 0;
@@ -1023,8 +1032,8 @@ static void sprite_make(int p, int k, int c, int face)
  * words, shifted into 4) */
 static void sprite_draw(void)
 {
-	int px = sp_x - O, sh = px & 15, w0 = px >> 4, r, k;
-	unsigned short M[3], m[4], C[3], mc[4];
+	int px = sp_x - O, sh = px & 15, w0 = px >> 4, r, k, k0, k1;
+	unsigned short M[3], m[4], C[3], mc[4], *sv = NULL;
 
 	for (k = 0; k < 3; k++) {	/* (the card's pixels, in 48) */
 		int b = cw - 16 * k;
@@ -1040,21 +1049,51 @@ static void sprite_draw(void)
 		m[k] = (unsigned short)(((k ? (unsigned)M[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)M[k] : 0) >> sh));
 		mc[k] = (unsigned short)(((k ? (unsigned)C[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)C[k] : 0) >> sh));
 	}
+	if (sp_h > shc_rows) {		/* (room for this sprite's rows, 16 ways) */
+		free(shc);
+		shc_rows = 0;
+		shc_ok = 0;
+		if ((shc = malloc(16 * 4 * sizeof(*shc) * (size_t)sp_h)) != NULL)
+			shc_rows = sp_h;
+	}
+	if (shc) {
+		sv = shc + sh * 4 * shc_rows;
+		if (!(shc_ok & (1 << sh))) {
+			for (r = 0; r < sp_h; r++) {
+				const unsigned short *s = stk + r * 3;
+
+				for (k = 0; k < 4; k++)
+					sv[r * 4 + k] = (unsigned short)(((k ? (unsigned)s[k - 1] : 0) << (16 - sh)) |
+									 ((k < 3 ? (unsigned)s[k] : 0) >> sh));
+			}
+			shc_ok |= 1 << sh;
+		}
+	}
+	k0 = w0 < 0 ? -w0 : 0;		/* (the words on the picture) */
+	k1 = w0 + 4 > PW ? PW - w0 : 4;
 	for (r = 0; r < sp_h; r++) {
 		int y = sp_y + r;
-		const unsigned short *s = stk + r * 3, *mm = r == 0 || r == sp_h - 1 ? mc : m;
+		const unsigned short *mm = r == 0 || r == sp_h - 1 ? mc : m;
 		unsigned short *d;
 
 		if (y < 0 || y >= ph)
 			continue;
 		d = pic + y * PW + w0;
-		for (k = 0; k < 4; k++)
-			if (w0 + k >= 0 && w0 + k < PW) {
+		if (sv) {
+			const unsigned short *v = sv + r * 4;
+
+			for (k = k0; k < k1; k++)
+				d[k] = (d[k] & ~mm[k]) | (v[k] & mm[k]);
+		} else {
+			const unsigned short *s = stk + r * 3;
+
+			for (k = k0; k < k1; k++) {
 				unsigned short v = (unsigned short)(((k ? (unsigned)s[k - 1] : 0) << (16 - sh)) |
 								    ((k < 3 ? (unsigned)s[k] : 0) >> sh));
 
 				d[k] = (d[k] & ~mm[k]) | (v & mm[k]);
 			}
+		}
 	}
 }
 
@@ -1694,6 +1733,9 @@ int main(void)
 	tbl = calloc(PW * PHM, 2);
 	if (!pic || !tbl)
 		return 1;
+	if ((shc = malloc(16 * 4 * sizeof(*shc) * (size_t)chh)) != NULL)
+		shc_rows = chh;		/* (a card's, now: made at the first press,
+					 * the allocation was most of a frame) */
 	cv = pic;
 	font_load();
 	clock_open();

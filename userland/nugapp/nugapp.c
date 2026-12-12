@@ -1433,6 +1433,16 @@ int nug_event(struct nug_event *e, int timeout_ms)
 				return 0;
 			}
 			if (cap_win && (p[1].revents & POLLIN)) {
+				if (kms) {	/* (the moves read from the kernel's totals:
+						 * what the device has, dropped -- left there,
+						 * it was ready for good, and the poll came
+						 * back at once, round and round, the machine
+						 * all ours while a card was dragged) */
+					unsigned char b[48];
+
+					while (read(cap_fd, b, sizeof(b)) == (int)sizeof(b))
+						;
+				}
 				cap_read();
 				if (!(p[0].revents & POLLIN))
 					continue;

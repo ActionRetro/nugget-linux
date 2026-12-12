@@ -15348,11 +15348,22 @@ static int eth_up(const char *a, const char *r, const char *d)
 	return 0;
 }
 
+/* (four numbers, 0 to 255, dots between: inet_aton took "10.2" too, as
+ * 10.0.0.2 -- not what was meant) */
 static int valid(const char *s)
 {
-	struct in_addr a;
+	int i, n, digits;
 
-	return inet_aton(s, &a);
+	for (i = 0; i < 4; i++) {
+		for (n = digits = 0; *s >= '0' && *s <= '9'; s++, digits++)
+			if ((n = n * 10 + (*s - '0')) > 255 || digits == 3)
+				return 0;
+		if (!digits || *s != (i < 3 ? '.' : 0))
+			return 0;
+		if (i < 3)
+			s++;
+	}
+	return 1;
 }
 
 /* net-up done (SLIP): its last line said */
@@ -15386,8 +15397,11 @@ static void connect_(void)
 	char cmd[120], k[8], *a = NW.fld[NW.type][F_ADDR], *r = NW.fld[NW.type][F_ROUTER],
 	     *d = NW.fld[NW.type][F_DNS];
 
-	if (!valid(a) || (r[0] && !valid(r)) || (d[0] && !valid(d)) ||
-	    (NW.type == SLIP && r[0] == 0)) {
+	if ((a[0] && !valid(a)) || (r[0] && !valid(r)) || (d[0] && !valid(d))) {
+		strcpy(NW.msg, "Invalid address.");	/* (one typed, not one) */
+		return;
+	}
+	if (!a[0] || (NW.type == SLIP && r[0] == 0)) {	/* (none yet: what's wanted) */
 		strcpy(NW.msg, NW.type == SLIP ? "Give an address and the other end's, as 10.0.2.15." :
 		       "Give an address, as 192.168.1.250.");
 		return;
