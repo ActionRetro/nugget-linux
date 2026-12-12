@@ -694,8 +694,10 @@ static void pic_place(void)
 	on(pic);
 }
 
-/* a part of the window to send, gathered (x0 9999: none) */
+/* a part of the window to send, gathered (x0 9999: none); and a second,
+ * sent after it -- where a fast-dragged card was, apart from where it is */
 static int ux0 = 9999, uy0, ux1, uy1;
+static int ex0 = 9999, ey0, ex1, ey1;
 
 static void dirty(int x0, int y0, int x1, int y1)
 {
@@ -720,6 +722,9 @@ static void send_dirty(void)
 	if (ux0 != 9999)
 		show(ux0, uy0, ux1, uy1);
 	ux0 = 9999;
+	if (ex0 != 9999)		/* (after: the card shown where it's gone first) */
+		show(ex0, ey0, ex1, ey1);
+	ex0 = 9999;
 }
 
 static void draw_pile(int p)
@@ -976,6 +981,24 @@ static void sprite_to(int x, int y)
 	int x0 = sp_x < x ? sp_x : x, y0 = sp_y < y ? sp_y : y;
 	int x1 = (sp_x > x ? sp_x : x) + cw, y1 = (sp_y > y ? sp_y : y) + sp_h;
 
+	if ((long)(x1 - x0) * (y1 - y0) > 2L * cw * sp_h) {
+		/* (far from where it was -- a fast drag: the two places on their
+		 * own, not all between them too; the box round both was what the
+		 * frame copied, twice, and a long column's grew past a blank) */
+		int ox = sp_x, oy = sp_y;
+
+		table_back(ox, oy, ox + cw, oy + sp_h);
+		sp_x = x, sp_y = y;
+		sprite_draw();
+		dirty(x, y, x + cw, y + sp_h);
+		if (ex0 == 9999)
+			ex0 = ox, ey0 = oy, ex1 = ox + cw, ey1 = oy + sp_h;
+		else {
+			ex0 = ox < ex0 ? ox : ex0, ey0 = oy < ey0 ? oy : ey0;
+			ex1 = ox + cw > ex1 ? ox + cw : ex1, ey1 = oy + sp_h > ey1 ? oy + sp_h : ey1;
+		}
+		return;
+	}
 	table_back(x0, y0, x1, y1);
 	sp_x = x, sp_y = y;
 	sprite_draw();
