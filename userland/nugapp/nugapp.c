@@ -46,6 +46,9 @@ static unsigned char used[NP_MAXWIN + 1];
  */
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
 static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
+static int cap_win, cap_early, cap_own;	/* (cap_own: cap_x, cap_y ours, read here) */
+static int ptr_win, ptr_x, ptr_y, ptr_b;	/* (the pointer as the desktop last said: its
+					 * window, where, the button -- where a capture starts) */
 static unsigned char *scr;		/* (mapped at the first lease) */
 /*
  * The Plus: the kernel draws the pointer (/dev/kcursor), over our window
@@ -499,8 +502,8 @@ static int parse(struct nug_event *e)
 			memcpy(nug_desk_pat, in + 20 + field(in, 7), 8);
 		e->type = -1;			/* (not the app's) */
 		break;
-	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); goto ptr;
-	case NE_UP: e->type = NUG_UP; goto ptr;
+	case NE_DOWN: e->type = NUG_DOWN; e->clicks = field(in, 2); ptr_b = 1; goto ptr;
+	case NE_UP: e->type = NUG_UP; ptr_b = 0; goto ptr;
 	case NE_MENU: {
 		struct nm_item *it = nm_find(field(in, 0));
 
@@ -534,8 +537,15 @@ static int parse(struct nug_event *e)
 		}
 		e->type = in[2] == NE_DRAG ? NUG_DRAG :
 			  e->win >= 1 && e->win <= NP_MAXWIN && dr[e->win].moves ? NUG_MOVE : -1;
+		ptr_b = in[2] == NE_DRAG;
 	ptr:
 		ptr_at(e->win, field(in, 0), field(in, 1));
+		ptr_win = e->win, ptr_x = field(in, 0), ptr_y = field(in, 1);
+		if (cap_win && e->win == cap_win) {	/* (the mouse read here: the desktop's
+							 * own of it, till it's let us have it, late) */
+			e->type = -1;
+			break;
+		}
 		goto xy;
 	case NE_SIZE: e->type = NUG_SIZE;
 	xy:
@@ -748,7 +758,7 @@ static void lease_peek(void)
  * a few at a time in cap_q (a button's change first where it was, then
  * the moves after it as one).
  */
-static int cap_fd = -1, cap_win, cap_want, cap_x, cap_y, cap_b, cap_n, cap_moved;
+static int cap_fd = -1, cap_want, cap_x, cap_y, cap_b, cap_n, cap_moved;
 static unsigned char cap_pk[3];
 static struct nug_event cap_q[6];
 static int cap_qn;
@@ -845,6 +855,18 @@ void nug_capture(int win, int on)
 		if (cap_fd < 0)
 			return;
 		cap_want = win;
+		if (ptr_win == win) {	/* (read here at once, from where the desktop last
+					 * had it, the button as it was: its answer comes a
+					 * moment later -- a card dragged jumped meanwhile) */
+			unsigned char b[48];
+
+			while (read(cap_fd, b, sizeof(b)) > 0)
+				;
+			cap_win = win;
+			cap_x = ptr_x, cap_y = ptr_y, cap_b = ptr_b;
+			cap_n = cap_moved = cap_qn = 0;
+			cap_early = cap_own = 1;
+		}
 		cap_send(win, 1);
 		return;
 	}
@@ -932,21 +954,31 @@ static void cap_answer(int win, int on, int x, int y)
 {
 	unsigned char b[48];
 
-	if (!on) {
+	if (!on) {			/* (not given, or taken back) */
 		if (cap_win == win)
 			cap_win = 0, cap_qn = 0;
+		cap_early = cap_own = 0;
 		return;
 	}
-	if (cap_want != win) {		/* (not wanted by now: back at once) */
-		cap_x = x, cap_y = y;
+	if (cap_want != win) {		/* (not wanted by now: back at once -- the
+					 * pointer where we had it, if we'd read it) */
+		if (!cap_own)
+			cap_x = x, cap_y = y;
+		cap_win = cap_early = cap_own = 0;
 		cap_send(win, 0);
+		return;
+	}
+	if (cap_early && cap_win == win) {	/* (read here already: as we have it) */
+		cap_early = cap_own = 0;
 		return;
 	}
 	while (read(cap_fd, b, sizeof(b)) > 0)	/* (the reports before it) */
 		;
 	cap_win = win;
 	cap_x = x, cap_y = y;
-	cap_b = cap_n = cap_moved = cap_qn = 0;
+	cap_b = ptr_b;			/* (the button as it is: down, a drag's -- 0 made
+					 * its next report a second press) */
+	cap_n = cap_moved = cap_qn = 0;
 }
 
 /* 1: another event's waiting (a whole message here, or more to read): a

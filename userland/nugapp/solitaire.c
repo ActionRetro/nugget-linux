@@ -457,10 +457,9 @@ static void on(unsigned short *p)
  * pat (8 rows, its corner at x0, y0) */
 enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT, C_FELT };
 
-/* the table's felt (8 rows: a black dot here and there, one in eight,
- * not in lines -- a grain, quiet behind the cards), from the window's
- * corner, so its parts meet */
-static const unsigned char felt[8] = { 0x82, 0x10, 0x00, 0x44, 0x01, 0x20, 0x08, 0x00 };
+/* the table's felt: the classic dark gray (black three in four, even --
+ * darker than the desktop's), from the window's corner, so its parts meet */
+static const unsigned char felt[8] = { 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd };
 
 static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
 {
@@ -694,6 +693,17 @@ static void pic_all(void)
 	c_fill(0, 0, ww, ph, C_FELT, NULL);
 	for (p = 0; p < NPILES; p++)
 		pic_pile(p);
+}
+
+/* the window moved on the screen's words since the picture was made (its
+ * O another): pic_place will make it again */
+static int pic_moved(void)
+{
+	int o = O == 1 ? 0 : O;
+
+	if (nug_direct(win))
+		o = -(nug_screen_x(win) & 15);
+	return o != O;
 }
 
 /* (before drawing: the window moved, a new O, the picture made again --
@@ -1490,8 +1500,24 @@ int main(void)
 			}
 			break;
 		case NUG_EXPOSE:
-			if (sp_on)		/* (a drag: given up) */
+			if (sp_on && !pic_moved()) {
+				/* (a drag on -- the pointer hidden or put back as the
+				 * mouse goes to us and back: the picture as it is, the
+				 * cards where they've got to, in that part. Made again
+				 * from the piles, the dragged ones went back in it, and
+				 * outside the part, on the screen, stayed where they were) */
+				nug_clip(win, e.x, e.y, e.x1, e.y1);
+				show(e.x, e.y, e.x1, e.y1);
+				draw_bar(1);
+				nug_clip_off();
+				break;
+			}
+			if (sp_on) {		/* (the window moved: the drag given up, all drawn) */
 				sp_on = 0, drag_p = -1, drag_due = 0, nug_capture(win, 0);
+				lit_p = -1;
+				draw_all();
+				break;
+			}
 			lit_p = -1;
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_all();
