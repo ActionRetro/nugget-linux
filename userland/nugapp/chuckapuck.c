@@ -3,8 +3,9 @@
  * (nugapp.h): an app of its own, which on the Lisa lives in the ProFile's
  * Games folder.
  *
- * The table is seen from your end, in perspective: your paddle (white) in
- * the near half, the opponent's (black) in the far half, a goal in the
+ * The table is seen from your end, in perspective: your paddle in the near
+ * half, the opponent's in the far half (the same paddle, but yours inverts
+ * what's under it, its black the table's lines in white), a goal in the
  * middle of each end. Your paddle follows the mouse, and how fast it's
  * moving when it meets the puck is how hard the puck goes. First to 7.
  * P (or Escape) pauses, N starts again, F shows the frames a second, A
@@ -435,8 +436,8 @@ static int half_w(int rx, int ry, int dy)
 /*
  * The things are short cylinders seen from above and in front: a top (an
  * ellipse) raised h rows over the base's, and the side between. The puck:
- * gray on top, black around. A paddle: a low base (yours white on top,
- * theirs black) and a knob standing on it (gray on yours, white on theirs).
+ * gray on top, black around. A paddle: a low black base and a knob standing
+ * on it, white on top (yours the same, its black put in inverted: sprite_of).
  */
 static void cyl_row(int y, int sx, int base, int rx, int ry, int h, int side, int top)
 {
@@ -492,9 +493,8 @@ static void draw_row(const struct thing *t, int y)
 		cyl_row(y, sx, sy, rx, ry, hb, NUG_BLACK, NUG_GRAY);
 		return;
 	}
-	cyl_row(y, sx, sy, rx, ry, hb, NUG_BLACK, t->kind == 1 ? NUG_WHITE : NUG_BLACK);
-	cyl_row(y, sx, sy - hb, t->krx, t->kry, t->kh, NUG_BLACK,
-		t->kind == 1 ? NUG_GRAY : NUG_WHITE);
+	cyl_row(y, sx, sy, rx, ry, hb, NUG_BLACK, NUG_BLACK);
+	cyl_row(y, sx, sy - hb, t->krx, t->kry, t->kh, NUG_BLACK, NUG_WHITE);
 }
 
 static int overlap(const int *a, const int *b)
@@ -526,6 +526,9 @@ static void make_spans(struct thing *t, struct spans *sp)
 /*
  * Your paddle, as pictures: at each size (as it comes nearer or goes
  * further) its rows drawn once from its spans into a mask and its bits --
+ * the mask only its white (and gray), what's under it put back; its black
+ * not in the mask, so what's under it is kept and inverted (the bits, put
+ * in with an exclusive or) --
  * twice, for the gray's two ways of lining up -- and kept (the last
  * NSPR sizes); a frame puts each row in with sprite_put, a call a row, not
  * a call a span (it's the biggest thing, and the one moved most).
@@ -595,7 +598,7 @@ static struct sprite *sprite_of(const struct spans *sp)
 
 			if (a >= e)
 				continue;
-			span(s->m + r * s->nb, a, e, 0xff);
+			span(s->m + r * s->nb, a, e, c == NUG_BLACK ? 0 : 0xff);
 			for (v = 0; v < 2; v++)
 				span(s->b + v * sz + r * s->nb, a, e,
 				     c == NUG_BLACK ? 0xff : c == NUG_WHITE ? 0 : v ? 0x55 : 0xaa);
@@ -1564,7 +1567,7 @@ int main(void)
 		 "Air hockey against the computer. Get the puck into the\n"
 		 "far goal, and keep it out of yours. First to 7 wins.\n"
 		 "\n"
-		 "Your paddle (the white one) follows the mouse, in your\n"
+		 "Your paddle (the near one) follows the mouse, in your\n"
 		 "half of the table. The faster it's moving when it meets\n"
 		 "the puck, the harder the puck goes.\n"
 		 "Click to start.\n"

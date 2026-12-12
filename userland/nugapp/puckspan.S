@@ -170,26 +170,28 @@ row_copy:
  * void sprite_put(unsigned char *dst, const unsigned char *im,
  *                 const unsigned char *b, long n)
  * A row of a picture already shifted to where it goes: each of n bytes,
- * dst's kept where im (the mask, inverted) has 1s, b's put in -- your
+ * dst's kept where im (the mask, inverted) has 1s, b's exclusive-ored in
+ * (its black inverting what's under it) -- your
  * paddle, a call a row (its shifting once, kept: chuckapuck.c's
  * sprite_shift).
  */
 	.globl	sprite_put
 	.type	sprite_put, @function
 sprite_put:
-	move.l	4(%sp),%a0
-	move.l	8(%sp),%a1
-	move.l	%a2,-(%sp)
-	move.l	16(%sp),%a2		/* (b: from 16, a2 saved) */
-	move.l	20(%sp),%d1
+	movem.l	%d2/%a2,-(%sp)		/* (the arguments now from 12(sp)) */
+	move.l	12(%sp),%a0
+	move.l	16(%sp),%a1
+	move.l	20(%sp),%a2		/* b */
+	move.l	24(%sp),%d1
 	subq.l	#1,%d1
 	jmi	2f
 1:	move.b	(%a0),%d0
 	and.b	(%a1)+,%d0
-	or.b	(%a2)+,%d0
+	move.b	(%a2)+,%d2
+	eor.b	%d2,%d0
 	move.b	%d0,(%a0)+
 	dbra	%d1,1b
-2:	move.l	(%sp)+,%a2
+2:	movem.l	(%sp)+,%d2/%a2
 	rts
 	.size	sprite_put, . - sprite_put
 
@@ -198,26 +200,27 @@ sprite_put:
  *                const unsigned char *im, const unsigned char *b, long n)
  * Your paddle's row on the screen itself, in one pass: each of n bytes the
  * table's (bg), kept where im (the mask, inverted) has 1s, the paddle's
- * (b) put in -- the table under it and the paddle at once, no tile, no
+ * (b) exclusive-ored in -- the table under it and the paddle at once, no tile, no
  * copy of it after (chuckapuck.c's paddle_direct).
  */
 	.globl	paint_row
 	.type	paint_row, @function
 paint_row:
-	movem.l	%a2-%a3,-(%sp)		/* (the arguments now from 12(sp)) */
-	move.l	12(%sp),%a0		/* dst */
-	move.l	16(%sp),%a1		/* bg */
-	move.l	20(%sp),%a2		/* im */
-	move.l	24(%sp),%a3		/* b */
-	move.l	28(%sp),%d1
+	movem.l	%d2/%a2-%a3,-(%sp)	/* (the arguments now from 16(sp)) */
+	move.l	16(%sp),%a0		/* dst */
+	move.l	20(%sp),%a1		/* bg */
+	move.l	24(%sp),%a2		/* im */
+	move.l	28(%sp),%a3		/* b */
+	move.l	32(%sp),%d1
 	subq.l	#1,%d1
 	jmi	2f
 1:	move.b	(%a1)+,%d0
 	and.b	(%a2)+,%d0
-	or.b	(%a3)+,%d0
+	move.b	(%a3)+,%d2
+	eor.b	%d2,%d0
 	move.b	%d0,(%a0)+
 	dbra	%d1,1b
-2:	movem.l	(%sp)+,%a2-%a3
+2:	movem.l	(%sp)+,%d2/%a2-%a3
 	rts
 	.size	paint_row, . - paint_row
 
