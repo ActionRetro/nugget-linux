@@ -2898,6 +2898,10 @@ static void tile_drop(void)
 }
 #endif
 
+static void repaint_minus(struct rect r, struct rect n);
+static struct rect gaps_skip;		/* (drawn already: not again -- a window
+					 * just restored over the tiles) */
+
 /* the tiles after a gap move up into it */
 static void close_gaps(void)
 {
@@ -2910,8 +2914,8 @@ static void close_gaps(void)
 					struct rect was = tile_rect(k);
 
 					wins[i]->tile = slot + 1;
-					repaint(was);
-					repaint(tile_rect(slot));
+					repaint_minus(was, gaps_skip);
+					repaint_minus(tile_rect(slot), gaps_skip);
 				}
 				slot++;
 			}
@@ -2925,9 +2929,14 @@ static void restore_tile(struct win *w)
 	w->tile = 0;
 	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
 	wins[nwins - 1] = w;
-	repaint(t);
-	close_gaps();
+	/* (the window first, whole, then the tiles' places it doesn't cover:
+	 * its tile's place first, drawn there before the rest of it, showed a
+	 * piece of it where the tile had been) */
 	repaint(w_outer(w));
+	repaint_minus(t, w_outer(w));
+	gaps_skip = w_outer(w);
+	close_gaps();
+	gaps_skip = R(0, 0, 0, 0);
 	for (i = 0; i < nwins - 1; i++)
 		if (!wins[i]->tile)
 			repaint(w_title(wins[i]));
