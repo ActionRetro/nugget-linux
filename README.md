@@ -3,15 +3,21 @@
 [![Nugget Linux on a Mac Plus (video)](https://img.youtube.com/vi/66Vu42qfWV4/maxresdefault.jpg)](https://youtu.be/66Vu42qfWV4)
 
 Mainline Linux on a stock Macintosh Plus: a 68000 at 7.83 MHz with no MMU,
-4 MB of RAM, booting from 800K floppies. It has a shell, networking and a
-small desktop with a mashup of Mac, Lisa and NeXT styling.
+2 or 4 MB of RAM, booting from 800K floppies or a hard disk. It has a shell,
+networking and a small desktop with a mashup of Mac, Lisa and NeXT styling.
 
 ![Nugget Linux](nugget-penguin.png)
 
 ## What you need
 
-- A Macintosh Plus with 4 MB of RAM. The boot disk checks for this and stops
-  with a message if there's less.
+- A Macintosh Plus (or an SE or Classic: their ADB keyboard and mouse work
+  too) with:
+  - **2 MB of RAM** for Nugget Linux without networking: the shell floppy, or
+    the 2 MB hard disk with the desktop and the apps;
+  - **4 MB of RAM** for networking (and the biggest games).
+
+  Each boot disk checks for the RAM it needs and stops with a message if
+  there's less.
 - An 800K floppy drive. A second (external) drive makes installing easier;
   a Floppy Emu works as either drive.
 - For networking (optional), one of:
@@ -31,10 +37,11 @@ them all in `dist/`). There are three ways to run it:
 
 | Disks | What you get |
 |---|---|
-| `nugget-plus-shell.dsk` | One 800K floppy: a BusyBox shell and the desktop. No networking. |
+| `nugget-plus-shell.dsk` | One 800K floppy: a BusyBox shell and the desktop. No networking. 2 MB. |
 | `nugget-plus-1.dsk` + `nugget-plus-2.dsk` | Two 800K floppies: the desktop with networking. Boot disk 1; it asks for disk 2. |
 | `nugget-plus-hd.dsk` | The same system on one 5 MB hard disk image, for a Floppy Emu in HD20 mode or Mini vMac: no disk 2, no unpacking, and the apps and games on it too (Linux reads it as `/dev/hd0`; the desktop shows it as "Nugget HD" and keeps its settings there). |
 | `nugget-plus-hd.hda` | The same 5 MB disk as a SCSI hard disk, for a BlueSCSI (name it `HD00_512.hda` for SCSI ID 0) or Snow. It carries its own small Mac OS driver, so the Plus ROM boots from it. |
+| `nugget-plus-hd-2mb.dsk` / `.hda` | Without networking, for 2 MB: the desktop and the apps on a 5 MB hard disk (HD20 or SCSI, as above). It boots straight into the desktop; Quit Desktop leaves a shell, where `desktop` starts it again. The biggest games (Super Action Guy, Time Guy 3D, Legend of Moof, GB Emu, Great Borrow Car 6) need 4 MB: on 2 MB they say there isn't enough memory. |
 | `nugget-plus-apps.dsk` | The apps, on an 800K floppy of their own: put it in either drive once the desktop is up. |
 | `nugget-plus-games.dsk` | The games, on a floppy of their own: in the other drive (or swapped in), they join the Apps menu's Games. |
 | `nugget-lisa.image` | The Lisa's 5 MB ProFile image (see [lisa/NOTES.md](lisa/NOTES.md)). |
@@ -43,8 +50,12 @@ Each floppy also comes as a DiskCopy 4.2 `.image`. In emulators: MAME and
 Snow boot the floppies or the SCSI disk (`.hda`), Mini vMac the shell
 floppy or the hard disk image (`.dsk`).
 
-The networking kernel is too big for one floppy, which is why the desktop
-needs two disks (or the hard disk image).
+So there are two releases: **with networking**, which needs 4 MB (the two
+floppies, or `nugget-plus-hd`), and **without networking**, which needs
+2 MB (the shell floppy, or `nugget-plus-hd-2mb`). The networking kernel is
+too big for one floppy, which is why its desktop needs two disks (or the
+hard disk image). The 2 MB hard disk keeps its system's files on the disk
+and reads each program in as it runs, instead of holding them all in RAM.
 
 Write the images to 800K floppies, or load them in a Floppy Emu, and boot
 the Plus from disk 1 (or the HD20 image). Once it's running, `nuggetinstall`
@@ -163,9 +174,10 @@ case-sensitive volume.
    `python3 -m venv .venv && .venv/bin/pip install machfs`
 4. Build:
    ```sh
-   ./make-floppy.sh shell  # floppy/nugget-plus-shell.dsk
+   ./make-floppy.sh shell  # floppy/nugget-plus-shell.dsk and the 2 MB hard disk
    ./make-floppy.sh set    # floppy/nugget-plus-1.dsk, -2.dsk, nugget-plus-apps.dsk and -games.dsk
-   ./make-floppy.sh hd     # floppy/nugget-plus-hd.dsk and .hda (and the apps and games floppies)
+   ./make-floppy.sh hd     # floppy/nugget-plus-hd.dsk and .hda (and the apps and games floppies;
+                           # and nugget-plus-hd-2mb with these apps, after a shell build)
    ./make-dist.sh          # all of them and the Lisa's, in dist/
    ```
    `MACPLUS_QUIET=1` in front boots as the Lisa does, a status line under

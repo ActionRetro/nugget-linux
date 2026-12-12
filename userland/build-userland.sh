@@ -141,6 +141,33 @@ export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
+# The 2 MB system's root (the hard disk's, kept there: make-floppy.sh's
+# nugget-plus-hd-2mb): the root above, no networking, with the HFS tools
+# (hfsd: the disk's apps, Mac floppies) and the desktop for them -- the
+# single disk's with the disk's apps (-DHD2MB), not the set's (80 KB more
+# code). The login shell runs it in its place (exec: BusyBox's code out of
+# RAM while it runs); quit, and the shell's there (/tmp/.shell).
+if [ -z "$NET" ]; then
+  T=$W/rootfs-2mb
+  rm -rf $T && cp -a $R $T
+  ALONE=1 /hfs/build-hfs.sh $T
+  build_nugdesk $T "Eyes FloppySaver NugMon NuggetInstall NugTerm" "-DSINGLE -DHD2MB"
+  cat >> $T/etc/profile <<'PRO'
+# (2 MB: the desktop in the login shell's place, once -- its quitting
+# leaves the shell; "nugdesk" or "desktop" then starts it so too: hush
+# has no aliases)
+nugdesk() { exec /bin/nugdesk "$@"; }
+desktop() { exec /bin/nugdesk "$@"; }
+# (the console's login shell: no $(...) here -- hush on nommu runs one in
+# itself again, as "-sh", which reads this file again, and again)
+if [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.shell ]; then
+  : > /tmp/.shell
+  exec /bin/nugdesk
+fi
+PRO
+  sed -i 's/^echo .nugdesk: the desktop.*/echo "nugdesk: the desktop (Option-N a terminal, Option-Q quits to this shell)."/' $T/etc/rc
+  echo "rootfs-2mb: $(du -sk $T | cut -f1) KB"
+fi
 # The networking set's disk 2: the root above (rootfs-net: no longer a
 # disk of its own) plus Nano-X (desktop/build-desktop.sh), as rootfs-desktop.
 # /etc/disk2 says which kind booted.

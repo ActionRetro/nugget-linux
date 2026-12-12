@@ -27,8 +27,8 @@ typedef unsigned int u32;
 #define INIT
 #include <linux/types.h>
 #include <linux/stddef.h>
-static unsigned long free_mem_ptr = HEAP_ADDR;
-static unsigned long free_mem_end_ptr = HEAP_END;
+static unsigned long free_mem_ptr;	/* (stage2_main's: MemTop less HEAP_BELOW) */
+static unsigned long free_mem_end_ptr;
 #include "../src/linux/lib/decompress_inflate.c"
 
 void *memcpy(void *d, const void *s, unsigned long n)
@@ -73,7 +73,7 @@ struct s2_header {
 	u32 part2_len;		/* mkfloppy.py: the longest disk 2 part, 0 for one disk */
 	u32 build_id;		/* mkfloppy.py */
 	u32 flags;		/* mkfloppy.py: S2_RAW */
-	u32 pad2;
+	u32 root_off;		/* mkfloppy.py: the root on the disk, not loaded (0: none) */
 };
 
 struct d2_header {
@@ -86,6 +86,7 @@ struct d2_header {
 _Static_assert(__builtin_offsetof(struct s2_header, part2_off) == S2_PART2_OFF, "layout");
 _Static_assert(__builtin_offsetof(struct s2_header, build_id) == S2_BUILD_ID, "layout");
 _Static_assert(__builtin_offsetof(struct s2_header, flags) == S2_FLAGS, "layout");
+_Static_assert(__builtin_offsetof(struct s2_header, root_off) == S2_ROOT_OFF, "layout");
 _Static_assert(sizeof(struct s2_header) == S2_ENTRY, "layout");
 
 __attribute__((section(".header"), used))
@@ -318,6 +319,13 @@ static void __attribute__((noreturn)) take_over(u8 *comp, u32 comp_len);
 static struct ioparam pb;
 static u32 raw_low;		/* S2_RAW: bytes read below the ROM's stack */
 static u8 *raw_high;		/* ...and where the rest went */
+static u32 split_low;		/* (compressed: bytes read below the ROM's stack,
+				 * put just before the rest once it's done with) */
+/* the places near the RAM's top, from MemTop (layout.h) */
+static u32 heap_addr, rom_stack_lo, rom_stack_hi, stack_top;
+#define HEAP_ADDR	heap_addr
+#define ROM_STACK_LO	rom_stack_lo
+#define ROM_STACK_HI	rom_stack_hi
 static u32 done, total;
 
 static short read_at(short drive, u8 *buf, u32 off, u32 len)
@@ -429,16 +437,27 @@ static short find_disk2(u8 *scratch)
 
 void stage2_main(void)
 {
-	u32 len1 = s2_header.payload_len - STAGE2_SIZE;
+	u32 len1 = (s2_header.root_off ? s2_header.root_off : s2_header.payload_len) - STAGE2_SIZE;
+					/* (the root on the disk: only the kernel before it) */
 	u32 len2 = 0;
 	u8 *comp;
 	u8 *p;
 
-	/* Everything below is laid out for 4 MB (MemTop is the Mac OS global). */
-	if (*(volatile u32 *)0x108 < 0x400000) {
-		message("NEEDS 4 MB OF RAM");
+	/* Laid out from MemTop (the Mac OS global): MIN_MEMTOP at least */
+	u32 mt = *(volatile u32 *)0x108;
+
+	if (mt < MIN_MEMTOP) {
+		message(MIN_MEMTOP == 0x200000 ? "NEEDS 2 MB OF RAM" : "NEEDS 4 MB OF RAM");
 		halt_with(0xF0);
 	}
+	if (mt > 0x400000)
+		mt = 0x400000;
+	heap_addr = mt - HEAP_BELOW;
+	free_mem_ptr = heap_addr;
+	free_mem_end_ptr = mt - HEAP_END_BELOW;
+	stack_top = mt - STACK_BELOW;
+	rom_stack_lo = mt / 2 - ROM_STACK_HALF;
+	rom_stack_hi = mt / 2 + ROM_STACK_HALF;
 
 	/*
 	 * Compressed data ends by HEAP_ADDR (with room for the longest disk 2;
@@ -446,8 +465,8 @@ void stage2_main(void)
 	 */
 	total = len1 + (s2_header.flags & S2_ALT ? 0 : s2_header.part2_len);
 	comp = (u8 *)((HEAP_ADDR - total) & ~511UL);
-	if ((u32)comp < ROM_STACK_HI && !(s2_header.flags & S2_RAW))
-		halt_with(0x0F);	/* (would be over the ROM's stack) */
+	if ((u32)comp < ROM_STACK_HI && !(s2_header.flags & S2_RAW) && s2_header.part2_len)
+		halt_with(0x0F);	/* (a two-disk set would be over the ROM's stack) */
 
 	clear_screen();
 	draw_penguin();
@@ -483,6 +502,25 @@ void stage2_main(void)
 		read_part(s2_header.drive, (u8 *)COMP_FLOOR, off, low);
 		read_part(s2_header.drive, raw_high, off + low, len1 - low);
 		take_over(raw_high, len1);
+	}
+	if ((u32)comp < ROM_STACK_HI) {
+		/*
+		 * Compressed, but more than fits above the ROM's stack (MemTop / 2
+		 * -- a 2 MB Mac's at 1 MB): what doesn't goes below it, from
+		 * COMP_FLOOR, whole sectors; unpack_and_start puts it just before
+		 * the rest once the ROM's done with (as the S2_RAW case does).
+		 */
+		u32 off = s2_header.payload_off + STAGE2_SIZE;
+		u32 high = HEAP_ADDR - ROM_STACK_HI, low = (len1 - high + 511) & ~511UL;
+		u8 *hi_buf;
+
+		if (low > ROM_STACK_LO - COMP_FLOOR)
+			halt_with(0x0F);
+		hi_buf = (u8 *)((HEAP_ADDR - (len1 - low)) & ~511UL);
+		read_part(s2_header.drive, (u8 *)COMP_FLOOR, off, low);
+		read_part(s2_header.drive, hi_buf, off + low, len1 - low);
+		split_low = low;
+		take_over(hi_buf - low, len1);
 	}
 	read_part(s2_header.drive, comp, s2_header.payload_off + STAGE2_SIZE, len1);
 	if (s2_header.part2_len) {
@@ -579,6 +617,14 @@ static void __attribute__((__noreturn__, __noinline__, __used__)) unpack_and_sta
 		__asm__ __volatile__("jmp (%0)" : : "a"(KERNEL_ADDR));
 		__builtin_unreachable();
 	}
+	if (split_low) {	/* (the part below the ROM's stack: up, just before
+				 * the rest -- backwards, as the two may overlap) */
+		const u8 *s = (const u8 *)COMP_FLOOR + split_low;
+		u8 *d = (u8 *)unpack_in + split_low;
+
+		while (s > (const u8 *)COMP_FLOOR)
+			*--d = *--s;
+	}
 	if (KERNEL_ADDR + size > (u32)unpack_in + unpack_len)
 		halt_with(0xCC);	/* can't fit below its input */
 	message("UNPACKING");
@@ -605,6 +651,6 @@ static void __attribute__((noreturn)) take_over(u8 *comp, u32 comp_len)
 	 */
 	__asm__ __volatile__("move.w #0x2700,%%sr\n\t"
 			     "move.l %0,%%sp\n\t"
-			     "jmp unpack_and_start" : : "i"(STACK_TOP) : "memory");
+			     "jmp unpack_and_start" : : "d"(stack_top) : "memory");
 	__builtin_unreachable();
 }

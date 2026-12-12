@@ -325,7 +325,9 @@ static unsigned short fbits[CH_COUNT][16];
 static unsigned char fwid[CH_COUNT];
 
 #define ROM_BASE	((const unsigned char *)0x400000)
-#define ROM_SIZE	0x20000
+/* (the Plus's ROM is 128 KB; the SE's and the Classic's (version word not
+ * 0x0075) 256 and 512, their resources' data reaching past 128 KB) */
+#define ROM_SIZE	((ROM_BASE[8] << 8 | ROM_BASE[9]) == 0x0075 ? 0x20000UL : 0x40000UL)
 
 static unsigned rd16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static unsigned long rd32(const unsigned char *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }

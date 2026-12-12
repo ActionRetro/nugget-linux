@@ -91,8 +91,12 @@ typedef unsigned short GR_BITMAP;
 #include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
 #ifdef MACPLUS
+#if !defined(SINGLE) || defined(HD2MB)
+#define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's;
+				 * the 2 MB hard disk's -- HD2MB, the single disk's
+				 * desktop with the disk's apps) */
+#endif
 #ifndef SINGLE
-#define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
 #define EDITOR	1		/* NugEdit (the set's) */
 #endif
 #include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
@@ -122,7 +126,7 @@ typedef unsigned short GR_BITMAP;
 #define APPMENUS 1
 #define SND_PANEL	1	/* (sound: the networking kernels' /dev/sound) */
 #endif
-#if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE))
+#if defined(PROFILE) || (defined(MACPLUS) && (!defined(SINGLE) || defined(HD2MB)))
 #define APPDISK	1		/* apps on a disk, in its Applications and Games
 				 * folders (the Lisa's ProFile, a Plus floppy):
 				 * the Apps menu's, each run from a copy on the
@@ -640,7 +644,9 @@ static void sysfont_6x11(void)
 
 #ifdef MACPLUS
 #define ROM_BASE	((const u8 *)0x400000)
-#define ROM_SIZE	0x20000
+/* (the Plus's ROM is 128 KB; the SE's and the Classic's (version word not
+ * 0x0075) 256 and 512, their resources' data reaching past 128 KB) */
+#define ROM_SIZE	((ROM_BASE[8] << 8 | ROM_BASE[9]) == 0x0075 ? 0x20000UL : 0x40000UL)
 
 static unsigned rd16(const u8 *p) { return p[0] << 8 | p[1]; }
 static unsigned long rd32(const u8 *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
@@ -1906,7 +1912,7 @@ static int front_editor(int *sel);
 static void editor_edit(int copy);
 static void close_editors(void (*k)(void));
 static void do_restart(void);
-#if defined(MACPLUS) && !defined(SINGLE)
+#ifdef ROOMCHECK
 static int doom_arm(void);	/* (ROOMCHECK's: "Boot into DOOM") */
 #endif
 static int drag_hl(void);
@@ -4570,14 +4576,43 @@ static void about(void)
 	win_add(w);
 }
 
-/* the largest free piece of memory, in bytes (/proc/buddyinfo: how many
- * of each size, 4 KB, 8 KB ... 4 MB, are free) */
+/* the kernel takes any run of free pages for a program (its FreeRun, in
+ * /proc/meminfo: Nugget's Plus kernels), not only an aligned power of two */
+static int free_runs = -1;		/* (-1: not looked yet) */
+
+/* FreeRun, in bytes; -1 if the kernel hasn't one (meminfo's longer than
+ * slurp's buffer) */
+static long free_run(void)
+{
+	char b[1600], *p;
+	int fd = open("/proc/meminfo", O_RDONLY), n = 0;
+
+	if (fd >= 0) {
+		n = read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	b[n > 0 ? n : 0] = 0;
+	p = strstr(b, "FreeRun:");
+	free_runs = p != NULL;
+	if (!p)
+		return -1;
+	p += 8;
+	return pnum(&p) * 1024;
+}
+
+/* the largest free piece of memory, in bytes: the longest run of free
+ * pages (FreeRun), else the biggest block (/proc/buddyinfo: how many of
+ * each size, 4 KB, 8 KB ... 4 MB, are free) */
 static unsigned long block_largest(void)
 {
-	char *p = strstr(slurp("/proc/buddyinfo"), "DMA");
+	long r = free_run();
+	char *p;
 	unsigned long b = 0;
 	int k;
 
+	if (r >= 0)
+		return r;
+	p = strstr(slurp("/proc/buddyinfo"), "DMA");
 	if (p) {
 		p += 3;
 		for (k = 0; k < 11; k++)
@@ -6114,7 +6149,7 @@ static void close_vol_wins(int vol)
 			win_close(wins[i]);
 }
 
-#if defined(EDITOR) || defined(PROFILE)
+#if defined(EDITOR) || defined(PROFILE) || defined(APPDISK)
 static void prefs_look(int d);
 #endif
 #ifdef EDITOR
@@ -6136,7 +6171,7 @@ static void mounted(const char *a, int d)
 #else
 		v->icon = d && drive_hd ? I_HD : I_FLOPPY;
 #endif
-#if defined(EDITOR) || defined(PROFILE)
+#if defined(EDITOR) || defined(PROFILE) || defined(APPDISK)
 		prefs_look(d);		/* (its desktop pattern, if it keeps one) */
 #ifdef FINDER
 		trash_look();		/* (its Trash: full or not) */
@@ -6619,6 +6654,11 @@ static char room_loc[170], room_name[32], room_arg[160];
 static unsigned long pow2_up(unsigned long n)
 {
 	unsigned long b = 4096;
+
+	if (free_runs < 0)
+		free_run();
+	if (free_runs)		/* (any run of pages will do: whole pages) */
+		return (n + 4095) & ~4095UL;
 
 	while (b < n)
 		b <<= 1;
@@ -13318,7 +13358,7 @@ static void close_editors(void (*k)(void)) { k(); }
 
 
 
-#if defined(EDITOR) || defined(PROFILE)
+#if defined(EDITOR) || defined(PROFILE) || defined(APPDISK)
 /* ---- the desktop's pattern, kept on a disk (NugPrefs:Desktop) ---- */
 
 /* the desktop's pattern, now: all of the desktop drawn again */

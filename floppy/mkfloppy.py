@@ -48,6 +48,7 @@ D2_HDR_SIZE = 512
 S2_PART2_OFF, S2_PART2_LEN, S2_BUILD_ID, S2_FLAGS = 28, 32, 36, 40   # layout.h
 S2_RAW = 1
 S2_ALT = 2                     # layout.h: a hard disk's second system (DOOM)
+S2_ROOT_OFF = 44               # layout.h: the root left on the disk (2 MB)
 ALT_MAGIC = b'MacPlusLinuxDOOM'
 ALT_HDR_SIZE = 512
 RAW_MAX = 0x3A0000 - 0x40000   # layout.h: HEAP_ADDR - COMP_FLOOR
@@ -195,6 +196,10 @@ def main():
     ap.add_argument('--apps', help='a folder with Applications and Games to put on the disk too')
     ap.add_argument('--roms', help='a folder of Game Boy cartridges (.gb) to put in a ROMs folder on it')
     ap.add_argument('--volname', help="the volume's name (else Linux)")
+    ap.add_argument('--root', help='--size, --packed: the root\'s ROMfs, unpacked, after the stream (a kernel '
+                    'alone): left on the disk, the kernel reads it (2 MB: S2_ROOT_OFF)')
+    ap.add_argument('--packed', action='store_true',
+                    help='--size: keep the image compressed (it must fit a 2 MB Mac\'s RAM to be read)')
     ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
                     'mkimage.sh\'s): after a flag block, booted once when that\'s armed')
     a = ap.parse_args()
@@ -223,7 +228,7 @@ def main():
         name, kind, path = spec.split(',', 2)
         streams.append((name, kind, open(path, 'rb').read()))
 
-    if a.size:
+    if a.size and not a.packed:
         # A hard disk: room enough to keep the image unpacked.
         assert len(streams) == 1, '--size: one stream'
         name, kind, comp = streams[0]
@@ -279,6 +284,11 @@ def main():
     if made:
         struct.pack_into('>III', stage2, S2_PART2_OFF, d2_off, longest, build_id)
 
+    if a.root:		# (on the disk right after the kernel's stream -- which must end
+        # with its size, so no padding: the kernel reads it at any byte)
+        assert a.size and a.packed and len(streams) == 1, '--root: --size, --packed, one stream'
+        struct.pack_into('>I', stage2, S2_ROOT_OFF, STAGE2_SIZE + len(part1))
+        part1 = part1 + open(a.root, 'rb').read()
     data1 = bytes(stage2) + part1
     disk, data_off = volume('Linux', data1)
     if ALT:

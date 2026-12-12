@@ -25,4 +25,16 @@ install -m 755 hfsutil $R/bin/hfsutil
 for t in hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver hfsd; do
   ln -sf hfsutil $R/bin/$t
 done
+# ALONE=1 (the 2 MB system's root): hfsd a program of its own, not a link
+# to hfsutil -- nugdesk keeps it running, and alone its code is 75 KB, not
+# all of hfsutil's 119 (the root's on its disk there, not in RAM: the
+# second copy of libhfs costs nothing but disk)
+if [ -n "$ALONE" ]; then
+  echo 'int hfsd_main(int, char **); int main(int c, char **v) { return hfsd_main(c, v); }' > hfsd1.c
+  $CC $CFLAGS -c hfsd1.c -o hfsd1.o
+  $CC $LDFLAGS -o hfsd hfsd1.o hfsd.o copyin.o copyout.o binhex.o crc.o charset.o glob.o \
+    hcwd.o darray.o dlist.o dstring.o suid.o libhfs/libhfs.a
+  $FLTHDR -s 12288 hfsd >/dev/null
+  rm -f $R/bin/hfsd && install -m 755 hfsd $R/bin/hfsd
+fi
 echo "hfsutil: $(stat -c %s hfsutil) bytes"

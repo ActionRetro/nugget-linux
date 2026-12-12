@@ -3,21 +3,31 @@
 #define LAYOUT_H
 
 /*
- * 4 MB Plus during boot: Mac OS low memory and the system heap sit at the
- * bottom, the ROM puts the boot blocks at 0x200000, its stack and the
- * screen sit just below 0x400000. Stage 2 reads the compressed image so
- * that it ends at HEAP_ADDR, then the kernel decompresses to KERNEL_ADDR,
+ * During boot (MemTop the RAM's top: 4 MB, or 2, 2.5): Mac OS low memory
+ * and the system heap sit at the bottom, the ROM puts the boot blocks and
+ * its stack at MemTop / 2, the screen just below MemTop. Stage 2 reads the
+ * compressed image so that it ends at the heap (around the ROM's stack if
+ * it must, put together after), then decompresses it to KERNEL_ADDR,
  * growing up towards (and never past) the start of the compressed data.
+ * The places near the top are MemTop less these (stage 2 works them out:
+ * a 4 MB Mac's as they always were, 0x3A0000 and so on).
  */
 #define KERNEL_ADDR	0x1000		/* CONFIG_KERNELBASE: above the Mac OS low-memory globals */
 #define COMP_FLOOR	0x40000		/* compressed data never goes below this (Mac OS heap) */
-#define ROM_STACK_LO	0x1F0000	/* the ROM's stack while it boots us: just under 0x200000 */
-#define ROM_STACK_HI	0x210000	/* (MemTop / 2: 0x1FFBxx in MAME), kept clear */
-#define HEAP_ADDR	0x3A0000	/* decompressor work area; compressed data ends here */
-#define HEAP_END	0x3BF000
+#define ROM_STACK_HALF	0x10000		/* the ROM's stack: MemTop / 2 and this either side, kept clear */
+#define HEAP_BELOW	0x60000		/* decompressor work area (MemTop less this); data ends there */
+#define HEAP_END_BELOW	0x41000
+#define STACK_BELOW	0x20000		/* stage 2 stack once interrupts are off */
+#ifdef S2_SMALL
+/* (a system that fits 2 MB -- the shell's: stage 2 below 2 MB's top, and
+ * above where the kernel unpacks to on a 4 MB Mac too) */
+#define STAGE2_ADDR	0x1C0000	/* stage 2, 16 KB */
+#define MIN_MEMTOP	0x200000
+#else
 #define STAGE2_ADDR	0x3C0000	/* stage 2, 16 KB */
+#define MIN_MEMTOP	0x400000
+#endif
 #define STAGE2_SIZE	0x4000		/* payload bytes [0, 16 KB) are stage 2 */
-#define STACK_TOP	0x3E0000	/* stage 2 stack once interrupts are off */
 
 /* Header at the start of stage 2 (= start of the disk 1 payload). */
 #define S2_MAGIC	0		/* "MacPlusLinuxBoot", 16 bytes */
@@ -38,6 +48,11 @@
 #define ALT_MAGIC	"MacPlusLinuxDOOM"
 #define ALT_HDR_SIZE	512
 #define ALT_ARMED_OFF	16		/* (a long: 1 armed) */
+#define S2_ROOT_OFF	44		/* ...the root's ROMfs, unpacked, at this payload
+					 * byte (0: none -- it's in the image): the 2 MB
+					 * system's, read from the disk by the kernel
+					 * (floppy.c's hd0root); stage 2 loads only what's
+					 * before it, the kernel */
 #define S2_ENTRY	48
 
 /* Disk 2: a 512-byte header, then the rest of the compressed image. */
