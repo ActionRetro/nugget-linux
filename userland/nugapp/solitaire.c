@@ -491,8 +491,14 @@ void db_rows(unsigned short *d, long dstride, const unsigned short *s, long sstr
 static unsigned short *cv;
 static int cvw = PW, cvo, cvt, cvh;
 
+static int tbl_ok;			/* (tbl as pic is, cards and all: kept so
+					 * while idle, a card lifted needs only
+					 * its pile's part copied, not the table) */
+
 static void on(unsigned short *p)
 {
+	if (p == pic)
+		tbl_ok = 0;		/* (to be drawn in: not so after) */
 	cv = p, cvw = PW, cvo = O, cvt = 0, cvh = ph;
 }
 
@@ -988,6 +994,7 @@ static int sp_on, sp_x, sp_y, sp_h;
 static void keep_table(void)
 {
 	db_rows(tbl, PW * 2, pic, PW * 2, PW, ph);
+	tbl_ok = 1;
 }
 
 /* the sprite made: cards k to the top of pile p (as they lie), or one
@@ -1233,7 +1240,7 @@ static void moved(int s, int d)
  * started late) */
 static void lift(int p, int k)
 {
-	int n = g.n[p], x = PX(pile_col(p));
+	int n = g.n[p], x = PX(pile_col(p)), ok = tbl_ok && !pic_moved() && O != 1;
 
 	pic_place();
 	if (p >= TAB) {
@@ -1247,7 +1254,25 @@ static void lift(int p, int k)
 		pic_pile(p);
 		g.n[p] = n;
 	}
-	keep_table();
+	if (ok) {		/* (the table kept already, while idle: only this
+				 * pile's part -- not the whole, 15 KB, between the
+				 * press and the card moving) */
+		int x0, y0, x1, y1, w0, w1;
+
+		pile_box(p, &x0, &y0, &x1, &y1);
+		w0 = (x0 - O) >> 4, w1 = (x1 - O + 15) >> 4;
+		if (w0 < 0)
+			w0 = 0;
+		if (w1 > PW)
+			w1 = PW;
+		if (y0 < 0)
+			y0 = 0;
+		if (y1 > ph)
+			y1 = ph;
+		if (w0 < w1 && y0 < y1)
+			db_rows(tbl + y0 * PW + w0, PW * 2, pic + y0 * PW + w0, PW * 2, w1 - w0, y1 - y0);
+	} else
+		keep_table();
 	sprite_make(p, k, 0, 1);
 	sp_x = PX(pile_col(p)), sp_y = card_y(p, k), sp_on = 1;
 	sprite_draw();			/* (the picture as it was: nothing to send) */
@@ -1715,7 +1740,11 @@ int main(void)
 		 * desktop's word of it comes, a move each few blanks and a
 		 * moment late, the card lifted and still meanwhile) */
 		int watch = drag_p >= 0 && !dragged && sp_on && vblp && nug_pointer(win, &px, &py);
-		int r = next_event(&e, drag_due || watch ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
+		int r;
+
+		if (!tbl_ok && !sp_on && !drag_due && O != 1 && drag_p < 0)
+			keep_table();	/* (idle: the table kept, for the next card lifted) */
+		r = next_event(&e, drag_due || watch ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
 
 		if (r < 0)
 			break;

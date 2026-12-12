@@ -538,6 +538,7 @@ int main(void)
 	struct nug_event e;
 	long last, next = 0, carry = 0, t, status_t = 0;
 	int i, r, opt_dir = 0, smooth, opt_m = 0, skip_poll = 0, ne;
+	int aiming, apx = 0, apy = 0, aim_x = -1;
 	long drawn_t = 0, tick_t = 0, el, cap_t = -1000;
 	/* (a test's: the mouse taken while it plays itself, A -- its frames
 	 * with a real mouse moving, lisa/test/brickcap2.sh) */
@@ -628,6 +629,14 @@ int main(void)
 		 * small step each time round, the desktop let in between; see
 		 * below) */
 		smooth = running && !paused && nug_direct(win);
+		/* (the ball on the paddle, to be served: the pointer, the
+		 * kernel's, followed each blank -- the mouse not ours, the
+		 * pointer free to go to the menus; the desktop's word of each
+		 * move, each 4th blank and late, had it stutter) */
+		aiming = !running && !over && !paused && !demo && nug_direct(win) &&
+			 nug_pointer(win, &apx, &apy);
+		if (aiming)
+			smooth = 1;
 		if (smooth)
 			w = 0;
 		if (smooth && vblp) {	/* (a turn a blank: the ball and paddle drawn once each) */
@@ -682,7 +691,9 @@ int main(void)
 				if (demo)
 					;
 				else if (nug_captured(win))
-					paddle_to(e.x);	/* (read here each blank: where it
+					paddle_to(e.x);
+				else if (aiming)
+					;	/* (followed already, each blank) */	/* (read here each blank: where it
 							 * is, at once -- glided to, a frame
 							 * behind) */
 				else if (running && !paused && nug_direct(win))
@@ -813,6 +824,10 @@ int main(void)
 		}
 		sfx_flush(t);
 		last = t;
+		if (aiming && apx != aim_x) {	/* (where the pointer's got to) */
+			aim_x = apx;
+			paddle_to(apx);
+		}
 		if (demo && running)		/* (the paddle under the ball) */
 			paddle_to((bx >> 8) + ballw / 2 + (vx > 0 ? 6 : -6));
 		else if (demo && !over)

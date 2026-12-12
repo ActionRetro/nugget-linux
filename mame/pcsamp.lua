@@ -8,14 +8,23 @@
 local from, to = os.getenv("MACPLUS_PCSAMP"):match("([%d.]+):([%d.]+)")
 from, to = tonumber(from), tonumber(to)
 local f
+-- (MACPLUS_PCSAMP_MS=N: about every N ms instead, N/2 to 3N/2 -- for a
+-- short moment, dense)
+local ms = tonumber(os.getenv("MACPLUS_PCSAMP_MS") or "")
+local ms_lo, ms_span = 0.005, 0.020
+if ms then ms_lo, ms_span = ms / 2000, ms / 1000 end
 math.randomseed(1)
 macplus_pcsamp_co = coroutine.create(function()
 	while true do
-		emu.wait(0.005 + math.random() * 0.020)
+		emu.wait(ms_lo + math.random() * ms_span)
 		local t = manager.machine.time:as_double()
 		if t >= from and t <= to then
 			if not f then f = io.open("pcsamp.txt", "w") end
-			f:write(string.format("%06x\n", manager.machine.devices[":maincpu"].state["PC"].value))
+			if os.getenv("MACPLUS_PCSAMP_T") then	-- (with the time: a timeline)
+				f:write(string.format("%06x %.4f\n", manager.machine.devices[":maincpu"].state["PC"].value, t))
+			else
+				f:write(string.format("%06x\n", manager.machine.devices[":maincpu"].state["PC"].value))
+			end
 		elseif f and t > to then
 			f:close(); f = nil
 		end
