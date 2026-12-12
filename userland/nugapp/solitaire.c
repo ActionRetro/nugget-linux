@@ -123,15 +123,36 @@ static int won(void)
 
 /* ---- the sounds (plucked: each fades; queued, so nothing waits) ---- */
 
-/* (Settings: Sound, on or off -- kept as NugPrefs:Solitaire on the apps
- * disk, a line: "sound=1") */
+/* the table's pattern: the classic dark gray (black three in four, even --
+ * darker than the desktop's) unless another's chosen (Settings: Table
+ * Pattern), from the window's corner, so its parts meet */
+static unsigned char felt[8] = { 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd };
+
+/* (a dark one: the empty places outlined in white on it, else in gray) */
+static int felt_dark(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < 8; i++) {
+		unsigned b = felt[i];
+
+		for (; b; b &= b - 1)
+			n++;
+	}
+	return n > 32;
+}
+
+/* (Settings: Sound, on or off, and the table's pattern -- kept as
+ * NugPrefs:Solitaire on the apps disk, where the desktop keeps its own
+ * (NugPrefs:Desktop): lines, "sound=1" and "pat=" its 8 rows in hex) */
 #define M_SOUND		1
+#define M_PATTERN	2
 #define PREFS_TMP	"/tmp/.solitaire"
 static int sound_on = 1;
 
 static void prefs_load(void)
 {
-	char b[32];
+	char b[64];
 	int fd, n = 0;
 
 	unlink(PREFS_TMP);
@@ -144,15 +165,38 @@ static void prefs_load(void)
 	unlink(PREFS_TMP);
 	if (n >= 7 && !strncmp(b, "sound=", 6))
 		sound_on = b[6] != '0';
+	b[n > 0 ? n : 0] = 0;
+	{
+		char *q = strstr(b, "pat=");
+		unsigned char p[8];
+		int i, k;
+
+		for (i = 0; q && i < 16; i++) {
+			char h = q[4 + i];
+
+			k = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : -1;
+			if (k < 0)
+				break;
+			p[i / 2] = i & 1 ? (unsigned char)(p[i / 2] | k) : (unsigned char)(k << 4);
+		}
+		if (q && i == 16)
+			memcpy(felt, p, 8);
+	}
 }
 
 static void prefs_save(void)
 {
-	int fd = open(PREFS_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600), ok;
+	int fd = open(PREFS_TMP, O_WRONLY | O_CREAT | O_TRUNC, 0600), ok, i;
+	char b[32];
+	static const char hex[] = "0123456789abcdef";
 
 	if (fd < 0)
 		return;
-	ok = write(fd, sound_on ? "sound=1\n" : "sound=0\n", 8) == 8;
+	memcpy(b, sound_on ? "sound=1\npat=" : "sound=0\npat=", 12);
+	for (i = 0; i < 8; i++)
+		b[12 + 2 * i] = hex[felt[i] >> 4], b[13 + 2 * i] = hex[felt[i] & 15];
+	b[28] = '\n';
+	ok = write(fd, b, 29) == 29;
 	close(fd);
 	if (ok) {
 		/* (the folder, made if it isn't there; the old one out; the new in) */
@@ -457,9 +501,6 @@ static void on(unsigned short *p)
  * pat (8 rows, its corner at x0, y0) */
 enum { C_WHITE, C_BLACK, C_GRAY, C_INVERT, C_PAT, C_FELT };
 
-/* the table's felt: the classic dark gray (black three in four, even --
- * darker than the desktop's), from the window's corner, so its parts meet */
-static const unsigned char felt[8] = { 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd, 0x77, 0xdd };
 
 static void c_fill(int x0, int y0, int x1, int y1, int how, const unsigned char *pat)
 {
@@ -653,13 +694,15 @@ static void draw_card(int x, int y, int c, int face, int on_card)
 	corners(x, y, on_card);
 }
 
-/* an empty place: a white outline on the felt */
+/* an empty place: an outline, white on a dark table, gray on a light one */
 static void empty_place(int x, int y)
 {
-	c_fill(x, y, x + cw, y + 1, C_WHITE, NULL);
-	c_fill(x, y + chh - 1, x + cw, y + chh, C_WHITE, NULL);
-	c_fill(x, y, x + 1, y + chh, C_WHITE, NULL);
-	c_fill(x + cw - 1, y, x + cw, y + chh, C_WHITE, NULL);
+	int t = felt_dark() ? C_WHITE : C_GRAY;
+
+	c_fill(x, y, x + cw, y + 1, t, NULL);
+	c_fill(x, y + chh - 1, x + cw, y + chh, t, NULL);
+	c_fill(x, y, x + 1, y + chh, t, NULL);
+	c_fill(x + cw - 1, y, x + cw, y + chh, t, NULL);
 }
 
 /* pile p's place in the window */
@@ -682,11 +725,12 @@ static void pic_pile(int p)
 			empty_place(x, TOPY);
 			if (p == STOCK && g.n[WASTE]) {	/* (a ring: click to turn it over) */
 				int rx0 = x + cw / 2 - 6, ry0 = TOPY + chh / 2 - 4, rx1 = rx0 + 12, ry1 = ry0 + 8;
+				int t = felt_dark() ? C_WHITE : C_BLACK;
 
-				c_fill(rx0, ry0, rx1, ry0 + 1, C_WHITE, NULL);
-				c_fill(rx0, ry1 - 1, rx1, ry1, C_WHITE, NULL);
-				c_fill(rx0, ry0, rx0 + 1, ry1, C_WHITE, NULL);
-				c_fill(rx1 - 1, ry0, rx1, ry1, C_WHITE, NULL);
+				c_fill(rx0, ry0, rx1, ry0 + 1, t, NULL);
+				c_fill(rx0, ry1 - 1, rx1, ry1, t, NULL);
+				c_fill(rx0, ry0, rx0 + 1, ry1, t, NULL);
+				c_fill(rx1 - 1, ry0, rx1, ry1, t, NULL);
 			}
 			return;
 		}
@@ -1276,10 +1320,6 @@ static void down(int x, int y, int clicks)
 		return;
 	drag_p = p;
 	drag_k = k;
-	/* (the mouse read here till it's let go: each blank's move drawn, the
-	 * card the pointer meanwhile -- through the desktop, a move each 2
-	 * blanks at best, and each a wake of it and of us: still jumpy) */
-	nug_capture(win, 1);
 	drag_dx = x - PX(pile_col(p));
 	drag_dy = y - card_y(p, k);
 	dragged = 0;
@@ -1294,6 +1334,12 @@ static void drag(int x, int y)
 		return;
 	if (!sp_on)			/* (lifted at the press; again if an expose put them back) */
 		lift(drag_p, drag_k);
+	if (!dragged)			/* (moving: the mouse read here till it's let go, each
+					 * blank's move drawn, the card the pointer meanwhile --
+					 * through the desktop, a move each 2 blanks at best.
+					 * Not at the press: a click's capture and its giving
+					 * back lost a double-click's second press) */
+		nug_capture(win, 1);
 	dragged = 1;
 	d = drop_at(x, y);
 	if (d == drag_p || (d >= 0 && !fits(g.card[drag_p][drag_k], d, g.n[drag_p] - drag_k)))
@@ -1399,6 +1445,195 @@ static void deal_show(void)
 
 /* ---- the app ---- */
 
+/* ---- Settings: Table Pattern -- the desktop's patterns (Wallpaper's) to
+ * pick the table's from: a click, and the table has it (and keeps it) ---- */
+
+/* (the desktop's palette, as wallpaper.c has it) */
+static const unsigned char tpats[][8] = {
+	{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 },
+	{ 0x88, 0x22, 0x88, 0x22, 0x88, 0x22, 0x88, 0x22 },
+	{ 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD, 0x77, 0xDD },
+	{ 0x80, 0x00, 0x08, 0x00, 0x80, 0x00, 0x08, 0x00 },
+	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+	{ 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF },
+	{ 0xFF, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00 },
+	{ 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 },
+	{ 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 },
+	{ 0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01 },
+	{ 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x81 },
+	{ 0x81, 0x42, 0x24, 0x18, 0x18, 0x24, 0x42, 0x81 },
+	{ 0xFF, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80 },
+	{ 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },
+	{ 0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F },
+	{ 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 },
+	{ 0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08 },
+	{ 0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00 },
+	{ 0x3C, 0x42, 0x81, 0x81, 0x81, 0x81, 0x42, 0x3C },
+	{ 0x00, 0x00, 0x18, 0x3C, 0x3C, 0x18, 0x00, 0x00 },
+	{ 0x00, 0x81, 0x42, 0x24, 0x18, 0x00, 0x00, 0x00 },
+	{ 0x00, 0x30, 0x48, 0x84, 0x03, 0x00, 0x00, 0x00 },
+	{ 0xFF, 0xFF, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00 },
+	{ 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC },
+	{ 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0xFE, 0x00 },
+	{ 0x22, 0x00, 0x88, 0x00, 0x22, 0x00, 0x88, 0x00 },
+	{ 0x66, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x00, 0x00 },
+	{ 0x10, 0x10, 0xFE, 0x38, 0x6C, 0x00, 0x00, 0x00 },
+	{ 0x00, 0x1C, 0x3E, 0x7F, 0x3E, 0x1C, 0x00, 0x00 },
+	{ 0x18, 0x18, 0xFF, 0x18, 0x18, 0x18, 0x00, 0x00 },
+	{ 0xF0, 0x88, 0x88, 0xF0, 0x0F, 0x11, 0x11, 0x0F },
+	{ 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00 },
+};
+#define NTPAT	(int)(sizeof(tpats) / sizeof(tpats[0]))
+#define TP_W	400
+#define TP_H	124
+#define TSW	20			/* (a swatch; apart by TSG; TSN a row) */
+#define TSG	3
+#define TSN	16
+#define TSX	((TP_W - TSN * (TSW + TSG) + TSG) / 2)
+#define TSY	30
+#define TBW	80			/* (Done) */
+#define TBH	20
+#define TBX	(TP_W - 16 - TBW)
+#define TBY	(TP_H - 30)
+static int dlg, dlg_held;		/* (its window, 0 none; Done held down) */
+
+static int tp_now(void)			/* (the table's, in the palette: -1 not) */
+{
+	int i;
+
+	for (i = 0; i < NTPAT; i++)
+		if (!memcmp(tpats[i], felt, 8))
+			return i;
+	return -1;
+}
+
+static void tp_swatch(int i)
+{
+	int x = TSX + (i % TSN) * (TSW + TSG), y = TSY + (i / TSN) * (TSW + TSG);
+	int t = i == tp_now() ? NUG_BLACK : NUG_WHITE;	/* (the table's: outlined thick) */
+
+	nug_fill(dlg, x - 2, y - 2, x + TSW + 2, y, t);
+	nug_fill(dlg, x - 2, y + TSW, x + TSW + 2, y + TSW + 2, t);
+	nug_fill(dlg, x - 2, y, x, y + TSW, t);
+	nug_fill(dlg, x + TSW, y, x + TSW + 2, y + TSW, t);
+	nug_fill_pat(dlg, x + 1, y + 1, x + TSW - 1, y + TSW - 1, tpats[i]);
+	nug_frame(dlg, x, y, x + TSW, y + TSW);
+}
+
+static void tp_button(void)
+{
+	static const char *lab = "Done";
+	int n = strlen(lab);
+
+	nug_fill(dlg, TBX, TBY, TBX + TBW, TBY + TBH, dlg_held ? NUG_BLACK : NUG_WHITE);
+	nug_frame(dlg, TBX, TBY, TBX + TBW, TBY + TBH);
+	nug_frame(dlg, TBX - 2, TBY - 2, TBX + TBW + 2, TBY + TBH + 2);	/* (Return's) */
+	nug_text(dlg, TBX + (TBW - nug_text_w(NUG_SYSTEM, lab, n)) / 2,
+		 TBY + (TBH - nug_font_h(NUG_SYSTEM)) / 2, NUG_SYSTEM,
+		 dlg_held ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, lab, n);
+}
+
+static void tp_draw(void)
+{
+	static const char *say = "A pattern for the table:";
+	int i;
+
+	nug_fill(dlg, 0, 0, TP_W, TP_H, NUG_WHITE);
+	nug_text(dlg, TSX - 2, 8, NUG_SYSTEM, NUG_TEXT_BLACK, say, strlen(say));
+	for (i = 0; i < NTPAT; i++)
+		tp_swatch(i);
+	tp_button();
+}
+
+static void tp_open(void)
+{
+	if (dlg)
+		return;
+	dlg = nug_window(TP_W, TP_H, NUG_REDRAWS, "Table Pattern");
+	if (dlg < 0) {
+		dlg = 0;
+		return;
+	}
+	dlg_held = 0;
+	tp_draw();
+}
+
+static void tp_close(void)
+{
+	nug_close(dlg);
+	dlg = 0;
+}
+
+static void tp_choose(int i)
+{
+	int was = tp_now();
+
+	if (i == was)
+		return;
+	memcpy(felt, tpats[i], 8);
+	if (was >= 0)
+		tp_swatch(was);
+	tp_swatch(i);
+	pic_place();			/* (the table, in it now) */
+	pic_all();
+	show(0, 0, ww, ph);
+	prefs_save();
+}
+
+static int tp_hit(int x, int y)		/* (the swatch at x, y; -1 none) */
+{
+	int c = (x - TSX) / (TSW + TSG), r = (y - TSY) / (TSW + TSG), i = r * TSN + c;
+
+	if (x < TSX || y < TSY || (x - TSX) % (TSW + TSG) >= TSW || (y - TSY) % (TSW + TSG) >= TSW)
+		return -1;
+	return c < TSN && i < NTPAT ? i : -1;
+}
+
+static int in_done(int x, int y)
+{
+	return x >= TBX && x < TBX + TBW && y >= TBY && y < TBY + TBH;
+}
+
+static void tp_event(const struct nug_event *e)
+{
+	int i;
+
+	switch (e->type) {
+	case NUG_EXPOSE:
+		nug_clip(dlg, e->x, e->y, e->x1, e->y1);
+		tp_draw();
+		nug_clip_off();
+		break;
+	case NUG_DOWN:
+		if (in_done(e->x, e->y)) {
+			dlg_held = 1;
+			tp_button();
+		} else if ((i = tp_hit(e->x, e->y)) >= 0)
+			tp_choose(i);
+		break;
+	case NUG_UP:
+		if (dlg_held) {
+			dlg_held = 0;
+			if (in_done(e->x, e->y))
+				tp_close();
+			else
+				tp_button();
+		}
+		break;
+	case NUG_KEY:
+		for (i = 0; i < e->n; i++)
+			if (e->key[i] == '\r' || e->key[i] == '\n' || e->key[i] == 033 ||
+			    e->key[i] == 'W' - '@') {
+				tp_close();
+				return;
+			}
+		break;
+	case NUG_CLOSED:
+		tp_close();
+		break;
+	}
+}
+
 int main(void)
 {
 	int waits = 0;		/* (the looks for the lease, so far) */
@@ -1443,7 +1678,12 @@ int main(void)
 	nug_item(NUG_FILE, "-", 0, 0);
 	/* (Settings: Sound, checked while on) */
 	prefs_load();
-	nug_item(nug_menu("Settings"), "Sound", M_SOUND, 0);
+	{
+		int m = nug_menu("Settings");
+
+		nug_item(m, "Sound", M_SOUND, 0);
+		nug_item(m, "Table Pattern...", M_PATTERN, 0);
+	}
 	nug_item_check(M_SOUND, sound_on);
 	/* (the Help menu: a quick guide, in a window the SDK keeps) */
 	nug_help("Solitaire",
@@ -1472,6 +1712,10 @@ int main(void)
 
 		if (r < 0)
 			break;
+		if (r > 0 && dlg && e.win == dlg) {	/* (Table Pattern's) */
+			tp_event(&e);
+			continue;
+		}
 		if (r == 0) {		/* (the events all taken: the drag drawn) */
 			if (drag_due)
 				drag_draw();
@@ -1551,6 +1795,8 @@ int main(void)
 			nug_clip_off();
 			break;
 		case NUG_MENU:
+			if (e.x == M_PATTERN)
+				tp_open();
 			if (e.x == M_SOUND) {
 				sound_on = !sound_on;
 				if (!sound_on)
