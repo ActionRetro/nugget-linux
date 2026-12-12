@@ -8529,10 +8529,10 @@ index 000000000..3c5facca4
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..f4c12a616
+index 000000000..edd4e0e55
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,288 @@
+@@ -0,0 +1,401 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -8611,6 +8611,115 @@ index 000000000..f4c12a616
 +		set_irq_regs(old_regs);
 +	}
 +}
++
++#ifdef CONFIG_MACPLUS_MOUSE
++/*
++ * The mouse's steps, straight from the level 2 vector. Each is an SCC
++ * interrupt (DCD, X1 or Y1, changing): a fast swipe, a few thousand a
++ * second. Through inthandler2 -- all the registers saved, process_int,
++ * scc_fast_irq and its calls, ret_from_exception -- each cost the 68000
++ * some 200 us: half the machine and more, a game in play down to a few
++ * frames a second while the mouse moved. Here, when the SCC has only
++ * those pending (RR3: an ext/status bit, no Rx or Tx), each channel's
++ * is done as scc_mouse_chan and macplus_mouse_step do it (the same
++ * accesses, MAME's latch quirk too), and back. Anything else, or nothing
++ * in RR3 (Mini vMac has none): inthandler2, as before. At IPL 7 while
++ * the SCC is touched, as macplus_scc_irq's (a level 3 -- the VIA and
++ * the SCC both -- would get in, and at the SCC between a register's
++ * pointer and its access).
++ *
++ * Addresses: the SCC's read base 0x9FFFF8, write 0xBFFFF9; control A +2,
++ * B +0. The VIA's port B, 0xEFE1FE: X2 bit 4, Y2 bit 5.
++ */
++asm(".text\n"
++"	.globl	macplus_scc_l2\n"
++"macplus_scc_l2:\n"
++"	oriw	#0x0700,%sr\n"
++"	moveml	%d0-%d5/%a0-%a1,%sp@-\n"
++"	tstb	macplus_scc_mouse_on\n"
++"	jeq	9f\n"
++"	moveb	#3,0xBFFFFB\n"		/* (A's WR0: RR3 next) */
++"	nop\n"
++"	moveb	0x9FFFFA,%d0\n"		/* RR3 */
++"	nop\n"
++"	moveb	%d0,%d1\n"
++"	andib	#0x36,%d1\n"		/* (Rx, Tx: the full handler) */
++"	jne	9f\n"
++"	andib	#0x09,%d0\n"		/* (ext/status: A 0x08, B 0x01) */
++"	jeq	9f\n"
++"	btst	#3,%d0\n"
++"	jeq	1f\n"
++"	lea	0xBFFFFB,%a0\n"		/* (A: X) */
++"	lea	0x9FFFFA,%a1\n"
++"	moveq	#0,%d3\n"
++"	jbsr	5f\n"
++"1:	btst	#0,%d0\n"
++"	jeq	2f\n"
++"	lea	0xBFFFF9,%a0\n"		/* (B: Y) */
++"	lea	0x9FFFF8,%a1\n"
++"	moveq	#1,%d3\n"
++"	jbsr	5f\n"
++"2:	moveb	#0x38,0xBFFFFB\n"	/* reset highest IUS */
++"	nop\n"
++"	moveml	%sp@+,%d0-%d5/%a0-%a1\n"
++"	rte\n"
++"9:	moveml	%sp@+,%d0-%d5/%a0-%a1\n"
++"	movew	#0x2200,%sr\n"		/* (IPL 2, as the vector came: in one --
++					 * through 0, the SCC, still asking, came
++					 * in again, and again, and the stack ran
++					 * out) */
++"	jmp	inthandler2\n"
++/* a channel: %a0 its control (write), %a1 (read), %d3 0 (X) or 1 (Y) */
++"5:	moveb	%a1@,%d1\n"		/* RR0, as latched */
++"	nop\n"
++"	moveb	#15,%a0@\n"		/* (DCD's interrupt off: MAME's latch) */
++"	nop\n"
++"	moveb	#0,%a0@\n"
++"	nop\n"
++"	moveb	#0x10,%a0@\n"		/* reset ext/status */
++"	nop\n"
++"	moveb	#15,%a0@\n"
++"	nop\n"
++"	moveb	#0x08,%a0@\n"		/* (and on again) */
++"	nop\n"
++"	moveb	%a1@,%d2\n"		/* RR0 now */
++"	moveb	0xEFE1FE,%d5\n"		/* X2, Y2: with it */
++"	lsrb	#3,%d1\n"
++"	andib	#1,%d1\n"		/* (was) */
++"	lsrb	#3,%d2\n"
++"	andib	#1,%d2\n"		/* (now) */
++"	lea	macplus_dcd,%a1\n"
++"	addaw	%d3,%a1\n"
++"	moveq	#0,%d4\n"		/* (steps: a change since, a change in it) */
++"	cmpb	%a1@,%d1\n"
++"	jeq	6f\n"
++"	addqw	#1,%d4\n"
++"6:	cmpb	%d1,%d2\n"
++"	jeq	7f\n"
++"	addqw	#1,%d4\n"
++"7:	tstw	%d4\n"
++"	jeq	8f\n"
++"	moveb	%d2,%a1@\n"
++"	tstw	%d3\n"
++"	jne	3f\n"
++"	lsrb	#4,%d5\n"		/* X: X2 the same as X1, left */
++"	andib	#1,%d5\n"
++"	cmpb	%d5,%d2\n"
++"	jne	4f\n"
++"	subw	%d4,macplus_mouse_dx\n"
++"	rts\n"
++"4:	addw	%d4,macplus_mouse_dx\n"
++"	rts\n"
++"3:	lsrb	#5,%d5\n"		/* Y: Y2 the same as Y1, down */
++"	andib	#1,%d5\n"
++"	cmpb	%d5,%d2\n"
++"	jne	4f\n"
++"	addw	%d4,macplus_mouse_dy\n"
++"	rts\n"
++"4:	subw	%d4,macplus_mouse_dy\n"
++"8:	rts\n");
++asmlinkage void macplus_scc_l2(void);
++#endif
 +
 +/* entry.S passes 64 + level as the vector number. */
 +asmlinkage void process_int(int vec, struct pt_regs *fp)
@@ -8804,7 +8913,11 @@ index 000000000..f4c12a616
 +
 +	/* Autovectors 25-31 = levels 1-7 */
 +	_ramvec[25] = (e_vector)inthandler1;
++#ifdef CONFIG_MACPLUS_MOUSE
++	_ramvec[26] = (e_vector)macplus_scc_l2;	/* (the mouse's steps, at once) */
++#else
 +	_ramvec[26] = (e_vector)inthandler2;
++#endif
 +	_ramvec[27] = (e_vector)inthandler3;
 +	_ramvec[28] = (e_vector)inthandler4;
 +	_ramvec[29] = (e_vector)inthandler5;
@@ -9835,10 +9948,10 @@ index 000000000..1c1bc8e76
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..164f7139e
+index 000000000..237cb1ba6
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,334 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -9880,9 +9993,10 @@ index 000000000..164f7139e
 +#define RR0_DCD		0x08
 +
 +static struct input_dev *mouse_dev;
-+static s16 mouse_dx, mouse_dy;		/* steps not yet reported */
++/* (the level 2 fast path in ints.c counts steps into these too) */
++s16 macplus_mouse_dx, macplus_mouse_dy;	/* steps not yet reported */
 +static bool mouse_down;
-+static bool dcd_a, dcd_b;		/* X1 and Y1 as last seen */
++bool macplus_dcd[2];			/* X1 and Y1 as last seen (0 or 1) */
 +static struct macplus_cursor kcur;
 +
 +/* Nano-X's acceleration: steps beyond thresh count scale times */
@@ -9925,7 +10039,7 @@ index 000000000..164f7139e
 +void macplus_mouse_step(int chan, u8 rr0_latched, u8 rr0_now)
 +{
 +	u8 pb = VIA_ORB;
-+	bool *last = chan ? &dcd_b : &dcd_a;
++	bool *last = &macplus_dcd[chan ? 1 : 0];
 +	bool was = rr0_latched & RR0_DCD, now = rr0_now & RR0_DCD;
 +	int n = (was != *last) + (now != was);
 +	int dir;
@@ -9935,10 +10049,10 @@ index 000000000..164f7139e
 +	*last = now;
 +	if (chan == 0) {
 +		dir = (now == !!(pb & PB_X2)) ? -1 : 1;
-+		mouse_dx += n * dir;
++		macplus_mouse_dx += n * dir;
 +	} else {
 +		dir = (now == !!(pb & PB_Y2)) ? 1 : -1;
-+		mouse_dy += n * dir;
++		macplus_mouse_dy += n * dir;
 +	}
 +}
 +
@@ -10000,8 +10114,8 @@ index 000000000..164f7139e
 +/* an ADB mouse's move (keyboard.c's, from the VIA interrupt) */
 +void macplus_mouse_adb(int dx, int dy, bool down)
 +{
-+	mouse_dx += dx;
-+	mouse_dy += dy;
++	macplus_mouse_dx += dx;
++	macplus_mouse_dy += dy;
 +	adb_down = down;
 +}
 +
@@ -10025,9 +10139,9 @@ index 000000000..164f7139e
 +			macplus_scc_mouse_poll();	/* catch a stuck DCD latch */
 +	}
 +	sr = macplus_hard_irq_save();		/* the SCC handler adds to these */
-+	dx = mouse_dx;
-+	dy = mouse_dy;
-+	mouse_dx = mouse_dy = 0;
++	dx = macplus_mouse_dx;
++	dy = macplus_mouse_dy;
++	macplus_mouse_dx = macplus_mouse_dy = 0;
 +	macplus_hard_irq_restore(sr);
 +
 +	if (vmac_moved(&vdx, &vdy, &v, &h) && KCURSOR && kcur.on) {
@@ -10079,11 +10193,11 @@ index 000000000..164f7139e
 +{
 +	unsigned short sr = macplus_hard_irq_save();
 +
-+	mouse_dx = mouse_dy = 0;
++	macplus_mouse_dx = macplus_mouse_dy = 0;
 +	macplus_hard_irq_restore(sr);
 +	mouse_down = macplus_adb ? adb_down : !(VIA_ORB & PB_BUTTON);
 +	if (!macplus_adb)		/* (ADB's: the moves come by the VIA) */
-+		macplus_scc_mouse(true, &dcd_a, &dcd_b);
++		macplus_scc_mouse(true, &macplus_dcd[0], &macplus_dcd[1]);
 +	VIA_IFR = VIA_INT_CA1;
 +	VIA_IER = VIA_IER_SET | VIA_INT_CA1;
 +	return 0;
@@ -13432,10 +13546,10 @@ index bba7b21a4..79b9fb47a 100644
  obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
 diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
 new file mode 100644
-index 000000000..75645aa15
+index 000000000..13e2f08c6
 --- /dev/null
 +++ b/drivers/tty/serial/macplus_scc.c
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,686 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Serial driver for the Macintosh Plus Z8530 SCC: ttyS0 is the modem port
@@ -13514,7 +13628,9 @@ index 000000000..75645aa15
 +	  .ip_rx = 0x04, .ip_tx = 0x02, .ip_ext = 0x01 },
 +};
 +static unsigned int scc_users;		/* ports open + mouse; MIE is on while > 0 */
-+static bool scc_mouse_on;		/* DCD (mouse) interrupts on both channels */
++bool macplus_scc_mouse_on;		/* DCD (mouse) interrupts on both channels
++					 * (and ints.c's fast path for them) */
++#define scc_mouse_on macplus_scc_mouse_on
 +
 +/* WR1: Rx int on all chars and Tx int while the port runs; ext/status (DCD) for the mouse */
 +static u8 scc_wr1(struct scc_chan *c)
