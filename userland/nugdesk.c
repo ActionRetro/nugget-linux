@@ -16513,6 +16513,33 @@ static void maximize(struct win *w)
 	repaint_minus(was, w_outer(w));
 }
 
+/*
+ * A window that can be resized, let go of with the pointer at the screen's
+ * left or right edge (side 1, 2): that half of the screen below the menu
+ * bar, the two halves' frames one line in the middle, the outer side's
+ * just off the screen (as maximized). As maximized: Restore Size puts it
+ * back where and as it was.
+ */
+static void tile_half(struct win *w, int side)
+{
+	struct rect was = w_outer(w);
+	int half = SW / 2;		/* (256: the content's left on a byte) */
+
+	if (!w->zoomed)
+		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
+	w->x = side == 1 ? 0 : half;
+	w->y = MBH + TOP;
+	w->w = side == 1 ? half - 1 : SW - half;
+	w->h = SH - w->y - grow_h(w) - 1;
+	w->w = max(w->w, w->minw);
+	w->h = max(w->h, w->minh);
+	w->zoomed = 1;
+	if (w->ops->resized)
+		w->ops->resized(w);
+	repaint(w_outer(w));
+	repaint_minus(was, w_outer(w));
+}
+
 /* c's window in front, minimized */
 static void app_minimize(struct appc *c)
 {
@@ -19364,6 +19391,12 @@ static void mouse_up(void)
 
 		outline(drag_x, drag_y, was.x1 - was.x0, was.y1 - was.y0);
 		dragging = NULL;
+		/* (let go at the screen's left or right edge: that half, if it
+		 * can be resized) */
+		if ((mx <= 2 || mx >= SW - 3) && !w->tile && (w->flags & (WF_GROW | WF_OWNGROW))) {
+			tile_half(w, mx <= 2 ? 1 : 2);
+			return;
+		}
 		/* its content's left on a byte */
 		drag_x = ((drag_x + 1 + 4) & ~7) - 1;
 		if (drag_x != was.x0 || drag_y != was.y0)
