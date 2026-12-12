@@ -15685,9 +15685,13 @@ static void nw_key(struct win *w, const char *k, int n)
 		nw_act(NB_CONN);
 		return;
 	} else if (ch == '\t') {
-		nw_field_part(w, NW.focus);
+		int was = NW.focus;
+
 		NW.focus = (NW.focus + (shift_state() & 1 ? NF - 1 : 1)) % NF;	/* (Shift-Tab: back) */
 		nf_all(nw_nf());
+		nw_field_part(w, was);	/* (the one left: after, drawn as not the
+					 * focus -- before, its caret was drawn
+					 * again, and stayed) */
 	} else
 		for (i = 0; i < n; i += used ? used : 1) {	/* (an address: digits, dots) */
 			ch = (u8)k[i];
