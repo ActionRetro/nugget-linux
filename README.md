@@ -81,8 +81,8 @@ The apps and games live on a disk, in its Applications and Games folders,
 as on the Lisa's ProFile: Calculator, NugEdit (a text editor), Scribble (a
 paint program), FrogSurf, NugIRC (an IRC client), NugMUD (a MUD client), Bricks, Bubbles,
 Chuck-a-Puck, Doubles, Facets, GB Emu (a Game Boy emulator, its code
-translated for the 68000 as it runs: homebrew games from a ROMs folder on
-the hard disk, in a window or full screen; the Plus's), Great Borrow Car 6 (a top-down city:
+translated for the 68000 as it runs: homebrew games from a ROMs folder in
+the hard disk's Games, in a window or full screen; the Plus's), Great Borrow Car 6 (a top-down city:
 walk about, borrow any vehicle, drive it; the Plus's, and only in builds
 made with its tileset), Landmine, Legend of Moof (an action
 dungeon: rescue Moof, the famous dog wizard, from Dark Lord Klank and the

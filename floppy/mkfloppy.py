@@ -90,8 +90,8 @@ def add_apps(vol, src):
 
 
 def add_roms(vol, src):
-    """src's Game Boy cartridges (.gb, .gbc) in a folder ROMs, for the Game
-    Boy app (the user's own: never in the repository -- gbemu/, ignored)"""
+    """src's Game Boy cartridges (.gb, .gbc) in a folder ROMs in Games, for
+    GB Emu (the user's own: never in the repository -- gbemu/, ignored)"""
     f, total = machfs.Folder(), 0
     for name in sorted(os.listdir(src)):
         if not name.lower().endswith(('.gb', '.gbc')):
@@ -102,7 +102,9 @@ def add_roms(vol, src):
         f[name[:31]] = r
         total += len(r.data)
     if total:
-        vol['ROMs'] = f
+        if 'Games' not in vol:
+            vol['Games'] = machfs.Folder()
+        vol['Games']['ROMs'] = f
     return total
 
 

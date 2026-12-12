@@ -1,12 +1,12 @@
 /*
  * GB Emu: Game Boy cartridges (the original's, DMG) on Nugget Linux,
- * from the hard disk's ROMs folder. The machine is gbcore.c's; this is its
+ * from the hard disk's Games:ROMs folder (or a ROMs folder at its top, as was). The machine is gbcore.c's; this is its
  * front: a window (the picture 1x or 2x: its 4 grays dithered), or the
  * full screen (each pixel 2 x 2 -- 320 x 288 in the middle); the menus
  * (File's Open..., Machine's Pause, Reset and Keys..., View's), the keys,
  * the cartridge read a 16 KB bank at a time as it's wanted (straight off
  * the disk; a cache of them, the least lately used out), and its save
- * RAM, NAME.sav beside it. The settings: "GB Emu Settings" in ROMs.
+ * RAM, NAME.sav beside it. The settings: "GB Emu Settings" in that folder.
  *
  *   W A S D (or arrows): the pad      X: A      Z: B
  *   Return: Start      Tab: Select    (Keys...: others)
@@ -215,7 +215,9 @@ static void tables(void)
 
 /* ---- the disk: the ROMs folder, a cartridge's banks, its save ---- */
 
-static char rom_loc[96];		/* "@0:ROMs:NAME" */
+static char rom_loc[96];		/* "@0:Games:ROMs:NAME" */
+static const char *rom_dir = "@0:Games:ROMs";	/* (the folder: in Games -- or, none
+						 * there, at the disk's top, where it was) */
 static int disk_ok;
 static long disk_n;
 
@@ -609,8 +611,18 @@ static void listed(const char *line, void *ctx)
 
 static void list_roms(void)
 {
+	char c[48];
+
 	nrom = 0;
-	nug_disk("l\t@0:ROMs", listed, NULL);
+	rom_dir = "@0:Games:ROMs";
+	cat(cat(c, "l\t"), rom_dir);
+	nug_disk(c, listed, NULL);
+	if (!nrom) {
+		cat(cat(c, "l\t"), "@0:ROMs");
+		nug_disk(c, listed, NULL);
+		if (nrom)
+			rom_dir = "@0:ROMs";
+	}
 }
 
 /* a cartridge's name, as shown: without its .gb */
@@ -634,7 +646,7 @@ static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) 
 static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
 					 * clock -- however far behind: 2, the start's) */
 static int settings_changed;
-#define SETTINGS	"@0:ROMs:GB Emu Settings"
+#define SETTINGS	"GB Emu Settings"	/* (in rom_dir) */
 #define SETTMP		"/tmp/gbset"
 
 static void settings_load(void)
@@ -643,7 +655,8 @@ static void settings_load(void)
 	long n;
 	int i;
 
-	cat(cat(cat(cat(req, "c\t"), SETTINGS), "\t"), SETTMP);
+	list_roms();			/* (which folder: the settings are in it) */
+	cat(cat(cat(cat(cat(cat(req, "c\t"), rom_dir), ":"), SETTINGS), "\t"), SETTMP);
 	if (!disk(req) || (n = read_file(SETTMP, (unsigned char *)b, sizeof(b) - 1)) <= 0)
 		return;
 	b[n] = 0;
@@ -684,9 +697,9 @@ static void settings_save(void)
 		return;
 	write(fd, b, p - b);
 	close(fd);
-	cat(cat(req, "x\t"), SETTINGS);
+	cat(cat(cat(cat(req, "x\t"), rom_dir), ":"), SETTINGS);
 	disk(req);
-	cat(cat(cat(cat(req, "c\t"), SETTMP), "\t"), SETTINGS);
+	cat(cat(cat(cat(cat(cat(req, "c\t"), SETTMP), "\t"), rom_dir), ":"), SETTINGS);
 	disk(req);
 	disk("f\t@0");
 	unlink(SETTMP);
@@ -970,7 +983,7 @@ static void game_open(int which)
 	if (vmode == V_FULL)
 		set_view(V_FULL);	/* (shown as the window till it's in) */
 	shown_name(nm, roms[which]);
-	cat(cat(rom_loc, "@0:ROMs:"), roms[which]);
+	cat(cat(cat(rom_loc, rom_dir), ":"), roms[which]);
 	/* (memory, by need: the machine, bank 0 and its save first; then the
 	 * translator; then as many banks kept as there's room for) */
 	if (!g && !(g = zalloc(sizeof(*g)))) {
@@ -1318,7 +1331,7 @@ static void ddraw(void)
 			drow(i);
 		if (!nrom) {
 			dtext(24, LY + 4, "No games: put Game Boy ROMs", 0);
-			dtext(24, LY + 4 + fh + 2, "(.gb) in a folder named ROMs", 0);
+			dtext(24, LY + 4 + fh + 2, "(.gb) in Games, folder ROMs", 0);
 			dtext(24, LY + 4 + 2 * (fh + 2), "on the hard disk.", 0);
 		}
 		if (nrom > NL)
@@ -1617,7 +1630,7 @@ int main(void)
 	if (nug_init() < 0)
 		return 1;
 	nug_help("GB Emu",
-		 "Game Boy games, from the ROMs folder on the hard disk.\n\n"
+		 "Game Boy games, from the ROMs folder in the hard disk's Games.\n\n"
 		 "File > Open... (Command-O): choose a game.\n"
 		 "W, A, S, D (or the arrows): the pad.  X: A.  Z: B.\n"
 		 "Return: Start.  Tab: Select.  (Machine > Keys...: others.)\n"
