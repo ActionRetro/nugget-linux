@@ -2,7 +2,7 @@
 
 [![Nugget Linux on a Mac Plus (video)](https://img.youtube.com/vi/66Vu42qfWV4/maxresdefault.jpg)](https://youtu.be/66Vu42qfWV4)
 
-Nugget Linux 68K: mainline Linux on a stock compact Mac -- the Macintosh
+Nugget Linux 68K 0.6: mainline Linux on a stock compact Mac -- the Macintosh
 Plus, SE or Classic: a 68000 at 7.83 MHz with no MMU and 4 MB of RAM,
 booting from 800K floppies or a hard disk. It has a shell, networking and a
 small desktop with a mashup of Mac, Lisa and NeXT styling.

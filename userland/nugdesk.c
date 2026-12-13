@@ -4968,7 +4968,7 @@ static void about(void)
 			p++;
 		ram = (hexnum(p) + 0x5900) / 1024;
 	}
-	strcpy(a->lines[0], "Nugget Linux 68K");
+	strcpy(a->lines[0], "Nugget Linux 68K 0.6");
 	p = put_str(a->lines[3], "Computer: ");
 	p = put_str(p, mac_model());
 	put_str(p, ", Motorola 68000 at 7.83 MHz");
