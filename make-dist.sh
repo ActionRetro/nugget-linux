@@ -11,9 +11,10 @@
 # Floppies as .dsk (raw: Floppy Emu, MAME, Snow) and .image (DiskCopy 4.2).
 set -e
 cd "$(dirname "$0")"
-# (what's released: no Game Boy cartridges on the hard disk -- they're the
-# user's, gbemu/; DIST_GBROMS=dir puts a folder of them on)
-GBROMS=${DIST_GBROMS:-/nonexistent} ./make-floppy.sh all
+# (what's released: the public-domain Game Boy games in release-roms/ on
+# the hard disk -- not the user's own, gbemu/; DIST_GBROMS=dir: another
+# folder of them)
+GBROMS=${DIST_GBROMS:-../release-roms} ./make-floppy.sh all
 [ -d lisa ] && lisa/make-lisa.sh	# (the Lisa's: not in the public tree)
 rm -rf dist && mkdir dist
 cp floppy/nugget-68k-{800k,1,2,apps,games}.{dsk,image} floppy/nugget-68k-hd.dsk floppy/nugget-68k-hd.hda dist/
