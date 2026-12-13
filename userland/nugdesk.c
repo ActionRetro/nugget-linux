@@ -16992,7 +16992,7 @@ static void ptr_pick(void)
 		break;
 	}
 #ifdef APPMENUS
-	if (open_menu < 0 && i < 0 && over_bar())
+	if (open_menu < 0 && over_bar())
 		k = 3;
 #endif
 	ptr_shape(k);
@@ -17359,15 +17359,16 @@ static void maximize(struct win *w)
  */
 /*
  * The two halves: split_x the right one's content's left (on a byte), the
- * left one's right frame 8 before it; between the two frames the bar, 6
- * wide, drawn as the desktop's (in the gap: no window's) -- when there's a
- * window at each side, it's dragged to move the split, each side's windows
- * made wider or narrower with it.
+ * left one's right frame 4 before it; between the two frames the bar, 2
+ * gray pixels wide, drawn as the desktop's (in the gap: no window's) -- when
+ * there's a window at each side, it's dragged (the bar or either frame
+ * beside it) to move the split, each side's windows made wider or narrower
+ * with it.
  */
 static int split_x = SW / 2, bar_shown = -1;	/* (bar_shown: its x drawn, -1 none) */
 static int bar_drag, bar_dx, bar_nx;		/* (dragged: its outline at bar_nx) */
 
-#define BAR_GAP		8			/* (the left frame to the right content) */
+#define BAR_GAP		4			/* (the left frame to the right content) */
 
 /* (a window at that side, showing -- not w; NULL none) */
 static struct win *side_win(int side, struct win *not)
@@ -17385,10 +17386,20 @@ static struct rect bar_rect(int x)
 	return R(x - BAR_GAP + 1, MBH, x - 1, SH);
 }
 
-/* (the pointer over the bar, or dragging it) */
+/* (the pointer on the bar or a frame beside it -- no other window in front
+ * of it there -- or dragging it) */
 static int over_bar(void)
 {
-	return bar_drag || (bar_shown >= 0 && r_in(bar_rect(bar_shown), mx, my));
+	int i;
+
+	if (bar_drag)
+		return 1;
+	if (bar_shown < 0 || !r_in(R(bar_shown - BAR_GAP, MBH, bar_shown, SH), mx, my))
+		return 0;
+	for (i = nwins - 1; i >= 0; i--)
+		if (!wins[i]->tile && r_in(w_outer(wins[i]), mx, my))
+			return wins[i]->side != 0;
+	return 1;
 }
 
 static void bar_draw(void)
@@ -17402,10 +17413,9 @@ static void bar_draw(void)
 	clip = r_and(clip, b);
 	if (!r_empty(clip)) {
 		fill(b.x0, b.y0, b.x1, b.y1, GRAY);
-		cy = (b.y0 + b.y1) / 2;		/* (its grip: white, lines across) */
-		fill(b.x0, cy - 14, b.x1, cy + 14, WHITE);
-		for (y = cy - 12; y < cy + 12; y += 4)
-			fill(b.x0 + 1, y, b.x1 - 1, y + 1, BLACK);
+		cy = (b.y0 + b.y1) / 2;		/* (at its middle a darker gray: a grip) */
+		for (y = cy - 9; y < cy + 9; y += 2)
+			fill(b.x0, y, b.x1, y + 1, BLACK);
 	}
 	clip = old;
 }
@@ -20111,6 +20121,15 @@ static void mouse_down(void)
 			close_menu();		/* a click elsewhere: only that */
 		return;
 	}
+#ifdef APPMENUS
+	if (!m && over_bar()) {		/* the bar (or a frame beside it): dragged */
+		bar_drag = 1;
+		bar_dx = mx - bar_shown;
+		bar_nx = bar_shown;
+		outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
+		return;
+	}
+#endif
 	for (i = nwins - 1; i >= 0; i--) {
 		struct win *w = wins[i];
 		struct rect o = w_outer(w);
@@ -20181,15 +20200,6 @@ static void mouse_down(void)
 	}
 	if (m)
 		return;
-#ifdef APPMENUS
-	if (bar_shown >= 0 && r_in(bar_rect(bar_shown), mx, my)) {	/* the bar: dragged */
-		bar_drag = 1;
-		bar_dx = mx - bar_shown;
-		bar_nx = bar_shown;
-		outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
-		return;
-	}
-#endif
 	for (i = 0; i < nwins; i++)		/* a tile: held, inverted */
 		if (wins[i]->tile && r_in(tile_rect(wins[i]->tile - 1), mx, my)) {
 			tile_held = wins[i]->tile;
