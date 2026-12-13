@@ -1729,6 +1729,8 @@ struct win {
 	int icon;			/* its tile's (I_ or an app's) */
 	int tile;			/* minimized: its place + 1, else 0 */
 	int zoomed, zx, zy, zw, zh;	/* maximized: where it was before */
+	int side;			/* (let go at the screen's side: 1 its left half,
+					 * 2 its right -- tile_half's; 0 not) */
 };
 
 static struct win *wins[MAXWIN];	/* from the back; the last is in front */
@@ -2567,6 +2569,10 @@ static void draw_desk_icon(int i)
 	}
 }
 
+#ifdef APPMENUS
+static void bar_draw(void);
+#endif
+
 static void draw_desktop(void)
 {
 	int i;
@@ -2583,6 +2589,9 @@ static void draw_desktop(void)
 	for (i = 0; i < nwins; i++)
 		if (wins[i]->tile && !r_empty(r_and(clip, tile_rect(wins[i]->tile - 1))))
 			draw_tile(wins[i]);
+#ifdef APPMENUS
+	bar_draw();
+#endif
 }
 
 /* a window's part in r: its frame, and its content */
@@ -17302,6 +17311,7 @@ static void maximize(struct win *w)
 	if (!w || w->tile || !(w->flags & (WF_GROW | WF_OWNGROW)))
 		return;
 	was = w_outer(w);
+	w->side = 0;
 	if (w->zoomed) {
 		w->x = w->zx, w->y = w->zy, w->w = w->zw, w->h = w->zh;
 		w->zoomed = 0;
@@ -17326,24 +17336,128 @@ static void maximize(struct win *w)
  * just off the screen (as maximized). As maximized: Restore Size puts it
  * back where and as it was.
  */
-static void tile_half(struct win *w, int side)
-{
-	struct rect was = w_outer(w);
-	int half = SW / 2;		/* (256: the content's left on a byte) */
+/*
+ * The two halves: split_x the right one's content's left (on a byte), the
+ * left one's right frame 8 before it; between the two frames the bar, 6
+ * wide, drawn as the desktop's (in the gap: no window's) -- when there's a
+ * window at each side, it's dragged to move the split, each side's windows
+ * made wider or narrower with it.
+ */
+static int split_x = SW / 2, bar_shown = -1;	/* (bar_shown: its x drawn, -1 none) */
+static int bar_drag, bar_dx, bar_nx;		/* (dragged: its outline at bar_nx) */
 
-	if (!w->zoomed)
-		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
-	w->x = side == 1 ? 0 : half;
+#define BAR_GAP		8			/* (the left frame to the right content) */
+
+/* (a window at that side, showing -- not w; NULL none) */
+static struct win *side_win(int side, struct win *not)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->side == side && !wins[i]->tile && wins[i] != not)
+			return wins[i];
+	return NULL;
+}
+
+static struct rect bar_rect(int x)
+{
+	return R(x - BAR_GAP + 1, MBH, x - 1, SH);
+}
+
+static void bar_draw(void)
+{
+	struct rect b, old = clip;
+	int y, cy;
+
+	if (bar_shown < 0)
+		return;
+	b = bar_rect(bar_shown);
+	clip = r_and(clip, b);
+	if (!r_empty(clip)) {
+		fill(b.x0, b.y0, b.x1, b.y1, GRAY);
+		cy = (b.y0 + b.y1) / 2;		/* (its grip: white, lines across) */
+		fill(b.x0, cy - 14, b.x1, cy + 14, WHITE);
+		for (y = cy - 12; y < cy + 12; y += 4)
+			fill(b.x0 + 1, y, b.x1 - 1, y + 1, BLACK);
+	}
+	clip = old;
+}
+
+/* (the bar drawn, or taken away, as the windows are now) */
+static void split_check(void)
+{
+	int now = side_win(1, NULL) && side_win(2, NULL) ? split_x : -1, was = bar_shown;
+
+	if (now == was || dragging || sizing || bar_drag)
+		return;
+	bar_shown = now;
+	if (was >= 0)
+		repaint(bar_rect(was));
+	if (now >= 0)
+		repaint(bar_rect(now));
+}
+
+/* (w at its side, as split_x has it) */
+static void side_place(struct win *w)
+{
+	w->x = w->side == 1 ? 0 : split_x;
 	w->y = MBH + TOP;
-	w->w = side == 1 ? half - 1 : SW - half;
+	w->w = w->side == 1 ? split_x - BAR_GAP : SW - split_x;
 	w->h = SH - w->y - grow_h(w) - 1;
 	w->w = max(w->w, w->minw);
 	w->h = max(w->h, w->minh);
+}
+
+static void tile_half(struct win *w, int side)
+{
+	struct rect was = w_outer(w);
+
+	if (!w->zoomed)
+		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
+	if (!side_win(1, w) && !side_win(2, w))	/* (none else at a side: halves again) */
+		split_x = SW / 2;
+	w->side = side;
+	side_place(w);
 	w->zoomed = 1;
 	if (w->ops->resized)
 		w->ops->resized(w);
 	repaint(w_outer(w));
 	repaint_minus(was, w_outer(w));
+	split_check();
+}
+
+/* the bar let go at x: each side's windows (the minimized too, for when
+ * they're back) to it */
+static void split_to(int x)
+{
+	int i;
+
+	if (x == split_x)
+		return;
+	split_x = x;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->side) {
+			side_place(wins[i]);
+			if (wins[i]->ops->resized)
+				wins[i]->ops->resized(wins[i]);
+		}
+	bar_shown = split_x;
+	repaint(R(0, MBH, SW, SH));	/* (both halves and the bar: drawn aside, put at once) */
+}
+
+/* (the bar's x for the pointer at mx: on a byte, each side's windows no
+ * narrower than they may be) */
+static int bar_at(int x)
+{
+	int lo = 64, hi = SW - 64, i;
+
+	x = (x + 4) & ~7;
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->side == 1)
+			lo = max(lo, wins[i]->minw + BAR_GAP);
+		else if (wins[i]->side == 2)
+			hi = min(hi, SW - wins[i]->minw);
+	return x < lo ? (lo + 7) & ~7 : x > hi ? hi & ~7 : x;
 }
 
 /* c's window in front, minimized */
@@ -19852,6 +19966,10 @@ static void do_mitem(int i)
 /* ---- the mouse ---- */
 
 static int drag_dx, drag_dy, drag_x, drag_y;	/* the outline: where */
+static int drag_ow, drag_oh;			/* (and its size) */
+static int drag_free, drag_px, drag_py;		/* (a side's window: pulled away from it --
+						 * past 3 pixels -- its outline its size
+						 * before; where the pointer was pressed) */
 static int size_w, size_h;			/* sizing: the outline's size */
 static struct win *closing;			/* its close box held */
 static int click_dbl;
@@ -20026,12 +20144,25 @@ static void mouse_down(void)
 			drag_dy = my - o.y0;
 			drag_x = o.x0;
 			drag_y = o.y0;
-			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
+			drag_ow = o.x1 - o.x0;
+			drag_oh = o.y1 - o.y0;
+			drag_free = 0;
+			drag_px = mx, drag_py = my;
+			outline(drag_x, drag_y, drag_ow, drag_oh);
 		}
 		return;
 	}
 	if (m)
 		return;
+#ifdef APPMENUS
+	if (bar_shown >= 0 && r_in(bar_rect(bar_shown), mx, my)) {	/* the bar: dragged */
+		bar_drag = 1;
+		bar_dx = mx - bar_shown;
+		bar_nx = bar_shown;
+		outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
+		return;
+	}
+#endif
 	for (i = 0; i < nwins; i++)		/* a tile: held, inverted */
 		if (wins[i]->tile && r_in(tile_rect(wins[i]->tile - 1), mx, my)) {
 			tile_held = wins[i]->tile;
@@ -20113,15 +20244,39 @@ static void mouse_moved(void)
 #endif
 		}
 	} else if (dragging) {
-		struct rect o = w_outer(dragging);
-		int x = mx - drag_dx, y = max(MBH, my - drag_dy);
+		struct win *d = dragging;
+		int x, y;
 
+		if (d->side && !drag_free && (abs(mx - drag_px) > 3 || abs(my - drag_py) > 3)) {
+			/* (pulled away from its side: its outline as it was
+			 * before, the pointer as far across it) */
+			int ow = drag_ow - d->w + d->zw, oh = drag_oh - d->h + d->zh;
+
+			outline(drag_x, drag_y, drag_ow, drag_oh);
+			drag_dx = (long)drag_dx * ow / drag_ow;
+			drag_dy = min(drag_dy, oh - 1);
+			drag_ow = ow, drag_oh = oh;
+			drag_free = 1;
+			drag_x = mx - drag_dx, drag_y = max(MBH, my - drag_dy);
+			outline(drag_x, drag_y, drag_ow, drag_oh);
+		}
+		x = mx - drag_dx, y = max(MBH, my - drag_dy);
 		if (x != drag_x || y != drag_y) {
-			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
+			outline(drag_x, drag_y, drag_ow, drag_oh);
 			drag_x = x;
 			drag_y = y;
-			outline(drag_x, drag_y, o.x1 - o.x0, o.y1 - o.y0);
+			outline(drag_x, drag_y, drag_ow, drag_oh);
 		}
+#ifdef APPMENUS
+	} else if (bar_drag) {
+		int x = bar_at(mx - bar_dx);
+
+		if (x != bar_nx) {
+			outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
+			bar_nx = x;
+			outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
+		}
+#endif
 	} else if (drag.active) {
 		drag_moved();
 	} else if (sizing) {
@@ -20202,11 +20357,17 @@ static void mouse_up(void)
 			menu_sticky = 1;	/* clicked: stays open for a click */
 		else
 			close_menu();
+#ifdef APPMENUS
+	} else if (bar_drag) {
+		outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
+		bar_drag = 0;
+		split_to(bar_nx);
+#endif
 	} else if (dragging) {
 		struct win *w = dragging;
 		struct rect was = w_outer(w);
 
-		outline(drag_x, drag_y, was.x1 - was.x0, was.y1 - was.y0);
+		outline(drag_x, drag_y, drag_ow, drag_oh);
 		dragging = NULL;
 		/* (let go at the screen's left or right edge: that half, if it
 		 * can be resized) */
@@ -20218,6 +20379,22 @@ static void mouse_up(void)
 #endif
 		/* its content's left on a byte */
 		drag_x = ((drag_x + 1 + 4) & ~7) - 1;
+#ifdef APPMENUS
+		if (w->side) {		/* (at a side: pulled away, as it was before
+					 * it went there, where it's let go) */
+			if (!drag_free)
+				return;
+			w->side = w->zoomed = 0;
+			w->w = w->zw, w->h = w->zh;
+			w->x = drag_x + 1, w->y = drag_y + TOP;
+			if (w->ops->resized)
+				w->ops->resized(w);
+			repaint(w_outer(w));
+			repaint_minus(was, w_outer(w));
+			split_check();
+			return;
+		}
+#endif
 		if (drag_x != was.x0 || drag_y != was.y0)
 			move_window(w, drag_x + 1, drag_y + TOP);
 	} else if (sizing) {
@@ -20231,6 +20408,7 @@ static void mouse_up(void)
 		nh = max(nh, w->minh);
 		if (nw != w->w || nh != w->h) {
 			w->zoomed = 0;		/* (sized by hand: not maximized now) */
+			w->side = 0;
 			w->w = nw;
 			w->h = nh;
 			if (w->ops->resized)
@@ -20657,6 +20835,9 @@ int main(int argc, char **argv)
 		char buf[256];
 
 		capture_check();
+#ifdef APPMENUS
+		split_check();		/* (a window at each side, or not now: the bar) */
+#endif
 		if (cap_drain && !cap_win && mice >= 0) {	/* (a game's had it) */
 			u8 junk[48];
 
