@@ -2272,7 +2272,7 @@ static int app_launch(const char *path, const char *run);
 static const char *app_arg;		/* (app_launch: an argument for it, once) */
 #ifdef APPDISK
 static void edit_text(const char *doc, int unix_, const char *title);
-static int pic_open(const char *doc, const char *name);
+static int pic_open(const char *doc, const char *name, int typed);
 static void pf_apps_scan(int d);
 static void pf_gone(int vol);
 static void pf_at(char *l);
@@ -6035,7 +6035,7 @@ static void open_fi(struct folder *f, struct item *it)
 			run_in_terminal("", full, it->name);
 	}
 #ifdef APPDISK
-	else if (pic_open(full, it->name))
+	else if (pic_open(full, it->name, 0))
 		;
 #endif
 	else if (it->kind == K_TEXT)
@@ -6934,6 +6934,14 @@ static void listed(const char *a, int serial)
 			      nug_app_line(a, k) ? K_MACAPP : K_FILE);
 		if (it && f->vol == TRASH)
 			it->vol = listed_vol;	/* (that disk's Trash) */
+#ifdef WALLPICS
+		{
+			char ty[6];	/* (a MacPaint document: Scribble's to open) */
+
+			if (it && it->kind == K_FILE && !strcmp(field(a, 2, ty, sizeof(ty)), wpt(T_PNTG)))
+				it->sicon = 1;
+		}
+#endif
 		field(a, 4, sz, sizeof(sz));
 		if (it && k[0] != 'd' && sz[0] >= '0' && sz[0] <= '9') {
 			int q;
@@ -7618,13 +7626,20 @@ static void ed_open(const char *doc, int unix_, const char *title)
 	}
 }
 
-/* a picture (.pbm) opened: in Scribble, the ProFile's, if it's there */
-static int pic_open(const char *doc, const char *name)
+/* a picture (.pbm; a MacPaint document, .pntg or a Mac disk's typed
+ * PNTG: typed) opened: in Scribble, the ProFile's, if it's there */
+static int pic_open(const char *doc, const char *name, int typed)
 {
 	const char *dot = strrchr(name, '.');
 	char loc[80];
 
-	if (!dot || strcasecmp(dot, ".pbm") || !pf_has("Scribble") ||
+	if (!typed && (!dot || (strcasecmp(dot, ".pbm")
+#ifdef WALLPICS
+				&& strcasecmp(dot + 1, wpt(T_PNTG))
+#endif
+				)))
+		return 0;
+	if (!pf_has("Scribble") ||
 	    dicons[(int)pf_from[pf_find("Scribble")]].state != VS_HFS)
 		return 0;
 	pf_loc(pf_find("Scribble"), loc, sizeof(loc));
@@ -7680,7 +7695,7 @@ static void mac_open_file(struct folder *f, struct item *it)
 	}
 	loc[1] = '0' + f->vol - 2;
 	child_of(f->vol, loc + 2, f->path, it->name);
-	if (pic_open(loc + 2, it->name))
+	if (pic_open(loc + 2, it->name, it->kind == K_FILE && it->sicon))
 		return;
 #endif
 	if (it->kind != K_TEXT) {

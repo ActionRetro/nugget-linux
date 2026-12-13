@@ -386,7 +386,8 @@ static int copy_tree(int fd_, const char *fp, int td, const char *tp)
 	if (fd_ >= 0 && td >= 0)
 		return copy_file(fd_, fp, td, tp, type, creator, 0);
 	if (td >= 0) {			/* to a Mac disk */
-		const char *nm = last(fd_, fp);
+		const char *nm = last(fd_, fp), *tn = last(td, tp);	/* (a .pntg either end:
+									 * FrogSurf's picture, from its own file) */
 		int text = is_textish(nm), l = strlen(nm);
 		struct stat st;
 
@@ -400,7 +401,8 @@ static int copy_tree(int fd_, const char *fp, int td, const char *tp)
 			if (f >= 0)
 				close(f);
 		}
-		if (l > 5 && !strcasecmp(nm + l - 5, ".pntg"))
+		if ((l > 5 && !strcasecmp(nm + l - 5, ".pntg")) ||
+		    (strlen(tn) > 5 && !strcasecmp(tn + strlen(tn) - 5, ".pntg")))
 			return copy_file(fd_, fp, td, tp, "PNTG", "MPNT", 0);
 		return copy_file(fd_, fp, td, tp, text ? "TEXT" : "????", text ? "ttxt" : "????",
 				 text ? 1 : 0);

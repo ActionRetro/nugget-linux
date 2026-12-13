@@ -10,9 +10,12 @@
  * spray, the bucket and the filled shapes paint with. Shift with a shape:
  * a square, a circle, a line on 45 degrees.
  *
- * File: New, Open..., Save, Save As..., Close -- PBM (P4) files, which any
- * modern tool reads, on the RAM disk or (the Lisa) the ProFile (a "Please
- * Wait" window while the ProFile's busy). Edit: Undo (one level: again,
+ * File: New, Open..., Save, Save As..., Close -- MacPaint documents
+ * (FrogSurf's saved pictures; the desktop's wallpapers: one saved in the
+ * hard disk's Wallpapers folder is one) or PBM (P4) files, a name ending
+ * .pbm, which any modern tool reads; on the RAM disk or the apps disk (the
+ * Lisa's ProFile, the Mac's hard disk: a "Please Wait" window while it's
+ * busy). Edit: Undo (one level: again,
  * it's redone), Cut, Copy, Paste, Clear, Select All, Canvas Size... (320 x
  * 176 up to 640 x 320, if there's room: a bigger canvas and its undo copy
  * are each a run of memory, and beside the desktop a 2 MB Lisa may have none
@@ -23,8 +26,8 @@
  * whichever was put there last; text is typed in at the text tool's caret,
  * or else pasted as a picture of it. Command keys as on the Mac. Its close
  * box asks before unsaved changes go. A picture given as its argument (a
- * path, or ProFile:Folder:name) is opened: the desktop gives it a .pbm
- * double-clicked.
+ * path, or ProFile:Folder:name) is opened: the desktop gives it a .pbm,
+ * a .pntg or a Mac disk's MacPaint document double-clicked.
  *
  * The picture and its undo copy are the app's (the canvas: 400 x 224 on
  * the Lisa at first, 11 KB each; 25 KB each at 640 x 320); memory from
@@ -278,19 +281,42 @@ static void snapshot(void)
 	has_undo = 1;
 }
 
+/* a row's x0 to x1 (past) inked: 1 black, 0 white, -1 the pattern -- a
+ * byte at a time, masked at its ends (a pixel at a time, a stroke of the
+ * big brush was behind the pointer) */
+static void span(int y, int x0, int x1, int ink)
+{
+	unsigned char *r, pb;
+	int b, b1;
+
+	if (y < 0 || y >= ch)
+		return;
+	if (x0 < 0)
+		x0 = 0;
+	if (x1 > cw)
+		x1 = cw;
+	if (x0 >= x1)
+		return;
+	r = cv + y * cstride;
+	pb = ink < 0 ? pats[pat][y & 7] : ink ? 0xff : 0;
+	b1 = (x1 - 1) >> 3;
+	for (b = x0 >> 3; b <= b1; b++) {
+		unsigned char m = 0xff;
+
+		if (b == x0 >> 3)
+			m &= 0xff >> (x0 & 7);
+		if (b == b1)
+			m &= 0xff << (7 - ((x1 - 1) & 7));
+		r[b] = (r[b] & ~m) | (pb & m);
+	}
+}
+
 static void brush(int x, int y, int n, int ink)	/* a square, n across, around x, y */
 {
-	int i, j, h = n / 2;
+	int j, h = n / 2;
 
 	for (j = 0; j < n; j++)
-		for (i = 0; i < n; i++) {
-			int a = x - h + i, b = y - h + j;
-
-			if (ink < 0)
-				pset(a, b, patpx(a, b));
-			else
-				pset(a, b, ink);
-		}
+		span(y - h + j, x - h, x - h + n, ink);
 	changed(x - h, y - h, x - h + n, y - h + n);
 }
 
@@ -344,12 +370,7 @@ static void spray(int x, int y)
 
 static void hline(int x0, int x1, int y, int filled)	/* x1 past */
 {
-	int x;
-
-	if (y < 0 || y >= ch)
-		return;
-	for (x = x0 < 0 ? 0 : x0; x < x1 && x < cw; x++)
-		pset(x, y, filled ? patpx(x, y) : 1);
+	span(y, x0, x1, filled ? -1 : 1);
 }
 
 static void norm(int *x0, int *y0, int *x1, int *y1)
@@ -1482,17 +1503,250 @@ static int load_pbm(const char *path)
 	return 0;
 }
 
+/* ---- MacPaint documents (FrogSurf's pictures; the desktop's wallpapers) ----
+ * 512 bytes of header, then 720 rows of 72 bytes (576 across), each
+ * PackBits'd on its own -- the picture at the top left. After them, as
+ * floppy/mkwallpapers.py writes them: the top left 512 x 342 as it is,
+ * "NUGR", then "NUGT" and a third-size preview (114 rows of 22 bytes) --
+ * what the desktop reads to show it as its picture at once, nothing to
+ * unpack. (MacPaint reads its 720 rows and no further.) */
+#define MP_W	72
+#define MP_H	720
+#define WP_W	64		/* (the screen's: 512 x 342) */
+#define WP_H	342
+
+static unsigned char io[512];	/* (reading or writing: a buffer of it) */
+static int io_fd, io_n, io_at;
+
+static int io_byte(void)
+{
+	if (io_at == io_n) {
+		io_n = read(io_fd, io, sizeof(io));
+		io_at = 0;
+		if (io_n <= 0) {
+			io_n = 0;
+			return -1;
+		}
+	}
+	return io[io_at++];
+}
+
+static int mp_row(unsigned char *row)	/* the next row unpacked: 0, or -1 */
+{
+	int i = 0;
+
+	while (i < MP_W) {
+		int c = io_byte(), v, n;
+
+		if (c < 0)
+			return -1;
+		if (c < 128) {
+			if (i + c + 1 > MP_W)
+				return -1;
+			for (n = c + 1; n--; ) {
+				if ((v = io_byte()) < 0)
+					return -1;
+				row[i++] = v;
+			}
+		} else if (c > 128) {
+			n = 257 - c;
+			if (i + n > MP_W || (v = io_byte()) < 0)
+				return -1;
+			memset(row + i, v, n);
+			i += n;
+		}
+	}
+	return 0;
+}
+
+/* a MacPaint document into the canvas, made the size of what's drawn in
+ * it (a GIF FrogSurf saved: its own size); -1 if it isn't one */
+static int load_macpaint(const char *path)
+{
+	unsigned char row[MP_W];
+	int y, k, w = 0, h = 0;
+
+	int pass;
+
+	for (pass = 0; pass < 2; pass++) {	/* (twice: its size, then its rows) */
+		if ((io_fd = open(path, O_RDONLY)) < 0)
+			return -1;
+		if (lseek(io_fd, 512, SEEK_SET) != 512) {
+			close(io_fd);
+			return -1;
+		}
+		io_n = io_at = 0;
+		if (pass) {
+			int nw = ((w > MAXCW ? MAXCW : w < 16 ? 16 : w) + 15) & ~15;
+			int nh = h > MAXCH ? MAXCH : h < 16 ? 16 : h;
+
+			if (!w || !h)		/* (all white: as it is now) */
+				nw = cw, nh = ch;
+			if (set_canvas(nw, nh) < 0 && win > 0) {
+				nug_room();
+				set_canvas(nw, nh);	/* (or not: what fits of it) */
+			}
+			memset(cv, 0, cstride * ch);
+		}
+		for (y = 0; y < MP_H; y++) {
+			if (mp_row(row) < 0) {
+				close(io_fd);
+				return -1;
+			}
+			if (pass) {
+				if (y < ch)
+					memcpy(cv + y * cstride, row, cstride < MP_W ? cstride : MP_W);
+				continue;
+			}
+			for (k = MP_W; k > 0 && !row[k - 1]; k--)
+				;
+			if (k) {
+				h = y + 1;
+				if (8 * k > w)
+					w = 8 * k;
+			}
+		}
+		close(io_fd);
+	}
+	return 0;
+}
+
+static int io_put(const void *p, int n)
+{
+	const unsigned char *b = p;
+
+	while (n > 0) {
+		int k = (int)sizeof(io) - io_n < n ? (int)sizeof(io) - io_n : n;
+
+		memcpy(io + io_n, b, k);
+		io_n += k, b += k, n -= k;
+		if (io_n == (int)sizeof(io)) {
+			if (write(io_fd, io, io_n) != io_n)
+				return -1;
+			io_n = 0;
+		}
+	}
+	return 0;
+}
+
+static void canvas_row(int y, unsigned char *row, int n)	/* n bytes, white past it */
+{
+	memset(row, 0, n);
+	if (y < ch)
+		memcpy(row, cv + y * cstride, cstride < n ? cstride : n);
+}
+
+/* row as PackBits (mkwallpapers.py's): its bytes in out, how many */
+static int packbits(const unsigned char *row, int n, unsigned char *out)
+{
+	int i = 0, j, o = 0;
+
+	while (i < n) {
+		for (j = i; j + 1 < n && row[j + 1] == row[i] && j - i < 127; j++)
+			;
+		if (j > i) {		/* (a run) */
+			out[o++] = 257 - (j - i + 1);
+			out[o++] = row[i];
+			i = j + 1;
+			continue;
+		}
+		for (j = i; j < n && j - i < 128 && !(j + 2 < n && row[j] == row[j + 1] && row[j] == row[j + 2]); j++)
+			;
+		out[o++] = j - i - 1;
+		memcpy(out + o, row + i, j - i);
+		o += j - i;
+		i = j;
+	}
+	return o;
+}
+
+static int save_macpaint(const char *path)
+{
+	/* (the preview's ordered dither: the desktop's, nugdesk.c's wp_thumb) */
+	static const unsigned char bayer[16] = { 1, 9, 3, 11, 13, 5, 15, 7, 4, 12, 2, 10, 16, 8, 14, 6 };
+	unsigned char row[MP_W], pk[MP_W + MP_W / 64 + 2];
+	int y, ok, i;
+
+	if ((io_fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0)
+		return -1;
+	io_n = 0;
+	memset(row, 0, sizeof(row));
+	ok = 1;
+	for (i = 0; ok && i < 512; i += MP_W)	/* (the header: version 0, nothing) */
+		ok = io_put(row, 512 - i < MP_W ? 512 - i : MP_W) == 0;
+	for (y = 0; ok && y < MP_H; y++) {
+		canvas_row(y, row, MP_W);
+		ok = io_put(pk, packbits(row, MP_W, pk)) == 0;
+	}
+	for (y = 0; ok && y < WP_H; y++) {	/* its bits as they are */
+		canvas_row(y, row, WP_W);
+		ok = io_put(row, WP_W) == 0;
+	}
+	ok = ok && io_put("NUGRNUGT", 8) == 0;
+	for (y = 0; ok && y < WP_H / 3; y++) {	/* the preview: each 3 x 3's black, 0-9 */
+		unsigned char r3[3][WP_W], t[22];
+		unsigned char c[WP_W * 8];
+		int x;
+
+		for (i = 0; i < 3; i++)
+			canvas_row(3 * y + i, r3[i], WP_W);
+		for (x = 0; x < WP_W * 8; x++) {
+			int b = x >> 3, m = 0x80 >> (x & 7);
+
+			c[x] = !!(r3[0][b] & m) + !!(r3[1][b] & m) + !!(r3[2][b] & m);
+		}
+		memset(t, 0, sizeof(t));
+		for (x = 0; x < 170; x++) {
+			int k = c[3 * x] + c[3 * x + 1] + c[3 * x + 2];
+
+			if (32 * k > 18 * bayer[4 * (y & 3) + (x & 3)] - 9)
+				t[x >> 3] |= 0x80 >> (x & 7);
+		}
+		ok = io_put(t, sizeof(t)) == 0;
+	}
+	if (ok && io_n)
+		ok = write(io_fd, io, io_n) == io_n;
+	if (close(io_fd) < 0)
+		ok = 0;
+	return ok ? 0 : -1;
+}
+
+/* a picture: PBM or MacPaint, whichever it is */
+static int load_pic(const char *path)
+{
+	return load_pbm(path) == 0 || load_macpaint(path) == 0 ? 0 : -1;
+}
+
+static int ends_with(const char *n, const char *e)
+{
+	int l = strlen(n), k = strlen(e), i;
+
+	if (l <= k)
+		return 0;
+	for (i = 0; i < k; i++)
+		if ((n[l - k + i] | 0x20) != e[i])
+			return 0;
+	return 1;
+}
+
+/* saved as: a .pbm a PBM, anything else MacPaint */
+static int save_pic(const char *path, const char *name)
+{
+	return ends_with(name, ".pbm") ? save_pbm(path) : save_macpaint(path);
+}
+
 static char disk_ans[260];
 
 static void got(const char *line, void *ctx) { strncpy(disk_ans, line, sizeof(disk_ans) - 1); }
 static int disk_ok(void) { return !strncmp(disk_ans + 1, "\tok", 3); }
 
-/* the ProFile's name ("" if there's none): "m" to the desktop's helper */
+/* the ProFile's name ("" if there's none): "m" to the desktop's helper --
+ * on the Mac, the apps disk's (the hard disk's), "n" */
 static void find_profile(void)
 {
 	int i, k;
 
-	if (access("/dev/profile", F_OK) || nug_disk("m\t0", got, NULL) < 0 || !disk_ok())
+	if (nug_disk(access("/dev/profile", F_OK) ? "n\t@0" : "m\t0", got, NULL) < 0 || !disk_ok())
 		return;
 	for (i = 0, k = 0; disk_ans[i] && k < 2; i++)	/* (its third field) */
 		k += disk_ans[i] == '\t';
@@ -1526,17 +1780,19 @@ static void title(void)
 /* the picture to where (r: /tmp/NAME, p: ProFile:NAME) */
 static int save_to(char where, const char *name)
 {
-	char tmp[] = "/tmp/.scribble-save", req[220];
+	char tmp[] = "/tmp/.scribble-save.pntg", req[220];	/* (.pntg: on a Mac disk, typed PNTG) */
 	int r;
 
 	if (where == 'r') {
 		char p[60] = "/tmp/";
 
 		strcat(p, name);
-		r = save_pbm(p);
+		r = save_pic(p, name);
 	} else {
 		busy("Saving ", name);
-		if (save_pbm(tmp) < 0) {
+		if (ends_with(name, ".pbm"))
+			tmp[19] = 0;
+		if (save_pic(tmp, name) < 0) {
 			unlink(tmp);
 			busy_end();
 			return -1;
@@ -1547,6 +1803,8 @@ static int save_to(char where, const char *name)
 		strcpy(req, "c\t");
 		strcat(strcat(strcat(strcat(strcat(strcat(req, tmp), "\t@0"), pfn()), ":"), doc_dir), name);
 		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : 0;
+		nug_disk("f\t@0", NULL, NULL);	/* (written out: the desktop reads
+						 * a wallpaper off the disk itself) */
 		unlink(tmp);
 		busy_end();
 	}
@@ -1567,13 +1825,13 @@ static int open_from(char where, const char *name)
 	snapshot();
 	if (where == 'r') {
 		strcat(p, name);
-		r = load_pbm(p);
+		r = load_pic(p);
 	} else {
 		strcpy(req, "c\t@0");
 		strcat(strcat(strcat(strcat(strcat(strcat(req, pfn()), ":"), doc_dir), name), "\t"), tmp);
 		if (win > 0)
 			busy("Opening ", name);
-		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : load_pbm(tmp);
+		r = nug_disk(req, got, NULL) < 0 || !disk_ok() ? -1 : load_pic(tmp);
 		unlink(tmp);
 		busy_end();
 	}
@@ -1607,19 +1865,19 @@ static char ddir[80];		/* the ProFile's folder shown: "" or "A:B:" */
 static char field[32];
 static char dmsg[64];
 
-static int ends_pbm(const char *n)
-{
-	int l = strlen(n);
+static int is_pic_name(const char *n) { return ends_with(n, ".pbm") || ends_with(n, ".pntg"); }
 
-	return l > 4 && (!strcmp(n + l - 4, ".pbm") || !strcmp(n + l - 4, ".PBM"));
-}
-
-/* (in order: "up" first, then the folders, then the pictures, by name) */
+/* (in order: "up" first, then the folders, then the pictures, by name;
+ * kind -1: a picture whatever its name, a Mac disk's typed PNTG) */
 static void add_name(const char *n, int kind)
 {
 	int i, j;
 
-	if (nnames == 40 || (!kind && !ends_pbm(n)) || strlen(n) > 31)
+	if (kind < 0)
+		kind = 0;
+	else if (!kind && !is_pic_name(n))
+		return;
+	if (nnames == 40 || strlen(n) > 31)
 		return;
 	for (i = 0; i < nnames && (kinds[i] > kind ||
 				   (kinds[i] == kind && strcmp(names[i], n) < 0)); i++)
@@ -1642,7 +1900,7 @@ static void listed(const char *line, void *ctx)
 	for (i = 0, k = 0; line[i] && k < 5; i++)	/* (its sixth field: the name) */
 		k += line[i] == '\t';
 	if (line[1] == '\t')
-		add_name(line + i, line[2] == 'd');
+		add_name(line + i, line[2] == 'd' ? 1 : !strncmp(line + 4, "PNTG\t", 5) ? -1 : 0);
 }
 
 static void list_vol(void)
@@ -1775,7 +2033,7 @@ static void ddraw(void)
 			 on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, t, strlen(t));
 	}
 	if (!nnames || (nnames == 1 && kinds[0] == 2))
-		dtext(38, LY + 4 + (nnames ? LH : 0), "(no pictures here: .pbm files)");
+		dtext(38, LY + 4 + (nnames ? LH : 0), "(no pictures here)");
 	if (nnames > NL)
 		dtext(DW - 120, LY + NL * LH + 4, "Up, Down: more");
 	if (dmode == D_SAVE) {
@@ -1807,7 +2065,7 @@ static void dialog(int mode, int after)
 		list_vol();
 		if (mode == D_OPEN)
 			dsel = first_pic();	/* (Return opens it) */
-		strcpy(field, doc_name[0] ? doc_name : "untitled.pbm");
+		strcpy(field, doc_name[0] ? doc_name : dvol ? "Untitled" : "untitled.pntg");
 	}
 	dwin = nug_window(DW, mode == D_ASK ? 80 : DH, NUG_REDRAWS,
 			  mode == D_OPEN ? "Open" : mode == D_SAVE ? "Save As" : "Scribble");
@@ -1885,13 +2143,13 @@ static void dok(void)
 			strcpy(dmsg, "A name, with no / or : in it.");
 			return;
 		}
-		if (!ends_pbm(field) && l < 27)
-			strcat(field, ".pbm");
+		if (!dvol && !is_pic_name(field) && l < 26)	/* (a Mac disk's: typed, no need) */
+			strcat(field, ".pntg");
 		strcpy(was, doc_dir);
 		strcpy(doc_dir, dvol ? ddir : "");	/* (the dialog's folder) */
 		if (save_to(dvol ? 'p' : 'r', field) < 0) {
 			strcpy(doc_dir, was);
-			strcpy(dmsg, dvol ? "It couldn't be saved on the ProFile." :
+			strcpy(dmsg, dvol ? "It couldn't be saved on the disk." :
 			       "It couldn't be saved: the RAM disk is full?");
 			return;
 		}
@@ -2546,7 +2804,7 @@ int main(int argc, char **argv)
 		}
 		else if (b && !strncmp(argv[1], "/tmp/", 5) && !strchr(argv[1] + 5, '/'))
 			open_from('r', b + 1);
-		else if (load_pbm(argv[1]) == 0) {
+		else if (load_pic(argv[1]) == 0) {
 			strncpy(doc_name, b ? b + 1 : argv[1], sizeof(doc_name) - 1);
 			doc_where = 'r';
 		}
@@ -2579,7 +2837,10 @@ int main(int argc, char **argv)
 		int px, py, follow = down && !sb_drag && tool != T_SPRAY && dwin < 0 && swin < 0 &&
 				     nug_button() == 1 && nug_pointer(win, &px, &py);
 
-		menus_now();		/* (the menu bar's items on or off, as now) */
+		if (!down)		/* (the menu bar's items on or off, as now --
+					 * not each blank of a stroke: Paste's
+					 * two looks for the clipboards) */
+			menus_now();
 		if (quit_now || (r = nug_event(&e, follow ? 0 : down && tool == T_SPRAY ? 100 : -1)) < 0)
 			break;
 		if (r == 0 && follow) {
