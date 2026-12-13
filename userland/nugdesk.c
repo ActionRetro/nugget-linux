@@ -6401,6 +6401,24 @@ static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const 
 	hd_send();
 }
 
+/* (as hfs_ask, but next -- ahead of those waiting, after the one being
+ * done: a read that's waited for, the desktop's picture at the start, not
+ * behind the listings asked for as the disk came) */
+static void hfs_ask_next(void (*k)(const char *, int), int ctx, const char *a, const char *b,
+			 const char *c)
+{
+	int n = hq_n, at;
+
+	hfs_ask(k, ctx, a, b, c);
+	at = hq_sent ? 1 : 0;		/* (after: asking may have sent the first) */
+	if (hq_n == n + 1 && n > at) {
+		struct hreq r = hq[n];
+
+		memmove(hq + at + 1, hq + at, (n - at) * sizeof(hq[0]));
+		hq[at] = r;
+	}
+}
+
 static void hd_read(void)
 {
 	char b[128];
@@ -13923,7 +13941,7 @@ static void desk_pic_load(const char *name, int d)
 	PIC_NAME(pic_pend)[31] = 0;
 	loc[1] = '0' + d;
 	cat(loc, sizeof(loc), dicons[2 + d].name, wpt(T_WALLS), name, (char *)0);
-	hfs_ask(desk_pic_read, d, "c", loc, wpt(T_WPDESK));
+	hfs_ask_next(desk_pic_read, d, "c", loc, wpt(T_WPDESK));	/* (first: it's waited for) */
 }
 #endif
 
