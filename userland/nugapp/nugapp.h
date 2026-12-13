@@ -160,6 +160,9 @@ void nug_room(void);
  * not, the desktop says so, and nothing restarts) */
 void nug_restart(int into);
 void nug_show(void);
+/* before a wait of its own (not nug_event's): the pointer put back, the
+ * drawing sent -- as nug_event does */
+void nug_wait_ready(void);
 
 int nug_font_h(int font);
 int nug_font_ascent(int font);

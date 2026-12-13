@@ -1365,6 +1365,22 @@ static int help_event(struct nug_event *e)
 	return 1;
 }
 
+/* (before a wait of the app's own -- nugnx's select: what nug_event does
+ * before it waits) the pointer back where it was taken off for drawing
+ * on the screen, the drawing sent */
+void nug_wait_ready(void)
+{
+	if (p_dirty) {
+		short f[1] = { 3 };
+
+		msg(NP_SYNC, 0, f, 1, NULL, 0);
+		p_dirty = 0;
+		p_wait++;
+	}
+	ptr_on();
+	nug_show();
+}
+
 int nug_event(struct nug_event *e, int timeout_ms)
 {
 	for (;;) {

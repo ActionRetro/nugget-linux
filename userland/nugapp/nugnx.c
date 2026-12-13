@@ -576,7 +576,7 @@ void GrGetNextEventTimeout(GR_EVENT *ev, GR_TIMEOUT ms)
 			*ev = q[qh++ % NQ];
 			return;
 		}
-		nug_show();
+		nug_wait_ready();	/* (the pointer back, if it was taken off to draw) */
 		FD_ZERO(&rd);
 		FD_SET(nug_fd(), &rd);
 		top = nug_fd();

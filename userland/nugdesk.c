@@ -980,6 +980,161 @@ static int cell_glyph(char ch)
 	return c < 32 || c > 126 ? 0 : c - 32;
 }
 
+/*
+ * A terminal's background seen through (Translucent Background): its
+ * shade, and the desktop behind it -- its picture, or its pattern, lined up
+ * with the screen -- a quarter of whose pixels show: of white on black,
+ * the desktop's white ones on a grid of dots; of black on white, its black
+ * ones. Its letters solid, a line round each (the shade's: black round
+ * white, white round black), to be read over the picture. frow_glass:
+ * 1 white on black, 2 black on white, 0 not (terminal rows' alone).
+ */
+static u8 frow_glass;
+static long long glass_at;	/* (a terminal seen through: its last redrawn whole) */
+static int glass_due;		/* (and one waits: the loop back soon, for it) */
+#define TCOLS_MAX	110		/* (a terminal's columns, at most: TCOLS) */
+
+static u8 glass_bg(int y, int bx, int dark)
+{
+	u8 w, g = (y & 1) ? 0x22 : 0x88;
+
+#ifdef WALLPICS
+	w = desk_pic ? desk_pic[y * STRIDE + bx] : desk_pat[y & 7];
+#else
+	w = desk_pat[y & 7];
+#endif
+	return dark ? (u8)~(~w & g) : (u8)(w & g);
+}
+
+/* (byte bx's bits from x0 to x1) */
+static u8 bits_in(int bx, int x0, int x1)
+{
+	int lo = max(x0, bx * 8), hi = min(x1, bx * 8 + 8);
+
+	return lo >= hi ? 0 : (u8)((0xff >> (lo - bx * 8)) & (0xff << (bx * 8 + 8 - hi)));
+}
+
+/* (x0, y0 to x1, y1 in the clip: the background alone) */
+static void glass_fill(int x0, int y0, int x1, int y1, int dark)
+{
+	int y, bx;
+
+	x0 = max(x0, max(clip.x0, 0)), x1 = min(x1, min(clip.x1, surf_w));
+	y0 = max(y0, clip.y0), y1 = min(y1, clip.y1);
+	for (y = y0; y < y1 && x0 < x1; y++)
+		for (bx = x0 >> 3; bx <= (x1 - 1) >> 3; bx++) {
+			u8 m = bits_in(bx, x0, x1), *p = fb + y * stride + bx;
+
+			*p = (*p & ~m) | (glass_bg(y, bx, dark) & m);
+		}
+}
+
+/*
+ * (The font's glyphs made ready, once, at the first: [0] each bold, [1] the
+ * line round each, [2] round each bold -- 95 glyphs of FH rows each, as
+ * font6x13. Not worked out each cell each scanline: that was 2.5 s a
+ * terminal's redraw in MAME.)
+ */
+static u8 *glass_tab;
+
+static int glass_tables(void)
+{
+	int c, r, k;
+
+	if (glass_tab)
+		return 1;
+	if (!(glass_tab = malloc(3 * 95 * FH)))
+		return 0;
+	for (k = 0; k < 2; k++)
+		for (c = 0; c < 95; c++)
+			for (r = 0; r < FH; r++) {
+				const u8 *f = font6x13 + FH * c;
+				u8 g = f[r], gu = r ? f[r - 1] : 0, gd = r < FH - 1 ? f[r + 1] : 0, h;
+
+				if (k) {
+					g = (g | g >> 1) & 0xfc;
+					gu = (gu | gu >> 1) & 0xfc;
+					gd = (gd | gd >> 1) & 0xfc;
+					glass_tab[FH * c + r] = g;
+				}
+				h = g | gu | gd;
+				glass_tab[(1 + k) * 95 * FH + FH * c + r] = (h | h >> 1 | h << 1) & 0xfc;
+			}
+	return 1;
+}
+
+/* (n cells at x, y over the background: each scanline's letters and their
+ * lines gathered a byte at a time -- four cells three bytes, as frow's --
+ * then put over the background, the desktop's bytes read along the row) */
+static void glass_row(int x, int y, const char *t, int n, int dark)
+{
+	u8 gb[(TCOLS_MAX * FW) / 8 + 4], hb[(TCOLS_MAX * FW) / 8 + 4];
+	const u8 *gp[TCOLS_MAX], *hp[TCOLS_MAX];
+	int r, r0 = max(0, clip.y0 - y), r1 = min(FH, clip.y1 - y), k, i, nbytes;
+	int x0 = max(x, max(clip.x0, 0)), x1 = min(x + n * FW, min(clip.x1, surf_w)), bx0 = x >> 3;
+
+	if (x0 >= x1 || n > TCOLS_MAX || !glass_tables())
+		return;
+	for (k = 0; k < n; k++) {	/* (each cell's glyph and line, at row 0) */
+		u8 c = t[k];
+		int b = frow_bold && (c & 0x80), gi;
+
+		if (frow_bold)
+			c &= 0x7f;
+		gi = FH * cell_glyph(c);
+		gp[k] = b ? glass_tab + gi : font6x13 + gi;
+		hp[k] = glass_tab + (b ? 2 : 1) * 95 * FH + gi;
+	}
+	nbytes = ((x & 7) + n * FW + 7) >> 3;
+	for (r = r0; r < r1; r++) {
+		int yy = y + r;
+		u8 grid = (yy & 1) ? 0x22 : 0x88, pat = desk_pat[yy & 7], *d = fb + yy * stride + bx0;
+#ifdef WALLPICS
+		const u8 *wall = desk_pic ? desk_pic + yy * STRIDE + bx0 : NULL;
+#else
+		const u8 *wall = NULL;
+#endif
+
+		k = 0, i = 0;
+		if (!(x & 7))		/* (on a byte: four cells, three bytes) */
+			for (; k + 4 <= n; k += 4, i += 3) {
+				u8 g0 = gp[k][r], g1 = gp[k + 1][r], g2 = gp[k + 2][r], g3 = gp[k + 3][r];
+				u8 h0 = hp[k][r], h1 = hp[k + 1][r], h2 = hp[k + 2][r], h3 = hp[k + 3][r];
+
+				gb[i] = g0 | g1 >> 6, gb[i + 1] = g1 << 2 | g2 >> 4, gb[i + 2] = g2 << 4 | g3 >> 2;
+				hb[i] = h0 | h1 >> 6, hb[i + 1] = h1 << 2 | h2 >> 4, hb[i + 2] = h2 << 4 | h3 >> 2;
+			}
+		{			/* (the rest: shifted in) */
+			unsigned long ag = 0, ah = 0;
+			int nb = (x + k * FW) & 7;
+
+			for (; k < n; k++) {
+				ag |= ((unsigned long)gp[k][r] << 24) >> nb;
+				ah |= ((unsigned long)hp[k][r] << 24) >> nb;
+				nb += FW;
+				while (nb >= 8) {
+					gb[i] = ag >> 24, hb[i++] = ah >> 24;
+					ag <<= 8, ah <<= 8;
+					nb -= 8;
+				}
+			}
+			if (nb)
+				gb[i] = ag >> 24, hb[i++] = ah >> 24;
+		}
+		for (k = 0; k < nbytes; k++) {
+			int bx = bx0 + k;
+			u8 w = wall ? wall[k] : pat, bg, v, m;
+
+			m = bx * 8 >= x0 && bx * 8 + 8 <= x1 ? 0xff : bits_in(bx, x0, x1);
+			if (!m)
+				continue;
+			bg = dark ? (u8)~(~w & grid) : (u8)(w & grid);
+			v = dark ? (u8)((bg | hb[k]) & ~gb[k]) : (u8)((bg & ~hb[k]) | gb[k]);
+			d[k] = m == 0xff ? v : (u8)((d[k] & ~m) | (v & m));
+		}
+	}
+}
+
 static void frow(int x, int y, const char *t, int n, int inv)
 {
 #ifdef KEYLOG
@@ -989,6 +1144,10 @@ static void frow(int x, int y, const char *t, int n, int inv)
 
 	if (n <= 0)
 		return;
+	if (frow_glass) {
+		glass_row(x, y, t, n, frow_glass == 1);
+		return;
+	}
 	/*
 	 * Blanks at the end: a fill, not glyphs (a terminal's first draw was
 	 * ~1,300 blank cells, glyph by glyph: 0.7 s in MAME, over a second on
@@ -3091,13 +3250,15 @@ static int w_clear(struct win *w);
  * and the bits of bytes beside it the copy brought along. Drawing all of
  * it again took the Lisa a long time.
  */
+static int glass_win(struct win *w);
+
 static void move_window(struct win *w, int x, int y)
 {
 	struct rect was = w_outer(w), now;
 	int dx = x - w->x, dy = y - w->y, row, b0, b1, ok_;
 
 	ok_ = w == front() && w_clear(w) && was.x0 >= 0 && was.x1 <= SW && was.y0 >= MBH &&
-	      was.y1 <= SH && !(dx & 7);
+	      was.y1 <= SH && !(dx & 7) && !glass_win(w);
 	w->x = x;
 	w->y = y;
 	now = w_outer(w);
@@ -3579,8 +3740,8 @@ struct term {
 
 /* the settings: beep at the bell, an underline for the cursor, a key typed
  * goes back to the bottom; white on black (else black on white), and bold
- * and colored text shown bold */
-static u8 nt_bell = 1, nt_under, nt_jump = 1, nt_dark = 1, nt_bold = 1;
+ * and colored text shown bold; the desktop seen through it (frow_glass) */
+static u8 nt_bell = 1, nt_under, nt_jump = 1, nt_dark = 1, nt_bold = 1, nt_glass;
 #ifdef NT_MORE
 static int nt_serial;
 #endif
@@ -3790,7 +3951,10 @@ static void term_row(struct win *w, int d, int c0, int c1)
 			;
 		if (c == cur)
 			k = c + 1;
+		frow_glass = nt_glass && !inv ? (nt_dark ? 1 : 2) : 0;	/* (selected, the
+								 * cursor: solid) */
 		frow(w->x + c * FW, y, buf + c, k - c, inv ^ nt_dark);
+		frow_glass = 0;
 		if (c == cur && nt_under)
 			fill(w->x + c * FW, y + FH - 2, w->x + c * FW + FW, y + FH - 1,
 			     (c >= s0 && c < s1) ^ nt_dark ? WHITE : BLACK);
@@ -3809,8 +3973,13 @@ static void term_draw(struct win *w, struct rect r)
 	for (row = row0; row < row1; row++)
 		term_row(w, row, col0, col1);
 	/* what's past the cells */
-	fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
-	fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+	if (nt_glass) {
+		glass_fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark);
+		glass_fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark);
+	} else {
+		fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+		fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+	}
 	if (r.x1 > tx1)
 		term_bar(w);
 }
@@ -3832,7 +4001,8 @@ static int w_clear(struct win *w)
 /* r drawn: straight onto the screen if nothing's in front, else repaint */
 static void term_put_r(struct win *w, struct rect r)
 {
-	if (w_clear(w)) {
+	if (w_clear(w) && !nt_glass) {	/* (seen through: drawn aside, put at once --
+					 * all of it again each scroll, not seen wiped) */
 		struct rect old = clip;
 
 		ptr_hide_r(r);
@@ -3855,6 +4025,17 @@ static void term_flush(struct win *w)
 		d0 = min(d0, t->dirty0 + t->view);
 		d1 = max(d1, min(t->dirty1 + t->view, t->rows));
 	}
+	if (nt_glass && d1 - d0 > 3) {	/* (seen through, scrolled: all of it again --
+					 * not more than once a second while the lines
+					 * come; the rest of them, after) */
+		long long now = now_ms();
+
+		if (now - glass_at < 1000) {	/* (each ~0.9 s in MAME: once a second) */
+			glass_due = 1;
+			return;
+		}
+		glass_at = now;
+	}
 	t->dirty0 = t->d0 = TROWS;
 	t->dirty1 = t->d1 = 0;
 	if (d0 < d1)
@@ -3872,8 +4053,8 @@ static int term_shift(struct win *w, int k)
 	int bytes = (t->cols * FW + 7) / 8, n = t->rows - abs(k), y;
 	u8 *base = fb + (w->x >> 3);
 
-	if (quiet() || !w_clear(w) || n <= 0 || t->rows * FH > w->h)
-		return 0;
+	if (quiet() || !w_clear(w) || n <= 0 || t->rows * FH > w->h || nt_glass)
+		return 0;		/* (seen through: drawn again, the desktop stays) */
 	ptr_hide_r(w_content(w));
 	if (k > 0)
 		for (y = w->y + t->rows * FH - 1; y >= w->y + k * FH; y--)
@@ -4507,6 +4688,24 @@ static void term_resized(struct win *w)
 	ws.ws_col = t->cols;
 	ws.ws_xpixel = ws.ws_ypixel = 0;
 	ioctl(t->fd, TIOCSWINSZ, &ws);
+}
+
+static const struct win_ops term_ops;
+
+/* (a terminal seen through: moved, it's drawn again, not its pixels) */
+static int glass_win(struct win *w)
+{
+	return nt_glass && w->ops == &term_ops;
+}
+
+/* (the desktop behind changed: each terminal seen through drawn again) */
+static void glass_redraw(void)
+{
+	int i;
+
+	for (i = 0; nt_glass && i < nwins; i++)
+		if (wins[i]->ops == &term_ops && !wins[i]->tile)
+			win_redraw(wins[i]);
 }
 
 static const struct win_ops term_ops = { term_draw, term_key, term_close, term_click, term_tick,
@@ -13615,6 +13814,7 @@ static void set_desk_pattern(const u8 *p)
 	desk_only = 1;		/* (the windows haven't changed: around them) */
 	repaint(R(0, MBH, SW, SH));
 	desk_only = 0;
+	glass_redraw();
 }
 
 #ifdef WALLPICS
@@ -13632,6 +13832,7 @@ static void set_desk_picture(u8 *pic, const char *name)
 	desk_only = 1;
 	repaint(R(0, MBH, SW, SH));
 	desk_only = 0;
+	glass_redraw();
 }
 
 /*
@@ -13797,6 +13998,8 @@ static void prefs_more(const char *b)
 				nt_dark = p[11] == '1';
 			if (p[11] && (p[12] == '0' || p[12] == '1'))
 				nt_bold = p[12] == '1';
+			if (p[11] && p[12] && (p[13] == '0' || p[13] == '1'))
+				nt_glass = p[13] == '1';
 		}
 	}
 #ifdef SND_PANEL
@@ -13923,6 +14126,7 @@ static int prefs_text(char *b)
 	*q++ = '0' + nt_jump;
 	*q++ = '0' + nt_dark;
 	*q++ = '0' + nt_bold;
+	*q++ = '0' + nt_glass;
 	*q++ = '\n';
 #ifdef SND_PANEL
 	q = put_str(q, "sound=");	/* the volume, the alert sound */
@@ -17576,7 +17780,7 @@ static void app_switch(int i)
 
 /* NugTerm's menus: File, Edit, View (its sizes, clearing, its settings) */
 enum { TI_NEW = 1, TI_CLOSE, TI_COPYSCR, TI_PASTE, TI_SAVE, TI_COPY, TI_ALL, TI_SIZE1, TI_SIZE2,
-       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD };
+       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD, TI_GLASS };
 
 /* the most rows and columns that fit on the screen */
 static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - 2) / FH); }
@@ -17624,6 +17828,8 @@ static void term_menu_build(int m)
 		mitems[menu_n - 1].check = nt_dark;
 		add_mitem("Bold for Bold and Color", A_TERMITEM, TI_BOLD, 1);
 		mitems[menu_n - 1].check = nt_bold;
+		add_mitem("Translucent Background", A_TERMITEM, TI_GLASS, 1);
+		mitems[menu_n - 1].check = nt_glass;
 	}
 }
 
@@ -17775,12 +17981,14 @@ static void term_item(int i)
 		new_terminal();
 		return;
 	}
-	if (i == TI_BELL || i == TI_UNDER || i == TI_JUMP || i == TI_DARK || i == TI_BOLD) {
+	if (i == TI_BELL || i == TI_UNDER || i == TI_JUMP || i == TI_DARK || i == TI_BOLD ||
+	    i == TI_GLASS) {
 		u8 *o = i == TI_BELL ? &nt_bell : i == TI_UNDER ? &nt_under : i == TI_JUMP ? &nt_jump :
-			i == TI_DARK ? &nt_dark : &nt_bold;
+			i == TI_DARK ? &nt_dark : i == TI_BOLD ? &nt_bold : &nt_glass;
 
 		*o = !*o;
-		if (i == TI_DARK || i == TI_BOLD)	/* (each terminal: all of it, now) */
+		if (i == TI_DARK || i == TI_BOLD || i == TI_GLASS)	/* (each terminal: all of
+									 * it, now) */
 			for (c = 0; c < nwins; c++)
 				if (wins[c]->ops == &term_ops)
 					win_redraw(wins[c]);
@@ -20983,6 +21191,11 @@ int main(int argc, char **argv)
 				tv.tv_sec = 0;
 				tv.tv_usec = d * 1000;
 			}
+		}
+		if (glass_due) {	/* (a terminal seen through waits to be drawn: soon) */
+			glass_due = 0;
+			tv.tv_sec = 0;
+			tv.tv_usec = 100000;
 		}
 		n = poll_set(maxfd, &rd, &tv);
 		loop_ms = now_ms();
