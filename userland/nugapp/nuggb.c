@@ -408,12 +408,14 @@ static const uint8_t *page_get(void *ctx, int bank, int page, int load)
 
 /* (the translator's code full: a chunk of pages -- the last 16 KB, its 4
  * let go -- for it, while 64 KB are left; NULL, none to spare) */
+static int page_floor = 16;		/* (pages always kept: 64 KB; a test's /tmp/gbfloor) */
+
 static void *more_room(void)
 {
 	unsigned char *c;
 	int i;
 
-	if (nslot - 4 < 16)
+	if (nslot - 4 < page_floor)
 		return NULL;
 	nslot -= 4;
 	c = slot[nslot];
@@ -1055,6 +1057,14 @@ static void game_open(int which)
 				if (atoi(k) >= 8 && atoi(k) < nslot)
 					nslot = atoi(k) & ~3;
 			}
+			fd = open("/tmp/gbfloor", O_RDONLY);
+			if (fd >= 0) {
+				k[0] = 0;
+				read(fd, k, 7);
+				close(fd);
+				if (atoi(k) >= 8)
+					page_floor = atoi(k) & ~3;
+			}
 		}
 	}
 	if (nslot < 8) {
@@ -1207,6 +1217,24 @@ static void game_frame(void)
 		long f10 = fps_frames * 6015 / ((long)(vbl_count() - fps_at) * 10), made, fl, used;
 		extern long gb_lines;
 
+		{			/* (a test's: /tmp/gbhot N, the times a block's come
+					 * to before it's made) */
+			static int hot_read;
+			extern int gb_jit_hot;
+
+			if (!hot_read) {
+				int fd = open("/tmp/gbhot", O_RDONLY);
+				char t[8];
+				int k;
+
+				hot_read = 1;
+				if (fd >= 0) {
+					if ((k = read(fd, t, 7)) > 0)
+						t[k] = 0, gb_jit_hot = atoi(t);
+					close(fd);
+				}
+			}
+		}
 		p = cat(p, "gbfps ");	/* (frames a second, to a tenth) */
 		p = num(p, f10 / 10);
 		p = cat(p, ".");
@@ -1228,6 +1256,11 @@ static void game_frame(void)
 			p = num(cat(p, " "), gb_jit_exits[1]);
 			p = num(cat(p, " "), gb_jit_exits[2]);
 			gb_jit_exits[0] = gb_jit_exits[1] = gb_jit_exits[2] = 0;
+		}
+		{
+			extern long gb_jit_cold;
+
+			p = num(cat(p, " cold "), gb_jit_cold);
 		}
 		cat(p, "\n");
 		say(b);

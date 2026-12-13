@@ -64,7 +64,23 @@ struct jit {
 	uint32_t nosp[64];		/* (blocks whose stack frame wasn't in work RAM: made
 					 * again without the shortcut -- their keys) */
 	int nnosp;
+	uint8_t heat[NHASH];		/* (times a block not yet made has been come to,
+					 * by its key's place in the hash: see HOT) */
 };
+
+/*
+ * A block's made only once it's been come to HOT times: till then the
+ * interpreter runs it (cold_run). Most are run a few times and never again
+ * -- a scene's setting up: in Princess and Wizard 62% of the blocks, two
+ * thirds of all there is to translate, run 8 times or fewer, under half a
+ * percent of what's run -- and making one costs some 8,000 cycles an
+ * instruction, interpreting it a few hundred a time: made at once, a scene
+ * changing was seconds of nothing but translating, and the code's room
+ * filled with what would never run again, all of it thrown away the
+ * sooner. The counts are kept when the code's thrown away: what was hot is
+ * made again at once.
+ */
+#define HOT	12
 
 /* gbjit_s.S's */
 void gb_jit_enter(gb_t *g, void *code);
@@ -1886,6 +1902,7 @@ int gb_jit_init(gb_t *g)
 	cp = j->piece[0];
 	j->end = cp + PIECE;
 set:
+	memset(j->heat, 0, sizeof(j->heat));
 	sp_off = 0;			/* (a new game: the shortcut tried again) */
 	gb_jit_deopts = 0;
 	j->nnosp = 0;
@@ -2041,6 +2058,25 @@ void gb_jit_check(gb_t *g, void (*report)(const char *))
 	check_block(g, NULL, -1, 0);		/* (its room taken now) */
 }
 
+/* a block not yet worth making: its instructions interpreted, to its first
+ * jump taken (or 32 of them, the next event, an EI, a HALT, RAM) */
+static void cold_run(gb_t *g)
+{
+	int n = 32;
+
+	do {
+		uint16_t pc = g->pc;
+
+		gb_step(g);
+		if (g->pc < pc || g->pc > pc + 3)
+			break;
+	} while (--n && g->cyc < g->target && !g->halted && !g->ime_next && g->pc < 0x8000);
+}
+
+long gb_jit_cold;			/* (a test's: blocks run so) */
+int gb_jit_hot = HOT;			/* (a test's /tmp/gbhot: another count; 0, all made
+					 * at once, as it was) */
+
 void gb_jit_run(gb_t *g)
 {
 	if (g->ime_next) {
@@ -2059,7 +2095,28 @@ void gb_jit_run(gb_t *g)
 		void *code;
 		int ix;
 
-		if (g->pc >= 0x8000 || !(code = code_for(g, &ix))) {
+		code = NULL;
+		if (g->pc < 0x8000) {
+			struct jit *j = g->jit;
+			uint32_t key = key_of(g, g->pc);
+			struct hent *e = find(j, key);
+
+			if (e)
+				code = e->code, ix = e - j->hash;
+			else if (!j->check) {	/* (not made yet, and not yet come to
+						 * often enough: interpreted) */
+				uint8_t *h = &j->heat[hent_of(j, key) - j->hash];
+
+				if (*h < gb_jit_hot) {
+					(*h)++;
+					gb_jit_cold++;
+					g->jlink = NULL;
+					cold_run(g);
+					continue;
+				}
+			}
+		}
+		if (g->pc >= 0x8000 || (!code && !(code = code_for(g, &ix)))) {
 			/* (OAM's copy -- from HRAM, as it must be -- waits for it:
 			 * DEC A, JR NZ back, A times: all at once) */
 			if (g->pc >= 0xff80 && g->pc < 0xfffd && g->hram[g->pc - 0xff80] == 0x3d &&
