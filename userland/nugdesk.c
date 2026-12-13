@@ -306,6 +306,32 @@ static long long now_ms(void)
 	return (long)(tv.tv_sec - base) * 1000 + (long)tv.tv_usec / 1000;
 }
 
+#ifdef TLOG	/* (a test's, NUGDESK_CFLAGS=-DTLOG: when each thing happened,
+		 * in /tmp/tl -- the clock's ms, the CPU's, what) */
+#include <sys/times.h>
+static void tl(const char *a, const char *b)
+{
+	char t[200], *p = put_num(t, (unsigned long)blank_ms(), 0);
+	int fd = open("/tmp/tl", O_WRONLY | O_CREAT | O_APPEND, 0644);
+	struct tms tt;
+
+	times(&tt);	/* (its time on the CPU too, in 100ths: against the clock's) */
+	*p++ = ' ';
+	p = put_num(p, (unsigned long)(tt.tms_utime + tt.tms_stime), 0);
+	*p++ = ' ';
+	p = put_str(p, a);
+	*p++ = ' ';
+	strncpy(p, b ? b : "", 60);
+	p[60] = 0;
+	p += strlen(p);
+	*p++ = '\n';
+	write(fd, t, p - t);
+	close(fd);
+}
+#else
+#define tl(a, b)
+#endif
+
 static int quit;
 static int button;			/* the mouse's, as last seen */
 struct win;
@@ -387,6 +413,18 @@ static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 #define WALLPICS 1
 #define PIC_BYTES	(STRIDE * SH)
 #define PIC_NAME(p)	((char *)(p) + PIC_BYTES)	/* (its name after it: 32 bytes) */
+#define TH_W	170		/* the Wallpaper window's preview: a third its size */
+#define TH_H	114
+#define TH_WW	11		/* (its rows' words) */
+/*
+ * mkwallpapers.py's pictures, after the MacPaint document: the picture's
+ * bits as they are (PIC_BYTES), "NUGR", then the preview ("NUGT", its rows:
+ * TH_BYTES) -- at the start, the bits read straight into the desktop's,
+ * nothing to unpack (a dithered photo's PackBits is all but as big, and
+ * unpacking it took 0.22 s in MAME).
+ */
+#define TH_BYTES	(4 + TH_H * TH_WW * 2)
+#define RAW_AT(size)	((size) - TH_BYTES - 4 - PIC_BYTES)
 static u8 *desk_pic;
 #define desk_pic_name	(desk_pic ? PIC_NAME(desk_pic) : "")
 
@@ -396,7 +434,7 @@ static u8 *desk_pic;
  * data is at its 32 KB block's limit -- one slot, not twenty.
  */
 enum { T_WPDESK, T_WALLS, T_WPSEL, T_CANT, T_CHOOSE, T_SET, T_LOOK, T_NOFOLD, T_NOPICS,
-       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_DEFAULT, T_MAGIC, T_BAYER,
+       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_DEFAULT, T_MAGIC, T_RAW, T_BAYER,
        T_PC3 };
 
 static const char *wpt(int i)
@@ -407,6 +445,7 @@ static const char *wpt(int i)
 		"Set Desktop to use it.\0This is the desktop's now.\0picture=\0Pattern\0Picture\0"
 		"Ladybug\0"		/* (the desktop's picture till another's chosen) */
 		"NUGT\0"		/* (a picture's preview, after it) */
+		"NUGR\0"		/* (its bits as they are, before that) */
 		/* (a 4 by 4 ordered dither's thresholds, the bits in 3: each + 1) */
 		"\1\11\3\13\15\5\17\7\4\14\2\12\20\10\16\6\0\1\2\2\3\2\3\3\4";
 
@@ -2843,7 +2882,9 @@ static void repaint(struct rect r)
 		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + BATCH_ROWS));
 		int i;
 
-		for (i = s.y0; i < s.y1; i++)	/* (its columns only) */
+		for (i = s.y0; i < s.y1 && !(desk_only && !nwins); i++)	/* (its columns only --
+				 * none, the desktop alone drawn with no windows to keep:
+				 * all of it drawn) */
 			memcpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
 			       bx1 - bx0);
 		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
@@ -6371,6 +6412,7 @@ static void hd_send(void)
 {
 	if (hq_sent || !hq_n || hd_in < 0)
 		return;
+	tl("send", hq[0].cmd);
 	write(hd_in, hq[0].cmd, strlen(hq[0].cmd));
 	write(hd_in, "\n", 1);
 	hq_sent = 1;
@@ -6407,16 +6449,19 @@ static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const 
 static void hfs_ask_next(void (*k)(const char *, int), int ctx, const char *a, const char *b,
 			 const char *c)
 {
-	int n = hq_n, at;
+	int n = hq_n, was = hq_sent, at = was ? 1 : 0;
 
+	hq_sent = 1;			/* (none sent by asking: the first waiting
+					 * would go ahead of it) */
 	hfs_ask(k, ctx, a, b, c);
-	at = hq_sent ? 1 : 0;		/* (after: asking may have sent the first) */
+	hq_sent = was;
 	if (hq_n == n + 1 && n > at) {
 		struct hreq r = hq[n];
 
 		memmove(hq + at + 1, hq + at, (n - at) * sizeof(hq[0]));
 		hq[at] = r;
 	}
+	hd_send();
 }
 
 static void hd_read(void)
@@ -6449,6 +6494,7 @@ static void hd_read(void)
 				hq[0].k(hd_rbuf, hq[0].ctx);
 			continue;
 		}
+		tl("done", hd_rbuf);
 		r = hq[0];			/* done: the next one goes */
 		memmove(hq, hq + 1, (--hq_n) * sizeof(hq[0]));
 		hq_sent = 0;
@@ -13863,24 +13909,12 @@ static void set_desk_picture(u8 *pic, const char *name)
  * 72 bytes, each row PackBits'd (n < 128: n + 1 bytes as they are; else the
  * next byte 257 - n times). 0: not one.
  */
-static int pntg_read(const char *f, u8 *pic)
+static int pntg_bits(const u8 *b, long n, u8 *pic)
 {
-	int fd = open(f, O_RDONLY), y, ok_ = 0;
-	long n;
-	u8 *b, *q, *e, row[72 + 128];
+	const u8 *q = b + 512, *e = b + n;
+	u8 row[72 + 128];
+	int y;
 
-	if (fd < 0)
-		return 0;
-	n = lseek(fd, 0, SEEK_END);
-	b = n > 512 && n < 65536 ? malloc(n) : NULL;
-	if (b && (lseek(fd, 0, SEEK_SET) != 0 || read(fd, b, n) != n)) {
-		free(b);
-		b = NULL;
-	}
-	close(fd);
-	if (!b)
-		return 0;
-	q = b + 512, e = b + n;
 	for (y = 0; y < SH; y++) {
 		int k = 0;
 
@@ -13903,8 +13937,23 @@ static int pntg_read(const char *f, u8 *pic)
 			break;
 		memcpy(pic + y * STRIDE, row, STRIDE);
 	}
-	ok_ = y == SH;
+	return y == SH;
+}
+
+static int pntg_read(const char *f, u8 *pic)
+{
+	int fd = open(f, O_RDONLY), ok_ = 0;
+	long n;
+	u8 *b;
+
+	if (fd < 0)
+		return 0;
+	n = lseek(fd, 0, SEEK_END);
+	b = n > 512 && n < 65536 ? malloc(n) : NULL;
+	if (b && lseek(fd, 0, SEEK_SET) == 0 && read(fd, b, n) == n)
+		ok_ = pntg_bits(b, n, pic);
 	free(b);
+	close(fd);
 	return ok_;
 }
 
@@ -13918,9 +13967,10 @@ static void desk_pic_read(const char *a, int d)
 	u8 *pic = pic_pend;
 
 	pic_pend = NULL;
-	if (pic && ok(a) && pntg_read(wpt(T_WPDESK), pic) == 1)
+	if (pic && ok(a) && pntg_read(wpt(T_WPDESK), pic) == 1) {
 		set_desk_picture(pic, PIC_NAME(pic));
-	else {
+		tl("pic-drawn", 0);
+	} else {
 		free(pic);
 		if (!desk_pic) {
 			desk_only = 1;	/* (the pattern, kept in its place) */
@@ -13931,17 +13981,97 @@ static void desk_pic_read(const char *a, int d)
 	unlink(wpt(T_WPDESK));
 }
 
+/*
+ * At the start, where the picture is on the disk (hfsd's "p": its runs of
+ * 512-byte blocks), then read there straight, into memory -- through hfsd
+ * ("c", into a file of ours, then that read), 1.2 s in MAME, and 0.24
+ * more to unpack it; this, 0.3 to find it, 0.4 to read its bits as they
+ * are (RAW_AT). pic_loc: where it is, for "c" if this can't be.
+ */
+#define PIC_RUNS	12
+static unsigned long *pic_run;	/* [PIC_RUNS][2]: block, count */
+static int pic_nrun;
+static char *pic_loc;
+
+/* len bytes of the picture's file from off, through its runs, into dst */
+static int pic_dev_read(int fd, long off, long len, u8 *dst)
+{
+	long base = 0;
+	int i;
+
+	for (i = 0; i < pic_nrun && len > 0; i++) {
+		long rl = (long)pic_run[2 * i + 1] * 512, k;
+
+		if (off < base + rl) {
+			k = min(len, base + rl - off);
+			if (pread(fd, dst, k, (off_t)pic_run[2 * i] * 512 + off - base) != k)
+				return 0;
+			dst += k, off += k, len -= k;
+		}
+		base += rl;
+	}
+	return len <= 0;
+}
+
+static void desk_pic_where(const char *a, int d)
+{
+	char dev[16], sz[12], m[4];
+	long n = 0;
+	int fd = -1, done = 0;
+	u8 *b = NULL;
+
+	if (a[0] == 'e') {		/* (a run) */
+		char *q;
+
+		if (pic_nrun < PIC_RUNS && pic_run) {
+			pic_run[2 * pic_nrun] = strtoul(a + 2, &q, 10);
+			pic_run[2 * pic_nrun + 1] = *q ? strtoul(q + 1, NULL, 10) : 0;
+		}
+		pic_nrun++;
+		return;
+	}
+	if (ok(a) && pic_run && pic_nrun <= PIC_RUNS && pic_pend) {
+		n = atol(field(a, 3, sz, sizeof(sz)));
+		fd = open(field(a, 2, dev, sizeof(dev)), O_RDONLY);
+	}
+	if (fd >= 0 && n > 512 && RAW_AT(n) >= 512 &&	/* (its bits as they are) */
+	    pic_dev_read(fd, RAW_AT(n) + PIC_BYTES, 4, (u8 *)m) && !memcmp(m, wpt(T_RAW), 4))
+		done = pic_dev_read(fd, RAW_AT(n), PIC_BYTES, pic_pend);
+	if (fd >= 0 && !done && n > 512 && n < 65536 && (b = malloc(n)))	/* (unpacked) */
+		done = pic_dev_read(fd, 0, n, b) && pntg_bits(b, n, pic_pend);
+	if (fd >= 0)
+		close(fd);
+	free(b);
+	free(pic_run);
+	pic_run = NULL;
+	if (done) {
+		u8 *pic = pic_pend;
+
+		pic_pend = NULL;
+		set_desk_picture(pic, PIC_NAME(pic));
+		tl("pic-drawn", 0);
+	} else if (pic_pend && pic_loc)	/* (as it was: a copy, then read) */
+		hfs_ask_next(desk_pic_read, d, "c", pic_loc, wpt(T_WPDESK));
+	else
+		desk_pic_read(a, d);	/* (the pattern, if it's none) */
+	free(pic_loc);
+	pic_loc = NULL;
+}
+
 static void desk_pic_load(const char *name, int d)
 {
-	char loc[100] = "@0";
-
-	if (pic_pend || !(pic_pend = malloc(PIC_BYTES + 32)))
+	if (pic_pend || !(pic_pend = malloc(PIC_BYTES + 32)) || !(pic_loc = malloc(100))) {
+		free(pic_pend);
+		pic_pend = NULL;
 		return;
+	}
 	strncpy(PIC_NAME(pic_pend), name, 31);
 	PIC_NAME(pic_pend)[31] = 0;
-	loc[1] = '0' + d;
-	cat(loc, sizeof(loc), dicons[2 + d].name, wpt(T_WALLS), name, (char *)0);
-	hfs_ask_next(desk_pic_read, d, "c", loc, wpt(T_WPDESK));	/* (first: it's waited for) */
+	pic_loc[0] = '@', pic_loc[1] = '0' + d, pic_loc[2] = 0;
+	cat(pic_loc, 100, dicons[2 + d].name, wpt(T_WALLS), name, (char *)0);
+	pic_run = malloc(PIC_RUNS * 2 * sizeof(*pic_run));
+	pic_nrun = 0;
+	hfs_ask_next(desk_pic_where, d, "p", pic_loc, NULL);	/* (first: it's waited for) */
 }
 #endif
 
@@ -15290,9 +15420,6 @@ static const u8 pats[][8] = {
 #define WLN	9		/* (rows shown) */
 #define WLH	(WLN * WLR + 2)
 #define WSB	13		/* (its scroll strip: more than WLN) */
-#define TH_W	170		/* the picture, a third its size */
-#define TH_H	114
-#define TH_WW	11		/* (its rows' words) */
 #define WTX	(WP_W - 16 - TH_W - 2)
 #define WTY	34
 #endif
@@ -15573,23 +15700,14 @@ static void wp_pic_msg(struct wallp *p)
 		       wpt(T_USEIT));
 }
 
-/* (the chosen one's picture, read: kept for Set Desktop, Save -- the one
- * asked for, then done; its preview made from it if it has none) */
-static void wp_pic_read(const char *a, int ctx)
+/* (the chosen one's picture, read -- good, or not: kept for Set Desktop,
+ * Save, then done; its preview made from it if it has none) */
+static void wp_pic_in(struct wallp *p, int good)
 {
-	struct wallp *p;
-	int then;
+	int then = p->then;
 
-	if (!wp_win)
-		return;
-	p = wp_win->data;
-	if (ctx != p->want)		/* (another's been asked for since) */
-		return;
-	then = p->then;
 	p->then = 0;
-	if (!p->img)
-		p->img = malloc(PIC_BYTES + 4);	/* (+4: the thumb's last bytes read past) */
-	if (ok(a) && p->img && pntg_read(wpt(T_WPSEL), p->img)) {
+	if (good) {
 		p->img_ok = 1;
 		if (!p->th_ok) {
 			wp_thumb(p);
@@ -15598,11 +15716,54 @@ static void wp_pic_read(const char *a, int ctx)
 		wp_pic_msg(p);
 	} else if (p->mode)
 		strcpy(p->msg, p->img ? wpt(T_CANT) : wpt(T_NOMEM));
-	unlink(wpt(T_WPSEL));
 	wp_th_part(wp_win);
 	wp_msg_part(wp_win);
 	if (then && p->img_ok)
 		wp_apply(p, then == 2);
+}
+
+static struct wallp *wp_asked(int ctx)
+{
+	struct wallp *p = wp_win ? wp_win->data : NULL;
+
+	if (p && ctx == p->want && !p->img)	/* (not: another's been asked for since) */
+		p->img = malloc(PIC_BYTES + 4);	/* (+4: the thumb's last bytes read past) */
+	return p && ctx == p->want ? p : NULL;
+}
+
+static void wp_pic_read(const char *a, int ctx)
+{
+	struct wallp *p = wp_asked(ctx);
+
+	if (p)
+		wp_pic_in(p, ok(a) && p->img && pntg_read(wpt(T_WPSEL), p->img));
+	unlink(wpt(T_WPSEL));
+}
+
+/* (its bits as they are, mkwallpapers.py's: RAW_AT -- or, not there, the
+ * whole document, unpacked) */
+static void wp_loc(struct wallp *p, char *loc, int n);
+
+static void wp_raw_read(const char *a, int ctx)
+{
+	struct wallp *p = wp_asked(ctx);
+	int fd = -1, good = 0;
+	char loc[100];
+
+	if (p && p->img && ok(a) && (fd = open(wpt(T_WPSEL), O_RDONLY)) >= 0)
+		good = read(fd, p->img, PIC_BYTES + 4) == PIC_BYTES + 4 &&
+		       !memcmp(p->img + PIC_BYTES, wpt(T_RAW), 4);
+	if (fd >= 0)
+		close(fd);
+	unlink(wpt(T_WPSEL));
+	if (!p)
+		return;
+	if (good || !p->img)
+		wp_pic_in(p, good);
+	else {
+		wp_loc(p, loc, sizeof(loc));
+		hfs_ask(wp_pic_read, p->want, "c", loc, wpt(T_WPSEL));
+	}
 }
 
 /* (where the chosen one is: in loc) */
@@ -15615,15 +15776,24 @@ static void wp_loc(struct wallp *p, char *loc, int n)
 /* (its whole picture asked for: wp_pic_read) */
 static void wp_read_all(struct wallp *p)
 {
-	char loc[100];
+	char loc[100], more[40], *q;
+	long n = p->sizes[p->cur];
 
 	wp_loc(p, loc, sizeof(loc));
-	hfs_ask(wp_pic_read, p->want, "c", loc, wpt(T_WPSEL));
+	if (RAW_AT(n) >= 512) {
+		q = put_num(more, RAW_AT(n), 0);
+		*q++ = '\t';
+		q = put_num(q, PIC_BYTES + 4, 0);
+		*q++ = '\t';
+		strcpy(q, wpt(T_WPSEL));
+		hfs_ask(wp_raw_read, p->want, "g", loc, more);
+	} else
+		hfs_ask(wp_pic_read, p->want, "c", loc, wpt(T_WPSEL));
 }
 
 /* (its preview, read from its file's end: "NUGT", then the rows as thumb
- * has them -- mkwallpapers.py's; none, its whole picture read for one) */
-#define TH_BYTES	(4 + TH_H * TH_WW * 2)
+ * has them -- mkwallpapers.py's; none, its whole picture read for one:
+ * TH_BYTES) */
 
 static void wp_th_read(const char *a, int ctx)
 {
@@ -21013,6 +21183,7 @@ int main(int argc, char **argv)
 	}
 #endif
 	keep_in(1);
+	tl("start", 0);
 	/* one desktop at a time (a second would draw over the first, its
 	 * own pointer too) */
 	{
@@ -21094,6 +21265,7 @@ int main(int argc, char **argv)
 	clock_tick();
 	repaint(R(0, 0, SW, SH));
 	ptr_show();
+	tl("painted", 0);
 	script_at = now_ms();
 
 	while (!quit) {

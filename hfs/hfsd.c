@@ -593,17 +593,40 @@ int hfsd_main(int argc, char *argv[])
 		}
 		case 'p': {
 			hfsfile *ih;
-			hfsdirent e;
-			unsigned long nb, b, run0 = 0, runn = 0;
+			unsigned long nb, b, run0 = 0, runn = 0, size;
 
 			if ((d = hfs_place(f[1], &p, 'p')) == -2)
 				break;
-			if (d < 0 || hfs_stat(vol[d], p, &e) < 0 || !(ih = hfs_open(vol[d], p))) {
+			if (d < 0 || !(ih = hfs_open(vol[d], p))) {	/* (its size too: one look in
+									 * the catalog, not two) */
 				fail('p');
 				break;
 			}
-			nb = (e.u.file.dsize + 511) / 512;
-			for (b = 0; b < nb; b++) {
+			size = ih->cat.u.fil.filLgLen;
+			nb = (size + 511) / 512;
+			/* (its first extents, the catalog's: where a file
+			 * written in one go all is -- each block asked
+			 * for, f_doblock, was most of a second for 40 KB) */
+			for (b = 0, n = 0; n < 3 && b < nb; n++) {
+				hfsvol *v = vol[d];
+				unsigned long at = v->vstart + v->mdb.drAlBlSt +
+						   (unsigned long)ih->ext[n].xdrStABN * v->lpa;
+				unsigned long k = (unsigned long)ih->ext[n].xdrNumABlks * v->lpa;
+
+				if (!k)
+					break;
+				if (k > nb - b)
+					k = nb - b;
+				if (runn && at == run0 + runn)
+					runn += k;
+				else {
+					if (runn)
+						printf("e\t%lu\t%lu\n", run0, runn);
+					run0 = at, runn = k;
+				}
+				b += k;
+			}
+			for (; b < nb; b++) {	/* (the rest, a block at a time) */
 				unsigned long at;
 
 				blk_where = ~0UL;
@@ -625,7 +648,7 @@ int hfsd_main(int argc, char *argv[])
 			}
 			if (runn)
 				printf("e\t%lu\t%lu\n", run0, runn);
-			printf("p\tok\t%s\t%lu\n", dev_of(d), (unsigned long)e.u.file.dsize);
+			printf("p\tok\t%s\t%lu\n", dev_of(d), size);
 			break;
 		}
 		case 'b':

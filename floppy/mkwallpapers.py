@@ -16,7 +16,11 @@ MacPaint's format: a 512-byte header (a version, 38 patterns), then 720
 rows of 72 bytes, each row PackBits'd on its own -- the picture in the top
 left, white round it.
 
-After the picture, a preview for the desktop's Wallpaper window: "NUGT",
+After the picture, its bits as they are (342 rows of 64 bytes, the
+screen's), then "NUGR" -- what the desktop reads at the start, straight
+into its own, with nothing to unpack (a dithered photo's PackBits is all
+but as big; unpacking it took a quarter of a second). Then a preview for
+the desktop's Wallpaper window: "NUGT",
 then 114 rows of 22 bytes (170 x 114, a third the size, made from the
 image itself and dithered on its own) -- read alone (hfsd's g), not the
 whole picture, as you go down the list. (MacPaint reads its 720 rows and
@@ -111,6 +115,27 @@ def macpaint(bits):
     return bytes(data)
 
 
+def raw(bits):
+    out = bytearray(W // 8 * H)
+    for i, v in enumerate(bits):
+        if v:
+            out[i >> 3] |= 0x80 >> (i & 7)
+    return bytes(out) + b'NUGR'
+
+
+TAIL = 4 + TH * 22		# (the preview's bytes, at the end)
+
+
+def current(dst):
+    """made already, in this format (its bits as they are, after it)"""
+    try:
+        with open(dst, 'rb') as f:
+            f.seek(-(TAIL + 4), 2)
+            return f.read(4) == b'NUGR'
+    except OSError:
+        return False
+
+
 def preview(src):
     bits = atkinson(gray(src, (TW, TH)))
     out = bytearray(b'NUGT')
@@ -142,10 +167,11 @@ def main():
         if not fn.lower().endswith(('.png', '.jpg', '.jpeg')):
             continue
         src, dst = os.path.join(a.src, fn), os.path.join(a.out, name_of(fn))
-        if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src) and not a.preview:
+        if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src) and not a.preview \
+                and current(dst):
             continue
         bits = atkinson(gray(src))
-        open(dst, 'wb').write(macpaint(bits) + preview(src))
+        open(dst, 'wb').write(macpaint(bits) + raw(bits) + preview(src))
         if a.preview:
             os.makedirs(a.preview, exist_ok=True)
             Image.frombytes('L', (W, H), bytes(255 - 255 * b for b in bits)).save(
