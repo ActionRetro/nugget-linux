@@ -396,7 +396,8 @@ static u8 *desk_pic;
  * data is at its 32 KB block's limit -- one slot, not twenty.
  */
 enum { T_WPDESK, T_WALLS, T_WPSEL, T_CANT, T_CHOOSE, T_SET, T_LOOK, T_NOFOLD, T_NOPICS,
-       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_BAYER, T_PC3 };
+       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_DEFAULT, T_BAYER,
+       T_PC3 };
 
 static const char *wpt(int i)
 {
@@ -404,6 +405,7 @@ static const char *wpt(int i)
 		"Choose a picture first.\0Desktop picture set.\0Looking...\0No Wallpapers folder.\0"
 		"No pictures in Wallpapers.\0Not enough memory.\0Opening it...\0PNTG\0"
 		"Set Desktop to use it.\0This is the desktop's now.\0picture=\0Pattern\0Picture\0"
+		"Ladybug\0"		/* (the desktop's picture till another's chosen) */
 		/* (a 4 by 4 ordered dither's thresholds, the bits in 3: each + 1) */
 		"\1\11\3\13\15\5\17\7\4\14\2\12\20\10\16\6\0\1\2\2\3\2\3\3\4";
 
@@ -940,18 +942,28 @@ static void text(int x, int y, const char *s, int color)
 #define FW	6
 #define FH	13
 
+/* (a terminal's cells: bit 7 bold -- drawn twice, a pixel apart. frow and
+ * glyph look at it only while this is set: elsewhere such a byte's no
+ * glyph, a blank) */
+static u8 frow_bold;
+
 static void glyph(int x, int y, u8 c, int inv)
 {
 	const u8 *g;
-	int r;
+	int r, b = 0;
 
 	if (x >= clip.x1 || x + FW <= clip.x0 || y >= clip.y1 || y + FH <= clip.y0)
 		return;
+	if (frow_bold && (c & 0x80))
+		b = 1, c &= 0x7f;
 	if (c < 32 || c > 126)
 		c = ' ';
 	g = font6x13 + FH * (c - 32);
-	for (r = 0; r < FH; r++)
-		put_bits(x, y + r, (u16)(inv ? ~g[r] : g[r]) << 8, FW, P_COPY);
+	for (r = 0; r < FH; r++) {
+		u8 v = b ? (g[r] | g[r] >> 1) & 0xfc : g[r];
+
+		put_bits(x, y + r, (u16)(inv ? ~v : v) << 8, FW, P_COPY);
+	}
 }
 
 /*
@@ -1014,7 +1026,24 @@ static void frow(int x, int y, const char *t, int n, int inv)
 		u8 im = inv ? 0xff : 0, *col = fb + (y + r0) * stride + (x >> 3);
 		int m = n & ~3;
 
-		for (k = 0; k < m; k += 4, col += 3) {
+		for (k = 0; k < m && frow_bold; k += 4, col += 3) {	/* (bold cells among them) */
+			const u8 *a = font6x13 + FH * cell_glyph(t[k] & 0x7f) + r0;
+			const u8 *b = font6x13 + FH * cell_glyph(t[k + 1] & 0x7f) + r0;
+			const u8 *c = font6x13 + FH * cell_glyph(t[k + 2] & 0x7f) + r0;
+			const u8 *d = font6x13 + FH * cell_glyph(t[k + 3] & 0x7f) + r0;
+			u8 ba = (signed char)t[k] >> 7, bb = (signed char)t[k + 1] >> 7, bc = (signed char)t[k + 2] >> 7,
+			   bd = (signed char)t[k + 3] >> 7, *p = col;
+
+			for (r = r0; r < r1; r++, p += stride, a++, b++, c++, d++) {
+				u8 g0 = ((*a | (*a >> 1 & ba)) ^ im) & 0xfc, g1 = ((*b | (*b >> 1 & bb)) ^ im) & 0xfc;
+				u8 g2 = ((*c | (*c >> 1 & bc)) ^ im) & 0xfc, g3 = ((*d | (*d >> 1 & bd)) ^ im) & 0xfc;
+
+				p[0] = g0 | g1 >> 6;
+				p[1] = g1 << 2 | g2 >> 4;
+				p[2] = g2 << 4 | g3 >> 2;
+			}
+		}
+		for (k = 0; k < m && !frow_bold; k += 4, col += 3) {
 			const u8 *a = font6x13 + FH * cell_glyph(t[k]) + r0;
 			const u8 *b = font6x13 + FH * cell_glyph(t[k + 1]) + r0;
 			const u8 *c = font6x13 + FH * cell_glyph(t[k + 2]) + r0;
@@ -1042,11 +1071,15 @@ static void frow(int x, int y, const char *t, int n, int inv)
 		unsigned long acc = nb ? (unsigned long)(*p & (0xff << (8 - nb))) << 24 : 0;
 
 		for (k = 0; k < n; k++) {
-			u8 c = t[k], g;
+			u8 c = t[k], g, b = frow_bold && (c & 0x80);
 
+			if (b)
+				c &= 0x7f;
 			if (c < 32 || c > 126)
 				c = ' ';
 			g = font6x13[FH * (c - 32) + r];
+			if (b)
+				g = (g | g >> 1) & 0xfc;
 			if (inv)
 				g = ~g & 0xfc;
 			acc |= ((unsigned long)g << 24) >> nb;
@@ -3511,6 +3544,7 @@ struct term {
 	int sb_tail, sb_used, nsb;	/* its oldest line, bytes, lines */
 	unsigned long sb_total;		/* lines ever put in it */
 	int view;			/* lines scrolled back (0: the screen) */
+	u8 attr;			/* (ANSI's now: 1 bold, 2 a color -- a cell's bit 7) */
 	int thumb_drawn;		/* (-1: none, -2: not drawn yet) */
 	int sb_held, thumb_drag, thumb_dy;
 	long long held_at;
@@ -3522,8 +3556,9 @@ struct term {
 };
 
 /* the settings: beep at the bell, an underline for the cursor, a key typed
- * goes back to the bottom */
-static u8 nt_bell = 1, nt_under, nt_jump = 1;
+ * goes back to the bottom; white on black (else black on white), and bold
+ * and colored text shown bold */
+static u8 nt_bell = 1, nt_under, nt_jump = 1, nt_dark = 1, nt_bold = 1;
 #ifdef NT_MORE
 static int nt_serial;
 #endif
@@ -3579,6 +3614,14 @@ static int sb_push(struct term *t, const char *row)
 
 /* line L (counted since the start) into out, t->cols wide: its length
  * without the blanks at the end, or -1 if it's gone */
+/* (a line's text as text: not bold, a blank kept for what wasn't ASCII) */
+static void t_plain(char *b, int n)
+{
+	for (; n > 0; n--, b++)
+		if ((*b &= 0x7f) == 0x7f)
+			*b = '?';
+}
+
 static int t_line(struct term *t, unsigned long L, char *out)
 {
 	unsigned long base = t->sb_total - t->nsb;
@@ -3709,6 +3752,13 @@ static void term_row(struct win *w, int d, int c0, int c1)
 	if (!sel_cols(t, L, &s0, &s1))
 		s0 = s1 = 0;
 #endif
+	for (c = c0, k = 0; c < c1; c++)	/* (bold cells: shown so, or not) */
+		if (buf[c] & 0x80) {
+			if (!nt_bold)
+				buf[c] &= 0x7f;
+			k = 1;
+		}
+	frow_bold = k && nt_bold;
 	/* runs of cells alike: inverted (selected, or the block cursor) or not */
 	for (c = c0; c < c1; c = k) {
 		int inv = (c >= s0 && c < s1) ^ (c == cur && !nt_under);
@@ -3718,11 +3768,12 @@ static void term_row(struct win *w, int d, int c0, int c1)
 			;
 		if (c == cur)
 			k = c + 1;
-		frow(w->x + c * FW, y, buf + c, k - c, inv);
+		frow(w->x + c * FW, y, buf + c, k - c, inv ^ nt_dark);
 		if (c == cur && nt_under)
 			fill(w->x + c * FW, y + FH - 2, w->x + c * FW + FW, y + FH - 1,
-			     c >= s0 && c < s1 ? WHITE : BLACK);
+			     (c >= s0 && c < s1) ^ nt_dark ? WHITE : BLACK);
 	}
+	frow_bold = 0;
 }
 
 static void term_draw(struct win *w, struct rect r)
@@ -3736,8 +3787,8 @@ static void term_draw(struct win *w, struct rect r)
 	for (row = row0; row < row1; row++)
 		term_row(w, row, col0, col1);
 	/* what's past the cells */
-	fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, WHITE);
-	fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, WHITE);
+	fill(w->x + t->cols * FW, r.y0, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
+	fill(r.x0, w->y + t->rows * FH, min(r.x1, tx1), r.y1, nt_dark ? BLACK : WHITE);
 	if (r.x1 > tx1)
 		term_bar(w);
 }
@@ -4142,6 +4193,22 @@ static void term_csi(struct win *w, char c)
 		else
 			memset(t->cell[t->cy], ' ', TCOLS);
 		break;
+	case 'm':			/* (bold, a color: the cells shown bold) */
+		for (i = 0; i < (t->npar ? t->npar : 1); i++) {
+			int p = t->npar ? t->par[i] : 0;
+
+			if (p == 0)
+				t->attr = 0;
+			else if (p == 1)
+				t->attr |= 1;
+			else if (p == 22)
+				t->attr &= ~1;
+			else if ((p >= 31 && p <= 36) || (p >= 90 && p <= 97) || p == 38)
+				t->attr |= 2;
+			else if (p == 30 || p == 37 || p == 39)
+				t->attr &= ~2;
+		}
+		break;
 	case 'n':
 		if (n == 6) {
 			char buf[16], *p = buf;
@@ -4204,7 +4271,8 @@ static void term_put(struct win *w, u8 c)
 		t->cx = 0;
 		term_newline(w);
 	}
-	t->cell[t->cy][t->cx++] = c;
+	/* (a byte past ASCII: 127, a blank -- bit 7 is bold's) */
+	t->cell[t->cy][t->cx++] = (c > 126 ? 127 : c) | (t->attr && c != ' ' ? 0x80 : 0);
 	term_dirty(t, t->cy);
 	if (t->cx == t->cols)
 		t->cx = t->cols - 1;
@@ -4252,6 +4320,7 @@ static unsigned long word_edge(struct term *t, unsigned long p, int end)
 	int c = p % 128;
 
 	t_line(t, p / 128, buf);
+	t_plain(buf, TCOLS);
 	if (end) {
 		while (c < t->cols && t_word((u8)buf[c]))
 			c++;
@@ -13702,6 +13771,10 @@ static void prefs_more(const char *b)
 			nt_bell = p[8] == '1';
 			nt_under = p[9] == '1';
 			nt_jump = p[10] == '1';
+			if (p[11] == '0' || p[11] == '1')	/* (later: the colors, bold) */
+				nt_dark = p[11] == '1';
+			if (p[11] && (p[12] == '0' || p[12] == '1'))
+				nt_bold = p[12] == '1';
 		}
 	}
 #ifdef SND_PANEL
@@ -13818,13 +13891,16 @@ static int prefs_text(char *b)
 	q = put_str(put_str(q, "pattern="), h);
 	*q++ = '\n';
 #ifdef WALLPICS
-	if (desk_pic)			/* (the picture over it: its name) */
-		q = put_str(put_str(put_str(q, wpt(T_PICEQ)), desk_pic_name), "\n");
+	/* (the picture over it: its name -- none, a pattern chosen: no line
+	 * at all is the first picture's, T_DEFAULT) */
+	q = put_str(put_str(put_str(q, wpt(T_PICEQ)), desk_pic_name), "\n");
 #endif
 	q = put_str(q, "nugterm=");	/* NugTerm's: beep, underline, to the bottom */
 	*q++ = '0' + nt_bell;
 	*q++ = '0' + nt_under;
 	*q++ = '0' + nt_jump;
+	*q++ = '0' + nt_dark;
+	*q++ = '0' + nt_bold;
 	*q++ = '\n';
 #ifdef SND_PANEL
 	q = put_str(q, "sound=");	/* the volume, the alert sound */
@@ -13898,9 +13974,18 @@ static void prefs_read(const char *a, int d)
 	char *b, *p;
 	int fd, n = 0, i;
 	u8 pat[8];
+#ifdef WALLPICS
+	char nm[32];
+	const char *want = wpt(T_DEFAULT);
+#endif
 
-	if (!ok(a) || !(b = malloc(PREFS_MAX)))	/* (not kept: a moment's) */
+	if (!ok(a) || !(b = malloc(PREFS_MAX))) {	/* (not kept: a moment's) */
+#ifdef WALLPICS
+		if (!ok(a) && !desk_pic)	/* (none kept: the first picture, if it's there) */
+			desk_pic_load(wpt(T_DEFAULT), d);
+#endif
 		return;
+	}
 	fd = open("/tmp/.prefs", O_RDONLY);
 	if (fd >= 0) {
 		n = read(fd, b, PREFS_MAX - 1);
@@ -13910,6 +13995,16 @@ static void prefs_read(const char *a, int d)
 	b[n > 0 ? n : 0] = 0;
 #ifdef FINDER
 	prefs_more(b);
+#endif
+#ifdef WALLPICS
+	/* (the picture it says -- "" none; no line, the first picture) */
+	if ((p = strstr(b, wpt(T_PICEQ)))) {
+		p += 8;
+		for (i = 0; i < 31 && p[i] && p[i] != '\n'; i++)
+			nm[i] = p[i];
+		nm[i] = 0;
+		want = nm;
+	}
 #endif
 	if ((p = strstr(b, "pattern="))) {
 		p += 8;
@@ -13923,7 +14018,7 @@ static void prefs_read(const char *a, int d)
 #ifdef WALLPICS
 		/* (a picture too: the pattern kept under it, not drawn -- the
 		 * picture's drawn once, when it's read) */
-		if (i == 8 && strstr(b, wpt(T_PICEQ))) {
+		if (i == 8 && *want) {
 			memcpy(desk_pat, pat, 8);
 			i = 0;
 		}
@@ -13932,16 +14027,8 @@ static void prefs_read(const char *a, int d)
 			set_desk_pattern(pat);
 	}
 #ifdef WALLPICS
-	if ((p = strstr(b, wpt(T_PICEQ)))) {
-		char nm[32];
-
-		p += 8;
-		for (i = 0; i < 31 && p[i] && p[i] != '\n'; i++)
-			nm[i] = p[i];
-		nm[i] = 0;
-		if (i && strcmp(nm, desk_pic_name))
-			desk_pic_load(nm, d);
-	}
+	if (*want && strcmp(want, desk_pic_name))
+		desk_pic_load(want, d);
 #endif
 	free(b);
 }
@@ -17251,7 +17338,7 @@ static void app_switch(int i)
 
 /* NugTerm's menus: File, Edit, View (its sizes, clearing, its settings) */
 enum { TI_NEW = 1, TI_CLOSE, TI_COPYSCR, TI_PASTE, TI_SAVE, TI_COPY, TI_ALL, TI_SIZE1, TI_SIZE2,
-       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP };
+       TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD };
 
 /* the most rows and columns that fit on the screen */
 static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - 2) / FH); }
@@ -17294,6 +17381,11 @@ static void term_menu_build(int m)
 		mitems[menu_n - 1].check = nt_under;
 		add_mitem("Scroll to Bottom on Typing", A_TERMITEM, TI_JUMP, 1);
 		mitems[menu_n - 1].check = nt_jump;
+		add_mitem("", A_NONE, 0, 0);
+		add_mitem("White on Black", A_TERMITEM, TI_DARK, 1);
+		mitems[menu_n - 1].check = nt_dark;
+		add_mitem("Bold for Bold and Color", A_TERMITEM, TI_BOLD, 1);
+		mitems[menu_n - 1].check = nt_bold;
 	}
 }
 
@@ -17335,6 +17427,7 @@ static void term_text(struct term *t, int fd, unsigned long a, unsigned long e)
 
 		if (n < 0)
 			continue;
+		t_plain(buf, n);
 		c1 = L == e / 128 ? min(n, (int)(e % 128)) : n;
 		if (L > a / 128)
 			write(fd, "\n", 1);
@@ -17444,10 +17537,15 @@ static void term_item(int i)
 		new_terminal();
 		return;
 	}
-	if (i == TI_BELL || i == TI_UNDER || i == TI_JUMP) {
-		u8 *o = i == TI_BELL ? &nt_bell : i == TI_UNDER ? &nt_under : &nt_jump;
+	if (i == TI_BELL || i == TI_UNDER || i == TI_JUMP || i == TI_DARK || i == TI_BOLD) {
+		u8 *o = i == TI_BELL ? &nt_bell : i == TI_UNDER ? &nt_under : i == TI_JUMP ? &nt_jump :
+			i == TI_DARK ? &nt_dark : &nt_bold;
 
 		*o = !*o;
+		if (i == TI_DARK || i == TI_BOLD)	/* (each terminal: all of it, now) */
+			for (c = 0; c < nwins; c++)
+				if (wins[c]->ops == &term_ops)
+					win_redraw(wins[c]);
 		if (i == TI_UNDER)		/* (the cursors, as they are now) */
 			for (c = 0; c < nwins; c++)
 				if (wins[c]->ops == &term_ops) {
@@ -17512,7 +17610,7 @@ static void term_item(int i)
 			  nt_max_rows());
 		break;
 	case TI_RESET:			/* (its own state: an escape sequence half in) */
-		t->esc = t->npar = 0;
+		t->esc = t->npar = t->attr = 0;
 		/* fall through */
 	case TI_CLEAR:
 		sel_clear(t);
