@@ -16,6 +16,12 @@ MacPaint's format: a 512-byte header (a version, 38 patterns), then 720
 rows of 72 bytes, each row PackBits'd on its own -- the picture in the top
 left, white round it.
 
+After the picture, a preview for the desktop's Wallpaper window: "NUGT",
+then 114 rows of 22 bytes (170 x 114, a third the size, made from the
+image itself and dithered on its own) -- read alone (hfsd's g), not the
+whole picture, as you go down the list. (MacPaint reads its 720 rows and
+no further.)
+
 (Only remade when its image is newer: Atkinson's, in Python, takes a few
 seconds a picture.)
 """
@@ -29,16 +35,21 @@ W, H = 512, 342
 NAMES = {'cityhall': 'City Hall', 'lovepark': 'Love Park'}
 
 
-def gray(path):
+TW, TH = 170, 114		# the preview (nugdesk.c's TH_W, TH_H)
+
+
+def gray(path, size=(W, H)):
     im = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
-    if im.size != (W, H):		# (scaled to cover the screen, the middle kept)
-        im = ImageOps.fit(im, (W, H), Image.LANCZOS)
+    im = ImageOps.fit(im, (W, H), Image.LANCZOS)	# (scaled to cover the screen, the middle kept)
+    if size != (W, H):
+        im = im.resize(size, Image.LANCZOS)
     g = im.convert('L')
     return g.filter(ImageFilter.UnsharpMask(radius=1.2, percent=50, threshold=2))
 
 
 def atkinson(g):
     """1 black, 0 white, a byte a pixel, row by row"""
+    W, H = g.size
     px = [float(v) for v in g.getdata()]
     out = bytearray(W * H)
     for y in range(H):
@@ -100,6 +111,18 @@ def macpaint(bits):
     return bytes(data)
 
 
+def preview(src):
+    bits = atkinson(gray(src, (TW, TH)))
+    out = bytearray(b'NUGT')
+    for y in range(TH):
+        row = bytearray(22)
+        for x in range(TW):
+            if bits[y * TW + x]:
+                row[x >> 3] |= 0x80 >> (x & 7)
+        out += row
+    return bytes(out)
+
+
 def name_of(fn):
     base = os.path.splitext(fn)[0]
     if base.lower() in NAMES:
@@ -122,7 +145,7 @@ def main():
         if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src) and not a.preview:
             continue
         bits = atkinson(gray(src))
-        open(dst, 'wb').write(macpaint(bits))
+        open(dst, 'wb').write(macpaint(bits) + preview(src))
         if a.preview:
             os.makedirs(a.preview, exist_ok=True)
             Image.frombytes('L', (W, H), bytes(255 - 255 * b for b in bits)).save(

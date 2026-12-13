@@ -396,7 +396,7 @@ static u8 *desk_pic;
  * data is at its 32 KB block's limit -- one slot, not twenty.
  */
 enum { T_WPDESK, T_WALLS, T_WPSEL, T_CANT, T_CHOOSE, T_SET, T_LOOK, T_NOFOLD, T_NOPICS,
-       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_DEFAULT, T_BAYER,
+       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_DEFAULT, T_MAGIC, T_BAYER,
        T_PC3 };
 
 static const char *wpt(int i)
@@ -406,6 +406,7 @@ static const char *wpt(int i)
 		"No pictures in Wallpapers.\0Not enough memory.\0Opening it...\0PNTG\0"
 		"Set Desktop to use it.\0This is the desktop's now.\0picture=\0Pattern\0Picture\0"
 		"Ladybug\0"		/* (the desktop's picture till another's chosen) */
+		"NUGT\0"		/* (a picture's preview, after it) */
 		/* (a 4 by 4 ordered dither's thresholds, the bits in 3: each + 1) */
 		"\1\11\3\13\15\5\17\7\4\14\2\12\20\10\16\6\0\1\2\2\3\2\3\3\4";
 
@@ -15060,8 +15061,10 @@ struct wallp {
 	int n, cur, top, want;		/* (cur: the one chosen, -1 none; top: the first
 					 * shown; want: its read's number, the latest's) */
 	char names[WPN][32];
+	long sizes[WPN];		/* (each one's file's: its preview at its end) */
 	u8 *img;			/* cur's picture, once read (img_ok) */
-	int img_ok;
+	int img_ok, th_ok;		/* (th_ok: its preview's in thumb) */
+	int then;			/* (read for Set Desktop: 1, Save: 2) */
 	u16 thumb[TH_H * TH_WW];	/* (and a third its size, shown) */
 #endif
 };
@@ -15135,7 +15138,7 @@ static void wp_pics_draw(struct win *w, struct wallp *p)
 		}
 	}
 	rect(x0 + WTX, y0 + WTY, TH_W + 2, TH_H + 2, BLACK);
-	if (p->img_ok)
+	if (p->th_ok)
 		blit(x0 + WTX + 1, y0 + WTY + 1, TH_W, TH_H, p->thumb, P_COPY);
 }
 #endif
@@ -15313,27 +15316,91 @@ static void wp_thumb(struct wallp *p)
 	}
 }
 
-/* (the chosen one's read: its picture, shown a third its size) */
+static void wp_apply(struct wallp *p, int save);
+
+/* (its message: it's the desktop's now, or Set Desktop to use it) */
+static void wp_pic_msg(struct wallp *p)
+{
+	if (p->mode)
+		strcpy(p->msg, desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ? wpt(T_NOW) :
+		       wpt(T_USEIT));
+}
+
+/* (the chosen one's picture, read: kept for Set Desktop, Save -- the one
+ * asked for, then done; its preview made from it if it has none) */
 static void wp_pic_read(const char *a, int ctx)
 {
 	struct wallp *p;
+	int then;
 
 	if (!wp_win)
 		return;
 	p = wp_win->data;
 	if (ctx != p->want)		/* (another's been asked for since) */
 		return;
+	then = p->then;
+	p->then = 0;
 	if (!p->img)
 		p->img = malloc(PIC_BYTES + 4);	/* (+4: the thumb's last bytes read past) */
 	if (ok(a) && p->img && pntg_read(wpt(T_WPSEL), p->img)) {
 		p->img_ok = 1;
-		wp_thumb(p);
-		if (p->mode)
-			strcpy(p->msg, desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
-			       wpt(T_NOW) : wpt(T_USEIT));
+		if (!p->th_ok) {
+			wp_thumb(p);
+			p->th_ok = 1;
+		}
+		wp_pic_msg(p);
 	} else if (p->mode)
 		strcpy(p->msg, p->img ? wpt(T_CANT) : wpt(T_NOMEM));
 	unlink(wpt(T_WPSEL));
+	wp_th_part(wp_win);
+	wp_msg_part(wp_win);
+	if (then && p->img_ok)
+		wp_apply(p, then == 2);
+}
+
+/* (where the chosen one is: in loc) */
+static void wp_loc(struct wallp *p, char *loc, int n)
+{
+	pf_at(loc);
+	cat(loc, n, dicons[pf_vol].name, wpt(T_WALLS), p->names[p->cur], (char *)0);
+}
+
+/* (its whole picture asked for: wp_pic_read) */
+static void wp_read_all(struct wallp *p)
+{
+	char loc[100];
+
+	wp_loc(p, loc, sizeof(loc));
+	hfs_ask(wp_pic_read, p->want, "c", loc, wpt(T_WPSEL));
+}
+
+/* (its preview, read from its file's end: "NUGT", then the rows as thumb
+ * has them -- mkwallpapers.py's; none, its whole picture read for one) */
+#define TH_BYTES	(4 + TH_H * TH_WW * 2)
+
+static void wp_th_read(const char *a, int ctx)
+{
+	struct wallp *p;
+	char b[TH_BYTES];
+	int fd, n = 0;
+
+	if (!wp_win)
+		return;
+	p = wp_win->data;
+	if (ctx != p->want)
+		return;
+	if (ok(a) && (fd = open(wpt(T_WPSEL), O_RDONLY)) >= 0) {
+		n = read(fd, b, TH_BYTES);
+		close(fd);
+	}
+	unlink(wpt(T_WPSEL));
+	if (n != TH_BYTES || memcmp(b, wpt(T_MAGIC), 4)) {
+		wp_read_all(p);
+		return;
+	}
+	memcpy(p->thumb, b + 4, TH_BYTES - 4);
+	p->th_ok = 1;
+	wp_pic_msg(p);
 	wp_th_part(wp_win);
 	wp_msg_part(wp_win);
 }
@@ -15341,19 +15408,27 @@ static void wp_pic_read(const char *a, int ctx)
 static void wp_choose(struct win *w, int k)
 {
 	struct wallp *p = w->data;
-	char loc[100];
+	char loc[100], more[40], *q;
 
-	if (k == p->cur && p->img_ok)
+	if (k == p->cur && p->th_ok)
 		return;
 	p->cur = k;
-	p->img_ok = 0;
+	p->img_ok = p->th_ok = p->then = 0;
+	++p->want;
 	if (k < p->top)
 		p->top = k;
 	if (k >= p->top + WLN)
 		p->top = k - WLN + 1;
-	pf_at(loc);
-	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), p->names[k], (char *)0);
-	hfs_ask(wp_pic_read, ++p->want, "c", loc, wpt(T_WPSEL));
+	if (p->sizes[k] > 512 + TH_BYTES) {	/* (its preview: from its end, alone) */
+		wp_loc(p, loc, sizeof(loc));
+		q = put_num(more, p->sizes[k] - TH_BYTES, 0);
+		*q++ = '\t';
+		q = put_num(q, TH_BYTES, 0);
+		*q++ = '\t';
+		strcpy(q, wpt(T_WPSEL));
+		hfs_ask(wp_th_read, p->want, "g", loc, more);
+	} else
+		wp_read_all(p);
 	strcpy(p->msg, wpt(T_OPEN));
 	wp_list_part(w);
 	wp_th_part(w);
@@ -15371,8 +15446,12 @@ static void wp_listed(const char *a, int ctx)
 		return;
 	p = wp_win->data;
 	if (a[0] == 'e') {
-		if (p->n < WPN && !strcmp(field(a, 2, t, sizeof(t)), wpt(T_PNTG)))
+		if (p->n < WPN && !strcmp(field(a, 2, t, sizeof(t)), wpt(T_PNTG))) {
+			char sz[12];
+
+			p->sizes[p->n] = atol(field(a, 4, sz, sizeof(sz)));
 			field(a, 5, p->names[p->n++], 32);
+		}
 		return;
 	}
 	p->listed = 2;
@@ -15422,7 +15501,7 @@ static void wp_mode(struct win *w, int m)
 	else
 		strcpy(p->msg, p->listed == 1 ? wpt(T_LOOK) :
 		       !p->n ? wpt(T_NOPICS) :
-		       !p->img_ok ? wpt(T_OPEN) : desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
+		       !p->th_ok ? wpt(T_OPEN) : desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
 		       wpt(T_NOW) : wpt(T_USEIT));
 	wp_part(w, 0, 0, w->w, WBTN_Y - 4);
 }
@@ -15471,8 +15550,16 @@ static void wp_apply(struct wallp *p, int save)
 	if (p->mode) {
 		u8 *c;
 
-		if (!p->img_ok) {
-			wp_msg(p->n ? wpt(T_CHOOSE) : wpt(T_CHOOSE));
+		if (!p->img_ok) {	/* (the whole picture: read first, then this) */
+			if (p->cur < 0 || p->listed != 2) {
+				wp_msg(wpt(T_CHOOSE));
+				return;
+			}
+			if (!p->then) {
+				p->then = save ? 2 : 1;
+				wp_read_all(p);
+			}
+			wp_msg(wpt(T_OPEN));
 			return;
 		}
 		if (!(c = malloc(PIC_BYTES + 32))) {
