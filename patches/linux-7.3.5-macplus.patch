@@ -8537,10 +8537,10 @@ index 000000000..3c5facca4
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..03e9a9af8
+index 000000000..04910100d
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,462 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -8642,7 +8642,42 @@ index 000000000..03e9a9af8
 +"	.globl	macplus_mouse_tot\n"
 +"macplus_mouse_tot:\n"
 +"	.long	0, 0, 0\n"
++"	.long	0x4E515431\n"
++"	.globl	macplus_quiet\n"
++"macplus_quiet:\n"
++"	.long	0\n"
 +"	.text\n");
++
++/*
++ * The blank's interrupt, a full-screen game running flat out (after the
++ * mouse's totals above: "NQT1", then macplus_quiet -- set by the game, in
++ * place; cleared when it lets /dev/fb0 go, macplusfb's): counted, and
++ * back. Through inthandler1 and the VIA's handler -- the sound, the
++ * mouse, the pointer, the waiters woken -- each blank cost some 2 ms of
++ * 16.6, with nothing of it wanted: no pointer on the screen, no sound,
++ * the game reading the count in place. The VIA's other interrupts (the
++ * tick, the keyboard), or any with it: inthandler1, as before -- the
++ * mouse's steps kept by the SCC's, taken up when it's quiet no more.
++ * (The VIA's flags 0xEFFBFE, its enables 0xEFFDFE; CA1 0x02.)
++ */
++asmlinkage void macplus_via_l1(void);
++asm(".text\n"
++"	.globl	macplus_via_l1\n"
++"macplus_via_l1:\n"
++"	tstb	macplus_quiet+3\n"
++"	jeq	9f\n"
++"	movel	%d0,%sp@-\n"
++"	moveb	0xEFFBFE,%d0\n"
++"	andb	0xEFFDFE,%d0\n"
++"	andib	#0x7f,%d0\n"
++"	cmpib	#0x02,%d0\n"
++"	jne	8f\n"
++"	moveb	#0x02,0xEFFBFE\n"
++"	addql	#1,macplus_vbls\n"
++"	movel	%sp@+,%d0\n"
++"	rte\n"
++"8:	movel	%sp@+,%d0\n"
++"9:	jmp	inthandler1\n");
 +
 +#ifdef CONFIG_MACPLUS_MOUSE
 +/*
@@ -8946,7 +8981,7 @@ index 000000000..03e9a9af8
 +	macplus_early_traps();
 +
 +	/* Autovectors 25-31 = levels 1-7 */
-+	_ramvec[25] = (e_vector)inthandler1;
++	_ramvec[25] = (e_vector)macplus_via_l1;	/* (a quiet blank: counted, no more) */
 +#ifdef CONFIG_MACPLUS_MOUSE
 +	_ramvec[26] = (e_vector)macplus_scc_l2;	/* (the mouse's steps, at once) */
 +#else
@@ -14534,10 +14569,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..e7383095a
+index 000000000..731543a6a
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,415 @@
+@@ -0,0 +1,418 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -14863,7 +14898,10 @@ index 000000000..e7383095a
 +static int macplusfb_release(struct fb_info *info, int user)
 +{
 +	if (user && game_tgid && game_tgid == current->tgid) {
++		extern unsigned long macplus_quiet;	/* (ints.c: its blanks only counted) */
++
 +		game_tgid = 0;
++		macplus_quiet = 0;
 +		macplus_game_mode(0);
 +	}
 +	return 0;

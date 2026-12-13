@@ -185,6 +185,18 @@ struct gb {
 
 	/* the joypad, serial (a test ROM's output) */
 	uint8_t keys;
+	uint8_t p1_polls;			/* (counts on as the game asks for them) */
+
+	/* the sound's code, not run (no sound here): a timer interrupt whose
+	 * handler has been seen to write the sound's registers and nothing
+	 * else of the machine's isn't raised any more (tim_skip) -- a music
+	 * driver's tick, several a frame. tim_in: in the handler, watched
+	 * (interpreted; the stack at tim_sp or below), tim_nest another
+	 * interrupt's in it (nest_sp); tim_seen those watched so far,
+	 * tim_apu the sound's writes in them; tim_bad: it does more, left
+	 * alone. mus_off the front end's: never */
+	uint8_t mus_off, tim_skip, tim_in, tim_nest, tim_bad;
+	uint16_t tim_sp, nest_sp, tim_n, tim_seen, tim_apu;
 	void (*serial_out)(int c);
 
 	/* the translator's (gbjit.c): its own; NULL, the interpreter alone */

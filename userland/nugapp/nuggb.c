@@ -497,6 +497,21 @@ static void grab_check(void)
 	}
 }
 
+/* a button pressed stays pressed till the game's asked for the buttons in
+ * two of its frames, however soon the key's let go: a tap between two of
+ * a slow game's looks isn't lost */
+static uint8_t latch[8];
+static const unsigned short karrow[4] = { KEY_RIGHT, KEY_LEFT, KEY_UP, KEY_DOWN };
+
+static void latch_key(int k)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+		if (k == kmap[i] || (i < 4 && k == karrow[i]) || (i == 7 && kmap[7] == KEY_ENTER && k == KEY_KPENTER))
+			latch[i] = 2;
+}
+
 /* the keys' events since: held[] kept; the first new one pressed back
  * (0 none) */
 static int keys_read(void)
@@ -515,6 +530,8 @@ static int keys_read(void)
 				held[k >> 3] |= 1 << (k & 7);
 			else
 				held[k >> 3] &= ~(1 << (k & 7));
+			if (ev[i].value == 1)
+				latch_key(k);
 			if (ev[i].value == 1 && !first)
 				first = k;
 		}
@@ -544,6 +561,9 @@ static uint8_t pad(void)
 		k |= GB_DOWN;
 	if (kmap[7] == KEY_ENTER && HELD(KEY_KPENTER))
 		k |= GB_START;
+	for (i = 0; i < 8; i++)
+		if (latch[i])
+			k |= 1 << i;
 	return k;
 }
 
@@ -646,7 +666,11 @@ enum { V_X1, V_X2, V_FULL };
 static int vmode = V_X1;			/* (View: the window's 1x, 2x, full screen) */
 static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) */
 static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
-					 * clock -- however far behind: 2, the start's) */
+					 * clock -- however far behind) */
+static int settle = 1;				/* (or: drawn when the picture's come to rest -- the
+					 * start's) */
+static int musskip = 1;				/* (Machine's: the music's code not run -- gbcore.h's
+					 * tim_skip) */
 static int settings_changed;
 #define SETTINGS	"GB Emu Settings"	/* (in rom_dir) */
 #define SETTMP		"/tmp/gbset"
@@ -669,6 +693,10 @@ static void settings_load(void)
 		skipn = atoi(p + 5);
 	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 5))
 		rate = atoi(p + 5);
+	if ((p = strstr(b, "settle ")))
+		settle = atoi(p + 7) != 0;
+	if ((p = strstr(b, "music ")))
+		musskip = atoi(p + 6) != 0;
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
 		for (i = 0; i < 8 && *p; i++) {
@@ -690,6 +718,8 @@ static void settings_save(void)
 	p = num(cat(p, "view "), vmode);
 	p = num(cat(p, "\nskip "), skipn);
 	p = num(cat(p, "\nrate "), rate);
+	p = num(cat(p, "\nsettle "), settle);
+	p = num(cat(p, "\nmusic "), musskip);
 	p = cat(p, "\nkeys");
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
@@ -711,7 +741,7 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE5, M_RATE2, M_RATE1 };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE5, M_RATE2, M_RATE1, M_SETTLE, M_MUSIC };
 
 static void menus(void)
 {
@@ -722,12 +752,14 @@ static void menus(void)
 	nug_item(m, "Pause", M_PAUSE, 'P');
 	nug_item(m, "Reset", M_RESET, 'R');
 	nug_item(m, "-", 0, 0);
+	nug_item(m, "Skip Music Code", M_MUSIC, 0);
 	nug_item(m, "Keys...", M_KEYS, 0);
 	m = nug_menu("View");
 	nug_item(m, "Window 1x", M_X1, '1');
 	nug_item(m, "Window 2x", M_X2, '2');
 	nug_item(m, "Full Screen", M_FULL, 'F');
 	nug_item(m, "-", 0, 0);
+	nug_item(m, "Draw When It Settles", M_SETTLE, 0);
 	nug_item(m, "Draw 1 Frame in 2", M_SKIP2, 0);
 	nug_item(m, "Draw 1 Frame in 3", M_SKIP3, 0);
 	nug_item(m, "Draw 1 Frame in 6", M_SKIP6, 0);
@@ -745,13 +777,15 @@ static void menu_marks(void)
 	nug_item_check(M_X1, vmode == V_X1);
 	nug_item_check(M_X2, vmode == V_X2);
 	nug_item_check(M_FULL, vmode == V_FULL);
-	nug_item_check(M_SKIP2, !rate && skipn == 2);
-	nug_item_check(M_SKIP3, !rate && skipn == 3);
-	nug_item_check(M_SKIP6, !rate && skipn == 6);
-	nug_item_check(M_SKIP12, !rate && skipn == 12);
-	nug_item_check(M_RATE5, rate == 5);
-	nug_item_check(M_RATE2, rate == 2);
-	nug_item_check(M_RATE1, rate == 1);
+	nug_item_check(M_SETTLE, settle);
+	nug_item_check(M_SKIP2, !settle && !rate && skipn == 2);
+	nug_item_check(M_SKIP3, !settle && !rate && skipn == 3);
+	nug_item_check(M_SKIP6, !settle && !rate && skipn == 6);
+	nug_item_check(M_SKIP12, !settle && !rate && skipn == 12);
+	nug_item_check(M_RATE5, !settle && rate == 5);
+	nug_item_check(M_RATE2, !settle && rate == 2);
+	nug_item_check(M_RATE1, !settle && rate == 1);
+	nug_item_check(M_MUSIC, musskip);
 	nug_item_check(M_PAUSE, paused);
 	nug_item_enable(M_PAUSE, loaded);
 	nug_item_enable(M_RESET, loaded);
@@ -943,6 +977,7 @@ static int machine(int jit)
 
 	if (gb_init(g, bank_get, NULL) < 0)
 		return 0;
+	g->mus_off = !musskip;
 	page_g = g;
 	gb_set_pages(g, page_get, pagetab);	/* (the other banks a page at a time) */
 	if (jit) {			/* (gb_init cleared it: its place again) */
@@ -1151,11 +1186,57 @@ static void game_frame(void)
 	/* (drawn: if it's been 4 of our blanks -- 15 a second at most; and
 	 * behind the real thing, only one frame in skipn -- View's; or, by
 	 * the clock, rate times a second) */
-	if (rate)
+	if (settle) {
+		/* (when the picture's come to rest: the frame before changed
+		 * nothing of what's waiting to be shown -- a menu's mark moved,
+		 * a letter written; scrolling, when the map's on a tile's edge
+		 * -- it steps tile by tile, never caught between two; else, as
+		 * it goes on changing, twice a second) */
+		static uint8_t sx, sy;
+		unsigned long since = now - shown_at;
+		uint8_t x = g->io[0x43], y = g->io[0x42];
+
+		if (!g->fb_valid)	/* (the view's changed: all of it) */
+			g->draw = 1;
+		else if (!g->vdirty)
+			g->draw = 0;
+		else if (x != sx || y != sy)
+			g->draw = (!((x | y) & 7) && since >= 6) || since >= 90;
+		else if (g->vdirty == 2)
+			g->draw = since >= 4;
+		else
+			g->draw = since >= 30;
+		if (g->draw)
+			sx = x, sy = y;
+		if (g->vdirty)		/* (2: from before this frame -- the machine's
+					 * writes make it 1) */
+			g->vdirty = 2;
+	} else if (rate)
 		g->draw = now - shown_at >= (unsigned long)(60 / rate);
 	else
 		g->draw = now - shown_at >= 4 && (!behind || frames - drawn_at >= skipn - 1);
-	gb_frame(g);
+	{
+		uint8_t polls = g->p1_polls;
+		/* (the screen ours: the blanks only counted while the frame's
+		 * run -- the kernel's ints.c, "NQT1" then its flag, after the
+		 * mouse's totals; none of its work each blank, 2 ms of 16) */
+		static int noq = -1;	/* (a test's: /tmp/gbnoquiet, not) */
+		int i, quiet;
+
+		if (noq < 0)
+			noq = test && access("/tmp/gbnoquiet", F_OK) == 0;
+		quiet = full && !noq && vblp && vblp[7] == 0x4E515431;
+
+		if (quiet)
+			vblp[8] = 1;
+		gb_frame(g);
+		if (quiet)
+			vblp[8] = 0;
+		if (polls != g->p1_polls)	/* (it looked: the latched ones a frame nearer let go) */
+			for (i = 0; i < 8; i++)
+				if (latch[i])
+					latch[i]--;
+	}
 	frames++;
 	fps_frames++;
 	if (test && g->jit) {		/* (a test's: /tmp/gbretrans, all made again each frame
@@ -1208,7 +1289,8 @@ static void game_frame(void)
 			p = num(cat(p, " blanks; blocks made "), made - bb0);
 			p = num(cat(p, ", code thrown away "), fl - bf0);
 			p = num(cat(p, " times; translating "), (long)(gb_jit_tvbls - bt0));
-			cat(p, " blanks\n");
+			p = num(cat(p, " blanks; timer skipped "), g->tim_skip);
+			cat(p, "\n");
 			say(m);
 		}
 	}
@@ -1535,6 +1617,14 @@ static void command(int id)
 	case M_RESET:
 		game_reset();
 		break;
+	case M_MUSIC:
+		musskip = !musskip;
+		g->mus_off = !musskip;
+		if (!musskip)
+			g->tim_skip = 0;
+		settings_changed = 1;
+		menu_marks();
+		break;
 	case M_KEYS:
 		dialog(D_KEYS);
 		break;
@@ -1544,11 +1634,18 @@ static void command(int id)
 	case M_SKIP2: case M_SKIP3: case M_SKIP6: case M_SKIP12:
 		skipn = id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : id == M_SKIP6 ? 6 : 12;
 		rate = 0;
+		settle = 0;
+		settings_changed = 1;
+		menu_marks();
+		break;
+	case M_SETTLE:
+		settle = 1;
 		settings_changed = 1;
 		menu_marks();
 		break;
 	case M_RATE5: case M_RATE2: case M_RATE1:
 		rate = id == M_RATE5 ? 5 : id == M_RATE2 ? 2 : 1;
+		settle = 0;
 		settings_changed = 1;
 		menu_marks();
 		break;
@@ -1705,6 +1802,7 @@ int main(void)
 			read(fd, k, 3);
 			close(fd);
 			skipn = atoi(k) > 1 ? atoi(k) : 3;
+			settle = 0;
 		}
 		if ((fd = open("/tmp/gbrate", O_RDONLY)) >= 0) {	/* (drawn this many a second) */
 			char k[8] = "";
@@ -1712,7 +1810,10 @@ int main(void)
 			read(fd, k, 7);
 			close(fd);
 			rate = atoi(k) > 0 && atoi(k) <= 15 ? atoi(k) : 0;
+			settle = 0;
 		}
+		if (access("/tmp/gbnomus", F_OK) == 0)	/* (the music's code run) */
+			musskip = 0;
 		if ((fd = open("/tmp/gbkeys", O_RDONLY)) >= 0) {
 			static char ks[200];
 

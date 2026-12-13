@@ -319,6 +319,13 @@ static void timer_sync(gb_t *g)
 		}
 		IO(R_TIMA) = v;
 	}
+	if (g->tim_skip) {		/* (its interrupt not raised: the counter kept, once a
+					 * frame -- unless it's the only one there is) */
+		if (g->ie & 0x1b)
+			IO(R_IF) &= ~0x04;
+		timer_next = NEVER;
+		return;
+	}
 	timer_next = g->tima_t + ((int32_t)(256 - IO(R_TIMA)) << sh);
 }
 
@@ -1132,6 +1139,15 @@ uint8_t gb_rd_io(gb_t *g, uint16_t a)
 
 void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 {
+	if (g->tim_in && !g->tim_nest) {
+		/* (in the timer's handler, watched: the sound's registers,
+		 * what's looked for; the picture's memory, the machine's other
+		 * registers but the timer's own: not the sound's alone) */
+		if (a >= 0xff10 && a < 0xff40)
+			g->tim_apu++;
+		else if ((a >= 0x8000 && a < 0xa000) || (a >= 0xfe00 && a < 0xff80 && (a < 0xff05 || a > 0xff07)))
+			g->tim_bad = 1;
+	}
 	if (a < 0x8000) {
 		mbc_write(g, a, v);
 		return;
@@ -1207,6 +1223,8 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 	switch (a) {
 	case R_P1:
 		IO(R_P1) = v & 0x30;
+		if ((v & 0x30) != 0x30)
+			g->p1_polls++;
 		p1_set(g);
 		return;
 	case R_SC:
@@ -1400,6 +1418,7 @@ void gb_frame(gb_t *g)
 	int drawing;
 
 	p1_set(g);			/* (the keys, as the front end has them now) */
+	timer_sync(g);			/* (its count kept up, were its interrupt not raised) */
 
 	/* (nothing shown changed since the last frame drawn: that one again) */
 	if (g->draw && !g->vdirty && g->fb_valid)
@@ -1654,13 +1673,40 @@ int gb_irq(gb_t *g)
 	IO(R_IF) &= ~(1 << i);
 	g->ime = 0;
 	push(g, g->pc);
+	if (g->tim_in) {		/* (in the timer's: this one's writes not its) */
+		if (!g->tim_nest)
+			g->tim_nest = 1, g->nest_sp = g->sp;
+	} else if (i == 2 && !g->tim_bad && !g->tim_skip && !g->mus_off) {
+		/* (the first 64 watched, then one in 16: seen to write the
+		 * sound's often enough, and nothing else: no more of them) */
+		if (g->tim_seen >= 64 && g->tim_apu >= 16)
+			g->tim_skip = 1;
+		else if (g->tim_seen < 64 || !(++g->tim_n & 15)) {
+			g->tim_seen++;
+			g->tim_in = 1;
+			g->tim_sp = g->sp;
+		}
+	}
 	g->pc = 0x40 + 8 * i;
 	g->cyc += 20;
 	return 1;
 }
 
-/* one instruction at pc */
+static void step1(gb_t *g);
+
+/* one instruction at pc (the timer's handler, watched: is it out of it) */
 void gb_step(gb_t *g)
+{
+	step1(g);
+	if (g->tim_in) {
+		if (g->sp > g->tim_sp)
+			g->tim_in = g->tim_nest = 0;
+		else if (g->tim_nest && g->sp > g->nest_sp)
+			g->tim_nest = 0;
+	}
+}
+
+static void step1(gb_t *g)
 {
 	uint8_t op = IMM8();
 	int t;

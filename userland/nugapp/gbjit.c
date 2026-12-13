@@ -2095,6 +2095,11 @@ void gb_jit_run(gb_t *g)
 		void *code;
 		int ix;
 
+		if (g->tim_in) {	/* (the timer's handler, watched: gbcore.c's) */
+			g->jlink = NULL;
+			gb_step(g);
+			continue;
+		}
 		code = NULL;
 		if (g->pc < 0x8000) {
 			struct jit *j = g->jit;
