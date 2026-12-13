@@ -17359,8 +17359,8 @@ static void maximize(struct win *w)
  */
 /*
  * The two halves: split_x the right one's content's left (on a byte), the
- * left one's right frame 4 before it; between the two frames the bar, 2
- * gray pixels wide, drawn as the desktop's (in the gap: no window's) -- when
+ * left one's right frame 3 before it; between the two frames the bar, a
+ * gray pixel wide, drawn as the desktop's (in the gap: no window's) -- when
  * there's a window at each side, it's dragged (the bar or either frame
  * beside it) to move the split, each side's windows made wider or narrower
  * with it.
@@ -17368,7 +17368,7 @@ static void maximize(struct win *w)
 static int split_x = SW / 2, bar_shown = -1;	/* (bar_shown: its x drawn, -1 none) */
 static int bar_drag, bar_dx, bar_nx;		/* (dragged: its outline at bar_nx) */
 
-#define BAR_GAP		4			/* (the left frame to the right content) */
+#define BAR_GAP		3			/* (the left frame to the right content) */
 
 /* (a window at that side, showing -- not w; NULL none) */
 static struct win *side_win(int side, struct win *not)

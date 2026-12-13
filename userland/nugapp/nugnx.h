@@ -176,4 +176,12 @@ int GrQueueLength(void);
 /* (the SDK's: the last press's clicks -- 2 a double click, 3 a triple) */
 extern int nugnx_clicks;
 
+/* (not Nano-X's: a part of a window drawn aside, then put there in one go
+ * -- nugnx.c's, with NUGNX_OFFSCREEN; else as ever. They nest: the
+ * outermost's put there) */
+void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h);
+void nugnx_off_end(void);
+
+extern int nugnx_direct;	/* (not Nano-X's: the next window NUG_DIRECT) */
+
 #endif

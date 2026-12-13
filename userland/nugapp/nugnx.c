@@ -29,6 +29,168 @@ static int sdk(GR_DRAW_ID d)
 	return n >= 1 && n <= NP_MAXWIN ? n : 0;
 }
 
+/*
+ * Drawn aside (nugnx_off_begin to _end, not Nano-X's): a part of a window,
+ * its fills, text and bitmaps into a picture here, then put there in one go
+ * (nug_bits: straight onto the screen if the desktop lets it, else one
+ * message) -- not a message each, the desktop drawing them one by one where
+ * they're seen (a page of a browser's text: a row's a dozen calls, and the
+ * page was seen wiped down a row at a time). The fixed font: the desktop's
+ * own (font6x13.h, nugdesk-fonts.sh's; build with -DNUGNX_OFFSCREEN -I/tmp).
+ */
+#ifdef NUGNX_OFFSCREEN
+#include "font6x13.h"
+#define OFH	13
+static unsigned char *ob;		/* (rows of obw bytes; its top left the
+					 * window's ox, oy -- ox on a byte) */
+static int ob_size, ow_id, ox, oy, ow, oh, obw, odepth;
+
+void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h)
+{
+	int need;
+
+	if (odepth++)			/* (within one already: its) */
+		return;
+	obw = ((w + 15) >> 4) * 2;
+	need = obw * h;
+	if (need > ob_size) {
+		free(ob);
+		ob = malloc(need);
+		ob_size = ob ? need : 0;
+	}
+	ow_id = ob && sdk(wid) && w > 0 && h > 0 && !(x & 7) ? wid : 0;	/* (on a byte, or
+										 * drawn as ever) */
+	ox = x, oy = y, ow = w, oh = h;
+}
+
+void nugnx_off_end(void)
+{
+	int w8, k = sdk(ow_id);
+
+	if (!odepth || --odepth)
+		return;
+	if (!ow_id)
+		return;
+	/* (whole bytes: the SDK's quick copy, a row's bytes at once -- else a
+	 * word at a time, shifted, slow enough to be watched; the few columns
+	 * after them on their own) */
+	w8 = ow & ~7;
+	if (w8)
+		nug_bits_stride(k, ox, oy, w8, oh, (const unsigned short *)ob, obw / 2, NUG_COPY);
+	if (ow > w8) {
+		unsigned short *col = malloc(oh * 2);
+		int r;
+
+		if (col) {
+			for (r = 0; r < oh; r++)
+				col[r] = ob[r * obw + (w8 >> 3)] << 8;
+			nug_bits(k, ox + w8, oy, ow - w8, oh, col, NUG_COPY);
+			free(col);
+		}
+	}
+	ow_id = 0;
+}
+
+/* (a rectangle of it: 0 white, 1 black, 2 inverted) */
+static void ob_fill(int x, int y, int w, int h, int how)
+{
+	int x1 = x + w, y1 = y + h, r;
+
+	x -= ox, x1 -= ox, y -= oy, y1 -= oy;
+	if (x < 0) x = 0;
+	if (y < 0) y = 0;
+	if (x1 > ow) x1 = ow;
+	if (y1 > oh) y1 = oh;
+	if (x >= x1 || y >= y1)
+		return;
+	for (r = y; r < y1; r++) {
+		unsigned char *p = ob + r * obw + (x >> 3);
+		int b0 = x >> 3, b1 = (x1 - 1) >> 3, b;
+		unsigned char m0 = 0xff >> (x & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
+
+		for (b = b0; b <= b1; b++, p++) {
+			unsigned char m = (b == b0 ? m0 : 0xff) & (b == b1 ? m1 : 0xff);
+
+			*p = how == 0 ? *p & ~m : how == 1 ? *p | m : *p ^ m;
+		}
+	}
+}
+
+/* (n cells of the fixed font at x, y: black or white, opaque or not) */
+static void ob_text(int x, int y, const unsigned char *s, int n, int white, int opaque)
+{
+	int i, r;
+
+	if (opaque)
+		ob_fill(x, y, n * 6, OFH, white ? 1 : 0);
+	x -= ox, y -= oy;
+	for (i = 0; i < n; i++, x += 6) {
+		unsigned c = s[i];
+		const unsigned char *g;
+
+		if (x < 0 || x + 6 > ow)
+			continue;
+		g = font6x13 + OFH * (c < 32 || c > 126 ? 0 : c - 32);
+		for (r = 0; r < OFH; r++) {
+			unsigned v, yy = y + r;
+			unsigned char *p;
+
+			if (yy >= (unsigned)oh || !g[r])
+				continue;
+			v = (unsigned)g[r] << 8 >> (x & 7);
+			p = ob + yy * obw + (x >> 3);
+			if (white) {
+				p[0] &= ~(v >> 8);
+				if ((x >> 3) + 1 < obw)
+					p[1] &= ~v;
+			} else {
+				p[0] |= v >> 8;
+				if ((x >> 3) + 1 < obw)
+					p[1] |= v;
+			}
+		}
+	}
+}
+
+/* (a Nano-X bitmap: how as nug_bits's -- copied, or, cleared, inverted) */
+static void ob_bitmap(int x, int y, int w, int h, const GR_BITMAP *bits, int how, int inv)
+{
+	int words = (w + 15) / 16, r, c;
+
+	x -= ox, y -= oy;
+	for (r = 0; r < h; r++) {
+		if (y + r < 0 || y + r >= oh)
+			continue;
+		for (c = 0; c < w; c++) {
+			int xx = x + c, on;
+			unsigned char *p, m;
+
+			if (xx < 0 || xx >= ow)
+				continue;
+			on = (bits[r * words + (c >> 4)] >> (15 - (c & 15))) & 1;
+			p = ob + (y + r) * obw + (xx >> 3);
+			m = 0x80 >> (xx & 7);
+			if (how == NUG_COPY)
+				*p = (on ^ inv) ? *p | m : *p & ~m;
+			else if (on && how == NUG_OR)
+				*p |= m;
+			else if (on && how == NUG_CLEAR)
+				*p &= ~m;
+			else if (on && how == NUG_XOR)
+				*p ^= m;
+		}
+	}
+}
+#define OFF(d)	(ow_id && (d) == ow_id)
+#else
+void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h)
+{
+	(void)wid; (void)x; (void)y; (void)w; (void)h;
+}
+void nugnx_off_end(void) { }
+#define OFF(d)	0
+#endif
+
 static void push(const GR_EVENT *e)
 {
 	if (qt - qh < NQ)
@@ -36,6 +198,8 @@ static void push(const GR_EVENT *e)
 }
 
 int nugnx_clicks;	/* (the last press's: 2 a double click, 3 a triple) */
+int nugnx_direct;	/* (set before a window's made: NUG_DIRECT -- its bitmaps, fills
+			 * straight onto the screen while it's in front) */
 
 int GrOpen(void)
 {
@@ -66,7 +230,8 @@ GR_WINDOW_ID GrNewWindowEx(GR_WM_PROPS props, const char *title, GR_WINDOW_ID pa
 		return 0;
 	/* (no picture kept by the desktop: it asks for exposures, as Nano-X
 	 * does; GROWINSIDE: the program draws its size box) */
-	n = nug_window(w, h, NUG_REDRAWS | (props & GR_WM_PROPS_NORESIZE ? 0 : NUG_GROW) |
+	n = nug_window(w, h, NUG_REDRAWS | (nugnx_direct ? NUG_DIRECT : 0) |
+		       (props & GR_WM_PROPS_NORESIZE ? 0 : NUG_GROW) |
 		       (props & GR_WM_PROPS_GROWINSIDE ? NUG_OWN_GROW : 0), title ? title : "");
 	if (n < 0)
 		return 0;
@@ -158,6 +323,13 @@ void GrFillRect(GR_DRAW_ID d, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE w, GR
 	int n = sdk(d);
 
 	(void)gc;
+#ifdef NUGNX_OFFSCREEN
+	if (OFF(d)) {
+		if (w > 0 && h > 0)
+			ob_fill(x, y, w, h, xor_mode ? 2 : white(fg) ? 0 : 1);
+		return;
+	}
+#endif
 	if (n && w > 0 && h > 0)
 		nug_fill(n, x, y, x + w, y + h,
 			 xor_mode ? NUG_INVERT : white(fg) ? NUG_WHITE : NUG_BLACK);
@@ -201,6 +373,12 @@ void GrText(GR_DRAW_ID d, GR_GC_ID gc, GR_COORD x, GR_COORD y, const void *s, in
 		return;
 	if (!(flags & GR_TFTOP))		/* (the baseline's the default) */
 		y -= nug_font_h(NUG_MONO) - 2;
+#ifdef NUGNX_OFFSCREEN
+	if (OFF(d)) {
+		ob_text(x, y, s, n, white(fg), usebg);
+		return;
+	}
+#endif
 	if (usebg)
 		col = white(fg) ? NUG_CELLS_INVERSE : NUG_CELLS;
 	else
@@ -223,6 +401,13 @@ void GrBitmap(GR_DRAW_ID d, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE w, GR_S
 	(void)gc;
 	if (!k || w <= 0 || h <= 0)
 		return;
+#ifdef NUGNX_OFFSCREEN
+	if (OFF(d)) {
+		ob_bitmap(x, y, w, h, bits, xor_mode ? NUG_XOR : !usebg ? (white(fg) ? NUG_CLEAR : NUG_OR) :
+			  NUG_COPY, usebg && white(fg));
+		return;
+	}
+#endif
 	if (xor_mode)
 		how = NUG_XOR;
 	else if (!usebg)

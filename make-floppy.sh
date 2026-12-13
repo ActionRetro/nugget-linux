@@ -101,7 +101,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     CFLAGS=-I/tmp $B "$A/Games/Super Action Guy" $N/actionguy.c $N/agcopy.S
     CFLAGS="-I/tmp -O2 -DGB_JIT" $B "$A/Games/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
     if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
-      CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -include $N/nugstdio.h" \
+      CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -I/tmp -DNUGNX_OFFSCREEN -include $N/nugstdio.h" \
         STACK=8192 $B $A/Applications/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
         /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c /desktop/frogsurf/doc.c /desktop/fmclient.c \
         $N/nugnx.c $N/nugstdio.c
