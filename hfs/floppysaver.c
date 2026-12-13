@@ -7,7 +7,11 @@
  *   floppysaver [-4 | -8] [-n NAME] [-y] [DRIVE]
  *
  * DRIVE 0 is the internal drive, 1 the external; what isn't given is asked
- * for. -y: don't ask before erasing.
+ * for. -y: don't ask before erasing. -m (with -y, a size, a name and a
+ * drive): for the desktop's Floppy Saver (nugdesk), which runs us as its
+ * helper: a line for each thing, "t TRACK NBAD" as each track starts,
+ * "m" while the Mac volume's made, "h HOW" (the time, the retries), then
+ * "d NBAD" done, or "e WHY".
  *
  * With the desktop running, its file manager has the disk mounted and
  * checks the drives every 2 s: it's asked to let go of the drive meanwhile
@@ -39,7 +43,7 @@ struct rstats {
 #define MACFD_SETTLE	_IOW(2, 0x65, int)
 
 static char dev[16];
-static int drive = -1, sides, yes, check, settle = -1;
+static int drive = -1, sides, yes, check, settle = -1, machine;
 static char name[28];
 static struct fsave *fsp;	/* (malloc'd: bss counts towards the block a
 				 * program needs in one piece; see fsave.c) */
@@ -120,6 +124,10 @@ static int disk_in(void)
 
 static void progress(struct fsave *f, int t)
 {
+	if (machine) {
+		printf("t %d %d\n", t, f->nbad);
+		return;
+	}
 	printf("\r%s: track %d of %d ", check ? "Reading" : "Formatting", t + 1, FSAVE_TRACKS);
 	if (f->nbad)
 		printf("(%d bad sector%s) ", f->nbad, f->nbad == 1 ? "" : "s");
@@ -218,18 +226,24 @@ static int run(void)
 	fsp->sides = sides;
 	fsp->progress = progress;
 	ok = fsave_format(fsp, dev) == 0;
-	printf("\n");
+	if (!machine)
+		printf("\n");
 	if (ok) {
-		printf("Making the Mac volume \"%s\"...\n", name);
+		printf(machine ? "m\n" : "Making the Mac volume \"%s\"...\n", name);
 		ok = fsave_make(fsp, dev, name) == 0;
 	}
 	{
 		char how[80];
 
 		fsave_how(fsp, dev, how, sizeof(how));
-		printf("(%s)\n", how);
+		printf(machine ? "h %s\n" : "(%s)\n", how);
 	}
-	if (!ok)
+	if (machine) {
+		if (ok)
+			printf("d %d\n", fsp->nbad);
+		else
+			printf("e %s\n", fsp->why);
+	} else if (!ok)
 		printf("%s\n", fsp->why);
 	else if (fsp->nbad)
 		printf("Done: \"%s\", %s, %d bad sector%s set aside.\n", name,
@@ -268,6 +282,8 @@ int floppysaver_main(int argc, char *argv[])
 			sides = 2;
 		else if (!strcmp(argv[i], "-y"))
 			yes = 1;
+		else if (!strcmp(argv[i], "-m"))
+			machine = yes = 1;
 		else if (!strcmp(argv[i], "-c"))
 			check = yes = 1;
 		else if (!strcmp(argv[i], "-s") && i + 1 < argc)
@@ -309,7 +325,9 @@ int floppysaver_main(int argc, char *argv[])
 		}
 	}
 	snprintf(dev, sizeof(dev), "/dev/fd%d", drive);
-	if (check)
+	if (machine)
+		;
+	else if (check)
 		printf("Floppy Saver: checking the disk in %s (nothing is written).\n",
 		       drive_name(drive));
 	else

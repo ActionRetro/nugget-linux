@@ -1,8 +1,16 @@
 # The Nugget Linux desktop
 
+**Since 2026-12-04 the Plus's desktop is NugDesk (`userland/nugdesk.c`),
+the Lisa's too; the Nano-X desktop described below is no longer built**
+(`build-desktop.sh` and the Nano-X apps here are kept for reference).
+NugDesk still uses Microwindows' fonts and the apps' icons from here, and
+FrogSurf runs on the SDK's part of Nano-X (`userland/nugapp/nugnx.c`). The
+apps and games are on a floppy of their own (`nugget-68k-apps.dsk`): see
+the main README.
+
 Nano-X (Microwindows) on the Mac Plus screen, on the two-disk set
-(`./make-floppy.sh plus set` → `floppy/linux-plus-set.dsk` and
-`floppy/linux-plus-set-2.dsk`), with networking. At the shell on the Mac's own
+(`./make-floppy.sh set` → `floppy/nugget-68k-1.dsk` and
+`floppy/nugget-68k-2.dsk`), with networking. At the shell on the Mac's own
 console, type `desktop`; Quit Desktop (in the menu bar's triangle menu) comes
 back to the shell.
 
@@ -17,7 +25,7 @@ back to the shell.
     a plain square close box at the left), a grow strip with a grow box under
     resizable windows (the terminal and NugEdit: the other apps have fixed
     layouts),
-    and a 50% grey desktop drawn straight into the screen
+    and a 50% gray desktop drawn straight into the screen
   - requests of at most 2 KB: the server keeps one on its 16 KB stack
   - nxterm on legacy ptys (/dev/ptypN) with vfork; it scrolls by several
     lines at once when output comes faster than it can draw (it waits for
@@ -45,7 +53,7 @@ back to the shell.
     every request, which cost more than it gained.)
   - a new window is framed by the window manager before it's drawn, so
     it's drawn once (it was drawn bare on the desktop first, then again)
-  - the pointer: a black arrow with a white halo (crisp on the grey), drawn
+  - the pointer: a black arrow with a white halo (crisp on the gray), drawn
     by the kernel at each vertical blank, as the Mac's ROM did
     (`asm/macplus_cursor.h`, shared through /dev/kcursor): it moves while the
     server is busy, and the server is woken for motion only 15 times a
@@ -59,7 +67,7 @@ back to the shell.
   - the window manager's events (child updates it selects for every client)
     are dealt with before a client is woken, not sent on as empty events
   - text: whole strings a row at a time; the client works out text sizes
-    from the font's widths, and keeps the system colours: fewer round trips,
+    from the font's widths, and keeps the system colors: fewer round trips,
     each about 80 ms (most of it the kernel's per-message cost)
   - no socket: requests, replies and events go by two FIFOs per client,
     named after it; it tells the server its pid by the server's FIFO,
@@ -70,8 +78,8 @@ back to the shell.
     request out: they used to pile up until client and server deadlocked
   - dragging or resizing a window shows only an outline until the button
     is let go (OUTLINE_MOVE), drawn as on the Mac through the desktop's
-    grey pattern: solid over the desktop, dotted over windows (a plain
-    inverted line is invisible on a 50% grey)
+    gray pattern: solid over the desktop, dotted over windows (a plain
+    inverted line is invisible on a 50% gray)
   - minimizing, as NeXTSTEP's miniwindows (`nanox/wmtile.c`): double-click
     a window's title bar and it's hidden, a 52x52 tile at the bottom left
     in its place (the program's icon, its name); double-click the tile and
@@ -129,7 +137,7 @@ back to the shell.
 - The menu bar (in nxfiles: the desktop shell): the triangle menu (About,
   Settings, Restart, Shut Down, Quit Desktop), Apps (the apps folder), Disk
   (eject, initialize or erase, a drive at a time), the network icon (an
-  Ethernet socket, grey when neither eth0 nor sl0 is up; checked every 2 s
+  Ethernet socket, gray when neither eth0 nor sl0 is up; checked every 2 s
   while idle; a click opens Network) and the time, from the Plus's
   clock chip (read by the kernel at boot). nanowm keeps windows below it
   (WM_TOPY). Shut Down halts: the kernel then shows "You can now switch off
@@ -235,7 +243,7 @@ Testing in MAME: `mame/guitest.sh` (boots image.bin, plays a mouse script,
 takes screenshots) and `mame/settest.sh` (boots the floppies). For timing,
 `mame/lastchange.py` says when the screenshots stopped changing; for
 profiles, build with `PROF=1`, dump /proc/pcprof to the serial port and
-summarise it with `mame/profsum.py` (it needs `System.map-set` and the
+summarize it with `mame/profsum.py` (it needs `System.map-set` and the
 programs' `.syms`, from nm). The profiler can't see work done in
 interrupts (the mouse, the pointer, the timer tick): `/proc/stat` and
 MAME's debugger (cycles between breakpoints, as `mame/tickcyc.sh`) can.

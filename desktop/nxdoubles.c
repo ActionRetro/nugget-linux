@@ -10,8 +10,8 @@
  * ends when no move changes the board. N, or the New Game button, starts
  * again.
  *
- * The board is the desktop's grey, its squares white and outlined; tiles:
- * small numbers on white, larger on grey, the largest white on black.
+ * The board is the desktop's gray, its squares white and outlined; tiles:
+ * small numbers on white, larger on gray, the largest white on black.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -59,7 +59,7 @@ static void add_tile(void)
 
 /*
  * Slide one line of four, toward its start: returns 1 if it changed.
- * Equal neighbours (after closing the gaps) merge once.
+ * Equal neighbors (after closing the gaps) merge once.
  */
 static int slide(int *line[N])
 {
@@ -129,9 +129,9 @@ static void new_game(void)
 	add_tile();
 }
 
-/* the desktop's 50% grey over a rectangle (even x and y), in bitmaps
+/* the desktop's 50% gray over a rectangle (even x and y), in bitmaps
  * that fit Nano-X's 2 KB requests */
-static void grey(int x, int y, int w, int h)
+static void gray(int x, int y, int w, int h)
 {
 	static GR_BITMAP *pat;	/* [900], when first needed (nxapps: no
 				 * program keeps big buffers in static data) */
@@ -174,10 +174,10 @@ static void draw_tile(int i, int j)
 		GrSetGCForeground(gc, BLACK);
 		GrFillRect(win, gc, x, y, CELL, CELL);
 		GrSetGCForeground(gc, WHITE);
-	} else if (v >= 16) {		/* middling: on grey, the number boxed */
+	} else if (v >= 16) {		/* middling: on gray, the number boxed */
 		int tw = text_w(s) + 8;
 
-		grey(x, y, CELL, CELL);
+		gray(x, y, CELL, CELL);
 		GrSetGCForeground(gc, WHITE);
 		GrFillRect(win, gc, x + (CELL - tw) / 2, y + (CELL - font_h - 6) / 2,
 			   tw, font_h + 6);
@@ -218,7 +218,7 @@ static void draw_all(void)
 	int i, j;
 
 	draw_top();
-	grey(0, TOP, W, W);		/* the board: grey between the squares */
+	gray(0, TOP, W, W);		/* the board: gray between the squares */
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
 			draw_tile(i, j);

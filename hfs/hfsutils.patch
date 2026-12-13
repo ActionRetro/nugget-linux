@@ -18,51 +18,82 @@ index 4c9d181..1b53a22 100644
    path = malloc(strlen(home) + 1 + sizeof(STATEFNAME));
    if (path == 0)
 diff --git a/hfsutil.c b/hfsutil.c
-index 7007604..758cc83 100644
+index 7007604..d85cc5c 100644
 --- a/hfsutil.c
 +++ b/hfsutil.c
-@@ -58,6 +58,10 @@ char *getcwd(char *buf, size_t size);
+@@ -58,6 +58,11 @@ char *getcwd(char *buf, size_t size);
  # include "humount.h"
  # include "hvol.h"
  
 +# if NUGGET
 +int floppysaver_main(int, char *[]);	/* /hfs/floppysaver.c */
++int hfsd_main(int, char *[]);		/* /hfs/hfsd.c: nugdesk's helper */
 +# endif
 +
  const char *argv0, *bargv0;
  
  /*
-@@ -87,6 +91,9 @@ int main(int argc, char *argv[])
+@@ -87,6 +92,10 @@ int main(int argc, char *argv[])
      { "hrmdir",  hrmdir_main  },
      { "humount", humount_main },
      { "hvol",    hvol_main    },
 +# if NUGGET
 +    { "floppysaver", floppysaver_main },
++    { "hfsd",    hfsd_main    },
 +# endif
      { 0,         0            }
    };
  
 diff --git a/libhfs/libhfs.h b/libhfs/libhfs.h
-index a8943cb..e127555 100644
+index a8943cb..3d101ef 100644
 --- a/libhfs/libhfs.h
 +++ b/libhfs/libhfs.h
-@@ -73,8 +73,14 @@ typedef struct _bucket_ {
+@@ -73,9 +73,24 @@ typedef struct _bucket_ {
  # define HFS_BUCKET_INUSE	0x01
  # define HFS_BUCKET_DIRTY	0x02
  
 -# define HFS_CACHESZ		128
 -# define HFS_HASHSZ		32
+-# define HFS_BLOCKBUFSZ		16
 +# if NUGGET
-+/* Nugget Linux: 8 KB a volume, not 64 (the floppy driver caches a track) */
++/*
++ * Nugget Linux: 8 KB a volume, not 64 (the floppy driver caches a track).
++ * The cache must stay bigger than a chain (HFS_BLOCKBUFSZ): reusing a dirty
++ * bucket flushes up to a chain's worth of the ring behind it, and with the
++ * two the same size that took in the buckets a read-ahead had just claimed
++ * -- a file read now and then came out with another block's bytes (seen as
++ * an app copied from the HD image that ended wrong; 4 of 240 copies, in a
++ * host test of random requests; 0 with chains of 8).
++ */
 +#  define HFS_CACHESZ		16
 +#  define HFS_HASHSZ		16
++#  define HFS_BLOCKBUFSZ	8
 +# else
 +#  define HFS_CACHESZ		128
 +#  define HFS_HASHSZ		32
++#  define HFS_BLOCKBUFSZ	16
 +# endif
- # define HFS_BLOCKBUFSZ		16
  
  typedef struct {
+   struct _hfsvol_ *vol;		/* volume to which cache belongs */
+diff --git a/libhfs/os/unix.c b/libhfs/os/unix.c
+index 736243d..9882202 100644
+--- a/libhfs/os/unix.c
++++ b/libhfs/os/unix.c
+@@ -74,6 +74,13 @@ int os_open(void **priv, const char *path, int mode)
+ 
+   /* lock descriptor against concurrent access */
+ 
++#if NUGGET
++  /* Nugget Linux: no file locking in the kernel (it refuses every lock,
++   * EACCES); the desktop hands a drive over to whoever's using it */
++  (void) lock;
++  *priv = (void *) fd;
++  return 0;
++#endif
+   lock.l_type   = (mode == O_RDONLY) ? F_RDLCK : F_WRLCK;
+   lock.l_start  = 0;
+   lock.l_whence = SEEK_SET;
 diff --git a/libhfs/volume.c b/libhfs/volume.c
 index 37c41d7..f059b79 100644
 --- a/libhfs/volume.c

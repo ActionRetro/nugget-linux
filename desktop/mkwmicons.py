@@ -253,6 +253,381 @@ def wallpaper():
     return ic
 
 
+def solitaire():
+    # Solitaire: two cards fanned, a spade on the front one
+    ic = Icon()
+    ic.fill(3, 2, 19, 25, 0)
+    ic.rect(3, 2, 19, 25)              # the back card, behind
+    for y in range(4, 24, 2):           # (its back's pattern)
+        for x in range(5 + (y // 2) % 2, 18, 2):
+            ic.set(x, y)
+    ic.fill(11, 6, 28, 30, 0)          # the front card
+    ic.rect(11, 6, 28, 30)
+    ic.rect(12, 7, 27, 29)
+    ic.disc(17, 18, 3.2, 2.8)           # the spade: two lobes, a point, a stem
+    ic.disc(22, 18, 3.2, 2.8)
+    for i in range(6):
+        ic.hline(16 + i // 2, 23 - i // 2, 16 - i)
+    ic.vline(19, 19, 24)
+    ic.vline(20, 19, 24)
+    ic.hline(17, 22, 25)
+    return ic
+
+
+def lisaquest():
+    # LisaQuest: a knight's helmet over two crossed swords
+    ic = Icon()
+    for i in range(22):                 # the swords, corner to corner
+        ic.set(4 + i, 5 + i); ic.set(5 + i, 5 + i)
+        ic.set(27 - i, 5 + i); ic.set(26 - i, 5 + i)
+    ic.fill(3, 22, 9, 24); ic.fill(22, 22, 28, 24)    # their guards
+    ic.fill(9, 8, 22, 21, 0)            # (the helmet's ground)
+    ic.disc(15.5, 13, 6.5, 6.5)         # the helmet
+    ic.fill(9, 13, 22, 21)
+    ic.fill(11, 13, 20, 14, 0)          # its visor's slit
+    ic.fill(15, 15, 16, 20, 0)          # its nose guard's edges
+    ic.set(15, 15); ic.set(16, 15)
+    ic.fill(14, 4, 17, 7)               # its crest
+    return ic
+
+
+def bubbles():
+    # Bubbles: a cluster of bubbles hanging from the ceiling, the launcher's arrow
+    ic = Icon()
+    ic.hline(0, 31, 0)                  # the ceiling
+    def bubble(cx, cy, kind):
+        ic.disc(cx, cy, 4.4)
+        ic.disc(cx, cy, 3.4, v=0)
+        for y in range(int(cy) - 4, int(cy) + 5):
+            for x in range(int(cx) - 4, int(cx) + 5):
+                if ((x - cx) ** 2 + (y - cy) ** 2) <= 3.4 ** 2:
+                    if kind == 0 or (kind == 2 and (x + y) % 2) or (kind == 3 and y % 2):
+                        ic.set(x, y)
+        if kind == 0:                   # a highlight
+            ic.set(int(cx) - 1, int(cy) - 2, 0); ic.set(int(cx) - 2, int(cy) - 1, 0)
+        if kind == 1:
+            ic.disc(cx, cy, 1.2)
+    bubble(5.5, 6, 0); bubble(15.5, 6, 1); bubble(25.5, 6, 2)
+    bubble(10.5, 15, 3); bubble(20.5, 15, 0)
+    ic.fill(15, 23, 16, 31)             # the arrow, up
+    for i, y in enumerate(range(19, 23)):
+        ic.hline(15 - i, 16 + i, y)
+    return ic
+
+
+def chuckapuck():
+    # Chuck-a-Puck: the table in perspective, its far goal, the puck and a
+    # paddle
+    ic = Icon()
+    ic.line(9, 3, 22, 3)                # the far end
+    ic.line(9, 3, 1, 29)                # the sides
+    ic.line(22, 3, 30, 29)
+    ic.line(1, 29, 30, 29)              # the near end
+    ic.hline(13, 18, 3, 0)              # the far goal (a gap)
+    for x in range(6, 26, 3):           # the middle line, dashed
+        ic.hline(x, x + 1, 13)
+    ic.disc(17.5, 9, 2.4, 1.4)          # the puck
+    ic.disc(12, 22, 5, 3)               # your paddle: a ring, a knob
+    ic.disc(12, 22, 3.6, 1.8, v=0)
+    ic.disc(12, 22, 1.4, 0.8)
+    return ic
+
+
+def nugirc():
+    # NugIRC: two speech balloons, one behind the other -- talk
+    ic = Icon()
+    def outline(x0, y0, x1, y1):
+        ic.hline(x0 + 2, x1 - 2, y0); ic.hline(x0 + 2, x1 - 2, y1)
+        ic.vline(x0, y0 + 2, y1 - 2); ic.vline(x1, y0 + 2, y1 - 2)
+        ic.set(x0 + 1, y0 + 1); ic.set(x1 - 1, y0 + 1)
+        ic.set(x0 + 1, y1 - 1); ic.set(x1 - 1, y1 - 1)
+    # behind: black, its tail down at the left
+    ic.fill(2, 3, 19, 12); ic.fill(1, 4, 20, 11); outline(1, 2, 20, 13)
+    for i, y in enumerate(range(14, 18)):
+        ic.hline(4, 7 - i, y)
+    # in front: white, its tail down at the right
+    ic.fill(10, 11, 30, 25, 0)
+    outline(11, 12, 30, 24)
+    ic.hline(24, 26, 24, 0)
+    ic.line(23, 24, 27, 28); ic.line(27, 24, 27, 28)
+    for y in (16, 19):                                  # its words
+        ic.hline(15, 26, y)
+    ic.hline(15, 21, 22)
+    return ic
+
+
+def nugmud():
+    # NugMUD: a castle's tower -- battlements, a window, an arched door
+    ic = Icon()
+    for x0 in (7, 14, 21):                              # the battlements
+        ic.rect(x0, 3, x0 + 3, 7)
+    ic.hline(7, 24, 8)
+    ic.rect(9, 8, 22, 29)                               # the tower
+    ic.fill(15, 13, 16, 17)                             # a window
+    ic.fill(13, 23, 18, 29)                             # the door, arched
+    ic.hline(14, 17, 22)
+    ic.hline(2, 29, 29)                                 # the ground
+    return ic
+
+
+def facets():
+    # Facets: a cut gem -- its table, its crown's facets, its point
+    ic = Icon()
+    ic.line(9, 6, 22, 6)                # the table (the flat top)
+    ic.line(9, 6, 3, 13)                # the crown's sides
+    ic.line(22, 6, 28, 13)
+    ic.line(3, 13, 28, 13)              # the girdle
+    ic.line(3, 13, 15, 28)              # the pavilion, to the point
+    ic.line(28, 13, 15, 28)
+    ic.line(9, 6, 12, 13)               # facets
+    ic.line(15, 6, 12, 13)
+    ic.line(15, 6, 19, 13)
+    ic.line(22, 6, 19, 13)
+    ic.line(12, 13, 15, 28)
+    ic.line(19, 13, 15, 28)
+    for y in range(7, 13):              # the left facet shaded
+        for x in range(4, 12):
+            if (x + y) % 2 == 0 and x >= 9 - (y - 6) * 6 // 7 and x <= 9 + (y - 6) * 3 // 7:
+                ic.set(x, y)
+    return ic
+
+
+def bricks():
+    # Bricks: a wall, a ball, a paddle
+    ic = Icon()
+    ic.rect(1, 1, 30, 30)
+    for row in range(3):
+        y = 4 + row * 4
+        off = 0 if row % 2 == 0 else 4
+        for x in range(3 - off, 29, 8):
+            x0, x1 = max(x, 3), min(x + 6, 28)
+            if x1 > x0 and not (row == 2 and x0 > 18):
+                ic.fill(x0, y, x1, y + 2)
+    ic.disc(20, 19, 1.6)                # the ball
+    ic.fill(9, 26, 20, 27)              # the paddle
+    return ic
+
+
+def paint():
+    # Scribble, the paint program: a picture (a hill, a sun) and a brush
+    # across its corner
+    ic = Icon()
+    ic.rect(1, 3, 25, 25)
+    ic.rect(2, 4, 24, 24)
+    for x in range(3, 24):      # the hill
+        y = round(19 - 6 * math.sin((x - 3) / 21 * math.pi))
+        ic.vline(x, y, 23)
+    ic.disc(19, 9, 2.6)         # the sun
+    # the brush: its handle down to its tip, at the bottom right
+    for i in range(11):
+        x, y = 30 - i, 15 + i
+        ic.set(x, y)
+        ic.set(x - 1, y)
+        ic.set(x, y + 1)
+    ic.fill(17, 26, 20, 29)     # the bristles
+    ic.set(16, 30)
+    ic.set(17, 30)
+    ic.set(16, 31)
+    return ic
+
+
+# ---- the games' icons, from their own art (userland/nugapp's headers) ----
+
+NUG = os.path.join(HERE, "..", "userland", "nugapp")
+
+
+def c_numbers(path, name):
+    """the numbers in the C array called name, in order"""
+    import re
+    src = open(os.path.join(NUG, path)).read()
+    i = src.index(name + "[")
+    body = src[src.index("{", i):src.index("};", i)]
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)	# (not a comment's numbers)
+    return [int(v, 0) for v in re.findall(r"0x[0-9a-fA-F]+|\b\d+\b", body)]
+
+
+def c_frame(path, table, frame):
+    """a frame table's row for frame (its comment's name): its numbers"""
+    import re
+    src = open(os.path.join(NUG, path)).read()
+    i = src.index(table + "[")
+    m = re.search(r"\{([^}]*)\},\s*/\* %s \*/" % frame, src[i:])
+    return [int(v) for v in m.group(1).split(",")]
+
+
+DITHER = [lambda x, y: 0, lambda x, y: (x & 1) == 0 and (y & 1) == 0,
+          lambda x, y: (x + y) & 1 == 0, lambda x, y: 1]
+
+
+def actionguy():
+    # Super Action Guy: the guy himself, standing (his tile, twice its size)
+    ic = Icon()
+    t = c_numbers("agart.h", "tiles")
+    k = c_numbers("agart.h", "tix")[260]        # (its place: only the tiles used are kept)
+    for r in range(16):
+        w = t[k * 16 + r]
+        for c in range(16):
+            if w >> (15 - c) & 1:
+                ic.fill(2 * c, 2 * r, 2 * c + 1, 2 * r + 1)
+    return ic
+
+
+def moof():
+    # Legend of Moof: Moof, the famous dog wizard (his picture, twice its size)
+    ic = Icon()
+    names = open(os.path.join(NUG, "moof_art.h")).read()
+    ox, oy, w, h, off = c_frame("moof_art.h", "qa_frame", "MOOF")
+    pix = c_numbers("moof_art.h", "qa_pix")
+    bw, mw = (w + 3) // 4, (w + 7) // 8
+    x0, y0 = (32 - 2 * w) // 2, (32 - 2 * h) // 2
+    for y in range(h):
+        for x in range(w):
+            m = pix[off + h * bw + y * mw + x // 8] >> (7 - x % 8) & 1
+            sh = pix[off + y * bw + x // 4] >> (2 * (3 - x % 4)) & 3
+            if not m:
+                continue
+            for dy in (0, 1):
+                for dx in (0, 1):
+                    X, Y = x0 + 2 * x + dx, y0 + 2 * y + dy
+                    ic.set(X, Y, 1 if DITHER[sh](X, Y) else 0)
+    return ic
+
+
+def borrowcar():
+    # Great Borrow Car 6: the police car (on loan), from above, at an angle
+    # -- the first game's (a CC0 car sheet's), kept here as its pixels: the
+    # game now is the city's, whose art isn't in the tree
+    ic = Icon()
+    rows = (
+        "...................###..........",
+        "................#######.........",
+        "...............#########........",
+        "..............###.#..####.......",
+        ".............###..##..####......",
+        "..............#.#..##..####.....",
+        ".............#.###..##..####....",
+        "............#.#####..##..####...",
+        "...........#.##.####..##..####..",
+        "..........#.#....####..##..###..",
+        ".........#.#......####..##.###..",
+        "........#.#..##....####..####...",
+        ".....###.##..###....####...##...",
+        "....###.##....##.....####.###...",
+        "...###..#.......##....##.###....",
+        "...##..###......###..##.###.....",
+        "...####.###......##..#.#.#......",
+        "..######.###........#.#.........",
+        "..#######.###......#.#..........",
+        "..########.###...##.#...........",
+        "...########.###.##.#............",
+        "....########.####.#.............",
+        ".....########.#..#..............",
+        "......########..##..............",
+        ".......#######.###..............",
+        "........#########...............",
+        ".........#######................",
+        "..........###...................")
+    for y, r in enumerate(rows):
+        for x, c in enumerate(r):
+            if c == "#":
+                ic.set(x, y + 2)
+    return ic
+
+
+def timeguy():
+    # Time Guy 3D: down a corridor (its walls in perspective), the pistol
+    ic = Icon()
+    ic.rect(0, 2, 31, 29)                       # the view
+    ic.rect(11, 10, 20, 19)                     # the corridor's far end
+    ic.line(0, 2, 11, 10); ic.line(31, 2, 20, 10)
+    ic.line(0, 29, 11, 19); ic.line(31, 29, 20, 19)
+    for y in range(20, 29):                     # the floor: gray
+        for x in range(1, 31):
+            if (x + y) & 1 and x >= 11 - (y - 19) * 11 // 10 and x <= 20 + (y - 19) * 11 // 10:
+                ic.set(x, y)
+    ic.fill(12, 17, 19, 28, 0)                  # (the pistol's ground: white round it)
+    ic.fill(15, 18, 16, 23)                     # the pistol: its barrel, its sight
+    ic.set(15, 17, 0)
+    ic.fill(13, 23, 18, 28)                     # its body and grip
+    ic.fill(14, 25, 17, 26, 0)                  # (a glint on it)
+    ic.hline(13, 18, 25)
+    return ic
+
+
+def doom():
+    # DOOM (its launcher): the word, white on black, dripping -- the user's
+    # pixel art (2026-12-10), cell for cell: a black band, the letters in it
+    ic = Icon()
+    ic.fill(0, 7, 31, 23)
+    word = [                                    # (columns 3..28, rows 10..20)
+        "#####.#####.#####.###..###",
+        "##.##.##.##.##.##.########",
+        "##.##.##.##.##.##.########",
+        "##.##.##.##.##.##.##.##.##",
+        "##.##.##.##.##.##.##.##.##",
+        "##.##.##.##.##.##.##.##.##",
+        "####..#####.#####.##.##.##",
+        "###...####..####..##.##.##",
+        "##.....##....##...#..##.##",
+        "#.....................#.##",
+        "#.......................##",
+    ]
+    for r, row in enumerate(word):
+        for c, ch in enumerate(row):
+            if ch == "#":
+                ic.set(3 + c, 10 + r, 0)
+    return ic
+
+
+def gbemu():
+    # GB Emu: a handheld, upright -- its screen (a hill, the sun), the pad,
+    # A and B on a slant, select and start, the speaker's slots, its
+    # bottom right corner rounded off
+    ic = Icon()
+    ic.hline(6, 25, 0)
+    ic.vline(6, 0, 31)
+    ic.vline(25, 0, 25)
+    for x, y in ((24, 26), (23, 27), (22, 28), (21, 29), (20, 30)):
+        ic.set(x, y)
+    ic.hline(6, 19, 31)
+    inside = [                  # (x 7..24: the screen, its bezel, the controls)
+        "..................",   # 1
+        ".################.",   # 2
+        ".##............##.",   # 3
+        ".##........##..##.",   # 4  (the sun)
+        ".##.......####.##.",   # 5
+        ".##........##..##.",   # 6
+        ".##............##.",   # 7
+        ".##....#.......##.",   # 8  (a hill)
+        ".##...###......##.",   # 9
+        ".##..#####.....##.",   # 10
+        ".##.#######....##.",   # 11
+        ".################.",   # 12
+        ".################.",   # 13
+        "..................",   # 14
+        "..................",   # 15
+        "..................",   # 16
+        "...##........##...",   # 17 (the pad; A)
+        "...##.......####..",   # 18
+        ".######.....####..",   # 19
+        ".######..##..##...",   # 20 (B)
+        "...##...####......",   # 21
+        "...##...####......",   # 22
+        ".........##.......",   # 23
+        "..................",   # 24
+        "..................",   # 25
+        "....##..##........",   # 26 (select, start)
+        "..........#..#....",   # 27 (the speaker)
+        ".........#..#.....",   # 28
+        "........#..#......",   # 29
+    ]
+    for j, row in enumerate(inside):
+        for i, c in enumerate(row):
+            if c == '#':
+                ic.set(7 + i, 1 + j)
+    return ic
+
+
 def folder():
     # as the file manager draws a folder (nxfiles.c, make_icons): Lisa
     # style, a plain body, a rounded tab on its top edge
@@ -307,7 +682,7 @@ def generic():
 
 
 def read_png(path):
-    """a 32x32 PNG as an Icon: anything darker than mid-grey is black"""
+    """a 32x32 PNG as an Icon: anything darker than mid-gray is black"""
     d = open(path, 'rb').read()
     assert d[:8] == b'\x89PNG\r\n\x1a\n', path
     i, idat, plte = 8, b'', None
@@ -389,21 +764,28 @@ ICONS = [
     ("CALCULATOR", calculator), ("LANDMINE", landmine), ("DOUBLES", doubles),
     ("FLOPPYSAVER", floppysaver), ("FOLDER", folder), ("NETWORK", network),
     ("SETTINGS", settings), ("ABOUT", generic), ("NUGGETINSTALL", nuggetinstall),
-    ("WALLPAPER", wallpaper),
+    ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
+    ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
+    ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
+    ("DOOM", doom), ("GBEMU", gbemu),
 ]
 
 
 # the file manager's names for the programs (its Apps folder, /bin), lower
 # case: their icons
 NAMES = [
-    ("terminal", "TERMINAL"), ("nxterm", "TERMINAL"), ("frogsurf", "FROGSURF"),
+    ("terminal", "TERMINAL"), ("nugterm", "TERMINAL"), ("nxterm", "TERMINAL"), ("frogsurf", "FROGSURF"),
     ("nugedit", "NUGEDIT"), ("nugmon", "NUGMON"), ("eyes", "EYES"),
     ("xeyes", "EYES"), ("calculator", "CALCULATOR"), ("nxcalc", "CALCULATOR"),
     ("landmine", "LANDMINE"), ("nxmine", "LANDMINE"), ("doubles", "DOUBLES"),
     ("nxdoubles", "DOUBLES"), ("floppysaver", "FLOPPYSAVER"),
     ("network", "NETWORK"), ("settings", "SETTINGS"), ("about", "ABOUT"),
     ("nuginstall", "NUGGETINSTALL"), ("nuggetinstall", "NUGGETINSTALL"),
-    ("wallpaper", "WALLPAPER"),
+    ("wallpaper", "WALLPAPER"), ("scribble", "PAINT"), ("solitaire", "SOLITAIRE"), ("bricks", "BRICKS"), ("facets", "FACETS"), ("lisaquest", "LISAQUEST"), ("bubbles", "BUBBLES"),
+    ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
+    ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
+    ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
+    ("gb emu", "GBEMU"),
 ]
 
 

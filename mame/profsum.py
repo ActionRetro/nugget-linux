@@ -1,4 +1,4 @@
-"""Summarise a /proc/pcprof dump (lines "pid comm u|k pc offset sysno").
+"""Summarize a /proc/pcprof dump (lines "pid comm u|k pc offset sysno").
   profsum.py FILE [N]
 Kernel PCs are named from System.map-set, user offsets from <comm>.syms
 (nm -n of the program's .gdb) when there is one."""

@@ -1,6 +1,6 @@
 #!/bin/sh
-# eth-up: bring up Ethernet (eth0: the Asante EN/SC on the SCSI port) with a
-# fixed address, a default route and a name server.
+# eth-up: bring up Ethernet (eth0: the Asante EN/SC or DaynaPORT on the SCSI
+# port) with a fixed address, a default route and a name server.
 #
 #   eth-up ADDRESS [ROUTER] [DNS] [NETMASK]
 #
@@ -19,7 +19,7 @@ dns=${3:-$gw}
 mask=${4:-255.255.255.0}
 
 ifconfig lo 127.0.0.1 up
-ifconfig eth0 "$addr" netmask "$mask" up || { echo "eth-up: no eth0 (is the EN/SC on and connected?)"; exit 1; }
+ifconfig eth0 "$addr" netmask "$mask" up || { echo "eth-up: no eth0 (is the SCSI Ethernet adapter on and connected?)"; exit 1; }
 route del default 2>/dev/null
 route add default gw "$gw"
 echo "nameserver $dns" > /tmp/resolv.conf

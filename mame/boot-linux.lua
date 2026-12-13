@@ -1,5 +1,5 @@
 -- MAME autoboot script: stand in for a Mac-side loader.
--- Lets the Plus ROM initialise the machine, then copies a raw kernel image
+-- Lets the Plus ROM initialize the machine, then copies a raw kernel image
 -- into RAM at 0x1000 (CONFIG_KERNELBASE) and jumps to it with interrupts masked.
 --
 -- Environment: MACPLUS_IMAGE (path to image.bin), MACPLUS_BOOT_AT (seconds)

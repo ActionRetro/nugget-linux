@@ -1,0 +1,15 @@
+LisaQuest's pictures (userland/nugapp/lisaquest_art.h, made from these by
+userland/nugapp/mkquestart.py):
+
+- tileset_1bit.png: "Tileset 1bit Color" by Clint Bellanger, CC-BY 3.0
+  (https://creativecommons.org/licenses/by/3.0/), from OpenGameArt:
+  https://opengameart.org/content/tileset-1bit-color
+  (the floors, walls, doors, stairs and the chest; squashed to the Lisa's
+  tall pixels)
+
+- doomsphere/: from the Doomsphere 32x32 character set, CC0 1.0
+  (doomsphere/LICENSE.txt): the hero and the monsters, each its first
+  frame (squashed to the Lisa's tall pixels)
+
+The potion, scroll, weapon, armor and the Golden Twiggy are LisaQuest's
+own, drawn in lisaquest.c.

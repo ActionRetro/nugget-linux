@@ -5,6 +5,8 @@
  * character). The desktop's server reads its keys from the terminal it was
  * started from.
  *   typekey TEXT [DELAY]      (DELAY: seconds first, 0 by default)
+ * TYPEKEY_PIPE set: each character written to stdout instead (a pipe to
+ * the desktop: typekey ... | nugdesk), for when TIOCSTI can't reach it.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,7 +30,9 @@ int main(int argc, char **argv)
 		sleep(atoi(argv[2]));
 	for (s = argv[1]; *s; s++) {
 		scr[63] ^= 0xff;			/* the mark */
-		if (ioctl(0, TIOCSTI, s) < 0)
+		if (getenv("TYPEKEY_PIPE"))
+			write(1, s, 1);
+		else if (ioctl(0, TIOCSTI, s) < 0)
 			perror("TIOCSTI");
 		sleep(2);
 	}

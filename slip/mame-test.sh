@@ -2,7 +2,7 @@
 # Boot image.bin in MAME with the printer port wired to the SLIP gateway (Docker)
 # and the modem port to serial-bridge.py, which types the commands given.
 #   slip/mame-test.sh SECONDS 'net-up 9600' 'ping -c 3 10.0.2.2' ...
-# Build image.bin first (./make-floppy.sh mame does).
+# Build image.bin first (./make-floppy.sh shell does).
 set -e
 cd "$(dirname "$0")/.."
 SECS=$1; shift

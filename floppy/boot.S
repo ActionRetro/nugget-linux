@@ -19,9 +19,9 @@ payload_off:
 payload_len:
 	.long	0			| patched: payload length
 1:
-	| Everything is laid out for 4 MB (stage 2 alone sits at 3.75 MB).
+	| Everything is laid out for MIN_MEMTOP (4 MB).
 	| With less, say so on screen and stop (no System, so no alerts).
-	cmpi.l	#0x400000,0x108		| MemTop
+	cmpi.l	#MIN_MEMTOP,0x108	| MemTop
 	bhs.s	2f
 	movea.l	0x824,%a1		| ScrnBase
 	adda.w	#(240*64 + (64 - MSG_BYTES) / 2),%a1
@@ -38,7 +38,7 @@ payload_len:
 retry:
 	lea	pb(%pc),%a0
 	move.w	0x210,22(%a0)		| ioVRefNum = BootDrive
-	move.w	#-5,24(%a0)		| ioRefNum = .Sony
+	move.w	0xB34,24(%a0)		| ioRefNum = BtDskRfn (.Sony, or SCSI)
 	move.l	#STAGE2_ADDR,32(%a0)	| ioBuffer
 	move.l	#STAGE2_SIZE,36(%a0)	| ioReqCount
 	move.w	#1,44(%a0)		| ioPosMode = fsFromStart
@@ -54,6 +54,7 @@ ok:
 	move.l	payload_off(%pc),S2_INFO_OFF(%a1)
 	move.l	payload_len(%pc),S2_INFO_LEN(%a1)
 	move.w	0x210,S2_INFO_DRIVE(%a1)
+	move.w	0xB34,S2_INFO_REFNUM(%a1)
 	jmp	S2_ENTRY(%a1)
 
 | Read failed: invert the top of the screen, show the .Sony error code

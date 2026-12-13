@@ -8,14 +8,18 @@ CROSS=m68k-macplus-uclinux-uclibc-
 U=/userland
 W=/home/build/work
 SFX=${NET:+-net}
-FRAGS="$U/busybox-nommu-base.config $U/macplus.frag${NET:+ $U/macplus-net.frag}"
+FRAGS="$U/busybox-nommu-base.config $U/macplus.frag"
+if [ -n "$NET" ]; then FRAGS="$FRAGS $U/macplus-net.frag"; else FRAGS="$FRAGS $U/macplus-single.frag"; fi
 mkdir -p ~/src
 [ -f ~/src/busybox-$BB_VER.tar.bz2 ] || wget -q -O ~/src/busybox-$BB_VER.tar.bz2 https://busybox.net/downloads/busybox-$BB_VER.tar.bz2
 rm -rf $W/busybox$SFX && mkdir -p $W/busybox$SFX && cd $W/busybox$SFX
 tar xf ~/src/busybox-$BB_VER.tar.bz2 && cd busybox-$BB_VER
 # ls: no lstat a name when listing names (the type from readdir does), and
-# its colours without printf -- most of the wait before ls printed (see it)
+# its colors without printf -- most of the wait before ls printed (see it)
 patch -s -p1 < $U/busybox-ls.patch
+# mount: its NFS fallback's host lookup (no NFS in our kernels) brought in
+# the resolver -- 8 KB, the single disk's last room (see the patch)
+patch -s -p1 < $U/busybox-mount-nonfs.patch
 /src/linux/scripts/kconfig/merge_config.sh -m -Q -O . $FRAGS >/dev/null
 yes "" | make ARCH=m68k CROSS_COMPILE=$CROSS oldconfig >/dev/null
 make ARCH=m68k CROSS_COMPILE=$CROSS -j$(nproc) busybox_unstripped busybox.links 2>&1 | grep -E "error|Error" || true
@@ -37,7 +41,15 @@ while read -r p; do
   case "$p" in ""|/bin/busybox) continue;; esac
   mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
 done < busybox.links
-ln -sf /bin/busybox $R/sbin/init
+# init: nuginit (nuginit.c: a few KB, where BusyBox's init held ~28 KB for
+# good), which mounts /proc and /tmp, runs /etc/rc, and keeps a shell on
+# tty1 and askfirst on the modem port
+rm -f $R/sbin/init $R/linuxrc
+${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+  -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+  -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/sbin/init $U/nuginit.c
+rm -f $R/sbin/init.gdb
+$FLTHDR -s 2048 $R/sbin/init >/dev/null
 # fetch: C (it was a shell script: 17 s in MAME; see fetch.c), built as BusyBox
 # (libgcc's divide and multiply call each other with 16-bit branches: all
 # in at once, as in desktop/Makefile.nugget), with BusyBox's small C library
@@ -47,6 +59,15 @@ ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
   -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/fetch $U/fetch.c
 rm -f $R/bin/fetch.gdb
 $FLTHDR -s 4096 $R/bin/fetch >/dev/null	# (2 KB of buffers on it)
+# sntp: the time from a time server, for the desktop's Settings (sntp.c):
+# the network set's only
+if [ -n "$NET" ]; then
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/sntp $U/sntp.c
+  rm -f $R/bin/sntp.gdb
+  $FLTHDR -s 4096 $R/bin/sntp >/dev/null
+fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
 ${CROSS}gcc --sysroot=$W/sysroot-bb -Os -m68000 -msep-data -fno-common \
@@ -64,6 +85,27 @@ $FLTHDR -s 2048 $R/bin/fdcopy >/dev/null
 ${CROSS}gcc -Os -m68000 -fno-pic -mno-sep-data -ffreestanding -fno-builtin -nostdlib -Wl,-elf2flt -o $R/bin/evtest $U/evtest.c -lgcc
 rm -f $R/bin/evtest.gdb
 $FLTHDR -s 2048 $R/bin/evtest >/dev/null
+# nugdesk (nugdesk.c, -DMACPLUS): the desktop in one program that draws
+# straight to the screen: Chicago from the ROM, X's 6x13 for the terminal
+# (Microwindows'), the apps' icons and the About logo from desktop/, the
+# pointer the kernel's. On the single disk and the set, as on the Lisa.
+# "desktop" is its other name; /apps, its built-in apps.
+build_nugdesk() {
+  /userland/nugdesk-fonts.sh /tmp
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -DMACPLUS $3 $NUGDESK_CFLAGS -I/tmp -I/desktop -I/src/linux/arch/m68k/include \
+    -Os -m68000 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $1/bin/nugdesk $U/nugdesk.c \
+    $U/str68000.S $U/draw68000.S	# (memcpy... and its fills' and text's rows by hand)
+  mkdir -p /floppy/build && mv -f $1/bin/nugdesk.gdb /floppy/build/nugdesk.gdb	# (its symbols: for profiling)
+  $FLTHDR -s 8192 $1/bin/nugdesk >/dev/null
+  per=$($FLTHDR $1/bin/nugdesk | awk '/Data Start/{ds=strtonum($3)} /BSS End/{be=strtonum($3)} /Stack Size/{st=strtonum($3)} END{print be-ds+st}')
+  [ "$per" -le 31744 ] || echo "WARNING: nugdesk needs a 64 KB block per process now ($per bytes): a shell may not start beside it" >&2
+  ln -sf nugdesk $1/bin/desktop
+  rm -rf $1/apps && mkdir -p $1/apps
+  for a in $2; do ln -sf /bin/nugdesk "$1/apps/$a"; done
+}
+if [ -z "$NET" ]; then build_nugdesk $R "Eyes NugMon NuggetInstall NugTerm" -DSINGLE; fi
 # TOOLS=1: test programs from userland/tools too (not for the real disks)
 if [ -n "$TOOLS" ]; then
   for t in $U/tools/*.c; do
@@ -87,15 +129,12 @@ fi
 # /etc/banner: clear the console, then the Nugget Linux banner (asciilogo.txt
 # in the project root, which the build mounts at /out) and a blank line.
 { printf '\033[H\033[2J'; awk '{ sub(/[ \t]+$/, ""); print }' /out/asciilogo.txt; echo; } > $R/etc/banner
-cat > $R/etc/inittab <<'TAB'
-::sysinit:/bin/dmesg -n 4
-::sysinit:/bin/mount -t proc proc /proc
-::sysinit:/bin/mount -t ramfs tmp /tmp
-::sysinit:/bin/cat /etc/banner
-::sysinit:/bin/echo 'Nugget Linux on the Macintosh Plus. Command = Ctrl, Option = Alt, Command-` = Esc.'
-tty1::respawn:-/bin/sh
-ttyS0::respawn:/bin/askfirst
-TAB
+cat > $R/etc/rc <<'RC'
+cat /etc/banner
+sed -n 1,3p /proc/meminfo
+RC
+echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
+[ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
@@ -110,14 +149,12 @@ if [ -n "$NET" ]; then
   echo net > $R/etc/disk2
   D=$W/rootfs-desktop
   rm -rf $D && cp -a $R $D
-  # the root is held in RAM: the file manager has HFS built in, so the
-  # desktop disk goes without the command-line HFS tools (111 KB)
-  # (floppysaver too: the file manager has it, run as the FloppySaver app)
-  for t in hfsutil hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver; do
-    rm -f $D/bin/$t
-  done
+  # nugdesk, the Lisa's desktop too (Nano-X's no longer: 2026-12-04): it
+  # keeps the command-line HFS tools (Floppy Saver is floppysaver's work).
+  # The apps and games (the SDK's) are on a floppy of their own, as the
+  # Lisa's are on its ProFile (make-floppy.sh: nugget-68k-apps.dsk)
   echo desktop > $D/etc/disk2
-  sed -i "/Command-\` = Esc/a ::sysinit:/bin/echo 'Type desktop to start the desktop; quit it with Quit Desktop in its triangle menu.'" $D/etc/inittab
-  /desktop/build-desktop.sh $D
+  echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $D/etc/rc
+  build_nugdesk $D "Eyes FloppySaver NugEdit NugMon NuggetInstall NugTerm"
   echo "rootfs-desktop: $(du -sk $D | cut -f1) KB"
 fi

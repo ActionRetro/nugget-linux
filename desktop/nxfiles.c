@@ -357,10 +357,10 @@ static void set_fg(GR_COLOR c)
 }
 
 /*
- * The desktop's 50% grey, in a window at an even x,y (x here even too):
+ * The desktop's 50% gray, in a window at an even x,y (x here even too):
  * as few bitmaps as fit a request (Nano-X's are at most 2 KB).
  */
-static void grey(GR_WINDOW_ID wid, int x, int y, int w, int h)
+static void gray(GR_WINDOW_ID wid, int x, int y, int w, int h)
 {
 	static GR_BITMAP pat[6 * 80];
 	int words = (w + 15) / 16, rows, i, j;
@@ -439,7 +439,7 @@ static void draw_icon(GR_WINDOW_ID wid, int x, int y, int icon, int sel)
 	set_fg(BLACK);
 }
 
-/* a label centred at cx, top y: white box (black when selected) */
+/* a label centered at cx, top y: white box (black when selected) */
 static void draw_label(GR_WINDOW_ID wid, int cx, int y, const char *s, int sel)
 {
 	int n = strlen(s), w = text_width(s, n);
@@ -500,7 +500,7 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 		H = 14 + lines * (font_h + 2) + 46;
 	by = H - 30;
 
-	/* NOAUTOMOVE: where asked, centred (else the window manager would
+	/* NOAUTOMOVE: where asked, centered (else the window manager would
 	 * cascade it like a new document window) */
 	wid = GrNewWindowEx(GR_WM_PROPS_APPWINDOW | GR_WM_PROPS_NORESIZE | GR_WM_PROPS_SAVEUNDER |
 			    GR_WM_PROPS_NOMOVE | GR_WM_PROPS_NOAUTOMOVE, (char *)title, GR_ROOT_WINDOW_ID,
@@ -537,7 +537,7 @@ static int alert_t(const char *title, const char *msg, const char *b0, const cha
 					if (i == 0)	/* the default: a heavier box */
 						GrRect(wid, gc, bx[i] - 2, by - 2,
 						       bw + 4, bh + 4);
-					/* (2 down: Chicago's capitals centred, as on the Mac) */
+					/* (2 down: Chicago's capitals centered, as on the Mac) */
 					GrText(wid, gc, bx[i] + (bw - text_width(t, strlen(t))) / 2,
 					       by + (bh - font_h) / 2, (void *)t, strlen(t),
 					       GR_TFASCII | GR_TFTOP);
@@ -885,10 +885,10 @@ static void draw_scrollbar(Win *w)
 		GrLine(w->wid, gc, x + 8 - i, 4 + i, x + 8 + i, 4 + i);
 		GrLine(w->wid, gc, x + 8 - i, w->h - 5 - i, x + 8 + i, w->h - 5 - i);
 	}
-	if (ch > w->h && track > SBW) {	/* scrollable: grey, and the thumb */
+	if (ch > w->h && track > SBW) {	/* scrollable: gray, and the thumb */
 		int ty = SBW + (track - SBW) * w->scroll / (ch - w->h);
 
-		grey(w->wid, x + 1, SBW, SBW - 1, track);
+		gray(w->wid, x + 1, SBW, SBW - 1, track);
 		set_fg(WHITE);
 		GrFillRect(w->wid, gc, x + 1, ty, SBW - 1, SBW);
 		set_fg(BLACK);
@@ -1129,8 +1129,8 @@ static void redraw_desk_icon(GR_WINDOW_ID wid)
 }
 
 /*
- * full: the grey behind it too; else (only the selection's changed) the
- * icon and label alone, which cover what they covered before: the grey
+ * full: the gray behind it too; else (only the selection's changed) the
+ * icon and label alone, which cover what they covered before: the gray
  * first erased the icon, which showed.
  */
 static void desk_icon(GR_WINDOW_ID wid, int full)
@@ -1535,7 +1535,7 @@ static GR_WINDOW_ID sv_wid;
 static int sv_drive, sv_sides = 2, sv_busy, sv_track = -1, sv_have[2], sv_quit;
 static char sv_name[28] = "Untitled", sv_msg[120], sv_how[80];
 
-/* a radio button: a circle, filled in when on (greyed: no such drive) */
+/* a radio button: a circle, filled in when on (grayed: no such drive) */
 static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label, int en)
 {
 	static const GR_BITMAP ring[12] = { 0x0F00, 0x30C0, 0x4020, 0x4020, 0x8010, 0x8010,
@@ -1551,7 +1551,7 @@ static void draw_radio(GR_WINDOW_ID wid, int x, int y, int on, const char *label
 		GrBitmap(wid, gc, x, y + 1, 12, 12, (GR_BITMAP *)dot);
 	GrText(wid, gc, x + 18, y + (14 - font_h) / 2, (void *)label, strlen(label),
 	       GR_TFASCII | GR_TFTOP);
-	if (!en) {			/* greyed: every other dot cleared */
+	if (!en) {			/* grayed: every other dot cleared */
 		static GR_BITMAP thin[14 * 6];
 		int r, k;
 
@@ -2233,7 +2233,7 @@ static void launch(const char *prog, const char *arg, int x, int y, int w, int h
 					shape[r] |= 0x8000 >> c;
 			}
 		}
-		/* a white halo round it (as the arrow has): clear on the grey */
+		/* a white halo round it (as the arrow has): clear on the gray */
 		for (r = 0; r < 16; r++) {
 			GR_BITMAP m = shape[r] | shape[r] << 1 | shape[r] >> 1;
 
@@ -3340,7 +3340,7 @@ static void draw_clock(void)
 }
 
 /*
- * The network icon, left of the clock: an Ethernet socket (solid), grey when
+ * The network icon, left of the clock: an Ethernet socket (solid), gray when
  * nothing's connected (eth0 or sl0 up). Checked every 2 s while idle
  * (tray_check), with the floppies; a click opens Network.
  */
@@ -3428,7 +3428,7 @@ static void draw_mitem(int i, int hot)
 	GrText(menu_wid, gc, 14, y + (MITEM_H - font_h) / 2, m->label,
 	       strlen(m->label), GR_TFASCII | GR_TFTOP);
 	if (!m->enabled) {
-		/* greyed: half its pixels taken back out, through the pattern */
+		/* grayed: half its pixels taken back out, through the pattern */
 		/* (one bitmap for the item, not one a row: MITEM_H requests;
 		 * on the stack: this program's data must stay under 32 KB) */
 		GR_BITMAP pat[MITEM_H * 16];
@@ -3902,7 +3902,7 @@ int main(int argc, char **argv)
 	}
 	{
 		/* (sigaction: uClibc's signal() resets the handler after one,
-		 * and a quit can now be cancelled and asked for again) */
+		 * and a quit can now be canceled and asked for again) */
 		struct sigaction sa;
 
 		memset(&sa, 0, sizeof(sa));

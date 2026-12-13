@@ -27,6 +27,7 @@ __pycache__/
 # build output
 *.dsk
 *.image
+*.hda
 /image.bin
 /image-*.bin
 /floppy/build/
@@ -64,3 +65,28 @@ mame/error.log
 /desktop/frogsurf/
 # local backups
 /backup/
+/lisa/rom/
+/lisa/*.bin
+/lisa/*.dc42
+/lisa/mame/snap/
+/lisa/rom/
+/lisa/build/
+/lisa/mame/nvram/
+/lisa/ref/
+/lisa/mame/cfg/
+/mame-src/
+snow/
+/dist/
+
+# a bought city tileset (Great Borrow Car 6's): never in the repository
+# (the disk images built with it include it)
+/GBC/
+# Game Boy cartridges (the user's): the HD image's ROMs folder, never the repository
+/gbemu/
+# the shareware DOOM1.WAD, for testing the Doom port (never committed)
+/doom-testing/
+# Doom64KB (its repository: WADs made from the shareware DOOM1.WAD), the
+# WADs taken from it, and the Doom image built from them -- never committed
+/doom/Doom64KB/
+/doom/wad/
+/doom/build/

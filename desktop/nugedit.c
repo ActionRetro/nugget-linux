@@ -112,7 +112,7 @@ static void stext(GR_WINDOW_ID wid, int x, int y, const char *s, int n)
 	GrText(wid, gc, x, y, (void *)s, n, GR_TFASCII | GR_TFTOP);
 }
 
-/* a 50% grey (c's dots on the other's: opaque; or c's dots alone) */
+/* a 50% gray (c's dots on the other's: opaque; or c's dots alone) */
 static void checker(GR_WINDOW_ID wid, int x, int y, int w, int h, GR_COLOR c, int opaque)
 {
 	static GR_BITMAP *pat;		/* [512], when first needed */
@@ -839,7 +839,7 @@ static void refresh(void)
 		draw_row(r);
 	if ((k = main_thumb()) != thumb_drawn) {
 		if (k >= 0 && thumb_drawn >= 0) {
-			/* only the thumb moves: grey where it was, it where it is */
+			/* only the thumb moves: gray where it was, it where it is */
 			checker(win, tw + 1, thumb_drawn, SBW - 2, SBW, BLACK, 1);
 			fg(WHITE);
 			GrFillRect(win, gc, tw + 1, k, SBW - 2, SBW);
@@ -2752,7 +2752,7 @@ static void sb_click(GR_EVENT_BUTTON *b)
 		return;
 	} else
 		part = y < thumb_drawn ? -2 : 2;
-	/* arrows, a line; the grey, a window's worth: again while held */
+	/* arrows, a line; the gray, a window's worth: again while held */
 	ev.type = GR_EVENT_TYPE_NONE;
 	for (;;) {
 		scroll_rows(part == -1 || part == 1 ? part : part / 2 * (rows - 1));
@@ -2836,7 +2836,7 @@ static void bg_event(GR_EVENT *ev)
  * no (a C request). The signal ends Nano-X's wait with an empty event.
  */
 static volatile sig_atomic_t close_asked;
-static time_t close_cancelled;
+static time_t close_canceled;
 
 static void on_usr1(int sig)
 {
@@ -2848,11 +2848,11 @@ static void check_close(void)
 	if (!close_asked)
 		return;
 	close_asked = 0;
-	if (time(NULL) - close_cancelled < 4)
+	if (time(NULL) - close_canceled < 4)
 		return;			/* (a repeat of the one just answered) */
 	if (may_close())
 		quit();
-	close_cancelled = time(NULL);
+	close_canceled = time(NULL);
 	ask('C', 0, NULL);		/* kept open: the desktop stays */
 }
 

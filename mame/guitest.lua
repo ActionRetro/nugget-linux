@@ -65,3 +65,24 @@ macplus_keys_sub = emu.add_machine_frame_notifier(function()
 		ki = ki + 1
 	end
 end)
+
+-- MACPLUS_DBG_CMDS="cmd|cmd": debugger commands once it runs (with
+-- MACPLUS_MAME_EXTRA="-debug -debugger none"), and its console's lines
+-- printed as they come ("[dbgcon] ..."): a bp's action can print the
+-- history (e.g. "bp 800000,1,{history 0,40; go}")
+if os.getenv("MACPLUS_DBG_CMDS") then
+	local started, seen = false, 0
+	macplus_dbgcmd_sub = emu.add_machine_frame_notifier(function()
+		local dbg = manager.machine.debugger
+		if not dbg then return end
+		if not started then
+			started = true
+			for c in os.getenv("MACPLUS_DBG_CMDS"):gmatch("[^|]+") do dbg:command(c) end
+		end
+		local log = dbg.consolelog
+		while seen < #log do
+			seen = seen + 1
+			print("[dbgcon] " .. log[seen])
+		end
+	end)
+end
