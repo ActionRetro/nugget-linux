@@ -8537,10 +8537,10 @@ index 000000000..3c5facca4
 +device_initcall(macplus_floppy_init);
 diff --git a/arch/m68k/68000/macplus/ints.c b/arch/m68k/68000/macplus/ints.c
 new file mode 100644
-index 000000000..04910100d
+index 000000000..dd00438ef
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/ints.c
-@@ -0,0 +1,462 @@
+@@ -0,0 +1,513 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus interrupt and exception setup.
@@ -8651,17 +8651,29 @@ index 000000000..04910100d
 +/*
 + * The blank's interrupt, a full-screen game running flat out (after the
 + * mouse's totals above: "NQT1", then macplus_quiet -- set by the game, in
-+ * place; cleared when it lets /dev/fb0 go, macplusfb's): counted, and
++ * place; cleared when /dev/fb0 is let go, macplusfb's): counted, and
 + * back. Through inthandler1 and the VIA's handler -- the sound, the
 + * mouse, the pointer, the waiters woken -- each blank cost some 2 ms of
-+ * 16.6, with nothing of it wanted: no pointer on the screen, no sound,
-+ * the game reading the count in place. The VIA's other interrupts (the
-+ * tick, the keyboard), or any with it: inthandler1, as before -- the
-+ * mouse's steps kept by the SCC's, taken up when it's quiet no more.
-+ * (The VIA's flags 0xEFFBFE, its enables 0xEFFDFE; CA1 0x02.)
++ * 16.6, with nothing of it wanted: no pointer on the screen, the game
++ * reading the count in place. The VIA's other interrupts (the tick, the
++ * keyboard), or any with it: inthandler1, as before.
++ *   1: counted, no more (GB Emu: no mouse; its steps kept by the SCC's,
++ *      taken up when it's quiet no more).
++ *   2: the mouse's steps added to its totals and its button looked at
++ *      here, as mouse.c does (a game reading them in place: Time Guy) --
++ *      three blanks in four; the fourth the whole way (the SCC's latch
++ *      looked at, the rest kept going). Not while a sound plays (its
++ *      buffer's filled each blank), nor on an ADB machine (its mouse
++ *      isn't the SCC's).
++ * (The VIA's flags 0xEFFBFE, its enables 0xEFFDFE, CA1 0x02; port B
++ * 0xEFE1FE, the button bit 3, down 0.)
 + */
 +asmlinkage void macplus_via_l1(void);
-+asm(".text\n"
++asm(".data\n"
++"via_l1_n:\n"
++"	.byte	0\n"
++"	.even\n"
++"	.text\n"
 +"	.globl	macplus_via_l1\n"
 +"macplus_via_l1:\n"
 +"	tstb	macplus_quiet+3\n"
@@ -8672,7 +8684,46 @@ index 000000000..04910100d
 +"	andib	#0x7f,%d0\n"
 +"	cmpib	#0x02,%d0\n"
 +"	jne	8f\n"
-+"	moveb	#0x02,0xEFFBFE\n"
++"	cmpib	#2,macplus_quiet+3\n"
++"	jne	1f\n"
++#ifdef CONFIG_NET
++"	tstl	macplus_snd_playing\n"
++"	jne	8f\n"
++#endif
++#ifdef CONFIG_MACPLUS_MOUSE
++"	tstl	macplus_adb\n"
++"	jne	8f\n"
++"	addqb	#1,via_l1_n\n"
++"	moveb	via_l1_n,%d0\n"
++"	andib	#3,%d0\n"
++"	jeq	8f\n"
++"	oriw	#0x0700,%sr\n"		/* (the SCC's adds to them: the rte's SR after) */
++"	movew	macplus_mouse_dx,%d0\n"
++"	clrw	macplus_mouse_dx\n"
++"	extl	%d0\n"
++"	addl	%d0,macplus_mouse_tot\n"
++"	movew	macplus_mouse_dy,%d0\n"
++"	clrw	macplus_mouse_dy\n"
++"	extl	%d0\n"
++"	addl	%d0,macplus_mouse_tot+4\n"
++"	btst	#3,0xEFE1FE\n"
++"	seq	%d0\n"
++"	andib	#1,%d0\n"		/* (down: 1) */
++"	movel	%d1,%sp@-\n"
++"	movel	macplus_mouse_tot+8,%d1\n"
++"	eorb	%d0,%d1\n"
++"	btst	#0,%d1\n"
++"	jeq	2f\n"			/* (as it was) */
++"	movel	macplus_mouse_tot+8,%d1\n"
++"	addql	#2,%d1\n"
++"	andib	#0xfe,%d1\n"
++"	orb	%d0,%d1\n"
++"	movel	%d1,macplus_mouse_tot+8\n"
++"2:	movel	%sp@+,%d1\n"
++#else
++"	jra	8f\n"
++#endif
++"1:	moveb	#0x02,0xEFFBFE\n"
 +"	addql	#1,macplus_vbls\n"
 +"	movel	%sp@+,%d0\n"
 +"	rte\n"
@@ -10017,10 +10068,10 @@ index 000000000..1c1bc8e76
 +device_initcall(macplus_kbd_init);
 diff --git a/arch/m68k/68000/macplus/mouse.c b/arch/m68k/68000/macplus/mouse.c
 new file mode 100644
-index 000000000..db6e2164d
+index 000000000..3b24338d7
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/mouse.c
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,346 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Macintosh Plus mouse.
@@ -10224,12 +10275,10 @@ index 000000000..db6e2164d
 +	dx += vdx;
 +	dy += vdy;
 +	{				/* (the totals a game reads in place: ints.c) */
-+		static bool tot_down;
-+
 +		macplus_mouse_tot[0] += dx;
 +		macplus_mouse_tot[1] += dy;
-+		if (down != tot_down) {
-+			tot_down = down;
++		if (down != (bool)(macplus_mouse_tot[2] & 1)) {	/* (ints.c's quiet blanks
++								 * keep it too) */
 +			macplus_mouse_tot[2] = ((macplus_mouse_tot[2] + 2) & ~1L) | down;
 +		}
 +	}
@@ -10966,10 +11015,10 @@ index 000000000..5cd2b6c45
 +	rts
 diff --git a/arch/m68k/68000/macplus/sound.c b/arch/m68k/68000/macplus/sound.c
 new file mode 100644
-index 000000000..8697acd99
+index 000000000..5b1e8d7f5
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/sound.c
-@@ -0,0 +1,417 @@
+@@ -0,0 +1,418 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Sound for the Mac Plus (the networking kernels: the single disk has no
@@ -11018,7 +11067,8 @@ index 000000000..8697acd99
 +
 +static struct macplus_note q[QLEN];
 +static int qh, qt;			/* the queue: from qh to qt */
-+static int playing;
++int macplus_snd_playing;		/* (ints.c's quiet blanks: not while it is)*/
++#define playing macplus_snd_playing
 +static int volume = 5;			/* 0 (none) to 7 */
 +/* (each volume's: the hardware's level, PA0-2; and the waves' height, of
 + * 256 -- the hardware's 1 was the quietest there was, too loud for some) */
@@ -14569,10 +14619,10 @@ index 9a5d50d69..d7d0f241e 100644
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
-index 000000000..731543a6a
+index 000000000..1e239c39a
 --- /dev/null
 +++ b/drivers/video/fbdev/macplusfb.c
-@@ -0,0 +1,418 @@
+@@ -0,0 +1,420 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Framebuffer for the Apple Macintosh Plus built-in screen:
@@ -14897,11 +14947,13 @@ index 000000000..731543a6a
 +#ifndef CONFIG_LISA
 +static int macplusfb_release(struct fb_info *info, int user)
 +{
-+	if (user && game_tgid && game_tgid == current->tgid) {
-+		extern unsigned long macplus_quiet;	/* (ints.c: its blanks only counted) */
++	extern unsigned long macplus_quiet;	/* (ints.c: the blanks only counted -- a game
++						 * sets it each frame; one gone leaves none) */
 +
-+		game_tgid = 0;
++	if (user)
 +		macplus_quiet = 0;
++	if (user && game_tgid && game_tgid == current->tgid) {
++		game_tgid = 0;
 +		macplus_game_mode(0);
 +	}
 +	return 0;

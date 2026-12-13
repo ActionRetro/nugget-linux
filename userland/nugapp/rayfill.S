@@ -446,7 +446,23 @@ copy_w:
 	ROW64	2, 0, \spr
 	lea	128(%a0),%a0
 	subq.l	#1,%d2
-1:	move.l	%d2,%d3			/* (an odd row at the end) */
+1:	move.l	%d2,%d3			/* (eight rows a turn, while there are) */
+	lsr.l	#3,%d2
+	subq.l	#1,%d2
+	jmi	4f
+6:	ROW64	0, 0, \spr
+	ROW64	2, 128, \spr
+	ROW64	0, 256, \spr
+	ROW64	2, 384, \spr
+	ROW64	0, 512, \spr
+	ROW64	2, 640, \spr
+	ROW64	0, 768, \spr
+	ROW64	2, 896, \spr
+	lea	1024(%a0),%a0
+	dbra	%d2,6b
+4:	moveq	#7,%d2
+	and.l	%d3,%d2
+	move.l	%d2,%d3			/* (an odd row at the end) */
 	lsr.l	#1,%d2
 	subq.l	#1,%d2
 	jmi	3f
@@ -502,7 +518,23 @@ tex_col64w:
 	ROW64W	2, 0
 	lea	128(%a0),%a0
 	subq.l	#1,%d2
-1:	move.l	%d2,%d3
+1:	move.l	%d2,%d3			/* (eight rows a turn, while there are) */
+	lsr.l	#3,%d2
+	subq.l	#1,%d2
+	jmi	4f
+6:	ROW64W	0, 0
+	ROW64W	2, 128
+	ROW64W	0, 256
+	ROW64W	2, 384
+	ROW64W	0, 512
+	ROW64W	2, 640
+	ROW64W	0, 768
+	ROW64W	2, 896
+	lea	1024(%a0),%a0
+	dbra	%d2,6b
+4:	moveq	#7,%d2
+	and.l	%d3,%d2
+	move.l	%d2,%d3
 	lsr.l	#1,%d2
 	subq.l	#1,%d2
 	jmi	3f
@@ -516,6 +548,76 @@ tex_col64w:
 9:	movem.l	(%sp)+,%d2-%d7/%a2
 	rts
 	.size	tex_col64w, . - tex_col64w
+
+/*
+ * void tex_col64q(unsigned char *p, long n, const unsigned char *t,
+ *                 const unsigned long *nt4, long v, long dv, long ph)
+ * As tex_col64w, four columns at once (p even): a row's byte four times,
+ * nt4 ntw's bytes as longs -- a wall so near that four columns across are
+ * one of its texture's.
+ */
+	.macro	ROW64Q k, dst
+	move.b	0(%a1,%d6.w),%d7	/* (a texel: under 128, times 4 under 512) */
+	add.w	%d7,%d7
+	add.w	%d7,%d7
+	move.l	\k*4(%a2,%d7.w),\dst(%a0)
+	move.l	\k*4+4(%a2,%d7.w),\dst+64(%a0)
+	moveq	#0,%d7
+	add.w	%d1,%d0
+	addx.w	%d5,%d6
+	.endm
+	.globl	tex_col64q
+	.type	tex_col64q, @function
+tex_col64q:
+	movem.l	%d2-%d7/%a2,-(%sp)
+	move.l	32(%sp),%a0		/* p */
+	move.l	36(%sp),%d2		/* n */
+	move.l	40(%sp),%a1		/* t */
+	move.l	44(%sp),%a2		/* nt2 */
+	move.l	48(%sp),%d0		/* v */
+	move.l	%d0,%d6
+	swap	%d6
+	move.l	52(%sp),%d1		/* dv */
+	move.l	%d1,%d5
+	swap	%d5
+	moveq	#0,%d7
+	tst.l	%d2
+	jle	9f
+	tst.l	56(%sp)
+	jeq	1f
+	ROW64Q	2, 0
+	lea	128(%a0),%a0
+	subq.l	#1,%d2
+1:	move.l	%d2,%d3			/* (eight rows a turn, while there are) */
+	lsr.l	#3,%d2
+	subq.l	#1,%d2
+	jmi	4f
+6:	ROW64Q	0, 0
+	ROW64Q	2, 128
+	ROW64Q	0, 256
+	ROW64Q	2, 384
+	ROW64Q	0, 512
+	ROW64Q	2, 640
+	ROW64Q	0, 768
+	ROW64Q	2, 896
+	lea	1024(%a0),%a0
+	dbra	%d2,6b
+4:	moveq	#7,%d2
+	and.l	%d3,%d2
+	move.l	%d2,%d3
+	lsr.l	#1,%d2
+	subq.l	#1,%d2
+	jmi	3f
+2:	ROW64Q	0, 0
+	ROW64Q	2, 128
+	lea	256(%a0),%a0
+	dbra	%d2,2b
+3:	btst	#0,%d3
+	jeq	9f
+	ROW64Q	0, 0
+9:	movem.l	(%sp)+,%d2-%d7/%a2
+	rts
+	.size	tex_col64q, . - tex_col64q
 
 
 /*

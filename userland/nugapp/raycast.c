@@ -33,6 +33,7 @@
  * -- Quit). Q quits.
  */
 #pragma GCC optimize ("O2", "omit-frame-pointer")	/* (the drawing's speed: not the library's -Os) */
+#pragma GCC optimize ("O2")	/* (the apps are built -Os: this one's frames are its C too) */
 #include <string.h>
 #include <stdlib.h>
 #include <fcntl.h>
@@ -274,6 +275,7 @@ static int ww = ZW, wh = ZH;
 static unsigned char ntw[SHADES][68], flat_lv[17][64];
 static unsigned char ntw_l[SHADES][68], ntw_r[SHADES][68];	/* (ntw's left half, its right) */
 static unsigned short ntw2[SHADES][68];	/* (ntw's bytes twice: two columns at once) */
+static unsigned long ntw4[SHADES][68];	/* (four times: four) */
 /*
  * (fast: full screen, while the view turns or steps aside, every other
  * column cast and drawn, each beside itself too -- the walls are most of a
@@ -334,6 +336,8 @@ void clear_rows(unsigned char *p, long rows, long stride, long bytes, long v);
 /* (full screen's: rows 64 apart, at fixed places) */
 void tex_col64(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
 	       long dv, long ph);
+void tex_col64q(unsigned char *p, long n, const unsigned char *t, const unsigned long *nt4, long v,
+		long dv, long ph);
 void tex_col64w(unsigned char *p, long n, const unsigned char *t, const unsigned short *nt2, long v,
 		long dv, long ph);	/* (two columns at once, p even: the view moving) */
 void spr_col64(unsigned char *p, long n, const unsigned char *t, const unsigned char *nt, long v,
@@ -409,6 +413,7 @@ static int make_tables(void)
 
 				ntw[i][l * 4 + y] = pat[k][y] << 4 | pat[k][y];
 				ntw2[i][l * 4 + y] = ntw[i][l * 4 + y] * 0x101;
+				ntw4[i][l * 4 + y] = ntw[i][l * 4 + y] * 0x1010101UL;
 				ntw_l[i][l * 4 + y] = pat[k][y] << 4;
 				ntw_r[i][l * 4 + y] = pat[k][y];
 			}
@@ -691,9 +696,12 @@ static void clear_col(int c, int a, int b, int mid, unsigned char cv, unsigned c
 		q[0] = q[s2] = a < mid ? cv : fv;
 }
 
+#define SAME_COL(a, b)	((a)->tex == (b)->tex && (a)->top == (b)->top && (a)->bot == (b)->bot && \
+			 (a)->shade == (b)->shade)
+
 static void draw_w(long t)
 {
-	int c, lo = rh, hi = 0, g = full ? back : 2, mid = rh / 2;
+	int c, lo = rh, hi = 0, g = full ? back : 2, mid = rh / 2, skip = 0;
 	int gc0 = (w2 - 16) / 2, gn = 16, gtop = (2 * rh - 128 - 2 * KICK) / 2;	/* (the gun's columns, its
 								 * top row: kicked up, too) */
 	unsigned char cv = CEIL ? 0xff : 0, fv = FLOOR ? 0xff : 0;
@@ -737,12 +745,24 @@ static void draw_w(long t)
 			lo = tl;
 		if (bl > hi)
 			hi = bl;
-		if (moving && ((c ^ vxb) & 1) == 0 && c + 1 < cols)	/* (and the next, the same) */
-			tex_col64w(fb2 + row2[tl] + c, bl - tl, L->tex, ntw2[L->shade], L->v > 0 ? L->v : 0,
-				   L->dv, (2 * tl) & 3);
-		else if (moving && ((c ^ vxb) & 1) && c > 0)
-			;			/* (drawn with the one before) */
-		else if (s2 == 64)		/* (full screen) */
+		/* (full screen, from an even byte: the columns after it that show
+		 * the same column of the same texture over the same rows -- a wall
+		 * near enough that its texture's wider than the screen's columns,
+		 * or the view moving, each pair one ray's -- drawn with it, two
+		 * or four at once: a word, a long, where a byte went) */
+		if (skip)
+			skip--;			/* (drawn with the one before) */
+		else if (s2 == 64 && textured && ((c ^ vxb) & 1) == 0 && c + 1 < cols && SAME_COL(L, L + 1)) {
+			if (c + 3 < cols && SAME_COL(L, L + 2) && SAME_COL(L, L + 3)) {
+				tex_col64q(fb2 + row2[tl] + c, bl - tl, L->tex, ntw4[L->shade],
+					   L->v > 0 ? L->v : 0, L->dv, (2 * tl) & 3);
+				skip = 3;
+			} else {
+				tex_col64w(fb2 + row2[tl] + c, bl - tl, L->tex, ntw2[L->shade],
+					   L->v > 0 ? L->v : 0, L->dv, (2 * tl) & 3);
+				skip = 1;
+			}
+		} else if (s2 == 64)		/* (full screen) */
 			tex_col64(fb2 + row2[tl] + c, bl - tl, textured ? L->tex : flat_lv[L->lvl],
 				  ntw[textured ? L->shade : 0], textured && L->v > 0 ? L->v : 0,
 				  textured ? L->dv : 0, (2 * tl) & 3);
@@ -2734,6 +2754,8 @@ int main(void)
 					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
 						return 0;	/* (Command-Q: Q alone's a step aside) */
 					if (k == KEY_ESC) {	/* (the menu: Resume, Save, Load, Options, Quit) */
+						if (vblp && vblp[7] == 0x4E515431)
+							vblp[8] = 0;	/* (the menu: as ever) */
 						if (!menu(1))
 							return 0;
 						{	/* (the mouse's moves meanwhile: not turned on) */
@@ -2843,11 +2865,40 @@ int main(void)
 			la = ang;
 			sideways = 0;
 		}
+		{			/* (the screen and the keys ours: the kernel's blanks
+					 * quiet -- ints.c's, "NQT1" then its flag after the
+					 * mouse's totals: 2, those kept up and no more) */
+			static int noq = -1;
+
+			if (noq < 0)
+				noq = access("/tmp/raynoquiet", F_OK) == 0;	/* (a test's) */
+			if (vblp && vblp[7] == 0x4E515431)
+				vblp[8] = full && (grabbed || demo) && !noq ? 2 : 0;
+		}
 		cast();
 		draw(t);
 		sprites(t);
 		draw_gun(t);
 		frames++;
+		if (demo) {		/* (a test's: the frames so far, every 10 s, out the
+					 * modem port) */
+			static long tot, at;
+
+			tot++;
+			if (t - at >= 10000) {
+				char b[48], *q = b;
+				int fd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY);
+
+				q = num(strcpy(q, "tgframes ") + 9, tot);
+				q = num(strcpy(q, " ms ") + 4, t);
+				*q++ = '\n';
+				if (fd >= 0) {
+					write(fd, b, q - b);
+					close(fd);
+				}
+				at = t;
+			}
+		}
 		if (t - fps_t >= 1000) {
 			fps = frames * 1000 / (t - fps_t);
 			frames = 0;
