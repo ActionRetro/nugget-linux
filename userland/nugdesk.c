@@ -378,6 +378,67 @@ static int r_in(struct rect r, int x, int y)
 /* the desktop's pattern, lined up with the screen: the Mac's 50% gray,
  * unless Wallpaper's changed it */
 static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+#if defined(MACPLUS) && defined(FINDER)
+/*
+ * Or a picture (Wallpaper's): a MacPaint document from the disk's Wallpapers
+ * folder, the screen's size -- its top left on the screen's, under the
+ * menu bar its top rows. NULL: the pattern.
+ */
+#define WALLPICS 1
+#define PIC_BYTES	(STRIDE * SH)
+#define PIC_NAME(p)	((char *)(p) + PIC_BYTES)	/* (its name after it: 32 bytes) */
+static u8 *desk_pic;
+#define desk_pic_name	(desk_pic ? PIC_NAME(desk_pic) : "")
+
+/*
+ * The pictures' words, in one string, each after the last's NUL: a string's
+ * address costs a slot in the data (-msep-data's table), and the desktop's
+ * data is at its 32 KB block's limit -- one slot, not twenty.
+ */
+enum { T_WPDESK, T_WALLS, T_WPSEL, T_CANT, T_CHOOSE, T_SET, T_LOOK, T_NOFOLD, T_NOPICS,
+       T_NOMEM, T_OPEN, T_PNTG, T_USEIT, T_NOW, T_PICEQ, T_PATTERN, T_PICTURE, T_BAYER, T_PC3 };
+
+static const char *wpt(int i)
+{
+	const char *t = "/tmp/.wpdesk\0:Wallpapers:\0/tmp/.wpsel\0Can't read it.\0"
+		"Choose a picture first.\0Desktop picture set.\0Looking...\0No Wallpapers folder.\0"
+		"No pictures in Wallpapers.\0Not enough memory.\0Opening it...\0PNTG\0"
+		"Set Desktop to use it.\0This is the desktop's now.\0picture=\0Pattern\0Picture\0"
+		/* (a 4 by 4 ordered dither's thresholds, the bits in 3: each + 1) */
+		"\1\11\3\13\15\5\17\7\4\14\2\12\20\10\16\6\0\1\2\2\3\2\3\3\4";
+
+	while (i--)
+		t += strlen(t) + 1;
+	return t;
+}
+
+/* the picture's part in r (and the clip): its bytes straight in, the edge
+ * bytes' pixels in r only */
+static void pic_fill(struct rect r)
+{
+	int y, bx0, bx1;
+	u8 m0, m1;
+
+	r = r_and(r, clip);
+	if (r_empty(r))
+		return;
+	bx0 = r.x0 >> 3, bx1 = (r.x1 - 1) >> 3;
+	m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
+	if (bx0 == bx1)
+		m0 &= m1;
+	for (y = r.y0; y < r.y1; y++) {
+		u8 *d = fb + y * stride;
+		const u8 *b = desk_pic + y * STRIDE;
+
+		d[bx0] = (d[bx0] & ~m0) | (b[bx0] & m0);
+		if (bx1 > bx0) {
+			if (bx1 - bx0 > 1)
+				memcpy(d + bx0 + 1, b + bx0 + 1, bx1 - bx0 - 1);
+			d[bx1] = (d[bx1] & ~m1) | (b[bx1] & m1);
+		}
+	}
+}
+#endif
 static const u8 *fill_pat;		/* PAT's, its top left at fill_ox, fill_oy */
 static int fill_ox, fill_oy;
 
@@ -2476,6 +2537,11 @@ static void draw_desktop(void)
 {
 	int i;
 
+#ifdef WALLPICS
+	if (desk_pic)
+		pic_fill(R(0, MBH, SW, SH));
+	else
+#endif
 	fill(0, MBH, SW, SH, DESK);
 	for (i = 0; i < NDICONS; i++)
 		if ((shown(i) || dicons[i].dim) && !r_empty(r_and(clip, dicon_rect(i))))
@@ -4446,15 +4512,21 @@ static void run_in_terminal(const char *what, const char *path, const char *titl
 	new_terminal_cmd(cmd, title);
 }
 
-/* a /proc file, into a buffer of its own */
-static char pbuf[512];
+/* a /proc file, into a buffer of its own (malloc'd, at its first: the
+ * desktop's data and bss are at the limit of a 32 KB block, and a shell
+ * started beside it needs that block size) */
+#define PBUF	512
+static char *pbuf;
 
 static char *slurp(const char *path)
 {
-	int fd = open(path, O_RDONLY), n = 0;
+	static char none[1];
+	int fd, n = 0;
 
-	if (fd >= 0) {
-		n = read(fd, pbuf, sizeof(pbuf) - 1);
+	if (!pbuf && !(pbuf = malloc(PBUF)))
+		return none;
+	if ((fd = open(path, O_RDONLY)) >= 0) {
+		n = read(fd, pbuf, PBUF - 1);
 		close(fd);
 	}
 	pbuf[n > 0 ? n : 0] = 0;
@@ -13445,10 +13517,119 @@ static void close_editors(void (*k)(void)) { k(); }
 static void set_desk_pattern(const u8 *p)
 {
 	memcpy(desk_pat, p, 8);
+#ifdef WALLPICS
+	free(desk_pic);		/* (a pattern chosen: the picture gone) */
+	desk_pic = NULL;
+#endif
 	desk_only = 1;		/* (the windows haven't changed: around them) */
 	repaint(R(0, MBH, SW, SH));
 	desk_only = 0;
 }
+
+#ifdef WALLPICS
+/* the desktop's picture, now: pic (malloc'd, the screen's size and its
+ * name's 32 bytes: the desktop's from now on), called name */
+static void set_desk_picture(u8 *pic, const char *name)
+{
+	if (desk_pic != pic)
+		free(desk_pic);
+	desk_pic = pic;
+	if (name != PIC_NAME(pic)) {
+		strncpy(PIC_NAME(pic), name, 31);
+		PIC_NAME(pic)[31] = 0;
+	}
+	desk_only = 1;
+	repaint(R(0, MBH, SW, SH));
+	desk_only = 0;
+}
+
+/*
+ * A MacPaint document's picture (the Unix file f): its top left, the
+ * screen's size, into pic. Its format: a 512-byte header, then 720 rows of
+ * 72 bytes, each row PackBits'd (n < 128: n + 1 bytes as they are; else the
+ * next byte 257 - n times). 0: not one.
+ */
+static int pntg_read(const char *f, u8 *pic)
+{
+	int fd = open(f, O_RDONLY), y, ok_ = 0;
+	long n;
+	u8 *b, *q, *e, row[72 + 128];
+
+	if (fd < 0)
+		return 0;
+	n = lseek(fd, 0, SEEK_END);
+	b = n > 512 && n < 65536 ? malloc(n) : NULL;
+	if (b && (lseek(fd, 0, SEEK_SET) != 0 || read(fd, b, n) != n)) {
+		free(b);
+		b = NULL;
+	}
+	close(fd);
+	if (!b)
+		return 0;
+	q = b + 512, e = b + n;
+	for (y = 0; y < SH; y++) {
+		int k = 0;
+
+		while (k < 72 && q < e) {
+			int c = *q++;
+
+			if (c < 128) {
+				if (q + c + 1 > e)
+					break;
+				memcpy(row + k, q, c + 1);
+				k += c + 1, q += c + 1;
+			} else if (c > 128) {
+				if (q >= e)
+					break;
+				memset(row + k, *q++, 257 - c);
+				k += 257 - c;
+			}
+		}
+		if (k < 72)
+			break;
+		memcpy(pic + y * STRIDE, row, STRIDE);
+	}
+	ok_ = y == SH;
+	free(b);
+	return ok_;
+}
+
+/* (the desktop's picture, by name, from disk d's Wallpapers folder: on it
+ * when it's read -- the pattern, if it can't be. pic_pend: its room, its
+ * name after it) */
+static u8 *pic_pend;
+
+static void desk_pic_read(const char *a, int d)
+{
+	u8 *pic = pic_pend;
+
+	pic_pend = NULL;
+	if (pic && ok(a) && pntg_read(wpt(T_WPDESK), pic) == 1)
+		set_desk_picture(pic, PIC_NAME(pic));
+	else {
+		free(pic);
+		if (!desk_pic) {
+			desk_only = 1;	/* (the pattern, kept in its place) */
+			repaint(R(0, MBH, SW, SH));
+			desk_only = 0;
+		}
+	}
+	unlink(wpt(T_WPDESK));
+}
+
+static void desk_pic_load(const char *name, int d)
+{
+	char loc[100] = "@0";
+
+	if (pic_pend || !(pic_pend = malloc(PIC_BYTES + 32)))
+		return;
+	strncpy(PIC_NAME(pic_pend), name, 31);
+	PIC_NAME(pic_pend)[31] = 0;
+	loc[1] = '0' + d;
+	cat(loc, sizeof(loc), dicons[2 + d].name, wpt(T_WALLS), name, (char *)0);
+	hfs_ask(desk_pic_read, d, "c", loc, wpt(T_WPDESK));
+}
+#endif
 
 
 static void hex8(const u8 *p, char *h)
@@ -13465,7 +13646,7 @@ static void hex8(const u8 *p, char *h)
 
 
 #ifdef FINDER
-#define PREFS_MAX	1700
+#define PREFS_MAX	1800
 static int atoi_(const char *s);
 static int item_icon(const struct item *it);
 /* the rest of NugPrefs:Desktop: Nugget's and the RAM disk's names */
@@ -13636,6 +13817,10 @@ static int prefs_text(char *b)
 	hex8(desk_pat, h);
 	q = put_str(put_str(q, "pattern="), h);
 	*q++ = '\n';
+#ifdef WALLPICS
+	if (desk_pic)			/* (the picture over it: its name) */
+		q = put_str(put_str(put_str(q, wpt(T_PICEQ)), desk_pic_name), "\n");
+#endif
 	q = put_str(q, "nugterm=");	/* NugTerm's: beep, underline, to the bottom */
 	*q++ = '0' + nt_bell;
 	*q++ = '0' + nt_under;
@@ -13735,9 +13920,29 @@ static void prefs_read(const char *a, int d)
 				break;
 			pat[i] = hi << 4 | lo;
 		}
+#ifdef WALLPICS
+		/* (a picture too: the pattern kept under it, not drawn -- the
+		 * picture's drawn once, when it's read) */
+		if (i == 8 && strstr(b, wpt(T_PICEQ))) {
+			memcpy(desk_pat, pat, 8);
+			i = 0;
+		}
+#endif
 		if (i == 8)
 			set_desk_pattern(pat);
 	}
+#ifdef WALLPICS
+	if ((p = strstr(b, wpt(T_PICEQ)))) {
+		char nm[32];
+
+		p += 8;
+		for (i = 0; i < 31 && p[i] && p[i] != '\n'; i++)
+			nm[i] = p[i];
+		nm[i] = 0;
+		if (i && strcmp(nm, desk_pic_name))
+			desk_pic_load(nm, d);
+	}
+#endif
 	free(b);
 }
 
@@ -14737,11 +14942,41 @@ static const u8 pats[][8] = {
 };
 #define NPAT	(int)(sizeof(pats) / sizeof(pats[0]))
 
+#ifdef WALLPICS
+/*
+ * Or a picture: the disk's Wallpapers folder's MacPaint documents in a list,
+ * the one chosen a third its size beside it.
+ */
+#define WPN	32		/* pictures listed, at most */
+#define WLX	16		/* the list */
+#define WLY	34
+#define WLW	160
+#define WLR	16		/* (a row) */
+#define WLN	9		/* (rows shown) */
+#define WLH	(WLN * WLR + 2)
+#define WSB	13		/* (its scroll strip: more than WLN) */
+#define TH_W	170		/* the picture, a third its size */
+#define TH_H	114
+#define TH_WW	11		/* (its rows' words) */
+#define WTX	(WP_W - 16 - TH_W - 2)
+#define WTY	34
+#endif
+
 struct wallp {
 	int held, sel, paint;
 	u8 pat[8];
 	char msg[96];
 	char drive;			/* (saving: to which floppy) */
+#ifdef WALLPICS
+	int mode;			/* 0 a pattern, 1 a picture */
+	int listed;			/* (the pictures: 1 asked for, 2 listed) */
+	int n, cur, top, want;		/* (cur: the one chosen, -1 none; top: the first
+					 * shown; want: its read's number, the latest's) */
+	char names[WPN][32];
+	u8 *img;			/* cur's picture, once read (img_ok) */
+	int img_ok;
+	u16 thumb[TH_H * TH_WW];	/* (and a third its size, shown) */
+#endif
 };
 
 static struct win *wp_win;
@@ -14780,6 +15015,44 @@ static void wp_pal_part(struct win *w)		/* the swatches */
 	wp_part(w, WSX - 2, WSY - 2, WSX + WSN * (WSW + WSG) + 2, WSY + 2 * (WSW + WSG) + 2);
 }
 
+#ifdef WALLPICS
+static void wp_pics_draw(struct win *w, struct wallp *p)
+{
+	int x0 = w->x, y0 = w->y, i, more = p->n > WLN, lw = WLW - (more ? WSB : 0);
+
+	rect(x0 + WLX, y0 + WLY, WLW, WLH, BLACK);
+	for (i = 0; i < WLN && p->top + i < p->n; i++) {
+		int k = p->top + i, y = y0 + WLY + 1 + i * WLR, on = k == p->cur, n;
+		const char *nm = p->names[k];
+
+		for (n = strlen(nm); n > 1 && text_w(nm, n) > lw - 10; n--)
+			;
+		if (on)
+			fill(x0 + WLX + 1, y, x0 + WLX + lw - (more ? 0 : 1), y + WLR, BLACK);
+		{
+			char l[32];
+
+			memcpy(l, nm, n);
+			l[n] = 0;
+			text(x0 + WLX + 5, y + (WLR - font_h) / 2, l, on ? WHITE : BLACK);
+		}
+	}
+	if (more) {			/* (its scroll strip: up, down) */
+		int sx = x0 + WLX + WLW - WSB, sy = y0 + WLY, r;
+
+		fill(sx, sy, sx + 1, sy + WLH, BLACK);
+		fill(sx, sy + WLH / 2, sx + WSB, sy + WLH / 2 + 1, BLACK);
+		for (r = 0; r < 5; r++) {
+			fill(sx + 6 - r, sy + 4 + r, sx + 7 + r, sy + 5 + r, BLACK);
+			fill(sx + 6 - r, sy + WLH - 5 - r, sx + 7 + r, sy + WLH - 4 - r, BLACK);
+		}
+	}
+	rect(x0 + WTX, y0 + WTY, TH_W + 2, TH_H + 2, BLACK);
+	if (p->img_ok)
+		blit(x0 + WTX + 1, y0 + WTY + 1, TH_W, TH_H, p->thumb, P_COPY);
+}
+#endif
+
 static void wp_draw(struct win *w, struct rect r)
 {
 	struct wallp *p = w->data;
@@ -14787,7 +15060,16 @@ static void wp_draw(struct win *w, struct rect r)
 	static const char *const lab[2] = { "Save", "Set Desktop" };
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+#ifdef WALLPICS
+	radio(x0 + 16, y0 + 8, !p->mode, wpt(T_PATTERN), 1);
+	radio(x0 + 120, y0 + 8, p->mode, wpt(T_PICTURE), 1);
+	if (p->mode) {
+		wp_pics_draw(w, p);
+		goto below;
+	}
+#else
 	text(x0 + 16, y0 + 10, "Pick a pattern, or click in the big one to draw.", BLACK);
+#endif
 	/* the fat bits */
 	rect(x0 + WFX, y0 + WFY, 8 * WC + 1, 8 * WC + 1, BLACK);
 	for (rr = 1; rr < 8; rr++) {
@@ -14819,6 +15101,9 @@ static void wp_draw(struct win *w, struct rect r)
 			rect(x - 2, y - 2, WSW + 4, WSW + 4, BLACK);
 		}
 	}
+#ifdef WALLPICS
+below:
+#endif
 	text(x0 + 16, y0 + WMY, p->msg, BLACK);
 	for (i = 0; i < 2; i++) {
 		int x = x0 + wp_bx(i), y = y0 + WBTN_Y, bw = wp_bw(i);
@@ -14848,7 +15133,9 @@ static void wp_pat_msg(struct wallp *p)
 }
 
 
-/* Save: on a Mac disk, as NugPrefs:Desktop (made, if it isn't there) */
+#ifndef WALLPICS
+/* Save: on a Mac disk, as NugPrefs:Desktop (made, if it isn't there) --
+ * (the Plus set's: with the rest it keeps, prefs_save, wp_apply's) */
 static void wp_saved(const char *a, int d)
 {
 	char m[96];
@@ -14904,6 +15191,238 @@ static void wp_save(struct wallp *p)
 	strcat(loc, ":Desktop");
 	hfs_ask(NULL, d, "x", loc, NULL);
 	hfs_ask(wp_saved, d, "c", "/tmp/.wallpaper", loc);
+}
+#endif
+
+#ifdef WALLPICS
+static void wp_list_part(struct win *w) { wp_part(w, WLX, WLY, WLX + WLW, WLY + WLH); }
+static void wp_th_part(struct win *w) { wp_part(w, WTX, WTY, WTX + TH_W + 2, WTY + TH_H + 2); }
+
+/* (a third its size: each 3 by 3's black pixels, 0 to 9, through a 4 by 4
+ * ordered dither -- 8 across at a time, 3 bytes of each row) */
+static void wp_thumb(struct wallp *p)
+{
+	const u8 *bayer = (const u8 *)wpt(T_BAYER), *pc3 = (const u8 *)wpt(T_PC3);	/* (each + 1) */
+	int x, y, g, j;
+
+	memset(p->thumb, 0, sizeof(p->thumb));
+	for (y = 0; y < TH_H; y++) {
+		const u8 *r0 = p->img + 3 * y * STRIDE, *r1 = r0 + STRIDE, *r2 = r1 + STRIDE;
+		const u8 *bz = bayer + 4 * (y & 3);	/* (+ 1: 18 more, the test's) */
+
+		for (g = 0; 8 * g < TH_W; g++) {
+			unsigned long a = (unsigned long)r0[3 * g] << 16 | r0[3 * g + 1] << 8 | r0[3 * g + 2],
+				      b = (unsigned long)r1[3 * g] << 16 | r1[3 * g + 1] << 8 | r1[3 * g + 2],
+				      c = (unsigned long)r2[3 * g] << 16 | r2[3 * g + 1] << 8 | r2[3 * g + 2];
+
+			for (j = 0; j < 8 && 8 * g + j < TH_W; j++) {
+				int sh = 21 - 3 * j, k = pc3[a >> sh & 7] + pc3[b >> sh & 7] + pc3[c >> sh & 7] - 3;
+
+				x = 8 * g + j;
+				if (32 * k > 18 * bz[x & 3] - 9)
+					p->thumb[y * TH_WW + (x >> 4)] |= 0x8000 >> (x & 15);
+			}
+		}
+	}
+}
+
+/* (the chosen one's read: its picture, shown a third its size) */
+static void wp_pic_read(const char *a, int ctx)
+{
+	struct wallp *p;
+
+	if (!wp_win)
+		return;
+	p = wp_win->data;
+	if (ctx != p->want)		/* (another's been asked for since) */
+		return;
+	if (!p->img)
+		p->img = malloc(PIC_BYTES + 4);	/* (+4: the thumb's last bytes read past) */
+	if (ok(a) && p->img && pntg_read(wpt(T_WPSEL), p->img)) {
+		p->img_ok = 1;
+		wp_thumb(p);
+		if (p->mode)
+			strcpy(p->msg, desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
+			       wpt(T_NOW) : wpt(T_USEIT));
+	} else if (p->mode)
+		strcpy(p->msg, p->img ? wpt(T_CANT) : wpt(T_NOMEM));
+	unlink(wpt(T_WPSEL));
+	wp_th_part(wp_win);
+	wp_msg_part(wp_win);
+}
+
+static void wp_choose(struct win *w, int k)
+{
+	struct wallp *p = w->data;
+	char loc[100];
+
+	if (k == p->cur && p->img_ok)
+		return;
+	p->cur = k;
+	p->img_ok = 0;
+	if (k < p->top)
+		p->top = k;
+	if (k >= p->top + WLN)
+		p->top = k - WLN + 1;
+	pf_at(loc);
+	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), p->names[k], (char *)0);
+	hfs_ask(wp_pic_read, ++p->want, "c", loc, wpt(T_WPSEL));
+	strcpy(p->msg, wpt(T_OPEN));
+	wp_list_part(w);
+	wp_th_part(w);
+	wp_msg_part(w);
+}
+
+/* (the Wallpapers folder's: each a MacPaint document's name) */
+static void wp_listed(const char *a, int ctx)
+{
+	struct wallp *p;
+	char t[8];
+	int i, c = 0;
+
+	if (!wp_win)
+		return;
+	p = wp_win->data;
+	if (a[0] == 'e') {
+		if (p->n < WPN && !strcmp(field(a, 2, t, sizeof(t)), wpt(T_PNTG)))
+			field(a, 5, p->names[p->n++], 32);
+		return;
+	}
+	p->listed = 2;
+	if (!p->n) {
+		if (p->mode)
+			wp_msg(wpt(T_NOPICS));
+		wp_list_part(wp_win);
+		return;
+	}
+	for (i = 0; i < p->n; i++)
+		if (!strcmp(p->names[i], desk_pic_name))
+			c = i;
+	wp_choose(wp_win, c);
+}
+
+static void wp_list(struct win *w)
+{
+	struct wallp *p = w->data;
+	char loc[100];
+
+	if (dicons[pf_vol].state != VS_HFS) {
+		p->listed = 2;
+		strcpy(p->msg, wpt(T_NOFOLD));
+		return;
+	}
+	pf_at(loc);
+	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), (char *)0);
+	loc[strlen(loc) - 1] = 0;	/* (the folder: no colon after) */
+	p->listed = 1;
+	p->n = 0;
+	strcpy(p->msg, wpt(T_LOOK));
+	hfs_ask(wp_listed, 0, "l", loc, NULL);
+}
+
+/* Pattern, or Picture: the window's middle drawn again */
+static void wp_mode(struct win *w, int m)
+{
+	struct wallp *p = w->data;
+
+	if (p->mode == m)
+		return;
+	p->mode = m;
+	if (!m)
+		wp_pat_msg(p);
+	else if (!p->listed)
+		wp_list(w);
+	else
+		strcpy(p->msg, p->listed == 1 ? wpt(T_LOOK) :
+		       !p->n ? wpt(T_NOPICS) :
+		       !p->img_ok ? wpt(T_OPEN) : desk_pic && !strcmp(desk_pic_name, p->names[p->cur]) ?
+		       wpt(T_NOW) : wpt(T_USEIT));
+	wp_part(w, 0, 0, w->w, WBTN_Y - 4);
+}
+
+static void wp_scroll(struct win *w, int d)
+{
+	struct wallp *p = w->data;
+	int t = p->top + d;
+
+	if (t > p->n - WLN)
+		t = p->n - WLN;
+	if (t < 0)
+		t = 0;
+	if (t != p->top) {
+		p->top = t;
+		wp_list_part(w);
+	}
+}
+
+static void wp_pics_click(struct win *w, int x, int y)
+{
+	struct wallp *p = w->data;
+	int i;
+
+	if (x < WLX || x >= WLX + WLW || y < WLY + 1 || y >= WLY + WLH - 1)
+		return;
+	if (p->n > WLN && x >= WLX + WLW - WSB) {
+		wp_scroll(w, y < WLY + WLH / 2 ? -1 : 1);
+		return;
+	}
+	i = p->top + (y - WLY - 1) / WLR;
+	if (i < p->n)
+		wp_choose(w, i);
+}
+#endif
+
+/* Set Desktop (save 0), or Save: the pattern or the picture on the
+ * desktop -- kept, saved */
+#ifndef WALLPICS
+static void wp_save(struct wallp *p);
+#endif
+
+static void wp_apply(struct wallp *p, int save)
+{
+#ifdef WALLPICS
+	if (p->mode) {
+		u8 *c;
+
+		if (!p->img_ok) {
+			wp_msg(p->n ? wpt(T_CHOOSE) : wpt(T_CHOOSE));
+			return;
+		}
+		if (!(c = malloc(PIC_BYTES + 32))) {
+			wp_msg(wpt(T_NOMEM));
+			return;
+		}
+		memcpy(c, p->img, PIC_BYTES);
+		set_desk_picture(c, p->names[p->cur]);
+	} else
+		set_desk_pattern(p->pat);
+	if (save) {		/* (with the rest the desktop keeps: NugPrefs:Desktop) */
+		if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked) {
+			wp_msg("To save it, insert a Mac disk.");
+			return;
+		}
+		prefs_save();
+		{
+			char m[96], n[2] = { '0' + pf_vol - 2, 0 };
+
+			hfs_ask(NULL, 0, "f", n, NULL);	/* (written out now: the Plus is
+							 * often just switched off) */
+
+			m[0] = 0;
+			cat(m, sizeof(m), "Saved on the disk \"", dicons[pf_vol].name, "\".", (char *)0);
+			wp_msg(m);
+		}
+		return;
+	}
+	wp_msg(p->mode ? wpt(T_SET) : "Desktop pattern applied.");
+#else
+	if (save)
+		wp_save(p);
+	else {
+		set_desk_pattern(p->pat);
+		wp_msg("Desktop pattern applied.");
+	}
+#endif
 }
 
 static int wp_fat_at(int x, int y, int *r, int *c)
@@ -14961,6 +15480,23 @@ static void wp_click(struct win *w, int x, int y, int dbl)
 	struct wallp *p = w->data;
 	int r, c, i;
 
+#ifdef WALLPICS
+	if (y >= 8 && y < 22 && x >= 16 && x < 106) {
+		wp_mode(w, 0);
+		return;
+	}
+	if (y >= 8 && y < 22 && x >= 120 && x < 210) {
+		wp_mode(w, 1);
+		return;
+	}
+	if (p->mode) {
+		if ((p->held = wp_btn_at(x, y)) >= 0)
+			wp_btn_part(w, p->held);
+		else
+			wp_pics_click(w, x, y);
+		return;
+	}
+#endif
 	if (wp_fat_at(x, y, &r, &c)) {
 		p->paint = !(p->pat[r] >> (7 - c) & 1);
 		wp_set_bit(w, r, c, p->paint);
@@ -15003,28 +15539,39 @@ static void wp_up(struct win *w, int x, int y)
 	wp_btn_part(w, b);
 	if (wp_btn_at(x - w->x, y - w->y) != b)
 		return;
-	if (b == 1) {
-		set_desk_pattern(p->pat);
-		wp_msg("Desktop pattern applied.");
-	} else
-		wp_save(p);
+	wp_apply(p, b == 0);
 }
 
 static void wp_key(struct win *w, const char *k, int n)
 {
 	struct wallp *p = w->data;
 
+#ifdef WALLPICS
+	if (p->mode && p->n) {		/* (Up, Down -- W, S on the Plus's keyboard: the
+					 * one before, the next) */
+		int d = n == 3 && k[0] == 033 && k[1] == '[' ? (k[2] == 'A' ? -1 : k[2] == 'B' ? 1 : 0) :
+			n == 1 && (k[0] == 'w' || k[0] == 'W') ? -1 : n == 1 && (k[0] == 's' || k[0] == 'S') ? 1 : 0;
+
+		if (d) {
+			if (p->cur + d >= 0 && p->cur + d < p->n)
+				wp_choose(w, p->cur + d);
+			return;
+		}
+	}
+#endif
 	if (n != 1)
 		return;
-	if (k[0] == '\r' || k[0] == '\n') {
-		set_desk_pattern(p->pat);
-		wp_msg("Desktop pattern applied.");
-	} else if (k[0] == 033 || k[0] == 'W' - '@' || k[0] == 'Q' - '@')
+	if (k[0] == '\r' || k[0] == '\n')
+		wp_apply(p, 0);
+	else if (k[0] == 033 || k[0] == 'W' - '@' || k[0] == 'Q' - '@')
 		win_close(w);
 }
 
 static void wp_close(struct win *w)
 {
+#ifdef WALLPICS
+	free(((struct wallp *)w->data)->img);
+#endif
 	free(w->data);
 	wp_win = NULL;
 }
@@ -15061,6 +15608,13 @@ static void wallpaper(void)
 	strcpy(p->msg, "This is the current desktop pattern.");
 	w->data = p;
 	wp_win = w;
+#ifdef WALLPICS
+	p->cur = -1;
+	if (desk_pic) {			/* (a picture on the desktop: the pictures first) */
+		p->mode = 1;
+		wp_list(w);
+	}
+#endif
 	center_new(w);
 	win_add(w);
 }
@@ -19471,10 +20025,12 @@ static void mouse_up(void)
 		dragging = NULL;
 		/* (let go at the screen's left or right edge: that half, if it
 		 * can be resized) */
+#ifdef APPMENUS			/* (maximizing's, the menus': not the single disk's) */
 		if ((mx <= 2 || mx >= SW - 3) && !w->tile && (w->flags & (WF_GROW | WF_OWNGROW))) {
 			tile_half(w, mx <= 2 ? 1 : 2);
 			return;
 		}
+#endif
 		/* its content's left on a byte */
 		drag_x = ((drag_x + 1 + 4) & ~7) - 1;
 		if (drag_x != was.x0 || drag_y != was.y0)

@@ -119,6 +119,12 @@ mk() {	# out.dsk [mkfloppy options]
 # (the user's Game Boy cartridges, if gbemu/ has any: a ROMs folder -- in
 # the hard disks, never the repository; GBROMS: another folder of them)
 ROMS=; ls ${GBROMS:-../gbemu}/*.gb >/dev/null 2>&1 && ROMS="--roms ${GBROMS:-../gbemu}"
+# (the desktop's pictures, from wallpapers/'s images: dithered, as MacPaint
+# documents, in the hard disks' Wallpapers folder -- mkwallpapers.py)
+if ls ../wallpapers 2>/dev/null | grep -qiE "\.(png|jpe?g)$"; then
+  rm -rf build/wallpapers
+  $PY -I mkwallpapers.py ../wallpapers build/wallpapers && ROMS="$ROMS --wallpapers build/wallpapers"
+fi
 if [ $WHAT = shell ]; then
   mk nugget-68k-800k.dsk --stream base,,build/stream-base.bin
   [ ! -f nugget-68k-800k-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }

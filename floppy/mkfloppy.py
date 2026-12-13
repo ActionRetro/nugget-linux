@@ -68,6 +68,7 @@ def dc42(data, name):
 APPS = None        # --apps: a folder of Applications and Games for the volume
 VOLNAME = None     # --volname: the volume's name, if not the file's
 ROMS = None        # --roms: a folder of Game Boy cartridges (.gb) for the volume's ROMs
+WALLS = None       # --wallpapers: a folder of MacPaint pictures for the volume's Wallpapers
 
 
 def add_apps(vol, src):
@@ -108,6 +109,23 @@ def add_roms(vol, src):
     return total
 
 
+def add_walls(vol, src):
+    """src's pictures (MacPaint documents: mkwallpapers.py's) in a folder
+    Wallpapers, for the desktop's Wallpaper window"""
+    f, total = machfs.Folder(), 0
+    for name in sorted(os.listdir(src)):
+        if name.startswith('.'):
+            continue
+        p = machfs.File()
+        p.type, p.creator = b'PNTG', b'MPNT'
+        p.data = open(os.path.join(src, name), 'rb').read()
+        f[name[:31]] = p
+        total += len(p.data)
+    if total:
+        vol['Wallpapers'] = f
+    return total
+
+
 ALT = None                     # (--alt: (file name, its data), in Games:Doom Files too)
 
 
@@ -135,6 +153,8 @@ def hfs(name, data):
         vol['Games']['Doom Files'] = d
     if ROMS:
         add_roms(vol, ROMS)
+    if WALLS:
+        add_walls(vol, WALLS)
     return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
 
 
@@ -197,6 +217,7 @@ def main():
     ap.add_argument('--size', type=int, help='disk size in bytes (a hard disk image); 800K if not given')
     ap.add_argument('--apps', help='a folder with Applications and Games to put on the disk too')
     ap.add_argument('--roms', help='a folder of Game Boy cartridges (.gb) to put in a ROMs folder on it')
+    ap.add_argument('--wallpapers', help='a folder of MacPaint pictures to put in a Wallpapers folder on it')
     ap.add_argument('--volname', help="the volume's name (else Linux)")
     ap.add_argument('--root', help='--size: the root\'s ROMfs, unpacked, after the stream (a kernel '
                     'alone): left on the disk, the kernel reads it (S2_ROOT_OFF)')
@@ -205,8 +226,8 @@ def main():
     ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
                     'mkimage.sh\'s): after a flag block, booted once when that\'s armed')
     a = ap.parse_args()
-    global APPS, VOLNAME, ROMS
-    APPS, VOLNAME, ROMS = a.apps, a.volname, a.roms
+    global APPS, VOLNAME, ROMS, WALLS
+    APPS, VOLNAME, ROMS, WALLS = a.apps, a.volname, a.roms, a.wallpapers
     assert a.out.endswith('.dsk')
     global DISK
     if a.size:
