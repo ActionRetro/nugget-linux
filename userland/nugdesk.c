@@ -1172,13 +1172,24 @@ static const u16 ibeam_ink[16] = {
 	0x0c60, 0x0280, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100,
 	0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0100, 0x0280, 0x0c60,
 };
+/* (over the bar between two windows at the screen's sides: left and right,
+ * as it's dragged) */
+static const u16 lr_ink[16] = {
+	0x0000, 0x0000, 0x0280, 0x0280, 0x0280, 0x1290, 0x3298, 0x7efc,
+	0x7efc, 0x3298, 0x1290, 0x0280, 0x0280, 0x0280, 0x0000, 0x0000,
+};
+static const u16 lr_mask[16] = {
+	0x0000, 0x07c0, 0x07c0, 0x07c0, 0x3ff8, 0x7ffc, 0xfffe, 0xfffe,
+	0xfffe, 0xfffe, 0x7ffc, 0x3ff8, 0x07c0, 0x07c0, 0x07c0, 0x0000,
+};
 static const struct pshape {
 	const u16 *ink, *mask;
 	int hx, hy;
-} pshapes[3] = {
+} pshapes[4] = {
 	{ arrow_ink, arrow_mask, HOTX, HOTY },
 	{ hand_ink, hand_mask, 4, 0 },
 	{ ibeam_ink, ibeam_ink, 7, 8 },
+	{ lr_ink, lr_mask, 7, 7 },
 };
 static const struct pshape *pshape = &pshapes[0];
 
@@ -1381,7 +1392,8 @@ static void ptr_show(void)
 }
 
 /* the pointer's moved to x, y (by a script, or our own reckoning) */
-/* the pointer's shape now (pshapes: 0 the arrow, 1 the hand, 2 the I-beam) */
+/* the pointer's shape now (pshapes: 0 the arrow, 1 the hand, 2 the I-beam,
+ * 3 left and right) */
 static void ptr_shape(int k)
 {
 	if (pshape == &pshapes[k])
@@ -16949,7 +16961,12 @@ static void aw_key(struct win *w, const char *s, int n)
 static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
 				       aw_up };
 
-/* the pointer's shape where it is: over an app's window, its NP_HOT's */
+#ifdef APPMENUS
+static int over_bar(void);
+#endif
+
+/* the pointer's shape where it is: over an app's window, its NP_HOT's; over
+ * the bar between the sides' windows (or it dragged), left and right */
 static void ptr_pick(void)
 {
 	int i, j, k = 0;
@@ -16974,6 +16991,10 @@ static void ptr_pick(void)
 		}
 		break;
 	}
+#ifdef APPMENUS
+	if (open_menu < 0 && i < 0 && over_bar())
+		k = 3;
+#endif
 	ptr_shape(k);
 }
 
@@ -17362,6 +17383,12 @@ static struct win *side_win(int side, struct win *not)
 static struct rect bar_rect(int x)
 {
 	return R(x - BAR_GAP + 1, MBH, x - 1, SH);
+}
+
+/* (the pointer over the bar, or dragging it) */
+static int over_bar(void)
+{
+	return bar_drag || (bar_shown >= 0 && r_in(bar_rect(bar_shown), mx, my));
 }
 
 static void bar_draw(void)
@@ -20362,6 +20389,7 @@ static void mouse_up(void)
 		outline(bar_nx - BAR_GAP, MBH, BAR_GAP + 1, SH - MBH);
 		bar_drag = 0;
 		split_to(bar_nx);
+		ptr_pick();		/* (not over the bar now, maybe: the arrow) */
 #endif
 	} else if (dragging) {
 		struct win *w = dragging;
