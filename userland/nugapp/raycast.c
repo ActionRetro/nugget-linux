@@ -1473,7 +1473,18 @@ static void use(long t)
 				msg = "The extraction button: on the time machine's panel", msg_t = t + 2500;
 				return;
 			}
-			nug_play("T160 V7 C5/8 E5/8 G5/8 C6/4");
+			{	/* (ker-chunk: a big button pressed home -- a short
+				 * bright click as it gives, a moment, then the heavy
+				 * thud of it bottoming out, falling away) */
+				static const struct nug_note kc[] = {
+					{ 1100, 380, 22, 180, NUG_FADE },	/* ker */
+					{ 0, 0, 55, 0, 0 },
+					{ 700, 160, 10, 255, 0 },		/* chunk: its hit */
+					{ 190, 42, 190, 255, NUG_FADE },	/* and its weight */
+				};
+
+				nug_notes(kc, 4);
+			}
 			if (level + 1 < NLEVEL)
 				start_level(level + 1, 1);
 			else {
