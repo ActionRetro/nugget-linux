@@ -80,7 +80,7 @@ STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/NugEdit /t
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Landmine /userland/nugapp/landmine.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Doubles /userland/nugapp/doubles.c /userland/nugapp/rowblit.S
 CFLAGS=-I/tmp /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Solitaire /userland/nugapp/solitaire.c /userland/nugapp/rowblit.S
-/userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bricks /userland/nugapp/bricks.c
+CFLAGS=-I/tmp /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bricks /userland/nugapp/bricks.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Facets /userland/nugapp/facets.c
 STACK=8192 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/LisaQuest /userland/nugapp/lisaquest.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bubbles /userland/nugapp/bubbles.c

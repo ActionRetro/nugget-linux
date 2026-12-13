@@ -994,9 +994,13 @@ static long long glass_at;	/* (a terminal seen through: its last redrawn whole) 
 static int glass_due;		/* (and one waits: the loop back soon, for it) */
 #define TCOLS_MAX	110		/* (a terminal's columns, at most: TCOLS) */
 
+/* (the grid: white on black's an eighth of the pixels -- darker, the
+ * user's choice; black on white's a quarter) */
+#define GLASS_GRID(y, dark)	((dark) ? ((y) & 1 ? 0 : (y) & 2 ? 0x22 : 0x88) : ((y) & 1 ? 0x22 : 0x88))
+
 static u8 glass_bg(int y, int bx, int dark)
 {
-	u8 w, g = (y & 1) ? 0x22 : 0x88;
+	u8 w, g = GLASS_GRID(y, dark);
 
 #ifdef WALLPICS
 	w = desk_pic ? desk_pic[y * STRIDE + bx] : desk_pat[y & 7];
@@ -1088,7 +1092,7 @@ static void glass_row(int x, int y, const char *t, int n, int dark)
 	nbytes = ((x & 7) + n * FW + 7) >> 3;
 	for (r = r0; r < r1; r++) {
 		int yy = y + r;
-		u8 grid = (yy & 1) ? 0x22 : 0x88, pat = desk_pat[yy & 7], *d = fb + yy * stride + bx0;
+		u8 grid = GLASS_GRID(yy, dark), pat = desk_pat[yy & 7], *d = fb + yy * stride + bx0;
 #ifdef WALLPICS
 		const u8 *wall = desk_pic ? desk_pic + yy * STRIDE + bx0 : NULL;
 #else

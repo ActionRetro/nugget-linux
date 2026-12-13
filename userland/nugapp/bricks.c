@@ -33,6 +33,7 @@
 #include <linux/input.h>
 #include <sys/ioctl.h>
 #include "nugapp.h"
+#include "romfont.h"	/* (the desktop's font, for the status line drawn here) */
 
 #define COLS	10
 #define FRAME	40			/* ms a frame (the Lisa's tick) */
@@ -188,26 +189,29 @@ static void draw_status(void)
 	else
 		r[0] = 0;
 	/*
-	 * (only the half that changed: text is the desktop's slowest drawing.
-	 * What it showed is put out in white -- its glyphs' pixels only --
-	 * and the new drawn in black, both through the desktop in turn, so it
-	 * never shows blank: a white fill went at once, the text a moment
-	 * later, and the line blinked at each change. 1: drawn again whole,
-	 * on white, nothing to put out)
+	 * (drawn here, in the desktop's own font, into a picture of the line,
+	 * and put there in one go -- through the desktop, the old text put
+	 * out in white and the new in black, the line flashed as the game
+	 * drew straight on the screen, and what was left of the old showed
+	 * under the new)
 	 */
-	if (strcmp(s, shown_l)) {
-		if (shown_l[0] != 1)
-			text(fx, y, shown_l, NUG_TEXT_WHITE);
-		text(fx, y, s, NUG_TEXT_BLACK);
-		strcpy(shown_l, s);
-	}
-	if (strcmp(r, shown_r)) {
-		if (shown_r[0] != 1 && shown_r[0])
-			text(ww - fx - nug_text_w(NUG_SYSTEM, shown_r, strlen(shown_r)), y, shown_r, NUG_TEXT_WHITE);
+	if (!strcmp(s, shown_l) && !strcmp(r, shown_r))
+		return;
+	{
+		int words = (ww + 15) / 16, h = fy - 1;
+		unsigned short *bm = calloc(words * h, 2);
+
+		if (!bm)
+			return;
+		y = (h - rf_h) / 2;
+		rf_draw(bm, words, h, fx, y, s);
 		if (r[0])
-			text(ww - fx - nug_text_w(NUG_SYSTEM, r, strlen(r)), y, r, NUG_TEXT_BLACK);
-		strcpy(shown_r, r);
+			rf_draw(bm, words, h, ww - fx - rf_width(r), y, r);
+		nug_bits_stride(win, 0, 0, ww & ~7, h, bm, words, NUG_COPY);
+		free(bm);
 	}
+	strcpy(shown_l, s);
+	strcpy(shown_r, r);
 }
 
 /*
@@ -553,6 +557,7 @@ int main(void)
 		  "A ball, a paddle and a wall of bricks.\n"
 		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
+	font_load();			/* (the status line's: drawn here, romfont.h) */
 	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
 	bw = (fw - gapb) / COLS - gapb;
 	fw = COLS * (bw + gapb) + gapb;
