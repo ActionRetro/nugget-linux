@@ -977,12 +977,9 @@ static void next_frame(void)
 	}
 	while (nug_event(&e, 0) > 0)
 		take(&e);
-	if (vblp) {
-		unsigned long v = *vblp;
-
-		while (*vblp == v)
-			;
-	} else if (nug_event(&e, 20) > 0)
+	if (vblp)
+		nug_blank();	/* (asleep: the desktop gets the processor meanwhile) */
+	else if (nug_event(&e, 20) > 0)
 		take(&e);
 }
 
@@ -1426,12 +1423,9 @@ static void drag_draw(void)
 	if (!sp_on)
 		return;
 	sprite_to(drag_x, drag_y);
-	if (nug_direct(win) && vblp) {
-		unsigned long v = *vblp;
-
-		while (*vblp == v)
-			;
-	}
+	if (nug_direct(win) && vblp)
+		nug_blank();	/* (asleep: looked for in a loop, the processor was
+				 * ours -- the desktop, woken, waited a slice, 100 ms) */
 	send_dirty();
 }
 
@@ -1800,12 +1794,8 @@ int main(void)
 			else if (watch) {
 				if (nug_pointer(win, &px, &py) && (px != press_x || py != press_y))
 					drag(px, py);
-				else {
-					unsigned long v = *vblp;
-
-					while (*vblp == v)
-						;
-				}
+				else
+					nug_blank();
 			}
 			else if (!sp_on) {
 				waits++;

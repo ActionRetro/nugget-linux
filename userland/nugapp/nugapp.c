@@ -1020,12 +1020,27 @@ int nug_button(void)
 	return kms[2] & 1;
 }
 
+/* (asleep till then -- macplusfb's MACPLUSFB_WAITVBL: a look in a loop
+ * till the count moved kept the processor, and the desktop, woken by the
+ * mouse or by what we'd asked it, waited a scheduler's slice, 100 ms here,
+ * for it: a card dragged in Solitaire moved only then. Its file kept open:
+ * closed, it would end game mode) */
+#define MACPLUSFB_WAITVBL_	_IOW('F', 0x93, unsigned long)
+
 int nug_blank(void)
 {
+	static int bfd = -2;
 	unsigned long v, w;
 
 	if (!vbl_count(&v))
 		return 0;
+	if (bfd == -2)
+		bfd = open("/dev/fb0", O_RDWR | O_CLOEXEC);
+	if (bfd >= 0 && ioctl(bfd, MACPLUSFB_WAITVBL_, v) == 0) {
+		vbl_count(&w);
+		if (w != v)
+			return 1;
+	}
 	do
 		vbl_count(&w);
 	while (w == v);
