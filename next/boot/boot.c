@@ -257,34 +257,39 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	ESP[E_CMD] = 0x00;
 	ESP[E_CMD] = 0x90;			/* the data, through DMA */
 	ESP_DMACTL = 0xb8;
-	/* till the count's reached, or the data's over (another phase): an
-	 * interrupt before that isn't the end (the first real NeXT's came
-	 * after 160 bytes of 32 KB) */
-	for (i = 0; ; i++) {
-		st = esp_wait_dma();
-		if (first_read && i == 0) {
-			diag[3] = st;
-			diag[4] = esp_st;
-			diag[5] = ESP[E_TCL] | ESP[E_TCH] << 8;
-			diag[6] = DMA_NEXT;
-			diag[7] = DMA_CSR;
-		}
-		if (st < 0) {
-			diag[0] = (u32)i << 8;
-			note(2);
-			return -2;
-		}
-		if ((esp_st & 0x10) || (esp_st & 7) != 1 || i == 64)
-			break;
+	/*
+	 * The data, the ROM's way: in DMA mode (0xb8) the chip's registers
+	 * can't be read (the first real NeXT read 0s, and its DMA stopped when
+	 * we tried) -- so the DMA's own "complete" waited for, untouched; its
+	 * buffer flushed; PIO mode (0xa0); then the chip's interrupt.
+	 */
+	{
+		u32 w = 8000000;
+
+		while (!(DMA_CSR & 0x08000000) && !(INTSTAT & I_SCSI))
+			if (!--w)
+				break;
 	}
-	if (first_read)
-		diag[0] = (u32)(i + 1) << 8;
+	if (first_read) {
+		diag[6] = DMA_NEXT;
+		diag[7] = DMA_CSR;
+	}
 	for (i = 0; i < 4; i++) {		/* (what's in the DMA's buffer: out) */
 		ESP_DMACTL = 0xbc;
 		ESP_DMACTL = 0xb8;
 	}
 	ESP_DMACTL = 0xa0;
+	st = esp_wait();
+	if (first_read) {
+		diag[3] = st;
+		diag[4] = esp_st;
+		diag[5] = ESP[E_TCL] | ESP[E_TCH] << 8;
+	}
 	DMA_CSR = 0x00100000;
+	if (st < 0) {
+		note(2);
+		return -2;
+	}
 	ESP[E_CMD] = 0x01;
 	ESP[E_CMD] = 0x11;			/* its status and message */
 	if ((i = esp_wait()) < 0) {
