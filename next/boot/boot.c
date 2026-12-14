@@ -121,6 +121,28 @@ static void band(int y0, int y1, int w, u16 c)
 
 static u8 spill[64] __attribute__((aligned(16)));
 
+/* (what the hardware said when a read failed: shown on the screen) */
+static u32 diag[8];
+static int have_diag;
+
+#define DMA_NEXT	(*(volatile u32 *)0x02004010)
+#define DMA_LIMIT_R	(*(volatile u32 *)0x02004014)
+
+static void note(int step, int intr)
+{
+	if (have_diag)
+		return;
+	have_diag = 1;
+	diag[0] = step;
+	diag[1] = intr;				/* the interrupt's cause (-1: none came) */
+	diag[2] = ESP[E_STAT];			/* the status: its phase, TC reached, ... */
+	diag[3] = ESP[6];			/* the sequence step */
+	diag[4] = ESP[7];			/* the FIFO's count */
+	diag[5] = DMA_CSR;
+	diag[6] = DMA_NEXT;
+	diag[7] = ESP[E_TCL] | ESP[E_TCH] << 8;	/* the transfer count left */
+}
+
 /* the ESP's next interrupt: its cause, -1 if none comes */
 static int esp_wait(void)
 {
@@ -132,6 +154,31 @@ static int esp_wait(void)
 	return ESP[E_INTR];
 }
 
+/* the ESP as the ROM sets it at power-on (seen in Previous: NUGGET_IOLOG)
+ * -- reset through the NeXT's control register, then: its own ID 7, no
+ * parity (config 0x17), the clock's factor 4, a selection's timeout 0x99,
+ * no synchronous transfers. (Not as the ROM left it: on the first real
+ * NeXT, a selection after the ROM's own was never answered.) */
+static void esp_init(void)
+{
+	volatile int d;
+
+	ESP_DMACTL = 0xa2;			/* the chip reset */
+	for (d = 0; d < 1000; d++)
+		;
+	ESP_DMACTL = 0xa0;
+	for (d = 0; d < 1000; d++)
+		;
+	ESP[8] = 0x17;				/* config: ID 7, no parity */
+	ESP[9] = 4;				/* the clock's factor */
+	ESP[E_INTR] = 0x99;			/* (written: the selection's timeout) */
+	ESP[7] = 0;				/* (written: the synchronous offset) */
+	ESP[6] = 5;				/* (written: the synchronous period) */
+	ESP[E_CMD] = 0x01;
+	if (ESP[E_STAT] & 0x80)
+		(void)ESP[E_INTR];
+}
+
 /* nsec sectors from lba into dst (16-byte aligned): 0, or < 0 */
 static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 {
@@ -139,14 +186,18 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	u32 n = nsec * 512;
 	int i, st;
 
+	if (ESP[E_STAT] & 0x80)			/* (one the ROM left: taken) */
+		(void)ESP[E_INTR];
 	ESP[E_CMD] = 0x01;			/* the FIFO emptied */
 	ESP[E_STAT] = SCSI_TARGET;
 	ESP[E_FIFO] = 0x80;			/* IDENTIFY, then the command */
 	for (i = 0; i < 10; i++)
 		ESP[E_FIFO] = cdb[i];
 	ESP[E_CMD] = 0x42;			/* select it, with ATN */
-	if (esp_wait() < 0)
+	if ((st = esp_wait()) < 0 || !(st & 0x10)) {	/* (bus service: it's ours) */
+		note(1, st);
 		return -1;
+	}
 	ESP[E_CMD] = 0x01;
 	DMA_CSR = 0x00140000;			/* reset; device to memory */
 	DMA_INIT = (u32)dst;
@@ -159,8 +210,10 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	ESP[E_CMD] = 0x00;
 	ESP[E_CMD] = 0x90;			/* the data, through DMA */
 	ESP_DMACTL = 0xb8;
-	if (esp_wait() < 0)
+	if ((st = esp_wait()) < 0) {
+		note(2, st);
 		return -2;
+	}
 	for (i = 0; i < 4; i++) {		/* (what's in the DMA's buffer: out) */
 		ESP_DMACTL = 0xbc;
 		ESP_DMACTL = 0xb8;
@@ -169,13 +222,19 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	DMA_CSR = 0x00100000;
 	ESP[E_CMD] = 0x01;
 	ESP[E_CMD] = 0x11;			/* its status and message */
-	if (esp_wait() < 0)
+	if ((i = esp_wait()) < 0) {
+		note(3, i);
 		return -3;
+	}
 	st = ESP[E_FIFO];
 	(void)ESP[E_FIFO];
 	ESP[E_CMD] = 0x12;			/* the message taken */
 	esp_wait();				/* (it lets go of the bus) */
-	return st & 0x1e ? -4 : 0;
+	if (st & 0x1e) {
+		note(4, st);
+		return -4;
+	}
+	return 0;
 }
 
 /* ---- RAM, the machine ---- */
@@ -268,6 +327,7 @@ void boot(const u8 *mg)
 	puts_("\nNugget Linux booter\n");
 	rominfo(mg);
 	puts_("Reading the kernel");
+	esp_init();
 	cache_flush();
 	for (done = 0; done < nsec; done += CHUNK) {
 		unsigned int n = nsec - done < CHUNK ? nsec - done : CHUNK;
@@ -275,7 +335,21 @@ void boot(const u8 *mg)
 		for (i = 0; i < 3 && (r = scsi_read(k_sector + done, n, dst + done * 512)) < 0; i++)
 			;
 		if (r < 0) {
+			int k, b;
+
 			band(48, 80, 280 * -r, B_RED);
+			/* what the hardware said: a row a number, 32 bits, the
+			 * highest at the left -- a white box a 1, a black one a 0 */
+			for (k = 0; k < 8; k++)
+				for (b = 0; b < 32; b++)
+					if (color) {
+						int x, y;
+
+						for (y = 96 + k * 24; y < 96 + k * 24 + 16; y++)
+							for (x = b * 32 + 4; x < b * 32 + 28; x++)
+								((volatile u16 *)0x2C000000)[y * 1152 + x] =
+									diag[k] >> (31 - b) & 1 ? 0xFFFF : 0x000F;
+					}
 			puts_("\nThe disk couldn't be read: ");
 			puthex(r);
 			puts_("\n");
