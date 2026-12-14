@@ -173,7 +173,10 @@ static void esp_init(void)
 	ESP_DMACTL = 0xa0;
 	for (d = 0; d < 1000; d++)
 		;
-	ESP[8] = 0x17;				/* config: ID 7, no parity */
+	/* config: ID 7, parity not checked (the ROM's 0x17 checks it: on the
+	 * first real NeXT, with a BlueSCSI, a parity error 4 KB into the data,
+	 * the chip then asking for the message out, the transfer stopped) */
+	ESP[8] = 0x07;
 	ESP[9] = 4;				/* the clock's factor */
 	ESP[E_INTR] = 0x99;			/* (written: the selection's timeout) */
 	ESP[7] = 0;				/* (written: the synchronous offset) */
@@ -257,12 +260,23 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	(void)ESP[E_FIFO];
 	ESP[E_CMD] = 0x12;			/* the message taken */
 	esp_wait();				/* (it lets go of the bus) */
-	first_read = 0;
 	if (st & 0x1e) {
 		note(4);
 		return -4;
 	}
 	return 0;
+}
+
+/* (the diagnostics: the first attempt's alone -- a retry's would write
+ * over them, the bus muddled by then) */
+static int scsi_read1(u32 lba, unsigned int nsec, void *dst)
+{
+	int r = scsi_read(lba, nsec, dst);
+
+	first_read = 0;
+	if (r < 0)
+		have_diag = 1;
+	return r;
 }
 
 /* ---- RAM, the machine ---- */
@@ -360,8 +374,9 @@ void boot(const u8 *mg)
 	for (done = 0; done < nsec; done += CHUNK) {
 		unsigned int n = nsec - done < CHUNK ? nsec - done : CHUNK;
 
-		for (i = 0; i < 3 && (r = scsi_read(k_sector + done, n, dst + done * 512)) < 0; i++)
-			;
+		r = scsi_read1(k_sector + done, n, dst + done * 512);
+		for (i = 0; i < 2 && r < 0; i++)
+			r = scsi_read(k_sector + done, n, dst + done * 512);
 		if (r < 0) {
 			int k, b;
 
