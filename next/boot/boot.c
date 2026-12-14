@@ -136,13 +136,14 @@ static int have_diag;
  *      the DMA's next address and its CSR
  */
 static int first_read = 1;
+static u32 reads_ok;
 
 static void note(int step)
 {
 	if (have_diag)
 		return;
 	have_diag = 1;
-	diag[0] |= step;
+	diag[0] = (diag[0] & 0xff00) | step | reads_ok << 16;	/* (the reads that went well) */
 }
 
 static u8 esp_st;			/* (the status as the last interrupt came) */
@@ -154,6 +155,8 @@ static u8 esp_st;			/* (the status as the last interrupt came) */
 #define INTSTAT		(*(volatile u32 *)0x02007000)
 #define I_SCSI		0x00001000
 
+static int esp_wait(void);
+
 static int esp_wait_dma(void)
 {
 	u32 n = 4000000;
@@ -161,8 +164,8 @@ static int esp_wait_dma(void)
 	while (!(INTSTAT & I_SCSI))
 		if (!--n)
 			return -1;
-	esp_st = ESP[E_STAT];
-	return ESP[E_INTR];
+	return esp_wait();	/* (the chip's own, now the DMA's done: on the
+				 * real NeXT the DMA finished first) */
 }
 
 /* the ESP's next interrupt: its cause, -1 if none comes */
@@ -219,7 +222,7 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 {
 	const u8 cdb[6] = { 0x08, (lba >> 16) & 0x1f, lba >> 8, lba, nsec, 0 };
 	u32 n = nsec * 512;
-	int i, st;
+	int i, st, st2;
 
 	if (ESP[E_STAT] & 0x80)			/* (one the ROM left: taken) */
 		(void)ESP[E_INTR];
@@ -235,6 +238,10 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 		diag[2] = esp_st;
 	}
 	if (st < 0 || !(st & 0x10)) {		/* (bus service: it's ours) */
+		if (!have_diag) {		/* (this one's selection, not the first's) */
+			diag[1] = st;
+			diag[2] = esp_st;
+		}
 		note(1);
 		return -1;
 	}
@@ -287,7 +294,9 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	st = ESP[E_FIFO];
 	(void)ESP[E_FIFO];
 	ESP[E_CMD] = 0x12;			/* the message taken */
-	esp_wait();				/* (it lets go of the bus) */
+	for (i = 0; i < 4; i++)			/* till it lets go of the bus */
+		if ((st2 = esp_wait()) < 0 || (st2 & 0x20))
+			break;
 	cache_inval();
 	{
 		const u32 *f = (const u32 *)BOUNCE;
@@ -413,6 +422,8 @@ void boot(const u8 *mg)
 		r = scsi_read1(k_sector + done, n, dst + done * 512);
 		for (i = 0; i < 2 && r < 0; i++)
 			r = scsi_read(k_sector + done, n, dst + done * 512);
+		if (r >= 0)
+			reads_ok++;
 		if (r < 0) {
 			int k, b;
 
