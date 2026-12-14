@@ -19,6 +19,28 @@
 	.text
 	.even
 
+/*
+ * SYNC reg,off,len: code rewritten at reg+off (len bytes) -- on the 68040
+ * (the NeXT), its data cache's lines pushed and its instruction cache's let
+ * go (Linux's cacheflush, 123: scope line, both caches); all registers and
+ * the flags kept. The 68000 has no caches: nothing.
+ */
+	.macro	SYNC reg, off, len
+#ifdef NEXT
+	move.w	%ccr,-(%sp)
+	movem.l	%d0-%d4/%a0-%a1,-(%sp)
+	move.l	\reg,%d1
+	add.l	#\off,%d1
+	moveq	#1,%d2
+	moveq	#3,%d3
+	moveq	#\len,%d4
+	moveq	#123,%d0
+	trap	#0
+	movem.l	(%sp)+,%d0-%d4/%a0-%a1
+	move.w	(%sp)+,%ccr
+#endif
+	.endm
+
 /* void gb_jit_enter(gb_t *g, void *code) */
 	.globl	gb_jit_enter
 	.type	gb_jit_enter, @function
@@ -137,6 +159,7 @@ gb_jit_ret_ic:
 	move.w	#0x6004,-20(%a6)		/* (bank 0's: no bank to compare) */
 3:	move.w	156(%a4),-18(%a6)
 	move.l	%a0,-10(%a6)
+	SYNC	%a6,-24,24
 	jmp	(%a0)
 
 /* jsr'd from a block's exit, after its "move.w #pc,d0" (10 bytes in all):
@@ -167,6 +190,7 @@ gb_jit_link:
 2:	move.l	4(%a0,%d2.w),%a0
 	move.w	#0x4ef9,(%a1)			/* jmp abs.l */
 	move.l	%a0,2(%a1)
+	SYNC	%a1,0,6
 	jmp	(%a0)
 8:	move.l	%a1,172(%a4)			/* (C patches it, the code made) */
 	move.b	#1,155(%a4)
@@ -257,6 +281,7 @@ gb_jit_rd_ic:
 	and.w	#0xf000,%d1
 	move.w	%d1,-22(%a6)
 	move.l	%a0,-16(%a6)
+	SYNC	%a6,-22,10
 2:	move.l	(%sp)+,%d1
 	rts
 5:	bsr.s	.Lrd_any			/* (a banked page, or a second one: the
@@ -284,6 +309,7 @@ gb_jit_rd_ic:
 	move.w	#0x600a,-10(%a6)
 	lea	gb_jit_rd_p(%pc),%a0		/* (pc-relative: the text's not relocated) */
 	move.l	%a0,-4(%a6)
+	SYNC	%a6,-30,30
 	rts
 
 /* (rd, with the block's clocks for C's: the word after the jsr) */
@@ -324,6 +350,7 @@ gb_jit_wr_ic:
 	and.w	#0xf000,%d1
 	move.w	%d1,-26(%a6)
 	move.l	%a0,-18(%a6)
+	SYNC	%a6,-26,12
 2:	move.l	(%sp)+,%d1
 	rts
 5:	bsr.s	.Lwr_any			/* (another page: the lookup in the code) */
@@ -350,6 +377,7 @@ gb_jit_wr_ic:
 	move.w	#0x600c,-12(%a6)
 	lea	gb_jit_wr_p(%pc),%a0		/* (pc-relative: the text's not relocated) */
 	move.l	%a0,-4(%a6)
+	SYNC	%a6,-36,36
 	rts
 
 /* (wr, with the block's clocks for C's: the word after the jsr) */

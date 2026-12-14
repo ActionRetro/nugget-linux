@@ -44,7 +44,9 @@ static unsigned char used[NP_MAXWIN + 1];
  * gray lined up with the screen), cut to the window's content. NE_DIRECT
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
-static struct { int on, pend, x, y, w, h, noptr, moves, px, py; } dr[NP_MAXWIN + 1];
+static struct { int on, pend, x, y, w, h, noptr, moves, px, py, front; } dr[NP_MAXWIN + 1];
+				/* (front: the NeXT's lease, taken though not drawn in --
+				 * the window in front, nothing over it, all the same) */
 static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
 static int cap_win, cap_early, cap_own;	/* (cap_own: cap_x, cap_y ours, read here) */
 static int ptr_win, ptr_x, ptr_y, ptr_b;	/* (the pointer as the desktop last said: its
@@ -69,6 +71,7 @@ static int skc_held;
 static int scr_stride;
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
+int nug_front(int win) { return win >= 1 && win <= NP_MAXWIN && (dr[win].on || dr[win].front); }
 int nug_screen_x(int win) { return nug_direct(win) ? dr[win].x : 0; }
 
 /*
@@ -627,7 +630,7 @@ static int parse(struct nug_event *e)
 		if (!field(in, 0)) {
 			if (e->win == p_win)
 				ptr_off();
-			dr[e->win].on = dr[e->win].pend = 0;
+			dr[e->win].on = dr[e->win].pend = dr[e->win].front = 0;
 			direct_answer(e->win, 0);
 			break;
 		}
@@ -638,8 +641,13 @@ static int parse(struct nug_event *e)
 			scr_stride = (nug_screen_w + 7) / 8;
 #ifdef NEXT
 			/* (the NeXT's screen isn't 1 bit a pixel: the desktop draws
-			 * it all, from its own picture) */
-			p = MAP_FAILED;
+			 * it all, from its own picture -- the lease kept only as
+			 * word that the window's in front: nug_front) */
+			(void)p;
+			if (fd >= 0)
+				close(fd);
+			dr[e->win].front = 1;
+			break;
 #else
 			p = fd < 0 ? MAP_FAILED : mmap(NULL, scr_stride * nug_screen_h,
 						      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -799,7 +807,7 @@ static void lease_peek(void)
 
 			if (w == p_win)
 				ptr_off();
-			dr[w].on = dr[w].pend = 0;
+			dr[w].on = dr[w].pend = dr[w].front = 0;
 			direct_answer(w, 0);
 			in[p + 2] = NE_DONE_HERE;
 		}
@@ -1679,7 +1687,7 @@ void nug_close(int win)
 		ptr_off();
 		p_win = 0;
 	}
-	dr[win].on = 0;
+	dr[win].on = dr[win].front = 0;
 	msg(NP_CLOSE, win, NULL, 0, NULL, 0);
 }
 

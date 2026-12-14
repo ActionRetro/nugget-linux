@@ -131,6 +131,9 @@ static int nx_color;		/* (the Color's screen: else 4 grays) */
 #if defined(MACDISK) && !defined(PROFILE)
 #define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
 #endif
+#if defined(NEXT)
+#define APPMENUS 1		/* (the NeXT: room for the apps' menu bars too) */
+#endif
 #if defined(MACPLUS) && !defined(SINGLE)
 /* the Plus set as the Lisa: the Finder's ways and the apps' menu bars */
 #define FINDER	1
@@ -6336,6 +6339,12 @@ static void view_do(int action, int arg)
 	f->sel = -1;
 	f->scroll = 0;
 	win_redraw(w);
+}
+#elif defined(APPMENUS)
+/* (no Finder's focus here: the front window's menus, if one's open) */
+static int desk_focused(void)
+{
+	return !front();
 }
 #endif
 

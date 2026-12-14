@@ -25,6 +25,10 @@
 #include <sys/select.h>
 #include <linux/input.h>
 #include <linux/fb.h>
+#ifdef NEXT
+#include <dirent.h>
+#include <time.h>
+#endif
 #include "nugapp.h"
 #include "gbcore.h"
 #include "font6x13.h"	/* (the desktop's terminal font) */
@@ -38,7 +42,11 @@
 
 #define X0	12		/* (the picture's left: in bytes, 96 pixels) */
 #define Y0	27		/* (its top: 288 rows of the 342) */
+#ifdef NEXT
+#define NSLOT	512		/* (pages kept: 4 KB each -- 2 MB, the NeXT having room) */
+#else
 #define NSLOT	64		/* (pages kept: 4 KB each -- 256 KB) */
+#endif
 #define PART	"/tmp/gbpart"
 #define SAVE	"/tmp/gbsave"
 
@@ -62,6 +70,13 @@ static unsigned long vbl_count(void)
 {
 	unsigned long v;
 
+#ifdef NEXT	/* (no blanks counted by its screen: the clock's sixtieths) */
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	v = (unsigned long)ts.tv_sec * 60 + ts.tv_nsec / 16666667;
+	return v & 0x7fffffff;
+#endif
 	if (vblp)
 		return *vblp & 0x7fffffff;
 	ioctl(fbfd, MACPLUSFB_VBLS, &v);
@@ -216,8 +231,17 @@ static void tables(void)
 /* ---- the disk: the ROMs folder, a cartridge's banks, its save ---- */
 
 static char rom_loc[96];		/* "@0:Games:ROMs:NAME" */
-static const char *rom_dir = "@0:Games:ROMs";	/* (the folder: in Games -- or, none
-						 * there, at the disk's top, where it was) */
+#ifdef NEXT	/* (the NeXT: no Mac disk -- a folder of the system's own, its files read
+		 * and written as files) */
+#define ROMS	"/Games/ROMs"
+#define SEP	"/"
+static const char *rom_dir = ROMS;
+#else
+#define ROMS	"@0:Games:ROMs"
+#define SEP	":"
+static const char *rom_dir = ROMS;	/* (the folder: in Games -- or, none
+					 * there, at the disk's top, where it was) */
+#endif
 static int disk_ok;
 static long disk_n;
 
@@ -285,6 +309,14 @@ static void where_open(void)
 		close(devfd);
 	devfd = -1;
 	nrun = 0;
+#ifdef NEXT	/* (the file itself: one run, from its start) */
+	(void)req;
+	if ((devfd = open(rom_loc, O_RDONLY)) >= 0) {
+		run_at[0] = 0, run_n[0] = 1UL << 22;
+		nrun = 1;
+	}
+	return;
+#endif
 	cat(cat(req, "p\t"), rom_loc);
 	nug_disk(req, where_k, NULL);
 	if (devfd >= 0 && !nrun) {
@@ -312,6 +344,12 @@ static int read_dev(long off, long len, unsigned char *dst)
 			    (off_t)(run_at[i] + in) * 512);
 		if (got <= 0)
 			return 0;
+#ifdef NEXT
+		if (got < len) {	/* (the file's end: past it, nothing) */
+			memset(dst + got, 0xff, len - got);
+			return 1;
+		}
+#endif
 		dst += got, len -= got, off += got;
 		blk = off / 512;
 	}
@@ -325,6 +363,10 @@ static int read_part(long off, long len, unsigned char *dst)
 
 	if (devfd >= 0 && read_dev(off, len, dst))
 		return 1;
+#ifdef NEXT
+	(void)p;
+	return 0;
+#endif
 
 	p = cat(p, "g\t");
 	p = cat(p, rom_loc);
@@ -442,9 +484,21 @@ static void save_load(gb_t *g)
 	if (!g->ram_size)
 		return;
 	save_name(s);
+#ifdef NEXT
+	{
+		int fd = open(s, O_RDONLY);
+
+		(void)req;
+		if (fd >= 0) {
+			read(fd, g->sram, g->ram_size);
+			close(fd);
+		}
+	}
+#else
 	cat(cat(cat(cat(req, "c\t"), s), "\t"), SAVE);
 	if (disk(req))
 		read_file(SAVE, g->sram, g->ram_size);
+#endif
 	g->sram_dirty = 0;
 }
 
@@ -455,6 +509,17 @@ static void save_write(gb_t *g)
 
 	if (!g->ram_size || !g->sram_dirty)
 		return;
+#ifdef NEXT
+	save_name(s);
+	(void)req;
+	fd = open(s, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	if (fd >= 0) {
+		write(fd, g->sram, g->ram_size);
+		close(fd);
+	}
+	g->sram_dirty = 0;
+	return;
+#endif
 	fd = open(SAVE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0)
 		return;
@@ -488,7 +553,7 @@ static int kwait = -1;				/* (Keys: the button waiting for its key) */
  * keys there for the others) */
 static void grab_check(void)
 {
-	int want = full || (win >= 0 && nug_direct(win)) || (dwin >= 0 && kwait >= 0);
+	int want = full || (win >= 0 && nug_front(win)) || (dwin >= 0 && kwait >= 0);
 
 	if (kfd >= 0 && want != grabbed) {
 		grabbed = want;
@@ -636,7 +701,26 @@ static void list_roms(void)
 	char c[48];
 
 	nrom = 0;
-	rom_dir = "@0:Games:ROMs";
+	rom_dir = ROMS;
+#ifdef NEXT
+	{
+		DIR *d = opendir(rom_dir);
+		struct dirent *e;
+
+		(void)c;
+		while (d && (e = readdir(d)) && nrom < NROM) {
+			int l = strlen(e->d_name);
+
+			if (l <= 31 && ((l >= 4 && !strcasecmp(e->d_name + l - 3, ".gb")) ||
+					(l >= 5 && !strcasecmp(e->d_name + l - 4, ".gbc"))))
+				strcpy(roms[nrom++], e->d_name);
+		}
+		if (d)
+			closedir(d);
+		qsort(roms, nrom, sizeof(roms[0]), (int (*)(const void *, const void *))strcasecmp);
+		return;
+	}
+#endif
 	cat(cat(c, "l\t"), rom_dir);
 	nug_disk(c, listed, NULL);
 	if (!nrom) {
@@ -663,7 +747,11 @@ static void shown_name(char *t, const char *rom)
 /* ---- the settings: how it's shown, the keys -- kept on the disk ---- */
 
 enum { V_X1, V_X2, V_FULL };
-static int vmode = V_X1;			/* (View: the window's 1x, 2x, full screen) */
+#ifdef NEXT
+static int vmode = V_X2;			/* (the NeXT's screen: 1x is a stamp on it) */
+#else
+static int vmode = V_X1;
+#endif			/* (View: the window's 1x, 2x, full screen) */
 static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) */
 static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
 					 * clock -- however far behind) */
@@ -682,9 +770,24 @@ static void settings_load(void)
 	int i;
 
 	list_roms();			/* (which folder: the settings are in it) */
+#ifdef NEXT
+	{
+		int fd;
+
+		cat(cat(cat(req, rom_dir), SEP), SETTINGS);
+		fd = open(req, O_RDONLY);
+		if (fd < 0)
+			return;
+		n = read(fd, b, sizeof(b) - 1);
+		close(fd);
+		if (n <= 0)
+			return;
+	}
+#else
 	cat(cat(cat(cat(cat(cat(req, "c\t"), rom_dir), ":"), SETTINGS), "\t"), SETTMP);
 	if (!disk(req) || (n = read_file(SETTMP, (unsigned char *)b, sizeof(b) - 1)) <= 0)
 		return;
+#endif
 	b[n] = 0;
 	if ((p = strstr(b, "view ")) && atoi(p + 5) >= V_X1 && atoi(p + 5) <= V_FULL)
 		vmode = atoi(p + 5);
@@ -724,11 +827,20 @@ static void settings_save(void)
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
 	p = cat(p, "\n");
+#ifdef NEXT
+	cat(cat(cat(req, rom_dir), SEP), SETTINGS);
+	fd = open(req, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#else
 	fd = open(SETTMP, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+#endif
 	if (fd < 0)
 		return;
 	write(fd, b, p - b);
 	close(fd);
+#ifdef NEXT
+	settings_changed = 0;
+	return;
+#endif
 	cat(cat(cat(cat(req, "x\t"), rom_dir), ":"), SETTINGS);
 	disk(req);
 	cat(cat(cat(cat(cat(cat(req, "c\t"), SETTMP), "\t"), rom_dir), ":"), SETTINGS);
@@ -915,7 +1027,11 @@ static void set_view(int m)
 			full_paused();
 			return;
 		}
+#ifdef NEXT
+		vmode = m = V_X2;	/* (not had: the NeXT's screen big -- 2x) */
+#else
 		vmode = m = V_X1;	/* (not had) */
+#endif
 		menu_marks();
 	}
 	leave_full();
@@ -1020,7 +1136,7 @@ static void game_open(int which)
 	if (vmode == V_FULL)
 		set_view(V_FULL);	/* (shown as the window till it's in) */
 	shown_name(nm, roms[which]);
-	cat(cat(cat(rom_loc, rom_dir), ":"), roms[which]);
+	cat(cat(cat(rom_loc, rom_dir), SEP), roms[which]);
 	/* (memory, by need: the machine, bank 0 and its save first; then the
 	 * translator; then as many banks kept as there's room for) */
 	if (!g && !(g = zalloc(sizeof(*g)))) {
@@ -1265,7 +1381,11 @@ static void game_frame(void)
 		if (vblp && full)
 			;
 		else		/* (in the window: the desktop's time meanwhile) */
+#ifdef NEXT
+			usleep(4000);
+#else
 			ioctl(fbfd, MACPLUSFB_WAITVBL, vbl_count());
+#endif
 	if (test) {			/* (a test's benchmark: frames 600 to 2400, the same each
 					 * run -- the keys by frame -- timed in blanks) */
 		static unsigned long b0, bv0, bt0;
@@ -1847,7 +1967,7 @@ int main(void)
 		keys();
 		if (quit)
 			break;
-		if (loaded && !paused && dwin < 0 && (full || nug_direct(win))) {
+		if (loaded && !paused && dwin < 0 && (full || nug_front(win))) {
 			game_mode_set(1);
 			game_frame();
 		} else {

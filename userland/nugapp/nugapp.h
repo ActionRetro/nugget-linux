@@ -97,6 +97,8 @@ void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *
 void nug_scroll(int win, int x0, int y0, int x1, int y1, int dx, int dy);
 void nug_beep(void);
 int nug_direct(int win);	/* 1: drawn on the screen itself, now */
+int nug_front(int win);		/* 1: (NUG_DIRECT) in front, nothing over it -- drawn
+				 * there itself or not (the NeXT: through the desktop) */
 /* (drawn on the screen itself) where its left edge is on the screen: a
  * bitmap whose x plus this is a multiple of 8, w too, goes to the screen
  * a row at a time (nug_bits), not a word at a time shifted; else 0 */

@@ -94,6 +94,21 @@ extern int gb_irq(gb_t *g);
 
 #define ADDR(f)		((uint32_t)(uintptr_t)(f))
 
+/* code just written (or rewritten) at p, n bytes: on the 68040 (the
+ * NeXT), the data cache's lines pushed to memory and the instruction
+ * cache's let go -- else the old instructions, or none, run (Linux's
+ * cacheflush: scope line, both caches). The 68000 has no caches. */
+#ifdef NEXT
+#include <unistd.h>
+#include <sys/syscall.h>
+static void code_sync(void *p, long n)
+{
+	syscall(__NR_cacheflush, (unsigned long)p, 1, 3, (unsigned long)n);
+}
+#else
+#define code_sync(p, n)	((void)0)
+#endif
+
 
 /* ---- the 68000's instructions, as words ---- */
 
@@ -210,7 +225,11 @@ static void shf(int type, int left, int cnt, int sz, int dn)
 
 static uint8_t *sr_end;		/* (just after the last move.w sr,d6: the CCR there
 				 * is d6's -- a branch can test it) */
+#ifdef NEXT	/* (the 68040: "move from sr" privileged, the CCR alone read -- the same low byte) */
+static void sr_to(int dn) { w16(0x42c0 | dn); if (dn == 6) sr_end = cp; }	/* move.w ccr,Dn */
+#else
 static void sr_to(int dn) { w16(0x40c0 | dn); if (dn == 6) sr_end = cp; }	/* move.w sr,Dn */
+#endif
 static void to_ccr(int dn) { w16(0x44c0 | dn); }	/* move.w Dn,ccr */
 static void jsr_(uint32_t a) { w16(0x4eb9); w32(a); }
 static void jmp_(uint32_t a) { w16(0x4ef9); w32(a); }
@@ -1775,6 +1794,8 @@ static void *translate(gb_t *g, uint16_t pc0)
 			jmp_(ADDR(gb_jit_nosp));
 		}
 	}
+	if (code)
+		code_sync(code, cp - (uint8_t *)code);
 	return code;
 }
 
@@ -1846,6 +1867,7 @@ static void *code_for(gb_t *g, int *ix)
 
 		s[0] = 0x4e, s[1] = 0xf9;
 		s[2] = ADDR(code) >> 24, s[3] = ADDR(code) >> 16, s[4] = ADDR(code) >> 8, s[5] = ADDR(code);
+		code_sync(s, 6);
 		g->jlink = NULL;
 	}
 	return code;
@@ -2172,6 +2194,7 @@ void gb_jit_run(gb_t *g)
 					old[0] = 0x4e, old[1] = 0xf9;
 					old[2] = ADDR(nc) >> 24, old[3] = ADDR(nc) >> 16;
 					old[4] = ADDR(nc) >> 8, old[5] = ADDR(nc);
+					code_sync(old, 6);
 				}
 			}
 			continue;

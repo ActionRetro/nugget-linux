@@ -123,6 +123,18 @@ The booter prints this on serial port A ("ROM: SIMMs ..., machine ..., RAM ...")
 - The About box names the NeXT.
 - Start it with `nugdesk` at the screen's shell. `NUGDESK_SCRIPT` works for tests: write the script with `printf` through `KEYS=`.
 
+## Apps and GB Emu (2026-12-14)
+
+- The Plus's apps are built with glibc by `next/build-app-next.sh` into `/apps`. The SDK doesn't map the screen (it isn't 1 bit), so everything draws through NugDesk.
+- A window's lease still reaches the app as `nug_front()`. On the NeXT that means only "in front, nothing over it": GB Emu runs and grabs the keyboard then, and pauses otherwise.
+- NugDesk on the NeXT has `APPMENUS`: the front app's menus are in the bar. It isn't the Finder build, so a plain `desk_focused()` stands in (no window open: the desktop's menus).
+- **GB Emu's recompiler on the 68040:**
+  - The translator reads flags with `move.w ccr,Dn` (0x42C0). The Plus's `move.w sr,Dn` is privileged on the 68010 and later.
+  - Code written or patched is flushed with Linux's `cacheflush` (123: line scope, both caches). The C side flushes after each block is translated and after both C patches (the exit link and the no-stack-shortcut jump). `gbjit_s.S`'s `SYNC` macro flushes after each asm patch (the link, the return cache, the read and write inline caches). Without these, the 040's copyback data cache and its separate instruction cache run stale code.
+  - Check mode (`/tmp/gbjitcheck`) passed in Previous over ~2,250 blocks of Princess and Wizard.
+- GB Emu's ROMs are packed from `gbemu/` (or `GBROMS=`) into `/Games/ROMs` in the initramfs, and read and written as plain files. A game's `.sav` lives in RAM until there's a SCSI driver. 2 MB of pages (512) is kept, since the NeXT has room. The time comes from `CLOCK_MONOTONIC` in sixtieths, because the screen doesn't count blanks. The default view is the 2x window. Full screen falls back to it.
+- Previous runs GB Emu at a full 60 fps, but its 040 isn't cycle-timed, so the real machine will be slower.
+
 ## Plan
 
 1. **Test harness.** (Done.) Patch Previous, as `patches/lisaem-nugget.patch` does for LisaEm: SCC output to a file, timed screenshots, and a config file per test.

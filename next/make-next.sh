@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 N=$PWD
 mkdir -p out
-docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland -v "$N/../desktop":/desktop -v "$N/../floppy":/floppy macplus-build bash -c '
+docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland -v "$N/../desktop":/desktop -v "$N/../floppy":/floppy -v "${GBROMS:-$N/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
   W=/home/build/work/next
@@ -59,8 +59,7 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
   # the apps and games (userland/nugapp: the Plus'"'"'s, built for the NeXT --
   # make-floppy.sh'"'"'s list; not FrogSurf yet, no network; not DOOM'"'"'s
-  # launcher; GB Emu without its recompiler, which needs the 68040'"'"'s
-  # caches looked after), in /apps: the Apps menu; glibc'"'"'s libraries once
+  # launcher), in /apps: the Apps menu; glibc'"'"'s libraries once
   mkdir -p $R/lib && cp -a /usr/m68k-linux-gnu/lib/ld.so.1 /usr/m68k-linux-gnu/lib/libc.so.6 \
     /usr/m68k-linux-gnu/lib/libm.so.6 /usr/m68k-linux-gnu/lib/libgcc_s.so.2 $R/lib/
   B=/next/build-app-next.sh N=/userland/nugapp A=$R/apps
@@ -84,7 +83,11 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   app "$A/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
   CFLAGS=-I/tmp app "$A/Time Guy 3D" $N/raycast.c $N/rayfill.S
   CFLAGS=-I/tmp app "$A/Super Action Guy" $N/actionguy.c $N/agcopy.S
-  CFLAGS="-I/tmp -O2" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbdraw.S
+  CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
+  # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
+  # repository; a game'"'"'s save beside it, in memory till a disk driver)
+  mkdir -p $R/Games/ROMs && cp /gbroms/*.gb /gbroms/*.gbc $R/Games/ROMs/ 2>/dev/null || true
+  ls $R/Games/ROMs | tr "\n" " "; echo
   ls $A | tr "\n" " "; echo
   # the initramfs: that folder as a cpio archive (cpio itself: the kernel'"'"'s
   # list format splits names at spaces -- "Legend of Moof" was lost), then
