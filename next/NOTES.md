@@ -75,6 +75,24 @@ In Previous it boots to a BusyBox shell on ttyS0 (serial port A) in about 13 emu
 
 The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's caches and transparent translation, copies the kernel to 0x04001000 (RAM + `_stext`), clears its bss, writes the bootinfo at RAM + `_end` and jumps.
 
+## The screen, keyboard and mouse (2026-12-13)
+
+- `drivers/video/fbdev/nextfb.c`: the Color at 0x2C000000 (RGBA 4444, 1152-pixel rows) or the gray NeXTstation at 0x0B000000 (2 bits a pixel, 0 white), chosen by `BI_NEXT_FLAGS`. The console is 140 x 52 with the 8x16 font. The gray path is written but untested.
+- `drivers/input/keyboard/nextkm.c`: the keyboard and mouse through the monitor interface ("KMS", 0x0200e000):
+  - each event is a long at +8, with interrupt bit 3 (level 3); reading it acknowledges it
+  - keyboard: bits 0-6 the key, bit 7 up, bits 8-14 the modifiers, bit 15 valid. A modifier-only change comes as key 0.
+  - mouse: 7-bit x and y, each the movement's negative, and the button bits (1 = up)
+  - We rely on the ROM having left the keyboard and mouse polled.
+- `inittab`: shells on tty1 (the screen) and ttyS0.
+- Previous patch: `NUGGET_KEYS` / `KEYS=file` types on the NeXT keyboard.
+
+**Speed, to look at:**
+- The ROM takes about 25 s to load the 4.2 MB boot program, at about 170 KB/s.
+- The kernel spends about 8.5 s unpacking the initramfs (BusyBox, gzip).
+- Ideas: a smaller kernel, an uncompressed initramfs, or a booter that reads the rest from the disk itself.
+
+**Before the real machine:** the booter assumes 32 MB from 0x04000000. The ROM knows the real size, and the booter should ask it (NetBSD/next68k reads the monitor's globals for the memory regions).
+
 ## Plan
 
 1. **Test harness.** (Done.) Patch Previous, as `patches/lisaem-nugget.patch` does for LisaEm: SCC output to a file, timed screenshots, and a config file per test.
@@ -82,7 +100,7 @@ The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's cac
    - a SCSI disk image with a NeXT disk label and a boot block (what the BlueSCSI will need)
    - netboot (BOOTP/TFTP; Previous serves it through SLiRP)
 3. **Kernel to a shell on serial:** (Done in Previous, 2026-12-13.) a NeXT machine type in `arch/m68k`, with memory from the ROM, interrupts, the system timer, an SCC console, and an initramfs with BusyBox.
-4. **Framebuffer, then keyboard and mouse:** a console on the screen.
+4. **Framebuffer, then keyboard and mouse:** a console on the screen. (Done in Previous: `nextfb` and `nextkm`, 2026-12-13.)
 5. **SCSI:** NCR 53C90 behind NeXT DMA. Linux's `esp_scsi` core plus our own DMA glue.
 6. **Ethernet:** MB8795 behind NeXT DMA.
 7. **NugDesk:** a depth layer for 1-bit (Mac), 2-bit gray and 16-bit color, plus the bigger screen.

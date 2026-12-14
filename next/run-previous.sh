@@ -8,6 +8,7 @@
 #   DISK=file    a SCSI disk image, target 0 (BOOT=scsi boots it)
 #   BOOT=rom|scsi|net
 #   IN=file      typed on serial port A (a line "@N": wait till N seconds)
+#   KEYS=file    typed on the NeXT's keyboard (the same form)
 #   GRAY=1       a NeXTstation (2-bit gray), not the Color
 #   HEADLESS=1   no window (SDL's dummy video)
 # Its own settings folder (a test's HOME), never the user's Previous's.
@@ -23,6 +24,7 @@ export NUGGET_SERIAL=$OUT/serial.txt
 export NUGGET_SHOTDIR=$OUT
 [ -z "$SHOTS" ] || export NUGGET_SHOTS=$SHOTS
 [ -z "$SECONDS_" ] || export NUGGET_SECONDS=$SECONDS_
+[ -z "$KEYS" ] || export NUGGET_KEYS=$(cd "$(dirname "$KEYS")" && pwd)/$(basename "$KEYS")
 [ -z "$IN" ] || export NUGGET_SERIAL_IN=$(cd "$(dirname "$IN")" && pwd)/$(basename "$IN")
 [ -z "$DISK" ] || export NUGGET_DISK=$(cd "$(dirname "$DISK")" && pwd)/$(basename "$DISK")
 export NUGGET_BOOT=${BOOT:-rom}

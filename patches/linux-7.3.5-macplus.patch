@@ -11926,10 +11926,10 @@ index 000000000..fdbffa0bd
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
-index 000000000..472c91ae0
+index 000000000..3d6c05de1
 --- /dev/null
 +++ b/arch/m68k/configs/next_defconfig
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,44 @@
 +# Nugget Linux for the NeXTstation (Color): next/
 +CONFIG_LOCALVERSION="-nugget-next"
 +CONFIG_SYSVIPC=y
@@ -11944,7 +11944,7 @@ index 000000000..472c91ae0
 +# CONFIG_M68030 is not set
 +# CONFIG_M68060 is not set
 +CONFIG_BOOTPARAM=y
-+CONFIG_BOOTPARAM_STRING="console=ttyS0,9600 earlyprintk"
++CONFIG_BOOTPARAM_STRING="console=ttyS0,9600 console=tty0 earlyprintk"
 +CONFIG_EARLY_PRINTK=y
 +CONFIG_BINFMT_ELF=y
 +CONFIG_DEVTMPFS=y
@@ -11959,6 +11959,21 @@ index 000000000..472c91ae0
 +CONFIG_INITRAMFS_ROOT_UID=1000
 +CONFIG_INITRAMFS_ROOT_GID=1000
 +CONFIG_PROC_HARDWARE=y
++CONFIG_VT=y
++CONFIG_VT_CONSOLE=y
++CONFIG_FB=y
++CONFIG_FB_NEXT=y
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FONTS=y
++CONFIG_FONT_8x16=y
++CONFIG_LOGO=y
++CONFIG_INPUT=y
++CONFIG_INPUT_EVDEV=y
++CONFIG_INPUT_KEYBOARD=y
++CONFIG_KEYBOARD_NEXT=y
++# CONFIG_KEYBOARD_ATKBD is not set
++# CONFIG_INPUT_MOUSE is not set
++CONFIG_INPUT_MOUSEDEV=y
 diff --git a/arch/m68k/include/asm/config.h b/arch/m68k/include/asm/config.h
 index 9bb888ab5..0164484dc 100644
 --- a/arch/m68k/include/asm/config.h
@@ -14186,6 +14201,212 @@ index b4da1fb97..b5ef3bf83 100644
  /*
   * Add device- or boot-specific data to the input pool to help
   * initialize it.
+diff --git a/drivers/input/keyboard/Kconfig b/drivers/input/keyboard/Kconfig
+index d8c64f333..6d306d085 100644
+--- a/drivers/input/keyboard/Kconfig
++++ b/drivers/input/keyboard/Kconfig
+@@ -100,6 +100,14 @@ config KEYBOARD_ATARI
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called atakbd.
+ 
++config KEYBOARD_NEXT
++	bool "NeXTstation keyboard and mouse (Nugget Linux)"
++	depends on NEXT
++	default y
++	help
++	  The NeXTstation's keyboard and mouse, through its monitor's
++	  interface.
++
+ config KEYBOARD_ATKBD
+ 	tristate "AT keyboard"
+ 	default y
+diff --git a/drivers/input/keyboard/Makefile b/drivers/input/keyboard/Makefile
+index 60bb7baf8..1d8d01428 100644
+--- a/drivers/input/keyboard/Makefile
++++ b/drivers/input/keyboard/Makefile
+@@ -12,6 +12,7 @@ obj-$(CONFIG_KEYBOARD_ADP5588)		+= adp5588-keys.o
+ obj-$(CONFIG_KEYBOARD_AMIGA)		+= amikbd.o
+ obj-$(CONFIG_KEYBOARD_APPLESPI)		+= applespi.o
+ obj-$(CONFIG_KEYBOARD_ATARI)		+= atakbd.o
++obj-$(CONFIG_KEYBOARD_NEXT)		+= nextkm.o
+ obj-$(CONFIG_KEYBOARD_ATKBD)		+= atkbd.o
+ obj-$(CONFIG_KEYBOARD_BCM)		+= bcm-keypad.o
+ obj-$(CONFIG_KEYBOARD_CAP11XX)		+= cap11xx.o
+diff --git a/drivers/input/keyboard/nextkm.c b/drivers/input/keyboard/nextkm.c
+new file mode 100644
+index 000000000..a22cb79c5
+--- /dev/null
++++ b/drivers/input/keyboard/nextkm.c
+@@ -0,0 +1,169 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nextkm: the NeXTstation's keyboard and mouse (Nugget Linux), through
++ * the monitor's interface (the "KMS", 0x0200e000): each event a long at
++ * +8, its interrupt the status register's bit 3 (level 3); reading it is
++ * the acknowledgment.
++ *
++ *   bits 24-27: the device -- its lowest bit, 1 the mouse, 0 the keyboard
++ *   the keyboard: bit 15 valid; bits 8-14 the modifiers (control, left and
++ *     right shift, left and right command, left and right alternate); bit
++ *     7 up; bits 0-6 the key (0: none -- only a modifier changed)
++ *   the mouse: bits 9-15 y, 1-7 x (each 7 bits, the movement's negative);
++ *     bit 8 the right button up, bit 0 the left button up
++ *
++ * The ROM has the keyboard and mouse polled already: their events come
++ * as they happen.
++ */
++#include <linux/init.h>
++#include <linux/input.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/platform_device.h>
++
++#include <asm/irq.h>
++#include <asm/setup.h>
++#include <asm/next.h>
++
++#define KM_BASE		NEXT_IOADDR(0x0200e000)
++#define KM_STATUS	(KM_BASE + 1)
++#define   KM_RECEIVED	0x40
++#define KM_DATA		(KM_BASE + 8)
++
++static const unsigned short nextkm_keys[128] = {
++	[0x01] = KEY_BRIGHTNESSDOWN, [0x02] = KEY_VOLUMEDOWN, [0x03] = KEY_BACKSLASH,
++	[0x04] = KEY_RIGHTBRACE, [0x05] = KEY_LEFTBRACE, [0x06] = KEY_I, [0x07] = KEY_O,
++	[0x08] = KEY_P, [0x09] = KEY_LEFT, [0x0b] = KEY_KP0, [0x0c] = KEY_KPDOT,
++	[0x0d] = KEY_KPENTER, [0x0f] = KEY_DOWN, [0x10] = KEY_RIGHT, [0x11] = KEY_KP1,
++	[0x12] = KEY_KP4, [0x13] = KEY_KP6, [0x14] = KEY_KP3, [0x15] = KEY_KPPLUS,
++	[0x16] = KEY_UP, [0x17] = KEY_KP2, [0x18] = KEY_KP5, [0x19] = KEY_BRIGHTNESSUP,
++	[0x1a] = KEY_VOLUMEUP, [0x1b] = KEY_BACKSPACE, [0x1c] = KEY_EQUAL, [0x1d] = KEY_MINUS,
++	[0x1e] = KEY_8, [0x1f] = KEY_9, [0x20] = KEY_0, [0x21] = KEY_KP7, [0x22] = KEY_KP8,
++	[0x23] = KEY_KP9, [0x24] = KEY_KPMINUS, [0x25] = KEY_KPASTERISK, [0x26] = KEY_GRAVE,
++	[0x27] = KEY_KPEQUAL, [0x28] = KEY_KPSLASH, [0x2a] = KEY_ENTER, [0x2b] = KEY_APOSTROPHE,
++	[0x2c] = KEY_SEMICOLON, [0x2d] = KEY_L, [0x2e] = KEY_COMMA, [0x2f] = KEY_DOT,
++	[0x30] = KEY_SLASH, [0x31] = KEY_Z, [0x32] = KEY_X, [0x33] = KEY_C, [0x34] = KEY_V,
++	[0x35] = KEY_B, [0x36] = KEY_M, [0x37] = KEY_N, [0x38] = KEY_SPACE, [0x39] = KEY_A,
++	[0x3a] = KEY_S, [0x3b] = KEY_D, [0x3c] = KEY_F, [0x3d] = KEY_G, [0x3e] = KEY_K,
++	[0x3f] = KEY_J, [0x40] = KEY_H, [0x41] = KEY_TAB, [0x42] = KEY_Q, [0x43] = KEY_W,
++	[0x44] = KEY_E, [0x45] = KEY_R, [0x46] = KEY_U, [0x47] = KEY_Y, [0x48] = KEY_T,
++	[0x49] = KEY_ESC, [0x4a] = KEY_1, [0x4b] = KEY_2, [0x4c] = KEY_3, [0x4d] = KEY_4,
++	[0x4e] = KEY_7, [0x4f] = KEY_6, [0x50] = KEY_5, [0x58] = KEY_POWER,
++};
++
++/* the modifiers' bits (8 on), in order */
++static const unsigned short nextkm_mods[7] = {
++	KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTMETA, KEY_RIGHTMETA,
++	KEY_LEFTALT, KEY_RIGHTALT,
++};
++
++static struct input_dev *nextkm_kbd, *nextkm_mouse;
++static unsigned int nextkm_modstate;
++
++static void nextkm_key(u32 d)
++{
++	unsigned int mods = (d >> 8) & 0x7f, ch = mods ^ nextkm_modstate, i;
++	unsigned int code = d & 0x7f;
++
++	for (i = 0; i < 7; i++)		/* (a modifier: as it is now) */
++		if (ch & BIT(i))
++			input_report_key(nextkm_kbd, nextkm_mods[i], mods & BIT(i));
++	nextkm_modstate = mods;
++	if ((d & 0x8000) && code && nextkm_keys[code])
++		input_report_key(nextkm_kbd, nextkm_keys[code], !(d & 0x80));
++	input_sync(nextkm_kbd);
++}
++
++static int nextkm_delta(unsigned int v)	/* (7 bits, the movement's negative) */
++{
++	return v & 0x40 ? 0x80 - v : -(int)v;
++}
++
++static void nextkm_move(u32 d)
++{
++	input_report_rel(nextkm_mouse, REL_X, nextkm_delta((d >> 1) & 0x7f));
++	input_report_rel(nextkm_mouse, REL_Y, nextkm_delta((d >> 9) & 0x7f));
++	input_report_key(nextkm_mouse, BTN_LEFT, !(d & 0x0001));
++	input_report_key(nextkm_mouse, BTN_RIGHT, !(d & 0x0100));
++	input_sync(nextkm_mouse);
++}
++
++static irqreturn_t nextkm_irq(int irq, void *dev_id)
++{
++	int n = 0;
++
++	while ((in_8((void __iomem *)KM_STATUS) & KM_RECEIVED) && n++ < 8) {
++		u32 d = in_be32((void __iomem *)KM_DATA);
++
++		if (d & 0x40000000)		/* (no response: a poll's answer) */
++			continue;
++		if (d & 0x01000000)
++			nextkm_move(d);
++		else
++			nextkm_key(d);
++	}
++	return IRQ_HANDLED;
++}
++
++static int nextkm_probe(struct platform_device *pdev)
++{
++	unsigned int i;
++	int err;
++
++	nextkm_kbd = devm_input_allocate_device(&pdev->dev);
++	nextkm_mouse = devm_input_allocate_device(&pdev->dev);
++	if (!nextkm_kbd || !nextkm_mouse)
++		return -ENOMEM;
++
++	nextkm_kbd->name = "NeXT keyboard";
++	nextkm_kbd->phys = "nextkm/input0";
++	nextkm_kbd->id.bustype = BUS_HOST;
++	__set_bit(EV_KEY, nextkm_kbd->evbit);
++	__set_bit(EV_REP, nextkm_kbd->evbit);
++	for (i = 0; i < ARRAY_SIZE(nextkm_keys); i++)
++		if (nextkm_keys[i])
++			__set_bit(nextkm_keys[i], nextkm_kbd->keybit);
++	for (i = 0; i < ARRAY_SIZE(nextkm_mods); i++)
++		__set_bit(nextkm_mods[i], nextkm_kbd->keybit);
++
++	nextkm_mouse->name = "NeXT mouse";
++	nextkm_mouse->phys = "nextkm/input1";
++	nextkm_mouse->id.bustype = BUS_HOST;
++	input_set_capability(nextkm_mouse, EV_REL, REL_X);
++	input_set_capability(nextkm_mouse, EV_REL, REL_Y);
++	input_set_capability(nextkm_mouse, EV_KEY, BTN_LEFT);
++	input_set_capability(nextkm_mouse, EV_KEY, BTN_RIGHT);
++
++	err = input_register_device(nextkm_kbd);
++	if (!err)
++		err = input_register_device(nextkm_mouse);
++	if (err)
++		return err;
++
++	while (in_8((void __iomem *)KM_STATUS) & KM_RECEIVED)	/* (the ROM's last) */
++		in_be32((void __iomem *)KM_DATA);
++	return devm_request_irq(&pdev->dev, NEXT_IRQ(NEXT_I_KYBD_MOUSE), nextkm_irq, 0,
++				"keyboard", nextkm_kbd);
++}
++
++static struct platform_driver nextkm_driver = {
++	.probe	= nextkm_probe,
++	.driver	= {
++		.name	= "nextkm",
++	},
++};
++
++static int __init nextkm_init(void)
++{
++	int ret;
++
++	if (!MACH_IS_NEXT)
++		return -ENODEV;
++	ret = platform_driver_register(&nextkm_driver);
++	if (!ret && IS_ERR(platform_device_register_simple("nextkm", -1, NULL, 0)))
++		ret = -ENODEV;
++	return ret;
++}
++
++device_initcall(nextkm_init);
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -15064,10 +15285,26 @@ index 49a140b49..7b4020bc8 100644
  	console_map_init();
  	return 0;
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
-index e8cd8cb76..28aa39d32 100644
+index e8cd8cb76..40cb6520c 100644
 --- a/drivers/video/fbdev/Kconfig
 +++ b/drivers/video/fbdev/Kconfig
-@@ -1655,6 +1655,14 @@ config FB_SH7760
+@@ -198,6 +198,15 @@ config FB_Q40
+ 	default y
+ 	select FB_IOMEM_HELPERS
+ 
++config FB_NEXT
++	bool "NeXTstation screen (Nugget Linux)"
++	depends on (FB = y) && NEXT
++	default y
++	select FB_IOMEM_HELPERS
++	help
++	  The NeXTstation's screen: the Color's (16 bits a pixel) or the
++	  2-bit gray one.
++
+ config FB_AMIGA
+ 	tristate "Amiga native chipset support"
+ 	depends on FB && AMIGA
+@@ -1655,6 +1664,14 @@ config FB_SH7760
  	  and 8, 15 or 16 bpp color; 90 degrees clockwise display rotation for
  	  panels <= 320 pixel horizontal resolution.
  
@@ -15083,10 +15320,18 @@ index e8cd8cb76..28aa39d32 100644
  	tristate "Virtual Frame Buffer support (ONLY FOR TESTING!)"
  	depends on FB
 diff --git a/drivers/video/fbdev/Makefile b/drivers/video/fbdev/Makefile
-index 0b17c8781..fd4a343b4 100644
+index 0b17c8781..c3a32f290 100644
 --- a/drivers/video/fbdev/Makefile
 +++ b/drivers/video/fbdev/Makefile
-@@ -123,4 +123,5 @@ obj-$(CONFIG_FB_SSD1307)	  += ssd1307fb.o
+@@ -64,6 +64,7 @@ obj-$(CONFIG_FB_XVR2500)          += sunxvr2500.o
+ obj-$(CONFIG_FB_XVR1000)          += sunxvr1000.o
+ obj-$(CONFIG_FB_APOLLO)           += dnfb.o
+ obj-$(CONFIG_FB_Q40)              += q40fb.o
++obj-$(CONFIG_FB_NEXT)             += nextfb.o
+ obj-$(CONFIG_FB_TGA)              += tgafb.o
+ obj-$(CONFIG_FB_HP300)            += hpfb.o
+ obj-$(CONFIG_FB_G364)             += g364fb.o
+@@ -123,4 +124,5 @@ obj-$(CONFIG_FB_SSD1307)	  += ssd1307fb.o
  obj-$(CONFIG_FB_SIMPLE)           += simplefb.o
  
  # the test framebuffer is last
@@ -15668,6 +15913,146 @@ index 000000000..1e239c39a
 +	},
 +};
 +builtin_platform_driver(macplusfb_driver);
+diff --git a/drivers/video/fbdev/nextfb.c b/drivers/video/fbdev/nextfb.c
+new file mode 100644
+index 000000000..41ac7468f
+--- /dev/null
++++ b/drivers/video/fbdev/nextfb.c
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nextfb: the NeXTstation's screen (Nugget Linux), as its booter says it
++ * is (bootinfo: BI_NEXT_FLAGS). 1120 x 832 shown; each row 1152 pixels
++ * apart in its memory.
++ *
++ *   the Color: 0x2C000000, 16 bits a pixel -- red, green, blue and alpha,
++ *     4 bits each, red highest (the alpha isn't shown)
++ *   the NeXTstation: 0x0B000000, 2 bits a pixel, 4 grays -- 0 white,
++ *     3 black (the console: black on white, its colors taken as they
++ *     are: 7, its text, is 3)
++ */
++#include <linux/kernel.h>
++#include <linux/errno.h>
++#include <linux/fb.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/platform_device.h>
++
++#include <asm/bootinfo-next.h>
++#include <asm/setup.h>
++#include <asm/next.h>
++
++#define NEXT_W		1120
++#define NEXT_H		832
++#define NEXT_STRIDE_PX	1152		/* (a row's pixels in memory) */
++
++#define NEXT_COLOR_VRAM	0x2C000000
++#define NEXT_GRAY_VRAM	0x0B000000
++
++static u32 nextfb_palette[16];
++
++static int nextfb_setcolreg(unsigned int regno, unsigned int red, unsigned int green,
++			    unsigned int blue, unsigned int transp, struct fb_info *info)
++{
++	if (regno >= 16)
++		return 1;
++	if (info->var.bits_per_pixel == 16)	/* (RGBA 4444: alpha full) */
++		nextfb_palette[regno] = (red >> 12) << 12 | (green >> 12) << 8 |
++					(blue >> 12) << 4 | 0xf;
++	return 0;
++}
++
++static const struct fb_ops nextfb_ops = {
++	.owner		= THIS_MODULE,
++	FB_DEFAULT_IOMEM_OPS,
++	.fb_setcolreg	= nextfb_setcolreg,
++};
++
++static int nextfb_probe(struct platform_device *pdev)
++{
++	int color = next_bi_data.flags & NEXT_F_COLOR;
++	int bpp = color ? 16 : 2;
++	unsigned long phys = color ? NEXT_COLOR_VRAM : NEXT_GRAY_VRAM;
++	unsigned long len = NEXT_STRIDE_PX * bpp / 8 * NEXT_H;
++	struct fb_info *info;
++
++	info = framebuffer_alloc(0, &pdev->dev);
++	if (!info)
++		return -ENOMEM;
++
++	strscpy(info->fix.id, color ? "NeXT Color" : "NeXT", sizeof(info->fix.id));
++	info->fix.smem_start = phys;
++	info->fix.smem_len = len;
++	info->fix.type = FB_TYPE_PACKED_PIXELS;
++	info->fix.visual = color ? FB_VISUAL_TRUECOLOR : FB_VISUAL_STATIC_PSEUDOCOLOR;
++	info->fix.line_length = NEXT_STRIDE_PX * bpp / 8;
++	info->fix.accel = FB_ACCEL_NONE;
++
++	info->var.xres = info->var.xres_virtual = NEXT_W;
++	info->var.yres = info->var.yres_virtual = NEXT_H;
++	info->var.bits_per_pixel = bpp;
++	if (color) {
++		info->var.red = (struct fb_bitfield){ 12, 4, 0 };
++		info->var.green = (struct fb_bitfield){ 8, 4, 0 };
++		info->var.blue = (struct fb_bitfield){ 4, 4, 0 };
++		info->var.transp = (struct fb_bitfield){ 0, 4, 0 };
++	} else {
++		info->var.red = info->var.green = info->var.blue = (struct fb_bitfield){ 0, 2, 0 };
++		info->var.grayscale = 1;
++	}
++	info->var.activate = FB_ACTIVATE_NOW;
++	info->var.height = 230;		/* (millimeters: the MegaPixel's 17") */
++	info->var.width = 310;
++	info->var.vmode = FB_VMODE_NONINTERLACED;
++
++	info->fbops = &nextfb_ops;
++	info->pseudo_palette = nextfb_palette;
++	info->screen_base = ioremap_wt(phys, len);
++	if (!info->screen_base) {
++		framebuffer_release(info);
++		return -ENOMEM;
++	}
++	if (fb_alloc_cmap(&info->cmap, color ? 16 : 4, 0) < 0)
++		goto fail;
++	if (register_framebuffer(info) < 0) {
++		fb_dealloc_cmap(&info->cmap);
++		goto fail;
++	}
++	fb_info(info, "%s, %dx%d, %d bits a pixel\n", info->fix.id, NEXT_W, NEXT_H, bpp);
++	return 0;
++fail:
++	iounmap(info->screen_base);
++	framebuffer_release(info);
++	return -EINVAL;
++}
++
++static struct platform_driver nextfb_driver = {
++	.probe	= nextfb_probe,
++	.driver	= {
++		.name	= "nextfb",
++	},
++};
++
++static struct platform_device nextfb_device = {
++	.name	= "nextfb",
++};
++
++static int __init nextfb_init(void)
++{
++	int ret;
++
++	if (!MACH_IS_NEXT || fb_get_options("nextfb", NULL))
++		return -ENODEV;
++	ret = platform_driver_register(&nextfb_driver);
++	if (!ret) {
++		ret = platform_device_register(&nextfb_device);
++		if (ret)
++			platform_driver_unregister(&nextfb_driver);
++	}
++	return ret;
++}
++
++device_initcall(nextfb_init);
 diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
 index b5b5ca1a4..d9401e693 100644
 --- a/fs/binfmt_flat.c
