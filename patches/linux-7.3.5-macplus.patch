@@ -13046,10 +13046,10 @@ index 000000000..78d4393a6
 +#endif
 diff --git a/arch/m68k/include/asm/next.h b/arch/m68k/include/asm/next.h
 new file mode 100644
-index 000000000..3e61c1af5
+index 000000000..0a6f35c03
 --- /dev/null
 +++ b/arch/m68k/include/asm/next.h
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,86 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The NeXTstation (Nugget Linux): its I/O, as head.S maps it, and its
@@ -13066,6 +13066,10 @@ index 000000000..3e61c1af5
 +#define NEXT_IO		0xff000000
 +#define NEXT_IO_SIZE	0x00200000
 +#define NEXT_IOADDR(phys)	(NEXT_IO + ((phys) - NEXT_IO_PHYS))
++/* the Color's screen, mapped by head.S too (the early console's) */
++#define NEXT_VRAM_PHYS	0x2c000000
++#define NEXT_VRAM	0xfe000000
++#define NEXT_VRAM_SIZE	0x00200000
 +
 +/* the interrupt status and mask registers (32 bits: a source a bit) */
 +#define NEXT_INTSTAT	NEXT_IOADDR(0x02007000)
@@ -13213,18 +13217,19 @@ index 28d2d44c0..a0bb2a668 100644
  
      /*
 diff --git a/arch/m68k/kernel/head.S b/arch/m68k/kernel/head.S
-index 502eeae49..0db06058a 100644
+index 502eeae49..be217fda7 100644
 --- a/arch/m68k/kernel/head.S
 +++ b/arch/m68k/kernel/head.S
-@@ -259,6 +259,7 @@
+@@ -259,6 +259,8 @@
  #include <asm/bootinfo-mac.h>
  #include <asm/bootinfo-q40.h>
  #include <asm/bootinfo-virt.h>
++#include <asm/bootinfo-next.h>
 +#include <asm/next.h>
  #include <asm/bootinfo-vme.h>
  #include <asm/setup.h>
  #include <asm/entry.h>
-@@ -532,6 +533,7 @@ func_define	putn,1
+@@ -532,6 +534,7 @@ func_define	putn,1
  #define is_not_q40(lab) cmpl &MACH_Q40,%pc@(m68k_machtype); jne lab
  #define is_not_sun3x(lab) cmpl &MACH_SUN3X,%pc@(m68k_machtype); jne lab
  #define is_not_virt(lab) cmpl &MACH_VIRT,%pc@(m68k_machtype); jne lab
@@ -13232,7 +13237,7 @@ index 502eeae49..0db06058a 100644
  
  #define hasnt_leds(lab) cmpl &MACH_HP300,%pc@(m68k_machtype); \
  			jeq 42f; \
-@@ -654,6 +656,14 @@ L(test_notmac):
+@@ -654,6 +657,27 @@ L(test_notmac):
  L(test_notvirt):
  #endif /* CONFIG_VIRT */
  
@@ -13241,13 +13246,26 @@ index 502eeae49..0db06058a 100644
 +	is_not_next(L(test_notnext))
 +	lea	%pc@(L(next_sccbase)),%a1
 +	movel	#NEXT_IO_PHYS+0x18000,%a1@
++	/* (the Color: a yellow band on its screen -- we're running; for a
++	 * machine with no serial cable, how far the start got) */
++	get_bi_record	BI_NEXT_FLAGS
++	tstl	%d0
++	jmi	L(test_notnext)
++	btst	#0,%a0@(3)
++	jeq	L(test_notnext)
++	lea	%pc@(L(next_color)),%a1
++	movel	#1,%a1@
++	movel	#NEXT_VRAM_PHYS+100*2304,%a0
++	movel	#1152*4/2-1,%d0
++1:	movel	#0xFF0FFF0F,%a0@+
++	dbra	%d0,1b
 +L(test_notnext):
 +#endif /* CONFIG_NEXT */
 +
  /*
   * There are ultimately two pieces of information we want for all kinds of
   * processors CpuType and CacheBits.  The CPUTYPE was passed in from booter
-@@ -1250,6 +1260,17 @@ L(notsun3x):
+@@ -1250,6 +1274,19 @@ L(notsun3x):
  L(novirt):
  #endif
  
@@ -13258,6 +13276,8 @@ index 502eeae49..0db06058a 100644
 +	is_not_next(L(nonext))
 +	putc	'N'
 +	mmu_map	#NEXT_IO,#NEXT_IO_PHYS,#NEXT_IO_SIZE,#_PAGE_NOCACHE_S
++	/* (the Color's screen too: the early console's, next/config.c) */
++	mmu_map	#NEXT_VRAM,#NEXT_VRAM_PHYS,#NEXT_VRAM_SIZE,#_PAGE_NOCACHE_S
 +	jbra	L(mmu_init_done)
 +L(nonext):
 +#endif
@@ -13265,20 +13285,26 @@ index 502eeae49..0db06058a 100644
  #ifdef CONFIG_APOLLO
  	is_not_apollo(L(notapollo))
  
-@@ -1417,6 +1438,12 @@ L(mmu_fixup_done):
+@@ -1417,6 +1454,18 @@ L(mmu_fixup_done):
  1:
  #endif
  
 +#ifdef CONFIG_NEXT
 +	is_not_next(1f)
 +	movel	#NEXT_IO+0x18000,L(next_sccbase)	/* (mapped now) */
++	tstl	L(next_color)			/* (cyan: the MMU's on) */
++	jeq	1f
++	movel	#NEXT_VRAM+104*2304,%a0
++	movel	#1152*4/2-1,%d0
++2:	movel	#0x0FFF0FFF,%a0@+
++	dbra	%d0,2b
 +1:
 +#endif
 +
  #ifdef CONFIG_HP300
  	is_not_hp300(2f)
  	/*
-@@ -3207,6 +3234,20 @@ func_start	serial_putc,%d0/%d1/%a0/%a1
+@@ -3207,6 +3256,20 @@ func_start	serial_putc,%d0/%d1/%a0/%a1
  1:
  #endif
  
@@ -13299,13 +13325,15 @@ index 502eeae49..0db06058a 100644
  L(serial_putc_done):
  func_return	serial_putc
  
-@@ -3893,3 +3934,8 @@ GF_PUT_CHAR = 0x00
+@@ -3893,3 +3956,10 @@ GF_PUT_CHAR = 0x00
  L(virt_gf_tty_base):
  	.long 0
  #endif /* CONFIG_VIRT */
 +
 +#ifdef CONFIG_NEXT
 +L(next_sccbase):
++	.long 0
++L(next_color):
 +	.long 0
 +#endif
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
@@ -13927,10 +13955,10 @@ index 000000000..5155a061e
 +obj-y		:= config.o ints.o
 diff --git a/arch/m68k/next/config.c b/arch/m68k/next/config.c
 new file mode 100644
-index 000000000..1d63590ef
+index 000000000..96892ff73
 --- /dev/null
 +++ b/arch/m68k/next/config.c
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,203 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The NeXTstation (Nugget Linux): its booter's bootinfo, the system
@@ -13942,6 +13970,8 @@ index 000000000..1d63590ef
 + * second, far longer than a tick).
 + */
 +#include <linux/clocksource.h>
++#include <linux/console.h>
++#include <linux/font.h>
 +#include <linux/init.h>
 +#include <linux/interrupt.h>
 +#include <linux/io.h>
@@ -14059,8 +14089,74 @@ index 000000000..1d63590ef
 +}
 +arch_initcall(next_platform_init);
 +
++/* ---- the early console: the Color's screen, from the start ----
++ *
++ * Till the framebuffer's console takes over, the kernel's messages drawn
++ * on the screen itself (head.S maps it at NEXT_VRAM): white on black, the
++ * 8x16 font, below head.S's bands; at the bottom, back to the top. For a
++ * NeXT with no serial cable: the first real one's boot stopped where
++ * nothing showed.
++ */
++#define EC_TOP		112
++#define EC_COLS		140
++#define EC_ROWS		((832 - EC_TOP) / 16)
++
++static const struct font_desc *ec_font;
++static int ec_col, ec_row;
++
++static void ec_clear_row(int r)
++{
++	u32 *p = (u32 *)(NEXT_VRAM + (EC_TOP + r * 16) * 2304);
++	int i;
++
++	for (i = 0; i < 2304 * 16 / 4; i++)
++		p[i] = 0x000F000F;
++}
++
++static void ec_putc(char c)
++{
++	const u8 *g;
++	int y, x;
++
++	if (c == '\r')
++		return;
++	if (c == '\n' || ec_col >= EC_COLS) {
++		ec_col = 0;
++		if (++ec_row >= EC_ROWS)
++			ec_row = 0;
++		ec_clear_row(ec_row);
++		if (c == '\n')
++			return;
++	}
++	g = (const u8 *)ec_font->data + (u8)c * 16;
++	for (y = 0; y < 16; y++) {
++		u16 *d = (u16 *)(NEXT_VRAM + (EC_TOP + ec_row * 16 + y) * 2304) + ec_col * 8;
++
++		for (x = 0; x < 8; x++)
++			d[x] = g[y] & (0x80 >> x) ? 0xFFFF : 0x000F;
++	}
++	ec_col++;
++}
++
++static void ec_write(struct console *con, const char *s, unsigned int n)
++{
++	while (n--)
++		ec_putc(*s++);
++}
++
++static struct console next_early_con = {
++	.name	= "nextscreen",
++	.write	= ec_write,
++	.flags	= CON_PRINTBUFFER | CON_BOOT,
++	.index	= -1,
++};
++
 +void __init config_next(void)
 +{
++	if ((next_bi_data.flags & NEXT_F_COLOR) && (ec_font = find_font("VGA8x16"))) {
++		ec_clear_row(0);
++		register_console(&next_early_con);
++	}
 +	mach_sched_init = next_sched_init;
 +	mach_init_IRQ = next_init_IRQ;
 +	mach_get_model = next_get_model;

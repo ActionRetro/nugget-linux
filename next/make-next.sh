@@ -66,8 +66,10 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   if [ ! -f $O/.config ] || [ arch/m68k/configs/next_defconfig -nt $O/.config ]; then
     make O=$O ARCH=m68k CROSS_COMPILE=$C next_defconfig >/dev/null
   fi
-  make O=$O ARCH=m68k CROSS_COMPILE=$C -j$(nproc) vmlinux 2>&1 | grep -E "error|warning:|Error" || true
-  [ -f $O/vmlinux ]
+  # (a failed build stops here: an old vmlinux was packaged once, the link
+  # failure only in the output)
+  make O=$O ARCH=m68k CROSS_COMPILE=$C -j$(nproc) vmlinux > $W/kbuild.log 2>&1 || { tail -20 $W/kbuild.log; exit 1; }
+  grep -E "warning:" $W/kbuild.log || true
   ${C}objcopy -O binary $O/vmlinux $W/vmlinux.bin
   ST=$(${C}nm $O/vmlinux | awk "\$3==\"_stext\"{print \"0x\"\$1}")
   EN=$(${C}nm $O/vmlinux | awk "\$3==\"_end\"{print \"0x\"\$1}")
