@@ -1,5 +1,5 @@
 | The Mac OS driver on Nugget Linux's SCSI disk image (mkhda.py), so the
-| Plus ROM can boot from it (BlueSCSI, Snow, MAME). The ROM (0x407D40)
+| Plus, SE and Classic ROMs can boot from it. The Plus ROM (0x407D40)
 | loads it from the disk (the Driver Descriptor Map's type 1 driver) into
 | the system heap and calls its first byte, with D5 the SCSI ID. It
 | installs itself as that ID's driver (unit 32 + ID), adds a drive, and
@@ -38,7 +38,7 @@ dqel:	.long	0			| qLink
 	.short	0			| dQDrvSz (its low word)
 	.short	0			| dQDrvSz2 (high)
 
-cdb:	.byte	0, 0, 0, 0, 0, 0
+cdb:	.space	10			| READ(10) / WRITE(10), like Linux's hd0
 tib:	.short	1			| scInc: buffer, count
 tib_buf: .long	0
 tib_len: .long	0
@@ -133,10 +133,10 @@ d_prime:
 	cmp.l	part_size(%pc),%d0
 	bhi.s	p_param
 	movea.l	32(%a3),%a2		| ioBuffer
-	moveq	#0x0A,%d7		| WRITE(6), or READ(6)
+	moveq	#0x2A,%d7		| WRITE(10), or READ(10)
 	cmpi.b	#3,7(%a3)		| ioTrap's low byte: aWrCmd
 	beq.s	1f
-	moveq	#0x08,%d7
+	moveq	#0x28,%d7
 1:	tst.l	%d4
 	beq.s	p_ok
 	moveq	#64,%d5			| up to 32 KB a command
@@ -179,14 +179,8 @@ xfer1:
 	move.b	%d7,(%a0)
 	move.l	%d3,%d0
 	add.l	part_start(%pc),%d0
-	move.b	%d0,3(%a0)
-	lsr.l	#8,%d0
-	move.b	%d0,2(%a0)
-	lsr.l	#8,%d0
-	andi.b	#0x1F,%d0
-	move.b	%d0,1(%a0)
-	move.b	%d5,4(%a0)
-	clr.b	5(%a0)
+	move.l	%d0,2(%a0)		| full physical LBA, including the map
+	move.b	%d5,8(%a0)		| 1-64 sectors; high byte stays zero
 	lea	tib_buf(%pc),%a0
 	move.l	%a2,(%a0)
 	move.l	%d5,%d0
@@ -206,14 +200,14 @@ xfer1:
 	tst.w	(%sp)
 	bne.s	8f
 	pea	cdb(%pc)
-	move.w	#6,-(%sp)
+	move.w	#10,-(%sp)
 	move.w	#3,-(%sp)		| SCSICmd
 	.short	0xA815
 	tst.w	(%sp)
 	bne.s	6f
 	pea	tib(%pc)
 	moveq	#5,%d0			| SCSIRead
-	cmpi.b	#0x0A,%d7
+	cmpi.b	#0x2A,%d7
 	bne.s	3f
 	moveq	#6,%d0			| SCSIWrite
 3:	move.w	%d0,-(%sp)

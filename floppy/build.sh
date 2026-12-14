@@ -17,10 +17,6 @@ rm -f $B/stream-*.bin
 ${P}gcc -m68000 -c -o /tmp/fl/boot.o boot.S
 ${P}ld -Ttext=0 --oformat binary -o boot.bin /tmp/fl/boot.o
 echo "boot.bin: $(stat -c %s boot.bin) bytes (max $((1024 - 0x8A)))"
-# scsidrvr.bin: the SCSI disk image's Mac OS driver (mkhda.py)
-${P}gcc -m68000 -c -o /tmp/fl/scsidrvr.o scsidrvr.S
-${P}ld -Ttext=0 --oformat binary -o $B/scsidrvr.bin /tmp/fl/scsidrvr.o
-
 ${P}gcc -m68000 -mno-sep-data -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib -fno-pic \
   -mstrict-align -fno-store-merging -fno-asynchronous-unwind-tables \
   -D__KERNEL__ -I$K/include -I$K/arch/m68k/include -I$KO/include -I$KO/arch/m68k/include/generated \

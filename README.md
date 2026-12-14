@@ -14,8 +14,9 @@ small desktop with a mashup of Mac, Lisa and NeXT styling.
 - A Macintosh Plus, SE or Classic (the SE's and Classic's ADB keyboard and
   mouse work too) with 4 MB of RAM. The boot disks check for this and stop
   with a message if there's less.
-- An 800K floppy drive. A second (external) drive makes installing easier;
-  a Floppy Emu works as either drive.
+- For floppy boot, an 800K floppy drive. A second (external) drive makes
+  installing easier. A Floppy Emu works as either drive. A Mac with a
+  [BlueSCSI hard disk](hda/README.md) can boot without a floppy.
 - For networking (optional), one of:
   - an Asante EN/SC SCSI Ethernet adapter,
   - a DaynaPORT SCSI/Link Ethernet adapter, or what emulates one (a BlueSCSI
@@ -26,7 +27,22 @@ It also runs in emulators: [Snow](https://snowemu.com) (its absolute mouse,
 its DaynaPORT, SLIP on its printer port), Mini vMac (its mouse and its disk:
 the hard disk image), and MAME.
 
-## The disks
+## Boot from BlueSCSI
+
+After [setting up the build](#building), run **`make hda`** to create
+**`hda/HD00_512.hda`**. The same image boots a 4 MB Macintosh Plus, SE
+or Classic. It contains one writable HFS volume, 128 MiB by default.
+
+For a **16 GB SD card**, run **`make hda SIZE=14G`** and copy
+**`hda/HD00_512-14GiB.hda`** to the root of the exFAT card. Choose one
+image per SCSI ID. Both examples use ID 0. See the [capacity guide](hda/README.md#choose-a-size)
+for other sizes, from 8 MiB through 64 GiB.
+
+Type `desktop` at the shell. Save files in **Documents** on **Nugget HD**
+to keep them after shutdown. The [hard disk guide](hda/README.md) covers
+other SCSI IDs, shell commands, backups and testing in MAME.
+
+## The release disks
 
 Ready-made disk images are on the [Releases](../../releases) page. The same
 disks boot a real Mac and the emulators (`./make-dist.sh` builds them all
@@ -152,15 +168,16 @@ it on a floppy image.
 
 ## Building
 
-The build runs in Docker. On macOS the Linux kernel tree needs a
-case-sensitive volume.
+The build uses GNU Make, Bash, Python 3 and Docker. On macOS the Linux
+kernel tree needs a case-sensitive volume. Run these commands from the
+repository root.
 
 1. Build the image and the toolchain (crosstool-ng, m68k uClinux with
    uClibc-ng and elf2flt):
    ```sh
    docker build -t macplus-build docker
    docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work \
-     -v $PWD/docker:/scripts macplus-build /scripts/build-toolchain.sh
+     -v "$PWD/docker:/scripts" macplus-build /scripts/build-toolchain.sh
    ```
 2. Get the third-party sources into the places the build expects, and apply
    our patches:
@@ -169,21 +186,33 @@ case-sensitive volume.
      `patches/linux-7.3.5-macplus.patch`
    - `desktop/microwindows`: [ghaerr/microwindows](https://github.com/ghaerr/microwindows)
      at `3b20527`, plus `desktop/microwindows.patch`
-   - `hfs/hfsutils-3.2.6`: hfsutils 3.2.6 (see [hfs/README.md](hfs/README.md)),
-     plus `hfs/hfsutils.patch`
+   - `hfs/hfsutils-3.2.6`: [hfsutils 3.2.6 and the current patch](hfs/README.md#build-from-source).
+     Existing checkouts need the updated patch for large disk offsets.
    - BusyBox is downloaded by the build.
-3. A Python with machfs, for writing HFS:
-   `python3 -m venv .venv && .venv/bin/pip install machfs`
-4. Build:
+3. Install machfs for HFS and Pillow for the wallpaper pictures.
    ```sh
-   ./make-floppy.sh shell  # floppy/nugget-68k-800k.dsk
-   ./make-floppy.sh set    # floppy/nugget-68k-1.dsk, -2.dsk, nugget-68k-apps.dsk and -games.dsk
-   ./make-floppy.sh hd     # floppy/nugget-68k-hd.dsk and .hda (and the apps and games floppies)
-   ./make-dist.sh          # all of them, in dist/
+   python3 -m venv .venv
+   .venv/bin/pip install 'machfs>=1.3' Pillow
    ```
-   `MACPLUS_QUIET=1` in front boots quietly: a status line under the bar
-   instead of the kernel's messages
-   (they're always in `dmesg`). The `mame/` directory has the test scripts.
+4. Run `make` for the list of targets. Choose the disk you need.
+
+   | Command | Output |
+   |---|---|
+   | `make hda` | `hda/HD00_512.hda` for BlueSCSI, with 128 MiB of HFS storage |
+   | `make hda SIZE=14G` | `hda/HD00_512-14GiB.hda` for a 16 GB exFAT card |
+   | `make shell` | `floppy/nugget-68k-800k.dsk`, the single floppy |
+   | `make set` | Boot floppies 1 and 2, apps and games in `floppy/` |
+   | `make hd` | `floppy/nugget-68k-hd.dsk`, `hda/nugget-68k-hd.hda` and the apps and games floppies |
+   | `make dist` | All the release images in `dist/` |
+
+   The original `./make-floppy.sh shell`, `set`, `hd`, `all` and
+   `./make-dist.sh` still work. Set `MACPLUS_QUIET=1` for a status line
+   under the boot bar. The kernel messages remain available in `dmesg`.
+
+Run `make check-hda` to inspect the BlueSCSI disk without booting it.
+With [MAME and the Mac firmware](hda/README.md#testing) installed,
+`make test-hda` verifies that saved files survive a restart on all three Macs.
+Pass the same `SIZE` to each command for a custom image.
 
 ## Where things are
 
@@ -192,11 +221,12 @@ case-sensitive volume.
 | `patches/` | The kernel changes: the Mac Plus platform, the floppy (IWM), serial, SCSI Ethernet, keyboard, mouse and framebuffer drivers |
 | `doom/` | DOOM for the Plus: a port of Doom64KB that runs on the bare machine, booted from the hard disk |
 | `wallpapers/` | The desktop's pictures, as photos (the build dithers them into MacPaint documents) |
-| `floppy/` | The boot blocks, the second-stage loader, and the disk image writer |
+| [`hda/`](hda/README.md) | BlueSCSI images, Mac SCSI driver, disk checks and persistence tests |
+| `floppy/` | Floppies, shared boot blocks, second-stage loader and HFS volume writer |
 | `userland/` | The BusyBox configuration and patches, and our own commands (`nuggetinstall`, `eth-up`, `fetch` ...) |
 | `desktop/` | The desktop: our apps and our changes to Microwindows |
 | `hfs/` | Mac disk support (libhfs) and Floppy Saver |
-| `docker/` | The build image and toolchain |
+| `docker/` | Build image, toolchain and common 68K build scripts |
 | `mame/` | Emulator tests and profiling scripts |
 | `sdk/` | For writing your own apps and games: the developer guide, build and disk scripts, templates |
 | `asante/` | Notes from working out the Asante EN/SC's protocol |

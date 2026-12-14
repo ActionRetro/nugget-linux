@@ -6475,7 +6475,7 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..3c5facca4
+index 000000000..43c5734a5
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
 @@ -0,0 +1,2056 @@
@@ -8069,7 +8069,7 @@ index 000000000..3c5facca4
 + * ---- A SCSI disk: /dev/hd0 its HFS partition ----
 + *
 + * Booted from a SCSI disk (the image mkhda.py makes, its driver
-+ * floppy/scsidrvr.S), /dev/hd0 is the disk's Apple_HFS partition, as it is
++ * hda/scsidrvr.S), /dev/hd0 is the disk's Apple_HFS partition, as it is
 + * an HD20's whole disk: the same volume either way. Through scsi.c.
 + */
 +static int scsi_cmd10(bool write, u32 block, int n, u8 *buf)
