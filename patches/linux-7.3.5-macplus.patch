@@ -13955,10 +13955,10 @@ index 000000000..5155a061e
 +obj-y		:= config.o ints.o
 diff --git a/arch/m68k/next/config.c b/arch/m68k/next/config.c
 new file mode 100644
-index 000000000..96892ff73
+index 000000000..488622329
 --- /dev/null
 +++ b/arch/m68k/next/config.c
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,204 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The NeXTstation (Nugget Linux): its booter's bootinfo, the system
@@ -14030,9 +14030,10 @@ index 000000000..96892ff73
 +
 +static irqreturn_t next_timer_handler(int irq, void *dev_id)
 +{
-+	/* (its control register written: the interrupt's over, the count
-+	 * going on) */
-+	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, NEXT_HC_ENABLE);
++	/* (its control register's UPDATE set: the interrupt's over, the count
++	 * going on -- NetBSD/next68k's "csr |= TIMER_REG_UPDATE"; ENABLE alone,
++	 * as Previous takes it, may not be on the real NeXT) */
++	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, NEXT_HC_ENABLE | NEXT_HC_LATCH);
 +	legacy_timer_tick(1);
 +	return IRQ_HANDLED;
 +}
@@ -14164,10 +14165,10 @@ index 000000000..96892ff73
 +}
 diff --git a/arch/m68k/next/ints.c b/arch/m68k/next/ints.c
 new file mode 100644
-index 000000000..490fcf055
+index 000000000..808e2fbb9
 --- /dev/null
 +++ b/arch/m68k/next/ints.c
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,136 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The NeXTstation's interrupts (Nugget Linux): 32 sources, a bit each in
@@ -14202,6 +14203,36 @@ index 000000000..490fcf055
 +};
 +
 +static u32 next_mask;		/* (the mask register's, as written) */
++
++/*
++ * On the non-Turbo NeXT some sources reach the processor whatever the
++ * mask says (Previous: INT_NONMASKABLE, 0x80027640): NMI, the SCC, the
++ * DSP, the Color's video (bit 13), SCSI, Ethernet. Asserted with no
++ * handler, its level's interrupt came again and again -- the first real
++ * NeXT stopped as interrupts went on. So each is quieted at the device
++ * itself: at the start, and again if one comes that nothing's asked for.
++ */
++#define NEXT_UNMASKABLE	0x80027640
++
++static void next_quiet(u32 bits)
++{
++	if (bits & BIT(NEXT_I_DISK))		/* the Color's video: on, no interrupt */
++		out_8((void __iomem *)NEXT_IOADDR(0x02018180), 0x05);
++	if (bits & BIT(NEXT_I_SCSI)) {		/* the ESP: its interrupt not passed on */
++		out_8((void __iomem *)NEXT_IOADDR(0x02014020), 0x20);
++		(void)in_8((void __iomem *)NEXT_IOADDR(0x02014005));
++	}
++	if (bits & (BIT(NEXT_I_ENETX) | BIT(NEXT_I_ENETR))) {	/* the MB8795: masked */
++		out_8((void __iomem *)NEXT_IOADDR(0x02006001), 0);
++		out_8((void __iomem *)NEXT_IOADDR(0x02006003), 0);
++		out_8((void __iomem *)NEXT_IOADDR(0x02006000), 0xff);
++		out_8((void __iomem *)NEXT_IOADDR(0x02006002), 0xff);
++	}
++	if (bits & BIT(NEXT_I_SCC)) {		/* the SCC: its master enable off */
++		out_8((void __iomem *)NEXT_SCC + 1, 9);
++		out_8((void __iomem *)NEXT_SCC + 1, 0);
++	}
++}
 +
 +static void next_set_mask(u32 m)
 +{
@@ -14245,8 +14276,16 @@ index 000000000..490fcf055
 +static void next_level_irq(struct irq_desc *desc)
 +{
 +	unsigned int level = desc->irq_data.irq - IRQ_AUTO_1 + 1;
-+	u32 pend = in_be32((void __iomem *)NEXT_INTSTAT) & next_mask & level_bits[level];
++	u32 stat = in_be32((void __iomem *)NEXT_INTSTAT) & level_bits[level];
++	u32 pend = stat & next_mask, stray = stat & ~next_mask & NEXT_UNMASKABLE;
 +
++	if (stray) {				/* (one nothing's asked for) */
++		static int said;
++
++		next_quiet(stray);
++		if (said++ < 4)
++			pr_warn("next: interrupt %08x with no handler, quieted\n", stray);
++	}
 +	while (pend) {
 +		unsigned int bit = __ffs(pend);
 +
@@ -14260,6 +14299,7 @@ index 000000000..490fcf055
 +	unsigned int i;
 +
 +	next_set_mask(0);		/* (none till asked for) */
++	next_quiet(NEXT_UNMASKABLE);
 +	m68k_setup_irq_controller(&next_irq_chip, handle_simple_irq, IRQ_USER,
 +				  NEXT_NUM_SOURCES);
 +	for (i = 1; i <= 7; i++)
