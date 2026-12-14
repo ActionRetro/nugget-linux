@@ -96,10 +96,25 @@ typedef unsigned short GR_BITMAP;
 #define EDITOR	1		/* NugEdit (the set's) */
 #endif
 #include "asm/macplus_cursor.h"	/* (the kernel's: the pointer it draws) */
+#ifdef NEXT
+/*
+ * The NeXTstation (-DMACPLUS -DSINGLE -DNEXT: the Plus's single disk's
+ * desktop, as yet): the screen 1120 x 832, drawn as everywhere else, 1
+ * bit a pixel -- into a picture of it here (fb), each change put on the
+ * real screen (nx_present, before each wait) in its colors or grays.
+ * No /dev/kcursor: we draw the pointer (as the Lisa's desktop does).
+ */
+#define SW	1120
+#define SH	832
+#define STRIDE	140
+#define MACHINE	"NeXT"
+static int nx_color;		/* (the Color's screen: else 4 grays) */
+#else
 #define SW	512
 #define SH	342
 #define STRIDE	64
 #define MACHINE	"Macintosh"
+#endif
 #else
 #define SW	720
 #define SH	364
@@ -218,11 +233,18 @@ static void say(const char *s)
  * Lisa a round trip between two processes was 42 ms through select, 37
  * through poll (lisa/test/rtt.sh).
  */
+#ifdef NEXT
+static void nx_present(void);
+#endif
+
 static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
 {
 	struct pollfd pf[32];
 	int np = 0, fd, n, i;
 
+#ifdef NEXT
+	nx_present();			/* (what's been drawn, on the screen) */
+#endif
 	for (fd = 0; fd <= maxfd && np < 32; fd++)
 		if (FD_ISSET(fd, rd)) {
 			pf[np].fd = fd;
@@ -1464,11 +1486,37 @@ static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
 static int lease_in(struct rect r);	/* (a leased window there at all) */
 #endif
 
+#ifdef NEXT
+/* what's changed on the picture of the screen since it was last put on
+ * the screen (anything drawn hides the pointer from where it'll draw
+ * first: that's where) */
+static struct rect nx_dirt = { 0, 0, SW, SH };
+
+static void nx_dirty(struct rect r)
+{
+	r = r_and(r, R(0, 0, SW, SH));
+	if (r_empty(r))
+		return;
+	if (r_empty(nx_dirt)) {
+		nx_dirt = r;
+		return;
+	}
+	nx_dirt.x0 = min(nx_dirt.x0, r.x0);
+	nx_dirt.y0 = min(nx_dirt.y0, r.y0);
+	nx_dirt.x1 = max(nx_dirt.x1, r.x1);
+	nx_dirt.y1 = max(nx_dirt.y1, r.y1);
+}
+#endif
+
 /* the pointer, if it's in r, taken off (the pointer's own moves: no lease
  * taken back for it) */
 static void ptr_hide_r0(struct rect r)
 {
 	int row, b;
+
+#ifdef NEXT
+	nx_dirty(r);
+#endif
 
 #ifdef MACPLUS
 	if (kc) {
@@ -1586,6 +1634,11 @@ static void ptr_show(void)
 		}
 		memcpy(under, nu, sizeof(under));
 		memcpy(under_m, nm, sizeof(under_m));
+#ifdef NEXT
+		nx_dirty(R(x - 8, top, x + 32, bot));
+		if (old)
+			nx_dirty(R(ox, oy, ox + 24, oy + 16));
+#endif
 	}
 	under_x = x & ~7;
 	under_px = x;
@@ -5010,10 +5063,17 @@ static void about(void)
 		ram = (hexnum(p) + 0x5900) / 1024;
 	}
 	strcpy(a->lines[0], "Nugget Linux 68K 0.6");
+#ifdef NEXT
+	ram = total;
+	strcpy(a->lines[3], nx_color ? "Computer: NeXTstation Color, Motorola 68040 at 25 MHz" :
+	       "Computer: NeXTstation, Motorola 68040 at 25 MHz");
+	strcpy(a->lines[4], nx_color ? "Screen: 1120 x 832, 4096 colors" : "Screen: 1120 x 832, 4 grays");
+#else
 	p = put_str(a->lines[3], "Computer: ");
 	p = put_str(p, mac_model());
 	put_str(p, ", Motorola 68000 at 7.83 MHz");
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
+#endif
 #else
 	ram = 2048;
 	strcpy(a->lines[0], "Nugget Linux on the Apple Lisa");
@@ -5038,7 +5098,11 @@ static void about(void)
 		*p = 0;
 	}
 #ifdef MACPLUS
+#ifdef NEXT
+	put_str(p, ", BusyBox");
+#else
 	put_str(p, " without an MMU, BusyBox");
+#endif
 #else
 	put_str(p, " with the Lisa's MMU, BusyBox");
 #endif
@@ -21178,6 +21242,68 @@ static void keep_in(int on)
  * kernel's 100 ms base slice is there to prevent; see lisa/NOTES.md.)
  */
 
+#ifdef NEXT
+/*
+ * The NeXT's screen, from the picture of it we draw on (scr_fb, 1 bit a
+ * pixel): each byte that's changed since it was last put there (nx_shown,
+ * as it was then), in nx_dirt, put there as 8 pixels -- the Color's 16
+ * bits each (red, green, blue, alpha: 4 bits each), white or the ink; the
+ * gray NeXTstation's 2 bits each (0 white, 3 black).
+ *
+ * The ink: black, but the triangle's purple (its box in the menu bar --
+ * white on purple while its menu's open).
+ */
+#define NX_WHITE	0xFFFF
+#define NX_BLACK	0x000F
+#define NX_PURPLE	0x72DF
+
+static u8 *nx_scr, *nx_shown;
+static int nx_line;
+
+static u16 nx_ink(int x, int y)
+{
+	if (y >= 1 && y < MBH - 1 && x >= mtitle_x[0] && x < mtitle_x[0] + mtitle_w[0])
+		return NX_PURPLE;
+	return NX_BLACK;
+}
+
+static void nx_present(void)
+{
+	int y, b, b0, b1, i;
+
+	if (!nx_scr || r_empty(nx_dirt))
+		return;
+	b0 = nx_dirt.x0 >> 3;
+	b1 = (nx_dirt.x1 + 7) >> 3;
+	for (y = nx_dirt.y0; y < nx_dirt.y1; y++) {
+		const u8 *sp = scr_fb + y * STRIDE;
+		u8 *op = nx_shown + y * STRIDE;
+
+		for (b = b0; b < b1; b++) {
+			u8 v = sp[b];
+
+			if (v == op[b])
+				continue;
+			op[b] = v;
+			if (nx_color) {
+				u16 *d = (u16 *)(nx_scr + y * nx_line) + b * 8;
+
+				for (i = 0; i < 8; i++)
+					d[i] = v & (0x80 >> i) ? nx_ink(b * 8 + i, y) : NX_WHITE;
+			} else {
+				u16 w = 0;
+
+				for (i = 0; i < 8; i++)
+					if (v & (0x80 >> i))
+						w |= 3 << (14 - 2 * i);
+				*(u16 *)(nx_scr + y * nx_line + b * 2) = w;
+			}
+		}
+	}
+	nx_dirt = R(SW, SH, 0, 0);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
@@ -21234,13 +21360,30 @@ int main(int argc, char **argv)
 		say("nugdesk: can't map the screen\n");
 		return 1;
 	}
+#ifdef NEXT
+	{
+		struct fb_var_screeninfo var;
+
+		ioctl(fbfd, FBIOGET_VSCREENINFO, &var);
+		nx_scr = fb;
+		nx_line = fix.line_length;
+		nx_color = var.bits_per_pixel == 16;
+		fb = scr_fb = calloc(SH, STRIDE);	/* (the picture we draw on) */
+		nx_shown = malloc(SH * STRIDE);
+		if (!fb || !nx_shown) {
+			say("nugdesk: no memory\n");
+			return 1;
+		}
+		memset(nx_shown, 0xFF, SH * STRIDE);	/* (all of it to put there) */
+	}
+#endif
 	icons = calloc(I_COUNT, sizeof(*icons));
 	if (!icons) {
 		say("nugdesk: no memory\n");
 		return 1;
 	}
 	make_icons();
-#ifdef MACPLUS
+#if defined(MACPLUS) && !defined(NEXT)	/* (the NeXT's ROM has no Chicago) */
 	if (!sysfont_chicago())
 #endif
 		sysfont_6x11();

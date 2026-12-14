@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 N=$PWD
 mkdir -p out
-docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland macplus-build bash -c '
+docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland -v "$N/../desktop":/desktop macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
   W=/home/build/work/next
@@ -46,6 +46,17 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
     mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
   done < $B/busybox.links
   ln -sf /bin/busybox $R/init
+  # NugDesk (userland/nugdesk.c, -DNEXT): the Plus'"'"'s single disk'"'"'s desktop,
+  # its screen a picture we draw on, put on the NeXT'"'"'s in its colors
+  /userland/nugdesk-fonts.sh /tmp
+  mkdir -p /tmp/nxinc/asm && cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /tmp/nxinc/asm/
+  ${C}gcc -static -Os -m68040 -DMACPLUS -DSINGLE -DNEXT -I/tmp/nxinc -I/tmp -I/desktop \
+    -o $R/bin/nugdesk /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
+  [ -f $R/bin/nugdesk ]
+  cp $R/bin/nugdesk /next/out/nugdesk.elf	# (its symbols: for debugging)
+  ${C}strip $R/bin/nugdesk
+  ln -sf nugdesk $R/bin/desktop
+  mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
   # the initramfs: that folder, and the device nodes (the list)
   cp /next/init/initramfs.list $W/initramfs.list
   # the kernel

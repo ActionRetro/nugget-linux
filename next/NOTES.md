@@ -100,6 +100,17 @@ The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's cac
 
 The booter prints this on serial port A ("ROM: SIMMs ..., machine ..., RAM ...") and builds the kernel command line itself. On a gray machine it adds `vt.color=0x0f`: Linux's 4 grays run the other way from the NeXT's, so this makes the console black on white.
 
+## NugDesk on the NeXT (2026-12-13)
+
+`userland/nugdesk.c` built with `-DMACPLUS -DSINGLE -DNEXT`: the Plus's single-disk desktop (no Mac disks yet), glibc, static, at 1120 x 832.
+
+- NugDesk draws as it always does, 1 bit a pixel, into its own copy of the screen in memory (`fb`/`scr_fb`, 140 bytes a row).
+- `nx_present()`, called at `poll_set` before each wait, puts each changed byte on the real screen as 8 pixels: white or the ink on the Color, 0 or 3 on the gray screen. It only looks inside `nx_dirt`, which is collected where drawing hides the pointer (`ptr_hide_r0`) and where the pointer is drawn.
+- The ink is black, except purple (`NX_PURPLE` 0x72DF) in the ▼'s menu-bar box.
+- No `/dev/kcursor`, so NugDesk draws the pointer itself, as on the Lisa. The Plus ROM's Chicago isn't there, so the system font is the kernel's 6x11.
+- The About box names the NeXT.
+- Start it with `nugdesk` at the screen's shell. `NUGDESK_SCRIPT` works for tests: write the script with `printf` through `KEYS=`.
+
 ## Plan
 
 1. **Test harness.** (Done.) Patch Previous, as `patches/lisaem-nugget.patch` does for LisaEm: SCC output to a file, timed screenshots, and a config file per test.
