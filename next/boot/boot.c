@@ -406,9 +406,13 @@ static unsigned int slen(const char *s)
 
 void boot(const u8 *mg)
 {
-	static const char cl_color[] = "console=ttyS0,9600 console=tty0 earlyprintk print-fatal-signals=1";
-	/* (the gray screen's text black: Linux's 4 grays the other way round from the NeXT's) */
-	static const char cl_gray[] = "console=ttyS0,9600 console=tty0 earlyprintk print-fatal-signals=1 vt.color=0x0f";
+	/* the kernel's command line: serial port A a console too if it works
+	 * (else each character waits there till it gives up: the first real
+	 * NeXT's boot crawled), the gray screen's text black (Linux's 4 grays
+	 * the other way round from the NeXT's) */
+	static char cl[160];
+	const char *parts[4];
+	int np = 0, k;
 	u8 *dst = (u8 *)(RAM + k_text);
 	u32 nsec = (k_size + 511) / 512, done, v;
 	u32 *bi;
@@ -469,11 +473,21 @@ void boot(const u8 *mg)
 	for (i = 0; i < nmem; i++)
 		bi = bi_rec(bi, 5, mem[i], 8);	/* BI_MEMCHUNK */
 	bi = bi_rec(bi, 0x8000, &flags, 4);	/* BI_NEXT_FLAGS */
-	if (flags & 1)
-		bi = bi_rec(bi, 7, cl_color, slen(cl_color) + 1);
-	else
-		bi = bi_rec(bi, 7, cl_gray, slen(cl_gray) + 1);
+	if (!scc_dead)
+		parts[np++] = "console=ttyS0,9600 earlyprintk ";
+	parts[np++] = "console=tty0 print-fatal-signals=1";
+	if (!(flags & 1))
+		parts[np++] = " vt.color=0x0f";
+	for (i = 0, k = 0; i < np; i++) {
+		const char *p = parts[i];
+
+		while (*p && k < (int)sizeof(cl) - 1)
+			cl[k++] = *p++;
+	}
+	cl[k] = 0;
+	bi = bi_rec(bi, 7, cl, k + 1);
 	*bi = 0;				/* BI_LAST */
 	puts_("\nStarting Linux.\n");
+	band(80, 96, 1120, 0xFFFF);		/* (white: into the kernel) */
 	enter_kernel((void *)(RAM + k_text));
 }

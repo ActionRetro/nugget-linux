@@ -13213,7 +13213,7 @@ index 28d2d44c0..a0bb2a668 100644
  
      /*
 diff --git a/arch/m68k/kernel/head.S b/arch/m68k/kernel/head.S
-index 502eeae49..cd101d436 100644
+index 502eeae49..0db06058a 100644
 --- a/arch/m68k/kernel/head.S
 +++ b/arch/m68k/kernel/head.S
 @@ -259,6 +259,7 @@
@@ -13285,7 +13285,7 @@ index 502eeae49..cd101d436 100644
 +#ifdef CONFIG_NEXT
 +	is_not_next(2f)
 +	movel	%pc@(L(next_sccbase)),%a1	/* channel A: control +1, data +3 */
-+	movel	#100000,%d1		/* (not for ever: a port nothing's set */
++	movel	#3000,%d1		/* (not for ever: a port nothing's set */
 +1:	btst	#2,%a1@(1)		/*  going is never ready again) */
 +	jne	3f
 +	subql	#1,%d1
