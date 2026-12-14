@@ -21245,19 +21245,29 @@ static void keep_in(int on)
 #ifdef NEXT
 /*
  * The NeXT's screen, from the picture of it we draw on (scr_fb, 1 bit a
- * pixel): each byte that's changed since it was last put there (nx_shown,
- * as it was then), in nx_dirt, put there as 8 pixels -- the Color's 16
- * bits each (red, green, blue, alpha: 4 bits each), white or the ink; the
- * gray NeXTstation's 2 bits each (0 white, 3 black).
+ * pixel), in nx_dirt: each byte of it as 8 pixels -- the Color's 16 bits
+ * each (red, green, blue, alpha: 4 bits each), the gray NeXTstation's 2
+ * bits each (0 white, 3 black).
  *
- * The ink: black, but the triangle's purple (its box in the menu bar --
- * white on purple while its menu's open).
+ * What the 1-bit picture can only dither, shown as it's meant: the
+ * desktop's and the gray fills' 50% checkerboard a solid gray. A pixel's
+ * in it when its four neighbors are the other color, its four diagonals
+ * its own, and the pixels two away, across and down, its own too (text's
+ * dots and an x's middle aren't). The ink: black, but the triangle's box
+ * in the menu bar purple.
+ *
+ * What's been put there (nx_shown: its ink, nx_gshown: its gray, a bit a
+ * pixel each), so only what's changed is written. A changed pixel can
+ * change how its neighbors look: what's looked at is nx_dirt and 2 pixels
+ * round it.
  */
 #define NX_WHITE	0xFFFF
 #define NX_BLACK	0x000F
 #define NX_PURPLE	0x72DF
+#define NX_GRAY		0x889F		/* (a little blue) */
+#define NX_GRAY2	2		/* (the NeXTstation's dark gray) */
 
-static u8 *nx_scr, *nx_shown;
+static u8 *nx_scr, *nx_shown, *nx_gshown;
 static int nx_line;
 
 static u16 nx_ink(int x, int y)
@@ -21267,35 +21277,65 @@ static u16 nx_ink(int x, int y)
 	return NX_BLACK;
 }
 
+/* 16 pixels of row y from byte b - 1 on (0 off the screen) */
+static unsigned int nx_row16(int y, int b)
+{
+	const u8 *r = scr_fb + y * STRIDE;
+
+	if (y < 0 || y >= SH)
+		return 0x10000;			/* (nothing matches it) */
+	return (b > 0 ? r[b - 1] : 0) << 16 | r[b] << 8 | (b + 1 < STRIDE ? r[b + 1] : 0);
+}
+
+/* byte b of row y's pixels in the checkerboard */
+static u8 nx_gray(int y, int b)
+{
+	unsigned int c = nx_row16(y, b), u = nx_row16(y - 1, b), d = nx_row16(y + 1, b);
+	unsigned int u2 = nx_row16(y - 2, b), d2 = nx_row16(y + 2, b), m;
+
+	m = (c ^ c >> 1) & (c ^ c << 1) & (c ^ u) & (c ^ d)	/* neighbors other */
+	    & ~(c ^ u >> 1) & ~(c ^ u << 1) & ~(c ^ d >> 1) & ~(c ^ d << 1)	/* diagonals the same */
+	    & ~(c ^ c >> 2) & ~(c ^ c << 2) & ~(c ^ u2) & ~(c ^ d2);	/* two away the same */
+	return m >> 8;
+}
+
 static void nx_present(void)
 {
-	int y, b, b0, b1, i;
+	int y, b, b0, b1, y0, y1, i;
 
 	if (!nx_scr || r_empty(nx_dirt))
 		return;
-	b0 = nx_dirt.x0 >> 3;
-	b1 = (nx_dirt.x1 + 7) >> 3;
-	for (y = nx_dirt.y0; y < nx_dirt.y1; y++) {
+	b0 = max(0, (nx_dirt.x0 - 2) >> 3);
+	b1 = min(STRIDE, (nx_dirt.x1 + 9) >> 3);
+	y0 = max(0, nx_dirt.y0 - 2);
+	y1 = min(SH, nx_dirt.y1 + 2);
+	for (y = y0; y < y1; y++) {
 		const u8 *sp = scr_fb + y * STRIDE;
-		u8 *op = nx_shown + y * STRIDE;
+		u8 *op = nx_shown + y * STRIDE, *gp = nx_gshown + y * STRIDE;
 
 		for (b = b0; b < b1; b++) {
-			u8 v = sp[b];
+			u8 v = sp[b], g = nx_gray(y, b);
 
-			if (v == op[b])
+			if (v == op[b] && g == gp[b])
 				continue;
 			op[b] = v;
+			gp[b] = g;
 			if (nx_color) {
 				u16 *d = (u16 *)(nx_scr + y * nx_line) + b * 8;
 
-				for (i = 0; i < 8; i++)
-					d[i] = v & (0x80 >> i) ? nx_ink(b * 8 + i, y) : NX_WHITE;
+				for (i = 0; i < 8; i++) {
+					u8 m = 0x80 >> i;
+
+					d[i] = g & m ? NX_GRAY : v & m ? nx_ink(b * 8 + i, y) : NX_WHITE;
+				}
 			} else {
 				u16 w = 0;
 
-				for (i = 0; i < 8; i++)
-					if (v & (0x80 >> i))
-						w |= 3 << (14 - 2 * i);
+				for (i = 0; i < 8; i++) {
+					u8 m = 0x80 >> i;
+
+					w |= (g & m ? NX_GRAY2 : v & m ? 3 : 0) << (14 - 2 * i);
+				}
 				*(u16 *)(nx_scr + y * nx_line + b * 2) = w;
 			}
 		}
@@ -21370,7 +21410,8 @@ int main(int argc, char **argv)
 		nx_color = var.bits_per_pixel == 16;
 		fb = scr_fb = calloc(SH, STRIDE);	/* (the picture we draw on) */
 		nx_shown = malloc(SH * STRIDE);
-		if (!fb || !nx_shown) {
+		nx_gshown = calloc(SH, STRIDE);
+		if (!fb || !nx_shown || !nx_gshown) {
 			say("nugdesk: no memory\n");
 			return 1;
 		}
