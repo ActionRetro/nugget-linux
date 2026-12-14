@@ -147,6 +147,24 @@ static void note(int step)
 
 static u8 esp_st;			/* (the status as the last interrupt came) */
 
+/* the ESP's interrupt, watched without touching it -- through the NeXT's
+ * interrupt status register (its SCSI bit): read while its DMA's going,
+ * the chip upset it (on the first real NeXT, a transfer stopped 4 KB in,
+ * wherever the data went; the ROM doesn't look at the chip for 10 ms) */
+#define INTSTAT		(*(volatile u32 *)0x02007000)
+#define I_SCSI		0x00001000
+
+static int esp_wait_dma(void)
+{
+	u32 n = 4000000;
+
+	while (!(INTSTAT & I_SCSI))
+		if (!--n)
+			return -1;
+	esp_st = ESP[E_STAT];
+	return ESP[E_INTR];
+}
+
 /* the ESP's next interrupt: its cause, -1 if none comes */
 static int esp_wait(void)
 {
@@ -236,7 +254,7 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	 * interrupt before that isn't the end (the first real NeXT's came
 	 * after 160 bytes of 32 KB) */
 	for (i = 0; ; i++) {
-		st = esp_wait();
+		st = esp_wait_dma();
 		if (first_read && i == 0) {
 			diag[3] = st;
 			diag[4] = esp_st;
