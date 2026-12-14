@@ -186,10 +186,20 @@ static void esp_init(void)
 		(void)ESP[E_INTR];
 }
 
-/* nsec sectors from lba into dst (16-byte aligned): 0, or < 0 */
+/*
+ * nsec sectors (16 at most) from lba into dst: 0, or < 0. Exactly as the
+ * ROM reads: READ(6), into the ROM's own buffer (0x05ffa140, its spill
+ * after it at 0x05ffc190), then copied -- on the first real NeXT, into
+ * the kernel's place straight, the DMA stopped 4 KB in (just past an 8 KB
+ * boundary), the disk waited, then let go of the bus.
+ */
+#define BOUNCE		0x05ffa140UL
+#define BSPILL		0x05ffc190UL
+void cache_inval(void);
+
 static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 {
-	const u8 cdb[10] = { 0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, nsec >> 8, nsec, 0 };
+	const u8 cdb[6] = { 0x08, (lba >> 16) & 0x1f, lba >> 8, lba, nsec, 0 };
 	u32 n = nsec * 512;
 	int i, st;
 
@@ -198,7 +208,7 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	ESP[E_CMD] = 0x01;			/* the FIFO emptied */
 	ESP[E_STAT] = SCSI_TARGET;
 	ESP[E_FIFO] = 0x80;			/* IDENTIFY, then the command */
-	for (i = 0; i < 10; i++)
+	for (i = 0; i < 6; i++)
 		ESP[E_FIFO] = cdb[i];
 	ESP[E_CMD] = 0x42;			/* select it, with ATN */
 	st = esp_wait();
@@ -212,10 +222,10 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	}
 	ESP[E_CMD] = 0x01;
 	DMA_CSR = 0x00140000;			/* reset; device to memory */
-	DMA_INIT = (u32)dst;
-	DMA_LIMIT = (u32)dst + n;
-	DMA_START = (u32)spill;
-	DMA_STOP = (u32)spill + 32;
+	DMA_INIT = BOUNCE;
+	DMA_LIMIT = BOUNCE + n;
+	DMA_START = BSPILL;
+	DMA_STOP = BSPILL + 32;
 	DMA_CSR = 0x00070000;			/* on (one buffer), device to memory */
 	ESP[E_TCL] = n;
 	ESP[E_TCH] = n >> 8;
@@ -260,6 +270,14 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	(void)ESP[E_FIFO];
 	ESP[E_CMD] = 0x12;			/* the message taken */
 	esp_wait();				/* (it lets go of the bus) */
+	cache_inval();
+	{
+		const u32 *f = (const u32 *)BOUNCE;
+		u32 *t = dst;
+
+		for (i = 0; i < (int)(n / 4); i++)
+			t[i] = f[i];
+	}
 	if (st & 0x1e) {
 		note(4);
 		return -4;
