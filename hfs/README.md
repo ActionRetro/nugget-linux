@@ -3,21 +3,41 @@
 Nugget Linux reads and writes Macintosh floppies (HFS, as Mac OS makes them)
 without a filesystem in the kernel: the kernel has no block layer, and the
 floppy driver is a character device (/dev/fd0 internal, /dev/fd1 external).
-libhfs, from hfsutils, works on the device directly.
+libhfs, from hfsutils, works on the device directly. On a
+[BlueSCSI boot disk](../hda/README.md), the kernel exposes the HFS
+partition as `/dev/hd0`. Use `hmount /dev/hd0` to work with that volume.
 
-- `hfsutils-3.2.6/`: hfsutils 3.2.6 (GPL), from
-  http://deb.debian.org/debian/pool/main/h/hfsutils/hfsutils_3.2.6.orig.tar.gz
-  (sha256 bc9d22d6d252b920ec9cdf18e00b7655a6189b3f34f42e58d5bb152957289840),
-  with our changes in place. `hfsutils.patch` records them (it has a git repo
-  of its own: `git -C hfsutils-3.2.6 diff`), all under `NUGGET`:
-  - libhfs caches 16 blocks a volume (8 KB), not 128 (64 KB): RAM is short,
-    and the floppy driver caches a track anyway
-  - the tools keep their state (.hcwd) in /tmp, not the read-only $HOME
-- `build-hfs.sh`: run by `userland/build-userland.sh` for the set: builds the
-  tools as one bFLT program, hfsutil, with links hmount, hls, hcopy, hformat
-  and the rest, and libhfs for the file manager (desktop/nxfiles.c). The
-  tools are on the networking disk 2; the desktop disk 2 leaves them out (the
-  root is held in RAM, and the file manager has libhfs built in).
+## Build from source
+
+Download the [hfsutils 3.2.6 source archive](https://deb.debian.org/debian/pool/main/h/hfsutils/hfsutils_3.2.6.orig.tar.gz)
+(GPL) and verify its SHA-256 digest before unpacking it.
+
+```text
+bc9d22d6d252b920ec9cdf18e00b7655a6189b3f34f42e58d5bb152957289840
+```
+
+From the repository root, start with a clean source tree. If you have an
+older patched `hfs/hfsutils-3.2.6/`, move it aside first to preserve
+local changes. Adjust the archive path below as needed.
+
+```sh
+tar -xzf ~/Downloads/hfsutils_3.2.6.orig.tar.gz -C hfs
+patch -d hfs/hfsutils-3.2.6 -p1 < hfs/hfsutils.patch
+```
+
+The build runs `build-hfs.sh` to produce one bFLT program, hfsutil, with
+links for hmount, hls, hcopy, hformat and the other tools. The desktop
+uses the same library through `hfsd`. The patch limits the cache to 16
+blocks (8 KiB) per volume and stores the tools' state in `/tmp/.hcwd`.
+
+The 68000 build uses 32-bit longs. A signed 32-bit byte offset stops
+short of 2 GiB. libhfs keeps 512-byte sector numbers in longs, widens
+them **before** converting to byte offsets and uses 64-bit seeks.
+Volume totals and free-space calculations also use 64-bit arithmetic.
+After updating the patch, run `make -C hda system` to refresh any cached
+BlueSCSI build before creating a new image.
+
+## Using the tools
 
 Using them: `hmount /dev/fd1`, `hls`, `hcopy -t ":Read Me" /tmp/readme.txt`
 (-t converts text: Mac line endings, type TEXT), `hcopy -t /tmp/x.txt ":"`,

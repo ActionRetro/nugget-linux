@@ -17,6 +17,6 @@ cd "$(dirname "$0")"
 GBROMS=${DIST_GBROMS:-../release-roms} ./make-floppy.sh all
 [ -d lisa ] && lisa/make-lisa.sh	# (the Lisa's: not in the public tree)
 rm -rf dist && mkdir dist
-cp floppy/nugget-68k-{800k,1,2,apps,games}.{dsk,image} floppy/nugget-68k-hd.dsk floppy/nugget-68k-hd.hda dist/
+cp floppy/nugget-68k-{800k,1,2,apps,games}.{dsk,image} floppy/nugget-68k-hd.dsk hda/nugget-68k-hd.hda dist/
 [ -f lisa/build/nugget-lisa.image ] && [ -d lisa ] && cp lisa/build/nugget-lisa.image dist/
 ls -l dist

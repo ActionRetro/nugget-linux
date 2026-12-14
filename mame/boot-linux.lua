@@ -3,12 +3,13 @@
 -- into RAM at 0x1000 (CONFIG_KERNELBASE) and jumps to it with interrupts masked.
 --
 -- Environment: MACPLUS_IMAGE (path to image.bin), MACPLUS_BOOT_AT (seconds)
+-- MACPLUS_NO_KERNEL=1: let the ROM boot the disk, with the same serial
+-- logging below and, if given, MACPLUS_KEYS on the Mac's keyboard.
 
 local image = os.getenv("MACPLUS_IMAGE") or "image.bin"
 local boot_at = tonumber(os.getenv("MACPLUS_BOOT_AT") or "3")
 local load_addr = 0x1000
 local done = false
-print("[boot-linux] armed, image=" .. image .. " at " .. boot_at .. "s")
 
 local function load_and_go()
 	local f = assert(io.open(image, "rb"))
@@ -34,13 +35,18 @@ local function load_and_go()
 	print(string.format("[boot-linux] loaded %d bytes at 0x%x, jumping", n, load_addr))
 end
 
-macplus_boot_sub = emu.add_machine_frame_notifier(function()
-	if not done and manager.machine.time.seconds >= boot_at then
-		done = true
-		local ok, err = pcall(load_and_go)
-		if not ok then print("[boot-linux] error: " .. tostring(err)) end
-	end
-end)
+if os.getenv("MACPLUS_NO_KERNEL") == "1" then
+	if os.getenv("MACPLUS_KEYS") then dofile("keys.lua") end
+else
+	print("[boot-linux] armed, image=" .. image .. " at " .. boot_at .. "s")
+	macplus_boot_sub = emu.add_machine_frame_notifier(function()
+		if not done and manager.machine.time.seconds >= boot_at then
+			done = true
+			local ok, err = pcall(load_and_go)
+			if not ok then print("[boot-linux] error: " .. tostring(err)) end
+		end
+	end)
+end
 
 -- MACPLUS_TRACE=1: print the PC and the screen marker byte once per second.
 if os.getenv("MACPLUS_TRACE") then

@@ -18,7 +18,7 @@ index 4c9d181..1b53a22 100644
    path = malloc(strlen(home) + 1 + sizeof(STATEFNAME));
    if (path == 0)
 diff --git a/hfsutil.c b/hfsutil.c
-index 7007604..d85cc5c 100644
+index 7007604..d623c77 100644
 --- a/hfsutil.c
 +++ b/hfsutil.c
 @@ -58,6 +58,11 @@ char *getcwd(char *buf, size_t size);
@@ -44,6 +44,50 @@ index 7007604..d85cc5c 100644
      { 0,         0            }
    };
  
+@@ -248,6 +257,10 @@ void hfsutil_pinfo(hfsvolent *ent)
+   printf("Volume was created on %s", ctime(&ent->crdate));
+   printf("Volume was last modified on %s", ctime(&ent->mddate));
++# if NUGGET
++  printf("Volume has %llu bytes free\n", ent->freebytes);
++# else
+   printf("Volume has %lu bytes free\n", ent->freebytes);
++# endif
+ }
+
+ /*
+diff --git a/libhfs/hfs.c b/libhfs/hfs.c
+index f674cce..7d521dc 100644
+--- a/libhfs/hfs.c
++++ b/libhfs/hfs.c
+@@ -325,8 +325,8 @@ int hfs_vstat(hfsvol *vol, hfsvolent *ent)
+
+   ent->flags     = (vol->flags & HFS_VOL_READONLY) ? HFS_ISLOCKED : 0;
+
+-  ent->totbytes  = vol->mdb.drNmAlBlks * vol->mdb.drAlBlkSiz;
+-  ent->freebytes = vol->mdb.drFreeBks  * vol->mdb.drAlBlkSiz;
++  ent->totbytes  = (unsigned long long) vol->mdb.drNmAlBlks * vol->mdb.drAlBlkSiz;
++  ent->freebytes = (unsigned long long) vol->mdb.drFreeBks  * vol->mdb.drAlBlkSiz;
+
+   ent->alblocksz = vol->mdb.drAlBlkSiz;
+   ent->clumpsz   = vol->mdb.drClpSiz;
+diff --git a/libhfs/hfs.h b/libhfs/hfs.h
+index 90a5e9d..d520ccc 100644
+--- a/libhfs/hfs.h
++++ b/libhfs/hfs.h
+@@ -35,8 +35,13 @@ typedef struct {
+   char name[HFS_MAX_VLEN + 1];	/* name of volume (MacOS Standard Roman) */
+   int flags;			/* volume flags */
+
++# if NUGGET
++  unsigned long long totbytes;	/* total bytes on volume */
++  unsigned long long freebytes;	/* free bytes on volume */
++# else
+   unsigned long totbytes;	/* total bytes on volume */
+   unsigned long freebytes;	/* free bytes on volume */
++# endif
+
+   unsigned long alblocksz;	/* volume allocation block size */
+   unsigned long clumpsz;	/* default file clump size */
 diff --git a/libhfs/libhfs.h b/libhfs/libhfs.h
 index a8943cb..3d101ef 100644
 --- a/libhfs/libhfs.h
@@ -77,10 +121,23 @@ index a8943cb..3d101ef 100644
  typedef struct {
    struct _hfsvol_ *vol;		/* volume to which cache belongs */
 diff --git a/libhfs/os/unix.c b/libhfs/os/unix.c
-index 736243d..9882202 100644
+index 736243d..63a03a7 100644
 --- a/libhfs/os/unix.c
 +++ b/libhfs/os/unix.c
-@@ -74,6 +74,13 @@ int os_open(void **priv, const char *path, int mode)
+@@ -19,6 +19,12 @@
+  * $Id: unix.c,v 1.8 1998/11/02 22:09:13 rob Exp $
+  */
+
++/* Linux on the 68000 has 32-bit longs. Keep sector numbers in longs,
++ * but do both conversions between sectors and byte offsets in 64 bits. */
++# if NUGGET
++#  define _FILE_OFFSET_BITS 64
++# endif
++
+ # ifdef HAVE_CONFIG_H
+ #  include "config.h"
+ # endif
+@@ -74,6 +80,13 @@ int os_open(void **priv, const char *path, int mode)
  
    /* lock descriptor against concurrent access */
  
@@ -94,6 +151,21 @@ index 736243d..9882202 100644
    lock.l_type   = (mode == O_RDONLY) ? F_RDLCK : F_WRLCK;
    lock.l_start  = 0;
    lock.l_whence = SEEK_SET;
+@@ -147,12 +160,12 @@ unsigned long os_seek(void **priv, unsigned long offset)
+   if (offset == (unsigned long) -1)
+     result = lseek(fd, 0, SEEK_END);
+   else
+-    result = lseek(fd, offset << HFS_BLOCKSZ_BITS, SEEK_SET);
++    result = lseek(fd, (off_t) offset << HFS_BLOCKSZ_BITS, SEEK_SET);
+
+   if (result == -1)
+     ERROR(errno, "error seeking medium");
+
+-  return (unsigned long) result >> HFS_BLOCKSZ_BITS;
++  return (unsigned long) (result >> HFS_BLOCKSZ_BITS);
+
+ fail:
+   return -1;
 diff --git a/libhfs/volume.c b/libhfs/volume.c
 index 37c41d7..f059b79 100644
 --- a/libhfs/volume.c

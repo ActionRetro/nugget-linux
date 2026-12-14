@@ -29,7 +29,8 @@ disk 2 header has the build id, its length and a name for messages.
   on the one disk, no disk 2. The image goes on it unpacked (stage 2's
   S2_RAW): reading twice as much is far quicker than a minute of unzipping.
   --apps DIR puts DIR's Applications and Games folders on it too (Linux
-  reads the HD20 as /dev/hd0), --volname names the volume.
+  reads the HD20 as /dev/hd0), --volname names the volume. --documents
+  makes an empty Documents folder for files saved on the hard disk.
 """
 import argparse
 import os
@@ -69,6 +70,7 @@ APPS = None        # --apps: a folder of Applications and Games for the volume
 VOLNAME = None     # --volname: the volume's name, if not the file's
 ROMS = None        # --roms: a folder of Game Boy cartridges (.gb) for the volume's ROMs
 WALLS = None       # --wallpapers: a folder of MacPaint pictures for the volume's Wallpapers
+DOCUMENTS = False  # --documents: an empty Documents folder
 
 
 def add_apps(vol, src):
@@ -155,16 +157,26 @@ def hfs(name, data):
         add_roms(vol, ROMS)
     if WALLS:
         add_walls(vol, WALLS)
-    return bytearray(vol.write(size=DISK, align=512, desktopdb=False, bootable=False))
+    if DOCUMENTS:
+        vol['Documents'] = machfs.Folder()
+    opts = dict(size=DISK, align=512, desktopdb=False, bootable=False)
+    if DISK > 819200:
+        # machfs puts the alternate volume header at the far end. Leave
+        # the free space in between out of RAM, even on multi-GiB disks.
+        head, gap, tail = vol.write(sparse=True, **opts)
+        if len(head) + gap + len(tail) != DISK or gap < 0:
+            raise SystemExit('invalid HFS layout')
+        return bytearray(head), tail
+    return bytearray(vol.write(**opts)), b''
 
 
 def volume(name, data):
-    """An HFS volume holding the file (and --apps); returns (disk, data offset)."""
-    disk = hfs(name, data)
+    """Return the patchable HFS data, boot payload offset and trailing blocks."""
+    disk, tail = hfs(name, data)
     off = disk.find(data[:16])
     assert off > 0 and off % 512 == 0, 'data not found or not block aligned'
     assert disk[off:off + len(data)] == data, 'data is not contiguous on disk'
-    return disk, off
+    return disk, off, tail
 
 
 def fits(name, n):
@@ -184,9 +196,13 @@ def capacity(name):
     return lo
 
 
-def write(path, disk, name):
-    open(path, 'wb').write(disk)
-    if len(disk) == 819200:		# (DiskCopy 4.2: floppies only)
+def write(path, disk, tail, name):
+    with open(path, 'wb') as f:
+        f.write(disk)
+        if tail:
+            f.seek(DISK - len(tail))
+            f.write(tail)
+    if DISK == 819200:		# (DiskCopy 4.2: floppies only)
         open(path[:-4] + '.image', 'wb').write(dc42(bytes(disk), name))
 
 
@@ -219,6 +235,7 @@ def main():
     ap.add_argument('--roms', help='a folder of Game Boy cartridges (.gb) to put in a ROMs folder on it')
     ap.add_argument('--wallpapers', help='a folder of MacPaint pictures to put in a Wallpapers folder on it')
     ap.add_argument('--volname', help="the volume's name (else Linux)")
+    ap.add_argument('--documents', action='store_true', help='--size: add a Documents folder')
     ap.add_argument('--root', help='--size: the root\'s ROMfs, unpacked, after the stream (a kernel '
                     'alone): left on the disk, the kernel reads it (S2_ROOT_OFF)')
     ap.add_argument('--packed', action='store_true',
@@ -226,8 +243,11 @@ def main():
     ap.add_argument('--alt', help='NAME,FILE: a hard disk\'s second system (a kernel + ROMfs image, '
                     'mkimage.sh\'s): after a flag block, booted once when that\'s armed')
     a = ap.parse_args()
-    global APPS, VOLNAME, ROMS, WALLS
+    global APPS, VOLNAME, ROMS, WALLS, DOCUMENTS
     APPS, VOLNAME, ROMS, WALLS = a.apps, a.volname, a.roms, a.wallpapers
+    if a.documents and not a.size:
+        ap.error('--documents needs --size')
+    DOCUMENTS = a.documents
     assert a.out.endswith('.dsk')
     global DISK
     if a.size:
@@ -266,7 +286,9 @@ def main():
             assert len(alt_raw) <= RAW_MAX, '%s unpacked is %d bytes, more than %d' % (alt_name, len(alt_raw), RAW_MAX)
             ALT = (alt_name, ALT_MAGIC + struct.pack('>I', 0) + bytes(ALT_HDR_SIZE - 20) + alt_raw)
 
-    n1 = capacity('Linux') - STAGE2_SIZE
+    # A hard disk must fit in one volume. Don't build dozens of full-size
+    # copies to find a floppy split point that won't be used.
+    n1 = len(streams[0][2]) if a.size and len(streams) == 1 else capacity('Linux') - STAGE2_SIZE
     if a.split:
         n1 = min(n1, a.split)
     if len(streams) == 1:
@@ -292,7 +314,7 @@ def main():
         d2_hdr = D2_MAGIC + struct.pack('>II', build_id, len(part2)) + kind.encode().ljust(16, b'\0')[:16]
         d2_data = d2_hdr.ljust(D2_HDR_SIZE, b'\0') + part2
         try:
-            disk2, off2 = volume('Linux 2', d2_data)
+            disk2, off2, tail2 = volume('Linux 2', d2_data)
         except machfs.main.OutOfSpaceError:
             raise SystemExit('%s too big for two disks: %d bytes left for disk 2'
                              % (name, len(part2)))
@@ -302,7 +324,7 @@ def main():
         d2_off = off2
         longest = max(longest, len(part2))
         # Disk 2 has no boot blocks, so the ROM ejects it if booted from.
-        write(out2, disk2, b'Linux 2')
+        write(out2, disk2, tail2, b'Linux 2')
         made.append((out2, len(part2), off2, len(d2_data)))
     if made:
         struct.pack_into('>III', stage2, S2_PART2_OFF, d2_off, longest, build_id)
@@ -314,7 +336,10 @@ def main():
         struct.pack_into('>I', stage2, S2_ROOT_OFF, STAGE2_SIZE + len(part1))
         part1 = part1 + open(a.root, 'rb').read()
     data1 = bytes(stage2) + part1
-    disk, data_off = volume('Linux', data1)
+    try:
+        disk, data_off, tail = volume('Linux', data1)
+    except machfs.main.OutOfSpaceError:
+        raise SystemExit('Linux and its files do not fit on a %d-byte disk' % DISK)
     if ALT:
         # (the second system: where its flag block is, and its length -- in
         # the header, which is on the disk already: written again there)
@@ -336,10 +361,11 @@ def main():
     assert len(bb) <= 1024, 'boot code too big: %d bytes' % len(bb)
     disk[:len(bb)] = bb
     disk[len(bb):1024] = bytes(1024 - len(bb))
-    write(a.out, disk, b'Linux')
+    write(a.out, disk, tail, b'Linux')
 
+    unit, free = struct.unpack_from('>I10xH', disk, 1024 + 20)
     print('wrote %s: boot code %d bytes, payload %d bytes at disk offset 0x%x, %d bytes free'
-          % (a.out, len(code), len(data1), data_off, DISK - data_off - len(data1)))
+          % (a.out, len(code), len(data1), data_off, unit * free))
     for out2, n, off2, size in made:
         print('wrote %s: %d compressed bytes at disk offset 0x%x, %d bytes free'
               % (out2, n, off2 + D2_HDR_SIZE, DISK - off2 - size))
