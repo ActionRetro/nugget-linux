@@ -13213,7 +13213,7 @@ index 28d2d44c0..a0bb2a668 100644
  
      /*
 diff --git a/arch/m68k/kernel/head.S b/arch/m68k/kernel/head.S
-index 502eeae49..2a297611d 100644
+index 502eeae49..cd101d436 100644
 --- a/arch/m68k/kernel/head.S
 +++ b/arch/m68k/kernel/head.S
 @@ -259,6 +259,7 @@
@@ -13278,16 +13278,20 @@ index 502eeae49..2a297611d 100644
  #ifdef CONFIG_HP300
  	is_not_hp300(2f)
  	/*
-@@ -3207,6 +3234,16 @@ func_start	serial_putc,%d0/%d1/%a0/%a1
+@@ -3207,6 +3234,20 @@ func_start	serial_putc,%d0/%d1/%a0/%a1
  1:
  #endif
  
 +#ifdef CONFIG_NEXT
 +	is_not_next(2f)
 +	movel	%pc@(L(next_sccbase)),%a1	/* channel A: control +1, data +3 */
-+1:	btst	#2,%a1@(1)
-+	jeq	1b
-+	moveb	%d0,%a1@(3)
++	movel	#100000,%d1		/* (not for ever: a port nothing's set */
++1:	btst	#2,%a1@(1)		/*  going is never ready again) */
++	jne	3f
++	subql	#1,%d1
++	jne	1b
++	jra	L(serial_putc_done)
++3:	moveb	%d0,%a1@(3)
 +	jbra	L(serial_putc_done)
 +2:
 +#endif
@@ -13295,7 +13299,7 @@ index 502eeae49..2a297611d 100644
  L(serial_putc_done):
  func_return	serial_putc
  
-@@ -3893,3 +3930,8 @@ GF_PUT_CHAR = 0x00
+@@ -3893,3 +3934,8 @@ GF_PUT_CHAR = 0x00
  L(virt_gf_tty_base):
  	.long 0
  #endif /* CONFIG_VIRT */
@@ -15195,7 +15199,7 @@ index 000000000..13e2f08c6
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/tty/serial/pmac_zilog.c b/drivers/tty/serial/pmac_zilog.c
-index f49d6052d..de6b5cbb9 100644
+index f49d6052d..6f41b43ff 100644
 --- a/drivers/tty/serial/pmac_zilog.c
 +++ b/drivers/tty/serial/pmac_zilog.c
 @@ -55,6 +55,7 @@
@@ -15216,6 +15220,19 @@ index f49d6052d..de6b5cbb9 100644
  	uap->port_type     = 0;
  	uap->port.has_sysrq = IS_ENABLED(CONFIG_SERIAL_PMACZILOG_CONSOLE);
  
+@@ -1859,9 +1861,11 @@ static void pmz_console_putchar(struct uart_port *port, unsigned char ch)
+ {
+ 	struct uart_pmac_port *uap =
+ 		container_of(port, struct uart_pmac_port, port);
++	int t = 1000;		/* (Nugget Linux: 5 ms, not for ever -- a port
++				 * that's never ready mustn't stop the boot) */
+ 
+ 	/* Wait for the transmit buffer to empty. */
+-	while ((read_zsreg(uap, R0) & Tx_BUF_EMP) == 0)
++	while ((read_zsreg(uap, R0) & Tx_BUF_EMP) == 0 && --t)
+ 		udelay(5);
+ 	write_zsdata(uap, ch);
+ }
 diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
 index 1a6c8a1bc..7177413a8 100644
 --- a/drivers/tty/tty_io.c

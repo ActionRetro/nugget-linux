@@ -40,10 +40,22 @@ void cache_inval(void);
 #define SCC_ACTL	(*(volatile u8 *)0x02018001)
 #define SCC_ADATA	(*(volatile u8 *)0x02018003)
 
+/* (a while for the last to go, then not: a port nothing's set going --
+ * no cable, the ROM's console the screen -- is never ready again, and
+ * waiting for it, the first real NeXT waited for ever) */
+static int scc_dead;
+
 static void putc_(int c)
 {
+	int n = 20000;
+
+	if (scc_dead)
+		return;
 	while (!(SCC_ACTL & 4))
-		;
+		if (!--n) {
+			scc_dead = 1;
+			return;
+		}
 	SCC_ADATA = c;
 }
 
@@ -251,10 +263,10 @@ void boot(const u8 *mg)
 	u32 *bi;
 	int i, r;
 
+	color = mg[936] == 3 || mg[936] == 5;	/* (the screen first: on it, we're running) */
+	band(0, 16, 1120, B_PURPLE);
 	puts_("\nNugget Linux booter\n");
 	rominfo(mg);
-	color = flags & 1;
-	band(0, 16, 1120, B_PURPLE);
 	puts_("Reading the kernel");
 	cache_flush();
 	for (done = 0; done < nsec; done += CHUNK) {
