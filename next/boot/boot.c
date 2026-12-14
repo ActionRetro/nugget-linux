@@ -64,6 +64,32 @@ static void puthex(u32 v)
 		putc_("0123456789abcdef"[(v >> i) & 15]);
 }
 
+/* ---- the screen: where it's got to, for a machine with no serial cable ----
+ * Bands across the top: purple, the booter's running; green, growing, the
+ * kernel read; red, an error -- its width the error's number (1 to 4) in
+ * quarters of the screen. */
+
+static int color = 1;
+
+static void band(int y0, int y1, int w, u16 c)
+{
+	int x, y;
+
+	if (color) {
+		for (y = y0; y < y1; y++)
+			for (x = 0; x < w; x++)
+				((volatile u16 *)0x2C000000)[y * 1152 + x] = c;
+	} else {			/* (the gray screen: 4 pixels a byte, 3 black) */
+		for (y = y0; y < y1; y++)
+			for (x = 0; x < w / 4; x++)
+				((volatile u8 *)0x0B000000)[y * 288 + x] = 0xFF;
+	}
+}
+
+#define B_PURPLE	0x72DF
+#define B_GREEN		0x0F0F
+#define B_RED		0xF00F
+
 /* ---- the disk: the ESP and its DMA channel ---- */
 
 #define ESP		((volatile u8 *)0x02114000)
@@ -227,6 +253,8 @@ void boot(const u8 *mg)
 
 	puts_("\nNugget Linux booter\n");
 	rominfo(mg);
+	color = flags & 1;
+	band(0, 16, 1120, B_PURPLE);
 	puts_("Reading the kernel");
 	cache_flush();
 	for (done = 0; done < nsec; done += CHUNK) {
@@ -235,6 +263,7 @@ void boot(const u8 *mg)
 		for (i = 0; i < 3 && (r = scsi_read(k_sector + done, n, dst + done * 512)) < 0; i++)
 			;
 		if (r < 0) {
+			band(48, 80, 280 * -r, B_RED);
 			puts_("\nThe disk couldn't be read: ");
 			puthex(r);
 			puts_("\n");
@@ -243,6 +272,7 @@ void boot(const u8 *mg)
 		}
 		if (!(done & (CHUNK * 16 - 1)))
 			putc_('.');
+		band(16, 48, 1120 * (done + n) / nsec, B_GREEN);
 	}
 	cache_inval();
 	for (v = RAM + k_text + k_size; v < RAM + k_end; v += 4)	/* the bss */
