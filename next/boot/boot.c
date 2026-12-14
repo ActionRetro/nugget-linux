@@ -33,7 +33,7 @@ void cache_inval(void);
 
 #define RAM		0x04000000UL
 #define SCSI_TARGET	0		/* (the BlueSCSI's ID: as the ROM booted) */
-#define CHUNK		64		/* sectors a command: 32 KB */
+#define CHUNK		16		/* sectors a command: 8 KB, as the ROM reads */
 
 /* ---- serial port A ---- */
 
@@ -128,27 +128,31 @@ static int have_diag;
 #define DMA_NEXT	(*(volatile u32 *)0x02004010)
 #define DMA_LIMIT_R	(*(volatile u32 *)0x02004014)
 
-static void note(int step, int intr)
+/*
+ * The rows shown when a read fails (the first read's, as it went):
+ *   0: the step it failed at, and (<< 8) how many interrupts the data
+ *      took; 1, 2: the selection's interrupt and status; 3-7: the data's
+ *      first interrupt -- its cause, the status then, the count left,
+ *      the DMA's next address and its CSR
+ */
+static int first_read = 1;
+
+static void note(int step)
 {
 	if (have_diag)
 		return;
 	have_diag = 1;
-	diag[0] = step;
-	diag[1] = intr;				/* the interrupt's cause (-1: none came) */
-	diag[2] = ESP[E_STAT];			/* the status: its phase, TC reached, ... */
-	diag[3] = ESP[6];			/* the sequence step */
-	diag[4] = ESP[7];			/* the FIFO's count */
-	diag[5] = DMA_CSR;
-	diag[6] = DMA_NEXT;
-	diag[7] = ESP[E_TCL] | ESP[E_TCH] << 8;	/* the transfer count left */
+	diag[0] |= step;
 }
+
+static u8 esp_st;			/* (the status as the last interrupt came) */
 
 /* the ESP's next interrupt: its cause, -1 if none comes */
 static int esp_wait(void)
 {
 	u32 n = 4000000;
 
-	while (!(ESP[E_STAT] & 0x80))
+	while (!((esp_st = ESP[E_STAT]) & 0x80))
 		if (!--n)
 			return -1;
 	return ESP[E_INTR];
@@ -194,8 +198,13 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	for (i = 0; i < 10; i++)
 		ESP[E_FIFO] = cdb[i];
 	ESP[E_CMD] = 0x42;			/* select it, with ATN */
-	if ((st = esp_wait()) < 0 || !(st & 0x10)) {	/* (bus service: it's ours) */
-		note(1, st);
+	st = esp_wait();
+	if (first_read) {
+		diag[1] = st;
+		diag[2] = esp_st;
+	}
+	if (st < 0 || !(st & 0x10)) {		/* (bus service: it's ours) */
+		note(1);
 		return -1;
 	}
 	ESP[E_CMD] = 0x01;
@@ -210,10 +219,28 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	ESP[E_CMD] = 0x00;
 	ESP[E_CMD] = 0x90;			/* the data, through DMA */
 	ESP_DMACTL = 0xb8;
-	if ((st = esp_wait()) < 0) {
-		note(2, st);
-		return -2;
+	/* till the count's reached, or the data's over (another phase): an
+	 * interrupt before that isn't the end (the first real NeXT's came
+	 * after 160 bytes of 32 KB) */
+	for (i = 0; ; i++) {
+		st = esp_wait();
+		if (first_read && i == 0) {
+			diag[3] = st;
+			diag[4] = esp_st;
+			diag[5] = ESP[E_TCL] | ESP[E_TCH] << 8;
+			diag[6] = DMA_NEXT;
+			diag[7] = DMA_CSR;
+		}
+		if (st < 0) {
+			diag[0] = (u32)i << 8;
+			note(2);
+			return -2;
+		}
+		if ((esp_st & 0x10) || (esp_st & 7) != 1 || i == 64)
+			break;
 	}
+	if (first_read)
+		diag[0] = (u32)(i + 1) << 8;
 	for (i = 0; i < 4; i++) {		/* (what's in the DMA's buffer: out) */
 		ESP_DMACTL = 0xbc;
 		ESP_DMACTL = 0xb8;
@@ -223,15 +250,16 @@ static int scsi_read(u32 lba, unsigned int nsec, void *dst)
 	ESP[E_CMD] = 0x01;
 	ESP[E_CMD] = 0x11;			/* its status and message */
 	if ((i = esp_wait()) < 0) {
-		note(3, i);
+		note(3);
 		return -3;
 	}
 	st = ESP[E_FIFO];
 	(void)ESP[E_FIFO];
 	ESP[E_CMD] = 0x12;			/* the message taken */
 	esp_wait();				/* (it lets go of the bus) */
+	first_read = 0;
 	if (st & 0x1e) {
-		note(4, st);
+		note(4);
 		return -4;
 	}
 	return 0;
