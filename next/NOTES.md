@@ -91,7 +91,14 @@ The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's cac
 - The kernel spends about 8.5 s unpacking the initramfs (BusyBox, gzip).
 - Ideas: a smaller kernel, an uncompressed initramfs, or a booter that reads the rest from the disk itself.
 
-**Before the real machine:** the booter assumes 32 MB from 0x04000000. The ROM knows the real size, and the booter should ask it (NetBSD/next68k reads the monitor's globals for the memory regions).
+**The ROM's globals** ("mg"): the booter finds their address at VBR + 4, as NetBSD/next68k's boot loader does. (4(sp) at entry is not it: there it pointed to the string "sd()".)
+
+- mg+0: one byte per SIMM bank. The low 2 bits: 0 empty, 1 large, 2 medium, 3 small. On the Color those are 8 MB, 2 MB and 512 KB; on the NeXTstation and the Cubes 16, 4 and 1 MB; on the Turbos 32, 8 and 2 MB. Bank n starts at 0x04000000 + n × the large size.
+- mg+936: the machine. 1 is the NeXTstation, 3 the Color, 4 and 5 the Turbos (mono and color), 0 and 2 Cubes, 8 the Cube Turbo.
+- The ROM keeps the last 8 KB of RAM.
+- In Previous: Color, SIMMs 09 09 09 09, machine 3, 32 MB less 8 KB. Gray: 0d 0d 00 00, machine 1, two 16 MB banks.
+
+The booter prints this on serial port A ("ROM: SIMMs ..., machine ..., RAM ...") and builds the kernel command line itself. On a gray machine it adds `vt.color=0x0f`: Linux's 4 grays run the other way from the NeXT's, so this makes the console black on white.
 
 ## Plan
 

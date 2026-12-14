@@ -11926,10 +11926,10 @@ index 000000000..fdbffa0bd
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
-index 000000000..3d6c05de1
+index 000000000..ace4144f0
 --- /dev/null
 +++ b/arch/m68k/configs/next_defconfig
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,42 @@
 +# Nugget Linux for the NeXTstation (Color): next/
 +CONFIG_LOCALVERSION="-nugget-next"
 +CONFIG_SYSVIPC=y
@@ -11943,8 +11943,6 @@ index 000000000..3d6c05de1
 +# CONFIG_M68020 is not set
 +# CONFIG_M68030 is not set
 +# CONFIG_M68060 is not set
-+CONFIG_BOOTPARAM=y
-+CONFIG_BOOTPARAM_STRING="console=ttyS0,9600 console=tty0 earlyprintk"
 +CONFIG_EARLY_PRINTK=y
 +CONFIG_BINFMT_ELF=y
 +CONFIG_DEVTMPFS=y
