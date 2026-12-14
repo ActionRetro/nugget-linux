@@ -11437,6 +11437,15 @@ index 000000000..5b1e8d7f5
 +	return 0;
 +}
 +device_initcall(macplus_sound_init);
+diff --git a/arch/m68k/Kbuild b/arch/m68k/Kbuild
+index 7762af9f6..6dd34a275 100644
+--- a/arch/m68k/Kbuild
++++ b/arch/m68k/Kbuild
+@@ -18,3 +18,4 @@ obj-$(CONFIG_M68KFPU_EMU)	+= math-emu/
+ obj-$(CONFIG_M68000)		+= 68000/
+ obj-$(CONFIG_COLDFIRE)		+= coldfire/
+ obj-$(CONFIG_VIRT)		+= virt/
++obj-$(CONFIG_NEXT)		+= next/
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
 index 11835eb59..b131af4a2 100644
 --- a/arch/m68k/Kconfig
@@ -11467,7 +11476,7 @@ index 11835eb59..b131af4a2 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
-index cff990c31..4ee0e7c0d 100644
+index cff990c31..899768145 100644
 --- a/arch/m68k/Kconfig.machine
 +++ b/arch/m68k/Kconfig.machine
 @@ -3,6 +3,120 @@ comment "Machine Types"
@@ -11591,6 +11600,24 @@ index cff990c31..4ee0e7c0d 100644
  config AMIGA
  	bool "Amiga support"
  	depends on MMU
+@@ -144,6 +258,17 @@ config VIRT
+ 	  This options enable a pure virtual machine based on m68k,
+ 	  VIRTIO MMIO devices and GOLDFISH interfaces (TTY, RTC, PIC).
+ 
++config NEXT
++	bool "NeXTstation support (Nugget Linux)"
++	depends on MMU
++	select LEGACY_TIMER_TICK
++	select M68040
++	select TTY
++	help
++	  NeXT's 68040 NeXTstation and NeXTstation Color (non-Turbo), as
++	  Nugget Linux boots them: its booter (next/boot) loaded by the ROM
++	  from a SCSI disk.
++
+ config PILOT
+ 	bool
+ 
 diff --git a/arch/m68k/Makefile b/arch/m68k/Makefile
 index 0abcf994c..4f10cdca4 100644
 --- a/arch/m68k/Makefile
@@ -11897,6 +11924,60 @@ index 000000000..fdbffa0bd
 +# epoll: the desktop server waits with it (Nano-X srvmain.c): a select()
 +# set up and took down a wait on every fd, each time
 +CONFIG_EPOLL=y
+diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
+new file mode 100644
+index 000000000..472c91ae0
+--- /dev/null
++++ b/arch/m68k/configs/next_defconfig
+@@ -0,0 +1,29 @@
++# Nugget Linux for the NeXTstation (Color): next/
++CONFIG_LOCALVERSION="-nugget-next"
++CONFIG_SYSVIPC=y
++CONFIG_POSIX_MQUEUE=y
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_INITRAMFS_SOURCE="/home/build/work/next/rootfs /home/build/work/next/initramfs.list"
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++# CONFIG_MODULES is not set
++CONFIG_NEXT=y
++CONFIG_M68040=y
++# CONFIG_M68020 is not set
++# CONFIG_M68030 is not set
++# CONFIG_M68060 is not set
++CONFIG_BOOTPARAM=y
++CONFIG_BOOTPARAM_STRING="console=ttyS0,9600 earlyprintk"
++CONFIG_EARLY_PRINTK=y
++CONFIG_BINFMT_ELF=y
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++CONFIG_SERIAL_PMACZILOG=y
++CONFIG_SERIAL_PMACZILOG_TTYS=y
++CONFIG_SERIAL_PMACZILOG_CONSOLE=y
++CONFIG_TMPFS=y
++CONFIG_PROC_FS=y
++CONFIG_SYSFS=y
++CONFIG_PRINTK_TIME=y
++CONFIG_INITRAMFS_ROOT_UID=1000
++CONFIG_INITRAMFS_ROOT_GID=1000
++CONFIG_PROC_HARDWARE=y
+diff --git a/arch/m68k/include/asm/config.h b/arch/m68k/include/asm/config.h
+index 9bb888ab5..0164484dc 100644
+--- a/arch/m68k/include/asm/config.h
++++ b/arch/m68k/include/asm/config.h
+@@ -18,6 +18,7 @@ extern int mvme147_parse_bootinfo(const struct bi_record *record);
+ extern int mvme16x_parse_bootinfo(const struct bi_record *record);
+ extern int q40_parse_bootinfo(const struct bi_record *record);
+ extern int virt_parse_bootinfo(const struct bi_record *record);
++extern int next_parse_bootinfo(const struct bi_record *record);
+ 
+ extern void config_amiga(void);
+ extern void config_apollo(void);
+@@ -31,5 +32,6 @@ extern void config_q40(void);
+ extern void config_sun3(void);
+ extern void config_sun3x(void);
+ extern void config_virt(void);
++extern void config_next(void);
+ 
+ #endif /* _M68K_CONFIG_H */
 diff --git a/arch/m68k/include/asm/div64.h b/arch/m68k/include/asm/div64.h
 index df1f6b450..363ce08db 100644
 --- a/arch/m68k/include/asm/div64.h
@@ -11954,11 +12035,15 @@ index 46379e08c..1bfe4f1f5 100644
  #define FLAT_PLAT_INIT(regs) \
  	do { \
 diff --git a/arch/m68k/include/asm/irq.h b/arch/m68k/include/asm/irq.h
-index 2263e92d4..ab6d9512b 100644
+index 2263e92d4..21e8f07be 100644
 --- a/arch/m68k/include/asm/irq.h
 +++ b/arch/m68k/include/asm/irq.h
-@@ -24,6 +24,8 @@
+@@ -22,8 +22,12 @@
+ #define NR_IRQS 141
+ #elif defined(CONFIG_MAC)
  #define NR_IRQS 72
++#elif defined(CONFIG_NEXT)
++#define NR_IRQS	(8 + 32)	/* the 7 levels, then a source a status bit */
  #elif defined(CONFIG_Q40)
  #define NR_IRQS	43
 +#elif defined(CONFIG_NUGGET)
@@ -12945,6 +13030,111 @@ index 000000000..78d4393a6
 +#define mul_u32_u32 mul_u32_u32
 +
 +#endif
+diff --git a/arch/m68k/include/asm/next.h b/arch/m68k/include/asm/next.h
+new file mode 100644
+index 000000000..3e61c1af5
+--- /dev/null
++++ b/arch/m68k/include/asm/next.h
+@@ -0,0 +1,82 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The NeXTstation (Nugget Linux): its I/O, as head.S maps it, and its
++ * interrupt sources.
++ *
++ * The I/O registers are at 0x02000000 physical -- where the kernel's own
++ * RAM is, virtually (RAM's first bank, 0x04000000, is virtual 0): head.S
++ * maps them at NEXT_IO instead (NEXT_IO_SIZE of them).
++ */
++#ifndef _ASM_M68K_NEXT_H
++#define _ASM_M68K_NEXT_H
++
++#define NEXT_IO_PHYS	0x02000000
++#define NEXT_IO		0xff000000
++#define NEXT_IO_SIZE	0x00200000
++#define NEXT_IOADDR(phys)	(NEXT_IO + ((phys) - NEXT_IO_PHYS))
++
++/* the interrupt status and mask registers (32 bits: a source a bit) */
++#define NEXT_INTSTAT	NEXT_IOADDR(0x02007000)
++#define NEXT_INTMASK	NEXT_IOADDR(0x02007800)
++/* the system control registers (SCR2: the power, the LEDs; and reset) */
++#define NEXT_SCR1	NEXT_IOADDR(0x0200c000)
++#define NEXT_SCR2	NEXT_IOADDR(0x0200d000)
++/* the hardclock: a 16-bit count of microseconds (high byte, low), and
++ * its control register: an interrupt each time it counts down */
++#define NEXT_HARDCLOCK	NEXT_IOADDR(0x02016000)
++#define NEXT_HARDCLOCK_CSR	NEXT_IOADDR(0x02016004)
++#define   NEXT_HC_ENABLE	0x80
++#define   NEXT_HC_LATCH		0x40
++/* the event counter: microseconds, 20 bits, free-running */
++#define NEXT_EVENTC	NEXT_IOADDR(0x0201a000)
++/* the SCC (a Z8530): B's control, A's control, B's data, A's data */
++#define NEXT_SCC	NEXT_IOADDR(0x02018000)
++
++/* interrupt sources: Linux's IRQ_USER + the status register's bit */
++#define NEXT_IRQ(bit)	(IRQ_USER + (bit))
++#define NEXT_I_SOFT1	0	/* level 1 */
++#define NEXT_I_SOFT2	1	/* level 2 */
++#define NEXT_I_POWER	2	/* level 3: 2 to 13 */
++#define NEXT_I_KYBD_MOUSE 3
++#define NEXT_I_MONITOR	4
++#define NEXT_I_VIDEO	5
++#define NEXT_I_DSP3	6
++#define NEXT_I_PHONE	7
++#define NEXT_I_SOUND_OVR 8
++#define NEXT_I_ENETR	9
++#define NEXT_I_ENETX	10
++#define NEXT_I_PRINTER	11
++#define NEXT_I_SCSI	12
++#define NEXT_I_DISK	13	/* (the Color: its screen's) */
++#define NEXT_I_DSP4	14	/* level 4 */
++#define NEXT_I_BUS	15	/* level 5: 15 to 17 */
++#define NEXT_I_REMOTE	16
++#define NEXT_I_SCC	17
++#define NEXT_I_R2M_DMA	18	/* level 6: 18 to 29 */
++#define NEXT_I_M2R_DMA	19
++#define NEXT_I_DSP_DMA	20
++#define NEXT_I_SCC_DMA	21
++#define NEXT_I_SNDIN_DMA 22
++#define NEXT_I_SNDOUT_DMA 23
++#define NEXT_I_PRINTER_DMA 24
++#define NEXT_I_DISK_DMA	25
++#define NEXT_I_SCSI_DMA	26
++#define NEXT_I_ENETR_DMA 27
++#define NEXT_I_ENETX_DMA 28
++#define NEXT_I_TIMER	29
++#define NEXT_I_PFAIL	30	/* level 7 */
++#define NEXT_I_NMI	31
++#define NEXT_NUM_SOURCES 32
++
++#ifndef __ASSEMBLY__
++#include <linux/types.h>
++
++struct next_booter_data {
++	u32 flags;		/* NEXT_F_* (bootinfo-next.h) */
++};
++extern struct next_booter_data next_bi_data;
++
++void next_init_IRQ(void);
++#endif
++
++#endif /* _ASM_M68K_NEXT_H */
+diff --git a/arch/m68k/include/asm/setup.h b/arch/m68k/include/asm/setup.h
+index e4ec169f5..4f7cdb973 100644
+--- a/arch/m68k/include/asm/setup.h
++++ b/arch/m68k/include/asm/setup.h
+@@ -194,6 +194,12 @@ extern unsigned long m68k_machtype;
+ #  define MACH_TYPE (MACH_VIRT)
+ #endif
+ 
++#if !defined(CONFIG_NEXT)
++#  define MACH_IS_NEXT (0)
++#else
++#  define MACH_IS_NEXT (m68k_machtype == MACH_NEXT)
++#endif
++
+ #ifndef MACH_TYPE
+ #  define MACH_TYPE (m68k_machtype)
+ #endif
 diff --git a/arch/m68k/include/asm/uaccess.h b/arch/m68k/include/asm/uaccess.h
 index 31d133faa..59828b3a1 100644
 --- a/arch/m68k/include/asm/uaccess.h
@@ -12972,6 +13162,134 @@ index 31d133faa..59828b3a1 100644
  #include <asm-generic/uaccess.h>
  #endif
  
+diff --git a/arch/m68k/include/uapi/asm/bootinfo-next.h b/arch/m68k/include/uapi/asm/bootinfo-next.h
+new file mode 100644
+index 000000000..23d68526c
+--- /dev/null
++++ b/arch/m68k/include/uapi/asm/bootinfo-next.h
+@@ -0,0 +1,18 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/*
++ * asm/bootinfo-next.h -- NeXT-specific boot information definitions
++ * (Nugget Linux's booter, next/boot: the NeXTstation)
++ */
++
++#ifndef _UAPI_ASM_M68K_BOOTINFO_NEXT_H
++#define _UAPI_ASM_M68K_BOOTINFO_NEXT_H
++
++/* NeXT-specific tags */
++#define BI_NEXT_FLAGS		0x8000	/* u32: NEXT_F_* */
++
++#define NEXT_F_COLOR		0x0001	/* the Color's screen (16 bits a pixel) */
++#define NEXT_F_TURBO		0x0002
++
++#define NEXT_BOOTI_VERSION	MK_BI_VERSION(2, 0)
++
++#endif /* _UAPI_ASM_M68K_BOOTINFO_NEXT_H */
+diff --git a/arch/m68k/include/uapi/asm/bootinfo.h b/arch/m68k/include/uapi/asm/bootinfo.h
+index 28d2d44c0..a0bb2a668 100644
+--- a/arch/m68k/include/uapi/asm/bootinfo.h
++++ b/arch/m68k/include/uapi/asm/bootinfo.h
+@@ -91,6 +91,7 @@ struct mem_info {
+ #define MACH_M54XX		12
+ #define MACH_M5441X		13
+ #define MACH_VIRT		14
++#define MACH_NEXT		15	/* (Nugget Linux: the NeXTstation) */
+ 
+ 
+     /*
+diff --git a/arch/m68k/kernel/head.S b/arch/m68k/kernel/head.S
+index 502eeae49..2a297611d 100644
+--- a/arch/m68k/kernel/head.S
++++ b/arch/m68k/kernel/head.S
+@@ -259,6 +259,7 @@
+ #include <asm/bootinfo-mac.h>
+ #include <asm/bootinfo-q40.h>
+ #include <asm/bootinfo-virt.h>
++#include <asm/next.h>
+ #include <asm/bootinfo-vme.h>
+ #include <asm/setup.h>
+ #include <asm/entry.h>
+@@ -532,6 +533,7 @@ func_define	putn,1
+ #define is_not_q40(lab) cmpl &MACH_Q40,%pc@(m68k_machtype); jne lab
+ #define is_not_sun3x(lab) cmpl &MACH_SUN3X,%pc@(m68k_machtype); jne lab
+ #define is_not_virt(lab) cmpl &MACH_VIRT,%pc@(m68k_machtype); jne lab
++#define is_not_next(lab) cmpl &MACH_NEXT,%pc@(m68k_machtype); jne lab
+ 
+ #define hasnt_leds(lab) cmpl &MACH_HP300,%pc@(m68k_machtype); \
+ 			jeq 42f; \
+@@ -654,6 +656,14 @@ L(test_notmac):
+ L(test_notvirt):
+ #endif /* CONFIG_VIRT */
+ 
++#ifdef CONFIG_NEXT
++	/* (the NeXT: its SCC, physical till the MMU's on) */
++	is_not_next(L(test_notnext))
++	lea	%pc@(L(next_sccbase)),%a1
++	movel	#NEXT_IO_PHYS+0x18000,%a1@
++L(test_notnext):
++#endif /* CONFIG_NEXT */
++
+ /*
+  * There are ultimately two pieces of information we want for all kinds of
+  * processors CpuType and CacheBits.  The CPUTYPE was passed in from booter
+@@ -1250,6 +1260,17 @@ L(notsun3x):
+ L(novirt):
+ #endif
+ 
++#ifdef CONFIG_NEXT
++	/* The NeXT's I/O, at 0x02000000 physical: not mapped as it is (its
++	 * RAM, 0x04000000 on, is the kernel's from 0, so 0x02000000 is RAM
++	 * too) but at NEXT_IO, uncached */
++	is_not_next(L(nonext))
++	putc	'N'
++	mmu_map	#NEXT_IO,#NEXT_IO_PHYS,#NEXT_IO_SIZE,#_PAGE_NOCACHE_S
++	jbra	L(mmu_init_done)
++L(nonext):
++#endif
++
+ #ifdef CONFIG_APOLLO
+ 	is_not_apollo(L(notapollo))
+ 
+@@ -1417,6 +1438,12 @@ L(mmu_fixup_done):
+ 1:
+ #endif
+ 
++#ifdef CONFIG_NEXT
++	is_not_next(1f)
++	movel	#NEXT_IO+0x18000,L(next_sccbase)	/* (mapped now) */
++1:
++#endif
++
+ #ifdef CONFIG_HP300
+ 	is_not_hp300(2f)
+ 	/*
+@@ -3207,6 +3234,16 @@ func_start	serial_putc,%d0/%d1/%a0/%a1
+ 1:
+ #endif
+ 
++#ifdef CONFIG_NEXT
++	is_not_next(2f)
++	movel	%pc@(L(next_sccbase)),%a1	/* channel A: control +1, data +3 */
++1:	btst	#2,%a1@(1)
++	jeq	1b
++	moveb	%d0,%a1@(3)
++	jbra	L(serial_putc_done)
++2:
++#endif
++
+ L(serial_putc_done):
+ func_return	serial_putc
+ 
+@@ -3893,3 +3930,8 @@ GF_PUT_CHAR = 0x00
+ L(virt_gf_tty_base):
+ 	.long 0
+ #endif /* CONFIG_VIRT */
++
++#ifdef CONFIG_NEXT
++L(next_sccbase):
++	.long 0
++#endif
 diff --git a/arch/m68k/kernel/process.c b/arch/m68k/kernel/process.c
 index f5a07a70e..ad7e6e678 100644
 --- a/arch/m68k/kernel/process.c
@@ -12990,6 +13308,31 @@ index f5a07a70e..ad7e6e678 100644
  #else
  	__asm__("stop #0x2000" : : : "cc");
  #endif
+diff --git a/arch/m68k/kernel/setup_mm.c b/arch/m68k/kernel/setup_mm.c
+index c7e8de0d3..226325e90 100644
+--- a/arch/m68k/kernel/setup_mm.c
++++ b/arch/m68k/kernel/setup_mm.c
+@@ -182,6 +182,8 @@ static void __init m68k_parse_bootinfo(const struct bi_record *record)
+ 				unknown = apollo_parse_bootinfo(record);
+ 			else if (MACH_IS_VIRT)
+ 				unknown = virt_parse_bootinfo(record);
++			else if (MACH_IS_NEXT)
++				unknown = next_parse_bootinfo(record);
+ 			else
+ 				unknown = 1;
+ 		}
+@@ -322,6 +324,11 @@ void __init setup_arch(char **cmdline_p)
+ 	case MACH_VIRT:
+ 		config_virt();
+ 		break;
++#endif
++#ifdef CONFIG_NEXT
++	case MACH_NEXT:
++		config_next();
++		break;
+ #endif
+ 	default:
+ 		panic("No configuration setup");
 diff --git a/arch/m68k/kernel/setup_no.c b/arch/m68k/kernel/setup_no.c
 index f724875b1..e0c44fdcb 100644
 --- a/arch/m68k/kernel/setup_no.c
@@ -13552,6 +13895,262 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/arch/m68k/next/Makefile b/arch/m68k/next/Makefile
+new file mode 100644
+index 000000000..5155a061e
+--- /dev/null
++++ b/arch/m68k/next/Makefile
+@@ -0,0 +1,6 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Makefile for arch/m68k/next: the NeXTstation (Nugget Linux)
++#
++
++obj-y		:= config.o ints.o
+diff --git a/arch/m68k/next/config.c b/arch/m68k/next/config.c
+new file mode 100644
+index 000000000..1d63590ef
+--- /dev/null
++++ b/arch/m68k/next/config.c
+@@ -0,0 +1,135 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The NeXTstation (Nugget Linux): its booter's bootinfo, the system
++ * timer, the serial ports.
++ *
++ * The tick: the hardclock, counting down HZ times a second (its count in
++ * microseconds), at level 6. The clock between ticks: the event counter,
++ * a free-running count of microseconds (20 bits: it goes round each
++ * second, far longer than a tick).
++ */
++#include <linux/clocksource.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/platform_device.h>
++#include <linux/kernel.h>
++
++#include <asm/bootinfo.h>
++#include <asm/bootinfo-next.h>
++#include <asm/byteorder.h>
++#include <asm/config.h>
++#include <asm/machdep.h>
++#include <asm/next.h>
++
++struct next_booter_data next_bi_data;
++
++int __init next_parse_bootinfo(const struct bi_record *record)
++{
++	const void *data = record->data;
++
++	switch (be16_to_cpu(record->tag)) {
++	case BI_NEXT_FLAGS:
++		next_bi_data.flags = be32_to_cpup(data);
++		return 0;
++	}
++	return 1;
++}
++
++static void next_get_model(char *str)
++{
++	strcpy(str, next_bi_data.flags & NEXT_F_COLOR ? "NeXTstation Color" : "NeXTstation");
++}
++
++static void next_reset(void)
++{
++	/* (for now: stopped, with interrupts off -- the power switch) */
++	local_irq_disable();
++	pr_emerg("Restarting: turn the NeXT off and on again.\n");
++	for (;;)
++		;
++}
++
++/* ---- the tick and the clock ---- */
++
++static u64 next_read_clk(struct clocksource *cs)
++{
++	return in_be32((void __iomem *)NEXT_EVENTC) & 0xfffff;
++}
++
++static struct clocksource next_clk = {
++	.name	= "eventc",
++	.rating	= 250,
++	.read	= next_read_clk,
++	.mask	= CLOCKSOURCE_MASK(20),
++	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
++};
++
++static irqreturn_t next_timer_handler(int irq, void *dev_id)
++{
++	/* (its control register written: the interrupt's over, the count
++	 * going on) */
++	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, NEXT_HC_ENABLE);
++	legacy_timer_tick(1);
++	return IRQ_HANDLED;
++}
++
++static void __init next_sched_init(void)
++{
++	unsigned int us = 1000000 / HZ;
++
++	if (request_irq(NEXT_IRQ(NEXT_I_TIMER), next_timer_handler, IRQF_TIMER,
++			"timer", next_timer_handler))
++		pr_err("Couldn't register the timer interrupt\n");
++	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, 0);
++	out_8((void __iomem *)NEXT_HARDCLOCK, us >> 8);
++	out_8((void __iomem *)NEXT_HARDCLOCK + 1, us & 0xff);
++	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, NEXT_HC_ENABLE | NEXT_HC_LATCH);
++	clocksource_register_hz(&next_clk, 1000000);
++}
++
++/* ---- the serial ports: the SCC (pmac_zilog's "scc" devices) ---- */
++
++static struct resource scc_a_rsrcs[] = {
++	DEFINE_RES_MEM(NEXT_SCC + 1, 1),	/* (A's control; data 2 on) */
++	DEFINE_RES_IRQ(NEXT_IRQ(NEXT_I_SCC)),
++};
++
++static struct resource scc_b_rsrcs[] = {
++	DEFINE_RES_MEM(NEXT_SCC, 1),
++	DEFINE_RES_IRQ(NEXT_IRQ(NEXT_I_SCC)),
++};
++
++struct platform_device scc_a_pdev = {
++	.name		= "scc",
++	.id		= 0,
++	.num_resources	= ARRAY_SIZE(scc_a_rsrcs),
++	.resource	= scc_a_rsrcs,
++};
++EXPORT_SYMBOL(scc_a_pdev);
++
++struct platform_device scc_b_pdev = {
++	.name		= "scc",
++	.id		= 1,
++	.num_resources	= ARRAY_SIZE(scc_b_rsrcs),
++	.resource	= scc_b_rsrcs,
++};
++EXPORT_SYMBOL(scc_b_pdev);
++
++static int __init next_platform_init(void)
++{
++	if (!MACH_IS_NEXT)
++		return -ENODEV;
++	platform_device_register(&scc_a_pdev);
++	platform_device_register(&scc_b_pdev);
++	return 0;
++}
++arch_initcall(next_platform_init);
++
++void __init config_next(void)
++{
++	mach_sched_init = next_sched_init;
++	mach_init_IRQ = next_init_IRQ;
++	mach_get_model = next_get_model;
++	mach_reset = next_reset;
++}
+diff --git a/arch/m68k/next/ints.c b/arch/m68k/next/ints.c
+new file mode 100644
+index 000000000..490fcf055
+--- /dev/null
++++ b/arch/m68k/next/ints.c
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The NeXTstation's interrupts (Nugget Linux): 32 sources, a bit each in
++ * the status register, enabled by the same bit in the mask register;
++ * each source raises one of the 68040's seven levels (autovectored):
++ *
++ *   level 7: bits 30-31 (power fail, NMI)     level 4: bit 14
++ *   level 6: bits 18-29 (DMA, the hardclock)  level 3: bits 2-13
++ *   level 5: bits 15-17 (the SCC among them)  level 2: bit 1, level 1: 0
++ *
++ * A level's interrupt: its sources that are set and enabled, handled
++ * each in turn. Linux's interrupt for a source: NEXT_IRQ(its bit).
++ */
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/kernel.h>
++#include <linux/io.h>
++
++#include <asm/irq.h>
++#include <asm/irq_regs.h>
++#include <asm/next.h>
++
++static const u32 level_bits[8] = {
++	0,
++	0x00000001,		/* 1 */
++	0x00000002,		/* 2 */
++	0x00003ffc,		/* 3 */
++	0x00004000,		/* 4 */
++	0x00038000,		/* 5 */
++	0x3ffc0000,		/* 6 */
++	0xc0000000,		/* 7 */
++};
++
++static u32 next_mask;		/* (the mask register's, as written) */
++
++static void next_set_mask(u32 m)
++{
++	next_mask = m;
++	out_be32((void __iomem *)NEXT_INTMASK, m);
++}
++
++static void next_irq_enable(struct irq_data *d)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	next_set_mask(next_mask | BIT(d->irq - IRQ_USER));
++	local_irq_restore(flags);
++}
++
++static void next_irq_disable(struct irq_data *d)
++{
++	unsigned long flags;
++
++	local_irq_save(flags);
++	next_set_mask(next_mask & ~BIT(d->irq - IRQ_USER));
++	local_irq_restore(flags);
++}
++
++static unsigned int next_irq_startup(struct irq_data *d)
++{
++	next_irq_enable(d);
++	return 0;
++}
++
++static struct irq_chip next_irq_chip = {
++	.name		= "next",
++	.irq_enable	= next_irq_enable,
++	.irq_disable	= next_irq_disable,
++	.irq_startup	= next_irq_startup,
++	.irq_shutdown	= next_irq_disable,
++};
++
++/* a level's interrupt: each of its sources that's set (and enabled) */
++static void next_level_irq(struct irq_desc *desc)
++{
++	unsigned int level = desc->irq_data.irq - IRQ_AUTO_1 + 1;
++	u32 pend = in_be32((void __iomem *)NEXT_INTSTAT) & next_mask & level_bits[level];
++
++	while (pend) {
++		unsigned int bit = __ffs(pend);
++
++		pend &= ~BIT(bit);
++		generic_handle_irq(NEXT_IRQ(bit));
++	}
++}
++
++void __init next_init_IRQ(void)
++{
++	unsigned int i;
++
++	next_set_mask(0);		/* (none till asked for) */
++	m68k_setup_irq_controller(&next_irq_chip, handle_simple_irq, IRQ_USER,
++				  NEXT_NUM_SOURCES);
++	for (i = 1; i <= 7; i++)
++		irq_set_chained_handler(IRQ_AUTO_1 + i - 1, next_level_irq);
++}
 diff --git a/drivers/char/random.c b/drivers/char/random.c
 index b4da1fb97..b5ef3bf83 100644
 --- a/drivers/char/random.c
@@ -13643,10 +14242,10 @@ index e6a0f5b40..1af2337a6 100644
  /*
   * This defines the low- and high-watermarks for throttling and
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
-index cf7dba473..fa5349736 100644
+index cf7dba473..3698743ce 100644
 --- a/drivers/tty/serial/Kconfig
 +++ b/drivers/tty/serial/Kconfig
-@@ -733,6 +733,20 @@ config SERIAL_MCF_CONSOLE
+@@ -733,9 +733,23 @@ config SERIAL_MCF_CONSOLE
  	help
  	  Enable a ColdFire internal serial port to be the system console.
  
@@ -13666,7 +14265,11 @@ index cf7dba473..fa5349736 100644
 +
  config SERIAL_PMACZILOG
  	tristate "Mac or PowerMac z85c30 ESCC support"
- 	depends on (M68K && MAC) || PPC_PMAC
+-	depends on (M68K && MAC) || PPC_PMAC
++	depends on (M68K && (MAC || NEXT)) || PPC_PMAC
+ 	select SERIAL_CORE
+ 	help
+ 	  This driver supports the Zilog z85C30 serial ports found on
 diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
 index bba7b21a4..79b9fb47a 100644
 --- a/drivers/tty/serial/Makefile
@@ -14371,6 +14974,28 @@ index 000000000..13e2f08c6
 +
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/tty/serial/pmac_zilog.c b/drivers/tty/serial/pmac_zilog.c
+index f49d6052d..de6b5cbb9 100644
+--- a/drivers/tty/serial/pmac_zilog.c
++++ b/drivers/tty/serial/pmac_zilog.c
+@@ -55,6 +55,7 @@
+ #include <asm/macio.h>
+ #else
+ #include <linux/platform_device.h>
++#include <asm/setup.h>		/* (MACH_IS_NEXT) */
+ #define of_machine_is_compatible(x) (0)
+ #endif
+ 
+@@ -1640,7 +1641,8 @@ static int __init pmz_init_port(struct uart_pmac_port *uap)
+ 	uap->port.flags    = 0;
+ 
+ 	uap->control_reg   = uap->port.membase;
+-	uap->data_reg      = uap->control_reg + 4;
++	/* (the NeXT's: B's control, A's control, B's data, A's data) */
++	uap->data_reg      = uap->control_reg + (MACH_IS_NEXT ? 2 : 4);
+ 	uap->port_type     = 0;
+ 	uap->port.has_sysrq = IS_ENABLED(CONFIG_SERIAL_PMACZILOG_CONSOLE);
+ 
 diff --git a/drivers/tty/tty_io.c b/drivers/tty/tty_io.c
 index 1a6c8a1bc..7177413a8 100644
 --- a/drivers/tty/tty_io.c

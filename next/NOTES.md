@@ -1,0 +1,91 @@
+# Nugget Linux on the NeXTstation Color
+
+The target machine is a NeXTstation Color (non-Turbo):
+
+- 25 MHz 68040, with an MMU
+- 32 MB of RAM
+- 1120 x 832 screen at 16 bits per pixel (4 bits each of red, green, blue and alpha)
+- boots from a BlueSCSI; connected to Ethernet
+
+The MMU means this is ordinary m68k Linux, not the Plus's nommu/uClibc build. NugDesk and the apps are shared with the Mac, using the same source with depth-aware drawing. They are not forked. NugDesk gets two looks on the NeXT, grayscale and color. Color starts light: the menu-bar triangle (▼) is purple.
+
+## Emulator: Previous
+
+`next/previous/` holds Previous's SVN trunk (r1889) and its build. It isn't in git.
+
+To rebuild it:
+
+    brew install subversion sdl3 libpng
+    svn checkout https://svn.code.sf.net/p/previous/code/trunk next/previous/src
+    cd next/previous/src && mkdir build && cd build
+    cmake .. -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 && make -j10
+
+Build arm64 only. Without that it builds universal, and Homebrew's SDL3 is arm64 only.
+
+The app is `next/previous/src/build/src/Previous.app`. The ROM is `next/rom/Rev_2.5_v66.BIN`, the user's own dump, git-ignored. Previous's source also has `src/ROMV66-0001E-02588.ASM`, an annotated disassembly of this ROM, which is the reference for how it boots.
+
+## Testing
+
+`next/run-previous.sh` runs Previous as this machine: NeXTstation Color, 25 MHz, 32 MB, Rev 2.5 ROM. Each run gets its own settings folder, so the user's own Previous settings are never touched. It's driven by our patch, `patches/previous-nugget.patch`; apply it with `svn patch` in `next/previous/src`. The patch adds:
+
+- `NUGGET_SHOTS` / `NUGGET_SECONDS`: screenshots, then quit, at points in emulated time
+- `NUGGET_SERIAL`: what's sent on serial port A goes to a file (port B to `.b`)
+- `NUGGET_MACHINE`, `NUGGET_ROM`, `NUGGET_DISK`, `NUGGET_BOOT`: the machine set up without the settings dialog
+- `NUGGET_SCSILOG`: each SCSI read, logged
+- a fix to the SCC: the transmit buffer now reads full until its byte is sent, as on the real chip. Before this, a program that waited for it to empty lost all but the last byte.
+
+Example:
+
+    OUT=/tmp/nx DISK=disk.img BOOT=scsi HEADLESS=1 SHOTS=10,25 SECONDS_=26 ./run-previous.sh
+
+The ROM boot alone, with no disk, reaches the `NeXT>` prompt in about 10 emulated seconds. Emulated time runs at about real time.
+
+## What we know (2026-12-13)
+
+**Booting from SCSI** (from the ROM disassembly, and confirmed in Previous):
+
+- The ROM reads the disk label from block 0. It accepts "NeXT", "dlV2" or "dlV3". `dl_label_blkno` must be the block the label was read from.
+- The checksum: 16-bit words summed with end-around carry, over the first 0x230 bytes of a v3 label. The checksum word is at 0x22e and is zeroed while summing.
+- The ROM then reads the boot program at `d_boot0_blkno[0]`, counted in 1024-byte sectors (block 64 of a 512-byte-block disk for 32).
+- The boot program can be an a.out or a Mach-O. For an a.out, the word at offset 2 is 0x0107 (OMAGIC). Its text and data are loaded at `a_entry` and the ROM jumps there. Interrupts are still on, so the program masks them.
+- `next/mkdisk.py` writes this label and boot program. `next/stub/hello.S`, loaded at 0x04380000, says hello on serial port A and paints the top 64 rows purple. Both worked in Previous on the first try.
+
+**Memory map** (Color, non-Turbo):
+
+- RAM: four 8 MB banks, one after another: 0x04000000 to 0x05FFFFFF, a single run. (The gray NeXTstation's banks are 16 MB, and only the first two are wired.) The ROM couldn't load our first booter at 0x07000000: a bus error there.
+- Color screen: 0x2C000000. 16 bits per pixel, as red, green, blue and alpha nibbles, high nibble first. Rows are 1152 pixels (2304 bytes) apart, of which 1120 are shown.
+- Gray screen (NeXTstation): 0x0B000000. 2 bits per pixel; 0 is white and 3 is black.
+- SCC: 0x02018000 is control B, 0x02018001 control A, 0x02018002 data B, 0x02018003 data A. The RAMDAC is at 0x02018100.
+
+## The kernel (2026-12-13)
+
+`next/make-next.sh` builds everything into `next/out/nugget-next.hda`:
+
+- BusyBox 1.36.1, static, with our two patches
+- the kernel, from `arch/m68k/configs/next_defconfig` in its own build tree (`work/kbuild-next`), using Debian's `m68k-linux-gnu-` compiler; the root filesystem (`next/rootfs` plus BusyBox) is built into it
+- the booter (`next/boot/boot.S`) with the kernel after it, as the disk's boot program
+
+The kernel side, all in `src/linux` and saved to `patches/linux-7.3.5-macplus.patch`:
+
+- `MACH_NEXT` (15), `CONFIG_NEXT`, `bootinfo-next.h` (`BI_NEXT_FLAGS`: Color, Turbo)
+- `head.S`: early serial on SCC channel A (`earlyprintk`). The I/O is mapped at 0xFF000000, uncached, because virtual 0x02000000 is RAM.
+- `arch/m68k/next/`: the interrupt controller (32 sources on 7 autovector levels), the hardclock tick at HZ, the event counter as clocksource, and the SCC as pmac_zilog's two "scc" devices. pmac_zilog only needed its data register 2 bytes after the control register, not 4.
+
+In Previous it boots to a BusyBox shell on ttyS0 (serial port A) in about 13 emulated seconds. Most of that is unpacking the initramfs. `/proc/hardware` says "NeXTstation Color".
+
+The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's caches and transparent translation, copies the kernel to 0x04001000 (RAM + `_stext`), clears its bss, writes the bootinfo at RAM + `_end` and jumps.
+
+## Plan
+
+1. **Test harness.** (Done.) Patch Previous, as `patches/lisaem-nugget.patch` does for LisaEm: SCC output to a file, timed screenshots, and a config file per test.
+2. **Boot stub.** (Done, from SCSI.) A small program the ROM loads that writes to the serial port and the screen. It tells us the load address, the ROM's handoff and the boot format. Two ways in:
+   - a SCSI disk image with a NeXT disk label and a boot block (what the BlueSCSI will need)
+   - netboot (BOOTP/TFTP; Previous serves it through SLiRP)
+3. **Kernel to a shell on serial:** (Done in Previous, 2026-12-13.) a NeXT machine type in `arch/m68k`, with memory from the ROM, interrupts, the system timer, an SCC console, and an initramfs with BusyBox.
+4. **Framebuffer, then keyboard and mouse:** a console on the screen.
+5. **SCSI:** NCR 53C90 behind NeXT DMA. Linux's `esp_scsi` core plus our own DMA glue.
+6. **Ethernet:** MB8795 behind NeXT DMA.
+7. **NugDesk:** a depth layer for 1-bit (Mac), 2-bit gray and 16-bit color, plus the bigger screen.
+8. **A BlueSCSI release image.**
+
+The hardware reference is NetBSD/next68k (its nextdma, esp, mb8795, nextkbd and nextdisplay drivers), plus Previous's source. We read these for registers and quirks and write our own code.

@@ -1,0 +1,336 @@
+Index: src/grab.c
+===================================================================
+--- src/grab.c	(revision 1889)
++++ src/grab.c	(working copy)
+@@ -603,6 +603,31 @@
+ }
+ 
+ /**
++ * (Nugget Linux's tests) the main screen as a PNG at path.
++ */
++void Grab_ScreenTo(const char *path) {
++	uint8_t* buffer = (uint8_t*)calloc(1, screen_w * screen_h * 4);
++	int ff = ConfigureParams.Printer.nFileFormat;
++	struct grab_format format;
++
++	ConfigureParams.Printer.nFileFormat = FORMAT_PNG;
++	if (buffer && Grab_ScreenFormat(0, buffer, &format)) {
++		FILE *fp = fopen(path, "wb");
++
++		if (fp) {
++#if HAVE_LIBPNG
++			Grab_MakePNG(fp, buffer, &format);
++#else
++			Grab_MakeTIFF(fp, buffer, &format);
++#endif
++			fclose(fp);
++		}
++	}
++	ConfigureParams.Printer.nFileFormat = ff;
++	free(buffer);
++}
++
++/**
+  * Grab print.
+  */
+ void Grab_Print(uint8_t* data, int width, int height, int dpi) {
+Index: src/includes/grab.h
+===================================================================
+--- src/includes/grab.h	(revision 1889)
++++ src/includes/grab.h	(working copy)
+@@ -9,6 +9,7 @@
+ #define PREV_GRAB_H
+ 
+ extern void Grab_Screen(void);
++extern void Grab_ScreenTo(const char *path);	/* (Nugget Linux: a test's screenshot) */
+ extern void Grab_Print(uint8_t* data, int width, int height, int dpi);
+ 
+ extern void Grab_Sound(uint8_t* samples, int len);
+Index: src/includes/scc.h
+===================================================================
+--- src/includes/scc.h	(revision 1889)
++++ src/includes/scc.h	(working copy)
+@@ -24,5 +24,6 @@
+ extern void SCC_IO_Handler(void);
+ 
+ extern void scc_receive(int ch, uint8_t val);
++extern void SCC_NuggetInput(double t);	/* (Nugget Linux's tests: typing, a frame at a time) */
+ 
+ #endif /* PREV_SCC_H */
+Index: src/main.c
+===================================================================
+--- src/main.c	(revision 1889)
++++ src/main.c	(working copy)
+@@ -311,7 +311,8 @@
+  * @return true if configuration is ready, false if we need to quit
+  */
+ static bool Main_StartMenu(void) {
+-	if (!File_Exists(sConfigFileName) || ConfigureParams.ConfigDialog.bShowConfigDialogAtStartup) {
++	if (!getenv("NUGGET_MACHINE") &&	/* (a Nugget Linux test: the machine set already) */
++	    (!File_Exists(sConfigFileName) || ConfigureParams.ConfigDialog.bShowConfigDialogAtStartup)) {
+ 		Dialog_DoProperty();
+ 	}
+ 	if (!bQuitProgram) {
+@@ -499,6 +500,36 @@
+ 	/* Now load the values from the configuration file */
+ 	Main_LoadInitialConfig();
+ 
++	/* (Nugget Linux's tests: the machine from the environment, over the
++	 * configuration file -- NUGGET_MACHINE station-color, station (gray),
++	 * NUGGET_ROM, NUGGET_DISK (SCSI target 0), NUGGET_BOOT rom/scsi/net) */
++	{
++		const char *m = getenv("NUGGET_MACHINE"), *r = getenv("NUGGET_ROM");
++		const char *d = getenv("NUGGET_DISK"), *b = getenv("NUGGET_BOOT");
++
++		if (m) {
++			ConfigureParams.System.nMachineType = NEXT_STATION;
++			ConfigureParams.System.bTurbo = false;
++			ConfigureParams.System.bColor = !strcmp(m, "station-color");
++			Configuration_SetSystemDefaults();
++			ConfigureParams.Screen.bShowStatusbar = false;
++			ConfigureParams.Boot.bEnableDRAMTest = false;
++		}
++		if (r)
++			snprintf(ConfigureParams.Rom.szRom040FileName,
++			         sizeof(ConfigureParams.Rom.szRom040FileName), "%s", r);
++		if (d) {
++			snprintf(ConfigureParams.SCSI.target[0].szImageName,
++			         sizeof(ConfigureParams.SCSI.target[0].szImageName), "%s", d);
++			ConfigureParams.SCSI.target[0].nDeviceType = SD_HARDDISK;
++			ConfigureParams.SCSI.target[0].bDiskInserted = true;
++			ConfigureParams.SCSI.target[0].bWriteProtected = false;
++		}
++		if (b)
++			ConfigureParams.Boot.nBootDevice = !strcmp(b, "scsi") ? BOOT_SCSI :
++			                                   !strcmp(b, "net") ? BOOT_ETHERNET : BOOT_ROM;
++	}
++
+ 	/* monitor type option might require "reset" -> true */
+ 	Configuration_Apply(true);
+ 
+Index: src/scc.c
+===================================================================
+--- src/scc.c	(revision 1889)
++++ src/scc.c	(working copy)
+@@ -17,7 +17,33 @@
+ #include "sysReg.h"
+ #include "dma.h"
+ #include "tablet.h"
++#include <stdio.h>
++#include <stdlib.h>
+ 
++/* (Nugget Linux's tests) what's sent out of channel A to the file
++ * NUGGET_SERIAL, channel B's to NUGGET_SERIAL.b */
++static void scc_nugget_out(int ch, uint8_t val) {
++    static FILE *f[2];
++    static int init;
++
++    if (!init) {
++        const char *p = getenv("NUGGET_SERIAL");
++
++        init = 1;
++        if (p) {
++            char b[1024];
++
++            f[0] = fopen(p, "wb");
++            snprintf(b, sizeof(b), "%s.b", p);
++            f[1] = fopen(b, "wb");
++        }
++    }
++    if (f[ch]) {
++        fputc(val, f[ch]);
++        fflush(f[ch]);
++    }
++}
++
+ #define LOG_SCC_LEVEL     LOG_DEBUG
+ #define LOG_SCC_IO_LEVEL  LOG_DEBUG
+ #define LOG_SCC_REG_LEVEL LOG_DEBUG
+@@ -317,6 +343,48 @@
+ }
+ 
+ 
++/* (Nugget Linux's tests) NUGGET_SERIAL_IN: a file typed into channel A,
++ * a character when the last's been read; a line "@N" waits till N
++ * seconds (emulated) before what follows. \n is sent as \r. */
++void SCC_NuggetInput(double t) {
++    static FILE *f;
++    static int init, held = -1;
++    static double wait_till;
++
++    if (!init) {
++        const char *p = getenv("NUGGET_SERIAL_IN");
++
++        init = 1;
++        f = p ? fopen(p, "rb") : NULL;
++    }
++    if (!f || t < wait_till || (scc[0].rreg[R_STATUS] & RR0_RXAVAIL))
++        return;
++    for (;;) {
++        int c = held >= 0 ? held : fgetc(f);
++
++        held = -1;
++        if (c == EOF) {
++            fclose(f);
++            f = NULL;
++            return;
++        }
++        if (c == '@') {         /* "@N": wait till then */
++            char n[32];
++            int k = 0;
++
++            while ((c = fgetc(f)) != EOF && c != '\n' && k < 31)
++                n[k++] = c;
++            n[k] = 0;
++            wait_till = atof(n);
++            if (t < wait_till)
++                return;
++            continue;
++        }
++        scc_receive(0, c == '\n' ? '\r' : c);
++        return;
++    }
++}
++
+ /* Receive and send data */
+ void scc_receive(int ch, uint8_t val) {
+     Log_Printf(LOG_SCC_IO_LEVEL,"[SCC] Channel %c: Receiving %02X\n", ch?'B':'A', val);
+@@ -338,7 +406,7 @@
+         if (ch && ConfigureParams.Tablet.nTabletType) {
+             tablet_receive(val);
+         } else {
+-            /* send to real world */
++            scc_nugget_out(ch, val);	/* send to real world */
+         }
+     }
+     
+@@ -353,7 +421,7 @@
+     if (scc[ch].wreg[W_MISC]&WR14_LOOPBACK) {
+         scc_receive(ch, val);
+     } else {
+-        /* send to real world */
++        scc_nugget_out(ch, val);	/* send to real world */
+     }
+ }
+ 
+@@ -368,6 +436,7 @@
+     
+     if (scc_pio) {
+         scc_pio = false;
++        scc[scc_pio_channel].rreg[R_STATUS] |= RR0_TXEMPTY;	/* (Nugget Linux: empty again once it's sent) */
+         scc_send(scc_pio_channel, scc_pio_data);
+     } else { /* DMA */
+         for (i = 0; i < 2; i++) {
+@@ -398,7 +467,8 @@
+     scc_pio = true;
+     scc_pio_data = val;
+     scc_pio_channel = ch;
+-    CycInt_AddCyclesEvent(50, EVENT_SCC_IO);
++    scc[ch].rreg[R_STATUS] &= ~RR0_TXEMPTY;	/* (Nugget Linux: full till it's sent, as the real one -- a */
++    CycInt_AddCyclesEvent(50, EVENT_SCC_IO);	/* program that waits for empty lost all but the last byte) */
+ }
+ 
+ 
+Index: src/scsi.c
+===================================================================
+--- src/scsi.c	(revision 1889)
++++ src/scsi.c	(working copy)
+@@ -15,6 +15,8 @@
+ #include "m68000.h"
+ #include "statusbar.h"
+ #include "scsi.h"
++#include <stdlib.h>
++#include <stdio.h>
+ #include "file.h"
+ 
+ #define LOG_SCSI_LEVEL  LOG_DEBUG    /* Print debugging messages */
+@@ -607,6 +609,9 @@
+     
+     Log_Printf(LOG_SCSI_LEVEL, "[SCSI] Read sector: %i block(s) at offset %i (blocksize: %i byte)",
+                SCSIdisk[target].blockcounter, SCSIdisk[target].lba, SCSIdisk[target].blocksize);
++    if (getenv("NUGGET_SCSILOG"))	/* (Nugget Linux's tests: each read) */
++        fprintf(stderr, "[SCSI] read %i block(s) at %i (%i bytes each)\n",
++                SCSIdisk[target].blockcounter, SCSIdisk[target].lba, SCSIdisk[target].blocksize);
+     
+     scsi_read_sector();
+ }
+Index: src/video.c
+===================================================================
+--- src/video.c	(revision 1889)
++++ src/video.c	(working copy)
+@@ -20,6 +20,10 @@
+ #include "dma.h"
+ #include "sysReg.h"
+ #include "tmc.h"
++#include "grab.h"
++#include "scc.h"
++#include <stdio.h>
++#include <stdlib.h>
+ 
+ 
+ #define NEXT_VBL_FREQ 68
+@@ -64,11 +68,56 @@
+ 
+ /*-----------------------------------------------------------------------*/
+ /**
++ * Nugget Linux's tests, once a frame (emulated time): NUGGET_SHOTS="5,10.5"
++ * screenshots at those seconds, into NUGGET_SHOTDIR (shot-SECONDS.png);
++ * NUGGET_SECONDS: quit then.
++ */
++static void Video_NuggetFrame(void) {
++	static int init, nshots, done[64];
++	static double shot[64], quit_at;
++	static long frames;
++	static const char *dir;
++	double t;
++	int i;
++
++	if (!init) {
++		const char *s = getenv("NUGGET_SHOTS"), *q = getenv("NUGGET_SECONDS");
++		char *e;
++
++		init = 1;
++		dir = getenv("NUGGET_SHOTDIR");
++		if (!dir)
++			dir = ".";
++		while (s && *s && nshots < 64) {
++			shot[nshots++] = strtod(s, &e);
++			if (e == s)
++				break;
++			s = *e == ',' ? e + 1 : e;
++		}
++		quit_at = q ? atof(q) : 0;
++	}
++	t = ++frames / (double)NEXT_VBL_FREQ;
++	SCC_NuggetInput(t);
++	for (i = 0; i < nshots; i++)
++		if (!done[i] && t >= shot[i]) {
++			char path[1024];
++
++			done[i] = 1;
++			snprintf(path, sizeof(path), "%s/shot-%g.png", dir, shot[i]);
++			Grab_ScreenTo(path);
++		}
++	if (quit_at > 0 && t >= quit_at)
++		Main_RequestQuit(false);
++}
++
++/*-----------------------------------------------------------------------*/
++/**
+  * Check if it is time for vertical video retrace interrupt.
+  */
+ void Video_VBL_Handler(void) {
+ #ifdef ENABLE_RENDERING_THREAD
+ 	Timing_BlankCount(MAIN_DISPLAY, true);
++	Video_NuggetFrame();
+ 	Screen_StatusbarUpdate();
+ 	Video_Interrupt();
+ 	CycInt_UpdateTimeEvent((1000*1000)/NEXT_VBL_FREQ, 0, EVENT_VIDEO_VBL);
+@@ -76,6 +125,7 @@
+ 	static bool bBlankToggle = false;
+ 	Timing_BlankCount(MAIN_DISPLAY, bBlankToggle);
+ 	if (bBlankToggle) {
++		Video_NuggetFrame();
+ 		Video_Interrupt();
+ 	} else if (!Configuration_SingleColorScreen()) {
+ 		GuiEvent_SendSpecialEvent(SPECIAL_EVENT_REPAINT);

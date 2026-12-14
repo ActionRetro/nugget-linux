@@ -1,0 +1,8 @@
+# the initramfs's device nodes and folders (gen_init_cpio's list; the
+# rest is next/rootfs and BusyBox, a folder: make-next.sh)
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
+dir /sys 0755 0 0
+dir /tmp 1777 0 0
+dir /root 0700 0 0

@@ -29,3 +29,8 @@ RUN sed -i 's|            y,,) CT_KconfigEnableOption "UCLIBC_FORMAT_FLAT" "${ds
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends zopfli && rm -rf /var/lib/apt/lists/*
 USER build
+# The NeXT (next/): an MMU kernel and its programs -- Debian's m68k-linux-gnu,
+# with glibc's headers and static libraries for BusyBox
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev-m68k-cross && rm -rf /var/lib/apt/lists/*
+USER build
