@@ -1,3 +1,32 @@
+Index: src/esp.c
+===================================================================
+--- src/esp.c	(revision 1889)
++++ src/esp.c	(working copy)
+@@ -13,6 +13,7 @@
+ #include "m68000.h"
+ #include "configuration.h"
+ #include "esp.h"
++#include <stdlib.h>
+ #include "sysReg.h"
+ #include "dma.h"
+ #include "scsi.h"
+@@ -912,7 +913,15 @@
+             return;
+     }
+     
+-    CycInt_UpdateTimeEvent(100, 0, EVENT_ESP_IO);
++    {   /* (Nugget Linux: NUGGET_FASTSCSI -- a 16-byte burst each 10 us,
++         * about 1.6 MB/s, the real machine's pace, not 100: 160 KB/s, and a
++         * 4 MB boot program half a minute) */
++        static int fast = -1;
++
++        if (fast < 0)
++            fast = getenv("NUGGET_FASTSCSI") != NULL;
++        CycInt_UpdateTimeEvent(fast ? 10 : 100, 0, EVENT_ESP_IO);
++    }
+ }
+ 
+ 
 Index: src/grab.c
 ===================================================================
 --- src/grab.c	(revision 1889)
@@ -68,6 +97,55 @@ Index: src/includes/scc.h
 +extern void SCC_NuggetInput(double t);	/* (Nugget Linux's tests: typing, a frame at a time) */
  
  #endif /* PREV_SCC_H */
+Index: src/ioMem.c
+===================================================================
+--- src/ioMem.c	(revision 1889)
++++ src/ioMem.c	(working copy)
+@@ -9,6 +9,9 @@
+ const char IoMem_fileid[] = "Previous ioMem.c";
+ 
+ #include "main.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include "timing.h"
+ #include "configuration.h"
+ #include "ioMem.h"
+ #include "ioMemTables.h"
+@@ -254,9 +257,26 @@
+ /**
+  * Handle byte write access to IO memory.
+  */
++/* (Nugget Linux: NUGGET_IOLOG -- each write to the SCSI chip and its DMA
++ * channel, for learning the ROM's way of reading a disk) */
++static void IoMem_NuggetLog(uaecptr addr, uae_u32 val, int size) {
++	static int init, on;
++
++	if (!init) {
++		init = 1;
++		on = getenv("NUGGET_IOLOG") != NULL;
++	}
++	uaecptr a = addr & 0x1ffff;
++
++	if (on && (addr & 0x0f000000) == 0x02000000 &&
++	    ((a >= 0x14000 && a < 0x14030) || (a >= 0x10 && a < 0x20) || (a >= 0x4000 && a < 0x5000)))
++		fprintf(stderr, "[IO] w%d %08x = %08x %.6f\n", size, addr, val, Timing_GetTime() / 1e6);
++}
++
+ void IoMem_bput(uaecptr addr, uae_u32 val)
+ {
+ 	LOG_TRACE(TRACE_IOMEM_WR, "IO write.b $%08x = $%02x\n", addr, val&0xff);
++	IoMem_NuggetLog(addr, val & 0xff, 1);
+ 
+ 	IoAccessMask = nAccessMask[addr & IO_MASK];
+ 	IoAccessSize = nAccessSize[addr & IO_MASK];
+@@ -337,6 +357,7 @@
+  */
+ void IoMem_lput(uaecptr addr, uae_u32 val)
+ {
++	IoMem_NuggetLog(addr, val, 4);
+ 	LOG_TRACE(TRACE_IOMEM_WR, "IO write.l $%08x = $%08x\n", addr, val);
+ 
+ 	if (addr & (SIZE_LONG - 1))
 Index: src/kms.c
 ===================================================================
 --- src/kms.c	(revision 1889)
@@ -388,22 +466,24 @@ Index: src/scsi.c
 ===================================================================
 --- src/scsi.c	(revision 1889)
 +++ src/scsi.c	(working copy)
-@@ -15,6 +15,8 @@
+@@ -15,6 +15,9 @@
  #include "m68000.h"
  #include "statusbar.h"
  #include "scsi.h"
 +#include <stdlib.h>
++#include "timing.h"
 +#include <stdio.h>
  #include "file.h"
  
  #define LOG_SCSI_LEVEL  LOG_DEBUG    /* Print debugging messages */
-@@ -607,6 +609,9 @@
+@@ -607,6 +610,10 @@
      
      Log_Printf(LOG_SCSI_LEVEL, "[SCSI] Read sector: %i block(s) at offset %i (blocksize: %i byte)",
                 SCSIdisk[target].blockcounter, SCSIdisk[target].lba, SCSIdisk[target].blocksize);
 +    if (getenv("NUGGET_SCSILOG"))	/* (Nugget Linux's tests: each read) */
-+        fprintf(stderr, "[SCSI] read %i block(s) at %i (%i bytes each)\n",
-+                SCSIdisk[target].blockcounter, SCSIdisk[target].lba, SCSIdisk[target].blocksize);
++        fprintf(stderr, "[SCSI] read %i block(s) at %i (%i bytes each) %.3f s\n",
++                SCSIdisk[target].blockcounter, SCSIdisk[target].lba, SCSIdisk[target].blocksize,
++                Timing_GetTime() / 1e6);
      
      scsi_read_sector();
  }

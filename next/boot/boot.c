@@ -1,0 +1,268 @@
+/*
+ * boot.c: Nugget Linux's booter for the NeXT (next/boot) -- the boot
+ * program the ROM loads from the disk (next/mkdisk.py) at 0x05800000. It
+ * reads the kernel from the disk itself (its place and size in the header,
+ * start.S), into RAM at its link address (the kernel's virtual 0 is RAM's
+ * first byte), clears its bss, writes the bootinfo after it (head.S finds
+ * it at _end) and jumps in.
+ *
+ * Why it reads the kernel, not the ROM: the ROM reads 8 KB a command,
+ * waiting a 10 ms tick after each of its four steps -- about 170 KB/s,
+ * half a minute for a 4 MB kernel. Here: 32 KB a command, the SCSI chip
+ * (an NCR 53C90, "ESP") watched as it goes, its data through the NeXT's
+ * DMA straight into place -- the ROM's own way (watched in Previous:
+ * NUGGET_IOLOG) without the waits.
+ *
+ * RAM and the screen: from the ROM's globals ("mg", at VBR + 4, as
+ * NetBSD/next68k's boot finds them): a size code for each of the 4 SIMM
+ * banks at mg+0 (the low 2 bits: 0 empty, 1 large, 2 medium, 3 small), the
+ * machine at mg+936 (1 the NeXTstation, 3 the Color, 4 and 5 the Turbos, 0
+ * and 2 Cubes, 8 the Cube Turbo). Banks are a large one's size apart; the
+ * ROM keeps RAM's last 8 KB.
+ *
+ * Messages on serial port A (the SCC's channel A).
+ */
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned long u32;
+
+extern u32 k_sector, k_size, k_text, k_end;
+void enter_kernel(void *entry);
+void cache_flush(void);
+void cache_inval(void);
+
+#define RAM		0x04000000UL
+#define SCSI_TARGET	0		/* (the BlueSCSI's ID: as the ROM booted) */
+#define CHUNK		64		/* sectors a command: 32 KB */
+
+/* ---- serial port A ---- */
+
+#define SCC_ACTL	(*(volatile u8 *)0x02018001)
+#define SCC_ADATA	(*(volatile u8 *)0x02018003)
+
+static void putc_(int c)
+{
+	while (!(SCC_ACTL & 4))
+		;
+	SCC_ADATA = c;
+}
+
+static void puts_(const char *s)
+{
+	while (*s) {
+		if (*s == '\n')
+			putc_('\r');
+		putc_(*s++);
+	}
+}
+
+static void puthex(u32 v)
+{
+	int i;
+
+	for (i = 28; i >= 0; i -= 4)
+		putc_("0123456789abcdef"[(v >> i) & 15]);
+}
+
+/* ---- the disk: the ESP and its DMA channel ---- */
+
+#define ESP		((volatile u8 *)0x02114000)
+#define   E_TCL		0		/* the transfer count, low */
+#define   E_TCH		1
+#define   E_FIFO	2
+#define   E_CMD		3
+#define   E_STAT	4		/* (written: the target's ID) */
+#define   E_INTR	5		/* (read: clears the interrupt) */
+#define ESP_DMACTL	(*(volatile u8 *)0x02114020)	/* the NeXT's: 0xb8 a DMA read,
+							 * 0xbc flushing, 0xa0 done */
+#define DMA_CSR		(*(volatile u32 *)0x02000010)
+#define DMA_INIT	(*(volatile u32 *)0x02004210)	/* next, and the buffers reset */
+#define DMA_LIMIT	(*(volatile u32 *)0x02004014)
+#define DMA_START	(*(volatile u32 *)0x02004018)	/* (the chained buffer: what's */
+#define DMA_STOP	(*(volatile u32 *)0x0200401c)	/*  past the limit) */
+
+static u8 spill[64] __attribute__((aligned(16)));
+
+/* the ESP's next interrupt: its cause, -1 if none comes */
+static int esp_wait(void)
+{
+	u32 n = 4000000;
+
+	while (!(ESP[E_STAT] & 0x80))
+		if (!--n)
+			return -1;
+	return ESP[E_INTR];
+}
+
+/* nsec sectors from lba into dst (16-byte aligned): 0, or < 0 */
+static int scsi_read(u32 lba, unsigned int nsec, void *dst)
+{
+	const u8 cdb[10] = { 0x28, 0, lba >> 24, lba >> 16, lba >> 8, lba, 0, nsec >> 8, nsec, 0 };
+	u32 n = nsec * 512;
+	int i, st;
+
+	ESP[E_CMD] = 0x01;			/* the FIFO emptied */
+	ESP[E_STAT] = SCSI_TARGET;
+	ESP[E_FIFO] = 0x80;			/* IDENTIFY, then the command */
+	for (i = 0; i < 10; i++)
+		ESP[E_FIFO] = cdb[i];
+	ESP[E_CMD] = 0x42;			/* select it, with ATN */
+	if (esp_wait() < 0)
+		return -1;
+	ESP[E_CMD] = 0x01;
+	DMA_CSR = 0x00140000;			/* reset; device to memory */
+	DMA_INIT = (u32)dst;
+	DMA_LIMIT = (u32)dst + n;
+	DMA_START = (u32)spill;
+	DMA_STOP = (u32)spill + 32;
+	DMA_CSR = 0x00070000;			/* on (one buffer), device to memory */
+	ESP[E_TCL] = n;
+	ESP[E_TCH] = n >> 8;
+	ESP[E_CMD] = 0x00;
+	ESP[E_CMD] = 0x90;			/* the data, through DMA */
+	ESP_DMACTL = 0xb8;
+	if (esp_wait() < 0)
+		return -2;
+	for (i = 0; i < 4; i++) {		/* (what's in the DMA's buffer: out) */
+		ESP_DMACTL = 0xbc;
+		ESP_DMACTL = 0xb8;
+	}
+	ESP_DMACTL = 0xa0;
+	DMA_CSR = 0x00100000;
+	ESP[E_CMD] = 0x01;
+	ESP[E_CMD] = 0x11;			/* its status and message */
+	if (esp_wait() < 0)
+		return -3;
+	st = ESP[E_FIFO];
+	(void)ESP[E_FIFO];
+	ESP[E_CMD] = 0x12;			/* the message taken */
+	esp_wait();				/* (it lets go of the bus) */
+	return st & 0x1e ? -4 : 0;
+}
+
+/* ---- RAM, the machine ---- */
+
+static u32 mem[4][2];
+static int nmem;
+static u32 flags;			/* BI_NEXT_FLAGS */
+
+static void rominfo(const u8 *mg)
+{
+	static const u32 sz_std[3] = { 0x01000000, 0x00400000, 0x00100000 };
+	static const u32 sz_color[3] = { 0x00800000, 0x00200000, 0x00080000 };
+	static const u32 sz_turbo[3] = { 0x02000000, 0x00800000, 0x00200000 };
+	int mach = mg[936], b;
+	const u32 *sz = sz_std;
+
+	if (mach == 3 || mach == 5)
+		flags |= 1;			/* NEXT_F_COLOR */
+	if (mach == 4 || mach == 5 || mach == 8)
+		flags |= 2;			/* NEXT_F_TURBO */
+	if (mach == 3)
+		sz = sz_color;
+	if (flags & 2)
+		sz = sz_turbo;
+	for (b = 0; b < 4; b++) {
+		int code = mg[b] & 3;
+		u32 start = RAM + b * sz[0], size;
+
+		if (!code)
+			continue;
+		size = sz[code - 1];
+		if (nmem && mem[nmem - 1][0] + mem[nmem - 1][1] == start)
+			mem[nmem - 1][1] += size;
+		else {
+			mem[nmem][0] = start;
+			mem[nmem++][1] = size;
+		}
+	}
+	if (!nmem) {				/* (it said nothing: the Color's) */
+		mem[0][0] = RAM;
+		mem[0][1] = 0x02000000;
+		nmem = 1;
+		flags = 1;
+	}
+	mem[nmem - 1][1] -= 0x2000;		/* (the ROM's last 8 KB) */
+	puts_("ROM: SIMMs ");
+	puthex(*(const u32 *)mg);
+	puts_(", machine ");
+	puthex(mach);
+	puts_(", RAM ");
+	puthex(mem[0][1]);
+	puts_("\n");
+}
+
+/* ---- the bootinfo ---- */
+
+static u32 *bi_rec(u32 *p, u16 tag, const void *data, unsigned int len)
+{
+	unsigned int size = (4 + len + 3) & ~3;
+	u8 *d = (u8 *)(p + 1);
+	unsigned int i;
+
+	*p = (u32)tag << 16 | size;
+	for (i = 0; i < size - 4; i++)
+		d[i] = i < len ? ((const u8 *)data)[i] : 0;
+	return (u32 *)((u8 *)p + size);
+}
+
+static unsigned int slen(const char *s)
+{
+	unsigned int n = 0;
+
+	while (s[n])
+		n++;
+	return n;
+}
+
+void boot(const u8 *mg)
+{
+	static const char cl_color[] = "console=ttyS0,9600 console=tty0 earlyprintk print-fatal-signals=1";
+	/* (the gray screen's text black: Linux's 4 grays the other way round from the NeXT's) */
+	static const char cl_gray[] = "console=ttyS0,9600 console=tty0 earlyprintk print-fatal-signals=1 vt.color=0x0f";
+	u8 *dst = (u8 *)(RAM + k_text);
+	u32 nsec = (k_size + 511) / 512, done, v;
+	u32 *bi;
+	int i, r;
+
+	puts_("\nNugget Linux booter\n");
+	rominfo(mg);
+	puts_("Reading the kernel");
+	cache_flush();
+	for (done = 0; done < nsec; done += CHUNK) {
+		unsigned int n = nsec - done < CHUNK ? nsec - done : CHUNK;
+
+		for (i = 0; i < 3 && (r = scsi_read(k_sector + done, n, dst + done * 512)) < 0; i++)
+			;
+		if (r < 0) {
+			puts_("\nThe disk couldn't be read: ");
+			puthex(r);
+			puts_("\n");
+			for (;;)
+				;
+		}
+		if (!(done & (CHUNK * 16 - 1)))
+			putc_('.');
+	}
+	cache_inval();
+	for (v = RAM + k_text + k_size; v < RAM + k_end; v += 4)	/* the bss */
+		*(u32 *)v = 0;
+
+	bi = (u32 *)(RAM + k_end);
+	v = 15;					/* MACH_NEXT */
+	bi = bi_rec(bi, 1, &v, 4);
+	v = 4;					/* the 68040's CPU, FPU, MMU */
+	bi = bi_rec(bi, 2, &v, 4);
+	bi = bi_rec(bi, 3, &v, 4);
+	bi = bi_rec(bi, 4, &v, 4);
+	for (i = 0; i < nmem; i++)
+		bi = bi_rec(bi, 5, mem[i], 8);	/* BI_MEMCHUNK */
+	bi = bi_rec(bi, 0x8000, &flags, 4);	/* BI_NEXT_FLAGS */
+	if (flags & 1)
+		bi = bi_rec(bi, 7, cl_color, slen(cl_color) + 1);
+	else
+		bi = bi_rec(bi, 7, cl_gray, slen(cl_gray) + 1);
+	*bi = 0;				/* BI_LAST */
+	puts_("\nStarting Linux.\n");
+	enter_kernel((void *)(RAM + k_text));
+}

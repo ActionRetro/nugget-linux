@@ -11926,10 +11926,10 @@ index 000000000..fdbffa0bd
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
-index 000000000..ace4144f0
+index 000000000..47472e17b
 --- /dev/null
 +++ b/arch/m68k/configs/next_defconfig
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,43 @@
 +# Nugget Linux for the NeXTstation (Color): next/
 +CONFIG_LOCALVERSION="-nugget-next"
 +CONFIG_SYSVIPC=y
@@ -11972,6 +11972,7 @@ index 000000000..ace4144f0
 +# CONFIG_KEYBOARD_ATKBD is not set
 +# CONFIG_INPUT_MOUSE is not set
 +CONFIG_INPUT_MOUSEDEV=y
++CONFIG_INITRAMFS_COMPRESSION_NONE=y
 diff --git a/arch/m68k/include/asm/config.h b/arch/m68k/include/asm/config.h
 index 9bb888ab5..0164484dc 100644
 --- a/arch/m68k/include/asm/config.h

@@ -71,12 +71,13 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   ${C}objcopy -O binary $O/vmlinux $W/vmlinux.bin
   ST=$(${C}nm $O/vmlinux | awk "\$3==\"_stext\"{print \"0x\"\$1}")
   EN=$(${C}nm $O/vmlinux | awk "\$3==\"_end\"{print \"0x\"\$1}")
-  # the booter
-  ${C}as -m68040 -o $W/boot.o /next/boot/boot.S
-  ${C}ld -Ttext=0x05800000 -e _start -o $W/boot.elf $W/boot.o
-  ${C}objcopy -O binary $W/boot.elf $W/boot.bin
-  python3 /next/mkboot.py $W/boot.bin $W/vmlinux.bin $ST $EN $W/nugget.boot
-  python3 /next/mkdisk.py /next/out/nugget-next.hda --boot $W/nugget.boot --load 0x05800000 --size 64
+  # the booter (the ROM loads it; it reads the kernel from the disk itself)
+  ${C}gcc -m68040 -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static \
+    -Wl,-N -Wl,--build-id=none -Wl,-Ttext=0x05800000 -Wl,-e,_start -o $W/boot.elf \
+    /next/boot/start.S /next/boot/boot.c -lgcc
+  ${C}objcopy -O binary -R ".note*" -R .comment $W/boot.elf $W/boot.bin
+  python3 /next/mkdisk.py /next/out/nugget-next.hda --boot $W/boot.bin --load 0x05800000 --size 64 \
+    --kernel $W/vmlinux.bin --stext $ST --end $EN
   cp $O/System.map /next/out/System.map
 '
 ls -l out/nugget-next.hda

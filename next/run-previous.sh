@@ -28,5 +28,6 @@ export NUGGET_SHOTDIR=$OUT
 [ -z "$IN" ] || export NUGGET_SERIAL_IN=$(cd "$(dirname "$IN")" && pwd)/$(basename "$IN")
 [ -z "$DISK" ] || export NUGGET_DISK=$(cd "$(dirname "$DISK")" && pwd)/$(basename "$DISK")
 export NUGGET_BOOT=${BOOT:-rom}
+[ -n "$SLOWSCSI" ] || export NUGGET_FASTSCSI=1	# (SLOWSCSI=1: Previous's own pace, 160 KB/s)
 [ -z "$HEADLESS" ] || export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 exec "$N/previous/src/build/src/Previous.app/Contents/MacOS/Previous"

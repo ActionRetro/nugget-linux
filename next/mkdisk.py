@@ -17,6 +17,10 @@ ditool/im.h has it, big-endian, packed:
      d_ag_alts d_ag_off (16); d_boot0_blkno[2] (32); d_bootfile[24]
      d_hostname[32] d_rootpartition d_rwpartition; 8 partitions of 46
   dl_v3_checksum (at 0x22e)
+
+With --kernel (next/boot's booter as the boot program): the kernel's
+binary, raw, at KERNEL_AT (1 MB in), for the booter to read itself; the
+booter's header ("NUGB", then its sector, size, _stext and _end) filled in.
 """
 import argparse
 import struct
@@ -24,6 +28,7 @@ import struct
 SEC = 512			# (the disk's blocks: a BlueSCSI's)
 DSEC = 1024			# (the label's sectors: NeXT's DEV_BSIZE)
 BOOT_AT = 32			# the boot program, in the label's sectors
+KERNEL_AT = 2048		# the kernel (--kernel), in the disk's sectors
 
 
 def checksum(b):
@@ -66,12 +71,23 @@ def main():
     ap.add_argument('--boot', required=True)
     ap.add_argument('--load', default='0x04380000')
     ap.add_argument('--size', type=int, default=64, help='MB')
+    ap.add_argument('--kernel', help="the kernel's binary, for the booter")
+    ap.add_argument('--stext', default='0x1000')
+    ap.add_argument('--end', default='0')
     a = ap.parse_args()
     nsec = a.size * 1024 * 1024 // SEC
     img = bytearray(nsec * SEC)
     lb = label(nsec)
     img[0:len(lb)] = lb
-    prog = aout(open(a.boot, 'rb').read(), int(a.load, 0))
+    boot = bytearray(open(a.boot, 'rb').read())
+    if a.kernel:
+        k = open(a.kernel, 'rb').read()
+        h = boot.find(b'NUGB')
+        assert h > 0, 'no NUGB header in the booter'
+        struct.pack_into('>IIII', boot, h + 4, KERNEL_AT, len(k), int(a.stext, 0), int(a.end, 0))
+        img[KERNEL_AT * SEC:KERNEL_AT * SEC + len(k)] = k
+        print('the kernel: %d bytes at sector %d' % (len(k), KERNEL_AT))
+    prog = aout(bytes(boot), int(a.load, 0))
     at = BOOT_AT * DSEC
     img[at:at + len(prog)] = prog
     open(a.out, 'wb').write(img)

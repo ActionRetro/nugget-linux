@@ -86,10 +86,22 @@ The booter loads at 0x05800000, the last 8 MB of RAM. It turns off the ROM's cac
 - `inittab`: shells on tty1 (the screen) and ttyS0.
 - Previous patch: `NUGGET_KEYS` / `KEYS=file` types on the NeXT keyboard.
 
-**Speed, to look at:**
-- The ROM takes about 25 s to load the 4.2 MB boot program, at about 170 KB/s.
-- The kernel spends about 8.5 s unpacking the initramfs (BusyBox, gzip).
-- Ideas: a smaller kernel, an uncompressed initramfs, or a booter that reads the rest from the disk itself.
+**Speed** (2026-12-13):
+
+- The ROM reads the boot program 8 KB per command and waits a 10 ms tick after each of its four steps: about 170 KB/s, half a minute for 4 MB. Logged with `NUGGET_IOLOG` (every write to the ESP and its DMA channel, timestamped). This is the ROM's own code, so the real machine is as slow.
+- So the ROM loads only the booter (`next/boot`, C and `start.S`, under 2 KB). The booter reads the kernel itself: the raw binary at sector 2048, 32 KB per READ(10), straight into place through the NeXT's DMA. It follows the ROM's sequence without the waits. About 1.4 MB/s in Previous.
+- The initramfs is uncompressed (`CONFIG_INITRAMFS_COMPRESSION_NONE`). It's 1.2 MB more to read, but the gzip unpacking cost about 8 s.
+- In Previous: the ROM's self-test takes 10.9 s, the kernel loads in 3.9 s, and init starts 8.6 s later. That's about 23 s from power-on, down from about 52.
+- `NUGGET_FASTSCSI` (on by default in `run-previous.sh`; `SLOWSCSI=1` turns it off) moves Previous's DMA bursts every 10 µs instead of 100. It didn't change the ROM's speed: the 10 ms waits dominate.
+
+**The booter's SCSI read** (the ROM's recipe):
+1. ESP command 0x01 (flush), the target's ID at +4, then 0x80 (IDENTIFY) and the 10-byte command into the FIFO, then command 0x42 (select with ATN). Wait for the interrupt.
+2. 0x01, then the DMA channel: CSR 0x00140000 (reset, device to memory), next at 0x02004210, limit at 0x02004014, the chain at 0x02004018/1c (a spill buffer), then CSR 0x00070000.
+3. The ESP's transfer count, commands 0x00 and 0x90, and the NeXT's SCSI DMA control at 0x02114020 set to 0xb8. Wait for the interrupt.
+4. 0xbc/0xb8 four times to flush, then 0xa0, then CSR 0x00100000.
+5. Commands 0x01 and 0x11 (status and message), wait, read both from the FIFO, then 0x12 (message accepted) and wait.
+
+The ESP is at 0x02114000: count low and high, FIFO, command, status (written: the target), interrupt (read clears it). The caches are written back before the DMA and only emptied after it.
 
 **The ROM's globals** ("mg"): the booter finds their address at VBR + 4, as NetBSD/next68k's boot loader does. (4(sp) at entry is not it: there it pointed to the string "sd()".)
 
