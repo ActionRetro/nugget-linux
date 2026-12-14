@@ -11,7 +11,7 @@ set -e
 cd "$(dirname "$0")"
 N=$PWD
 mkdir -p out
-docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland -v "$N/../desktop":/desktop macplus-build bash -c '
+docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/src -v "$N":/next -v "$N/../userland":/userland -v "$N/../desktop":/desktop -v "$N/../floppy":/floppy macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
   W=/home/build/work/next
@@ -57,8 +57,43 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   ${C}strip $R/bin/nugdesk
   ln -sf nugdesk $R/bin/desktop
   mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
-  # the initramfs: that folder, and the device nodes (the list)
-  cp /next/init/initramfs.list $W/initramfs.list
+  # the apps and games (userland/nugapp: the Plus'"'"'s, built for the NeXT --
+  # make-floppy.sh'"'"'s list; not FrogSurf yet, no network; not DOOM'"'"'s
+  # launcher; GB Emu without its recompiler, which needs the 68040'"'"'s
+  # caches looked after), in /apps: the Apps menu; glibc'"'"'s libraries once
+  mkdir -p $R/lib && cp -a /usr/m68k-linux-gnu/lib/ld.so.1 /usr/m68k-linux-gnu/lib/libc.so.6 \
+    /usr/m68k-linux-gnu/lib/libm.so.6 /usr/m68k-linux-gnu/lib/libgcc_s.so.2 $R/lib/
+  B=/next/build-app-next.sh N=/userland/nugapp A=$R/apps
+  app() { "$B" "$@" 2>&1 | grep -E "error" || true; [ -f "$1" ] || echo "NOT BUILT: $1"; }
+  app $A/Calculator $N/calculator.c
+  app $A/NugIRC $N/nugirc.c
+  CFLAGS=-I/tmp app $A/NugMUD $N/nugmud.c
+  CFLAGS=-I/tmp app $A/Scribble $N/scribble.c
+  python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
+  app $A/NugEdit /tmp/nugedit.c
+  for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
+    CFLAGS=-I/tmp app "$A/${g%%:*}" $N/${g#*:}.c
+  done
+  app $A/Doubles $N/doubles.c $N/rowblit.S
+  CFLAGS=-I/tmp app $A/Solitaire $N/solitaire.c $N/rowblit.S
+  app $A/LisaQuest $N/lisaquest.c
+  CFLAGS=-I/tmp app "$A/Legend of Moof" $N/moof.c $N/moofblit.S
+  if [ -f /floppy/build/gbcity_art.h ]; then	# (its bought art: never in the repository)
+    CFLAGS="-I/tmp -I/floppy/build" app "$A/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S
+  fi
+  app "$A/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
+  CFLAGS=-I/tmp app "$A/Time Guy 3D" $N/raycast.c $N/rayfill.S
+  CFLAGS=-I/tmp app "$A/Super Action Guy" $N/actionguy.c $N/agcopy.S
+  CFLAGS="-I/tmp -O2" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbdraw.S
+  ls $A | tr "\n" " "; echo
+  # the initramfs: that folder as a cpio archive (cpio itself: the kernel'"'"'s
+  # list format splits names at spaces -- "Legend of Moof" was lost), then
+  # the device nodes (gen_init_cpio, the kernel'"'"'s, from the list: no root
+  # here to mknod), one archive after the other
+  (cd $R && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > $W/root.cpio
+  gcc -o /tmp/gen_init_cpio /src/linux/usr/gen_init_cpio.c
+  /tmp/gen_init_cpio /next/init/initramfs.list > $W/dev.cpio
+  cat $W/root.cpio $W/dev.cpio > $W/initramfs.cpio
   # the kernel
   O=/home/build/work/kbuild-next
   mkdir -p $O

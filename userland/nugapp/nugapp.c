@@ -636,8 +636,14 @@ static int parse(struct nug_event *e)
 			void *p;
 
 			scr_stride = (nug_screen_w + 7) / 8;
+#ifdef NEXT
+			/* (the NeXT's screen isn't 1 bit a pixel: the desktop draws
+			 * it all, from its own picture) */
+			p = MAP_FAILED;
+#else
 			p = fd < 0 ? MAP_FAILED : mmap(NULL, scr_stride * nug_screen_h,
 						      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+#endif
 			if (fd >= 0)
 				close(fd);
 			if (p == MAP_FAILED) {	/* (not to be: through the desktop) */

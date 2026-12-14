@@ -2347,7 +2347,12 @@ static char pf_from[NPF];	/* (the disk each is on: the Plus's, Apps and Games
 static int npf;
 static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
-static char sdk_names[8][32];
+#ifdef NEXT
+#define NSDK_MAX	40		/* (the NeXT: all the apps, from /apps) */
+#else
+#define NSDK_MAX	8
+#endif
+static char sdk_names[NSDK_MAX][32];
 static int nsdk;
 
 struct mitem {
@@ -2386,7 +2391,11 @@ static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 
 #define NBAR		NMENUS
 #endif
 static int mtitle_x[NBAR], mtitle_w[NBAR];
+#ifdef NEXT
+static struct mitem mitems[40];		/* (the NeXT's screen: room for all the apps) */
+#else
 static struct mitem mitems[20];
+#endif
 static int menu_n, menu_x, menu_y = MBH - 1, menu_w, menu_h;
 static struct win *menu_owner;	/* whose menu: NULL the menu bar's */
 static int open_menu = -1, menu_hot = -1, menu_tracking, menu_sticky;
@@ -2599,7 +2608,7 @@ static void build_menu_desk(int which)
 	} else if (which == 1) {
 		/* the apps, by name: those of a kind in a menu of their own
 		 * (APPDISK: app_list, app_cats), the rest here */
-		struct appent l[NAPPS + 8 + NPF_OR_0], t;
+		struct appent l[NAPPS + NSDK_MAX + NPF_OR_0], t;
 		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0]))), j, m = 0, has[NCAT];
 
 		memset(has, 0, sizeof(has));
@@ -18877,7 +18886,12 @@ static void full_msg(struct appc *c, int on)
 			full_off();
 		return;
 	}
+#ifdef NEXT
+	/* (the NeXT: no full screen yet -- the game plays in its window) */
+	if (1) {
+#else
 	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH))) {
+#endif
 		app_send(c, NE_FULL, 0, f, 1, NULL, 0);	/* (not now) */
 		return;
 	}
@@ -19539,7 +19553,7 @@ static int app_launch(const char *path, const char *run)
 }
 
 /* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
-#define NSDK	8
+#define NSDK	NSDK_MAX
 
 static void sdk_scan(void)
 {
@@ -19844,7 +19858,7 @@ static void open_sub(int item)
 	if (!(subitems = malloc(NPF * sizeof(*subitems))))
 		return;
 	{				/* its kind's apps, by name */
-		struct appent l[NAPPS + 8 + NPF];
+		struct appent l[NAPPS + NSDK_MAX + NPF];
 		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0])));
 
 		for (i = 0; i < n && sub_n < NPF; i++)

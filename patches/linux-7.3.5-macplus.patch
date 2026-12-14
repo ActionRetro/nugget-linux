@@ -11926,16 +11926,16 @@ index 000000000..fdbffa0bd
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
-index 000000000..47472e17b
+index 000000000..96bca2d44
 --- /dev/null
 +++ b/arch/m68k/configs/next_defconfig
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,41 @@
 +# Nugget Linux for the NeXTstation (Color): next/
 +CONFIG_LOCALVERSION="-nugget-next"
 +CONFIG_SYSVIPC=y
 +CONFIG_POSIX_MQUEUE=y
 +CONFIG_BLK_DEV_INITRD=y
-+CONFIG_INITRAMFS_SOURCE="/home/build/work/next/rootfs /home/build/work/next/initramfs.list"
++CONFIG_INITRAMFS_SOURCE="/home/build/work/next/initramfs.cpio"
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
 +# CONFIG_MODULES is not set
 +CONFIG_NEXT=y
@@ -11954,8 +11954,6 @@ index 000000000..47472e17b
 +CONFIG_PROC_FS=y
 +CONFIG_SYSFS=y
 +CONFIG_PRINTK_TIME=y
-+CONFIG_INITRAMFS_ROOT_UID=1000
-+CONFIG_INITRAMFS_ROOT_GID=1000
 +CONFIG_PROC_HARDWARE=y
 +CONFIG_VT=y
 +CONFIG_VT_CONSOLE=y
