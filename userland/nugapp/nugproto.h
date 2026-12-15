@@ -70,6 +70,9 @@ enum {
 	NP_RESTART,	/* how: the machine restarted, as the Special menu's (an
 			 * app's own button); how 1, into the hard disk's second
 			 * system (DOOM: "Boot into DOOM") -- not there, an alert */
+	NP_PRINT,	/* "FILE NAME": FILE (a path with no space in it: text, PBM
+			 * or MacPaint) to the printer, as the document NAME, by
+			 * the Chooser's Print window, which deletes FILE */
 };
 
 /*

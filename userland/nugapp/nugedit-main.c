@@ -82,6 +82,7 @@ static void menus_now(void)
 		return;
 	ne_use(w);
 	sel = E->cur != E->anchor;
+	nug_item_enable(MID(0, F_PRINT), LEN > 0);
 	for (i = 0; i < E_N; i++) {
 		int en = 1;
 
