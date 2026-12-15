@@ -104,6 +104,10 @@ Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a 
 the Apps menu (the games in a Games submenu); each runs from a copy on the
 RAM disk.
 
+NugEdit and Scribble print, with Print... in their File menus. The Chooser,
+in the triangle menu, sets the printer: an ImageWriter on the printer port, or
+an AirPrint printer on the network.
+
 Settings saved from the desktop go in a `NugPrefs` folder on a Mac floppy
 and come back when that disk is inserted.
 

@@ -2,13 +2,15 @@
  * Chooser: the printer, and the Print window, as an app of their own
  * (nugapp.h).
  *
- * Opened (the triangle menu's "Chooser..."), the Chooser: the printer at
- * the left (one kind so far), the Mac's port it's plugged into at the
- * right, and how the printer says it's full, as its switches are set:
- * "Hardware", the ready line, how it's sold; or XON/XOFF. A choice holds
- * at once: it's in /tmp/.printer, and on the apps disk (NugPrefs:Printer)
- * for the next start. The modem port is shown, dimmed: it's the kernel's
- * console, with a shell on it, so a printer there would print its messages.
+ * Opened (the triangle menu's "Chooser..."), the Chooser: the kinds of
+ * printer at the left. An ImageWriter: at the right, the Mac's port it's
+ * plugged into, and how it says it's full, as its switches are set:
+ * "Hardware", the ready line, how it's sold; or XON/XOFF. The modem port
+ * is shown, dimmed: it's the kernel's console, with a shell on it, so a
+ * printer there would print its messages. AirPrint: the printers on the
+ * network, as /bin/print finds them (its -l); one it can't find, by its
+ * address. A choice holds at once: it's in /tmp/.printer, and on the apps
+ * disk (NugPrefs:Printer) for the next start.
  *
  * Opened with a page ("FILE NAME": nug_print, or NugEdit in the desktop, by
  * way of the desktop's print_open), the Print window: how many copies, then
@@ -37,7 +39,9 @@
 #define BH	20
 
 static int win, fh;
-static int xon;			/* the printer's handshake: XON/XOFF, not its ready line */
+static int xon;			/* the ImageWriter's handshake: XON/XOFF, not its ready line */
+static int air;			/* the kind: one on the network */
+static char who[64], at[92];	/* which, and where it was found ("10.0.1.2:631/ipp/print") */
 static char msg[100];
 
 static int str_w(const char *s) { return nug_text_w(NUG_SYSTEM, s, strlen(s)); }
@@ -103,9 +107,26 @@ static int disk_at(char *p)
 	return 1;
 }
 
+/* KEY's line of b, at s */
+static void pref(const char *b, const char *key, char *s, int cap)
+{
+	const char *p = strstr(b, key);
+	int n;
+
+	s[0] = 0;
+	if (!p)
+		return;
+	p += strlen(key);
+	n = strcspn(p, "\n");
+	if (n < cap) {
+		memcpy(s, p, n);
+		s[n] = 0;
+	}
+}
+
 static int prefs_read(void)
 {
-	char b[120];
+	char b[300];
 	int fd = open(PREFS, O_RDONLY), n;
 
 	if (fd < 0)
@@ -114,6 +135,9 @@ static int prefs_read(void)
 	close(fd);
 	b[n > 0 ? n : 0] = 0;
 	xon = strstr(b, "handshake=xon") != NULL;
+	pref(b, "\nname=", who, sizeof(who));
+	pref(b, "\naddress=", at, sizeof(at));
+	air = !strncmp(b, "printer=airprint\n", 17) && who[0] && at[0];
 	return n > 0;
 }
 
@@ -133,34 +157,110 @@ static void prefs_load(void)
 /* 1; 0, not on the disk; -1, not at all */
 static int prefs_save(void)
 {
-	static const char *const f[2] = {
-		"printer=imagewriter\nport=printer\nhandshake=hardware\n",
-		"printer=imagewriter\nport=printer\nhandshake=xon\n" };
-	char at[60], req[100];
-	int fd, n = strlen(f[xon]), ok;
+	char f[300], disk[60], req[100];
+	int fd, n, ok;
 
+	strcpy(f, air ? "printer=airprint\n" : "printer=imagewriter\n");
+	strcat(strcat(f, "port=printer\nhandshake="), xon ? "xon\n" : "hardware\n");
+	if (who[0]) {			/* (kept, the other kind chosen too) */
+		strcat(strcat(strcat(f, "name="), who), "\n");
+		strcat(strcat(strcat(f, "address="), at), "\n");
+	}
+	n = strlen(f);
 	fd = open(PREFS ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	ok = fd >= 0 && write(fd, f[xon], n) == n;
+	ok = fd >= 0 && write(fd, f, n) == n;
 	if (fd >= 0)
 		close(fd);
 	if (!ok || rename(PREFS ".new", PREFS) < 0) {
 		unlink(PREFS ".new");
 		return -1;
 	}
-	if (!disk_at(at))
+	if (!disk_at(disk))
 		return 0;
 	/* (in order: the folder, made if it isn't there; the old one out; the
 	 * new in; written out) */
-	strcat(at, ":NugPrefs");
-	strcat(strcpy(req, "k\t"), at);
+	strcat(disk, ":NugPrefs");
+	strcat(strcpy(req, "k\t"), disk);
 	nug_disk(req, NULL, NULL);
-	strcat(at, ":Printer");
-	strcat(strcpy(req, "x\t"), at);
+	strcat(disk, ":Printer");
+	strcat(strcpy(req, "x\t"), disk);
 	nug_disk(req, NULL, NULL);
-	strcat(strcpy(req, "c\t" PREFS "\t"), at);
+	strcat(strcpy(req, "c\t" PREFS "\t"), disk);
 	ok = ask(req);
 	nug_disk("f\t@0", NULL, NULL);
 	return ok;
+}
+
+/* ---- /bin/print, while it runs ---- */
+
+static int kid, from = -1;	/* it; what it says */
+static char said[160];		/* (the line of it so far) */
+
+/* a's, with the page in on its stdin (-1: none): 0, or -1 no memory */
+static int spawn(const char *const *a, int in)
+{
+	int p[2];
+
+	if (pipe(p) < 0)
+		return -1;
+	said[0] = 0;
+	kid = vfork();
+	if (!kid) {
+		if (in >= 0)
+			dup2(in, 0);
+		else
+			dup2(p[1], 1);
+		dup2(p[1], 2);
+		close(3);		/* (the desktop's pipes: not its) */
+		close(4);
+		close(p[0]);
+		close(p[1]);
+		execv("/bin/print", (char *const *)a);
+		_exit(127);
+	}
+	close(p[1]);
+	if (kid < 0) {
+		close(p[0]);
+		kid = 0;
+		return -1;
+	}
+	from = p[0];
+	fcntl(from, F_SETFL, O_NONBLOCK);
+	fcntl(from, F_SETFD, FD_CLOEXEC);
+	return 0;
+}
+
+/* each line it's said since, to heard; 1 once it's done (how in *st) */
+static int listen_(void (*heard)(char *), int *st)
+{
+	char b[80];
+	int n, i, l = strlen(said), over = waitpid(kid, st, WNOHANG) == kid;
+
+	while ((n = read(from, b, sizeof(b))) > 0)
+		for (i = 0; i < n; i++)
+			if (b[i] == '\n') {
+				said[l] = 0;
+				heard(said);
+				said[l = 0] = 0;
+			} else if (l < (int)sizeof(said) - 3)
+				said[l++] = b[i], said[l] = 0;
+	if (over) {			/* (asked first: its last words are all in by then) */
+		kid = 0;
+		close(from);
+	}
+	return over;
+}
+
+/* a line of its, as ours to show */
+static char *sentence(char *s)
+{
+	if (!strncmp(s, "print: ", 7))
+		s += 7;
+	if (*s >= 'a' && *s <= 'z')
+		*s -= 32;
+	if (s[0] && !strchr(".?!)", s[strlen(s) - 1]) && strlen(s) < sizeof(msg) - 2)
+		strcat(s, ".");
+	return s;
 }
 
 /* ---- the Chooser ---- */
@@ -176,6 +276,14 @@ static int prefs_save(void)
 #define PW	76
 #define HY	102		/* the handshake */
 #define MY	(CH - 12 - 2 * fh)
+#define KY(i)	(LY + 12 + 64 * (i))	/* the kinds */
+#define VIS	5		/* the printers found: so many of them in sight */
+#define TY	(LY + fh + 4)
+#define TH	(VIS * fh + 2)
+#define SBW	16		/* their scroll bar */
+#define TX1	(CW - 12)
+#define AY	(TY + TH + 5)	/* the address */
+#define AX	(RX + 66)
 
 static const unsigned short ring[11] = { 0x1F00, 0x6080, 0x4040, 0x8020, 0x8020, 0x8020, 0x8020,
 					 0x8020, 0x4040, 0x6080, 0x1F00 };
@@ -210,47 +318,308 @@ static void draw_hand(void)
 	}
 }
 
+static struct { char name[64], at[92]; } pr[12];	/* the printers found */
+static int npr, top, show;	/* show: the kind shown, AirPrint's (chosen once a printer is) */
+static char addr[24];		/* typed */
+
+static void draw_kinds(void)
+{
+	pick(LX, KY(0), LW, imagewriter, "ImageWriter", !show);
+	pick(LX, KY(1), LW, airprint, "AirPrint", show);
+}
+
+static void draw_list(void)
+{
+	int i, x = TX1 - SBW, y1 = TY + TH, t;
+
+	for (i = 0; i < VIS; i++) {
+		int y = TY + 1 + i * fh, on, n;
+		const char *s;
+
+		nug_fill(win, RX + 1, y, x, y + fh, NUG_WHITE);
+		if (top + i >= npr)
+			continue;
+		s = pr[top + i].name;
+		on = air && !strcmp(s, who);
+		if (on)
+			nug_fill(win, RX + 1, y, x, y + fh, NUG_BLACK);
+		for (n = strlen(s); n && nug_text_w(NUG_SYSTEM, s, n) > x - RX - 8; n--)
+			;
+		nug_text(win, RX + 5, y, NUG_SYSTEM, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, s, n);
+	}
+	nug_fill(win, x + 1, TY + SBW, TX1 - 1, y1 - SBW, npr > VIS ? NUG_GRAY : NUG_WHITE);
+	if (npr > VIS) {
+		t = TY + SBW + (y1 - TY - 3 * SBW) * top / (npr - VIS);
+		nug_fill(win, x, t, TX1, t + SBW, NUG_WHITE);
+		nug_frame(win, x, t, TX1, t + SBW);
+	}
+}
+
+static void draw_addr(void)
+{
+	int n = strlen(addr), w;
+	const char *s = addr;
+
+	while (nug_text_w(NUG_SYSTEM, s, n) > TX1 - AX - 10)	/* (its end, where it's typed) */
+		s++, n--;
+	w = nug_text_w(NUG_SYSTEM, s, n);
+	nug_fill(win, AX, AY, TX1, AY + fh + 5, NUG_WHITE);
+	nug_frame(win, AX, AY, TX1, AY + fh + 5);
+	nug_text(win, AX + 5, AY + 3, NUG_SYSTEM, NUG_TEXT_BLACK, s, n);
+	nug_fill(win, AX + 5 + w, AY + 2, AX + 6 + w, AY + fh + 3, NUG_BLACK);
+}
+
+static void draw_air(void)
+{
+	int i, x = TX1 - SBW;
+
+	text(RX, LY, "Select a printer:", NUG_TEXT_BLACK);
+	nug_frame(win, RX, TY, x + 1, TY + TH);
+	nug_frame(win, x, TY, TX1, TY + TH);
+	nug_fill(win, x, TY + SBW - 1, TX1, TY + SBW, NUG_BLACK);
+	nug_fill(win, x, TY + TH - SBW, TX1, TY + TH - SBW + 1, NUG_BLACK);
+	for (i = 0; i < 5; i++) {
+		nug_fill(win, x + 7 - i, TY + 5 + i, x + 8 + i, TY + 6 + i, NUG_BLACK);
+		nug_fill(win, x + 7 - i, TY + TH - 6 - i, x + 8 + i, TY + TH - 5 - i, NUG_BLACK);
+	}
+	draw_list();
+	text(RX, AY + 3, "Address:", NUG_TEXT_BLACK);
+	draw_addr();
+}
+
 static void draw_chooser(void)
 {
 	nug_fill(win, 0, 0, CW, CH, NUG_WHITE);
 	nug_frame(win, LX, LY, LX + LW, LY + LH);
-	pick(LX, LY + 12, LW, imagewriter, "ImageWriter", 1);
+	draw_kinds();
+	draw_msg(RX, MY, CW - 8);
+	if (show) {
+		draw_air();
+		return;
+	}
 	text(RX, LY, "Select a printer port:", NUG_TEXT_BLACK);
 	pick(RX, PY, PW, printer_port, "Printer", 1);
 	pick(RX + PW + 16, PY, PW, modem_port, "Modem", 0);
 	nug_fill(win, RX + PW + 16, PY - 2, RX + 2 * PW + 16, PY + 37 + fh, NUG_DIM);
 	text(RX, HY, "Handshake:", NUG_TEXT_BLACK);
 	draw_hand();
-	draw_msg(RX, MY, CW - 8);
 }
 
 static void say(const char *s)
 {
-	strcpy(msg, s);
+	strncpy(msg, s, sizeof(msg) - 1);
 	draw_msg(RX, MY, CW - 8);
 	nug_show();
 }
 
+/* what's chosen, kept: 0 if it couldn't be (to put back as it was) */
+static int keep(void)
+{
+	int r = prefs_save();
+
+	say(r > 0 ? "" : r ? "It couldn't be changed: the RAM disk is full." :
+	    "Not kept on the disk: it holds until you restart.");
+	return r >= 0;
+}
+
 static void set_hand(int x)
 {
-	int r;
-
 	if (x == xon)
 		return;
 	xon = x;
 	draw_hand();
-	if ((r = prefs_save()) < 0) {	/* (as it was) */
+	if (!keep()) {
 		xon = !x;
 		draw_hand();
 	}
-	say(r > 0 ? "" : r ? "It couldn't be changed: the RAM disk is full." :
-	    "Not kept on the disk: it holds until you restart.");
+}
+
+/* a printer of the list's chosen (in sight) */
+static void set_printer(int i)
+{
+	char name[sizeof(who)], was[sizeof(at)];
+	int a = air;
+
+	if (i < 0 || i >= npr)
+		return;
+	if (i < top)
+		top = i;
+	if (i >= top + VIS)
+		top = i - VIS + 1;
+	if (a && !strcmp(who, pr[i].name) && !strcmp(at, pr[i].at)) {
+		draw_list();
+		return;
+	}
+	strcpy(name, who);
+	strcpy(was, at);
+	strcpy(who, pr[i].name);
+	strcpy(at, pr[i].at);
+	air = 1;
+	draw_list();
+	if (!keep()) {
+		strcpy(who, name);
+		strcpy(at, was);
+		air = a;
+		draw_list();
+	}
+}
+
+static int chosen(void)
+{
+	int i;
+
+	for (i = npr; i-- && strcmp(pr[i].name, who); )
+		;
+	return air ? i : -1;
+}
+
+/* ---- the printers on the network ---- */
+
+static int asked, nfound;	/* (by an address); how many answered, this time */
+
+static int add(const char *name, const char *where)	/* its place in the list, or -1 */
+{
+	int i;
+
+	for (i = 0; i < npr && strcmp(pr[i].name, name); i++)
+		;
+	if (i == 12 || strlen(name) >= sizeof(pr[0].name) || strlen(where) >= sizeof(pr[0].at))
+		return -1;
+	if (i == npr)
+		npr++;
+	strcpy(pr[i].name, name);
+	strcpy(pr[i].at, where);
+	return i;
+}
+
+static void found(char *s)
+{
+	char *t = strchr(s, '\t');
+	int i;
+
+	if (!t) {
+		s = sentence(s);
+		say(strncmp(s, "No printers", 11) ? s : "No printers answered. If you know its address, type it.");
+		return;
+	}
+	*t++ = 0;
+	i = add(s, t);
+	if (i < 0)
+		return;
+	if (!nfound++)
+		say("");
+	if (asked && nfound == 1)	/* (typed: the first there is the one meant) */
+		set_printer(i);
+	else if (i == chosen() && strcmp(pr[i].at, at))
+		set_printer(i);		/* (it's moved) */
+	else
+		draw_list();
+	nug_show();
+}
+
+static void hush(void)		/* what's being looked for, not any more */
+{
+	if (!kid)
+		return;
+	kill(kid, SIGKILL);
+	waitpid(kid, NULL, 0);
+	close(from);
+	kid = 0;
+}
+
+static void look_for(const char *where)
+{
+	const char *a[4] = { "print", "-l", where, NULL };
+
+	hush();
+	asked = where != NULL;
+	nfound = 0;
+	say(spawn(a, -1) < 0 ? "There isn't enough memory to look." :
+	    where ? "Looking there..." : "Looking for printers...");
+}
+
+static void looked(void)
+{
+	int st;
+
+	if (!listen_(found, &st))
+		return;
+	if (!WIFEXITED(st) || WEXITSTATUS(st) == 127)
+		say("It couldn't look. There may not be enough memory.");
+}
+
+static void set_kind(int k)
+{
+	int chg;
+
+	if (k == show)
+		return;
+	show = k;
+	hush();
+	msg[0] = 0;
+	nug_fill(win, RX, 0, CW, CH, NUG_WHITE);
+	if (k && who[0])		/* (the last one, on or not) */
+		add(who, at);
+	chg = air != k && (!k || who[0]);
+	if (chg)
+		air = k;
+	draw_chooser();
+	nug_show();			/* (the disk takes a moment) */
+	if (chg && !keep()) {
+		air = !k;
+		if (k)
+			draw_list();
+	}
+	if (k)
+		look_for(NULL);
+}
+
+static void air_click(int x, int y)
+{
+	int n = npr > VIS ? npr - VIS : 0, was = top;
+
+	if (in(x, y, RX, TY + 1, TX1 - SBW - RX, VIS * fh))
+		set_printer(top + (y - TY - 1) / fh);
+	else if (in(x, y, TX1 - SBW, TY, SBW, TH)) {
+		top += y < TY + SBW ? -1 : y >= TY + TH - SBW ? 1 : y < TY + TH / 2 ? -VIS : VIS;
+		top = top < 0 ? 0 : top > n ? n : top;
+		if (top != was)
+			draw_list();
+	}
+}
+
+/* a key, AirPrint's side shown: the address typed; an arrow, the list's */
+static void air_key(const char *k, int n)
+{
+	int i, l = strlen(addr);
+
+	for (i = 0; i < n; i++)
+		if (k[i] == 033 && i + 2 < n && k[i + 1] == '[') {
+			if (k[i + 2] == 'A' || k[i + 2] == 'B')
+				set_printer(chosen() < 0 ? 0 : chosen() + (k[i + 2] == 'A' ? -1 : 1));
+			i += 2;
+		} else if (k[i] == '\r' || k[i] == '\n')
+			look_for(l ? addr : NULL);
+		else if (k[i] == 8 || k[i] == 127)
+			addr[l ? --l : 0] = 0;
+		else if (k[i] > ' ' && k[i] < 127 && l < (int)sizeof(addr) - 1)
+			addr[l++] = k[i], addr[l] = 0;
+	draw_addr();
 }
 
 static void chooser_click(int x, int y)
 {
 	int i;
 
+	for (i = 0; i < 2; i++)
+		if (in(x, y, LX + 8, KY(i) - 2, LW - 16, 39 + fh)) {
+			set_kind(i);
+			return;
+		}
+	if (show) {
+		air_click(x, y);
+		return;
+	}
 	if (in(x, y, RX + PW + 16, PY, PW, 37 + fh)) {
 		say("Nugget uses the modem port itself.");
 		return;
@@ -277,8 +646,7 @@ static char name[40];
 static char copies[3] = "1";
 static int fresh = 1;		/* (copies all selected: a digit takes its place) */
 static int held = -1;		/* a button: 0 Print, 1 Cancel */
-static int kid, from = -1, canceled;	/* print, while it runs; what it says */
-static char said[100];		/* (the line of it so far) */
+static int canceled;
 
 static int bx(int i) { return i ? DW - 16 - 2 * BW - 14 : DW - 16 - BW; }
 static int can_print(void) { return doc >= 0 && !kid; }
@@ -314,6 +682,22 @@ static void draw_copies(void)
 		nug_fill(win, FX + 1, CY - 2, FX + FW - 1, CY + fh + 2, NUG_DIM);
 }
 
+static void draw_where(void)	/* the printer */
+{
+	static const char net[] = ", on the network";
+	int n = strlen(who), w;
+
+	nug_fill(win, 16, 30, DW, 30 + fh, NUG_WHITE);
+	if (!air) {
+		text(16, 30, "ImageWriter, on the printer port", NUG_TEXT_BLACK);
+		return;
+	}
+	while ((w = nug_text_w(NUG_SYSTEM, who, n)) > DW - 32 - str_w(net))
+		n--;
+	nug_text(win, 16, 30, NUG_SYSTEM, NUG_TEXT_BLACK, who, n);
+	text(16 + w, 30, net, NUG_TEXT_BLACK);
+}
+
 static void draw_print(void)
 {
 	int n = strlen(name), x = 16;
@@ -330,7 +714,7 @@ static void draw_print(void)
 		text(x, 12, name, NUG_TEXT_BLACK);
 		text(x + str_w(name), 12, "\"", NUG_TEXT_BLACK);
 	}
-	text(16, 30, "ImageWriter, on the printer port", NUG_TEXT_BLACK);
+	draw_where();
 	text(16, CY, "Copies:", NUG_TEXT_BLACK);
 	draw_copies();
 	draw_msg(16, DMY, DW - 16);
@@ -346,8 +730,8 @@ static void tell(const char *s)
 
 static void start(void)
 {
-	const char *a[8];
-	int p[2], n = 0;
+	const char *a[10];
+	int n = 0;
 
 	if (!can_print())
 		return;
@@ -360,40 +744,25 @@ static void start(void)
 		return;
 	}
 	prefs_read();			/* (chosen meanwhile, in the Chooser) */
+	draw_where();
 	lseek(doc, 0, SEEK_SET);
-	if (pipe(p) < 0) {
-		tell("There isn't enough memory to print.");
-		return;
-	}
 	a[n++] = "print";
 	a[n++] = "-n";
 	a[n++] = copies;
-	if (xon)
+	if (air) {
+		a[n++] = "-a";
+		a[n++] = at;
+		a[n++] = "-p";		/* (looked for, if it isn't there any more) */
+		a[n++] = who;
+	} else if (xon)
 		a[n++] = "-x";
 	a[n++] = "-";
 	a[n] = NULL;
-	canceled = said[0] = 0;
-	kid = vfork();
-	if (!kid) {
-		dup2(doc, 0);
-		dup2(p[1], 2);
-		close(3);		/* (the desktop's pipes: not its) */
-		close(4);
-		close(p[0]);
-		close(p[1]);
-		execv("/bin/print", (char *const *)a);
-		_exit(127);
-	}
-	close(p[1]);
-	if (kid < 0) {
-		close(p[0]);
-		kid = 0;
+	canceled = 0;
+	if (spawn(a, doc) < 0) {
 		tell("There isn't enough memory to print.");
 		return;
 	}
-	from = p[0];
-	fcntl(from, F_SETFL, O_NONBLOCK);
-	fcntl(from, F_SETFD, FD_CLOEXEC);
 	tell("Printing...");
 	draw_copies();
 	draw_button(0);
@@ -402,42 +771,19 @@ static void start(void)
 /* a line of print's */
 static void heard(char *s)
 {
-	if (!strncmp(s, "print: ", 7))
-		s += 7;
-	else if (!strcmp(s, "Printed") || !strcmp(s, "Stopped"))
+	if (canceled || !strcmp(s, "Printed") || !strcmp(s, "Sent") || !strcmp(s, "Stopped"))
 		return;
-	if (canceled)
-		return;
-	if (!strcmp(s, "its turn") || strstr(s, "going again")) {
-		tell("Printing...");
-		return;
-	}
-	if (*s >= 'a' && *s <= 'z')
-		*s -= 32;
-	if (s[0] && !strchr(".?!", s[strlen(s) - 1]) && strlen(s) < sizeof(said) - 2)
-		strcat(s, ".");
-	tell(s);
+	tell(strstr(s, "its turn") || strstr(s, "going again") ? "Printing..." : sentence(s));
 }
 
 /* what print has said, and whether it's done: 1, all's printed (or it was
  * canceled): the window may go */
 static int look(void)
 {
-	char b[80];
-	int n, i, st, l = strlen(said), over = waitpid(kid, &st, WNOHANG) == kid;
+	int st;
 
-	while ((n = read(from, b, sizeof(b))) > 0)
-		for (i = 0; i < n; i++)
-			if (b[i] == '\n') {
-				said[l] = 0;
-				heard(said);
-				said[l = 0] = 0;
-			} else if (l < (int)sizeof(said) - 3)
-				said[l++] = b[i], said[l] = 0;
-	if (!over)			/* (asked first: its last words are all in by then) */
+	if (!listen_(heard, &st))
 		return 0;
-	kid = 0;
-	close(from);
 	if (canceled || st == 0)
 		return 1;
 	if (!WIFEXITED(st) || WEXITSTATUS(st) == 127)
@@ -456,7 +802,7 @@ static int cancel(void)
 	if (!kid)
 		return 1;
 	kill(kid, SIGTERM);
-	tell(canceled++ ? "Stopping now..." : "Stopping at the end of what's been sent...");
+	tell(canceled++ || air ? "Stopping now..." : "Stopping at the end of what's been sent...");
 	return 0;
 }
 
@@ -581,23 +927,37 @@ int main(int argc, char **argv)
 	if ((win = nug_window(CW, CH, NUG_REDRAWS, "Chooser")) < 0)
 		return 1;
 	prefs_load();
-	while (nug_event(&e, -1) >= 0)
+	if ((show = air))
+		add(who, at);
+	while ((i = nug_event(&e, kid ? 400 : -1)) >= 0) {
+		if (kid)
+			looked();
+		if (!i)
+			continue;
 		switch (e.type) {
 		case NUG_DOWN:
 			chooser_click(e.x, e.y);
 			break;
 		case NUG_KEY:
 			for (i = 0; i < e.n; i++)
-				if (e.key[i] == 'W' - '@' || e.key[i] == 'Q' - '@')
+				if (e.key[i] == 'W' - '@' || e.key[i] == 'Q' - '@') {
+					hush();
 					return 0;
+				}
+			if (show)
+				air_key(e.key, e.n);
 			break;
 		case NUG_EXPOSE:
 			nug_clip(win, e.x, e.y, e.x1, e.y1);
 			draw_chooser();
 			nug_clip_off();
+			if (show && !asked && !nfound && !kid && !msg[0])
+				look_for(NULL);		/* (opened with it: once it's drawn) */
 			break;
 		case NUG_CLOSED:
+			hush();
 			return 0;
 		}
+	}
 	return 0;
 }
