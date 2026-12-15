@@ -96,3 +96,7 @@ snow/
 /doom/Doom64KB/
 /doom/wad/
 /doom/build/
+# the Mac TV: its ROM (the user's), test output
+/mactv/rom/
+/mactv/out/
+/mactv/boot/font8x16.h

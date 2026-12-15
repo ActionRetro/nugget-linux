@@ -1,0 +1,6 @@
+# Nugget Linux on the Macintosh TV: BusyBox's init
+::sysinit:/etc/init.d/rcS
+tty1::respawn:-/bin/sh
+ttyS0::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

@@ -1,0 +1,10 @@
+#!/bin/sh
+# the system's start (BusyBox init's sysinit)
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /tmp
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+hostname nugget
+echo
+echo "Nugget Linux on the $(cat /proc/hardware 2>/dev/null | sed -n 's/^Model:[[:space:]]*//p')"
+echo
