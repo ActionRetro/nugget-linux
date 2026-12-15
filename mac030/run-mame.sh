@@ -4,6 +4,8 @@
 #                own mactv fails its startup test), mactv
 #   RAM=8M       its memory
 #   DISK=file    a SCSI disk image (MAME's -hard: raw, .hd), ID 0
+#   FLOP=file    a floppy in the internal drive (MAME's -flop1: .dsk, 800K)
+#   FLOPAT="t:file"  one put in at t seconds (the ROM ejects one it can't start from)
 #   SECS=N       quit after N emulated seconds (else it runs till closed)
 #   SHOTS=5,10   screenshots then (emulated seconds): OUT/shot-N.png
 #   OUT=dir      where they go (default mac030/out)
@@ -20,12 +22,13 @@ rm -rf "$OUT/snap"
 A=(-rompath "$M/../mame/roms" -cfg_directory "$(mktemp -d)" -ramsize "${RAM:-8M}" -window -nomaximize
    -snapshot_directory "$OUT/snap" -snapname "%i" -autoboot_script "$M/shot.lua")
 [ -z "$DISK" ] || A+=(-hard "$DISK")
+[ -z "$FLOP" ] || A+=(-flop1 "$FLOP")
 [ -z "$SECS" ] || A+=(-seconds_to_run "$SECS")
 if [ -z "$WATCH" ]; then
   export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
   A+=(-video none -sound none -nothrottle)
 fi
-MAC030_KEYS=$KEYS MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
+MAC030_FLOP=$FLOPAT MAC030_KEYS=$KEYS MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
 # (MAME numbers its snapshots; named by the times asked for, in order)
 i=0
 for t in ${SHOTS//,/ }; do

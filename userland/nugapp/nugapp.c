@@ -2288,6 +2288,22 @@ void nug_sound_stop(void)
 	nug_notes(&n, 1);
 }
 
+/* sampled sound (the 68030 Macs' /dev/pcm: 8-bit unsigned, 0x80 silence,
+ * 22,257 a second, mixed with the notes): n samples played, after what's
+ * playing or (cut) in its place; -1 if there's no /dev/pcm (the Plus) */
+static int pcm_fd = -2;
+
+int nug_pcm(const unsigned char *s, int n, int cut)
+{
+	if (pcm_fd == -2)
+		pcm_fd = open("/dev/pcm", O_WRONLY | O_NONBLOCK);
+	if (pcm_fd < 0)
+		return -1;
+	if (cut)
+		ioctl(pcm_fd, _IO('S', 1));
+	return n > 0 ? write(pcm_fd, s, n) : 0;
+}
+
 /* octave 4's notes, in hundredths of a hertz, from C */
 static const unsigned int oct4[12] = { 26163, 27718, 29366, 31113, 32963, 34923, 36999,
 				       39200, 41530, 44000, 46616, 49388 };

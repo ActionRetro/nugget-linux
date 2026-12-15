@@ -17,7 +17,7 @@ cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
-  -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy \
+  -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
@@ -58,6 +58,20 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   # name server where eth-up and the desktop'"'"'s Network panel write it
   ${C}gcc -Os -m68030 -o $R/bin/dayna030 /userland/dayna030.c && ${C}strip $R/bin/dayna030
   cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
+  # the floppies (the kernel'"'"'s nugfloppy: the Plus'"'"'s driver on the SWIM):
+  # hfsutil as the Plus set'"'"'s (hfs/: hmount, hcopy ..., floppysaver, and
+  # hfsd, the desktop'"'"'s Mac disks) -- glibc, for the 68030
+  rm -rf $W/hfsutils && cp -a /hfs/hfsutils-3.2.6 $W/hfsutils
+  cp /hfs/floppysaver.c /hfs/fsave.c /hfs/fsave.h /hfs/hfsd.c $W/hfsutils/
+  (cd $W/hfsutils && CC=${C}gcc AR=${C}ar RANLIB=${C}ranlib \
+    CFLAGS="-Os -m68030 -DNUGGET=1 -DSE30 -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration" \
+    ./configure --host=m68k-linux --build=x86_64-linux --without-tcl --without-tk >/dev/null &&
+   make -s hfsutil CLIOBJS="hattrib.o hcd.o hcopy.o hdel.o hformat.o hls.o hmkdir.o hmount.o hpwd.o hrename.o hrmdir.o humount.o hvol.o floppysaver.o fsave.o hfsd.o" \
+    2>&1 | grep -E "error|undefined" || true)
+  install -m 755 $W/hfsutils/hfsutil $R/bin/hfsutil && ${C}strip $R/bin/hfsutil
+  for t in hattrib hcd hcopy hdel hdir hformat hls hmkdir hmount hpwd hrename hrmdir humount hvol floppysaver hfsd; do
+    ln -sf hfsutil $R/bin/$t
+  done
   ln -sf /tmp/resolv.conf $R/etc/resolv.conf
   # NugDesk (userland/nugdesk.c, -DSE30): the Plus'"'"'s hard disk'"'"'s desktop,
   # on its 512 x 342 screen as it is -- static, glibc, for the 68030

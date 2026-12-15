@@ -42,7 +42,9 @@
 
 #define X0	12		/* (the picture's left: in bytes, 96 pixels) */
 #define Y0	27		/* (its top: 288 rows of the 342) */
-#if defined(NEXT) || defined(SE30)
+#ifdef SE30
+#define NSLOT	2048		/* (pages kept: 4 KB each -- 8 MB, the largest ROM whole) */
+#elif defined(NEXT)
 #define NSLOT	512		/* (pages kept: 4 KB each -- 2 MB, the NeXT having room) */
 #else
 #define NSLOT	64		/* (pages kept: 4 KB each -- 256 KB) */

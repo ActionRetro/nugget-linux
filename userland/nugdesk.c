@@ -2341,7 +2341,11 @@ static int app_icon(const char *name)
 #define TOP		(1 + CYCAPTION + 1)	/* the frame above the content */
 #define CYGROW		11	/* the grow strip */
 #define CXGROW		16
+#ifdef MMUMAC
+#define MAXWIN		24	/* (the MMU Macs' memory: more at once) */
+#else
 #define MAXWIN		10
+#endif
 
 enum { WF_GROW = 1, WF_NOMOVE = 2, WF_MODAL = 4, WF_LIVE = 8, WF_PLAIN = 16, WF_KEYS = 32,
        WF_LIVEALL = 64, WF_OWNGROW = 128, WF_ASKCLOSE = 256 };
@@ -4288,7 +4292,11 @@ static void alert(const char *msg, const char *b0, const char *b1, void (*done)(
 #define TCOLS	110
 #define TROWS	28
 #define TSBW	16		/* the scroll bar */
+#ifdef MMUMAC
+#define SBSIZE	65536		/* the scrollback: lines as [len][chars][len] */
+#else
 #define SBSIZE	8192		/* the scrollback: lines as [len][chars][len] */
+#endif
 #define SBM	(SBSIZE - 1)
 #ifdef APPMENUS
 #define NT_MORE	1
@@ -4758,6 +4766,148 @@ static void snd_notes(const struct snote *n, int k)
 		write(fd, n, k * sizeof(*n));
 }
 
+#ifdef SE30
+/*
+ * The SE/30's alert sounds sampled (its Apple Sound Chip: the kernel's
+ * /dev/pcm, 8-bit at 22,257 a second): the same five, made here as they're
+ * first wanted -- sine waves and their partials under an envelope, as a
+ * bell's or a drop's, not the Plus's square waves -- and kept.
+ */
+#define PCM_RATE	22257
+#define PCM_DROP	_IO('S', 1)
+#define PSTEP(hz)	((u32)(hz) * 192972u)	/* (2^32 / 22,257: a sample's turn) */
+static signed char sine_t[256];
+
+static void sine_init(void)
+{
+	int i;
+
+	for (i = 0; i < 256; i++) {	/* (Bhaskara's: within a percent) */
+		int t = i & 127, a = t * (128 - t);
+
+		sine_t[i] = (i < 128 ? 1 : -1) * (127 * 16 * a / (5 * 128 * 128 - 4 * a));
+	}
+}
+
+#define SIN(ph)	sine_t[(ph) >> 24]
+
+struct partial { int ratio, amp, decay; };	/* ratio in 256ths, amp of 256, decay: its
+						 * 65536ths a sample (smaller, sooner gone) */
+
+/* one struck note at hz into o (added): its partials, each its own decay */
+static void pcm_bell(int *o, int n, int at, int hz, const struct partial *p, int np, int attack)
+{
+	int k, i;
+
+	for (k = 0; k < np; k++) {
+		u32 ph = 0, st = PSTEP(hz) / 256 * p[k].ratio;
+		unsigned env = p[k].amp << 16;
+
+		for (i = at; i < n; i++) {
+			int a = env >> 16;
+
+			if (i - at < attack)
+				a = a * (i - at) / attack;
+			o[i] += SIN(ph) * a;
+			ph += st;
+			env = (unsigned)((unsigned long long)env * p[k].decay >> 16);
+			if (env < 0x10000)
+				break;
+		}
+	}
+}
+
+/* a sine gliding from hz to hz2 (ms), its height falling: into o */
+static void pcm_glide(int *o, int n, int at, int hz, int hz2, int ms, int amp, int decay, int wob)
+{
+	int len = ms * PCM_RATE / 1000, i;
+	u32 ph = 0, wph = 0;
+	unsigned env = amp << 16;
+
+	for (i = 0; i < len && at + i < n; i++) {
+		int f = hz + (hz2 - hz) * i / len;
+
+		if (wob)	/* (a spring's wobble) */
+			f += f * SIN(wph) / 127 * wob / 100;
+		wph += PSTEP(17);
+		o[at + i] += SIN(ph) * (int)(env >> 16) * (i < 40 ? i : 40) / 40;
+		ph += PSTEP(f);
+		env = (unsigned)((unsigned long long)env * decay >> 16);
+	}
+}
+
+static int pcm_make(int a, unsigned char *out, int cap)
+{
+	static const struct partial beep[] = { { 256, 150, 65500 }, { 512, 40, 65470 }, { 768, 15, 65440 } };
+	static const struct partial bell[] = { { 256, 120, 65515 }, { 707, 45, 65480 }, { 1382, 25, 65440 },
+					       { 2048, 10, 65400 } };
+	static int acc[16384];
+	int n = 0, i, peak = 1;
+	u32 lfsr = 0xACE1;
+
+	memset(acc, 0, sizeof(acc));
+	switch (a) {
+	case 0:		/* Beep: a soft 880 Hz */
+		n = PCM_RATE * 3 / 10;
+		pcm_bell(acc, n, 0, 880, beep, 3, 60);
+		break;
+	case 1:		/* Chime: two bell notes, a third apart */
+		n = PCM_RATE * 7 / 10;
+		pcm_bell(acc, n, 0, 1047, bell, 4, 30);
+		pcm_bell(acc, n, PCM_RATE * 12 / 100, 1319, bell, 4, 30);
+		break;
+	case 2:		/* Click: a short tap */
+		n = PCM_RATE * 3 / 100;
+		for (i = 0; i < n; i++) {
+			int e = 140 * (n - i) / n;
+
+			lfsr = lfsr >> 1 ^ (-(lfsr & 1) & 0xB400u);
+			acc[i] = ((int)(lfsr & 255) - 128) * e * (i < 30 ? 1 : 0) / 2 +
+				 SIN(PSTEP(2400) * i) * e;
+		}
+		break;
+	case 3:		/* Boing: a spring, up and back */
+		n = PCM_RATE * 45 / 100;
+		pcm_glide(acc, n, 0, 260, 700, 90, 150, 65530, 6);
+		pcm_glide(acc, n, PCM_RATE * 9 / 100, 700, 240, 340, 150, 65522, 8);
+		break;
+	case 4:		/* Drip: a drop, and its echo */
+		n = PCM_RATE / 4;
+		pcm_glide(acc, n, 0, 1500, 650, 70, 160, 65480, 0);
+		pcm_glide(acc, n, PCM_RATE * 13 / 100, 1400, 700, 60, 50, 65470, 0);
+		break;
+	}
+	if (n > cap)
+		n = cap;
+	for (i = 0; i < n; i++)
+		peak = max(peak, abs(acc[i]));
+	for (i = 0; i < n; i++)	/* (its loudest 100 of 127: room for the notes) */
+		out[i] = 0x80 + acc[i] * 100 / peak;
+	return n;
+}
+
+/* alert a, sampled (0: no /dev/pcm -- the notes instead) */
+static int alert_pcm(int a)
+{
+	static int fd = -2, len[NALERT];
+	static unsigned char *snd[NALERT];
+
+	if (fd == -2) {
+		fd = open("/dev/pcm", O_WRONLY | O_NONBLOCK);
+		sine_init();
+	}
+	if (fd < 0 || a < 0 || a >= NALERT - 1)
+		return fd >= 0;
+	if (!snd[a] && (snd[a] = malloc(16384)))
+		len[a] = pcm_make(a, snd[a], 16384);
+	if (!snd[a])
+		return 0;
+	ioctl(fd, PCM_DROP);	/* (the last one's cut off) */
+	(void)!write(fd, snd[a], len[a]);
+	return 1;
+}
+#endif
+
 static void alert_play(int a)
 {
 	static const struct snote beep[] = { { 880, 0, 140, 200, 1 } };
@@ -4766,6 +4916,10 @@ static void alert_play(int a)
 	static const struct snote boing[] = { { 300, 700, 80, 200, 0 }, { 700, 260, 170, 200, 1 } };
 	static const struct snote drip[] = { { 1600, 700, 90, 200, 1 } };
 
+#ifdef SE30
+	if (alert_pcm(a))
+		return;
+#endif
 	switch (a) {
 	case 0: snd_notes(beep, 1); break;
 	case 1: snd_notes(chime, 2); break;
@@ -5293,13 +5447,19 @@ static void glass_redraw(void)
 static const struct win_ops term_ops = { term_draw, term_key, term_close, term_click, term_tick,
 					 term_resized, term_up };
 
+#ifdef MMUMAC
+#define NPTY	8
+#else
 #define NPTY	4
+#endif
 
 /* a terminal: the shell, or (cmd) a command, under title */
 static void new_terminal_cmd(const char *cmd, const char *title)
 {
-	static const char *const pty[NPTY] = { "/dev/ptyp0", "/dev/ptyp1", "/dev/ptyp2", "/dev/ptyp3" };
-	static const char *const tty[NPTY] = { "/dev/ttyp0", "/dev/ttyp1", "/dev/ttyp2", "/dev/ttyp3" };
+	static const char *const pty[] = { "/dev/ptyp0", "/dev/ptyp1", "/dev/ptyp2", "/dev/ptyp3",
+					   "/dev/ptyp4", "/dev/ptyp5", "/dev/ptyp6", "/dev/ptyp7" };
+	static const char *const tty[] = { "/dev/ttyp0", "/dev/ttyp1", "/dev/ttyp2", "/dev/ttyp3",
+					   "/dev/ttyp4", "/dev/ttyp5", "/dev/ttyp6", "/dev/ttyp7" };
 	struct win *w;
 	struct term *t;
 	int i, fd = -1;
@@ -8547,7 +8707,11 @@ static void picks_clear(void)
  * the last is through (its disk's helper answered, its Wait box gone, no
  * question up). By name, as a folder's items move when it's read again.
  */
+#ifdef MMUMAC
+#define GRP_MAX	512
+#else
 #define GRP_MAX	48
+#endif
 static struct {
 	int on, serial, n, next, x, y, confirmed;
 	char (*names)[32];
@@ -11639,8 +11803,13 @@ static void floppysaver(void)
 #endif
 #define NE_SBW	16
 #define NE_TY	(NE_MB + 2)	/* the first row of text */
+#ifdef MMUMAC
+#define POOLMAX	262144		/* what Undo may keep of the text it changed */
+#define MAXOPS	512
+#else
 #define POOLMAX	16384		/* what Undo may keep of the text it changed */
 #define MAXOPS	64
+#endif
 #define CLIP	"/tmp/.clipboard"
 #define EDGE	1000		/* a selection on to the right edge */
 

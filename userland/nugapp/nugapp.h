@@ -325,6 +325,9 @@ void nug_notes(const struct nug_note *n, int count);
  * octave and length last till changed. Each note plucked (it fades). */
 void nug_play(const char *tune);
 void nug_sound_stop(void);			/* what's playing and queued: stopped */
+#define NUG_PCM_RATE	22257
+int nug_pcm(const unsigned char *s, int n, int cut);	/* samples (8-bit, 0x80 silence) on
+						 * /dev/pcm, cut: the last stopped; -1 none */
 
 /* the keys held that change others (the Lisa's console says), as bits:
  * Shift, Command, and the two Options apart (a game's keys to hold) */

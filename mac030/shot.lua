@@ -28,3 +28,18 @@ mac030_key_sub = emu.add_machine_frame_notifier(function()
 		print("[keys] t=" .. s)
 	end
 end)
+
+-- MAC030_FLOP="t:file": that floppy put in the internal drive at t (the ROM
+-- ejects at startup a disk it can't start from: in after Linux is up)
+local ft, ff = string.match(os.getenv("MAC030_FLOP") or "", "(%d+):(.+)")
+local flopped = false
+mac030_flop_sub = emu.add_machine_frame_notifier(function()
+	if ft and not flopped and manager.machine.time.seconds >= tonumber(ft) then
+		flopped = true
+		for tag, img in pairs(manager.machine.images) do
+			if string.find(tag, "fdc:0") then
+				print("[flop] " .. tag .. " " .. tostring(img:load(ff)))
+			end
+		end
+	end
+end)

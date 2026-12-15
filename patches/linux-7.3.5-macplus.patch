@@ -6475,10 +6475,10 @@ index 000000000..bec8bebd1
 +	jra	ret_from_exception
 diff --git a/arch/m68k/68000/macplus/floppy.c b/arch/m68k/68000/macplus/floppy.c
 new file mode 100644
-index 000000000..3c5facca4
+index 000000000..771cb939f
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/floppy.c
-@@ -0,0 +1,2056 @@
+@@ -0,0 +1,2083 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Mac Plus floppy driver: 800K and 400K GCR disks in the internal (fd0)
@@ -6521,8 +6521,10 @@ index 000000000..3c5facca4
 +#include <linux/sched.h>
 +#include <uapi/linux/fd.h>
 +#include <uapi/linux/cdrom.h>
++#ifndef NUG030		/* (the 68030 Macs': arch/m68k/mac/nugfloppy.c, its own) */
 +#include <asm/macplus.h>
 +#include <asm/macplus_scsi.h>
++#endif
 +#ifdef CONFIG_MACPLUS_HDROOT
 +#include <linux/mtd/mtd.h>
 +#endif
@@ -6544,9 +6546,11 @@ index 000000000..3c5facca4
 +	S_NOTTK0 = 0x0A,	/* 0 = head at track 0 */
 +	S_NOTREADY = 0x0B,	/* 0 = ready */
 +	S_NODRIVE = 0x0D,	/* 0 = drive connected */
++	S_SUPERDRIVE = 0x05,	/* 1 = a SuperDrive (FDHD: the SE/30's) */
 +	/* commands (strobed with LSTRB) */
 +	C_DIRIN = 0x00, C_DIROUT = 0x01, C_STEP = 0x04,
 +	C_MOTORON = 0x08, C_MOTOROFF = 0x09, C_EJECT = 0x0D,
++	C_GCRMODE = 0x07,	/* (a SuperDrive: its GCR mode, 800K disks') */
 +};
 +
 +#define NDRIVES		2
@@ -6757,6 +6761,12 @@ index 000000000..3c5facca4
 +	select_drive(unit);
 +	if (sense(S_NODISK))
 +		return -ENOMEDIUM;
++#ifdef NUG030
++	/* (the SuperDrive can start in its MFM mode, the 1.44 MB disks':
++	 * these are GCR) */
++	if (sense(S_SUPERDRIVE))
++		command(C_GCRMODE);
++#endif
 +	if (!motor_on || sense(S_MOTOROFF)) {
 +		command(C_MOTORON);
 +		motor_on = true;
@@ -7633,6 +7643,7 @@ index 000000000..3c5facca4
 +	.fsync		= fd_fsync,
 +};
 +
++#ifndef NUG030		/* (the 68030 Macs: no drive port outside, no HD20) */
 +/*
 + * ---- The HD20: /dev/hd0 ----
 + *
@@ -8468,6 +8479,7 @@ index 000000000..3c5facca4
 +			hdroot_mtd.size >> 10, hdroot_off);
 +}
 +#endif
++#endif /* !NUG030 */
 +
 +static int __init macplus_floppy_init(void)
 +{
@@ -8479,6 +8491,10 @@ index 000000000..3c5facca4
 +		gcr_dec[gcr_enc[i]] = i;
 +	INIT_DELAYED_WORK(&motor_work, motor_work_fn);
 +
++#ifdef NUG030
++	if (!nug030_swim())
++		return 0;
++#else
 +	/* Mini vMac: its boot disk as hd0, and no floppies (see vmac_find) */
 +	if (vmac_find()) {
 +		hd.vmac = true;
@@ -8486,6 +8502,7 @@ index 000000000..3c5facca4
 +		pr_info("macplus-floppy: Mini vMac, no floppy drives\n");
 +		return 0;
 +	}
++#endif
 +
 +	/* The IWM mode the ROM set up (it booted from this drive): keep it. */
 +	iwm(MTROFF);
@@ -8517,21 +8534,31 @@ index 000000000..3c5facca4
 +		if (!d->present)
 +			continue;
 +		snprintf(d->name, sizeof(d->name), "fd%d", unit);
++#ifdef NUG030
++		d->misc.minor = MISC_DYNAMIC_MINOR;
++#else
 +		d->misc.minor = MACPLUS_MINOR_FD0 + unit;
++#endif
 +		d->misc.name = d->name;
 +		d->misc.fops = &fd_fops;
 +		if (misc_register(&d->misc))
 +			d->present = false;
 +	}
 +	sel_unit = -1;
++#ifndef NUG030
 +	/* booted from a SCSI disk: that; else an HD20, which is "no drive"
 +	 * to a floppy's register 7 (none there) */
 +	hd.scsi = macplus_boot_scsi;
 +	if (hd.scsi >= 0 || !drives[1].present)
 +		hd_init();
++#endif
 +	pr_info("macplus-floppy: %s%s, IWM mode %02x\n",
 +		drives[0].present ? "fd0 (internal)" : "no internal drive",
++#ifdef NUG030
++		drives[1].present ? ", fd1 (the second bay)" : "", mode);
++#else
 +		drives[1].present ? ", fd1 (external)" : "", mode);
++#endif
 +	return 0;
 +}
 +device_initcall(macplus_floppy_init);
@@ -9056,10 +9083,10 @@ index 000000000..dd00438ef
 +}
 diff --git a/arch/m68k/68000/macplus/iwm.S b/arch/m68k/68000/macplus/iwm.S
 new file mode 100644
-index 000000000..9856155c1
+index 000000000..a2ceee316
 --- /dev/null
 +++ b/arch/m68k/68000/macplus/iwm.S
-@@ -0,0 +1,403 @@
+@@ -0,0 +1,419 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * Mac Plus floppy: the loops that must keep pace with the disk.
@@ -9071,7 +9098,9 @@ index 000000000..9856155c1
 + */
 +#include <linux/linkage.h>
 +
++#ifndef IWM		/* (the 68030 Macs' SWIM: mac/nugiwm.S) */
 +#define IWM		0xDFE1FF
++#endif
 +#define PH0H		(IWM + 1 * 0x200)
 +#define PH1L		(IWM + 2 * 0x200)
 +#define PH1H		(IWM + 3 * 0x200)
@@ -9085,7 +9114,15 @@ index 000000000..9856155c1
 +/* Bytes looked at while hunting for an address mark: ~1.5 sectors */
 +#define HUNT_BYTES	1200
 +
-+/* Next byte from the disk into %d0; bail out to 9f if none comes. */
++/*
++ * Next byte from the disk into %d0; bail out to 9f if none comes.
++ * (IWM_GAP, the 68030 Macs': the byte, read, stays in the data register
++ * some 14 of the chip's clocks, ~2 us, each read meanwhile keeping it --
++ * a 68030 polling at once again saw each byte two or three times, and no
++ * D5 AA 96 ever matched. So a pause after each, macplus_iwm_gap turns of
++ * a loop (~3 us, floppy.c's, from the delay loop's speed), in %d4's high
++ * word. The Plus's 68000 is too slow to read one twice.)
++ */
 +.macro	GETB
 +	movew	%d4,%d2
 +1:	moveb	%a0@,%d0
@@ -9093,6 +9130,12 @@ index 000000000..9856155c1
 +	dbra	%d2,1b
 +	bra	9f		/* (word: 9 may be far) */
 +2:
++#ifdef IWM_GAP
++	swap	%d4
++	movew	macplus_iwm_gap,%d4
++3:	dbra	%d4,3b
++	swap	%d4
++#endif
 +.endm
 +
 +/*
@@ -11478,10 +11521,10 @@ index 11835eb59..6bb5c1c6d 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.devices b/arch/m68k/Kconfig.devices
-index e6e3efac1..8ad2eff79 100644
+index e6e3efac1..aeaf198ad 100644
 --- a/arch/m68k/Kconfig.devices
 +++ b/arch/m68k/Kconfig.devices
-@@ -85,6 +85,14 @@ endmenu
+@@ -85,6 +85,23 @@ endmenu
  
  menu "Character devices"
  
@@ -11491,7 +11534,16 @@ index e6e3efac1..8ad2eff79 100644
 +	help
 +	  The Mac Plus's /dev/sound (Nugget Linux's: a queue of notes, each
 +	  a square wave, gliding and fading as asked), /proc/macplus_volume
-+	  and /proc/macplus_beep, on the 68030 Macs' Apple Sound Chip.
++	  and /proc/macplus_beep, on the 68030 Macs' Apple Sound Chip; and
++	  /dev/pcm, sampled sound (8-bit, 22,257 Hz).
++
++config MAC_NUGFLOPPY
++	bool "Nugget floppies on the SWIM (800K and 400K GCR disks)"
++	depends on MAC && !BLK_DEV_SWIM
++	help
++	  The Mac Plus's floppy driver (/dev/fd0, /dev/fd1: 800K and 400K
++	  GCR disks as 512-byte blocks) on the 68030 Macs' SWIM, in its IWM
++	  mode. Not for 1.44 MB disks (BLK_DEV_SWIM's).
 +
  config ATARI_DSP56K
  	tristate "Atari DSP56k support"
@@ -11754,10 +11806,10 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..a170fe276
+index 000000000..2490a32d6
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +# Nugget Linux for the 68030 Macs (the SE/30, the Macintosh TV): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
 +CONFIG_SYSVIPC=y
@@ -11820,7 +11872,7 @@ index 000000000..a170fe276
 +CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
 +CONFIG_ADB_COMMAND_IS_ALT=y
 +CONFIG_LEGACY_PTYS=y
-+CONFIG_LEGACY_PTY_COUNT=4
++CONFIG_LEGACY_PTY_COUNT=8
 +CONFIG_DEVMEM=y
 +# the root on the disk (the BlueSCSI's): its fourth partition, ext2
 +CONFIG_SCSI=y
@@ -11834,6 +11886,7 @@ index 000000000..a170fe276
 +CONFIG_HFS_FS=y
 +# sound: the Plus's /dev/sound, on the Apple Sound Chip
 +CONFIG_MAC_NUGSOUND=y
++CONFIG_MAC_NUGFLOPPY=y
 +# the network: the BlueSCSI's DaynaPORT, through SCSI generic (/dev/sg*)
 +# and a TAP device (userland/dayna030.c, the daemon)
 +CONFIG_NET=y
@@ -12460,6 +12513,19 @@ index 000000000..b9aceb38a
 +void lisa_destroy_context(struct mm_struct *mm);
 +
 +#endif
+diff --git a/arch/m68k/include/asm/macintosh.h b/arch/m68k/include/asm/macintosh.h
+index 8a43babcf..293510b09 100644
+--- a/arch/m68k/include/asm/macintosh.h
++++ b/arch/m68k/include/asm/macintosh.h
+@@ -114,4 +114,8 @@ struct mac_booter_data
+ 
+ extern struct mac_booter_data mac_bi_data;
+ 
++/* (Nugget Linux, via.c: ticks lost while every interrupt was masked, made up) */
++unsigned int mac_tick_mark(void);
++void mac_tick_catchup(unsigned int mark, unsigned long via_ticks);
++
+ #endif
 diff --git a/arch/m68k/include/asm/macplus.h b/arch/m68k/include/asm/macplus.h
 new file mode 100644
 index 000000000..f5961f53a
@@ -14085,20 +14151,100 @@ index 000000000..1a86053ca
 +}
 +EXPORT_SYMBOL(__muldi3);
 diff --git a/arch/m68k/mac/Makefile b/arch/m68k/mac/Makefile
-index aa0eae562..c8b6b6f26 100644
+index aa0eae562..1c9a481f9 100644
 --- a/arch/m68k/mac/Makefile
 +++ b/arch/m68k/mac/Makefile
-@@ -5,3 +5,4 @@
+@@ -5,3 +5,5 @@
  
  obj-y		:= config.o macints.o iop.o via.o oss.o psc.o \
  			baboon.o macboing.o misc.o
 +obj-$(CONFIG_MAC_NUGSOUND)	+= nugsound.o
++obj-$(CONFIG_MAC_NUGFLOPPY)	+= nugfloppy.o nugiwm.o
+diff --git a/arch/m68k/mac/nugfloppy.c b/arch/m68k/mac/nugfloppy.c
+new file mode 100644
+index 000000000..59c39fbc1
+--- /dev/null
++++ b/arch/m68k/mac/nugfloppy.c
+@@ -0,0 +1,58 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nugget Linux's floppies on the 68030 Macs: the Mac Plus's driver
++ * (68000/macplus/floppy.c -- 800K and 400K GCR disks, /dev/fd0 as 1600
++ * blocks, read a track side at a time, written formatting) on the SWIM, the
++ * IWM's successor, kept in its IWM mode: the same lines, the same drive
++ * registers, the head select VIA 1's port A bit 5 as on the Plus. The
++ * internal drives alone (the SE/30's two bays: fd0, fd1); no HD20.
++ *
++ * Mainline's swim.c (CONFIG_BLK_DEV_SWIM) reads only 1.44 MB MFM disks, in
++ * the SWIM's ISM mode -- not Nugget Linux's 800K ones.
++ */
++#define NUG030	1
++#include <linux/types.h>
++#include <linux/delay.h>
++#include <asm/macintosh.h>
++#include <asm/mac_via.h>
++
++#define IWM_BASE		0x50F16000
++#define IWM_REG(n)		(*(volatile u8 *)(IWM_BASE + ((n) << 9)))
++#define VIA_ORA			via1[vBufA]
++#define VIA_PA_HEADSEL		VIA1A_vHeadSel
++
++/* every interrupt masked, for the loops that keep pace with the disk */
++static inline unsigned short macplus_hard_irq_save(void)
++{
++	unsigned short sr;
++
++	asm volatile ("movew %%sr,%0\n\toriw #0x0700,%%sr" : "=d" (sr) : : "memory");
++	return sr;
++}
++
++static inline void macplus_hard_irq_restore(unsigned short sr)
++{
++	asm volatile ("movew %0,%%sr" : : "d" (sr) : "memory");
++}
++
++#define macplus_tick_mark	mac_tick_mark
++#define macplus_tick_catchup	mac_tick_catchup
++
++unsigned short macplus_iwm_gap;
++
++/* a SWIM where the II's family has it, put in its IWM mode (0: none) */
++static int nug030_swim(void)
++{
++	if (!MACH_IS_MAC || (macintosh_config->floppy_type != MAC_FLOPPY_OLD &&
++			     macintosh_config->floppy_type != MAC_FLOPPY_LC))
++		return 0;
++	/* (the ISM's mode register, bit 6 cleared: the IWM; already in it,
++	 * this is a phase line, PH3L, as the driver's start sets anyway) */
++	IWM_REG(6) = 0xf8;
++	/* (~3 us of the delay loop's turns: the pause after each byte read,
++	 * nugiwm.S's GETB) */
++	macplus_iwm_gap = loops_per_jiffy * HZ * 3 / 1000000 + 1;
++	return 1;
++}
++
++#include "../68000/macplus/floppy.c"
+diff --git a/arch/m68k/mac/nugiwm.S b/arch/m68k/mac/nugiwm.S
+new file mode 100644
+index 000000000..9303ba938
+--- /dev/null
++++ b/arch/m68k/mac/nugiwm.S
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * The Mac Plus's floppy loops (68000/macplus/iwm.S) on the 68030 Macs'
++ * SWIM, in its IWM mode: the same lines, 0x200 apart, from its base (the
++ * SE/30's, the II's family: 0x50F16000).
++ */
++#define IWM		0x50F16000
++#define IWM_GAP		1	/* (a pause after each byte read: see GETB) */
++#include "../68000/macplus/iwm.S"
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..e470d1ac0
+index 000000000..3e445e837
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,386 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14112,6 +14258,12 @@ index 000000000..e470d1ac0
 + * reads its status (reading clears it), and when FIFO A is half empty (or
 + * empty) puts in another 512 -- some 23 ms, so a late tick's no gap. When
 + * nothing's left to play, a little silence, then the chip off.
++ *
++ * And /dev/pcm, the SE/30's own: sampled sound, 8-bit unsigned (0x80
++ * silence), mono, at the chip's 22,257 a second, written as it's to be
++ * played -- a buffer of some 1.5 s, the write waiting while it's full (not
++ * with O_NONBLOCK) -- mixed with the notes. ioctl PCM_DROP empties it (a
++ * game's new sound in place of the last), fsync waits till it's played.
 + */
 +#include <linux/init.h>
 +#include <linux/kernel.h>
@@ -14122,6 +14274,8 @@ index 000000000..e470d1ac0
 +#include <linux/hrtimer.h>
 +#include <linux/spinlock.h>
 +#include <linux/math64.h>
++#include <linux/wait.h>
++#include <linux/sched/signal.h>
 +#include <asm/macintosh.h>
 +#include <asm/bootinfo-mac.h>
 +
@@ -14137,6 +14291,8 @@ index 000000000..e470d1ac0
 +#define BLOCK		512
 +#define FIRST		1000		/* (at the start: nearly all of it) */
 +#define QLEN		64
++#define PCM_LEN		32768		/* (a power of 2) */
++#define PCM_DROP	_IO('S', 1)
 +
 +struct macplus_note {
 +	u16 hz, hz2;		/* from, to (0: a rest; hz2 0: as hz) */
@@ -14163,6 +14319,14 @@ index 000000000..e470d1ac0
 +static u32 ph, st0, st1;		/* the wave's place, its pitch from, to (16.16 of a
 +					 * wave a sample) */
 +static int amp0, fades;			/* its height (0-127) */
++
++/* the samples to play: from pq_h to pq_t (PCM_LEN - 1 of them at most) */
++static u8 pcm[PCM_LEN];
++static unsigned int pq_h, pq_t;
++static DECLARE_WAIT_QUEUE_HEAD(pcm_wait);
++static u8 mix[FIRST];
++
++#define PCM_HAVE	((pq_t - pq_h) & (PCM_LEN - 1))
 +
 +static u32 step_of(unsigned int hz)
 +{
@@ -14191,8 +14355,8 @@ index 000000000..e470d1ac0
 +	return 1;
 +}
 +
-+/* n samples into FIFO A: the notes' (silence once they're done) */
-+static void fill(int n)
++/* n samples of the notes into o (silence once they're done) */
++static void notes(u8 *o, int n)
 +{
 +	while (n > 0) {
 +		int k, a, i;
@@ -14201,8 +14365,7 @@ index 000000000..e470d1ac0
 +		if (!have)
 +			have = next_note();
 +		if (!have) {
-+			for (i = 0; i < n; i++)
-+				asc[ASC_FIFO_A] = 0x80;
++			memset(o, 0x80, n);
 +			quiet++;
 +			return;
 +		}
@@ -14219,21 +14382,47 @@ index 000000000..e470d1ac0
 +			a = fades ? (int)(amp0 * left / total) : amp0;
 +		}
 +		if (!st || !a) {
-+			for (i = 0; i < k; i++)
-+				asc[ASC_FIFO_A] = 0x80;
++			memset(o, 0x80, k);
 +		} else {
 +			u8 hi = 0x80 + a, lo = 0x80 - a;
 +
 +			for (i = 0; i < k; i++) {
-+				asc[ASC_FIFO_A] = ph & 0x8000 ? lo : hi;
++				o[i] = ph & 0x8000 ? lo : hi;
 +				ph += st;
 +			}
 +		}
++		o += k;
 +		left -= k;
 +		n -= k;
 +		if (!left)
 +			have = 0;
 +	}
++}
++
++/* n samples into FIFO A: the notes', the samples' added in */
++static void fill(int n)
++{
++	int i, p = PCM_HAVE;
++
++	notes(mix, n);
++	if (p) {
++		int k = p < n ? p : n;
++
++		quiet = 0;
++		if (!volume) {
++			pq_h = (pq_h + k) & (PCM_LEN - 1);
++		} else {
++			for (i = 0; i < k; i++) {
++				int v = mix[i] + pcm[pq_h] - 0x80;
++
++				mix[i] = v < 0 ? 0 : v > 255 ? 255 : v;
++				pq_h = (pq_h + 1) & (PCM_LEN - 1);
++			}
++		}
++		wake_up_interruptible(&pcm_wait);
++	}
++	for (i = 0; i < n; i++)
++		asc[ASC_FIFO_A] = mix[i];
 +}
 +
 +static void chip_on(void)
@@ -14263,7 +14452,7 @@ index 000000000..e470d1ac0
 +		fill(FIRST);
 +	else if (s & 1)
 +		fill(BLOCK);
-+	if (quiet > 3 && !have && qh == qt) {	/* (played out: off) */
++	if (quiet > 3 && !have && qh == qt && !PCM_HAVE) {	/* (played out: off) */
 +		asc[ASC_MODE] = 0;
 +		on = 0;
 +		spin_unlock_irqrestore(&lock, flags);
@@ -14304,6 +14493,73 @@ index 000000000..e470d1ac0
 +	}
 +	return done;
 +}
++
++/* ---- /dev/pcm ---- */
++
++static ssize_t pcm_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	size_t done = 0;
++
++	while (done < n) {
++		unsigned long flags;
++		unsigned int room, t, k;
++
++		spin_lock_irqsave(&lock, flags);
++		room = PCM_LEN - 1 - PCM_HAVE;
++		t = pq_t;
++		spin_unlock_irqrestore(&lock, flags);
++		if (!room) {
++			if (f->f_flags & O_NONBLOCK)
++				return done ? done : -EAGAIN;
++			if (wait_event_interruptible(pcm_wait, PCM_HAVE < PCM_LEN - 1))
++				return done ? done : -ERESTARTSYS;
++			continue;
++		}
++		k = min_t(size_t, n - done, room);
++		k = min_t(unsigned int, k, PCM_LEN - t);	/* (to the buffer's end) */
++		if (copy_from_user(pcm + t, buf + done, k))
++			return done ? done : -EFAULT;
++		spin_lock_irqsave(&lock, flags);
++		pq_t = (t + k) & (PCM_LEN - 1);
++		if (!on)
++			chip_on();
++		spin_unlock_irqrestore(&lock, flags);
++		done += k;
++	}
++	return done;
++}
++
++static long pcm_ioctl(struct file *f, unsigned int c, unsigned long a)
++{
++	unsigned long flags;
++
++	if (c != PCM_DROP)
++		return -ENOTTY;
++	spin_lock_irqsave(&lock, flags);
++	pq_h = pq_t;
++	spin_unlock_irqrestore(&lock, flags);
++	wake_up_interruptible(&pcm_wait);
++	return 0;
++}
++
++static int pcm_fsync(struct file *f, loff_t a, loff_t b, int datasync)
++{
++	return wait_event_interruptible(pcm_wait, !PCM_HAVE) ? -ERESTARTSYS : 0;
++}
++
++static const struct file_operations pcm_fops = {
++	.owner = THIS_MODULE,
++	.write = pcm_write,
++	.unlocked_ioctl = pcm_ioctl,
++	.fsync = pcm_fsync,
++};
++
++static struct miscdevice pcm_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "pcm",
++	.fops = &pcm_fops,
++	.mode = 0666,
++};
 +
 +static const struct file_operations snd_fops = {
 +	.owner = THIS_MODULE,
@@ -14368,12 +14624,59 @@ index 000000000..e470d1ac0
 +	asc = (volatile u8 *)0x50F14000;
 +	hrtimer_setup(&timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	misc_register(&snd_misc);
++	misc_register(&pcm_misc);
 +	proc_create("macplus_volume", 0644, NULL, &vol_ops);
 +	proc_create("macplus_beep", 0200, NULL, &beep_ops);
 +	pr_info("nugsound: the Apple Sound Chip, version %02x\n", asc[0x800]);
 +	return 0;
 +}
 +device_initcall(nugsound_init);
+diff --git a/arch/m68k/mac/via.c b/arch/m68k/mac/via.c
+index 9cb813eda..aa08afd1b 100644
+--- a/arch/m68k/mac/via.c
++++ b/arch/m68k/mac/via.c
+@@ -583,11 +583,39 @@ static struct clocksource mac_clk = {
+ 
+ static u32 clk_total, clk_offset;
+ 
++/*
++ * (Nugget Linux) ticks lost while every interrupt was masked for longer
++ * than one (the floppy: a revolution read or written, ~200 ms), made up at
++ * the next: mac_tick_mark before, mac_tick_catchup after with about how
++ * long it was, before unmasking -- the pending tick counted as one.
++ */
++static unsigned int ticks_lost;
++
++unsigned int mac_tick_mark(void)
++{
++	u8 h = via1[vT1CH];
++
++	return VIA_TIMER_CYCLES - ((h == 0xFF ? 0 : h) << 8);
++}
++
++void mac_tick_catchup(unsigned int mark, unsigned long via_ticks)
++{
++	long per = VIA_TIMER_CYCLES;
++	long span = (long)mark + via_ticks - mac_tick_mark();
++	long wraps = (span + per / 2) / per;
++
++	if (wraps > 1)
++		ticks_lost += wraps - 1;
++}
++
+ static irqreturn_t via_timer_handler(int irq, void *dev_id)
+ {
+-	clk_total += VIA_TIMER_CYCLES;
++	unsigned int n = 1 + ticks_lost;
++
++	ticks_lost = 0;
++	clk_total += n * VIA_TIMER_CYCLES;
+ 	clk_offset = 0;
+-	legacy_timer_tick(1);
++	legacy_timer_tick(n);
+ 
+ 	return IRQ_HANDLED;
+ }
 diff --git a/arch/m68k/next/Makefile b/arch/m68k/next/Makefile
 new file mode 100644
 index 000000000..5155a061e
