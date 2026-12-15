@@ -46,6 +46,10 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
     mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
   done < $B/busybox.links
   ln -sf /bin/busybox $R/init
+  # (the network: eth-up, as the Plus'"'"'s; the name server where eth-up and
+  # the desktop'"'"'s Network panel write it)
+  cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
+  ln -sf /tmp/resolv.conf $R/etc/resolv.conf
   # NugDesk (userland/nugdesk.c, -DNEXT): the Plus'"'"'s hard disk'"'"'s desktop,
   # its screen a picture we draw on, put on the NeXT'"'"'s in its colors
   /userland/nugdesk-fonts.sh /tmp
@@ -58,8 +62,8 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   ln -sf nugdesk $R/bin/desktop
   mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
   # the apps and games (userland/nugapp: the Plus'"'"'s, built for the NeXT --
-  # make-floppy.sh'"'"'s list; not FrogSurf yet, no network; not DOOM'"'"'s
-  # launcher), in /apps: the Apps menu; glibc'"'"'s libraries once
+  # make-floppy.sh'"'"'s list, and FrogSurf NeXT; not DOOM'"'"'s launcher), in
+  # /apps: the Apps menu; glibc'"'"'s libraries once
   mkdir -p $R/lib && cp -a /usr/m68k-linux-gnu/lib/ld.so.1 /usr/m68k-linux-gnu/lib/libc.so.6 \
     /usr/m68k-linux-gnu/lib/libm.so.6 /usr/m68k-linux-gnu/lib/libgcc_s.so.2 $R/lib/
   B=/next/build-app-next.sh N=/userland/nugapp A=$R/apps
@@ -82,6 +86,11 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   app "$A/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
   CFLAGS=-I/tmp app "$A/Time Guy 3D" $N/raycast.c $N/rayfill.S
   CFLAGS=-I/tmp app "$A/Super Action Guy" $N/actionguy.c $N/agcopy.S
+  # (FrogSurf: the Plus'"'"'s, its Nano-X calls through the SDK -- glibc'"'"'s stdio,
+  # not nugstdio)
+  CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -I/tmp -DNUGNX_OFFSCREEN" app "$A/FrogSurf NeXT" \
+    /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
+    /desktop/frogsurf/doc.c /desktop/fmclient.c $N/nugnx.c
   CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
   # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
   # repository; a game'"'"'s save beside it, in memory till a disk driver)

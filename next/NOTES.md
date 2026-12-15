@@ -151,6 +151,31 @@ The booter prints this on serial port A ("ROM: SIMMs ..., machine ..., RAM ...")
 - `nx_present` looks only at changed bytes, plus a one-byte, two-row border for the gray test. Plain bytes take a fast path, and pixels are written in pairs. While work is pending, the screen is updated at most 30 times a second.
 - The pointer code always uses the screen picture (`scr_fb`), not `fb`, which can point at a band or a window's picture. Bands hide the pointer before being copied back. This fixed arrow trails. On the Plus the kernel draws the pointer, so this never came up there.
 - `nug_front()` is the NeXT's "in front": games gate their play on it.
+- Changes are tracked as a bit per byte per row (`nx_chg`), not a span from a row's first change to its last. A dragged outline used to make every byte of the window between its two edges get looked at again on each move.
+- The 50% gray rule is looser: three of the four neighbors the other color, two of the four diagonals and three of the four two-away pixels the same. Requiring all of each left a ring of checkerboard dots around every icon, name box and window edge. Rows past the screen's edge count as mirrored, so the edges are gray too.
+
+## Native drawing (2026-12-14)
+
+NugDesk now draws in the NeXT's own pixels instead of a 1-bit picture converted at each update.
+
+- **`pixb`:** what was a byte of 8 pixels is a `pixb`: on the Plus and the Lisa still a `u8`, on the NeXT (`NATIVE`) 8 of the Color's 16-bit pixels. Every write to it goes through `b_put` (under a mask), `b_set`, `b_or` (black), `b_clr` (white), `b_xor` and `b_cpy`. On the Mac these are macros for the same byte operations as before, so its code is unchanged. On the NeXT a `pixb` is a struct, so the compiler flags any code that still treats it as a byte; buffer sizes and copies are scaled by `sizeof(pixb)`.
+- **Colors:** `fill` has its own pixel loop on the NeXT (`nfill`). WHITE, BLACK, GRAY and the desktop's 50% pattern are solid colors (`C_GRAY` 0x889F); INVERT flips the color bits; DIM lightens halfway to white; other patterns are drawn as black and white dots. `fill_c` and `blit_c` draw in any color (the purple ▼).
+- **The screen:** the picture (`scr_fb`, 1120 × 832 × 2 bytes) is in RAM. `nx_present` copies only the changed rectangles (`nxd[]`, up to 32, merged when close) to the screen. The gray NeXTstation gets each pixel's 2-bit gray from a 4096-entry table.
+- **The pointer:** a sprite drawn onto the screen after the copy, never into the picture. `ptr_hide_r0` only records the change, and `ptr_show` only says it's on. Where the pointer was is restored from the picture.
+- **No banding:** the picture only reaches the screen at an update, so drawing in bands to avoid flashes is skipped (`NO_BANDS`).
+- **The drag outline:** inverted with 0x8880 (each color's top bit), so it shows over gray as well as white, and only its four sides are marked changed.
+- Not done yet: the glass terminal still draws its background as dots, and app pictures are still black and white.
+
+## Ethernet and FrogSurf NeXT (2026-12-14)
+
+- `drivers/net/ethernet/next/nextenet.c`: the MB8795 at 0x02106000, through the DMA's Ethernet channels (CSRs at 0x02000110 transmit, 0x02000150 receive; next/limit/start/stop at 0x02004000 + the channel; the saved limit at -0xc). Written from Previous's `ethernet.c` and `dma.c` and NetBSD's mb8795/nextdma.
+- Transmit: one packet at a time from our own buffer. The limit has the top bit set (end of packet) and is 15 past the packet's end, the non-Turbo's quirk (Previous drops the 15).
+- Receive: two 1536-byte buffers chained (`SETSUPDATE`); each goes back on the chain as it's read. A packet's length comes from its IPv4 header when it has one, else from the saved limit less the CRC.
+- The 68040's caches: pushed before the DMA reads a buffer, cleared before we read what it wrote.
+- The address is the ROM's, left in the chip (`00:00:0f:...`). Twisted pair is selected through the BMAP (`0x020c0034`, bits `0x90000000`) unless `nextenet.thin=1` is on the kernel command line.
+- The kernel has IPv4, Unix sockets and packet sockets; no IPv6. `eth-up` is in /bin, and `/etc/resolv.conf` points at `/tmp/resolv.conf`, which `eth-up` and the desktop's Network panel (Settings) write.
+- In Previous (`NET=tp` or `NET=thin` in `run-previous.sh`, our patch's `NUGGET_NET`: SLIRP, us 10.0.2.15, router 10.0.2.2, DNS 10.0.2.3): ping, DNS and HTTP work; a 138 KB download took 6.7 s with no errors and the right checksum. Previous paces its Ethernet, so the real machine should be faster.
+- FrogSurf NeXT: FrogSurf built `-DNEXT` with glibc's stdio (not nugstdio). User-Agent `FrogSurf-NeXT/0.1 (NeXTstation)`; FrogFind already sends it FSP1 pages (it goes by the Accept header). Its window is 44 lines tall, centered on the NeXT's screen. Its source is in its own repo (`desktop/frogsurf/.git`).
 
 ## Plan
 

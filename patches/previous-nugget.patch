@@ -302,7 +302,7 @@ Index: src/main.c
  		Dialog_DoProperty();
  	}
  	if (!bQuitProgram) {
-@@ -499,6 +500,36 @@
+@@ -499,6 +500,43 @@
  	/* Now load the values from the configuration file */
  	Main_LoadInitialConfig();
  
@@ -334,6 +334,13 @@ Index: src/main.c
 +		if (b)
 +			ConfigureParams.Boot.nBootDevice = !strcmp(b, "scsi") ? BOOT_SCSI :
 +			                                   !strcmp(b, "net") ? BOOT_ETHERNET : BOOT_ROM;
++		/* NUGGET_NET tp or thin: the Ethernet plugged in (SLIRP: we're
++		 * 10.0.2.15, the router 10.0.2.2, its DNS 10.0.2.3) */
++		if (getenv("NUGGET_NET")) {
++			ConfigureParams.Ethernet.bEthernetConnected = true;
++			ConfigureParams.Ethernet.bTwistedPair = strcmp(getenv("NUGGET_NET"), "thin") != 0;
++			ConfigureParams.Ethernet.nHostInterface = ENET_SLIRP;
++		}
 +	}
 +
  	/* monitor type option might require "reset" -> true */

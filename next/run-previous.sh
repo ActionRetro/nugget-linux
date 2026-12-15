@@ -10,6 +10,7 @@
 #   IN=file      typed on serial port A (a line "@N": wait till N seconds)
 #   KEYS=file    typed on the NeXT's keyboard (the same form)
 #   GRAY=1       a NeXTstation (2-bit gray), not the Color
+#   NET=tp|thin  the Ethernet plugged in (SLIRP: 10.0.2.15, router .2, DNS .3)
 #   HEADLESS=1   no window (SDL's dummy video)
 # Its own settings folder (a test's HOME), never the user's Previous's.
 set -e
@@ -28,6 +29,7 @@ export NUGGET_SHOTDIR=$OUT
 [ -z "$IN" ] || export NUGGET_SERIAL_IN=$(cd "$(dirname "$IN")" && pwd)/$(basename "$IN")
 [ -z "$DISK" ] || export NUGGET_DISK=$(cd "$(dirname "$DISK")" && pwd)/$(basename "$DISK")
 export NUGGET_BOOT=${BOOT:-rom}
+[ -z "$NET" ] || export NUGGET_NET=$NET
 [ -n "$SLOWSCSI" ] || export NUGGET_FASTSCSI=1	# (SLOWSCSI=1: Previous's own pace, 160 KB/s)
 [ -z "$HEADLESS" ] || export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 exec "$N/previous/src/build/src/Previous.app/Contents/MacOS/Previous"

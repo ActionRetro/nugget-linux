@@ -11928,10 +11928,10 @@ index 000000000..fdbffa0bd
 +CONFIG_EPOLL=y
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
-index 000000000..96bca2d44
+index 000000000..77f6cd2fd
 --- /dev/null
 +++ b/arch/m68k/configs/next_defconfig
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,50 @@
 +# Nugget Linux for the NeXTstation (Color): next/
 +CONFIG_LOCALVERSION="-nugget-next"
 +CONFIG_SYSVIPC=y
@@ -11973,6 +11973,15 @@ index 000000000..96bca2d44
 +# CONFIG_INPUT_MOUSE is not set
 +CONFIG_INPUT_MOUSEDEV=y
 +CONFIG_INITRAMFS_COMPRESSION_NONE=y
++CONFIG_NET=y
++CONFIG_PACKET=y
++CONFIG_UNIX=y
++CONFIG_INET=y
++# CONFIG_IPV6 is not set
++# CONFIG_WIRELESS is not set
++CONFIG_NETDEVICES=y
++# CONFIG_WLAN is not set
++CONFIG_NEXT_ENET=y
 diff --git a/arch/m68k/include/asm/config.h b/arch/m68k/include/asm/config.h
 index 9bb888ab5..0164484dc 100644
 --- a/arch/m68k/include/asm/config.h
@@ -14683,6 +14692,477 @@ index b014861a0..950bbcb58 100644
  
  #define mtd_for_each_device(mtd)			\
  	for ((mtd) = __mtd_next_device(0);		\
+diff --git a/drivers/net/ethernet/Kconfig b/drivers/net/ethernet/Kconfig
+index 8581ccba1..70d88a766 100644
+--- a/drivers/net/ethernet/Kconfig
++++ b/drivers/net/ethernet/Kconfig
+@@ -131,6 +131,7 @@ config FEALNX
+ source "drivers/net/ethernet/ni/Kconfig"
+ source "drivers/net/ethernet/natsemi/Kconfig"
+ source "drivers/net/ethernet/netronome/Kconfig"
++source "drivers/net/ethernet/next/Kconfig"
+ source "drivers/net/ethernet/8390/Kconfig"
+ source "drivers/net/ethernet/nvidia/Kconfig"
+ source "drivers/net/ethernet/nxp/Kconfig"
+diff --git a/drivers/net/ethernet/Makefile b/drivers/net/ethernet/Makefile
+index 2b1153d35..ec9199ed0 100644
+--- a/drivers/net/ethernet/Makefile
++++ b/drivers/net/ethernet/Makefile
+@@ -68,6 +68,7 @@ obj-$(CONFIG_NET_VENDOR_MYRI) += myricom/
+ obj-$(CONFIG_FEALNX) += fealnx.o
+ obj-$(CONFIG_NET_VENDOR_NATSEMI) += natsemi/
+ obj-$(CONFIG_NET_VENDOR_NETRONOME) += netronome/
++obj-$(CONFIG_NEXT_ENET) += next/
+ obj-$(CONFIG_NET_VENDOR_NI) += ni/
+ obj-$(CONFIG_NET_VENDOR_NVIDIA) += nvidia/
+ obj-$(CONFIG_LPC_ENET) += nxp/
+diff --git a/drivers/net/ethernet/next/Kconfig b/drivers/net/ethernet/next/Kconfig
+new file mode 100644
+index 000000000..f62907d89
+--- /dev/null
++++ b/drivers/net/ethernet/next/Kconfig
+@@ -0,0 +1,7 @@
++# SPDX-License-Identifier: GPL-2.0-only
++config NEXT_ENET
++	tristate "NeXT Ethernet (MB8795) support"
++	depends on NEXT
++	help
++	  The NeXTstation's built-in Ethernet (Nugget Linux): the Fujitsu
++	  MB8795, through the NeXT's DMA channels.
+diff --git a/drivers/net/ethernet/next/Makefile b/drivers/net/ethernet/next/Makefile
+new file mode 100644
+index 000000000..cde6fc2e2
+--- /dev/null
++++ b/drivers/net/ethernet/next/Makefile
+@@ -0,0 +1 @@
++obj-$(CONFIG_NEXT_ENET) += nextenet.o
+diff --git a/drivers/net/ethernet/next/nextenet.c b/drivers/net/ethernet/next/nextenet.c
+new file mode 100644
+index 000000000..ad98f9e48
+--- /dev/null
++++ b/drivers/net/ethernet/next/nextenet.c
+@@ -0,0 +1,421 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nextenet: the NeXTstation's Ethernet (Nugget Linux) -- the Fujitsu
++ * MB8795 (0x02106000 on the 68040 NeXTs), its packets moved by two of the
++ * NeXT's DMA channels, transmit and receive. Written from Previous's
++ * ethernet.c and dma.c (the emulator's model of both) and NetBSD/next68k's
++ * mb8795 and nextdma (the real machine's quirks).
++ *
++ * The MB8795's registers, a byte each:
++ *   +0 transmit status (bits written 1: cleared)   +1 transmit mask
++ *   +2 receive status (the same)                    +3 receive mask
++ *   +4 transmit mode (0x02: no loopback)            +5 receive mode (the
++ *      addresses taken: 1 ours and broadcast, 2 multicast too, 3 all)
++ *   +6 reset (0x80: held in reset; 0: running)     +8-+13 our address
++ *
++ * A DMA channel's registers: its CSR (0x02000000 + the channel's offset:
++ * 0x110 transmit, 0x150 receive); next, limit, start, stop at 0x02004000 +
++ * the offset (+0, 4, 8, 12); the saved next and limit at 0x02004000 + the
++ * offset - 0x10. A channel runs from next to limit; "chaining" (the CSR's
++ * single update), it goes on from start to stop when it's done, and a
++ * completion's interrupt says so.
++ *
++ * Transmit: one packet at a time from a buffer of our own -- its limit with
++ * the top bit set (the end of the packet) and 15 more than its length (the
++ * non-Turbo's way: NetBSD's "secret magic"; Previous drops those 15).
++ * Receive: two buffers, the DMA chained from one to the other; a packet's
++ * end the saved limit, each buffer put back on the chain as it's read.
++ * The buffers our own memory, the 68040's caches written back before the
++ * DMA reads it and emptied before we read what it wrote.
++ *
++ * The NeXTstation has two connectors: twisted pair (10Base-T), the BMAP's
++ * TPE bits, used unless nextenet.thin=1; thin coax (10Base-2) then.
++ */
++#include <linux/delay.h>
++#include <linux/etherdevice.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/ip.h>
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/netdevice.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++
++#include <asm/cacheflush.h>
++#include <asm/irq.h>
++#include <asm/setup.h>
++#include <asm/next.h>
++
++#define EN_BASE		NEXT_IOADDR(0x02106000)
++#define EN_TXSTAT	0
++#define EN_TXMASK	1
++#define EN_RXSTAT	2
++#define EN_RXMASK	3
++#define EN_TXMODE	4
++#define   EN_TXMODE_NOLOOP	0x02
++#define EN_RXMODE	5
++#define   EN_RXMODE_NORMAL	0x02	/* ours, broadcast, multicast */
++#define   EN_RXMODE_ALL		0x03
++#define EN_RESET	6
++#define   EN_RESET_HOLD		0x80
++#define EN_ADDR		8
++
++#define DMA_CSR(ch)	NEXT_IOADDR(0x02000000 + (ch))
++#define DMA_REG(ch, r)	NEXT_IOADDR(0x02004000 + (ch) + (r))
++#define DMA_NEXT	0x0
++#define DMA_LIMIT	0x4
++#define DMA_START	0x8
++#define DMA_STOP	0xc
++#define DMA_SLIMIT	(-0x10 + 0x4)	/* the saved limit */
++#define CH_TX		0x110
++#define CH_RX		0x150
++/* the CSR: read */
++#define DMA_ENABLE	0x01000000
++#define DMA_SUPDATE	0x02000000
++#define DMA_COMPLETE	0x08000000
++#define DMA_BUSEXC	0x10000000
++/* ...written */
++#define DMA_SETENABLE	0x00010000
++#define DMA_SETSUPDATE	0x00020000
++#define DMA_DEV2M	0x00040000
++#define DMA_CLRCOMPLETE	0x00080000
++#define DMA_RESET	0x00100000
++#define DMA_INITBUF	0x00200000
++
++#define EN_EOP		0x80000000	/* (a transmit limit's: the packet's end) */
++#define EN_ADDRMASK	0x3fffffff
++
++/* the BMAP (the 68040 NeXTs' bus chip): which connector */
++#define BMAP_DDIR	NEXT_IOADDR(0x020c0030)
++#define BMAP_DRW	NEXT_IOADDR(0x020c0034)
++#define   BMAP_TPE	0x90000000	/* (the receiver's select, the transmitter's) */
++
++#define BUF_SIZE	2048		/* (each buffer: kmalloc's, as aligned) */
++#define RX_LEN		1536		/* (what the DMA may fill: 16s) */
++
++static bool thin;
++module_param(thin, bool, 0444);
++MODULE_PARM_DESC(thin, "use the thin coax connector, not twisted pair");
++
++struct nextenet {
++	struct net_device *dev;
++	u8 *tx, *rx[2];
++	int rx_cur;			/* (the buffer the DMA fills first) */
++	spinlock_t lock;
++};
++
++static inline void en_w(int r, u8 v)
++{
++	out_8((void __iomem *)EN_BASE + r, v);
++}
++
++static inline u8 en_r(int r)
++{
++	return in_8((void __iomem *)EN_BASE + r);
++}
++
++static inline void dma_w(unsigned long a, u32 v)
++{
++	out_be32((void __iomem *)a, v);
++}
++
++static inline u32 dma_r(unsigned long a)
++{
++	return in_be32((void __iomem *)a);
++}
++
++static inline u32 phys(const void *p)
++{
++	return virt_to_phys((void *)p);
++}
++
++/* the receive DMA from scratch: rx[cur], then the other */
++static void nextenet_rx_start(struct nextenet *ne)
++{
++	u8 *a = ne->rx[ne->rx_cur], *b = ne->rx[!ne->rx_cur];
++
++	dma_w(DMA_CSR(CH_RX), DMA_RESET | DMA_INITBUF);
++	cache_push(phys(a), RX_LEN);
++	cache_push(phys(b), RX_LEN);
++	dma_w(DMA_REG(CH_RX, DMA_NEXT), phys(a));
++	dma_w(DMA_REG(CH_RX, DMA_LIMIT), phys(a) + RX_LEN);
++	dma_w(DMA_REG(CH_RX, DMA_START), phys(b));
++	dma_w(DMA_REG(CH_RX, DMA_STOP), phys(b) + RX_LEN);
++	dma_w(DMA_CSR(CH_RX), DMA_SETENABLE | DMA_SETSUPDATE | DMA_DEV2M);
++}
++
++/*
++ * A packet's length, from its own header where it has one (IPv4's: the
++ * saved limit counts the CRC and the DMA's rounding, and when the second
++ * buffer filled before the first was read, the first's limit is gone) --
++ * else from the limit, less the CRC.
++ */
++static int nextenet_len(const u8 *p, int lim)
++{
++	if (p[12] == 0x08 && p[13] == 0x00) {
++		int n = ETH_HLEN + ((p[16] << 8) | p[17]);
++
++		if (n >= ETH_HLEN + 20 && n <= ETH_FRAME_LEN)
++			return n;
++	}
++	if (p[12] == 0x08 && p[13] == 0x06)	/* ARP: its 28, padded */
++		return ETH_ZLEN;
++	return lim > ETH_FCS_LEN ? lim - ETH_FCS_LEN : lim;
++}
++
++static void nextenet_rx_one(struct nextenet *ne, u8 *buf, int lim)
++{
++	struct net_device *dev = ne->dev;
++	struct sk_buff *skb;
++	int len;
++
++	cache_clear(phys(buf), RX_LEN);
++	len = nextenet_len(buf, lim);
++	if (len < ETH_HLEN || len > RX_LEN) {
++		dev->stats.rx_length_errors++;
++		return;
++	}
++	skb = netdev_alloc_skb_ip_align(dev, len);
++	if (!skb) {
++		dev->stats.rx_dropped++;
++		return;
++	}
++	skb_put_data(skb, buf, len);
++	skb->protocol = eth_type_trans(skb, dev);
++	dev->stats.rx_packets++;
++	dev->stats.rx_bytes += len;
++	netif_rx(skb);
++}
++
++static irqreturn_t nextenet_rx_irq(int irq, void *dev_id)
++{
++	struct nextenet *ne = netdev_priv(dev_id);
++	u32 csr = dma_r(DMA_CSR(CH_RX)), sl, a, b;
++	u8 *cur, *oth;
++
++	if (!(csr & DMA_COMPLETE))
++		return IRQ_NONE;
++	spin_lock(&ne->lock);
++	cur = ne->rx[ne->rx_cur];
++	oth = ne->rx[!ne->rx_cur];
++	a = phys(cur);
++	b = phys(oth);
++	sl = dma_r(DMA_REG(CH_RX, DMA_SLIMIT)) & EN_ADDRMASK;
++	if (csr & DMA_BUSEXC) {
++		ne->dev->stats.rx_errors++;
++		nextenet_rx_start(ne);
++	} else if (csr & DMA_ENABLE) {
++		/* the first done, the DMA on the other: this one back on the
++		 * chain behind it */
++		nextenet_rx_one(ne, cur, sl > a && sl <= a + RX_LEN ? sl - a : RX_LEN);
++		cache_push(a, RX_LEN);
++		dma_w(DMA_REG(CH_RX, DMA_START), a);
++		dma_w(DMA_REG(CH_RX, DMA_STOP), a + RX_LEN);
++		dma_w(DMA_CSR(CH_RX), DMA_SETSUPDATE | DMA_CLRCOMPLETE | DMA_DEV2M);
++		ne->rx_cur = !ne->rx_cur;
++	} else {
++		/* both done (the second's limit the saved one) -- or the DMA
++		 * stopped: both read, and it all again */
++		if (sl > b && sl <= b + RX_LEN) {
++			nextenet_rx_one(ne, cur, RX_LEN);
++			nextenet_rx_one(ne, oth, sl - b);
++		} else if (sl > a && sl <= a + RX_LEN) {
++			nextenet_rx_one(ne, cur, sl - a);
++		}
++		ne->rx_cur = 0;
++		nextenet_rx_start(ne);
++	}
++	en_w(EN_RXSTAT, 0xff);
++	spin_unlock(&ne->lock);
++	return IRQ_HANDLED;
++}
++
++static irqreturn_t nextenet_tx_irq(int irq, void *dev_id)
++{
++	struct net_device *dev = dev_id;
++	u32 csr = dma_r(DMA_CSR(CH_TX));
++
++	if (!(csr & DMA_COMPLETE))
++		return IRQ_NONE;
++	dma_w(DMA_CSR(CH_TX), DMA_RESET);
++	if (en_r(EN_TXSTAT) & 0x02)		/* (16 collisions: nothing there) */
++		dev->stats.tx_carrier_errors++;
++	en_w(EN_TXSTAT, 0xff);
++	netif_wake_queue(dev);
++	return IRQ_HANDLED;
++}
++
++static netdev_tx_t nextenet_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++	struct nextenet *ne = netdev_priv(dev);
++	unsigned long flags;
++	int len = max_t(int, skb->len, ETH_ZLEN);
++	u32 p = phys(ne->tx);
++
++	if (skb->len > ETH_FRAME_LEN) {
++		dev->stats.tx_dropped++;
++		dev_kfree_skb_any(skb);
++		return NETDEV_TX_OK;
++	}
++	netif_stop_queue(dev);
++	skb_copy_from_linear_data(skb, ne->tx, skb->len);
++	if (skb->len < len)
++		memset(ne->tx + skb->len, 0, len - skb->len);
++	dev->stats.tx_packets++;
++	dev->stats.tx_bytes += skb->len;
++	dev_kfree_skb_any(skb);
++
++	spin_lock_irqsave(&ne->lock, flags);
++	cache_push(p, len + 16);
++	en_w(EN_TXSTAT, 0xff);
++	dma_w(DMA_CSR(CH_TX), DMA_RESET | DMA_INITBUF);
++	dma_w(DMA_REG(CH_TX, DMA_NEXT), p);
++	dma_w(DMA_REG(CH_TX, DMA_LIMIT), (p + len + 15) | EN_EOP);
++	dma_w(DMA_CSR(CH_TX), DMA_SETENABLE);
++	spin_unlock_irqrestore(&ne->lock, flags);
++	netif_trans_update(dev);
++	return NETDEV_TX_OK;
++}
++
++static void nextenet_tx_timeout(struct net_device *dev, unsigned int txq)
++{
++	dma_w(DMA_CSR(CH_TX), DMA_RESET);
++	dev->stats.tx_errors++;
++	netif_wake_queue(dev);
++}
++
++static void nextenet_set_rx_mode(struct net_device *dev)
++{
++	en_w(EN_RXMODE, dev->flags & IFF_PROMISC ? EN_RXMODE_ALL : EN_RXMODE_NORMAL);
++}
++
++/* the chip reset and set up: our address, the connector, its interrupts
++ * masked (the DMA's tell us what we need) */
++static void nextenet_hw_init(struct net_device *dev)
++{
++	int i;
++
++	en_w(EN_RESET, EN_RESET_HOLD);
++	udelay(10);
++	en_w(EN_TXMASK, 0);
++	en_w(EN_RXMASK, 0);
++	en_w(EN_TXSTAT, 0xff);
++	en_w(EN_RXSTAT, 0xff);
++	for (i = 0; i < ETH_ALEN; i++)
++		en_w(EN_ADDR + i, dev->dev_addr[i]);
++	dma_w(BMAP_DDIR, dma_r(BMAP_DDIR) | BMAP_TPE);
++	dma_w(BMAP_DRW, thin ? dma_r(BMAP_DRW) & ~BMAP_TPE : dma_r(BMAP_DRW) | BMAP_TPE);
++	en_w(EN_TXMODE, EN_TXMODE_NOLOOP);
++	nextenet_set_rx_mode(dev);
++}
++
++static int nextenet_open(struct net_device *dev)
++{
++	struct nextenet *ne = netdev_priv(dev);
++	unsigned long flags;
++	int err;
++
++	err = request_irq(NEXT_IRQ(NEXT_I_ENETR_DMA), nextenet_rx_irq, 0, "eth0 rx", dev);
++	if (err)
++		return err;
++	err = request_irq(NEXT_IRQ(NEXT_I_ENETX_DMA), nextenet_tx_irq, 0, "eth0 tx", dev);
++	if (err) {
++		free_irq(NEXT_IRQ(NEXT_I_ENETR_DMA), dev);
++		return err;
++	}
++	spin_lock_irqsave(&ne->lock, flags);
++	nextenet_hw_init(dev);
++	dma_w(DMA_CSR(CH_TX), DMA_RESET | DMA_INITBUF);
++	ne->rx_cur = 0;
++	nextenet_rx_start(ne);
++	en_w(EN_RESET, 0);			/* (running) */
++	spin_unlock_irqrestore(&ne->lock, flags);
++	netif_start_queue(dev);
++	return 0;
++}
++
++static int nextenet_stop(struct net_device *dev)
++{
++	netif_stop_queue(dev);
++	en_w(EN_RESET, EN_RESET_HOLD);
++	dma_w(DMA_CSR(CH_RX), DMA_RESET);
++	dma_w(DMA_CSR(CH_TX), DMA_RESET);
++	free_irq(NEXT_IRQ(NEXT_I_ENETX_DMA), dev);
++	free_irq(NEXT_IRQ(NEXT_I_ENETR_DMA), dev);
++	return 0;
++}
++
++static const struct net_device_ops nextenet_ops = {
++	.ndo_open		= nextenet_open,
++	.ndo_stop		= nextenet_stop,
++	.ndo_start_xmit		= nextenet_xmit,
++	.ndo_tx_timeout		= nextenet_tx_timeout,
++	.ndo_set_rx_mode	= nextenet_set_rx_mode,
++	.ndo_validate_addr	= eth_validate_addr,
++	.ndo_set_mac_address	= eth_mac_addr,
++};
++
++static int nextenet_probe(struct platform_device *pdev)
++{
++	struct net_device *dev;
++	struct nextenet *ne;
++	u8 addr[ETH_ALEN];
++	int i, err;
++
++	dev = devm_alloc_etherdev(&pdev->dev, sizeof(*ne));
++	if (!dev)
++		return -ENOMEM;
++	SET_NETDEV_DEV(dev, &pdev->dev);
++	ne = netdev_priv(dev);
++	ne->dev = dev;
++	spin_lock_init(&ne->lock);
++	ne->tx = devm_kmalloc(&pdev->dev, BUF_SIZE, GFP_KERNEL);
++	ne->rx[0] = devm_kmalloc(&pdev->dev, BUF_SIZE, GFP_KERNEL);
++	ne->rx[1] = devm_kmalloc(&pdev->dev, BUF_SIZE, GFP_KERNEL);
++	if (!ne->tx || !ne->rx[0] || !ne->rx[1])
++		return -ENOMEM;
++
++	/* our address: the ROM's, as it left it in the chip (NeXT's own,
++	 * 00:00:0f...) -- else one made up */
++	for (i = 0; i < ETH_ALEN; i++)
++		addr[i] = en_r(EN_ADDR + i);
++	if (is_valid_ether_addr(addr))
++		eth_hw_addr_set(dev, addr);
++	else
++		eth_hw_addr_random(dev);
++
++	dev->netdev_ops = &nextenet_ops;
++	dev->watchdog_timeo = HZ;
++	en_w(EN_RESET, EN_RESET_HOLD);
++	err = devm_register_netdev(&pdev->dev, dev);
++	if (err)
++		return err;
++	netdev_info(dev, "NeXT Ethernet (MB8795), %pM, %s\n", dev->dev_addr,
++		    thin ? "thin coax" : "twisted pair");
++	return 0;
++}
++
++static struct platform_driver nextenet_driver = {
++	.probe	= nextenet_probe,
++	.driver	= {
++		.name	= "nextenet",
++	},
++};
++
++static int __init nextenet_init(void)
++{
++	int ret;
++
++	if (!MACH_IS_NEXT)
++		return -ENODEV;
++	ret = platform_driver_register(&nextenet_driver);
++	if (!ret && IS_ERR(platform_device_register_simple("nextenet", -1, NULL, 0)))
++		ret = -ENODEV;
++	return ret;
++}
++
++device_initcall(nextenet_init);
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
 index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c

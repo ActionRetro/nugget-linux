@@ -151,8 +151,114 @@ static int nx_color;		/* (the Color's screen: else 4 grays) */
 				 * short, Free Memory: the desktop started again */
 #endif
 
-static u8 *fb;
-static u8 *scr_fb;			/* (the screen's: fb may be a window's picture) */
+/*
+ * What's drawn on is in "bytes" of 8 pixels across (pixb): on the Mac and
+ * the Lisa a byte, a bit a pixel; on the NeXT 8 of its own pixels (NATIVE:
+ * the Color's 16 bits each -- red, green, blue, alpha -- drawn as they're
+ * shown, real grays and colors, not a 1-bit picture's dots made gray). The
+ * drawing's the same either way: a byte's pixels put under a mask
+ * (b_put), set black (b_or), cleared white (b_clr), inverted (b_xor), all
+ * eight put (b_set).
+ */
+#ifdef NEXT
+#define NATIVE	1
+#endif
+#ifdef NATIVE
+typedef struct { u16 p[8]; } pixb;
+#define C_WHITE	0xFFFF
+#define C_BLACK	0x000F
+#define C_GRAY	0x889F		/* (the Mac's 50% gray: a little blue) */
+#define C_DIM	0xAAAF		/* (dimmed: black made this) */
+#define C_PURPLE 0x72DF
+#define C_XOR	0xFFF0		/* (inverting: the alpha kept) */
+static u32 b_tab[256][4];	/* (a byte's 8 pixels, black and white: 4 longs) */
+
+static void b_tables(void)
+{
+	int k, i;
+
+	for (k = 0; k < 256; k++)
+		for (i = 0; i < 4; i++)
+			b_tab[k][i] = (u32)(k & (0x80 >> 2 * i) ? C_BLACK : C_WHITE) << 16 |
+				      (k & (0x40 >> 2 * i) ? C_BLACK : C_WHITE);
+}
+
+static inline void b_set(pixb *p, u8 v)
+{
+	const u32 *t = b_tab[v];
+	u32 *d = (u32 *)p;
+
+	d[0] = t[0], d[1] = t[1], d[2] = t[2], d[3] = t[3];
+}
+
+static inline void b_put(pixb *p, u8 m, u8 v)
+{
+	int i;
+
+	if (m == 0xff) {
+		b_set(p, v);
+		return;
+	}
+	for (i = 0; m; i++, m <<= 1, v <<= 1)
+		if (m & 0x80)
+			p->p[i] = v & 0x80 ? C_BLACK : C_WHITE;
+}
+
+static inline void b_fill(pixb *p, u8 m, u16 c)	/* (a color, under m) */
+{
+	int i;
+
+	for (i = 0; m; i++, m <<= 1)
+		if (m & 0x80)
+			p->p[i] = c;
+}
+
+static inline void b_or(pixb *p, u8 v) { b_fill(p, v, C_BLACK); }
+static inline void b_clr(pixb *p, u8 v) { b_fill(p, v, C_WHITE); }
+
+static inline void b_xor(pixb *p, u8 m)
+{
+	int i;
+
+	for (i = 0; m; i++, m <<= 1)
+		if (m & 0x80)
+			p->p[i] ^= C_XOR;
+}
+
+static inline void b_cpy(pixb *d, const pixb *s, u8 m)	/* (s's pixels under m) */
+{
+	int i;
+
+	if (m == 0xff) {
+		*d = *s;
+		return;
+	}
+	for (i = 0; m; i++, m <<= 1)
+		if (m & 0x80)
+			d->p[i] = s->p[i];
+}
+
+/* n bytes' pixels white (a new picture's) */
+static void b_white(pixb *p, long n)
+{
+	u32 *d = (u32 *)p;
+	long i;
+
+	for (i = 0; i < n * 4; i++)
+		d[i] = 0xFFFFFFFFu;
+}
+#else
+#define b_cpy(d, s, m)	(*(d) = (*(d) & ~(m)) | (*(s) & (m)))
+typedef u8 pixb;
+#define b_set(p, v)	(*(p) = (v))
+#define b_put(p, m, v)	(*(p) = (*(p) & ~(m)) | ((v) & (m)))
+#define b_or(p, v)	(*(p) |= (v))
+#define b_clr(p, v)	(*(p) &= ~(v))
+#define b_xor(p, m)	(*(p) ^= (m))
+#endif
+
+static pixb *fb;
+static pixb *scr_fb;			/* (the screen's: fb may be a window's picture) */
 /* what's drawn on: the screen, or an app's window's picture (fb pointed
  * at it; apps of their own) */
 static int stride = STRIDE, surf_w = SW;
@@ -517,14 +623,21 @@ static void pic_fill(struct rect r)
 	if (bx0 == bx1)
 		m0 &= m1;
 	for (y = r.y0; y < r.y1; y++) {
-		u8 *d = fb + y * stride;
+		pixb *d = fb + y * stride;
 		const u8 *b = desk_pic + y * STRIDE;
 
-		d[bx0] = (d[bx0] & ~m0) | (b[bx0] & m0);
+		b_put(&d[bx0], m0, b[bx0]);
 		if (bx1 > bx0) {
+#ifdef NATIVE
+			int k;
+
+			for (k = bx0 + 1; k < bx1; k++)
+				b_set(&d[k], b[k]);
+#else
 			if (bx1 - bx0 > 1)
 				memcpy(d + bx0 + 1, b + bx0 + 1, bx1 - bx0 - 1);
-			d[bx1] = (d[bx1] & ~m1) | (b[bx1] & m1);
+#endif
+			b_put(&d[bx1], m1, b[bx1]);
 		}
 	}
 }
@@ -547,14 +660,80 @@ static u8 pat_byte(int pat, int y)
 				 fill_pat[(y - fill_oy) & 7] << (8 - (fill_ox & 7))) : 0;
 }
 
+#ifdef NATIVE
+/* is the desktop's pattern the 50% gray (either way round)? then it's
+ * shown as a gray, not dots */
+static int desk_is_gray(void)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+		if ((desk_pat[i] != 0xAA && desk_pat[i] != 0x55) || desk_pat[i] == desk_pat[i ^ 1])
+			return 0;
+	return 1;
+}
+
+static u16 nx_xor = C_XOR;	/* (INVERT's: the outline's, its own) */
+
+/* r (clipped already) in color c, or (c 0) as pat says: the NeXT's way */
+static void nfill(struct rect r, int pat, u16 c)
+{
+	int y, x, w = r.x1 - r.x0;
+
+	if (!c)
+		c = pat == WHITE ? C_WHITE : pat == BLACK ? C_BLACK : pat == GRAY ? C_GRAY :
+		    pat == DESK && desk_is_gray() ? C_GRAY : 0;
+	for (y = r.y0; y < r.y1; y++) {
+		u16 *d = fb[y * stride].p + r.x0;
+
+		if (c) {
+			u32 cc = (u32)c << 16 | c;
+
+			x = 0;
+			if ((long)d & 2)
+				d[x++] = c;
+			for (; x + 2 <= w; x += 2)
+				*(u32 *)(d + x) = cc;
+			if (x < w)
+				d[x] = c;
+		} else if (pat == INVERT) {
+			for (x = 0; x < w; x++)
+				d[x] ^= nx_xor;
+		} else if (pat == DIM) {	/* (halfway to white) */
+			for (x = 0; x < w; x++)
+				if (d[x] != C_WHITE)
+					d[x] = (((d[x] >> 1) & 0x7770) + 0x8880) | 0xF;
+		} else {			/* (a pattern's dots: black and white) */
+			u8 v = pat_byte(pat, y);
+
+			for (x = 0; x < w; x++)
+				d[x] = v & (0x80 >> ((r.x0 + x) & 7)) ? C_BLACK : C_WHITE;
+		}
+	}
+}
+
+/* x0, y0 to x1, y1 in a color of the NeXT's own */
+static void fill_c(int x0, int y0, int x1, int y1, u16 c)
+{
+	struct rect r = r_and(R(x0, y0, x1, y1), clip);
+
+	if (!r_empty(r))
+		nfill(r, BLACK, c);
+}
+#endif
+
 static void fill(int x0, int y0, int x1, int y1, int pat)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
 	int y;
-	u8 *row;
+	pixb *row;
 
 	if (r_empty(r))
 		return;
+#ifdef NATIVE
+	nfill(r, pat, 0);
+	return;
+#endif
 	/*
 	 * The rows by hand (fill_rows): what's the same on each -- the edges'
 	 * masks, the middle's bytes, words and longs, the pattern's eight
@@ -599,7 +778,7 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 					how |= 0x400;
 			}
 		}
-		fill_rows(row, stride, r.y1 - r.y0, longs, m0, m1, tab, how);
+		fill_rows((u8 *)row, stride, r.y1 - r.y0, longs, m0, m1, tab, how);
 		return;
 	}
 	for (y = r.y0, row = fb + r.y0 * stride; y < r.y1; y++, row += stride) {
@@ -612,24 +791,25 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 			m0 &= m1;
 		if (pat == INVERT || pat == DIM) {
 			if (pat == INVERT) {
-				row[b0] ^= m0;
+				b_xor(&row[b0], m0);
 				for (b = b0 + 1; b < b1; b++)
-					row[b] ^= 0xff;
+					b_xor(&row[b], 0xff);
 				if (b0 != b1)
-					row[b1] ^= m1;
+					b_xor(&row[b1], m1);
 			} else {
-				row[b0] &= ~(v & m0);
+				b_clr(&row[b0], v & m0);
 				for (b = b0 + 1; b < b1; b++)
-					row[b] &= ~v;
+					b_clr(&row[b], v);
 				if (b0 != b1)
-					row[b1] &= ~(v & m1);
+					b_clr(&row[b1], v & m1);
 			}
 			continue;
 		}
-		row[b0] = (row[b0] & ~m0) | (v & m0);
+		b_put(&row[b0], m0, v);
 		if (b0 != b1) {
-			memset(row + b0 + 1, v, b1 - b0 - 1);
-			row[b1] = (row[b1] & ~m1) | (v & m1);
+			for (b = b0 + 1; b < b1; b++)
+				b_set(&row[b], v);
+			b_put(&row[b1], m1, v);
 		}
 	}
 }
@@ -666,16 +846,17 @@ static void put_bits(int x, int y, u16 v, int n, int how)
 		mm &= vv;
 	for (b = 0; b < 3; b++) {
 		int bx = (x >> 3) + b;
-		u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b), *p;
+		u8 bm = mm >> (16 - 8 * b), bv = vv >> (16 - 8 * b);
+		pixb *p;
 
 		if (!bm || bx < 0 || bx >= stride)
 			continue;
 		p = fb + y * stride + bx;
 		switch (how) {
-		case P_COPY: *p = (*p & ~bm) | (bv & bm); break;
-		case P_SET: *p |= bm; break;
-		case P_CLR: *p &= ~bm; break;
-		case P_XOR: *p ^= bm; break;
+		case P_COPY: b_put(p, bm, bv); break;
+		case P_SET: b_or(p, bm); break;
+		case P_CLR: b_clr(p, bm); break;
+		case P_XOR: b_xor(p, bm); break;
 		}
 	}
 }
@@ -700,14 +881,19 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 	    x + w <= surf_w) {
 		int nb = w >> 3, tail = w & 7;
 		u8 tm = 0xff << (8 - tail);
-		u8 *row = fb + (y > clip.y0 ? y : clip.y0) * stride + (x >> 3);
+		pixb *row = fb + (y > clip.y0 ? y : clip.y0) * stride + (x >> 3);
 
 		for (r = y < clip.y0 ? clip.y0 - y : 0; r < h && y + r < clip.y1; r++, row += stride) {
 			const u8 *src = (const u8 *)(bits + r * words);
 
+#ifdef NATIVE
+			for (c = 0; c < nb; c++)
+				b_set(&row[c], src[c]);
+#else
 			memcpy(row, src, nb);
+#endif
 			if (tail)
-				row[nb] = (row[nb] & ~tm) | (src[nb] & tm);
+				b_put(&row[nb], tm, src[nb]);
 		}
 		return;
 	}
@@ -717,11 +903,11 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 	if (x >= clip.x0 && x + w <= clip.x1 && y >= clip.y0 && y + h <= clip.y1 &&
 	    x >= 0 && y >= 0 && x + w <= surf_w) {
 		int sh = x & 7;
-		u8 *row = fb + y * stride + (x >> 3);
+		pixb *row = fb + y * stride + (x >> 3);
 
 		for (r = 0; r < h; r++, row += stride) {
 			const u16 *src = bits + r * words;
-			u8 *p = row;
+			pixb *p = row;
 
 			for (c = 0; c < words; c++, p += 2) {
 				int n = w - 16 * c;
@@ -737,10 +923,10 @@ static void blit(int x, int y, int w, int h, const u16 *bits, int how)
 					if (!bm)
 						continue;
 					switch (how) {
-					case P_COPY: p[b] = (p[b] & ~bm) | (bv & bm); break;
-					case P_SET: p[b] |= bm; break;
-					case P_CLR: p[b] &= ~bm; break;
-					case P_XOR: p[b] ^= bm; break;
+					case P_COPY: b_put(&p[b], bm, bv); break;
+					case P_SET: b_or(&p[b], bm); break;
+					case P_CLR: b_clr(&p[b], bm); break;
+					case P_XOR: b_xor(&p[b], bm); break;
 					}
 				}
 			}
@@ -967,14 +1153,16 @@ static void text_n(int x, int y, const char *s, int n, int color)
 			gp[m] = sf_bits + c * 16;
 			wd[m] = sf_w[c];
 		}
+#ifndef NATIVE
 		if (!(r >= 0 && *q)) {		/* (all of it: under 64) */
 			for (r = r0; r < r1; r++)
 				text_row(fb + (y + r) * stride + (x >> 3), gp, wd, m, x & 7, r * 2,
 					 color == WHITE);
 			return;
 		}
+#endif
 		for (r = r0; r < r1; r++) {
-			u8 *row = fb + (y + r) * stride + (x >> 3);
+			pixb *row = fb + (y + r) * stride + (x >> 3);
 			unsigned long acc = 0;
 			int nb = x & 7, k;
 			const char *p = s;
@@ -986,9 +1174,10 @@ static void text_n(int x, int y, const char *s, int n, int color)
 				nb += sf_w[c];
 				while (nb >= 8) {
 					if (color == WHITE)
-						*row++ &= ~(u8)(acc >> 24);
+						b_clr(row, (u8)(acc >> 24));
 					else
-						*row++ |= (u8)(acc >> 24);
+						b_or(row, (u8)(acc >> 24));
+					row++;
 					acc <<= 8;
 					nb -= 8;
 				}
@@ -996,9 +1185,10 @@ static void text_n(int x, int y, const char *s, int n, int color)
 			/* (what's left: the last glyph's, past its advance too) */
 			for (k = 0; k < 3 && acc; k++) {
 				if (color == WHITE)
-					*row++ &= ~(u8)(acc >> 24);
+					b_clr(row, (u8)(acc >> 24));
 				else
-					*row++ |= (u8)(acc >> 24);
+					b_or(row, (u8)(acc >> 24));
+				row++;
 				acc <<= 8;
 			}
 		}
@@ -1114,9 +1304,10 @@ static void glass_fill(int x0, int y0, int x1, int y1, int dark)
 	y0 = max(y0, clip.y0), y1 = min(y1, clip.y1);
 	for (y = y0; y < y1 && x0 < x1; y++)
 		for (bx = x0 >> 3; bx <= (x1 - 1) >> 3; bx++) {
-			u8 m = bits_in(bx, x0, x1), *p = fb + y * stride + bx;
+			u8 m = bits_in(bx, x0, x1);
+			pixb *p = fb + y * stride + bx;
 
-			*p = (*p & ~m) | (glass_bg(y, bx, dark) & m);
+			b_put(p, m, glass_bg(y, bx, dark));
 		}
 }
 
@@ -1179,7 +1370,8 @@ static void glass_row(int x, int y, const char *t, int n, int dark)
 	nbytes = ((x & 7) + n * FW + 7) >> 3;
 	for (r = r0; r < r1; r++) {
 		int yy = y + r;
-		u8 grid = GLASS_GRID(yy, dark), pat = desk_pat[yy & 7], *d = fb + yy * stride + bx0;
+		u8 grid = GLASS_GRID(yy, dark), pat = desk_pat[yy & 7];
+		pixb *d = fb + yy * stride + bx0;
 #ifdef WALLPICS
 		const u8 *wall = desk_pic ? desk_pic + yy * STRIDE + bx0 : NULL;
 #else
@@ -1221,7 +1413,7 @@ static void glass_row(int x, int y, const char *t, int n, int dark)
 				continue;
 			bg = dark ? (u8)~(~w & grid) : (u8)(w & grid);
 			v = dark ? (u8)((bg | hb[k]) & ~gb[k]) : (u8)((bg & ~hb[k]) | gb[k]);
-			d[k] = m == 0xff ? v : (u8)((d[k] & ~m) | (v & m));
+			b_put(&d[k], m, v);
 		}
 	}
 }
@@ -1274,7 +1466,8 @@ static void frow(int x, int y, const char *t, int n, int inv)
 	/* on a byte (a terminal's rows are): four cells are three bytes, put
 	 * as they are, a group of four at a time down its scanlines */
 	if (!(x & 7) && n >= 4) {
-		u8 im = inv ? 0xff : 0, *col = fb + (y + r0) * stride + (x >> 3);
+		u8 im = inv ? 0xff : 0;
+		pixb *col = fb + (y + r0) * stride + (x >> 3);
 		int m = n & ~3;
 
 		for (k = 0; k < m && frow_bold; k += 4, col += 3) {	/* (bold cells among them) */
@@ -1283,15 +1476,16 @@ static void frow(int x, int y, const char *t, int n, int inv)
 			const u8 *c = font6x13 + FH * cell_glyph(t[k + 2] & 0x7f) + r0;
 			const u8 *d = font6x13 + FH * cell_glyph(t[k + 3] & 0x7f) + r0;
 			u8 ba = (signed char)t[k] >> 7, bb = (signed char)t[k + 1] >> 7, bc = (signed char)t[k + 2] >> 7,
-			   bd = (signed char)t[k + 3] >> 7, *p = col;
+			   bd = (signed char)t[k + 3] >> 7;
+			pixb *p = col;
 
 			for (r = r0; r < r1; r++, p += stride, a++, b++, c++, d++) {
 				u8 g0 = ((*a | (*a >> 1 & ba)) ^ im) & 0xfc, g1 = ((*b | (*b >> 1 & bb)) ^ im) & 0xfc;
 				u8 g2 = ((*c | (*c >> 1 & bc)) ^ im) & 0xfc, g3 = ((*d | (*d >> 1 & bd)) ^ im) & 0xfc;
 
-				p[0] = g0 | g1 >> 6;
-				p[1] = g1 << 2 | g2 >> 4;
-				p[2] = g2 << 4 | g3 >> 2;
+				b_set(&p[0], g0 | g1 >> 6);
+				b_set(&p[1], g1 << 2 | g2 >> 4);
+				b_set(&p[2], g2 << 4 | g3 >> 2);
 			}
 		}
 		for (k = 0; k < m && !frow_bold; k += 4, col += 3) {
@@ -1299,15 +1493,15 @@ static void frow(int x, int y, const char *t, int n, int inv)
 			const u8 *b = font6x13 + FH * cell_glyph(t[k + 1]) + r0;
 			const u8 *c = font6x13 + FH * cell_glyph(t[k + 2]) + r0;
 			const u8 *d = font6x13 + FH * cell_glyph(t[k + 3]) + r0;
-			u8 *p = col;
+			pixb *p = col;
 
 			for (r = r0; r < r1; r++, p += stride) {
 				u8 g0 = (*a++ ^ im) & 0xfc, g1 = (*b++ ^ im) & 0xfc;
 				u8 g2 = (*c++ ^ im) & 0xfc, g3 = (*d++ ^ im) & 0xfc;
 
-				p[0] = g0 | g1 >> 6;
-				p[1] = g1 << 2 | g2 >> 4;
-				p[2] = g2 << 4 | g3 >> 2;
+				b_set(&p[0], g0 | g1 >> 6);
+				b_set(&p[1], g1 << 2 | g2 >> 4);
+				b_set(&p[2], g2 << 4 | g3 >> 2);
 			}
 		}
 		x += m * FW;
@@ -1317,9 +1511,14 @@ static void frow(int x, int y, const char *t, int n, int inv)
 	if (n <= 0)
 		return;
 	for (r = r0; r < r1; r++) {
-		u8 *p = fb + (y + r) * stride + (x >> 3);
+		pixb *p = fb + (y + r) * stride + (x >> 3);
 		int nb = x & 7;
+#ifdef NATIVE		/* (the first byte's pixels before x kept: a mask, not read) */
+		u8 fm = 0xff >> nb;
+		unsigned long acc = 0;
+#else
 		unsigned long acc = nb ? (unsigned long)(*p & (0xff << (8 - nb))) << 24 : 0;
+#endif
 
 		for (k = 0; k < n; k++) {
 			u8 c = t[k], g, b = frow_bold && (c & 0x80);
@@ -1336,13 +1535,24 @@ static void frow(int x, int y, const char *t, int n, int inv)
 			acc |= ((unsigned long)g << 24) >> nb;
 			nb += FW;
 			while (nb >= 8) {
+#ifdef NATIVE
+				b_put(p, fm, acc >> 24);
+				p++;
+				fm = 0xff;
+#else
 				*p++ = acc >> 24;
+#endif
 				acc <<= 8;
 				nb -= 8;
 			}
 		}
+#ifdef NATIVE
+		if (nb)
+			b_put(p, fm & (u8)(0xff << (8 - nb)), acc >> 24);
+#else
 		if (nb)
 			*p = (u8)(acc >> 24) | (*p & (0xff >> nb));
+#endif
 	}
 }
 
@@ -1364,7 +1574,7 @@ static void gtext(int x, int y, const char *t, int n, int set)
 	for (k = 0; k < n; k++, x += FW) {
 		const u8 *g = font6x13 + FH * cell_glyph(t[k]) + r0;
 		int sh = x & 7;
-		u8 *p = fb + (y + r0) * stride + (x >> 3);
+		pixb *p = fb + (y + r0) * stride + (x >> 3);
 
 		if (t[k] == ' ' || x + FW <= cx0 || x >= cx1)
 			continue;
@@ -1377,11 +1587,11 @@ static void gtext(int x, int y, const char *t, int n, int set)
 			unsigned int v = (unsigned int)(*g++ & 0xfc) << 8 >> sh;
 
 			if (set) {
-				p[0] |= v >> 8;
-				p[1] |= v;
+				b_or(&p[0], v >> 8);
+				b_or(&p[1], v);
 			} else {
-				p[0] &= ~(v >> 8);
-				p[1] &= ~v;
+				b_clr(&p[0], v >> 8);
+				b_clr(&p[1], v);
 			}
 		}
 	}
@@ -1482,7 +1692,7 @@ static void kc_open(void)
 	c->scale = 3;
 	c->pitch = STRIDE;
 	c->rows = SH;
-	c->screen = fb;
+	c->screen = (u8 *)fb;
 	c->h = 16;
 	c->hotx = pshape->hx;
 	c->hoty = pshape->hy;
@@ -1513,24 +1723,46 @@ static int lease_in(struct rect r);	/* (a leased window there at all) */
 #endif
 
 #ifdef NEXT
-/* what's changed on the picture of the screen since it was last put on
- * the screen (anything drawn hides the pointer from where it'll draw
- * first: that's where) */
-static struct rect nx_dirt = { 0, 0, SW, SH };
+/*
+ * What's changed on the picture of the screen since it was last put on
+ * the screen (anything drawn there says where first: ptr_hide_r0's): a
+ * few rectangles, each one or more changes -- one taking in them all, an
+ * outline dragged changed the screen's every row between its sides.
+ */
+#define NXD	32
+static struct rect nxd[NXD];
+static int nnxd, nx_all = 1;		/* (nx_all: the first, all of it) */
+
+static long r_area(struct rect r) { return (long)(r.x1 - r.x0) * (r.y1 - r.y0); }
+static struct rect r_or(struct rect a, struct rect b)
+{
+	return R(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1));
+}
 
 static void nx_dirty(struct rect r)
 {
+	int i, best = 0;
+	long grow, bg = -1;
+
 	r = r_and(r, R(0, 0, SW, SH));
 	if (r_empty(r))
 		return;
-	if (r_empty(nx_dirt)) {
-		nx_dirt = r;
-		return;
+	for (i = 0; i < nnxd; i++) {
+		struct rect u = r_or(nxd[i], r);
+
+		/* (in it, or with it no bigger than the two apart and a little) */
+		grow = r_area(u) - r_area(nxd[i]) - r_area(r);
+		if (grow <= 4096) {
+			nxd[i] = u;
+			return;
+		}
+		if (bg < 0 || grow < bg)
+			bg = grow, best = i;
 	}
-	nx_dirt.x0 = min(nx_dirt.x0, r.x0);
-	nx_dirt.y0 = min(nx_dirt.y0, r.y0);
-	nx_dirt.x1 = max(nx_dirt.x1, r.x1);
-	nx_dirt.y1 = max(nx_dirt.y1, r.y1);
+	if (nnxd < NXD)
+		nxd[nnxd++] = r;
+	else
+		nxd[best] = r_or(nxd[best], r);
 }
 #endif
 
@@ -1549,6 +1781,10 @@ static void ptr_hide_r0(struct rect r)
 #ifdef NEXT
 	nx_dirty(r);
 #endif
+#ifdef NATIVE	/* (the pointer's never in the picture: laid over the screen
+		 * as it's shown, nx_present's) */
+	return;
+#else
 
 #ifdef MACPLUS
 	if (kc) {
@@ -1570,11 +1806,8 @@ static void ptr_hide_r0(struct rect r)
 
 				*p = (*p & ~m) | (under[row][b] & m);
 			}
-#ifdef NEXT	/* (all of where it was, on the screen too -- not r alone: the part of
-		 * it outside r stayed there, an arrow left behind) */
-	nx_dirty(R(under_x, under_y, under_x + 24, under_y + 16));
-#endif
 	ptr_on = 0;
+#endif
 #undef PFB
 }
 
@@ -1601,6 +1834,11 @@ static void ptr_show(void)
 #endif
 	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
+#ifdef NATIVE	/* (nx_present lays it over the screen, where it is now) */
+	(void)row, (void)b, (void)x, (void)y;
+	ptr_on = 1;
+	return;
+#else
 #ifdef MACPLUS
 	if (kc) {
 		if (kc_held) {
@@ -1687,6 +1925,7 @@ static void ptr_show(void)
 	under_px = x;
 	under_y = y;
 	ptr_on = 1;
+#endif
 #undef PFB
 }
 
@@ -1975,6 +2214,11 @@ static int app_icon(const char *name)
 {
 	unsigned i;
 
+#ifdef NEXT	/* ("FrogSurf NeXT", and its window's "FrogSurf NeXT: ...":
+		 * FrogSurf's icon) */
+	if (!strncmp(name, "FrogSurf NeXT", 13))
+		name = "FrogSurf";
+#endif
 	for (i = 0; i < sizeof(wm_icon_names) / sizeof(wm_icon_names[0]); i++)
 		if (name_is(name, wm_icon_names[i].name))
 			return I_COUNT + wm_icon_names[i].icon;
@@ -2443,7 +2687,7 @@ static struct mitem mitems[20];
 static int menu_n, menu_x, menu_y = MBH - 1, menu_w, menu_h;
 static struct win *menu_owner;	/* whose menu: NULL the menu bar's */
 static int open_menu = -1, menu_hot = -1, menu_tracking, menu_sticky;
-static u8 *menu_under;		/* what's under the open menu */
+static pixb *menu_under;		/* what's under the open menu */
 static int under_bx, under_bw;	/* its bytes: from, how many */
 
 /* the apps (built in), as the Apps menu lists them, in order */
@@ -2564,7 +2808,7 @@ enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, NCAT };
 static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities" };
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
-	{ "FrogSurf", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
+	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
 #ifdef NEXT	/* (the NeXT's games: in /apps with the rest -- no Games folder) */
@@ -2759,10 +3003,34 @@ static const u16 tri_bits[12] = {
 	0x1FC0, 0x0F80, 0x0F80, 0x0700, 0x0700, 0x0200
 };
 
+#ifdef NATIVE
+/* a bitmap's set pixels in color c (the clip's, the surface's) */
+static void blit_c(int x, int y, int w, int h, const u16 *bits, u16 c)
+{
+	int r, k, words = (w + 15) / 16;
+
+	for (r = 0; r < h; r++) {
+		if (y + r < clip.y0 || y + r >= clip.y1)
+			continue;
+		for (k = 0; k < w; k++)
+			if (bits[r * words + k / 16] & (0x8000 >> (k & 15)) &&
+			    x + k >= clip.x0 && x + k < clip.x1 && x + k >= 0 && x + k < surf_w)
+				fb[(y + r) * stride + ((x + k) >> 3)].p[(x + k) & 7] = c;
+	}
+}
+#endif
+
 static void draw_title(int i, int inv)
 {
 	int x = mtitle_x[i], w = mtitle_w[i];
 
+#ifdef NATIVE		/* (the NeXT's: purple) */
+	if (i == 0) {
+		fill_c(x, 1, x + w, MBH - 1, inv ? C_PURPLE : C_WHITE);
+		blit_c(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? C_WHITE : C_PURPLE);
+		return;
+	}
+#endif
 	fill(x, 1, x + w, MBH - 1, inv ? BLACK : WHITE);
 	if (i == 0)
 		blit(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? P_CLR : P_SET);
@@ -2968,12 +3236,18 @@ static struct rect rep_pend;
 #else
 #define BATCH_ROWS	128
 #endif
-static u8 *band_buf;		/* BATCH_ROWS of the screen's */
+static pixb *band_buf;		/* BATCH_ROWS of the screen's */
+#ifdef NATIVE
+#define NO_BANDS	1	/* (none: the screen's picture is put on the screen
+				 * only as nx_present does, all of a change at once) */
+#else
+#define NO_BANDS	0
+#endif
 static int banding;
 static struct rect rep_after;
 
 static void repaint_draw(struct rect r);
-static void band_put(const u8 *band, struct rect r);
+static void band_put(const pixb *band, struct rect r);
 
 static void repaint(struct rect r)
 {
@@ -2987,8 +3261,8 @@ static void repaint(struct rect r)
 				      max(rep_after.x1, r.x1), max(rep_after.y1, r.y1));
 		return;
 	}
-	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE ||
-	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE)))) {
+	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE || NO_BANDS ||
+	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE * sizeof(pixb))))) {
 		repaint_draw(r);
 		return;
 	}
@@ -3003,7 +3277,7 @@ static void repaint(struct rect r)
 				 * none, the desktop alone drawn with no windows to keep:
 				 * all of it drawn) */
 			memcpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
-			       bx1 - bx0);
+			       (bx1 - bx0) * sizeof(pixb));
 		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
 		banding = 1;
 		repaint_draw(s);
@@ -3023,7 +3297,7 @@ static void repaint(struct rect r)
  * pixels in r only. The picture's rows are pstride bytes, its first the
  * screen's row py, its first byte the screen's byte pbx.
  */
-static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
+static void pic_put(const pixb *pic, int pstride, int pbx, int py, struct rect r)
 {
 	int y, bx0 = r.x0 >> 3, bx1 = (r.x1 + 7) >> 3;
 	u8 m0 = 0xff >> (r.x0 & 7), m1 = r.x1 & 7 ? (u8)(0xff << (8 - (r.x1 & 7))) : 0xff;
@@ -3033,20 +3307,35 @@ static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
 	if (bx1 - bx0 == 1)
 		m0 &= m1;
 	for (y = r.y0; y < r.y1; y++) {
-		u8 *d = scr_fb + y * STRIDE;
-		const u8 *b = pic + (y - py) * pstride - pbx;
+		pixb *d = scr_fb + y * STRIDE;
+		const pixb *b = pic + (y - py) * pstride - pbx;
 
+#ifdef NATIVE		/* (the edge bytes: their pixels in r, as copies) */
+		int i;
+
+		for (i = 0; i < 8; i++)
+			if (m0 & (0x80 >> i))
+				d[bx0].p[i] = b[bx0].p[i];
+		if (bx1 - bx0 > 1) {
+			if (bx1 - bx0 > 2)
+				memcpy(d + bx0 + 1, b + bx0 + 1, (bx1 - bx0 - 2) * sizeof(pixb));
+			for (i = 0; i < 8; i++)
+				if (m1 & (0x80 >> i))
+					d[bx1 - 1].p[i] = b[bx1 - 1].p[i];
+		}
+#else
 		d[bx0] = (d[bx0] & ~m0) | (b[bx0] & m0);
 		if (bx1 - bx0 > 1) {
 			if (bx1 - bx0 > 2)
 				memcpy(d + bx0 + 1, b + bx0 + 1, bx1 - bx0 - 2);
 			d[bx1 - 1] = (d[bx1 - 1] & ~m1) | (b[bx1 - 1] & m1);
 		}
+#endif
 	}
 }
 
 /* rows r.y0.. of a band (laid out as the screen's, from its row r.y0) */
-static void band_put(const u8 *band, struct rect r)
+static void band_put(const pixb *band, struct rect r)
 {
 #ifdef NEXT	/* (the pointer, shown meanwhile, off what's put there first: else
 		 * its save is of what was, and taken off later puts that back) */
@@ -3441,10 +3730,10 @@ static void move_window(struct win *w, int x, int y)
 	b1 = (was.x1 + 7) >> 3;
 	if (dy > 0) {
 		for (row = min(was.y1, SH - dy) - 1; row >= was.y0; row--)
-			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
+			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, (b1 - b0) * sizeof(pixb));
 	} else
 		for (row = was.y0; row < was.y1; row++)
-			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, b1 - b0);
+			memmove(fb + (row + dy) * STRIDE + b0 + dx / 8, fb + row * STRIDE + b0, (b1 - b0) * sizeof(pixb));
 	repaint_minus(was, now);
 	/* (the bytes either side: what was beside it came too) */
 	repaint(R(now.x0 & ~7, now.y0, now.x0, now.y1));
@@ -3649,6 +3938,27 @@ static void outline(int x, int y, int w, int h)
 
 	if (w <= 0 || h <= 0)
 		return;
+#ifdef NATIVE
+	/* (a solid line, the colors under it inverted; its four sides alone
+	 * changed -- not all inside it, for the screen to look at again) */
+	scr_touch(R(x, y, x + w, y + h));
+	clip = R(0, 0, SW, SH);
+	nx_xor = 0x8880;	/* (each color's top bit: gray to near black, white
+				 * to gray -- seen on both; the whole of C_XOR
+				 * made the desktop's gray another such gray) */
+	fill(x, y, x + w, y + 1, INVERT);
+	if (h > 1)
+		fill(x, y2, x + w, y2 + 1, INVERT);
+	fill(x, y + 1, x + 1, y2, INVERT);
+	if (w > 1)
+		fill(x2, y + 1, x2 + 1, y2, INVERT);
+	nx_dirty(R(x, y, x + w, y + 1));
+	nx_dirty(R(x, y2, x + w, y2 + 1));
+	nx_dirty(R(x, y, x + 1, y2 + 1));
+	nx_dirty(R(x2, y, x2 + 1, y2 + 1));
+	nx_xor = C_XOR;
+	clip = old;
+#else
 	ptr_hide_r(R(x, y, x + w, y + h));
 	clip = R(0, 0, SW, SH);
 	for (yy = max(y, 0); yy <= y2 && yy < SH; yy++) {
@@ -3668,6 +3978,7 @@ static void outline(int x, int y, int w, int h)
 		}
 	}
 	clip = old;
+#endif
 }
 
 /* ---- the Wait box (the Lisa's): a black triangle, point down ---- */
@@ -4217,17 +4528,17 @@ static int term_shift(struct win *w, int k)
 {
 	struct term *t = w->data;
 	int bytes = (t->cols * FW + 7) / 8, n = t->rows - abs(k), y;
-	u8 *base = fb + (w->x >> 3);
+	pixb *base = fb + (w->x >> 3);
 
 	if (quiet() || !w_clear(w) || n <= 0 || t->rows * FH > w->h || nt_glass)
 		return 0;		/* (seen through: drawn again, the desktop stays) */
 	ptr_hide_r(w_content(w));
 	if (k > 0)
 		for (y = w->y + t->rows * FH - 1; y >= w->y + k * FH; y--)
-			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes);
+			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes * sizeof(pixb));
 	else
 		for (y = w->y; y < w->y + n * FH; y++)
-			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes);
+			memcpy(base + y * STRIDE, base + (y - k * FH) * STRIDE, bytes * sizeof(pixb));
 	/* (a byte cut by the scroll bar's edge: it, again) */
 	if (t->cols * FW + 8 > w->w - TSBW)
 		t->thumb_drawn = -2;
@@ -4394,7 +4705,7 @@ static void snd_set_vol(int v)
 #define VP_CX	(VP_X + VP_W / 2)
 #define VP_KY(v)	(VP_Y + 14 + (7 - (v)) * 10)	/* (the knob's middle, at v) */
 
-static u8 *vol_under;
+static pixb *vol_under;
 static int vol_bx, vol_bw;
 static int vol_down, vol_drag, vol_sticky, vol_moved;
 static struct win *st_win;
@@ -4420,7 +4731,7 @@ static void vol_icon_now(void)
 static void vol_draw(void)
 {
 	struct rect r = vol_rect(), old = clip;
-	u8 *buf = malloc((r.y1 - r.y0) * STRIDE);
+	pixb *buf = malloc((r.y1 - r.y0) * STRIDE * sizeof(pixb));
 	int ky = VP_KY(snd_vol);
 
 	if (!buf)
@@ -4453,10 +4764,10 @@ static void vol_show(void)
 	ptr_hide_r(r);
 	vol_bx = r.x0 >> 3;
 	vol_bw = ((r.x1 + 7) >> 3) - vol_bx;
-	vol_under = malloc(vol_bw * (r.y1 - r.y0));
+	vol_under = malloc(sizeof(pixb) * vol_bw * (r.y1 - r.y0));
 	if (vol_under)
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(vol_under + (y - r.y0) * vol_bw, fb + y * STRIDE + vol_bx, vol_bw);
+			memcpy(vol_under + (y - r.y0) * vol_bw, fb + y * STRIDE + vol_bx, vol_bw * sizeof(pixb));
 	vol_open = 1;
 	vol_down = 1;
 	vol_drag = vol_sticky = vol_moved = 0;
@@ -4473,7 +4784,7 @@ static void vol_hide(void)
 	vol_open = vol_down = vol_drag = 0;
 	if (vol_under) {
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(fb + y * STRIDE + vol_bx, vol_under + (y - r.y0) * vol_bw, vol_bw);
+			memcpy(fb + y * STRIDE + vol_bx, vol_under + (y - r.y0) * vol_bw, vol_bw * sizeof(pixb));
 		free(vol_under);
 		vol_under = NULL;
 	} else
@@ -11883,14 +12194,14 @@ static void ne_refresh(void)
 			if (k > 0) {
 				for (y = y0 + (E->rows - m) * FH - 1; y >= y0; y--)
 					memcpy(fb + (y + m * FH) * STRIDE + (EW->x >> 3),
-					       fb + y * STRIDE + (EW->x >> 3), bytes);
+					       fb + y * STRIDE + (EW->x >> 3), bytes * sizeof(pixb));
 				memmove(&E->shown[m], &E->shown[0], (E->rows - m) * sizeof(E->shown[0]));
 				for (r = 0; r < m; r++)
 					E->shown[r].valid = 0;
 			} else {
 				for (y = y0; y < y0 + (E->rows - m) * FH; y++)
 					memcpy(fb + y * STRIDE + (EW->x >> 3),
-					       fb + (y + m * FH) * STRIDE + (EW->x >> 3), bytes);
+					       fb + (y + m * FH) * STRIDE + (EW->x >> 3), bytes * sizeof(pixb));
 				memmove(&E->shown[0], &E->shown[m], (E->rows - m) * sizeof(E->shown[0]));
 				for (r = E->rows - m; r < E->rows; r++)
 					E->shown[r].valid = 0;
@@ -17184,7 +17495,7 @@ struct appc {
 struct awin {
 	struct appc *c;
 	int id, pstride, down, lx, ly;
-	u8 *pic;			/* NULL: drawn on the screen (NUG_REDRAWS) */
+	pixb *pic;			/* NULL: drawn on the screen (NUG_REDRAWS) */
 	struct rect dirty;		/* changed: to be shown */
 	struct rect expose;		/* NUG_REDRAWS: to be drawn again by the app */
 	int sized;			/* (just resized: it draws it all anyway) */
@@ -17324,16 +17635,16 @@ static void aw_draw(struct win *w, struct rect r)
 	{
 		/* (a row's middle copied whole, not a byte at a time: an app's
 		 * window scrolled, the most of the desktop's time) */
-		const u8 *s = a->pic + (r.y0 - w->y) * a->pstride;
-		u8 *d = fb + r.y0 * STRIDE + (w->x >> 3);
+		const pixb *s = a->pic + (r.y0 - w->y) * a->pstride;
+		pixb *d = fb + r.y0 * STRIDE + (w->x >> 3);
 
 		(void)b;
 		for (y = r.y0; y < r.y1; y++, s += a->pstride, d += STRIDE) {
-			d[b0] = (d[b0] & ~m0) | (s[b0] & m0);
+			b_cpy(&d[b0], &s[b0], m0);
 			if (b0 != b1) {
 				if (b1 - b0 > 1)
-					memcpy(d + b0 + 1, s + b0 + 1, b1 - b0 - 1);
-				d[b1] = (d[b1] & ~m1) | (s[b1] & m1);
+					memcpy(d + b0 + 1, s + b0 + 1, (b1 - b0 - 1) * sizeof(pixb));
+				b_cpy(&d[b1], &s[b1], m1);
 			}
 		}
 	}
@@ -17345,7 +17656,11 @@ static int aw_pic(struct win *w)
 
 	free(a->pic);
 	a->pstride = (w->w + 7) >> 3;
-	a->pic = calloc(1, a->pstride * w->h);	/* (white) */
+	a->pic = calloc(1, a->pstride * w->h * sizeof(pixb));	/* (white) */
+#ifdef NATIVE
+	if (a->pic)
+		b_white(a->pic, (long)a->pstride * w->h);
+#endif
 	return a->pic ? 0 : -1;
 }
 
@@ -18560,10 +18875,10 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 		bx1 = (s.x1 + 7) >> 3;
 		if (dy <= 0)
 			for (y = s.y0; y < s.y1; y++)
-				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, bx1 - bx0);
+				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, (bx1 - bx0) * sizeof(pixb));
 		else
 			for (y = s.y1 - 1; y >= s.y0; y--)
-				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, bx1 - bx0);
+				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, (bx1 - bx0) * sizeof(pixb));
 		break;
 	}
 	}
@@ -18636,7 +18951,7 @@ static struct win *drawing_for;		/* (its own commands: its lease kept) */
 static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 {
 	struct awin *a = w->data;
-	u8 *ofb = fb;
+	pixb *ofb = fb;
 	int ost = stride, osw = surf_w;
 	struct rect oc = clip, ch, part[16];
 	int n, i;
@@ -18862,7 +19177,7 @@ static struct win *cap_win;		/* the window whose app reads the mouse */
  * it shows when it's given back is all up to date, put back at once -- no
  * pointer, no other app drawing on the screen itself, the mouse not read.
  */
-static u8 *full_real, *full_shadow;
+static pixb *full_real, *full_shadow;
 static int fb_fd = -1;			/* (/dev/fb0: the screen shown, the main one) */
 static int cap_drain;			/* (the reports left meanwhile: to drop) */
 
@@ -18926,7 +19241,7 @@ static void full_off(void)
 	if (fb_fd >= 0)
 		ioctl(fb_fd, _IOW('F', 0x90, int), 0);	/* (MACPLUSFB_PAGE: the main one) */
 #endif
-	memcpy(full_real, full_shadow, STRIDE * SH);
+	memcpy(full_real, full_shadow, STRIDE * SH * sizeof(pixb));
 	fb = scr_fb = full_real;
 	free(full_shadow);
 	full_shadow = NULL;
@@ -18955,7 +19270,7 @@ static void full_msg(struct appc *c, int on)
 	/* (the NeXT: no full screen yet -- the game plays in its window) */
 	if (1) {
 #else
-	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH))) {
+	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH * sizeof(pixb)))) {
 #endif
 		app_send(c, NE_FULL, 0, f, 1, NULL, 0);	/* (not now) */
 		return;
@@ -18974,7 +19289,7 @@ static void full_msg(struct appc *c, int on)
 	if (c == launch_app)		/* (full screen, no window first: it's open) */
 		launch_wait_done();
 #endif
-	memcpy(full_shadow, scr_fb, STRIDE * SH);
+	memcpy(full_shadow, scr_fb, STRIDE * SH * sizeof(pixb));
 	full_real = scr_fb;
 	fb = scr_fb = full_shadow;
 	full_c = c;
@@ -19090,8 +19405,8 @@ again:
 	}
 	c->n += n;
 	bb = R(0, 0, 0, 0);
-	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE &&
-	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE))))
+	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE && !NO_BANDS &&
+	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE * sizeof(pixb)))))
 		bb = batch_rows(c, 0);
 	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
@@ -19099,7 +19414,7 @@ again:
 		ptr_hide_r(bb);
 		for (y = bb.y0; y < bb.y1; y++)	/* (its columns only) */
 			memcpy(band_buf + (y - bb.y0) * STRIDE + bx0, scr_fb + y * STRIDE + bx0,
-			       bx1 - bx0);
+			       (bx1 - bx0) * sizeof(pixb));
 		fb = band_buf - bb.y0 * STRIDE;
 		banding = 1;
 	}
@@ -19874,7 +20189,7 @@ static void draw_mitem(int i, int hot)
  * desktop's data past the 32 KB a process may have beside a shell) */
 static struct mitem *subitems;
 static int sub_n, sub_x, sub_y, sub_w, sub_h, sub_hot = -1, sub_open, sub_of = -1;
-static u8 *sub_under;
+static pixb *sub_under;
 static int sub_bx, sub_bw;
 
 static struct rect sub_rect(void) { return R(sub_x, sub_y, sub_x + sub_w, sub_y + sub_h); }
@@ -19899,7 +20214,7 @@ static void close_sub(void)
 	ptr_hide_r(b);
 	if (sub_under) {
 		for (y = b.y0; y < b.y1 && y < SH; y++)
-			memcpy(fb + y * STRIDE + sub_bx, sub_under + (y - b.y0) * sub_bw, sub_bw);
+			memcpy(fb + y * STRIDE + sub_bx, sub_under + (y - b.y0) * sub_bw, sub_bw * sizeof(pixb));
 		free(sub_under);
 		sub_under = NULL;
 	} else {
@@ -19960,10 +20275,10 @@ static void open_sub(int item)
 	ptr_hide_r(b);
 	sub_bx = b.x0 >> 3;
 	sub_bw = ((b.x1 + 7) >> 3) - sub_bx;
-	sub_under = malloc(sub_bw * (b.y1 - b.y0));
+	sub_under = malloc(sizeof(pixb) * sub_bw * (b.y1 - b.y0));
 	if (sub_under)
 		for (y = b.y0; y < b.y1; y++)
-			memcpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw);
+			memcpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw * sizeof(pixb));
 	clip = R(0, 0, SW, SH);
 	fill(sub_x, sub_y, sub_x + sub_w, sub_y + sub_h, WHITE);
 	rect(sub_x, sub_y, sub_w - 2, sub_h - 2, BLACK);
@@ -20005,7 +20320,7 @@ static int in_sub(int x, int y) { return 0; }
 static struct menu_pic {
 	unsigned sig;
 	struct rect r;
-	u8 *rows;			/* r's bytes only: rows of bw, from byte bx */
+	pixb *rows;			/* r's bytes only: rows of bw, from byte bx */
 	int bx, bw;
 } menu_pics[MENU_PICS];
 
@@ -20060,7 +20375,7 @@ static void draw_menu_to(int pre)
 	struct menu_pic *mp = NULL;
 	unsigned sig;
 	int i, h = r.y1 - r.y0;
-	u8 *buf;
+	pixb *buf;
 
 	clip = R(0, 0, SW, SH);
 	if (fb != scr_fb || stride != STRIDE || r_empty(r)) {
@@ -20082,7 +20397,7 @@ static void draw_menu_to(int pre)
 	mp = &menu_pics[i];
 	free(mp->rows);
 	mp->rows = NULL;
-	buf = malloc(h * STRIDE);	/* (drawn as the screen's rows, kept as its bytes) */
+	buf = malloc(h * STRIDE * sizeof(pixb));	/* (drawn as the screen's rows, kept as its bytes) */
 	if (!buf) {
 		if (!pre)
 			draw_menu_now();
@@ -20094,10 +20409,10 @@ static void draw_menu_to(int pre)
 	fb = scr_fb;
 	mp->bx = r.x0 >> 3;
 	mp->bw = ((r.x1 + 7) >> 3) - mp->bx;
-	mp->rows = malloc(h * mp->bw);
+	mp->rows = malloc(h * mp->bw * sizeof(pixb));
 	if (mp->rows)
 		for (i = 0; i < h; i++)
-			memcpy(mp->rows + i * mp->bw, buf + i * STRIDE + mp->bx, mp->bw);
+			memcpy(mp->rows + i * mp->bw, buf + i * STRIDE + mp->bx, mp->bw * sizeof(pixb));
 	mp->sig = sig;
 	mp->r = r;
 	if (!pre) {
@@ -20160,7 +20475,7 @@ static void close_menu(void)
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	if (menu_under) {			/* put back what was under it */
 		for (y = b.y0; y < b.y1 && y < SH; y++)
-			memcpy(fb + y * STRIDE + under_bx, menu_under + (y - b.y0) * under_bw, under_bw);
+			memcpy(fb + y * STRIDE + under_bx, menu_under + (y - b.y0) * under_bw, under_bw * sizeof(pixb));
 		free(menu_under);
 		menu_under = NULL;
 	}
@@ -20224,10 +20539,10 @@ static void open_menu_at(struct win *owner, int which)
 	/* what's under it kept (none: it's drawn again when it closes) */
 	under_bx = b.x0 >> 3;
 	under_bw = ((b.x1 + 7) >> 3) - under_bx;
-	menu_under = malloc(under_bw * (b.y1 - b.y0));
+	menu_under = malloc(sizeof(pixb) * under_bw * (b.y1 - b.y0));
 	if (menu_under)
 		for (y = b.y0; y < b.y1; y++)
-			memcpy(menu_under + (y - b.y0) * under_bw, fb + y * STRIDE + under_bx, under_bw);
+			memcpy(menu_under + (y - b.y0) * under_bw, fb + y * STRIDE + under_bx, under_bw * sizeof(pixb));
 	else
 		under_bw = 0;
 	clip = R(0, 0, SW, SH);
@@ -21323,176 +21638,116 @@ static void keep_in(int on)
 
 #ifdef NEXT
 /*
- * The NeXT's screen, from the picture of it we draw on (scr_fb, 1 bit a
- * pixel), in nx_dirt: each byte of it as 8 pixels -- the Color's 16 bits
- * each (red, green, blue, alpha: 4 bits each), the gray NeXTstation's 2
- * bits each (0 white, 3 black).
- *
- * What the 1-bit picture can only dither, shown as it's meant: the
- * desktop's and the gray fills' 50% checkerboard a solid gray. A pixel's
- * in it when its four neighbors are the other color, its four diagonals
- * its own, and the pixels two away, across and down, its own too (text's
- * dots and an x's middle aren't). The ink: black, but the triangle's box
- * in the menu bar purple.
- *
- * What's been put there (nx_shown: its ink, nx_gshown: its gray, a bit a
- * pixel each), so only what's changed is written. A changed pixel can
- * change how its neighbors look: what's looked at is nx_dirt and 2 pixels
- * round it.
+ * The NeXT's screen, from the picture of it we draw on (scr_fb: its own
+ * pixels, 16 bits each -- NATIVE): the rectangles that changed copied
+ * there (the Color's: as they are; the gray NeXTstation's 2 bits a pixel,
+ * each made its gray), then the pointer laid over it -- never in the
+ * picture, so nothing drawn takes it off or puts it back, and no arrow is
+ * left behind in a window's picture. Where it was, the picture again.
  */
-#define NX_WHITE	0xFFFF
-#define NX_BLACK	0x000F
-#define NX_PURPLE	0x72DF
-#define NX_GRAY		0x889F		/* (a little blue) */
-#define NX_GRAY2	2		/* (the NeXTstation's dark gray) */
-
-static u8 *nx_scr, *nx_shown, *nx_gshown;
+static u8 *nx_scr;
 static int nx_line;
+static u8 nx_g2[4096];			/* (the gray's: a pixel's 2 bits, by its color) */
+static struct rect nx_pr;		/* (where the pointer's shown: empty, nowhere) */
+static const struct pshape *nx_ps;
 
-static u16 nx_ink(int x, int y)
+static void nx_copy(struct rect r)
 {
-	if (y >= 1 && y < MBH - 1 && x >= mtitle_x[0] && x < mtitle_x[0] + mtitle_w[0])
-		return NX_PURPLE;
-	return NX_BLACK;
+	int y, x;
+
+	if (nx_color) {
+		r.x0 &= ~1;			/* (longs) */
+		r.x1 = (r.x1 + 1) & ~1;
+		for (y = r.y0; y < r.y1; y++)
+			memcpy(nx_scr + y * nx_line + r.x0 * 2, scr_fb[y * STRIDE].p + r.x0,
+			       (r.x1 - r.x0) * 2);
+		return;
+	}
+	for (y = r.y0; y < r.y1; y++) {		/* (8 pixels a word) */
+		const pixb *s = scr_fb + y * STRIDE;
+		u16 *d = (u16 *)(nx_scr + y * nx_line);
+
+		for (x = r.x0 >> 3; x < (r.x1 + 7) >> 3; x++) {
+			const u16 *p = s[x].p;
+			int i;
+			u16 w = 0;
+
+			for (i = 0; i < 8; i++)
+				w = w << 2 | nx_g2[p[i] >> 4];
+			d[x] = w;
+		}
+	}
 }
 
-/* 16 pixels of row y from byte b - 1 on (0 off the screen) */
-static unsigned int nx_row16(int y, int b)
+/* the pointer at r (its shape ps), over what's on the screen there */
+static void nx_ptr(struct rect r, const struct pshape *ps)
 {
-	const u8 *r = scr_fb + y * STRIDE;
+	int y, x;
 
-	if (y < 0 || y >= SH)
-		return 0x10000;			/* (nothing matches it) */
-	return (b > 0 ? r[b - 1] : 0) << 16 | r[b] << 8 | (b + 1 < STRIDE ? r[b + 1] : 0);
-}
+	for (y = max(r.y0, 0); y < min(r.y1, SH); y++) {
+		u16 m = ps->mask[y - r.y0], ink = ps->ink[y - r.y0];
 
-/* byte b of row y's pixels in the checkerboard */
-static u8 nx_gray(int y, int b)
-{
-	unsigned int c = nx_row16(y, b), u = nx_row16(y - 1, b), d = nx_row16(y + 1, b);
-	unsigned int u2 = nx_row16(y - 2, b), d2 = nx_row16(y + 2, b), m;
+		for (x = max(r.x0, 0); x < min(r.x1, SW); x++) {
+			u16 bit = 0x8000 >> (x - r.x0);
+			u16 c;
 
-	m = (c ^ c >> 1) & (c ^ c << 1) & (c ^ u) & (c ^ d)	/* neighbors other */
-	    & ~(c ^ u >> 1) & ~(c ^ u << 1) & ~(c ^ d >> 1) & ~(c ^ d << 1)	/* diagonals the same */
-	    & ~(c ^ c >> 2) & ~(c ^ c << 2) & ~(c ^ u2) & ~(c ^ d2);	/* two away the same */
-	return m >> 8;
-}
+			if (!(m & bit))
+				continue;
+			c = ink & bit ? C_BLACK : C_WHITE;
+			if (nx_color)
+				*(u16 *)(nx_scr + y * nx_line + x * 2) = c;
+			else {
+				u8 *d = nx_scr + y * nx_line + (x >> 2);
+				int sh = 6 - 2 * (x & 3);
 
-/*
- * (The real NeXT -- a 25 MHz 68040 -- showed the first version's cost:
- * every byte of nx_dirt looked at for gray, changed or not, and written a
- * pixel at a time. Now: only the bytes that changed, and those two rows
- * and a byte round them (all that can look different); a plain byte --
- * white, black, or deep in the checkerboard -- told at once, the full look
- * only at edges; the Color's pixels written two at a time, from a table.)
- */
-static int nx_lo[SH], nx_hi[SH];	/* (each row's changed bytes, -1: none) */
-static u32 nx_pairs[256][4];		/* (a byte: white and black, 8 pixels as 4 longs) */
-static int nx_pairs_made;
-static int nx_all = 1;			/* (the first: all of it, whatever's there) */
-
-static u8 nx_gray_fast(int y, int b, u8 v)
-{
-	const u8 *r = scr_fb + y * STRIDE;
-	u8 n = ~v;
-
-	if (v == 0 || v == 0xFF)		/* (solid: no pixel's neighbors differ) */
-		return 0;
-	if ((v == 0x55 || v == 0xAA) && y >= 2 && y < SH - 2 && b >= 1 && b < STRIDE - 1 &&
-	    r[b - 1] == v && r[b + 1] == v &&
-	    r[b - STRIDE - 1] == n && r[b - STRIDE] == n && r[b - STRIDE + 1] == n &&
-	    r[b + STRIDE - 1] == n && r[b + STRIDE] == n && r[b + STRIDE + 1] == n &&
-	    r[b - 2 * STRIDE] == v && r[b + 2 * STRIDE] == v)
-		return 0xFF;			/* (inside the checkerboard) */
-	return nx_gray(y, b);
+				*d = (*d & ~(3 << sh)) | nx_g2[c >> 4] << sh;
+			}
+		}
+	}
 }
 
 static void nx_present(void)
 {
-	int y, b, b0, b1, y0, y1, i, k;
+	struct rect pr = R(0, 0, 0, 0);
+	int i, over = 0;
 
-	if (!nx_scr || r_empty(nx_dirt))
+	if (!nx_scr)
 		return;
-	if (nx_all)
-		nx_dirt = R(0, 0, SW, SH);
-	if (!nx_pairs_made) {
-		for (k = 0; k < 256; k++)
-			for (i = 0; i < 4; i++)
-				nx_pairs[k][i] = (u32)(k & (0x80 >> 2 * i) ? NX_BLACK : NX_WHITE) << 16 |
-						 (k & (0x40 >> 2 * i) ? NX_BLACK : NX_WHITE);
-		nx_pairs_made = 1;
+	if (nx_all) {
+		nnxd = 1;
+		nxd[0] = R(0, 0, SW, SH);
+		nx_all = 0;
 	}
-	b0 = max(0, (nx_dirt.x0 - 2) >> 3);
-	b1 = min(STRIDE, (nx_dirt.x1 + 9) >> 3);
-	y0 = max(0, nx_dirt.y0 - 2);
-	y1 = min(SH, nx_dirt.y1 + 2);
-	/* (what changed, row by row, before any of it's taken as shown) */
-	for (y = y0; y < y1; y++) {
-		const u8 *sp = scr_fb + y * STRIDE, *op = nx_shown + y * STRIDE;
-		int lo = -1, hi = -1;
-
-		for (b = b0; b < b1; b++)
-			if (nx_all || sp[b] != op[b]) {
-				if (lo < 0)
-					lo = b;
-				hi = b;
-			}
-		nx_lo[y] = lo;
-		nx_hi[y] = hi;
+	if (ptr_on)
+		pr = R(mx - pshape->hx, my - pshape->hy, mx - pshape->hx + 16, my - pshape->hy + 16);
+	if (!r_eq(pr, nx_pr) || pshape != nx_ps) {	/* (moved: where it was, the picture) */
+		nx_dirty(nx_pr);
+		nx_dirty(pr);
 	}
-	for (y = y0; y < y1; y++) {
-		const u8 *sp = scr_fb + y * STRIDE;
-		u8 *op = nx_shown + y * STRIDE, *gp = nx_gshown + y * STRIDE;
-		int lo = STRIDE, hi = -1;
-
-		for (k = max(y0, y - 2); k < min(y1, y + 3); k++)	/* (its neighbors' changes) */
-			if (nx_lo[k] >= 0) {
-				lo = min(lo, nx_lo[k] - 1);
-				hi = max(hi, nx_hi[k] + 1);
-			}
-		lo = max(lo, 0);
-		hi = min(hi, STRIDE - 1);
-		for (b = lo; b <= hi; b++) {
-			u8 v = sp[b], g = nx_gray_fast(y, b, v);
-
-			if (!nx_all && v == op[b] && g == gp[b])
-				continue;
-			op[b] = v;
-			gp[b] = g;
-			if (nx_color) {
-				u32 *d = (u32 *)(nx_scr + y * nx_line + b * 16);
-
-				if (!g && (y >= MBH - 1 || b * 8 + 8 <= mtitle_x[0] ||
-					   b * 8 >= mtitle_x[0] + mtitle_w[0])) {
-					const u32 *t = nx_pairs[v];	/* (black and white) */
-
-					d[0] = t[0], d[1] = t[1], d[2] = t[2], d[3] = t[3];
-				} else if (g == 0xFF) {
-					u32 gg = (u32)NX_GRAY << 16 | NX_GRAY;
-
-					d[0] = d[1] = d[2] = d[3] = gg;
-				} else
-					for (i = 0; i < 4; i++) {
-						u8 m = 0x80 >> 2 * i, m2 = m >> 1;
-						u16 p0 = g & m ? NX_GRAY : v & m ? nx_ink(b * 8 + 2 * i, y) : NX_WHITE;
-						u16 p1 = g & m2 ? NX_GRAY : v & m2 ? nx_ink(b * 8 + 2 * i + 1, y) : NX_WHITE;
-
-						d[i] = (u32)p0 << 16 | p1;
-					}
-			} else {
-				u16 w = 0;
-
-				for (i = 0; i < 8; i++) {
-					u8 m = 0x80 >> i;
-
-					w |= (g & m ? NX_GRAY2 : v & m ? 3 : 0) << (14 - 2 * i);
-				}
-				*(u16 *)(nx_scr + y * nx_line + b * 2) = w;
-			}
-		}
+	if (!nnxd)
+		return;
+	for (i = 0; i < nnxd; i++) {
+		nx_copy(nxd[i]);
+		if (!r_empty(r_and(nxd[i], pr)))
+			over = 1;
 	}
-	nx_dirt = R(SW, SH, 0, 0);
-	nx_all = 0;
+	nnxd = 0;
+	if (over)
+		nx_ptr(pr, pshape);
+	nx_pr = pr;
+	nx_ps = pshape;
+}
+
+static void nx_init(void)
+{
+	int c;
+
+	b_tables();
+	for (c = 0; c < 4096; c++) {		/* (the gray: by its brightness) */
+		int r = c >> 8, g = (c >> 4) & 15, b = c & 15, l = (r * 5 + g * 9 + b * 2) / 16;
+
+		nx_g2[c] = l >= 13 ? 0 : l >= 8 ? 1 : l >= 3 ? 2 : 3;
+	}
 }
 #endif
 
@@ -21557,17 +21812,16 @@ int main(int argc, char **argv)
 		struct fb_var_screeninfo var;
 
 		ioctl(fbfd, FBIOGET_VSCREENINFO, &var);
-		nx_scr = fb;
+		nx_scr = (u8 *)fb;
 		nx_line = fix.line_length;
 		nx_color = var.bits_per_pixel == 16;
-		fb = scr_fb = calloc(SH, STRIDE);	/* (the picture we draw on) */
-		nx_shown = malloc(SH * STRIDE);
-		nx_gshown = calloc(SH, STRIDE);
-		if (!fb || !nx_shown || !nx_gshown) {
+		nx_init();
+		fb = scr_fb = malloc(SH * STRIDE * sizeof(pixb));	/* (the picture we draw on) */
+		if (!fb) {
 			say("nugdesk: no memory\n");
 			return 1;
 		}
-		memset(nx_shown, 0xFF, SH * STRIDE);	/* (all of it to put there) */
+		b_white(fb, (long)SH * STRIDE);
 	}
 #endif
 	icons = calloc(I_COUNT, sizeof(*icons));
