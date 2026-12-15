@@ -100,6 +100,15 @@ typedef unsigned short GR_BITMAP;
 #if defined(NEXT) || defined(SE30)
 #define MMUMAC	1
 #endif
+#ifdef SE30
+/* (the SE/30's disk Nugget HD, as the Plus's hard disk: /hd on its ext2
+ * root, its Applications and Games -- the desktop's first disk, changed as
+ * the RAM disk is, its files deleted for good) */
+#define UNIXHD	1
+#define HD0(v)	((v) == 0)
+#else
+#define HD0(v)	0
+#endif
 #ifdef MACPLUS
 #ifndef SINGLE
 #define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
@@ -1093,6 +1102,27 @@ static const u8 *rom_font(void)
 
 	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
 		return NULL;
+	if (rd16(r + 8) >= 0x0300) {
+		/*
+		 * The 32-bit clean ROMs' (the IIci's and IIsi's, 0x067C -- and
+		 * so BMOW's SE/30 ROM, made from them): not a resource map but
+		 * a list -- at m the first entry's offset; each entry its
+		 * machines (8 bytes), the next's offset, its data's, its type
+		 * and ID. Chicago 12: FONT 12, as in the older ROMs' map.
+		 */
+		unsigned long o = rd32(r + m);
+
+		for (i = 0; i < 4096 && o >= 0x100 && o + 24 <= ROM_SIZE; i++) {
+			e = r + o;
+			if (!memcmp(e + 16, "FONT", 4) && rd16(e + 20) == 12) {
+				unsigned long d = rd32(e + 12);
+
+				return d + 26 < ROM_SIZE ? r + d : NULL;
+			}
+			o = rd32(e + 8);
+		}
+		return NULL;
+	}
 	map = r + m + 4;
 	tl = map + rd16(map + 24);		/* the type list */
 	if (tl < r || tl + 2 > r + ROM_SIZE)
@@ -1787,7 +1817,7 @@ static int under_x, under_y;	/* (under_x: its byte's, by 8) */
 static int under_px;			/* (its x, to the pixel, as drawn) */
 
 static void scr_touch(struct rect r);	/* (a leased window's: taken back first) */
-#ifndef MACPLUS
+#if !defined(MACPLUS) || defined(SE30)	/* (the SE/30 too: no kernel pointer) */
 static int ptr_leased(void);		/* (the pointer over a leased window: not drawn) */
 static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
 static int lease_in(struct rect r);	/* (a leased window there at all) */
@@ -1919,7 +1949,7 @@ static void ptr_show(void)
 		return;
 	}
 #endif
-#ifndef MACPLUS
+#if !defined(MACPLUS) || defined(SE30)
 	if (ptr_leased()) {		/* (over a window that draws itself: hidden) */
 		ptr_hide_r0(R(0, 0, SW, SH));
 		return;
@@ -1939,7 +1969,7 @@ static void ptr_show(void)
 		int old = ptr_on, ox = under_x, oy = under_y;
 		int top = old && oy < y ? oy : y, bot = (old && oy > y ? oy : y) + 16;
 		u8 nu[16][3], nm[16][3];
-#ifndef MACPLUS
+#if !defined(MACPLUS) || defined(SE30)
 		/* (a leased window by it at all: else no window looked for at
 		 * each of its 48 bytes -- most of what drawing it cost) */
 		int near = lease_in(R(x - 8, top, x + 32, bot));
@@ -1973,7 +2003,7 @@ static void ptr_show(void)
 
 					if (bx < 0 || bx >= STRIDE)
 						continue;
-#ifndef MACPLUS
+#if !defined(MACPLUS) || defined(SE30)
 					if (near)
 						bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
 #endif
@@ -2551,7 +2581,11 @@ static const struct { const char *name, *path; u8 icon, state; } dicon0[5] = {
 #else
 } dicons[NDICONS] = {
 #endif
+#ifdef UNIXHD
+	{ "Nugget HD", "/hd", I_HD, VS_UNIX },
+#else
 	{ "Nugget", "/", I_HD, VS_UNIX },
+#endif
 	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
@@ -8330,9 +8364,17 @@ static void loc_of(int vol, const char *path, char *out)
 		strcpy(out, path);
 }
 
+#ifdef UNIXHD
+/* (Nugget HD's folders the desktop needs: the apps' and the ROMs') */
+static int hd_needs(const char *name)
+{
+	return !strcmp(name, "Applications") || !strcmp(name, "Games");
+}
+#endif
+
 static int writable(int vol)
 {
-	return vol == 1 || (is_mac(vol) && dicons[vol].state == VS_HFS && !dicons[vol].locked);
+	return vol == 1 || HD0(vol) || (is_mac(vol) && dicons[vol].state == VS_HFS && !dicons[vol].locked);
 }
 
 /* ---- dragging icons: copy, move, delete (the Trash), eject ---- */
@@ -8550,7 +8592,7 @@ static int takes(int i)
 #ifdef PROFILE
 		return f ? f->vol != 0 && writable(f->vol) : 0;
 #else
-		return f ? f->vol != 0 && writable(f->vol) : is_mac(drag.desk);
+		return f ? (f->vol != 0 || HD0(f->vol)) && writable(f->vol) : is_mac(drag.desk);
 #endif
 	if (!f || i < 0)
 		return 0;
@@ -9352,6 +9394,13 @@ static void do_drop(void)
 #endif
 	if (!w && desk == TRASH) {
 		dp.tvol = dp.fvol;
+#ifdef UNIXHD
+		if (HD0(dp.fvol) && !strncmp(dp.from, "/hd/", 4) && !strchr(dp.from + 4, '/') &&
+		    hd_needs(dp.from + 4)) {
+			alert("The desktop needs this folder: it can't go in the Trash.", "OK", NULL, NULL);
+			return;
+		}
+#endif
 		if (!writable(dp.fvol)) {
 			alert(dp.fvol == 0 ? "The Nugget disk can't be changed." :
 			      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
@@ -9723,9 +9772,15 @@ static void ren_start(void)
 		struct win *w = folder_by_serial(ren.serial);
 		struct folder *f = w ? w->data : NULL;
 
-		if (!f || f->sel != ren.item || ren.item >= f->n || f->vol == 0 || f->vol == TRASH)
+		if (!f || f->sel != ren.item || ren.item >= f->n || (f->vol == 0 && !HD0(0)) || f->vol == TRASH)
 			return;			/* (Nugget's can't be changed; the Trash's, no) */
 		name = f->items[ren.item].name;
+#ifdef UNIXHD
+		if (HD0(f->vol) && !strcmp(f->path, "/hd") && hd_needs(name)) {
+			alert("Unable to rename this item.", "OK", NULL, NULL);
+			return;
+		}
+#endif
 		/* (the ProFile's folders the desktop looks for by name) */
 		if ((f->vol == pf_vol || pf_count(f->vol)) && strchr(f->path, ':') == f->path + strlen(f->path) - 1 &&
 		    (!strcmp(name, "Applications") || !strcmp(name, "Games") ||
@@ -13417,6 +13472,13 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 			f->v[f->nv].locked = dicons[2 + d].locked;
 			f->nv++;
 		}
+#ifdef UNIXHD
+	strcpy(f->v[f->nv].name, "Nugget HD");	/* (a disk: saved on too) */
+	f->v[f->nv].drive = -1;
+	f->v[f->nv].root = "/hd";
+	f->v[f->nv].locked = 0;
+	f->nv++;
+#else
 	if (!save) {
 		strcpy(f->v[f->nv].name, "Nugget");
 		f->v[f->nv].drive = -1;
@@ -13424,6 +13486,7 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 		f->v[f->nv].locked = 1;
 		f->nv++;
 	}
+#endif
 	if (defname)
 		strncpy(f->field, defname, sizeof(f->field) - 1);
 	nf_init(&f->ff, f->field, sizeof(f->field));
@@ -13448,8 +13511,9 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 		if (v->drive >= 0) {
 			if (!strncmp(last_dir, v->name, l) && last_dir[l] == ':')
 				f->vol = i;
-		} else if (!strcmp(v->root, "/tmp")) {
-			if (!strncmp(last_dir, "/tmp", 4) && (last_dir[4] == '/' || !last_dir[4]))
+		} else if (!strcmp(v->root, "/tmp") || !strcmp(v->root, "/hd")) {
+			l = strlen(v->root);
+			if (!strncmp(last_dir, v->root, l) && (last_dir[l] == '/' || !last_dir[l]))
 				f->vol = i;
 		} else
 			f->vol = i;
@@ -19806,7 +19870,7 @@ static void scr_touch(struct rect r)
 	}
 }
 
-#ifndef MACPLUS
+#if !defined(MACPLUS) || defined(SE30)
 /* over a leased window that wants no pointer at all (NPF_NOPTR): its tip
  * (the rest of it, partly over one, is cut off there: ptr_lease_bits) */
 static int ptr_leased(void)
@@ -21644,9 +21708,47 @@ static int app_key(int ch);
 static void keys_to_front(const char *s, int n)
 {
 	struct win *f = front();
+#ifdef SE30
+	char cmd_k;
+#endif
 
 	if (open_menu >= 0)
 		return;
+#ifdef SE30
+	/*
+	 * The ADB keyboard has Command and Control both (the Plus's had no
+	 * Control: its Command was the shell's): Command the kernel's Alt --
+	 * the console's Escape before the key -- and Control its own control
+	 * codes. Command-letter here as the Plus's Command (its control code,
+	 * the shortcuts); in a terminal, its menu's keys, nothing to the
+	 * shell. Control-letter to the front window as it is: no shortcut
+	 * (Control-C the shell's).
+	 */
+	if (n == 2 && s[0] == 033 && s[1] > ' ' && s[1] < 127 && s[1] != '[' && s[1] != 'O') {
+		int up = s[1] >= 'a' && s[1] <= 'z' ? s[1] - 32 : s[1];
+
+		if (f && f->ops == &term_ops && !modal()) {
+			switch (up) {
+			case 'N': term_item(TI_NEW); break;
+			case 'W': term_item(TI_CLOSE); break;
+			case 'C': term_item(TI_COPY); break;
+			case 'V': term_item(TI_PASTE); break;
+			case 'A': term_item(TI_ALL); break;
+			}
+			return;
+		}
+		if (up < 'A' || up > 'Z')
+			return;
+		cmd_k = up - '@';
+		s = &cmd_k;
+		n = 1;
+	} else if (n == 1 && s[0] >= 1 && s[0] <= 26 && s[0] != 8 && s[0] != 9 &&
+		   s[0] != 10 && s[0] != 13) {
+		if (f && f->ops->key && !modal())
+			f->ops->key(f, s, n);
+		return;
+	}
+#endif
 #ifdef APPMENUS
 	if (n == 1 && app_key((u8)s[0]))	/* (a Command-key of the front app's menus) */
 		return;

@@ -593,6 +593,11 @@ static inline long mul_dv(long dv, unsigned short n)
 /* ---- full screen: the Plus's two pages ---- */
 
 #define MACPLUSFB_PAGE	_IOW('F', 0x90, int)		/* (macplusfb's: 0 main, 1 alternate) */
+#ifdef SE30
+#define PAGE_SHOW(n)	nug_page_show(n)	/* (the pages in memory: nugapp's) */
+#else
+#define PAGE_SHOW(n)	ioctl(fbfd, MACPLUSFB_PAGE, n)
+#endif
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
@@ -678,7 +683,7 @@ static void full_prep(void)
 static void full_flip(void)
 {
 	pb_lo[back] = b_lo, pb_hi[back] = b_hi;	/* (its band, with the sprites') */
-	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);	/* (it answers with the blanks so far) */
+	flip_vbl = PAGE_SHOW(back);	/* (it answers with the blanks so far) */
 	back ^= 1;
 }
 
@@ -2173,12 +2178,20 @@ static int set_full(void)
 
 	if (fbfd < 0)
 		fbfd = open("/dev/fb0", O_RDWR);
+#ifdef SE30
+	(void)fix, (void)alt;
+	if (fbfd < 0 || !nug_pages(&page[0], &page[1]))	/* (the pages in memory) */
+		return 0;
+	if (!nug_fullscreen(1))
+		return 0;
+#else
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) || ioctl(fbfd, MACPLUSFB_ALT, &alt) || !alt)
 		return 0;		/* (no second screen: an older kernel) */
 	if (!nug_fullscreen(1))
 		return 0;
 	page[0] = (unsigned char *)fix.smem_start;
 	page[1] = (unsigned char *)alt;
+#endif
 	full = 1;
 	back = 1;			/* (the alternate first: the main one's the desktop's, shown) */
 	{
@@ -2371,7 +2384,7 @@ static void menu_draw(const char *const *line, int n, int sel, const char *head)
 		}
 		ptext(p, (512 - 46 * 6) / 2, 318, "Up and Down: choose. Return: pick. Esc: back.");
 		pinit[back] = 1;		/* (the game's border, its status line: again) */
-		flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
+		flip_vbl = PAGE_SHOW(back);
 		back ^= 1;
 		pinit[back] = 1;
 		return;
@@ -2642,7 +2655,7 @@ int main(void)
 	}
 	srand(time(NULL) ^ getpid());
 	start_level(0, 0);
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (the keyboard's) */
+	kfd = nug_keyboard();	/* (the keyboard's) */
 	demo = access("/tmp/raydemo", F_OK) == 0;
 	if (access("/tmp/rayslow", F_OK) == 0)	/* (a test's: fast off) */
 		fast = 0;

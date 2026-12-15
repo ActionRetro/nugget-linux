@@ -5,7 +5,8 @@
 # TV: one image) -> mac030/out/HD00_512.hda,
 # a SCSI disk image for the BlueSCSI (the ROM boots it as the Plus's):
 #   - BusyBox, static, for the 68030 (its own tree, made once; BB=1: again)
-#   - the root (mac030/rootfs, BusyBox's links), the initramfs
+#   - the root (mac030/rootfs, BusyBox's links, NugDesk, the apps): an ext2
+#     partition on the disk (mke2fs -d, on the host: Homebrew's e2fsprogs)
 #   - the kernel: src/linux, arch/m68k/configs/mac030_defconfig (mainline's
 #     Mac support: an MMU kernel), Debian's m68k-linux-gnu-
 #   - the boot blocks (boot/bb.S) and stage 2 (boot/start.S, stage2.c)
@@ -16,7 +17,8 @@ cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
-  -v "$M/../userland":/userland -v "$M/../desktop":/desktop macplus-build bash -c '
+  -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy \
+  -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
   W=/home/build/work/mac030
@@ -32,7 +34,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
     patch -s -p1 < /userland/busybox-mount-nonfs.patch
     # (the Plus'"'"'s applets: its base config, and ours over it)
     /src/linux/scripts/kconfig/merge_config.sh -m -Q -O . /userland/busybox-nommu-base.config \
-      /mac030/busybox.frag >/dev/null
+      /userland/macplus-net.frag /mac030/busybox.frag >/dev/null
     yes "" | make ARCH=m68k CROSS_COMPILE=$C oldconfig >/dev/null
     make ARCH=m68k CROSS_COMPILE=$C -j$(nproc) busybox 2>&1 | grep -E "error|Error" || true
     [ -f busybox ]
@@ -49,6 +51,14 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
     mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
   done < $B/busybox.links
   ln -sf /bin/busybox $R/init
+  # fetch (userland/fetch.c, -DSE30: the model and CPU from the kernel)
+  ${C}gcc -Os -m68030 -DSE30 -o $R/bin/fetch /userland/fetch.c && ${C}strip $R/bin/fetch
+  # the network: the BlueSCSI'"'"'s DaynaPORT as eth0 (userland/dayna030.c: SCSI
+  # generic and a TAP device, started at boot), eth-up as the Plus'"'"'s, the
+  # name server where eth-up and the desktop'"'"'s Network panel write it
+  ${C}gcc -Os -m68030 -o $R/bin/dayna030 /userland/dayna030.c && ${C}strip $R/bin/dayna030
+  cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
+  ln -sf /tmp/resolv.conf $R/etc/resolv.conf
   # NugDesk (userland/nugdesk.c, -DSE30): the Plus'"'"'s hard disk'"'"'s desktop,
   # on its 512 x 342 screen as it is -- static, glibc, for the 68030
   /userland/nugdesk-fonts.sh /tmp >/dev/null
@@ -60,10 +70,53 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   ${C}strip $R/bin/nugdesk
   ln -sf nugdesk $R/bin/desktop
   mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
-  (cd $R && find . | LC_ALL=C sort | cpio -o -H newc -R 0:0 --quiet) > $W/root.cpio
-  gcc -o /tmp/gen_init_cpio /src/linux/usr/gen_init_cpio.c
-  /tmp/gen_init_cpio /mac030/init/initramfs.list > $W/dev.cpio
-  cat $W/root.cpio $W/dev.cpio > $W/initramfs.cpio
+  # the apps and games (userland/nugapp: the Plus'"'"'s, built for the 68030 --
+  # -DSE30: they draw on the screen as on the Plus), in /apps; glibc'"'"'s
+  # libraries once
+  mkdir -p $R/lib && cp -a /usr/m68k-linux-gnu/lib/ld.so.1 /usr/m68k-linux-gnu/lib/libc.so.6 \
+    /usr/m68k-linux-gnu/lib/libm.so.6 /usr/m68k-linux-gnu/lib/libgcc_s.so.2 $R/lib/
+  B=/mac030/build-app-030.sh N=/userland/nugapp A=$R/apps
+  app() { "$B" "$@" 2>&1 | grep -E "error" || true; [ -f "$1" ] || echo "NOT BUILT: $1"; }
+  app $A/Calculator $N/calculator.c
+  app $A/NugIRC $N/nugirc.c
+  CFLAGS=-I/tmp app $A/NugMUD $N/nugmud.c
+  CFLAGS=-I/tmp app $A/Scribble $N/scribble.c
+  for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
+    CFLAGS=-I/tmp app "$A/${g%%:*}" $N/${g#*:}.c
+  done
+  app $A/Doubles $N/doubles.c $N/rowblit.S
+  CFLAGS=-I/tmp app $A/Solitaire $N/solitaire.c $N/rowblit.S
+  app $A/LisaQuest $N/lisaquest.c
+  CFLAGS=-I/tmp app "$A/Legend of Moof" $N/moof.c $N/moofblit.S
+  if [ -f /floppy/build/gbcity_art.h ]; then	# (its bought art: never in the repository)
+    CFLAGS="-I/tmp -I/floppy/build" app "$A/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S
+  fi
+  app "$A/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
+  CFLAGS=-I/tmp app "$A/Time Guy 3D" $N/raycast.c $N/rayfill.S
+  CFLAGS=-I/tmp app "$A/Super Action Guy" $N/actionguy.c $N/agcopy.S
+  # (FrogSurf: the Plus'"'"'s, its Nano-X calls through the SDK -- glibc'"'"'s stdio)
+  if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
+    CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -I/tmp -DNUGNX_OFFSCREEN" app "$A/FrogSurf" \
+      /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
+      /desktop/frogsurf/doc.c /desktop/fmclient.c $N/nugnx.c
+  fi
+  CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
+  # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
+  # repository)
+  # Nugget HD (the desktop'"'"'s disk, /hd): its Applications and Games, as the
+  # Plus'"'"'s hard disk'"'"'s -- links to /apps'"'"' (the apps menu'"'"'s), the ROMs in Games
+  H=$R/hd && mkdir -p $H/Applications $H/Games/ROMs
+  for a in $A/*; do
+    n=${a##*/}; [ -L "$a" ] && continue
+    case "$n" in Calculator|FrogSurf|NugIRC|NugMUD|Scribble) d=Applications;; *) d=Games;; esac
+    ln -sf "/apps/$n" "$H/$d/$n"
+  done
+  cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
+  ls $A | tr "\n" " "; echo
+  # the root, for the disk'"'"'s ext2 partition (mke2fs, on the host, from
+  # this): its mount points too -- devtmpfs on /dev at the kernel'"'"'s start
+  mkdir -p $R/dev $R/proc $R/sys $R/tmp $R/root $R/mnt
+  tar -C $R --owner=0 --group=0 --numeric-owner -cf /mac030/out/rootfs.tar .
   # the kernel
   O=/home/build/work/kbuild-mac030
   mkdir -p $O
@@ -107,10 +160,16 @@ PY
   E=$(${C}nm /tmp/stage2.elf | awk "\$3==\"_end\"{print \$1}")
   echo "stage 2: $(stat -c %s /mac030/out/stage2.bin) bytes, with its bss 0x$E"
   [ $((0x$E)) -lt $((0x10000)) ] || { echo "stage 2 is too big"; exit 1; }
-  ls -l /mac030/out/vmlinux.bin $W/initramfs.cpio | awk "{print \$5, \$9}"
+  ls -l /mac030/out/vmlinux.bin /mac030/out/rootfs.tar | awk "{print \$5, \$9}"
 '
 ST=$(sed -n 1p out/kaddr) EN=$(sed -n 2p out/kaddr)
 PY=${PY:-$M/../.venv/bin/python}
 $PY -I mkdisk.py out/nugget-mac030.dsk --boot out/bb.bin --stage2 out/stage2.bin \
   --kernel out/vmlinux.bin --stext $ST --end $EN
-$PY -I ../floppy/mkhda.py out/nugget-mac030.dsk ../floppy/build/scsidrvr.bin out/HD00_512.hda
+# the root: ext2, from the tarball (Homebrew'"'"'s e2fsprogs: mke2fs -d), ROOT_MB
+MKE2FS=${MKE2FS:-/opt/homebrew/opt/e2fsprogs/sbin/mke2fs}
+# (Homebrew's mke2fs takes no tarball: unpacked here first -- its files the
+# Mac user's then, not root's: harmless on a single-user system)
+rm -rf out/root.ext2 out/rootfs && mkdir out/rootfs && tar -C out/rootfs -xpf out/rootfs.tar
+"$MKE2FS" -q -F -t ext2 -L nugget -E root_owner=0:0 -d out/rootfs out/root.ext2 ${ROOT_MB:-96}M
+$PY -I mkhda030.py out/nugget-mac030.dsk ../floppy/build/scsidrvr.bin out/root.ext2 out/HD00_512.hda

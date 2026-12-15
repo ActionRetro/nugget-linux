@@ -551,7 +551,7 @@ int main(void)
 	if (nug_init() < 0)
 		return 1;
 	clock_open();
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);	/* (Z and /) */
+	kfd = nug_keyboard();	/* (Z and /) */
 	/* (the application menu's About) */
 	nug_about("Bricks\n"
 		  "A ball, a paddle and a wall of bricks.\n"

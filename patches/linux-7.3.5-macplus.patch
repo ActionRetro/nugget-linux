@@ -11477,6 +11477,25 @@ index 11835eb59..6bb5c1c6d 100644
  	default 100
  
  config PGTABLE_LEVELS
+diff --git a/arch/m68k/Kconfig.devices b/arch/m68k/Kconfig.devices
+index e6e3efac1..8ad2eff79 100644
+--- a/arch/m68k/Kconfig.devices
++++ b/arch/m68k/Kconfig.devices
+@@ -85,6 +85,14 @@ endmenu
+ 
+ menu "Character devices"
+ 
++config MAC_NUGSOUND
++	bool "Nugget sound on the Apple Sound Chip"
++	depends on MAC
++	help
++	  The Mac Plus's /dev/sound (Nugget Linux's: a queue of notes, each
++	  a square wave, gliding and fading as asked), /proc/macplus_volume
++	  and /proc/macplus_beep, on the 68030 Macs' Apple Sound Chip.
++
+ config ATARI_DSP56K
+ 	tristate "Atari DSP56k support"
+ 	depends on ATARI
 diff --git a/arch/m68k/Kconfig.machine b/arch/m68k/Kconfig.machine
 index cff990c31..899768145 100644
 --- a/arch/m68k/Kconfig.machine
@@ -11735,16 +11754,14 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..34b60377b
+index 000000000..a170fe276
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,97 @@
 +# Nugget Linux for the 68030 Macs (the SE/30, the Macintosh TV): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
 +CONFIG_SYSVIPC=y
-+CONFIG_BLK_DEV_INITRD=y
-+CONFIG_INITRAMFS_SOURCE="/home/build/work/mac030/initramfs.cpio"
-+CONFIG_INITRAMFS_COMPRESSION_GZIP=y
++# CONFIG_BLK_DEV_INITRD is not set
 +CONFIG_CC_OPTIMIZE_FOR_SIZE=y
 +# CONFIG_MODULES is not set
 +CONFIG_MAC=y
@@ -11784,8 +11801,6 @@ index 000000000..34b60377b
 +CONFIG_SYSFS=y
 +CONFIG_PRINTK_TIME=y
 +CONFIG_PROC_HARDWARE=y
-+# CONFIG_NET is not set
-+# CONFIG_SCSI is not set
 +CONFIG_EXPERT=y
 +# CONFIG_IO_URING is not set
 +# CONFIG_BPF_SYSCALL is not set
@@ -11797,17 +11812,49 @@ index 000000000..34b60377b
 +# CONFIG_MEMBARRIER is not set
 +# CONFIG_RSEQ is not set
 +# CONFIG_COMPAT_BRK is not set
-+# CONFIG_BLOCK is not set
 +# CONFIG_FTRACE is not set
 +# CONFIG_DEBUG_KERNEL is not set
 +# CONFIG_KCMP is not set
 +# CONFIG_VM_EVENT_COUNTERS is not set
 +# CONFIG_CRYPTO is not set
 +CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
-+CONFIG_ADB_COMMAND_IS_CTRL=y
++CONFIG_ADB_COMMAND_IS_ALT=y
 +CONFIG_LEGACY_PTYS=y
 +CONFIG_LEGACY_PTY_COUNT=4
 +CONFIG_DEVMEM=y
++# the root on the disk (the BlueSCSI's): its fourth partition, ext2
++CONFIG_SCSI=y
++CONFIG_BLK_DEV_SD=y
++CONFIG_MAC_SCSI=y
++CONFIG_PARTITION_ADVANCED=y
++CONFIG_MAC_PARTITION=y
++# CONFIG_MSDOS_PARTITION is not set
++# CONFIG_EFI_PARTITION is not set
++CONFIG_EXT2_FS=y
++CONFIG_HFS_FS=y
++# sound: the Plus's /dev/sound, on the Apple Sound Chip
++CONFIG_MAC_NUGSOUND=y
++# the network: the BlueSCSI's DaynaPORT, through SCSI generic (/dev/sg*)
++# and a TAP device (userland/dayna030.c, the daemon)
++CONFIG_NET=y
++CONFIG_INET=y
++CONFIG_UNIX=y
++CONFIG_PACKET=y
++# CONFIG_IPV6 is not set
++# CONFIG_WIRELESS is not set
++# CONFIG_ETHTOOL_NETLINK is not set
++CONFIG_NETDEVICES=y
++CONFIG_TUN=y
++# CONFIG_ETHERNET is not set
++# CONFIG_WLAN is not set
++CONFIG_CHR_DEV_SG=y
++# (room: the kernel under 3.6 MB with its bss -- an 8 MB Mac's ROM keeps its
++# stack at 4 MB, stage 2 under it)
++CONFIG_LOG_BUF_SHIFT=12
++CONFIG_PRINTK_SAFE_LOG_BUF_SHIFT=10
++# CONFIG_HID_SUPPORT is not set
++# CONFIG_COREDUMP is not set
++# CONFIG_INET_DIAG is not set
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..b913e5a87
@@ -14037,6 +14084,296 @@ index 000000000..1a86053ca
 +	return (long long)(((u64)hi << 32) | (u32)r);
 +}
 +EXPORT_SYMBOL(__muldi3);
+diff --git a/arch/m68k/mac/Makefile b/arch/m68k/mac/Makefile
+index aa0eae562..c8b6b6f26 100644
+--- a/arch/m68k/mac/Makefile
++++ b/arch/m68k/mac/Makefile
+@@ -5,3 +5,4 @@
+ 
+ obj-y		:= config.o macints.o iop.o via.o oss.o psc.o \
+ 			baboon.o macboing.o misc.o
++obj-$(CONFIG_MAC_NUGSOUND)	+= nugsound.o
+diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
+new file mode 100644
+index 000000000..e470d1ac0
+--- /dev/null
++++ b/arch/m68k/mac/nugsound.c
+@@ -0,0 +1,275 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
++ * /dev/sound (arch/m68k/68000/macplus/sound.c) -- one voice, a queue of
++ * notes, each a square wave from one pitch to another (a glide), fading as
++ * it plays if asked -- and its /proc/macplus_volume (0 to 7) and
++ * /proc/macplus_beep.
++ *
++ * The ASC in FIFO mode: 8-bit samples (0x80 silence) at 22,257 a second,
++ * FIFO A's 1024 (mono: both sides). No interrupt: a timer every 10 ms
++ * reads its status (reading clears it), and when FIFO A is half empty (or
++ * empty) puts in another 512 -- some 23 ms, so a late tick's no gap. When
++ * nothing's left to play, a little silence, then the chip off.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++#include <linux/hrtimer.h>
++#include <linux/spinlock.h>
++#include <linux/math64.h>
++#include <asm/macintosh.h>
++#include <asm/bootinfo-mac.h>
++
++#define ASC_FIFO_A	0x000
++#define ASC_MODE	0x801		/* 0 off, 1 FIFO, 2 wavetable */
++#define ASC_CONTROL	0x802		/* bit 1: stereo */
++#define ASC_FIFOMODE	0x803		/* bit 7: the FIFOs emptied */
++#define ASC_STATUS	0x804		/* bit 0: A half empty, 1: A empty (or full) */
++#define ASC_VOLUME	0x806		/* bits 5-7 */
++#define ASC_CLOCK	0x807		/* 0: 22,257 Hz */
++
++#define RATE		22257
++#define BLOCK		512
++#define FIRST		1000		/* (at the start: nearly all of it) */
++#define QLEN		64
++
++struct macplus_note {
++	u16 hz, hz2;		/* from, to (0: a rest; hz2 0: as hz) */
++	u16 ms;
++	u8 vol;			/* 1-255, of the loudest */
++	u8 flags;		/* 1: fades */
++} __packed;
++
++static volatile u8 *asc;
++static DEFINE_SPINLOCK(lock);
++static struct macplus_note q[QLEN];
++static int qh, qt;			/* the queue: from qh to qt */
++static int volume = 5;			/* 0 (none) to 7 */
++static const u8 hw_of[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
++static const u16 amp_of[8] = { 0, 64, 128, 256, 256, 256, 256, 256 };
++
++static struct hrtimer timer;
++static int on;				/* the chip on, the timer running */
++static int quiet;			/* blocks of silence since the last note */
++
++/* the note playing */
++static int have;			/* (one is) */
++static u32 left, total;			/* its samples to go, of */
++static u32 ph, st0, st1;		/* the wave's place, its pitch from, to (16.16 of a
++					 * wave a sample) */
++static int amp0, fades;			/* its height (0-127) */
++
++static u32 step_of(unsigned int hz)
++{
++	if (hz > 11000)
++		hz = 11000;
++	return ((u32)hz << 16) / RATE;
++}
++
++/* the next note from the queue (0: none) */
++static int next_note(void)
++{
++	const struct macplus_note *n;
++
++	if (qh == qt)
++		return 0;
++	n = &q[qh];
++	qh = (qh + 1) % QLEN;
++	total = left = (u32)n->ms * RATE / 1000;
++	if (!left)
++		left = total = 1;
++	st0 = n->hz ? step_of(n->hz) : 0;
++	st1 = n->hz && n->hz2 ? step_of(n->hz2) : st0;
++	amp0 = n->hz ? (n->vol * amp_of[volume] >> 8) >> 1 : 0;
++	fades = n->flags & 1;
++	ph = 0;
++	return 1;
++}
++
++/* n samples into FIFO A: the notes' (silence once they're done) */
++static void fill(int n)
++{
++	while (n > 0) {
++		int k, a, i;
++		u32 st;
++
++		if (!have)
++			have = next_note();
++		if (!have) {
++			for (i = 0; i < n; i++)
++				asc[ASC_FIFO_A] = 0x80;
++			quiet++;
++			return;
++		}
++		quiet = 0;
++		k = left < (u32)n ? left : n;
++		if (k > 128)		/* (its glide and fade: every 128 samples, ~6 ms) */
++			k = 128;
++		/* (its pitch and height this stretch: where in the note it is) */
++		{
++			u32 done = total - left;
++
++			st = st0 == st1 ? st0 :
++			     (u32)((s32)st0 + (s32)div_s64((s64)((s32)st1 - (s32)st0) * done, total));
++			a = fades ? (int)(amp0 * left / total) : amp0;
++		}
++		if (!st || !a) {
++			for (i = 0; i < k; i++)
++				asc[ASC_FIFO_A] = 0x80;
++		} else {
++			u8 hi = 0x80 + a, lo = 0x80 - a;
++
++			for (i = 0; i < k; i++) {
++				asc[ASC_FIFO_A] = ph & 0x8000 ? lo : hi;
++				ph += st;
++			}
++		}
++		left -= k;
++		n -= k;
++		if (!left)
++			have = 0;
++	}
++}
++
++static void chip_on(void)
++{
++	asc[ASC_MODE] = 0;
++	asc[ASC_FIFOMODE] = 0x80;	/* (emptied) */
++	asc[ASC_FIFOMODE] = 0;
++	asc[ASC_CONTROL] = 0;		/* (mono) */
++	asc[ASC_CLOCK] = 0;
++	asc[ASC_VOLUME] = hw_of[volume] << 5;
++	asc[ASC_MODE] = 1;
++	(void)asc[ASC_STATUS];
++	quiet = 0;
++	fill(FIRST);
++	on = 1;
++	hrtimer_start(&timer, ms_to_ktime(10), HRTIMER_MODE_REL);
++}
++
++static enum hrtimer_restart tick(struct hrtimer *t)
++{
++	unsigned long flags;
++	u8 s;
++
++	spin_lock_irqsave(&lock, flags);
++	s = asc[ASC_STATUS];
++	if (s & 2)			/* (empty: a tick missed) */
++		fill(FIRST);
++	else if (s & 1)
++		fill(BLOCK);
++	if (quiet > 3 && !have && qh == qt) {	/* (played out: off) */
++		asc[ASC_MODE] = 0;
++		on = 0;
++		spin_unlock_irqrestore(&lock, flags);
++		return HRTIMER_NORESTART;
++	}
++	spin_unlock_irqrestore(&lock, flags);
++	hrtimer_forward_now(t, ms_to_ktime(10));
++	return HRTIMER_RESTART;
++}
++
++static void queue_note(const struct macplus_note *n)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&lock, flags);
++	if (n->hz == 0xffff) {		/* (all stopped) */
++		qh = qt = 0;
++		have = 0;
++	} else if ((qt + 1) % QLEN != qh) {
++		q[qt] = *n;
++		qt = (qt + 1) % QLEN;
++	}
++	if (!on && qh != qt)
++		chip_on();
++	spin_unlock_irqrestore(&lock, flags);
++}
++
++static ssize_t snd_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	struct macplus_note note;
++	size_t done = 0;
++
++	while (n - done >= sizeof(note)) {
++		if (copy_from_user(&note, buf + done, sizeof(note)))
++			return done ? done : -EFAULT;
++		queue_note(&note);
++		done += sizeof(note);
++	}
++	return done;
++}
++
++static const struct file_operations snd_fops = {
++	.owner = THIS_MODULE,
++	.write = snd_write,
++};
++
++static struct miscdevice snd_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "sound",
++	.fops = &snd_fops,
++	.mode = 0666,
++};
++
++static ssize_t vol_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	char s[3] = { '0' + volume, '\n', 0 };
++
++	return simple_read_from_buffer(buf, n, pos, s, 2);
++}
++
++static ssize_t vol_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	char c;
++
++	if (!n || get_user(c, buf))
++		return -EFAULT;
++	if (c >= '0' && c <= '7') {
++		unsigned long flags;
++
++		spin_lock_irqsave(&lock, flags);
++		volume = c - '0';
++		if (on)
++			asc[ASC_VOLUME] = hw_of[volume] << 5;
++		spin_unlock_irqrestore(&lock, flags);
++	}
++	return n;
++}
++
++static const struct proc_ops vol_ops = {
++	.proc_read = vol_read,
++	.proc_write = vol_write,
++};
++
++static ssize_t beep_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	static const struct macplus_note b = { 880, 0, 120, 200, 1 };
++
++	queue_note(&b);
++	return n;
++}
++
++static const struct proc_ops beep_ops = {
++	.proc_write = beep_write,
++};
++
++static int __init nugsound_init(void)
++{
++	if (!MACH_IS_MAC || macintosh_config->ident == MAC_MODEL_IIFX)
++		return 0;		/* (the IIfx's sound is through an IOP) */
++	if (macintosh_config->via_type != MAC_VIA_II && macintosh_config->via_type != MAC_VIA_IICI)
++		return 0;		/* (the ASC where the II's family has it) */
++	asc = (volatile u8 *)0x50F14000;
++	hrtimer_setup(&timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	misc_register(&snd_misc);
++	proc_create("macplus_volume", 0644, NULL, &vol_ops);
++	proc_create("macplus_beep", 0200, NULL, &beep_ops);
++	pr_info("nugsound: the Apple Sound Chip, version %02x\n", asc[0x800]);
++	return 0;
++}
++device_initcall(nugsound_init);
 diff --git a/arch/m68k/next/Makefile b/arch/m68k/next/Makefile
 new file mode 100644
 index 000000000..5155a061e
@@ -14733,42 +15070,50 @@ index 000000000..79642110a
 +
 +device_initcall(nextkm_init);
 diff --git a/drivers/macintosh/Kconfig b/drivers/macintosh/Kconfig
-index d00e713c1..fd84615ee 100644
+index d00e713c1..c6827e014 100644
 --- a/drivers/macintosh/Kconfig
 +++ b/drivers/macintosh/Kconfig
 @@ -145,6 +145,15 @@ config ADB_MACIO
  	  also includes a MESH II SCSI controller, DBDMA controller, VIA chip,
  	  OpenPIC controller and two RS422/Geoports.)
  
-+config ADB_COMMAND_IS_CTRL
-+	bool "Nugget Linux: the Command key as Control"
++config ADB_COMMAND_IS_ALT
++	bool "Nugget Linux: the Command key as Alt"
 +	depends on INPUT_ADBHID
 +	help
-+	  Report the ADB keyboard's Command key as Right Control (not Meta),
-+	  as Nugget Linux's Mac Plus and NeXT kernels do: its desktop and
-+	  programs take Command-letter as the letter's control code, and the
-+	  shell's Control-C works from Command too.
++	  Report the ADB keyboard's Command key as Alt (not Meta), and Option
++	  as AltGr: the console then sends Escape before a Command-key, which
++	  Nugget Linux's desktop takes as Command -- and Control stays the
++	  shell's Control, as on any keyboard that has one.
 +
  config INPUT_ADBHID
  	bool "Support for ADB input devices (keyboard, mice, ...)"
  	depends on ADB && INPUT=y
 diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
-index 6155da580..366342cc4 100644
+index 6155da580..622df648b 100644
 --- a/drivers/macintosh/adbhid.c
 +++ b/drivers/macintosh/adbhid.c
-@@ -132,7 +132,12 @@ static const u16 adb_to_linux_keycodes[128] = {
+@@ -132,10 +132,20 @@ static const u16 adb_to_linux_keycodes[128] = {
  	/* 0x34 */ KEY_KPENTER,		/*  96 */
  	/* 0x35 */ KEY_ESC,		/*   1 */
  	/* 0x36 */ KEY_LEFTCTRL,	/*  29 */
-+#ifdef CONFIG_ADB_COMMAND_IS_CTRL
-+	/* 0x37 */ KEY_RIGHTCTRL,	/* (Nugget Linux: Command the console's
-+					 * Control, as on its Plus and NeXT) */
++#ifdef CONFIG_ADB_COMMAND_IS_ALT
++	/* 0x37 */ KEY_LEFTALT,		/* (Nugget Linux: Command the console's Alt --
++					 * Escape before the key: its desktop's Command;
++					 * Control stays Control) */
 +#else
  	/* 0x37 */ KEY_LEFTMETA,	/* 125 */
 +#endif
  	/* 0x38 */ KEY_LEFTSHIFT,	/*  42 */
  	/* 0x39 */ KEY_CAPSLOCK,	/*  58 */
++#ifdef CONFIG_ADB_COMMAND_IS_ALT
++	/* 0x3a */ KEY_RIGHTALT,	/* (Option: AltGr, Command's Alt) */
++#else
  	/* 0x3a */ KEY_LEFTALT,		/*  56 */
++#endif
+ 	/* 0x3b */ KEY_LEFT,		/* 105 */
+ 	/* 0x3c */ KEY_RIGHT,		/* 106 */
+ 	/* 0x3d */ KEY_DOWN,		/* 108 */
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -16334,10 +16679,21 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..db10d0bbe 100644
+index ef3d2304e..04406f412 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
-@@ -496,9 +496,129 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -33,6 +33,10 @@
+ #include <asm/setup.h>
+ #include <asm/macintosh.h>
+ #include <asm/io.h>
++#include <linux/hrtimer.h>
++#include <linux/mm.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
+ 
+ /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
+ #define DAC_BASE 0x50f24000
+@@ -496,9 +500,190 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -16457,6 +16813,66 @@ index ef3d2304e..db10d0bbe 100644
 +	}
 +}
 +
++/*
++ * (Nugget Linux) The Plus's blanks, as its macplusfb has them for its
++ * programs: a count, 60 a second (here a timer's: the VIA's blank
++ * interrupt is the SE/30's off), in a page a program maps read only
++ * (offset MACFB_VBL_OFF), and two calls -- the count so far, and a wait
++ * till there's been one since a count. Its games pace by it (nextfb's
++ * the same, on the NeXT).
++ */
++#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)
++#define MACPLUSFB_WAITVBL	_IOW('F', 0x93, unsigned long)
++#define MACFB_VBL_OFF		0x01000000
++
++static unsigned long *macfb_vbls;
++static DECLARE_WAIT_QUEUE_HEAD(macfb_vbl_wait);
++static struct hrtimer macfb_vbl_timer;
++
++static enum hrtimer_restart macfb_vbl_tick(struct hrtimer *t)
++{
++	macfb_vbls[0] = (macfb_vbls[0] + 1) & 0x7fffffff;
++	wake_up(&macfb_vbl_wait);
++	hrtimer_forward_now(t, ns_to_ktime(NSEC_PER_SEC / 60));
++	return HRTIMER_RESTART;
++}
++
++static void macfb_vbl_start(void)
++{
++	macfb_vbls = (unsigned long *)get_zeroed_page(GFP_KERNEL);
++	if (!macfb_vbls)
++		return;
++	hrtimer_setup(&macfb_vbl_timer, macfb_vbl_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_start(&macfb_vbl_timer, ns_to_ktime(NSEC_PER_SEC / 60), HRTIMER_MODE_REL);
++}
++
++static int macfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
++{
++	if (!macfb_vbls)
++		return -ENOTTY;
++	switch (cmd) {
++	case MACPLUSFB_VBLS:
++		return put_user(macfb_vbls[0], (unsigned long __user *)arg);
++	case MACPLUSFB_WAITVBL:
++		return wait_event_interruptible(macfb_vbl_wait,
++						(macfb_vbls[0] & 0x7fffffff) != (arg & 0x7fffffff));
++	}
++	return -ENOTTY;
++}
++
++static int macfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	if (vma->vm_pgoff == MACFB_VBL_OFF >> PAGE_SHIFT) {	/* (the blanks' count) */
++		if (!macfb_vbls || (vma->vm_flags & VM_WRITE) ||
++		    vma->vm_end - vma->vm_start != PAGE_SIZE)
++			return -EINVAL;
++		vm_flags_clear(vma, VM_MAYWRITE);
++		return remap_pfn_range(vma, vma->vm_start, virt_to_phys(macfb_vbls) >> PAGE_SHIFT,
++				       PAGE_SIZE, vma->vm_page_prot);
++	}
++	return fb_io_mmap(info, vma);
++}
++
  static const struct fb_ops macfb_ops = {
  	.owner		= THIS_MODULE,
 -	FB_DEFAULT_IOMEM_OPS,
@@ -16464,11 +16880,12 @@ index ef3d2304e..db10d0bbe 100644
 +	.fb_fillrect	= cfb_fillrect,
 +	.fb_copyarea	= macfb_copyarea,
 +	.fb_imageblit	= macfb_imageblit,
-+	__FB_DEFAULT_IOMEM_OPS_MMAP,
++	.fb_mmap	= macfb_mmap,
++	.fb_ioctl	= macfb_ioctl,
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -871,6 +991,20 @@ static int __init macfb_init(void)
+@@ -871,6 +1056,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -16489,6 +16906,14 @@ index ef3d2304e..db10d0bbe 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
+@@ -879,6 +1078,7 @@ static int __init macfb_init(void)
+ 	if (err)
+ 		goto fail_unmap;
+ 
++	macfb_vbl_start();
+ 	err = register_framebuffer(&fb_info);
+ 	if (err)
+ 		goto fail_dealloc;
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
 index 000000000..1e239c39a

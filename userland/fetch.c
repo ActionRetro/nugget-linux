@@ -15,6 +15,9 @@
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/sysinfo.h>
+#ifdef SE30
+#include <sys/vfs.h>
+#endif
 
 /*
  * No stdio: the C library's printf and scanf made it 79 KB, and the ROM
@@ -70,6 +73,26 @@ static const char *const logo[] = {
 	" |________________________|    ",
 };
 #define BLANK		"                               "
+#elif defined(SE30)
+/* (the 68030 Macs, mac030/: the model, the CPU's clock and FPU from the
+ * kernel -- /proc/hardware, /proc/cpuinfo) */
+#define HOSTNAME	"nugget"
+#define HOST		"Apple Macintosh"
+#define DISPLAY		"512x342, 1-bit, 60 Hz"
+#define TERMINAL	"fbcon 64x21, 8x16 font"
+static const char *const logo[] = {
+	"   ______________       ",
+	"  |  __________  |      ",
+	"  | |          | |      ",
+	"  | |  Nugget  | |      ",
+	"  | |  >_      | |      ",
+	"  | |__________| |      ",
+	"  |              |      ",
+	"  |  ==== == ==  |      ",
+	"  |______________|      ",
+	"   |____________|       ",
+};
+#define BLANK		"                        "
 #else
 #define HOSTNAME	"macplus"
 #define HOST		"Apple Macintosh Plus"
@@ -94,10 +117,27 @@ static const char *const logo[] = {
 /* the machine: the Lisa's, or the Mac's from its ROM -- the Plus's version
  * word 0x0075; the SE's and the Classic's 0x0276, the Classic's ROM 512 KB
  * (its second 256 KB not the first again, as the SE's mirror is) */
+static char *slurp(const char *path, char *buf, int size);
+
 static const char *host(void)
 {
 #ifdef LISA
 	return HOST;
+#elif defined(SE30)
+	static char hw[512], m[64] = "Apple ";
+	char *p = strstr(slurp("/proc/hardware", hw, sizeof(hw)), "Model:");
+	int n = 6;
+
+	if (!p)
+		return HOST;
+	for (p += 6; *p == ' ' || *p == '\t'; p++)
+		;
+	if (!strncmp(p, "Apple ", 6))
+		n = 0;
+	while (*p && *p != '\n' && n < (int)sizeof(m) - 1)
+		m[n++] = *p++;
+	m[n] = 0;
+	return m;
 #else
 	const unsigned char *r = (const unsigned char *)0x400000;
 	int i;
@@ -179,7 +219,7 @@ static int count(const char *dir)
 
 int main(void)
 {
-	char mem[1536], cpu[256], mtd[256], bogo[16] = "?", *p;
+	char mem[1536], cpu[1024], mtd[256], bogo[16] = "?", *p;
 	struct utsname u;
 	struct sysinfo si;
 	long up, mt, ma;
@@ -195,6 +235,7 @@ int main(void)
 		ma = field(mem, "MemFree:", 10);
 
 	slurp("/proc/cpuinfo", cpu, sizeof(cpu));
+
 	if ((p = strstr(cpu, "BogoMips:"))) {
 		for (p += 9; *p == ' ' || *p == '\t'; p++)
 			;
@@ -223,6 +264,8 @@ int main(void)
 		    "OS: Nugget Linux (Lisa MMU, BusyBox userland)\n" :
 		    "OS: Nugget Linux (no MMU, BusyBox userland)\n");
 	}
+#elif defined(SE30)
+	put("OS: Nugget Linux 68K (68030 MMU, BusyBox userland)\n");
 #else
 	put("OS: Nugget Linux 68K (no MMU, BusyBox userland)\n");
 #endif
@@ -264,9 +307,42 @@ int main(void)
 	row();
 	put("Terminal: " TERMINAL "\n");
 	row();
+#ifdef SE30
+	{	/* ("CPU: 68030", "FPU: 68882", "Clocking: 15.9MHz": the kernel's) */
+		char *c = strstr(cpu, "CPU:"), *f = strstr(cpu, "FPU:"), *k = strstr(cpu, "Clocking:");
+
+		put("CPU: Motorola ");
+		for (c = c ? c + 4 : "?"; *c == ' ' || *c == '\t'; c++)
+			;
+		for (i = 0; i < 8 && c[i] > ' ' && c[i] != ','; i++)
+			out[len < (int)sizeof(out) ? len++ : len] = c[i];
+		if (k) {
+			put(" @ ");
+			for (k += 9; *k == ' ' || *k == '\t'; k++)
+				;
+			for (i = 0; i < 10 && k[i] > ' ' && k[i] != 'M'; i++)
+				out[len < (int)sizeof(out) ? len++ : len] = k[i];
+			put(" MHz");
+		}
+		if (f) {
+			for (f += 4; *f == ' ' || *f == '\t'; f++)
+				;
+			if (strncmp(f, "none", 4)) {
+				put(", ");
+				for (i = 0; i < 8 && f[i] > ' ' && f[i] != ','; i++)
+					out[len < (int)sizeof(out) ? len++ : len] = f[i];
+				put(" FPU");
+			}
+		}
+		put(" (");
+		put(bogo);
+		put(" BogoMIPS)\n");
+	}
+#else
 	put("CPU: Motorola 68000 @ " MHZ " MHz (");
 	put(bogo);
 	put(" BogoMIPS)\n");
+#endif
 	row();
 	put("Memory: ");
 	putn(mt - ma);
@@ -274,9 +350,24 @@ int main(void)
 	putn(mt);
 	put(" KiB\n");
 	row();
+#ifdef SE30
+	{	/* (the root: the disk's ext2 partition) */
+		struct statfs fs;
+
+		(void)mtd;
+		if (!statfs("/", &fs)) {
+			put("Disk (/): ");
+			putn((long)((fs.f_blocks - fs.f_bfree) * (fs.f_bsize / 1024)) / 1024);
+			put(" MiB / ");
+			putn((long)(fs.f_blocks * (fs.f_bsize / 1024)) / 1024);
+			put(" MiB (ext2)\n");
+		}
+	}
+#else
 	put("Disk (/): ");
 	putn(field(mtd, "mtd0:", 16) / 1024);
 	put(" KiB ROMfs, read-only\n");
+#endif
 #ifdef LISA
 	if ((i = open("/dev/profile", O_RDONLY)) >= 0) {
 		long size = lseek(i, 0, SEEK_END);

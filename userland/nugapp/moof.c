@@ -2343,7 +2343,7 @@ int main(void)
 	}
 	memset(bg, 0, stride * scr_h);
 	srand(time(NULL) ^ getpid());
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+	kfd = nug_keyboard();
 	if (kfd >= 0 && !grabbed) {
 		grabbed = 1;
 		ioctl(kfd, EVIOCGRAB, 1);

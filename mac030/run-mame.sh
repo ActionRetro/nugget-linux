@@ -7,6 +7,7 @@
 #   SECS=N       quit after N emulated seconds (else it runs till closed)
 #   SHOTS=5,10   screenshots then (emulated seconds): OUT/shot-N.png
 #   OUT=dir      where they go (default mac030/out)
+#   KEYS="t:text;..."  typed at those emulated seconds (\r Return)
 #   WATCH=1      a window, at real speed (else headless, as fast as it goes)
 # The ROMs: mame/roms (git-ignored): macse30.zip and adbmodem.zip;
 # maclc2.zip, egret.zip; mactv.zip, cuda.zip.
@@ -24,7 +25,7 @@ if [ -z "$WATCH" ]; then
   export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
   A+=(-video none -sound none -nothrottle)
 fi
-MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
+MAC030_KEYS=$KEYS MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
 # (MAME numbers its snapshots; named by the times asked for, in order)
 i=0
 for t in ${SHOTS//,/ }; do

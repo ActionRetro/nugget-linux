@@ -9,6 +9,11 @@
 #include <sys/select.h>
 #include <poll.h>
 #include <sys/mman.h>
+#include <linux/fb.h>
+#include <linux/input.h>
+#ifdef SE30
+static void *se30_map(int fd, int *stride);
+#endif
 #include <sys/ioctl.h>
 #include "nugapp.h"
 #include "nugproto.h"
@@ -648,6 +653,10 @@ static int parse(struct nug_event *e)
 				close(fd);
 			dr[e->win].front = 1;
 			break;
+#elif defined(SE30)
+			/* (the SE/30's screen 0x40 into its page: mapped from the
+			 * page, the screen that far in) */
+			p = se30_map(fd, &scr_stride);
 #else
 			p = fd < 0 ? MAP_FAILED : mmap(NULL, scr_stride * nug_screen_h,
 						      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -765,7 +774,7 @@ volatile unsigned long *nug_vbl_counter(void)
 
 		tried = 1;
 		if (fd >= 0) {
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)	/* (the SE/30's macfb: the same page) */
 			void *m = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, NEXTFB_VBL_OFF);
 
 			(void)a;
@@ -1077,7 +1086,7 @@ int nug_blank(void)
 		if (w != v)
 			return 1;
 	}
-#ifdef NEXT	/* (never a look in a loop here: the desktop draws for us) */
+#if defined(NEXT) || defined(SE30)	/* (never a look in a loop here: asleep, WAITVBL) */
 	return 1;
 #endif
 	do
@@ -1163,6 +1172,123 @@ void nug_game(int on)
  * The whole screen, the app's (on), or given back: 1 if it's ours now. It
  * waits for the desktop's answer (NE_FULL), the events before it kept.
  */
+#ifdef SE30
+/* (the SE/30's screen, mapped: 0x40 into its page -- the page mapped, the
+ * screen that far in; its rows' length to *stride) */
+static void *se30_map(int fd, int *stride)
+{
+	struct fb_fix_screeninfo fx;
+	unsigned long off = 0;
+	void *p;
+
+	if (fd >= 0 && !ioctl(fd, FBIOGET_FSCREENINFO, &fx)) {
+		off = fx.smem_start & 0xFFF;
+		*stride = fx.line_length;
+	}
+	p = fd < 0 ? MAP_FAILED : mmap(NULL, *stride * nug_screen_h + off,
+				      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	return p == MAP_FAILED ? p : (char *)p + off;
+}
+
+/*
+ * Full screen's two pages, as the Plus's (its main and alternate screens,
+ * flipped): the SE/30's screen is one, so both are here in memory, and a
+ * page shown is copied to the screen -- only the longs that differ from
+ * what's there (a copy of it kept: what the screen shows), so nothing
+ * that's the same is drawn again.
+ */
+static unsigned long pg_buf[3][NUG_PAGE / 4];	/* the two pages; what's on the screen */
+static unsigned long *pg_mem[3];
+static volatile unsigned long *pg_scr;
+static int pg_fd = -1, pg_full;
+
+int nug_pages(unsigned char **p0, unsigned char **p1)
+{
+	int i, stride = 64;
+
+	if (!pg_scr) {
+		void *p;
+
+		if (pg_fd < 0)
+			pg_fd = open("/dev/fb0", O_RDWR);
+		p = se30_map(pg_fd, &stride);
+		if (p == MAP_FAILED || stride != 64)
+			return 0;
+		pg_scr = p;
+	}
+	for (i = 0; i < 3; i++)
+		pg_mem[i] = pg_buf[i];
+	pg_full = 1;			/* (the first shown: all of it) */
+	*p0 = (unsigned char *)pg_mem[0];
+	*p1 = (unsigned char *)pg_mem[1];
+	return 1;
+}
+
+/* (page n shown: answers the blanks so far, as MACPLUSFB_PAGE) */
+unsigned long nug_page_show(int n)
+{
+	unsigned long *a = pg_mem[n & 1], *c = pg_mem[2], v = 0;
+	volatile unsigned long *s = pg_scr;
+	int i;
+
+	if (!s || !a)
+		return 0;
+	if (pg_full) {
+		pg_full = 0;
+		for (i = 0; i < NUG_PAGE / 4; i++)
+			s[i] = c[i] = a[i];
+	} else
+		for (i = 0; i < NUG_PAGE / 4; i++)
+			if (a[i] != c[i])
+				s[i] = c[i] = a[i];
+	ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v);	/* (MACPLUSFB_VBLS) */
+	return v;
+}
+
+/* (the screen itself: drawn on as it's shown -- GB Emu's) */
+unsigned char *nug_page_screen(void)
+{
+	int stride = 64;
+
+	if (!pg_scr) {
+		void *p;
+
+		if (pg_fd < 0)
+			pg_fd = open("/dev/fb0", O_RDWR);
+		p = se30_map(pg_fd, &stride);
+		if (p == MAP_FAILED || stride != 64)
+			return NULL;
+		pg_scr = p;
+	}
+	return (unsigned char *)pg_scr;
+}
+#endif
+
+/* the keyboard's events (a game's keys held, grabbed): /dev/input/event0 --
+ * the SE/30's, whichever has letter keys (its ADB mouse one too) */
+int nug_keyboard(void)
+{
+#ifdef SE30
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		char d[24] = "/dev/input/event0";
+		unsigned long b[KEY_MAX / (8 * sizeof(long)) + 1];
+		int fd;
+
+		d[16] = '0' + i;
+		if ((fd = open(d, O_RDONLY | O_NONBLOCK)) < 0)
+			continue;
+		memset(b, 0, sizeof(b));
+		if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(b)), b) >= 0 &&
+		    (b[KEY_A / (8 * sizeof(long))] >> (KEY_A % (8 * sizeof(long))) & 1))
+			return fd;
+		close(fd);
+	}
+#endif
+	return open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+}
+
 int nug_fullscreen(int on)
 {
 	short f[1] = { on ? 1 : 0 };

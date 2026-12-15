@@ -123,6 +123,15 @@ void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
  * it back, the desktop's picture back at once (as it is if the app quits).
  */
 int nug_fullscreen(int on);
+int nug_keyboard(void);		/* (the keyboard's events: an fd) */
+#ifdef SE30
+/* (full screen's two pages, the Plus's flipping: in memory, the one shown
+ * copied to the screen -- its changes) */
+#define NUG_PAGE	(64 * 342)
+int nug_pages(unsigned char **p0, unsigned char **p1);
+unsigned long nug_page_show(int n);
+unsigned char *nug_page_screen(void);
+#endif
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name) */
 
@@ -261,7 +270,7 @@ volatile unsigned long *nug_vbl_counter(void);
  * blank: on the Plus a look in a loop, on the NeXT asleep, the desktop that
  * draws for us the processor meanwhile) */
 #include <sys/ioctl.h>
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)	/* (the SE/30's macfb: the NeXT's way, a page) */
 #define NUG_ON_NEXT	1
 #define NUG_VBL_SPIN()	nug_blank()
 static inline int nug_vbladdr(int fd, unsigned long *a)

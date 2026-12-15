@@ -39,6 +39,11 @@
 #include "font6x13.h"	/* (the desktop's terminal font: the HUD's, the screens') */
 
 #define MACPLUSFB_PAGE	_IOW('F', 0x90, int)		/* (macplusfb's: 0 main, 1 alternate) */
+#ifdef SE30
+#define PAGE_SHOW(n)	nug_page_show(n)	/* (the pages in memory: nugapp's) */
+#else
+#define PAGE_SHOW(n)	ioctl(fbfd, MACPLUSFB_PAGE, n)
+#endif
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
@@ -1519,7 +1524,7 @@ static unsigned long frame(int a, unsigned long show_at)
 		vbl_after(now);
 		now = vbl_count();
 	}
-	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
+	flip_vbl = PAGE_SHOW(back);
 	back ^= 1;
 	return done;
 }
@@ -1542,7 +1547,7 @@ static void screen(const char *const *lines)
 			y += 17;
 		}
 	}
-	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
+	flip_vbl = PAGE_SHOW(back);
 	back ^= 1;
 	hud_was[0][0] = hud_was[1][0] = 1;
 }
@@ -1673,8 +1678,14 @@ int main(void)
 		return 1;
 	}
 	fbfd = open("/dev/fb0", O_RDWR);
+#ifdef SE30
+	(void)fix, (void)alt;
+	if (fbfd < 0 || !nug_pages(&page[0], &page[1]))	/* (the pages in memory) */
+		return 1;
+#else
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) || ioctl(fbfd, MACPLUSFB_ALT, &alt) || !alt)
 		return 1;
+#endif
 	ring = zalloc(RINGB * RINGR);
 	ring1 = zalloc(RINGB * RINGR);
 	pool = zalloc(POOL);
@@ -1694,8 +1705,10 @@ int main(void)
 		nug_beep();
 		return 1;
 	}
+#ifndef SE30
 	page[0] = (unsigned char *)fix.smem_start;
 	page[1] = (unsigned char *)alt;
+#endif
 	back = 1;
 	{
 		unsigned long a = 0;
@@ -1706,7 +1719,7 @@ int main(void)
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
 	flip_vbl--;
 	seed = time(NULL) ^ getpid();
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+	kfd = nug_keyboard();
 	if (kfd >= 0)
 		ioctl(kfd, EVIOCGRAB, 1);
 	demo = access("/tmp/gbctest", F_OK) == 0;

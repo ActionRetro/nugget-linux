@@ -26,7 +26,7 @@
  * the flags kept. The 68000 has no caches: nothing.
  */
 	.macro	SYNC reg, off, len
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)	/* (the 030s too: caches) */
 	move.w	%ccr,-(%sp)
 	movem.l	%d0-%d4/%a0-%a1,-(%sp)
 	move.l	\reg,%d1

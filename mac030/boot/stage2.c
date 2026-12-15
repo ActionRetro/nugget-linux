@@ -407,7 +407,15 @@ void main(void)
 	u32 kend = hdr32(S2_KEND), kstext = hdr32(S2_KSTEXT), got, chunk, mem[2];
 	u32 k1, k1_end, k2, k2_end, s2_base = (u32)s2_hdr;
 	int err, e2;
-	const char *cl = "console=ttyS0,9600 console=tty0";	/* (the modem port too) */
+	/* (the modem port too; the root the disk's fourth partition, ext2 --
+	 * rootwait: the SCSI bus scanned after the kernel would look) */
+	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1";
+#ifdef NOFPU	/* (MAME's test build: its 5380's pseudo-DMA crashed mac_scsi --
+		 * a jump to 0 in macscsi_pread; the real SE/30's is fine) */
+	const char *cl0 = " mac_scsi.setup_use_pdma=0";
+#else
+	const char *cl0 = "";
+#endif
 	const char *cl1 = " fbcon=margin:1";	/* (1 bit: its margins black -- 0, the
 						 * default, is white on MONO01: a white
 						 * strip under the SE/30's 21 rows) */
@@ -646,11 +654,13 @@ void main(void)
 		puts_("\n");
 	}
 	{
-		static char line[128];
+		static char line[256];
 		u32 n = 0, k;
 
 		while (cl[n] && n < sizeof(line) - 1)
 			line[n] = cl[n], n++;
+		for (k = 0; cl0[k] && n < sizeof(line) - 1; k++)
+			line[n++] = cl0[k];
 		if (scr_depth == 1)
 			for (k = 0; cl1[k] && n < sizeof(line) - 1; k++)
 				line[n++] = cl1[k];

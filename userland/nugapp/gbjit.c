@@ -98,7 +98,7 @@ extern int gb_irq(gb_t *g);
  * NeXT), the data cache's lines pushed to memory and the instruction
  * cache's let go -- else the old instructions, or none, run (Linux's
  * cacheflush: scope line, both caches). The 68000 has no caches. */
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 #include <unistd.h>
 #include <sys/syscall.h>
 static void code_sync(void *p, long n)
@@ -225,7 +225,7 @@ static void shf(int type, int left, int cnt, int sz, int dn)
 
 static uint8_t *sr_end;		/* (just after the last move.w sr,d6: the CCR there
 				 * is d6's -- a branch can test it) */
-#ifdef NEXT	/* (the 68040: "move from sr" privileged, the CCR alone read -- the same low byte) */
+#if defined(NEXT) || defined(SE30)	/* (the 68040: "move from sr" privileged, the CCR alone read -- the same low byte) */
 static void sr_to(int dn) { w16(0x42c0 | dn); if (dn == 6) sr_end = cp; }	/* move.w ccr,Dn */
 #else
 static void sr_to(int dn) { w16(0x40c0 | dn); if (dn == 6) sr_end = cp; }	/* move.w sr,Dn */

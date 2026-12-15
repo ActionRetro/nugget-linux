@@ -38,6 +38,11 @@
 #include "aglevels.h"	/* the levels (mkaglevels.py) */
 
 #define MACPLUSFB_PAGE	_IOW('F', 0x90, int)		/* (macplusfb's: 0 main, 1 alternate) */
+#ifdef SE30
+#define PAGE_SHOW(n)	nug_page_show(n)	/* (the pages in memory: nugapp's) */
+#else
+#define PAGE_SHOW(n)	ioctl(fbfd, MACPLUSFB_PAGE, n)
+#endif
 #define MACPLUSFB_VBLS	_IOR('F', 0x91, unsigned long)
 #define MACPLUSFB_ALT	_IOR('F', 0x92, unsigned long)
 #define MACPLUSFB_WAITVBL _IOW('F', 0x93, unsigned long)	/* (a blank after that count) */
@@ -2065,7 +2070,7 @@ static void page_wait(void)
 /* (the flip answers with the blanks so far: one system call, not two) */
 static void flip(void)
 {
-	flip_vbl = ioctl(fbfd, MACPLUSFB_PAGE, back);
+	flip_vbl = PAGE_SHOW(back);
 	back ^= 1;
 }
 
@@ -2433,12 +2438,20 @@ static int set_full(void)
 	unsigned long alt = 0;
 
 	fbfd = open("/dev/fb0", O_RDWR);
+#ifdef SE30
+	(void)fix, (void)alt;
+	if (fbfd < 0 || !nug_pages(&page[0], &page[1]))	/* (the pages in memory) */
+		return 0;
+	if (!nug_fullscreen(1))
+		return 0;
+#else
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) || ioctl(fbfd, MACPLUSFB_ALT, &alt) || !alt)
 		return 0;
 	if (!nug_fullscreen(1))
 		return 0;
 	page[0] = (unsigned char *)fix.smem_start;
 	page[1] = (unsigned char *)alt;
+#endif
 	back = 1;			/* (the alternate first: the main one's the desktop's, shown) */
 	{
 		unsigned long a = 0;
@@ -2531,7 +2544,7 @@ int main(void)
 		for (q = ",\"gyp"; *q; q++)
 			anim_of[(int)*q] = 2;
 	}
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+	kfd = nug_keyboard();
 	test = access("/tmp/agtest", F_OK) == 0;
 	demo = access("/tmp/agdemo", F_OK) == 0;
 	show_fps = access("/tmp/agfps", F_OK) == 0;	/* (a test's: the frames a second) */

@@ -25,7 +25,7 @@
 #include <sys/select.h>
 #include <linux/input.h>
 #include <linux/fb.h>
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 #include <dirent.h>
 #include <time.h>
 #endif
@@ -42,7 +42,7 @@
 
 #define X0	12		/* (the picture's left: in bytes, 96 pixels) */
 #define Y0	27		/* (its top: 288 rows of the 342) */
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 #define NSLOT	512		/* (pages kept: 4 KB each -- 2 MB, the NeXT having room) */
 #else
 #define NSLOT	64		/* (pages kept: 4 KB each -- 256 KB) */
@@ -176,6 +176,15 @@ static int set_full(void)
 		return 1;
 	if (fbfd < 0)
 		fbfd = open("/dev/fb0", O_RDWR);
+#ifdef SE30
+	/* (one screen: drawn on itself, the desktop's picture kept meanwhile) */
+	(void)fix, (void)alt;
+	if (fbfd < 0 || !(scr = nug_page_screen()))
+		return 0;
+	if (!nug_fullscreen(1))
+		return 0;
+	full = 1;
+#else
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) || ioctl(fbfd, MACPLUSFB_ALT, &alt) || !alt)
 		return 0;
 	if (!nug_fullscreen(1))
@@ -184,11 +193,14 @@ static int set_full(void)
 	/* (the alternate page, ours; a test's, the main one: MAME's screenshots
 	 * are of that) */
 	scr = test ? (unsigned char *)fix.smem_start : (unsigned char *)alt;
+#endif
 	memset(scr, 0xff, 64 * 342);
 	if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
 		vblp = (volatile unsigned long *)a;
+#ifndef SE30
 	if (!test)
 		ioctl(fbfd, MACPLUSFB_PAGE, 1);
+#endif
 	return 1;
 }
 
@@ -197,8 +209,10 @@ static void leave_full(void)
 {
 	if (!full)
 		return;
+#ifndef SE30
 	if (!test)
 		ioctl(fbfd, MACPLUSFB_PAGE, 0);
+#endif
 	nug_fullscreen(0);		/* (game mode off with it: ours to turn on again) */
 	full = 0;
 	gmode = 0;
@@ -231,9 +245,13 @@ static void tables(void)
 /* ---- the disk: the ROMs folder, a cartridge's banks, its save ---- */
 
 static char rom_loc[96];		/* "@0:Games:ROMs:NAME" */
-#ifdef NEXT	/* (the NeXT: no Mac disk -- a folder of the system's own, its files read
+#if defined(NEXT) || defined(SE30)	/* (the NeXT: no Mac disk -- a folder of the system's own, its files read
 		 * and written as files) */
+#ifdef SE30
+#define ROMS	"/hd/Games/ROMs"	/* (Nugget HD's Games, as the Plus's) */
+#else
 #define ROMS	"/Games/ROMs"
+#endif
 #define SEP	"/"
 static const char *rom_dir = ROMS;
 #else
@@ -309,7 +327,7 @@ static void where_open(void)
 		close(devfd);
 	devfd = -1;
 	nrun = 0;
-#ifdef NEXT	/* (the file itself: one run, from its start) */
+#if defined(NEXT) || defined(SE30)	/* (the file itself: one run, from its start) */
 	(void)req;
 	if ((devfd = open(rom_loc, O_RDONLY)) >= 0) {
 		run_at[0] = 0, run_n[0] = 1UL << 22;
@@ -344,7 +362,7 @@ static int read_dev(long off, long len, unsigned char *dst)
 			    (off_t)(run_at[i] + in) * 512);
 		if (got <= 0)
 			return 0;
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 		if (got < len) {	/* (the file's end: past it, nothing) */
 			memset(dst + got, 0xff, len - got);
 			return 1;
@@ -363,7 +381,7 @@ static int read_part(long off, long len, unsigned char *dst)
 
 	if (devfd >= 0 && read_dev(off, len, dst))
 		return 1;
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	(void)p;
 	return 0;
 #endif
@@ -484,7 +502,7 @@ static void save_load(gb_t *g)
 	if (!g->ram_size)
 		return;
 	save_name(s);
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	{
 		int fd = open(s, O_RDONLY);
 
@@ -509,7 +527,7 @@ static void save_write(gb_t *g)
 
 	if (!g->ram_size || !g->sram_dirty)
 		return;
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	save_name(s);
 	(void)req;
 	fd = open(s, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -702,7 +720,7 @@ static void list_roms(void)
 
 	nrom = 0;
 	rom_dir = ROMS;
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	{
 		DIR *d = opendir(rom_dir);
 		struct dirent *e;
@@ -770,7 +788,7 @@ static void settings_load(void)
 	int i;
 
 	list_roms();			/* (which folder: the settings are in it) */
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	{
 		int fd;
 
@@ -827,7 +845,7 @@ static void settings_save(void)
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
 	p = cat(p, "\n");
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	cat(cat(cat(req, rom_dir), SEP), SETTINGS);
 	fd = open(req, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 #else
@@ -837,7 +855,7 @@ static void settings_save(void)
 		return;
 	write(fd, b, p - b);
 	close(fd);
-#ifdef NEXT
+#if defined(NEXT) || defined(SE30)
 	settings_changed = 0;
 	return;
 #endif
@@ -1898,7 +1916,7 @@ int main(void)
 	fbfd = open("/dev/fb0", O_RDWR);
 	if (fbfd >= 0 && ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
 		vblp = (volatile unsigned long *)a;
-	kfd = open("/dev/input/event0", O_RDONLY | O_NONBLOCK);
+	kfd = nug_keyboard();
 	if (!test)
 		settings_load();
 	/* a test's (MAME's, no keyboard): /tmp/gbtest the cartridge's number
