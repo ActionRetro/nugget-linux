@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * print: a file on an ImageWriter or ImageWriter II plugged into the Mac.
+ * print: a file on an ImageWriter or ImageWriter II plugged into the Mac, or
+ * on an AirPrint printer on the network (airprint.c).
  *
  *   print [-d DEVICE] [-x] [-n COPIES] FILE      (or "-": what's piped in)
+ *   print -p NAME [-n COPIES] FILE     a printer on the network, by its name
+ *   print -a ADDRESS [-n COPIES] FILE  or where it is: 10.0.1.2, or with more
+ *                                      than one there, as -l says
+ *   print -l [ADDRESS]                 the printers there are
  *
  * FILE is a MacPaint document, a PBM (P4) or text. Text goes as characters,
  * in the printer's own letters: a page is 4 KB at most, seconds. Pictures go
@@ -11,7 +16,7 @@
  *
  * Paper loaded as the printer's manual says, its edge under the paper bail,
  * starts an inch down the sheet: so no margin is added at the top, and text
- * ends half an inch above the bottom.
+ * ends half an inch above the bottom. (All this the ImageWriter on a port's.)
  *
  * The port is the printer port unless -d names another. The printer says
  * "wait" with its ready line (the Mac's handshake input: CRTSCTS), its
@@ -37,17 +42,13 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
-
-typedef unsigned char u8;
+#include "print.h"
 
 #ifndef CONSOLES
 #define CONSOLES	"/proc/consoles"
 #endif
 
-#define DOTS	576		/* 8 inches at 72: all it can reach, and a MacPaint row */
-#define RB	(DOTS / 8)
-#define STRIPS	90		/* a page's: 10 inches (then a form feed) */
-#define COLS	80		/* 10 letters an inch */
+#define STRIPS	(ROWS / 8)	/* a page's: 10 inches (then a form feed) */
 #define LINES	57		/* 9.5 inches: of the 66, the first 6 are above the head */
 #define STALL	10		/* seconds of nothing taken before we say so */
 #ifndef GIVE_UP
@@ -55,13 +56,15 @@ typedef unsigned char u8;
 #endif
 
 static int out = -1, stalled;
-static volatile sig_atomic_t stop;	/* Control-C: once, the page is ended; twice, now */
+static int net;				/* a printer on the network, not the port */
+volatile sig_atomic_t stop;		/* Control-C: once, the page is ended; twice, now */
+const char *nag = "the printer isn't taking anything. Is it on, with SELECT lit?";
 
-static void say(const char *s) { if (write(2, s, strlen(s)) < 0) return; }
+void say(const char *s) { if (write(2, s, strlen(s)) < 0) return; }
 
-static void second(void) { poll(0, 0, 1000); }
+void second(void) { poll(0, 0, 1000); }
 
-static void die(const char *s)
+void die(const char *s)
 {
 	if (out >= 0)
 		tcflush(out, TCOFLUSH);
@@ -74,7 +77,7 @@ static void on_int(int sig) { (void)sig; stop++; }
 /* ---- the port ---- */
 
 /* a second gone by with nothing taken (t of them so far) */
-static void waited(int t)
+void waited(int t)
 {
 	struct pollfd e = { 2, POLLOUT, 0 };
 
@@ -84,11 +87,11 @@ static void waited(int t)
 		die("stopped");		/* (its window closed, or its Chooser gone) */
 	if (t == STALL) {
 		stalled = 1;
-		say("print: the printer isn't taking anything. Is it on, with SELECT lit?\n");
+		say("print: "), say(nag), say("\n");
 	}
 }
 
-static void moving(void)
+void moving(void)
 {
 	if (stalled)
 		say("print: the printer is going again\n");
@@ -335,8 +338,10 @@ static void pic_start(void)
 	if (get() < 0)
 		die("there's no picture in that file");
 	inat--;				/* (a look at it) */
-	puts_("\033c\033n\033T16");	/* as switched on; 72 dots an inch; a line feed, 8 dots */
 	nrow = owed = nstrip = 0;
+	if (net)
+		return;
+	puts_("\033c\033n\033T16");	/* as switched on; 72 dots an inch; a line feed, 8 dots */
 }
 
 static void strip_out(void)
@@ -364,14 +369,18 @@ static void strip_out(void)
 
 static void row_done(void)
 {
-	if (++nrow == 8)
+	if (net)
+		air_row(strip[0]), nstrip = 1;
+	else if (++nrow == 8)
 		strip_out();
 }
 
 static void pic_end(void)
 {
 	strip_out();
-	if (nstrip)			/* (not one row: no sheet) */
+	if (nstrip && net)
+		air_page();
+	else if (nstrip)		/* (not one row: no sheet) */
 		put("\f", 1);
 }
 
@@ -541,24 +550,30 @@ static int line(char *s)
 static void text(void)
 {
 	char s[COLS + 2];
-	int n = line(0), l, full = 1;
+	int n = line(0), l, full = 1, lines = net ? AIR_LINES : LINES;
 
 	while (n != -1 && !stop) {
-		for (l = 0; l < LINES && !stop; l++) {
+		for (l = 0; l < lines && !stop; l++) {
 			if ((n = line(s)) < 0)
 				break;
-			if (!l)		/* (no page until there's a line for it) */
+			if (!l && !net)	/* (no page until there's a line for it) */
 				puts_("\033c\033N\033A");	/* 10 letters, 6 lines an inch */
 			while (n && s[n - 1] == ' ')
 				n--;
+			if (net) {
+				air_text(s, n);
+				continue;
+			}
 			s[n++] = '\r', s[n++] = '\n';
 			put(s, n);
 		}
 		/* (a new page asked for at the top of one: a blank one, but not
 		 * at the file's start, or where a full page has just ended) */
-		if (l || (n == -2 && !full))
+		if ((l || (n == -2 && !full)) && net)
+			air_page();
+		else if (l || (n == -2 && !full))
 			put("\f", 1);
-		full = l == LINES;
+		full = l == lines;
 	}
 }
 
@@ -572,11 +587,57 @@ static int start(int *size)
 	return !inn ? -1 : !ibuf[0] ? 1 : pbm_head(size);
 }
 
+/* it, COPIES times, from where it's just been looked at (kind: start's) */
+static void run(int kind, int *size, int copies)
+{
+	for (;;) {
+		if (kind > 1)
+			pbm(kind, size[0], size[1]);
+		else if (kind)
+			macpaint();
+		else
+			text();
+		if (stop || cut || unread || !--copies)
+			return;
+		lseek(in, 0, SEEK_SET);
+		if ((kind = start(size)) < 0) {
+			unread = 1;
+			return;
+		}
+	}
+}
+
+/* its pages, which a printer on the network is told first; 0, not known */
+static long pages(int kind, int *size)
+{
+	long n;
+
+	if (kind)
+		return kind == 1 ? 1 : ((long)size[1] + ROWS - 1) / ROWS;
+	if (lseek(in, 0, SEEK_CUR) < 0)
+		return 0;
+	air_count(1);
+	text();
+	n = air_count(0);
+	lseek(in, 0, SEEK_SET);
+	start(size);
+	return n;
+}
+
+static void over(const char *done)
+{
+	say(stop ? "Stopped\n" :
+	    unread ? "print: the file couldn't be read to its end: only part of it was printed\n" :
+	    cut ? "print: the picture is damaged: only part of it was printed\n" : done);
+	_exit(stop || cut || unread);
+}
+
 int main(int argc, char **argv)
 {
-	const char *dev = "/dev/ttyS1", *file = 0;
+	const char *dev = "/dev/ttyS1", *file = 0, *where = 0, *who = 0, *base;
 	struct sigaction sa;
-	int i, xon = 0, copies = 1, size[2];
+	int i, xon = 0, copies = 1, size[2] = { 0, 0 }, list = 0;
+	long n;
 
 	while ((i = open("/dev/null", O_RDWR)) >= 0 && i < 3)
 		;			/* (0 to 2 taken: the port mustn't be where we talk) */
@@ -584,8 +645,14 @@ int main(int argc, char **argv)
 	for (i = 1; i < argc; i++)
 		if (!strcmp(argv[i], "-x"))
 			xon = 1;
+		else if (!strcmp(argv[i], "-l"))
+			list = 1;
 		else if (!strcmp(argv[i], "-d") && i + 1 < argc)
 			dev = argv[++i];
+		else if (!strcmp(argv[i], "-p") && i + 1 < argc)
+			who = argv[++i];
+		else if (!strcmp(argv[i], "-a") && i + 1 < argc)
+			where = argv[++i];
 		else if (!strcmp(argv[i], "-n") && i + 1 < argc) {
 			const char *p = argv[++i];
 
@@ -595,13 +662,6 @@ int main(int argc, char **argv)
 				die("copies: 1 to 99");
 		} else
 			file = argv[i];
-	if (!file)
-		die("usage: print [-d DEVICE] [-x] [-n COPIES] FILE");
-	in = strcmp(file, "-") ? open(file, O_RDONLY) : 0;
-	if (in < 0 || (i = start(size)) < 0)
-		die("can't read the file, or nothing is in it");
-	if (copies > 1 && lseek(in, 0, SEEK_CUR) < 0)
-		die("what's piped in can be printed only once");
 
 	memset(&sa, 0, sizeof(sa));
 	sa.sa_handler = on_int;
@@ -609,26 +669,39 @@ int main(int argc, char **argv)
 	sigaction(SIGTERM, &sa, 0);
 	sa.sa_handler = SIG_IGN;
 	sigaction(SIGPIPE, &sa, 0);
-	port(dev, xon);
-	sync_();
-	for (;;) {
-		if (i > 1)
-			pbm(i, size[0], size[1]);
-		else if (i)
-			macpaint();
-		else
-			text();
-		if (stop || cut || unread || !--copies)
-			break;
-		lseek(in, 0, SEEK_SET);
-		if ((i = start(size)) < 0) {
-			unread = 1;
-			break;
-		}
+	net = list || who || where;
+	if (net)
+		nag = "the printer isn't answering. Is it on?";
+	if (list) {
+		air_list(file);
+		_exit(0);
 	}
-	drain();
-	say(stop ? "Stopped\n" :
-	    unread ? "print: the file couldn't be read to its end: only part of it was printed\n" :
-	    cut ? "print: the picture is damaged: only part of it was printed\n" : "Printed\n");
-	_exit(stop || cut || unread);
+	if (!file)
+		die("usage: print [-n COPIES] [-d DEVICE] [-x] FILE\n"
+		    "       print [-n COPIES] -p NAME | -a ADDRESS FILE\n"
+		    "       print -l [ADDRESS]");
+	in = strcmp(file, "-") ? open(file, O_RDONLY) : 0;
+	if (in < 0 || (i = start(size)) < 0)
+		die("can't read the file, or nothing is in it");
+	if (copies > 1 && lseek(in, 0, SEEK_CUR) < 0)
+		die("what's piped in can be printed only once");
+	if (!net) {
+		port(dev, xon);
+		sync_();
+		run(i, size, copies);
+		drain();
+		over("Printed\n");
+	}
+	air_to(where, who);
+	base = strrchr(file, '/') ? strrchr(file, '/') + 1 : file;
+	n = pages(i, size);
+	for (;;) {
+		air_start(n * copies, strcmp(base, "-") ? base : "Nugget");
+		run(i, size, copies);
+		if (!air_end())
+			break;
+		if (lseek(in, 0, SEEK_SET) < 0 || (i = start(size)) < 0)	/* (it was busy) */
+			die("the printer is busy: try again in a minute");
+	}
+	over("Sent\n");
 }
