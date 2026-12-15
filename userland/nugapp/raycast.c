@@ -606,7 +606,7 @@ static inline long mul_dv(long dv, unsigned short n)
  */
 static void vbl_after(unsigned long n)
 {
-	if (!vblp)
+	if (!vblp || NUG_ON_NEXT)	/* (the NeXT: asleep) */
 		ioctl(fbfd, MACPLUSFB_WAITVBL, n);
 	else
 		while ((*vblp & 0x7fffffff) == n)
@@ -2184,7 +2184,7 @@ static int set_full(void)
 	{
 		unsigned long a = 0;
 
-		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+		if (nug_vbladdr(fbfd, &a) == 0 && a)
 			vblp = (volatile unsigned long *)a;
 	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);
@@ -2228,8 +2228,8 @@ enum { M_NONE, M_UP, M_DOWN, M_LEFT, M_RIGHT, M_OK, M_BACK, M_QUIT, M_EXPOSE };
 /* (the keyboard ours while we're in front -- or full screen: all of it) */
 static void grab_check(void)
 {
-	if (kfd >= 0 && (full || nug_direct(win)) != grabbed) {
-		grabbed = full || nug_direct(win);
+	if (kfd >= 0 && (full || nug_front(win)) != grabbed) {
+		grabbed = full || nug_front(win);
 		ioctl(kfd, EVIOCGRAB, grabbed);
 		memset(held, 0, sizeof(held));
 	}
@@ -2609,7 +2609,7 @@ int main(void)
 	if ((fbfd = open("/dev/fb0", O_RDWR)) >= 0) {	/* (the blanks' count: the clock) */
 		unsigned long a = 0;
 
-		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+		if (nug_vbladdr(fbfd, &a) == 0 && a)
 			vblp = (volatile unsigned long *)a;
 	}
 	nug_about("Time Guy 3D\nA time traveller, a medieval keep, frogs.\nThe officer's art by Nmn.\nPart of Nugget Linux.");
@@ -2920,10 +2920,10 @@ int main(void)
 			full_flip();
 			continue;
 		}
-		if (nug_direct(win))
+		if (nug_front(win))
 			show();
 		status(t < note_t ? note : msg && (msg_t == 0 || t < msg_t) ? msg : NULL, fps);
-		if (!nug_direct(win))
+		if (!nug_front(win))
 			usleep(50000);		/* (not ours, behind: no hurry) */
 	}
 }

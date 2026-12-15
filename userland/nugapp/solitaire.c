@@ -803,7 +803,7 @@ static void clock_open(void)
 	unsigned long a = 0;
 	int fd = open("/dev/fb0", O_RDWR);
 
-	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+	if (fd >= 0 && nug_vbladdr(fd, &a) == 0 && a) {
 		vblp = (volatile unsigned long *)a;
 		vbl0 = *vblp & 0x7fffffff;
 	}
@@ -1313,7 +1313,7 @@ static void drag_draw(void)
 	if (!sp_on)
 		return;
 	sprite_to(drag_x, drag_y);
-	if (nug_direct(win) && vblp)
+	if (nug_front(win) && vblp)
 		nug_blank();	/* (asleep: looked for in a loop, the processor was
 				 * ours -- the desktop, woken, waited a slice, 100 ms) */
 	send_dirty();
@@ -1670,7 +1670,7 @@ int main(void)
 
 		if (!tbl_ok && !sp_on && !drag_due && O != 1 && drag_p < 0)
 			keep_table();	/* (idle: the table kept, for the next card lifted) */
-		r = next_event(&e, drag_due || watch ? 0 : !nug_direct(win) && waits < 40 ? 100 : -1);
+		r = next_event(&e, drag_due || watch ? 0 : !nug_front(win) && waits < 40 ? 100 : -1);
 
 		if (r < 0)
 			break;

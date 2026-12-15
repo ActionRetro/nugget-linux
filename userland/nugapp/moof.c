@@ -2304,7 +2304,7 @@ int main(void)
 	{
 		unsigned long a = 0;
 
-		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+		if (nug_vbladdr(fbfd, &a) == 0 && a)
 			vblp = (volatile unsigned long *)a;
 	}
 	if (!nug_fullscreen(1)) {
@@ -2510,7 +2510,7 @@ again:
 				unsigned long v = *vblp;
 
 				while (*vblp == v)
-					;
+					NUG_VBL_SPIN();
 			} else if (!vbl_ok || ioctl(fbfd, FBIO_WAITFORVSYNC, 0) < 0)
 				vbl_ok = 0, sched_yield();
 		}

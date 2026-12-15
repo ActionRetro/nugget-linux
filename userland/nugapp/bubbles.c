@@ -91,7 +91,7 @@ static void clock_open(void)
 	unsigned long a = 0;
 	int fd = open("/dev/fb0", O_RDWR);
 
-	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+	if (fd >= 0 && nug_vbladdr(fd, &a) == 0 && a) {
 		vblp = (volatile unsigned long *)a;
 		vbl0 = *vblp & 0x7fffffff;
 	}
@@ -1043,7 +1043,7 @@ int main(void)
 				unsigned long v;
 
 				while ((v = *vblp) == seen)
-					;
+					NUG_VBL_SPIN();
 				seen = v;
 			}
 			t = now_ms();

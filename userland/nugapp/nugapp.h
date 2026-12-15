@@ -253,6 +253,31 @@ int nug_button(void);
 /* the next of the screen's blanks: waited for (on the Plus, the kernel's
  * count, looked at in place); 0 if there's no such count (the Lisa) */
 int nug_blank(void);
+/* the screen's blanks' count, read in place (60.15 a second on the Plus, 60
+ * on the NeXT; its low 31 bits): NULL if it's not had (the Lisa) */
+volatile unsigned long *nug_vbl_counter(void);
+/* (for the Plus's games: MACPLUSFB_VBLADDR's answer, the count's address --
+ * on the NeXT, the SDK's page of it; and the body of a wait for the next
+ * blank: on the Plus a look in a loop, on the NeXT asleep, the desktop that
+ * draws for us the processor meanwhile) */
+#include <sys/ioctl.h>
+#ifdef NEXT
+#define NUG_ON_NEXT	1
+#define NUG_VBL_SPIN()	nug_blank()
+static inline int nug_vbladdr(int fd, unsigned long *a)
+{
+	(void)fd;
+	*a = (unsigned long)nug_vbl_counter();
+	return *a ? 0 : -1;
+}
+#else
+#define NUG_ON_NEXT	0
+#define NUG_VBL_SPIN()	((void)0)
+static inline int nug_vbladdr(int fd, unsigned long *a)
+{
+	return ioctl(fd, _IOR('F', 0x95, unsigned long), a);
+}
+#endif
 /* the mouse itself, as the kernel counts it at each blank (no desktop, no
  * pointer: a full-screen game's own): its moves since the last call, raw
  * (right, down: no acceleration), the button now, and the presses since

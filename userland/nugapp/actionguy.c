@@ -2054,7 +2054,7 @@ static void hud(unsigned char *p)
 /* the page to draw into: once it's no longer shown */
 static void page_wait(void)
 {
-	if (!vblp) {
+	if (!vblp || NUG_ON_NEXT) {	/* (the NeXT: asleep) */
 		ioctl(fbfd, MACPLUSFB_WAITVBL, flip_vbl);
 		return;
 	}
@@ -2187,7 +2187,7 @@ static unsigned long draw(long t, int a, unsigned long show_at)
 	hud(p);
 	done = now = vbl_count();
 	while ((long)((show_at - 1) - now) > 0) {
-		if (vblp)
+		if (vblp && !NUG_ON_NEXT)
 			ring_ahead(face);	/* (the wait's time: the columns ahead) */
 		else
 			ioctl(fbfd, MACPLUSFB_WAITVBL, now);
@@ -2443,7 +2443,7 @@ static int set_full(void)
 	{
 		unsigned long a = 0;
 
-		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+		if (nug_vbladdr(fbfd, &a) == 0 && a)
 			vblp = (volatile unsigned long *)a;
 	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);

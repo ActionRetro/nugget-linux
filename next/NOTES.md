@@ -135,6 +135,23 @@ The booter prints this on serial port A ("ROM: SIMMs ..., machine ..., RAM ...")
 - GB Emu's ROMs are packed from `gbemu/` (or `GBROMS=`) into `/Games/ROMs` in the initramfs, and read and written as plain files. A game's `.sav` lives in RAM until there's a SCSI driver. 2 MB of pages (512) is kept, since the NeXT has room. The time comes from `CLOCK_MONOTONIC` in sixtieths, because the screen doesn't count blanks. The default view is the 2x window. Full screen falls back to it.
 - Previous runs GB Emu at a full 60 fps, but its 040 isn't cycle-timed, so the real machine will be slower.
 
+## Real hardware (2026-12-14)
+
+- **Devices:** the 040 NeXTs reach most devices at 0x0211xxxx: the timer at 0x02116000, the event counter at 0x0211a000, the SCC at 0x02118000, SCSI at 0x02114000, Ethernet at 0x02106000, and the Color's video register at 0x02118180. Interrupts, DMA, the system control registers and the keyboard stay at 0x0200xxxx. Previous only decodes an address's low 17 bits, so it can't tell the two apart.
+- **Event counter:** read one byte at a time, as the ROM does: byte 0 first (not used), then bytes 1–3, 20 bits. A long read is a bus error.
+- **Timer:** acknowledged as NetBSD does, `csr |= UPDATE` as a read-modify-write, repeated while bit 29 is still set. Writing 0xc0 alone left the interrupt on.
+- **Keyboard and mouse interface:** the 32-bit CSR is written back with INT (`0x00800000`) clear, then the event is read at +8. Reading the event alone left the interrupt on. The mouse reports one count at a time, about 50 times a second, so `nextkm` scales and accelerates it.
+- **Command keys:** both report as `KEY_RIGHTCTRL`, the Plus kernel's Command, which NugDesk, the apps and the terminal treat as Command. The NeXT's own Control key is `KEY_LEFTCTRL`.
+- **Timing:** HZ is 300. Every fifth tick bumps a 60 Hz blank count in a page that nextfb maps into programs (offset `0x01000000`, read only), plus the Plus's `MACPLUSFB_VBLS` and `MACPLUSFB_WAITVBL` calls. The SDK's `nug_vbl_counter()` and `nug_vbladdr()`, and the games' `NUG_VBL_SPIN()`, sleep on the NeXT instead of spinning, because the desktop draws for them.
+- **Screen mapping:** nextfb maps the screen cache-inhibited but nonserialized, so the 040 buffers its writes.
+
+## NugDesk: the hard disk's build (2026-12-14)
+
+- NugDesk is built `-DMACPLUS -DNEXT`, like the Plus's HD desktop: Finder behavior, app menu bars, built-in NugEdit, and the Apps menu's submenus. The games are named into Games, and NuggetInstall is hidden. There's no Mac disk, so there are no disk apps and no hfsd.
+- `nx_present` looks only at changed bytes, plus a one-byte, two-row border for the gray test. Plain bytes take a fast path, and pixels are written in pairs. While work is pending, the screen is updated at most 30 times a second.
+- The pointer code always uses the screen picture (`scr_fb`), not `fb`, which can point at a band or a window's picture. Bands hide the pointer before being copied back. This fixed arrow trails. On the Plus the kernel draws the pointer, so this never came up there.
+- `nug_front()` is the NeXT's "in front": games gate their play on it.
+
 ## Plan
 
 1. **Test harness.** (Done.) Patch Previous, as `patches/lisaem-nugget.patch` does for LisaEm: SCC output to a file, timed screenshots, and a config file per test.

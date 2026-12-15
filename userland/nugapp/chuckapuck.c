@@ -194,7 +194,7 @@ static void clock_open(void)
 	struct fb_fix_screeninfo fix;
 
 	fbfd = open("/dev/fb0", O_RDWR);
-	if (fbfd >= 0 && ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+	if (fbfd >= 0 && nug_vbladdr(fbfd, &a) == 0 && a) {
 		vblp = (volatile unsigned long *)a;
 		vbl0 = *vblp & 0x7fffffff;
 	}
@@ -1992,7 +1992,7 @@ int main(void)
 
 		if (w < 0 || w > FRAME) {
 			w = 0;
-			if (!(running && !paused && nug_direct(win)))
+			if (!(running && !paused && nug_front(win)))
 				sched_yield();
 		}
 		/* (nothing moving: wait for an event) */
@@ -2002,7 +2002,7 @@ int main(void)
 		 * kept, not the desktop's a moment, the frames as in play: given
 		 * back after each goal, its moves through the desktop cost a game
 		 * second most of a second, 17 frames) */
-		smooth = (running || (point_t && !over)) && !paused && nug_direct(win);
+		smooth = (running || (point_t && !over)) && !paused && nug_front(win);
 		if (smooth)
 			w = 0;
 		/* (in play, on the screen itself: the mouse read here) */
@@ -2184,7 +2184,7 @@ int main(void)
 			long s0 = tm();
 
 			while ((v = *vblp) == seen)
-				;
+				NUG_VBL_SPIN();
 			seen = v;
 			t_spin += tm() - s0;
 			if (beam_ok)

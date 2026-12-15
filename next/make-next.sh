@@ -46,11 +46,11 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
     mkdir -p "$R${p%/*}"; ln -sf /bin/busybox "$R$p"
   done < $B/busybox.links
   ln -sf /bin/busybox $R/init
-  # NugDesk (userland/nugdesk.c, -DNEXT): the Plus'"'"'s single disk'"'"'s desktop,
+  # NugDesk (userland/nugdesk.c, -DNEXT): the Plus'"'"'s hard disk'"'"'s desktop,
   # its screen a picture we draw on, put on the NeXT'"'"'s in its colors
   /userland/nugdesk-fonts.sh /tmp
   mkdir -p /tmp/nxinc/asm && cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /tmp/nxinc/asm/
-  ${C}gcc -static -Os -m68040 -DMACPLUS -DSINGLE -DNEXT -I/tmp/nxinc -I/tmp -I/desktop \
+  ${C}gcc -static -Os -m68040 -DMACPLUS -DNEXT -I/tmp/nxinc -I/tmp -I/desktop \
     -o $R/bin/nugdesk /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
   [ -f $R/bin/nugdesk ]
   cp $R/bin/nugdesk /next/out/nugdesk.elf	# (its symbols: for debugging)
@@ -68,8 +68,7 @@ docker run --rm -e BB=${BB:-} -v macplus-work:/home/build/work -v "$N/../src":/s
   app $A/NugIRC $N/nugirc.c
   CFLAGS=-I/tmp app $A/NugMUD $N/nugmud.c
   CFLAGS=-I/tmp app $A/Scribble $N/scribble.c
-  python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
-  app $A/NugEdit /tmp/nugedit.c
+  # (NugEdit: the desktop'"'"'s own, as on the hard disk)
   for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
     CFLAGS=-I/tmp app "$A/${g%%:*}" $N/${g#*:}.c
   done

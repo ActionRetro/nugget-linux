@@ -98,7 +98,7 @@ static void clock_open(void)
 	unsigned long a = 0;
 	int fd = open("/dev/fb0", O_RDWR);
 
-	if (fd >= 0 && ioctl(fd, MACPLUSFB_VBLADDR, &a) == 0 && a) {
+	if (fd >= 0 && nug_vbladdr(fd, &a) == 0 && a) {
 		vblp = (volatile unsigned long *)a;
 		vbl0 = *vblp & 0x7fffffff;
 	}
@@ -621,24 +621,24 @@ int main(void)
 			 * a yield could cost a whole slice of the scheduler's, 100
 			 * ms here, a turn: the ball went 8 steps a second) */
 			w = 0;
-			if (!(running && !paused && nug_direct(win)))
+			if (!(running && !paused && nug_front(win)))
 				sched_yield();
 		}
 		/* (nothing moving: wait for an event -- but in front, with the
 		 * ball to serve, a frame at a time: Z or / held moves the
 		 * paddle, and a key held says nothing) */
 		if (!(running && !paused) && !key_dir && !demo &&
-		    (paused || over || running || !nug_direct(win)))
+		    (paused || over || running || !nug_front(win)))
 			w = -1;
 		/* (the ball in play, drawn on the screen itself: no wait -- a
 		 * small step each time round, the desktop let in between; see
 		 * below) */
-		smooth = running && !paused && nug_direct(win);
+		smooth = running && !paused && nug_front(win);
 		/* (the ball on the paddle, to be served: the pointer, the
 		 * kernel's, followed each blank -- the mouse not ours, the
 		 * pointer free to go to the menus; the desktop's word of each
 		 * move, each 4th blank and late, had it stutter) */
-		aiming = !running && !over && !paused && !demo && nug_direct(win) &&
+		aiming = !running && !over && !paused && !demo && nug_front(win) &&
 			 nug_pointer(win, &apx, &apy);
 		if (aiming)
 			smooth = 1;
@@ -649,7 +649,7 @@ int main(void)
 			unsigned long v;
 
 			while ((v = *vblp) == seen)
-				;
+				NUG_VBL_SPIN();
 			seen = v;
 		}
 		/* (the ball moving, drawn on the screen itself: the mouse read
@@ -658,7 +658,7 @@ int main(void)
 		 * balls, over, playing itself: given back, the pointer where the
 		 * paddle was -- it was kept between balls too, and the pointer
 		 * couldn't leave the window for the menus or the close box) */
-		if (nug_direct(win) && running && !paused && (!demo || cap_test)) {
+		if (nug_front(win) && running && !paused && (!demo || cap_test)) {
 			if (!nug_captured(win) && (t - cap_t >= 1000 || t < cap_t)) {
 				cap_t = t;
 				nug_capture(win, 1);
@@ -701,7 +701,7 @@ int main(void)
 					;	/* (followed already, each blank) */	/* (read here each blank: where it
 							 * is, at once -- glided to, a frame
 							 * behind) */
-				else if (running && !paused && nug_direct(win))
+				else if (running && !paused && nug_front(win))
 					paddle_glide(e.x, now_ms());
 				else
 					paddle_to(e.x);
@@ -791,7 +791,7 @@ int main(void)
 		if (opt_m) {
 			held_keys();
 			opt_dir = 0;
-			if (nug_direct(win) && !paused && !over)
+			if (nug_front(win) && !paused && !over)
 				opt_dir = slash_held - z_held;
 			opt_m = 0;
 		}

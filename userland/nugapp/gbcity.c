@@ -93,7 +93,7 @@ static unsigned long vbl_count(void)
 
 static void vbl_after(unsigned long n)
 {
-	if (!vblp)
+	if (!vblp || NUG_ON_NEXT)	/* (the NeXT: asleep) */
 		ioctl(fbfd, MACPLUSFB_WAITVBL, n);
 	else
 		while (vbl_count() == n)
@@ -1700,7 +1700,7 @@ int main(void)
 	{
 		unsigned long a = 0;
 
-		if (ioctl(fbfd, MACPLUSFB_VBLADDR, &a) == 0 && a)
+		if (nug_vbladdr(fbfd, &a) == 0 && a)
 			vblp = (volatile unsigned long *)a;
 	}
 	ioctl(fbfd, MACPLUSFB_VBLS, &flip_vbl);

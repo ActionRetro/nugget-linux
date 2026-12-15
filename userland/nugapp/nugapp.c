@@ -747,7 +747,14 @@ static int rd(int nb)
  * moves through the input layer meanwhile (game mode 3) */
 static volatile long *kms;
 
-static int vbl_count(unsigned long *v)
+/*
+ * The count itself, where it's read: the Plus's kernel's own (no MMU: its
+ * address, MACPLUSFB_VBLADDR); the NeXT's, a page of nextfb's mapped here,
+ * read only (its offset NEXTFB_VBL_OFF). NULL: none (the Lisa).
+ */
+#define NEXTFB_VBL_OFF	0x01000000
+
+volatile unsigned long *nug_vbl_counter(void)
 {
 	static volatile unsigned long *p;
 	static int tried;
@@ -758,14 +765,29 @@ static int vbl_count(unsigned long *v)
 
 		tried = 1;
 		if (fd >= 0) {
+#ifdef NEXT
+			void *m = mmap(NULL, 4096, PROT_READ, MAP_SHARED, fd, NEXTFB_VBL_OFF);
+
+			(void)a;
+			if (m != MAP_FAILED)
+				p = m;
+#else
 			if (ioctl(fd, MACPLUSFB_VBLADDR_, &a) == 0 && a) {
 				p = (volatile unsigned long *)a;
 				if (p[3] == 0x4E4D5331)	/* ("NMS1": the mouse's totals after) */
 					kms = (volatile long *)(p + 4);
 			}
+#endif
 			close(fd);
 		}
 	}
+	return p;
+}
+
+static int vbl_count(unsigned long *v)
+{
+	volatile unsigned long *p = nug_vbl_counter();
+
 	if (!p)
 		return 0;
 	*v = *p & 0x7fffffff;		/* (its top bit a flag) */
@@ -1055,6 +1077,9 @@ int nug_blank(void)
 		if (w != v)
 			return 1;
 	}
+#ifdef NEXT	/* (never a look in a loop here: the desktop draws for us) */
+	return 1;
+#endif
 	do
 		vbl_count(&w);
 	while (w == v);

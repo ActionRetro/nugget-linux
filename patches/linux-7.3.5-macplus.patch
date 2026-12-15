@@ -11447,7 +11447,7 @@ index 7762af9f6..6dd34a275 100644
  obj-$(CONFIG_VIRT)		+= virt/
 +obj-$(CONFIG_NEXT)		+= next/
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
-index 11835eb59..b131af4a2 100644
+index 11835eb59..6bb5c1c6d 100644
 --- a/arch/m68k/Kconfig
 +++ b/arch/m68k/Kconfig
 @@ -20,10 +20,10 @@ config M68K
@@ -11465,13 +11465,15 @@ index 11835eb59..b131af4a2 100644
  	select GENERIC_PCI_IOMAP if PCI
  	select HAS_IOPORT if PCI || ISA || ATARI_ROM_ISA
  	select HAVE_ARCH_LIBGCC_H
-@@ -74,6 +74,9 @@ config NO_IOPORT_MAP
+@@ -74,6 +74,11 @@ config NO_IOPORT_MAP
  config HZ
  	int
  	default 1000 if CLEOPATRA
 +	# Mac Plus: each tick costs ~40k 68000 cycles (timekeeping, PELT), so
 +	# fewer ticks leave more of the 7.8 MHz CPU for real work.
 +	default 25 if MACPLUS || LISA
++	# NeXT: 300, its screen's 60 blanks a second each fifth tick (nextfb)
++	default 300 if NEXT
  	default 100
  
  config PGTABLE_LEVELS
@@ -13044,10 +13046,10 @@ index 000000000..78d4393a6
 +#endif
 diff --git a/arch/m68k/include/asm/next.h b/arch/m68k/include/asm/next.h
 new file mode 100644
-index 000000000..0a6f35c03
+index 000000000..f248e0644
 --- /dev/null
 +++ b/arch/m68k/include/asm/next.h
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,98 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The NeXTstation (Nugget Linux): its I/O, as head.S maps it, and its
@@ -13069,6 +13071,15 @@ index 000000000..0a6f35c03
 +#define NEXT_VRAM	0xfe000000
 +#define NEXT_VRAM_SIZE	0x00200000
 +
++/*
++ * The 68040 NeXTs' devices: most at 0x0211xxxx (the ROM's own addresses --
++ * the timer, the event counter, the SCC, SCSI, Ethernet, the Color's video
++ * register); the interrupt registers, the DMA's, the system control
++ * registers and the keyboard's interface low, at 0x0200xxxx. (Previous
++ * looks at an address's low 17 bits only: both the same there. Not on the
++ * real NeXT -- the timer missed, its interrupt never ended.)
++ */
++
 +/* the interrupt status and mask registers (32 bits: a source a bit) */
 +#define NEXT_INTSTAT	NEXT_IOADDR(0x02007000)
 +#define NEXT_INTMASK	NEXT_IOADDR(0x02007800)
@@ -13077,14 +13088,14 @@ index 000000000..0a6f35c03
 +#define NEXT_SCR2	NEXT_IOADDR(0x0200d000)
 +/* the hardclock: a 16-bit count of microseconds (high byte, low), and
 + * its control register: an interrupt each time it counts down */
-+#define NEXT_HARDCLOCK	NEXT_IOADDR(0x02016000)
-+#define NEXT_HARDCLOCK_CSR	NEXT_IOADDR(0x02016004)
++#define NEXT_HARDCLOCK	NEXT_IOADDR(0x02116000)
++#define NEXT_HARDCLOCK_CSR	NEXT_IOADDR(0x02116004)
 +#define   NEXT_HC_ENABLE	0x80
 +#define   NEXT_HC_LATCH		0x40
 +/* the event counter: microseconds, 20 bits, free-running */
-+#define NEXT_EVENTC	NEXT_IOADDR(0x0201a000)
++#define NEXT_EVENTC	NEXT_IOADDR(0x0211a000)
 +/* the SCC (a Z8530): B's control, A's control, B's data, A's data */
-+#define NEXT_SCC	NEXT_IOADDR(0x02018000)
++#define NEXT_SCC	NEXT_IOADDR(0x02118000)
 +
 +/* interrupt sources: Linux's IRQ_USER + the status register's bit */
 +#define NEXT_IRQ(bit)	(IRQ_USER + (bit))
@@ -13131,6 +13142,9 @@ index 000000000..0a6f35c03
 +extern struct next_booter_data next_bi_data;
 +
 +void next_init_IRQ(void);
++/* the screen's blanks: 60 a second (config.c), for nextfb */
++extern unsigned long *next_vbls;
++extern struct wait_queue_head next_vbl_wait;
 +#endif
 +
 +#endif /* _ASM_M68K_NEXT_H */
@@ -13215,7 +13229,7 @@ index 28d2d44c0..a0bb2a668 100644
  
      /*
 diff --git a/arch/m68k/kernel/head.S b/arch/m68k/kernel/head.S
-index 502eeae49..be217fda7 100644
+index 502eeae49..9c4de0109 100644
 --- a/arch/m68k/kernel/head.S
 +++ b/arch/m68k/kernel/head.S
 @@ -259,6 +259,8 @@
@@ -13243,7 +13257,7 @@ index 502eeae49..be217fda7 100644
 +	/* (the NeXT: its SCC, physical till the MMU's on) */
 +	is_not_next(L(test_notnext))
 +	lea	%pc@(L(next_sccbase)),%a1
-+	movel	#NEXT_IO_PHYS+0x18000,%a1@
++	movel	#NEXT_IO_PHYS+0x118000,%a1@
 +	/* (the Color: a yellow band on its screen -- we're running; for a
 +	 * machine with no serial cable, how far the start got) */
 +	get_bi_record	BI_NEXT_FLAGS
@@ -13289,7 +13303,7 @@ index 502eeae49..be217fda7 100644
  
 +#ifdef CONFIG_NEXT
 +	is_not_next(1f)
-+	movel	#NEXT_IO+0x18000,L(next_sccbase)	/* (mapped now) */
++	movel	#NEXT_IO+0x118000,L(next_sccbase)	/* (mapped now) */
 +	tstl	L(next_color)			/* (cyan: the MMU's on) */
 +	jeq	1f
 +	movel	#NEXT_VRAM+104*2304,%a0
@@ -13953,10 +13967,10 @@ index 000000000..5155a061e
 +obj-y		:= config.o ints.o
 diff --git a/arch/m68k/next/config.c b/arch/m68k/next/config.c
 new file mode 100644
-index 000000000..488622329
+index 000000000..9fa93dacb
 --- /dev/null
 +++ b/arch/m68k/next/config.c
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,251 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The NeXTstation (Nugget Linux): its booter's bootinfo, the system
@@ -13975,6 +13989,8 @@ index 000000000..488622329
 +#include <linux/io.h>
 +#include <linux/platform_device.h>
 +#include <linux/kernel.h>
++#include <linux/wait.h>
++#include <linux/gfp.h>
 +
 +#include <asm/bootinfo.h>
 +#include <asm/bootinfo-next.h>
@@ -14013,9 +14029,26 @@ index 000000000..488622329
 +
 +/* ---- the tick and the clock ---- */
 +
++/* (the ROM's way: bytes only -- a long read is a bus error on the real
++ * NeXT; byte 0 read first, and not used, then 1 to 3) */
++static u32 next_eventc(void)
++{
++	const void __iomem *e = (const void __iomem *)NEXT_EVENTC;
++	unsigned long flags;
++	u32 v;
++
++	local_irq_save(flags);
++	(void)in_8(e);
++	v = in_8(e + 1) << 16;
++	v |= in_8(e + 2) << 8;
++	v |= in_8(e + 3);
++	local_irq_restore(flags);
++	return v & 0xfffff;
++}
++
 +static u64 next_read_clk(struct clocksource *cs)
 +{
-+	return in_be32((void __iomem *)NEXT_EVENTC) & 0xfffff;
++	return next_eventc();
 +}
 +
 +static struct clocksource next_clk = {
@@ -14026,13 +14059,41 @@ index 000000000..488622329
 +	.flags	= CLOCK_SOURCE_IS_CONTINUOUS,
 +};
 +
++/*
++ * The screen's blanks, as the Plus's programs count them (macplusfb's
++ * MACPLUSFB_VBLS, MACPLUSFB_WAITVBL, its count read in place): 60 a second,
++ * each fifth tick (HZ 300). A page of its own, nextfb's to map into a
++ * program (read only); [0] the count, 31 bits.
++ */
++unsigned long *next_vbls;
++DECLARE_WAIT_QUEUE_HEAD(next_vbl_wait);
++
++static int __init next_vbls_init(void)
++{
++	if (MACH_IS_NEXT)
++		next_vbls = (unsigned long *)get_zeroed_page(GFP_KERNEL);
++	return 0;
++}
++arch_initcall(next_vbls_init);
++
 +static irqreturn_t next_timer_handler(int irq, void *dev_id)
 +{
-+	/* (its control register's UPDATE set: the interrupt's over, the count
-+	 * going on -- NetBSD/next68k's "csr |= TIMER_REG_UPDATE"; ENABLE alone,
-+	 * as Previous takes it, may not be on the real NeXT) */
-+	out_8((void __iomem *)NEXT_HARDCLOCK_CSR, NEXT_HC_ENABLE | NEXT_HC_LATCH);
++	static int sub;
++	int n = 0;
++
++	/* (NetBSD/next68k's clock_intr: csr |= UPDATE, its other bits written
++	 * back as read -- the real NeXT's interrupt is over only so; 0xc0
++	 * alone left it on. Again while it's still there, a few times.) */
++	do
++		out_8((void __iomem *)NEXT_HARDCLOCK_CSR,
++		      in_8((void __iomem *)NEXT_HARDCLOCK_CSR) | NEXT_HC_LATCH);
++	while ((in_be32((void __iomem *)NEXT_INTSTAT) & BIT(NEXT_I_TIMER)) && ++n < 10);
 +	legacy_timer_tick(1);
++	if (++sub >= HZ / 60 && next_vbls) {
++		sub = 0;
++		next_vbls[0] = (next_vbls[0] + 1) & 0x7fffffff;
++		wake_up(&next_vbl_wait);
++	}
 +	return IRQ_HANDLED;
 +}
 +
@@ -14163,7 +14224,7 @@ index 000000000..488622329
 +}
 diff --git a/arch/m68k/next/ints.c b/arch/m68k/next/ints.c
 new file mode 100644
-index 000000000..808e2fbb9
+index 000000000..c65f21845
 --- /dev/null
 +++ b/arch/m68k/next/ints.c
 @@ -0,0 +1,136 @@
@@ -14215,16 +14276,16 @@ index 000000000..808e2fbb9
 +static void next_quiet(u32 bits)
 +{
 +	if (bits & BIT(NEXT_I_DISK))		/* the Color's video: on, no interrupt */
-+		out_8((void __iomem *)NEXT_IOADDR(0x02018180), 0x05);
++		out_8((void __iomem *)NEXT_IOADDR(0x02118180), 0x05);
 +	if (bits & BIT(NEXT_I_SCSI)) {		/* the ESP: its interrupt not passed on */
-+		out_8((void __iomem *)NEXT_IOADDR(0x02014020), 0x20);
-+		(void)in_8((void __iomem *)NEXT_IOADDR(0x02014005));
++		out_8((void __iomem *)NEXT_IOADDR(0x02114020), 0x20);
++		(void)in_8((void __iomem *)NEXT_IOADDR(0x02114005));
 +	}
 +	if (bits & (BIT(NEXT_I_ENETX) | BIT(NEXT_I_ENETR))) {	/* the MB8795: masked */
-+		out_8((void __iomem *)NEXT_IOADDR(0x02006001), 0);
-+		out_8((void __iomem *)NEXT_IOADDR(0x02006003), 0);
-+		out_8((void __iomem *)NEXT_IOADDR(0x02006000), 0xff);
-+		out_8((void __iomem *)NEXT_IOADDR(0x02006002), 0xff);
++		out_8((void __iomem *)NEXT_IOADDR(0x02106001), 0);
++		out_8((void __iomem *)NEXT_IOADDR(0x02106003), 0);
++		out_8((void __iomem *)NEXT_IOADDR(0x02106000), 0xff);
++		out_8((void __iomem *)NEXT_IOADDR(0x02106002), 0xff);
 +	}
 +	if (bits & BIT(NEXT_I_SCC)) {		/* the SCC: its master enable off */
 +		out_8((void __iomem *)NEXT_SCC + 1, 9);
@@ -14371,16 +14432,18 @@ index 60bb7baf8..1d8d01428 100644
  obj-$(CONFIG_KEYBOARD_CAP11XX)		+= cap11xx.o
 diff --git a/drivers/input/keyboard/nextkm.c b/drivers/input/keyboard/nextkm.c
 new file mode 100644
-index 000000000..a22cb79c5
+index 000000000..79642110a
 --- /dev/null
 +++ b/drivers/input/keyboard/nextkm.c
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,212 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nextkm: the NeXTstation's keyboard and mouse (Nugget Linux), through
 + * the monitor's interface (the "KMS", 0x0200e000): each event a long at
-+ * +8, its interrupt the status register's bit 3 (level 3); reading it is
-+ * the acknowledgment.
++ * +8, its interrupt the status register's bit 3 (level 3). The interrupt
++ * acknowledged as NetBSD/next68k's nextkbd does: the control register (+0,
++ * 32 bits) written back as read, its INT bit clear -- on the real NeXT,
++ * reading the event alone left it on (Previous: the read is enough).
 + *
 + *   bits 24-27: the device -- its lowest bit, 1 the mouse, 0 the keyboard
 + *   the keyboard: bit 15 valid; bits 8-14 the modifiers (control, left and
@@ -14404,8 +14467,9 @@ index 000000000..a22cb79c5
 +#include <asm/next.h>
 +
 +#define KM_BASE		NEXT_IOADDR(0x0200e000)
-+#define KM_STATUS	(KM_BASE + 1)
-+#define   KM_RECEIVED	0x40
++#define KM_CSR		KM_BASE		/* (32 bits: sound, keyboard-mouse, transmit, command) */
++#define   KM_CSR_INT	0x00800000	/* (the keyboard-mouse byte's: an interrupt) */
++#define   KM_CSR_DATA	0x00400000	/* (...an event to read) */
 +#define KM_DATA		(KM_BASE + 8)
 +
 +static const unsigned short nextkm_keys[128] = {
@@ -14429,11 +14493,17 @@ index 000000000..a22cb79c5
 +	[0x4e] = KEY_7, [0x4f] = KEY_6, [0x50] = KEY_5, [0x58] = KEY_POWER,
 +};
 +
-+/* the modifiers' bits (8 on), in order */
++/*
++ * The modifiers' bits (8 on), in order: Control, the shifts, the Command
++ * keys, the Alternates. The Command keys, either one, Control as the Plus's
++ * kernel has its Command key (KEY_RIGHTCTRL: the desktop's, the apps' and
++ * the terminal's Command); the NeXT's own Control, KEY_LEFTCTRL.
++ */
 +static const unsigned short nextkm_mods[7] = {
-+	KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_LEFTMETA, KEY_RIGHTMETA,
++	KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT, KEY_RIGHTCTRL, KEY_RIGHTCTRL,
 +	KEY_LEFTALT, KEY_RIGHTALT,
 +};
++#define NEXTKM_CMDS	0x18		/* (the Command keys' bits: one key between them) */
 +
 +static struct input_dev *nextkm_kbd, *nextkm_mouse;
 +static unsigned int nextkm_modstate;
@@ -14445,16 +14515,37 @@ index 000000000..a22cb79c5
 +
 +	for (i = 0; i < 7; i++)		/* (a modifier: as it is now) */
 +		if (ch & BIT(i))
-+			input_report_key(nextkm_kbd, nextkm_mods[i], mods & BIT(i));
++			input_report_key(nextkm_kbd, nextkm_mods[i],
++					 BIT(i) & NEXTKM_CMDS ? !!(mods & NEXTKM_CMDS) : !!(mods & BIT(i)));
 +	nextkm_modstate = mods;
 +	if ((d & 0x8000) && code && nextkm_keys[code])
 +		input_report_key(nextkm_kbd, nextkm_keys[code], !(d & 0x80));
 +	input_sync(nextkm_kbd);
 +}
 +
-+static int nextkm_delta(unsigned int v)	/* (7 bits, the movement's negative) */
++/*
++ * (7 bits, the movement's negative.) The real NeXT's mouse: a count at a
++ * time, about 50 reports a second -- unscaled, a crawl over 1120 pixels.
++ * So scaled, and more the faster it goes, as NeXTstep does: 1 -> 3, 2 ->
++ * 8, 3 -> 14, 4 and up 5 each. (Previous sends the host's moves, already
++ * big: faster there.)
++ */
++static int nextkm_delta(unsigned int v)
 +{
-+	return v & 0x40 ? 0x80 - v : -(int)v;
++	int d = v & 0x40 ? 0x80 - v : -(int)v, a = d < 0 ? -d : d;
++
++	switch (a) {
++	case 0:
++		return 0;
++	case 1:
++		return d * 3;
++	case 2:
++		return d * 4;
++	case 3:
++		return d * 14 / 3;
++	default:
++		return d * 5;
++	}
 +}
 +
 +static void nextkm_move(u32 d)
@@ -14470,8 +14561,14 @@ index 000000000..a22cb79c5
 +{
 +	int n = 0;
 +
-+	while ((in_8((void __iomem *)KM_STATUS) & KM_RECEIVED) && n++ < 8) {
-+		u32 d = in_be32((void __iomem *)KM_DATA);
++	while (n++ < 8) {
++		u32 csr = in_be32((void __iomem *)KM_CSR), d;
++		if (!(csr & KM_CSR_INT))
++			break;
++		out_be32((void __iomem *)KM_CSR, csr & ~KM_CSR_INT);
++		if (!(csr & KM_CSR_DATA))
++			continue;
++		d = in_be32((void __iomem *)KM_DATA);
 +
 +		if (d & 0x40000000)		/* (no response: a poll's answer) */
 +			continue;
@@ -14518,8 +14615,15 @@ index 000000000..a22cb79c5
 +	if (err)
 +		return err;
 +
-+	while (in_8((void __iomem *)KM_STATUS) & KM_RECEIVED)	/* (the ROM's last) */
-+		in_be32((void __iomem *)KM_DATA);
++	for (i = 0; i < 16; i++) {			/* (the ROM's last) */
++		u32 csr = in_be32((void __iomem *)KM_CSR);
++
++		if (!(csr & (KM_CSR_INT | KM_CSR_DATA)))
++			break;
++		out_be32((void __iomem *)KM_CSR, csr & ~KM_CSR_INT);
++		if (csr & KM_CSR_DATA)
++			in_be32((void __iomem *)KM_DATA);
++	}
 +	return devm_request_irq(&pdev->dev, NEXT_IRQ(NEXT_I_KYBD_MOUSE), nextkm_irq, 0,
 +				"keyboard", nextkm_kbd);
 +}
@@ -16065,10 +16169,10 @@ index 000000000..1e239c39a
 +builtin_platform_driver(macplusfb_driver);
 diff --git a/drivers/video/fbdev/nextfb.c b/drivers/video/fbdev/nextfb.c
 new file mode 100644
-index 000000000..41ac7468f
+index 000000000..f0a10aaaa
 --- /dev/null
 +++ b/drivers/video/fbdev/nextfb.c
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,187 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nextfb: the NeXTstation's screen (Nugget Linux), as its booter says it
@@ -16087,6 +16191,11 @@ index 000000000..41ac7468f
 +#include <linux/init.h>
 +#include <linux/io.h>
 +#include <linux/platform_device.h>
++#include <linux/mm.h>
++#include <linux/uaccess.h>
++#include <linux/wait.h>
++
++#include <asm/pgtable.h>
 +
 +#include <asm/bootinfo-next.h>
 +#include <asm/setup.h>
@@ -16112,9 +16221,57 @@ index 000000000..41ac7468f
 +	return 0;
 +}
 +
++/*
++ * (the screen in a program, NugDesk's: the 68040's cache-inhibited but
++ * nonserialized mode -- its writes buffered, not each one waited for, as
++ * the serialized mode the default gives does: on the real NeXT, that was
++ * most of a redraw's time. Nothing reads it back.)
++ */
++/*
++ * The Plus's macplusfb's calls, as its programs make them: the blanks so
++ * far, and a wait till there's been one since a count. (Its third, the
++ * count's address, is the Plus's -- no MMU, the kernel's own: not here.
++ * Here a program maps the count's page instead: NEXTFB_VBL_OFF, read only.)
++ */
++#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)
++#define MACPLUSFB_WAITVBL	_IOW('F', 0x93, unsigned long)
++#define NEXTFB_VBL_OFF		0x01000000	/* (mmap's offset: the count's page) */
++
++static int nextfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
++{
++	if (!next_vbls)
++		return -ENOTTY;
++	switch (cmd) {
++	case MACPLUSFB_VBLS:
++		return put_user(next_vbls[0], (unsigned long __user *)arg);
++	case MACPLUSFB_WAITVBL:
++		return wait_event_interruptible(next_vbl_wait,
++						(next_vbls[0] & 0x7fffffff) != (arg & 0x7fffffff));
++	}
++	return -ENOTTY;
++}
++
++static int nextfb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	if (vma->vm_pgoff == NEXTFB_VBL_OFF >> PAGE_SHIFT) {	/* (the blanks' count) */
++		if (!next_vbls || (vma->vm_flags & VM_WRITE) ||
++		    vma->vm_end - vma->vm_start != PAGE_SIZE)
++			return -EINVAL;
++		vm_flags_clear(vma, VM_MAYWRITE);
++		return remap_pfn_range(vma, vma->vm_start, virt_to_phys(next_vbls) >> PAGE_SHIFT,
++				       PAGE_SIZE, vma->vm_page_prot);
++	}
++	vma->vm_page_prot = __pgprot((pgprot_val(vma->vm_page_prot) & _CACHEMASK040) |
++				     _PAGE_NOCACHE);
++	return vm_iomap_memory(vma, info->fix.smem_start, info->fix.smem_len);
++}
++
 +static const struct fb_ops nextfb_ops = {
 +	.owner		= THIS_MODULE,
-+	FB_DEFAULT_IOMEM_OPS,
++	__FB_DEFAULT_IOMEM_OPS_RDWR,
++	__FB_DEFAULT_IOMEM_OPS_DRAW,
++	.fb_mmap	= nextfb_mmap,
++	.fb_ioctl	= nextfb_ioctl,
 +	.fb_setcolreg	= nextfb_setcolreg,
 +};
 +

@@ -131,7 +131,7 @@ static int nx_color;		/* (the Color's screen: else 4 grays) */
 #if defined(MACDISK) && !defined(PROFILE)
 #define FLOPPIES 1		/* (Floppy Saver: the Plus set's) */
 #endif
-#if defined(NEXT)
+#if defined(NEXT) && !defined(APPMENUS)
 #define APPMENUS 1		/* (the NeXT: room for the apps' menu bars too) */
 #endif
 #if defined(MACPLUS) && !defined(SINGLE)
@@ -238,6 +238,7 @@ static void say(const char *s)
  */
 #ifdef NEXT
 static void nx_present(void);
+static long long now_ms(void);
 #endif
 
 static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
@@ -245,15 +246,37 @@ static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
 	struct pollfd pf[32];
 	int np = 0, fd, n, i;
 
-#ifdef NEXT
-	nx_present();			/* (what's been drawn, on the screen) */
-#endif
 	for (fd = 0; fd <= maxfd && np < 32; fd++)
 		if (FD_ISSET(fd, rd)) {
 			pf[np].fd = fd;
 			pf[np].events = POLLIN;
 			pf[np++].revents = 0;
 		}
+#ifdef NEXT
+	/*
+	 * What's been drawn, on the screen -- but more come already (an app
+	 * drawing its window, a batch at a time) and the screen shown less
+	 * than a 30th of a second ago: those first. A window drawn in that
+	 * time shows whole, not row by row; a game's frames still 30 a second.
+	 */
+	{
+		static long long shown_at;
+		long long t = now_ms();
+
+		if (t - shown_at < 33 && poll(pf, np, 0) > 0)
+			n = -2;
+		else {
+			nx_present();
+			shown_at = now_ms();
+			n = -1;
+		}
+	}
+	if (n == -2) {
+		for (i = 0; i < np; i++)
+			pf[i].revents = 0;
+		n = poll(pf, np, 0);
+	} else
+#endif
 	n = poll(pf, np, tv ? tv->tv_sec * 1000 + tv->tv_usec / 1000 : -1);
 	FD_ZERO(rd);
 	if (n > 0)
@@ -1515,6 +1538,12 @@ static void nx_dirty(struct rect r)
  * taken back for it) */
 static void ptr_hide_r0(struct rect r)
 {
+#ifdef NEXT	/* (the screen's picture, whatever fb is now -- a band, a
+		 * window's: drawn there, the arrow went into it) */
+#define PFB	scr_fb
+#else
+#define PFB	fb
+#endif
 	int row, b;
 
 #ifdef NEXT
@@ -1537,11 +1566,16 @@ static void ptr_hide_r0(struct rect r)
 	for (row = 0; row < 16 && under_y + row < SH; row++)
 		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
 			if (under_y + row >= 0 && (under_x >> 3) + b >= 0) {
-				u8 *p = &fb[(under_y + row) * STRIDE + (under_x >> 3) + b], m = under_m[row][b];
+				u8 *p = &PFB[(under_y + row) * STRIDE + (under_x >> 3) + b], m = under_m[row][b];
 
 				*p = (*p & ~m) | (under[row][b] & m);
 			}
+#ifdef NEXT	/* (all of where it was, on the screen too -- not r alone: the part of
+		 * it outside r stayed there, an arrow left behind) */
+	nx_dirty(R(under_x, under_y, under_x + 24, under_y + 16));
+#endif
 	ptr_on = 0;
+#undef PFB
 }
 
 /* about to draw in r: the pointer off it, and any window of an app's that
@@ -1559,6 +1593,12 @@ static void ptr_hide(void)
 
 static void ptr_show(void)
 {
+#ifdef NEXT	/* (the screen's picture, whatever fb is now -- a band, a
+		 * window's: drawn there, the arrow went into it) */
+#define PFB	scr_fb
+#else
+#define PFB	fb
+#endif
 	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
 #ifdef MACPLUS
@@ -1608,7 +1648,7 @@ static void ptr_show(void)
 					int bx = (ox >> 3) + b;
 
 					if (bx >= 0 && bx < STRIDE && under_m[r][b]) {
-						u8 *p = fb + row * STRIDE + bx;
+						u8 *p = PFB + row * STRIDE + bx;
 
 						*p = (*p & ~under_m[r][b]) | (under[r][b] & under_m[r][b]);
 					}
@@ -1628,7 +1668,7 @@ static void ptr_show(void)
 					if (near)
 						bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
 #endif
-					p = fb + row * STRIDE + bx;
+					p = PFB + row * STRIDE + bx;
 					nu[r][b] = *p;
 					nm[r][b] = bm;
 					*p = (*p & ~bm) | (bv & bm);
@@ -1647,6 +1687,7 @@ static void ptr_show(void)
 	under_px = x;
 	under_y = y;
 	ptr_on = 1;
+#undef PFB
 }
 
 /* the pointer's moved to x, y (by a script, or our own reckoning) */
@@ -2526,6 +2567,13 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "FrogSurf", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
+#ifdef NEXT	/* (the NeXT's games: in /apps with the rest -- no Games folder) */
+	{ "Bricks", C_GAMES }, { "Bubbles", C_GAMES }, { "Chuck-a Puck", C_GAMES },
+	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
+	{ "Great Borrow Car 6", C_GAMES }, { "Landmine", C_GAMES },
+	{ "Legend of Moof", C_GAMES }, { "LisaQuest", C_GAMES }, { "Solitaire", C_GAMES },
+	{ "Super Action Guy", C_GAMES }, { "Time Guy 3D", C_GAMES },
+#endif
 };
 #define NPF_OR_0	NPF
 
@@ -2556,7 +2604,11 @@ static int app_list(struct appent *l, int max)
 	int i, n = 0;
 
 	for (i = 0; i < NAPPS && n < max; i++)
-		if (strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK)) {
+		if ((strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
+#ifdef NEXT	/* (the Plus's installer: not the NeXT's) */
+		    && strcmp(apps[i].name, "NuggetInstall")
+#endif
+		    ) {
 #ifdef APPDISK
 			/* (a game on the disk: in Games, not here. The Plus: its
 			 * own NugEdit, not the disk's copy -- no second program a
@@ -2996,6 +3048,10 @@ static void pic_put(const u8 *pic, int pstride, int pbx, int py, struct rect r)
 /* rows r.y0.. of a band (laid out as the screen's, from its row r.y0) */
 static void band_put(const u8 *band, struct rect r)
 {
+#ifdef NEXT	/* (the pointer, shown meanwhile, off what's put there first: else
+		 * its save is of what was, and taken off later puts that back) */
+	ptr_hide_r0(r);
+#endif
 	pic_put(band, STRIDE, 0, r.y0, r);
 }
 
@@ -21322,35 +21378,107 @@ static u8 nx_gray(int y, int b)
 	return m >> 8;
 }
 
+/*
+ * (The real NeXT -- a 25 MHz 68040 -- showed the first version's cost:
+ * every byte of nx_dirt looked at for gray, changed or not, and written a
+ * pixel at a time. Now: only the bytes that changed, and those two rows
+ * and a byte round them (all that can look different); a plain byte --
+ * white, black, or deep in the checkerboard -- told at once, the full look
+ * only at edges; the Color's pixels written two at a time, from a table.)
+ */
+static int nx_lo[SH], nx_hi[SH];	/* (each row's changed bytes, -1: none) */
+static u32 nx_pairs[256][4];		/* (a byte: white and black, 8 pixels as 4 longs) */
+static int nx_pairs_made;
+static int nx_all = 1;			/* (the first: all of it, whatever's there) */
+
+static u8 nx_gray_fast(int y, int b, u8 v)
+{
+	const u8 *r = scr_fb + y * STRIDE;
+	u8 n = ~v;
+
+	if (v == 0 || v == 0xFF)		/* (solid: no pixel's neighbors differ) */
+		return 0;
+	if ((v == 0x55 || v == 0xAA) && y >= 2 && y < SH - 2 && b >= 1 && b < STRIDE - 1 &&
+	    r[b - 1] == v && r[b + 1] == v &&
+	    r[b - STRIDE - 1] == n && r[b - STRIDE] == n && r[b - STRIDE + 1] == n &&
+	    r[b + STRIDE - 1] == n && r[b + STRIDE] == n && r[b + STRIDE + 1] == n &&
+	    r[b - 2 * STRIDE] == v && r[b + 2 * STRIDE] == v)
+		return 0xFF;			/* (inside the checkerboard) */
+	return nx_gray(y, b);
+}
+
 static void nx_present(void)
 {
-	int y, b, b0, b1, y0, y1, i;
+	int y, b, b0, b1, y0, y1, i, k;
 
 	if (!nx_scr || r_empty(nx_dirt))
 		return;
+	if (nx_all)
+		nx_dirt = R(0, 0, SW, SH);
+	if (!nx_pairs_made) {
+		for (k = 0; k < 256; k++)
+			for (i = 0; i < 4; i++)
+				nx_pairs[k][i] = (u32)(k & (0x80 >> 2 * i) ? NX_BLACK : NX_WHITE) << 16 |
+						 (k & (0x40 >> 2 * i) ? NX_BLACK : NX_WHITE);
+		nx_pairs_made = 1;
+	}
 	b0 = max(0, (nx_dirt.x0 - 2) >> 3);
 	b1 = min(STRIDE, (nx_dirt.x1 + 9) >> 3);
 	y0 = max(0, nx_dirt.y0 - 2);
 	y1 = min(SH, nx_dirt.y1 + 2);
+	/* (what changed, row by row, before any of it's taken as shown) */
+	for (y = y0; y < y1; y++) {
+		const u8 *sp = scr_fb + y * STRIDE, *op = nx_shown + y * STRIDE;
+		int lo = -1, hi = -1;
+
+		for (b = b0; b < b1; b++)
+			if (nx_all || sp[b] != op[b]) {
+				if (lo < 0)
+					lo = b;
+				hi = b;
+			}
+		nx_lo[y] = lo;
+		nx_hi[y] = hi;
+	}
 	for (y = y0; y < y1; y++) {
 		const u8 *sp = scr_fb + y * STRIDE;
 		u8 *op = nx_shown + y * STRIDE, *gp = nx_gshown + y * STRIDE;
+		int lo = STRIDE, hi = -1;
 
-		for (b = b0; b < b1; b++) {
-			u8 v = sp[b], g = nx_gray(y, b);
+		for (k = max(y0, y - 2); k < min(y1, y + 3); k++)	/* (its neighbors' changes) */
+			if (nx_lo[k] >= 0) {
+				lo = min(lo, nx_lo[k] - 1);
+				hi = max(hi, nx_hi[k] + 1);
+			}
+		lo = max(lo, 0);
+		hi = min(hi, STRIDE - 1);
+		for (b = lo; b <= hi; b++) {
+			u8 v = sp[b], g = nx_gray_fast(y, b, v);
 
-			if (v == op[b] && g == gp[b])
+			if (!nx_all && v == op[b] && g == gp[b])
 				continue;
 			op[b] = v;
 			gp[b] = g;
 			if (nx_color) {
-				u16 *d = (u16 *)(nx_scr + y * nx_line) + b * 8;
+				u32 *d = (u32 *)(nx_scr + y * nx_line + b * 16);
 
-				for (i = 0; i < 8; i++) {
-					u8 m = 0x80 >> i;
+				if (!g && (y >= MBH - 1 || b * 8 + 8 <= mtitle_x[0] ||
+					   b * 8 >= mtitle_x[0] + mtitle_w[0])) {
+					const u32 *t = nx_pairs[v];	/* (black and white) */
 
-					d[i] = g & m ? NX_GRAY : v & m ? nx_ink(b * 8 + i, y) : NX_WHITE;
-				}
+					d[0] = t[0], d[1] = t[1], d[2] = t[2], d[3] = t[3];
+				} else if (g == 0xFF) {
+					u32 gg = (u32)NX_GRAY << 16 | NX_GRAY;
+
+					d[0] = d[1] = d[2] = d[3] = gg;
+				} else
+					for (i = 0; i < 4; i++) {
+						u8 m = 0x80 >> 2 * i, m2 = m >> 1;
+						u16 p0 = g & m ? NX_GRAY : v & m ? nx_ink(b * 8 + 2 * i, y) : NX_WHITE;
+						u16 p1 = g & m2 ? NX_GRAY : v & m2 ? nx_ink(b * 8 + 2 * i + 1, y) : NX_WHITE;
+
+						d[i] = (u32)p0 << 16 | p1;
+					}
 			} else {
 				u16 w = 0;
 
@@ -21364,6 +21492,7 @@ static void nx_present(void)
 		}
 	}
 	nx_dirt = R(SW, SH, 0, 0);
+	nx_all = 0;
 }
 #endif
 

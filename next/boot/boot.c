@@ -37,8 +37,8 @@ void cache_inval(void);
 
 /* ---- serial port A ---- */
 
-#define SCC_ACTL	(*(volatile u8 *)0x02018001)
-#define SCC_ADATA	(*(volatile u8 *)0x02018003)
+#define SCC_ACTL	(*(volatile u8 *)0x02118001)
+#define SCC_ADATA	(*(volatile u8 *)0x02118003)
 
 /* (a while for the last to go, then not: a port nothing's set going --
  * no cable, the ROM's console the screen -- is never ready again, and
