@@ -1,33 +1,32 @@
 /*
- * The Macintosh TV's boot (8 MB): where things go while the Mac ROM is
+ * The 68030 Macs' boot (8 MB as the ROM shows it, at least 6.5): where things go while the Mac ROM is
  * still running -- bb.S's, stage2's and mkdisk.py's. The ROM puts the boot
  * blocks and its stack at MemTop / 2 (4 MB here, as on the Plus): kept
  * clear. The kernel read in either side of it, then (the ROM done with)
  * put together at KERNEL_ADDR, its _stext; stage 2 above all that.
  */
-#ifndef MACTV_LAYOUT_H
-#define MACTV_LAYOUT_H
+#ifndef MAC030_LAYOUT_H
+#define MAC030_LAYOUT_H
 
 #define MIN_MEMTOP	0x680000	/* (bb.S stops, the screen inverted, with less:
 					 * the Mac TV may keep some of its 8 MB) */
-#define STAGE2_ADDR	0x3C0000	/* stage 2: the payload's first 64 KB, where the
-					 * Plus's goes (above where the kernel will run,
-					 * below the ROM's stack) */
+#define STAGE2_BELOW	0x40000		/* stage 2 (the payload's first 64 KB) this far
+					 * below the ROM's stack, where bb.S finds it
+					 * (MemTop / 2: 4 MB with 8, 64 with the BMOW
+					 * ROM's 128 -- what's under the ROM's own boot
+					 * blocks: free). A fixed 0x3C0000 was in the
+					 * BMOW ROM's bigger system heap: overwritten. */
 #define STAGE2_SIZE	0x10000
-#define KSTAGE1		0x100000	/* the kernel, as read: from here to below the
-					 * ROM's stack, then from above it to stage 2
-					 * (stage2.c: by where the stack is) */
+#define KSTAGE1		0x100000	/* the kernel, as read: from past the system
+					 * heap (and this) to below stage 2, then from
+					 * above the ROM's stack to KSTAGE2_END */
 #define STACK_CLEAR	0x20000		/* (that much kept clear either side of it) */
 #define KSTAGE2_END	0x500000	/* (nothing above this touched: the ROM's) */
 #define KERNEL_ADDR	0x1000		/* where it runs: its _stext */
-#define KERNEL_LIMIT	STAGE2_ADDR	/* its _end and the bootinfo below this */
 
-/* bb.S's and stage 2's progress, before there's any text: a black block at
- * the screen's top left, MARK_W bytes apart, one for each step reached */
-#define MARK_W		16
 
 /* stage 2's header (the payload's first bytes) */
-#define S2_MAGIC	0		/* "NuggetMacTVBoot!", 16 bytes */
+#define S2_MAGIC	0		/* "NuggetMac030Boot", 16 bytes */
 #define S2_OFF		16		/* bb.S: the payload's byte offset on the volume */
 #define S2_LEN		20		/* bb.S: its length */
 #define S2_DRIVE	24		/* bb.S: the boot drive */

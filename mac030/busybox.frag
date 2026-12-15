@@ -1,4 +1,4 @@
-# The Macintosh TV's BusyBox (make-mactv.sh): the Plus's applets
+# The 68030 Macs' BusyBox (make-mac030.sh): the Plus's applets
 # (userland/busybox-nommu-base.config), built for an MMU 68030 with
 # Debian's glibc, static, its own init
 CONFIG_CROSS_COMPILER_PREFIX=""

@@ -11733,6 +11733,81 @@ index 000000000..0091732ab
 +# CONFIG_NVMEM is not set
 +# CONFIG_DEBUG_KERNEL is not set
 +# CONFIG_FILE_LOCKING is not set
+diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
+new file mode 100644
+index 000000000..34b60377b
+--- /dev/null
++++ b/arch/m68k/configs/mac030_defconfig
+@@ -0,0 +1,69 @@
++# Nugget Linux for the 68030 Macs (the SE/30, the Macintosh TV): mac030/
++CONFIG_LOCALVERSION="-nugget-mac030"
++CONFIG_SYSVIPC=y
++CONFIG_BLK_DEV_INITRD=y
++CONFIG_INITRAMFS_SOURCE="/home/build/work/mac030/initramfs.cpio"
++CONFIG_INITRAMFS_COMPRESSION_GZIP=y
++CONFIG_CC_OPTIMIZE_FOR_SIZE=y
++# CONFIG_MODULES is not set
++CONFIG_MAC=y
++CONFIG_M68030=y
++# CONFIG_M68020 is not set
++# CONFIG_M68040 is not set
++# CONFIG_M68060 is not set
++CONFIG_M68KFPU_EMU=y
++# CONFIG_M68KFPU_EMU_ONLY is not set
++CONFIG_BINFMT_ELF=y
++CONFIG_DEVTMPFS=y
++CONFIG_DEVTMPFS_MOUNT=y
++CONFIG_ADB=y
++CONFIG_ADB_CUDA=y
++CONFIG_ADB_MACII=y
++# CONFIG_ADB_IOP is not set
++# CONFIG_ADB_PMU is not set
++CONFIG_INPUT_ADBHID=y
++CONFIG_MAC_EMUMOUSEBTN=y
++CONFIG_INPUT=y
++CONFIG_INPUT_EVDEV=y
++CONFIG_INPUT_MOUSEDEV=y
++CONFIG_SERIAL_PMACZILOG=y
++CONFIG_SERIAL_PMACZILOG_TTYS=y
++CONFIG_SERIAL_PMACZILOG_CONSOLE=y
++CONFIG_VT=y
++CONFIG_VT_CONSOLE=y
++CONFIG_FB=y
++CONFIG_FB_MAC=y
++# CONFIG_FB_VALKYRIE is not set
++CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FONTS=y
++CONFIG_FONT_8x16=y
++CONFIG_LOGO=y
++CONFIG_TMPFS=y
++CONFIG_PROC_FS=y
++CONFIG_SYSFS=y
++CONFIG_PRINTK_TIME=y
++CONFIG_PROC_HARDWARE=y
++# CONFIG_NET is not set
++# CONFIG_SCSI is not set
++CONFIG_EXPERT=y
++# CONFIG_IO_URING is not set
++# CONFIG_BPF_SYSCALL is not set
++# CONFIG_KALLSYMS is not set
++# CONFIG_ELF_CORE is not set
++# CONFIG_SWAP is not set
++# CONFIG_AIO is not set
++# CONFIG_ADVISE_SYSCALLS is not set
++# CONFIG_MEMBARRIER is not set
++# CONFIG_RSEQ is not set
++# CONFIG_COMPAT_BRK is not set
++# CONFIG_BLOCK is not set
++# CONFIG_FTRACE is not set
++# CONFIG_DEBUG_KERNEL is not set
++# CONFIG_KCMP is not set
++# CONFIG_VM_EVENT_COUNTERS is not set
++# CONFIG_CRYPTO is not set
++CONFIG_FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION=y
++CONFIG_ADB_COMMAND_IS_CTRL=y
++CONFIG_LEGACY_PTYS=y
++CONFIG_LEGACY_PTY_COUNT=4
++CONFIG_DEVMEM=y
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..b913e5a87
@@ -11926,76 +12001,6 @@ index 000000000..fdbffa0bd
 +# epoll: the desktop server waits with it (Nano-X srvmain.c): a select()
 +# set up and took down a wait on every fd, each time
 +CONFIG_EPOLL=y
-diff --git a/arch/m68k/configs/mactv_defconfig b/arch/m68k/configs/mactv_defconfig
-new file mode 100644
-index 000000000..490b58a1c
---- /dev/null
-+++ b/arch/m68k/configs/mactv_defconfig
-@@ -0,0 +1,64 @@
-+# Nugget Linux for the Macintosh TV: mactv/
-+CONFIG_LOCALVERSION="-nugget-mactv"
-+CONFIG_SYSVIPC=y
-+CONFIG_BLK_DEV_INITRD=y
-+CONFIG_INITRAMFS_SOURCE="/home/build/work/mactv/initramfs.cpio"
-+CONFIG_INITRAMFS_COMPRESSION_GZIP=y
-+CONFIG_CC_OPTIMIZE_FOR_SIZE=y
-+# CONFIG_MODULES is not set
-+CONFIG_MAC=y
-+CONFIG_M68030=y
-+# CONFIG_M68020 is not set
-+# CONFIG_M68040 is not set
-+# CONFIG_M68060 is not set
-+CONFIG_M68KFPU_EMU=y
-+CONFIG_M68KFPU_EMU_ONLY=y
-+CONFIG_BINFMT_ELF=y
-+CONFIG_DEVTMPFS=y
-+CONFIG_DEVTMPFS_MOUNT=y
-+CONFIG_ADB=y
-+CONFIG_ADB_CUDA=y
-+# CONFIG_ADB_MACII is not set
-+# CONFIG_ADB_IOP is not set
-+# CONFIG_ADB_PMU is not set
-+CONFIG_INPUT_ADBHID=y
-+CONFIG_MAC_EMUMOUSEBTN=y
-+CONFIG_INPUT=y
-+CONFIG_INPUT_EVDEV=y
-+CONFIG_INPUT_MOUSEDEV=y
-+CONFIG_SERIAL_PMACZILOG=y
-+CONFIG_SERIAL_PMACZILOG_TTYS=y
-+CONFIG_SERIAL_PMACZILOG_CONSOLE=y
-+CONFIG_VT=y
-+CONFIG_VT_CONSOLE=y
-+CONFIG_FB=y
-+CONFIG_FB_MAC=y
-+# CONFIG_FB_VALKYRIE is not set
-+CONFIG_FRAMEBUFFER_CONSOLE=y
-+CONFIG_FONTS=y
-+CONFIG_FONT_8x16=y
-+CONFIG_LOGO=y
-+CONFIG_TMPFS=y
-+CONFIG_PROC_FS=y
-+CONFIG_SYSFS=y
-+CONFIG_PRINTK_TIME=y
-+CONFIG_PROC_HARDWARE=y
-+# CONFIG_NET is not set
-+# CONFIG_SCSI is not set
-+CONFIG_EXPERT=y
-+# CONFIG_IO_URING is not set
-+# CONFIG_BPF_SYSCALL is not set
-+# CONFIG_KALLSYMS is not set
-+# CONFIG_ELF_CORE is not set
-+# CONFIG_SWAP is not set
-+# CONFIG_AIO is not set
-+# CONFIG_ADVISE_SYSCALLS is not set
-+# CONFIG_MEMBARRIER is not set
-+# CONFIG_RSEQ is not set
-+# CONFIG_COMPAT_BRK is not set
-+# CONFIG_BLOCK is not set
-+# CONFIG_FTRACE is not set
-+# CONFIG_DEBUG_KERNEL is not set
-+# CONFIG_KCMP is not set
-+# CONFIG_VM_EVENT_COUNTERS is not set
-+# CONFIG_CRYPTO is not set
 diff --git a/arch/m68k/configs/next_defconfig b/arch/m68k/configs/next_defconfig
 new file mode 100644
 index 000000000..77f6cd2fd
@@ -14727,6 +14732,43 @@ index 000000000..79642110a
 +}
 +
 +device_initcall(nextkm_init);
+diff --git a/drivers/macintosh/Kconfig b/drivers/macintosh/Kconfig
+index d00e713c1..fd84615ee 100644
+--- a/drivers/macintosh/Kconfig
++++ b/drivers/macintosh/Kconfig
+@@ -145,6 +145,15 @@ config ADB_MACIO
+ 	  also includes a MESH II SCSI controller, DBDMA controller, VIA chip,
+ 	  OpenPIC controller and two RS422/Geoports.)
+ 
++config ADB_COMMAND_IS_CTRL
++	bool "Nugget Linux: the Command key as Control"
++	depends on INPUT_ADBHID
++	help
++	  Report the ADB keyboard's Command key as Right Control (not Meta),
++	  as Nugget Linux's Mac Plus and NeXT kernels do: its desktop and
++	  programs take Command-letter as the letter's control code, and the
++	  shell's Control-C works from Command too.
++
+ config INPUT_ADBHID
+ 	bool "Support for ADB input devices (keyboard, mice, ...)"
+ 	depends on ADB && INPUT=y
+diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
+index 6155da580..366342cc4 100644
+--- a/drivers/macintosh/adbhid.c
++++ b/drivers/macintosh/adbhid.c
+@@ -132,7 +132,12 @@ static const u16 adb_to_linux_keycodes[128] = {
+ 	/* 0x34 */ KEY_KPENTER,		/*  96 */
+ 	/* 0x35 */ KEY_ESC,		/*   1 */
+ 	/* 0x36 */ KEY_LEFTCTRL,	/*  29 */
++#ifdef CONFIG_ADB_COMMAND_IS_CTRL
++	/* 0x37 */ KEY_RIGHTCTRL,	/* (Nugget Linux: Command the console's
++					 * Control, as on its Plus and NeXT) */
++#else
+ 	/* 0x37 */ KEY_LEFTMETA,	/* 125 */
++#endif
+ 	/* 0x38 */ KEY_LEFTSHIFT,	/*  42 */
+ 	/* 0x39 */ KEY_CAPSLOCK,	/*  58 */
+ 	/* 0x3a */ KEY_LEFTALT,		/*  56 */
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -16291,6 +16333,162 @@ index 9a5d50d69..d7d0f241e 100644
  			fbcon_redraw_blit(vc, info, p, b - 1, b - t - count,
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
+diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
+index ef3d2304e..db10d0bbe 100644
+--- a/drivers/video/fbdev/macfb.c
++++ b/drivers/video/fbdev/macfb.c
+@@ -496,9 +496,129 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+ 	return 0;
+ }
+ 
++/*
++ * (Nugget Linux) A 1-bit screen's text and scrolling done a byte at a
++ * time, as macplusfb does on the Plus: cfb_imageblit put the console's
++ * glyphs a pixel at a time and cfb_copyarea moved the rows with masks and
++ * shifts per long -- together most of the SE/30's console time. Other
++ * depths: the generic ones.
++ */
++static void macfb_mono_bits(u8 __iomem *d, unsigned int bit, const u8 *s, unsigned int w,
++			    u8 fgm, u8 bgm)
++{
++	unsigned int sp = 0;
++
++	if (!bit && fgm == 0xff && !bgm) {	/* the usual: byte aligned, as is */
++		for (; w >= 8; w -= 8)
++			*d++ = *s++;
++		if (w) {
++			u8 m = 0xff << (8 - w);
++
++			*d = (*d & ~m) | (*s & m);
++		}
++		return;
++	}
++	while (w) {
++		unsigned int n = 8 - bit, i = sp >> 3, o = sp & 7;
++		u8 v, m;
++
++		if (n > w)
++			n = w;
++		v = s[i] << o;			/* (the next n bits of s, at v's top) */
++		if (o + n > 8)
++			v |= s[i + 1] >> (8 - o);
++		v = (v & fgm) | (~v & bgm);
++		m = (u8)(0xff << (8 - n)) >> bit;
++		*d = (*d & ~m) | ((v >> bit) & m);
++		d++;
++		bit = 0;
++		sp += n;
++		w -= n;
++	}
++}
++
++static void macfb_imageblit(struct fb_info *info, const struct fb_image *image)
++{
++	unsigned int y, pitch = (image->width + 7) / 8, bit = image->dx & 7;
++	unsigned int stride = info->fix.line_length;
++	u8 fgm = (image->fg_color & 1) ? 0xff : 0, bgm = (image->bg_color & 1) ? 0xff : 0;
++	u8 __iomem *d;
++	const u8 *s = (const u8 *)image->data;
++
++	if (info->var.bits_per_pixel != 1 || image->depth != 1 ||
++	    image->dx + image->width > info->var.xres ||
++	    image->dy + image->height > info->var.yres) {
++		cfb_imageblit(info, image);
++		return;
++	}
++	d = (u8 __iomem *)info->screen_base + image->dy * stride + image->dx / 8;
++	for (y = 0; y < image->height; y++, d += stride, s += pitch)
++		macfb_mono_bits(d, bit, s, image->width, fgm, bgm);
++}
++
++static void macfb_copyarea(struct fb_info *info, const struct fb_copyarea *a)
++{
++	u8 __iomem *base = info->screen_base;
++	unsigned int stride = info->fix.line_length, w = info->var.xres, h = info->var.yres;
++	unsigned int x0 = a->dx / 8, xe = (a->dx + a->width) / 8, y;
++	u8 lm = 0xff >> (a->dx & 7), rm = (u8)(0xff << (8 - ((a->dx + a->width) & 7)));
++
++	if (info->var.bits_per_pixel != 1 || a->dx != a->sx || !a->width ||
++	    a->dx + a->width > w || a->sy + a->height > h || a->dy + a->height > h) {
++		cfb_copyarea(info, a);		/* (sideways, or color: not ours) */
++		return;
++	}
++	if (a->dx == 0 && a->width + 7 >= w) {	/* (whole rows: in one) */
++		u8 *d = (u8 __force *)base + a->dy * stride, *s = (u8 __force *)base + a->sy * stride;
++		unsigned int n = a->height * stride;
++
++		if (a->dy < a->sy && !(n % 32) && !((unsigned long)d & 1) && !((unsigned long)s & 1)) {
++			/* (up, as the console scrolls: 32 bytes at a time
++			 * through eight registers -- macplusfb's rows_up) */
++			n /= 32;
++			asm volatile("1:	movem.l (%1)+,%%d0-%%d6/%%a3\n"
++				     "	movem.l %%d0-%%d6/%%a3,(%0)\n"
++				     "	lea 32(%0),%0\n"
++				     "	subq.l #1,%2\n"
++				     "	jne 1b"
++				     : "+a" (d), "+a" (s), "+d" (n)
++				     :
++				     /* (a3, not the Plus's a2: in an MMU kernel a2 is
++				      * `current' -- clobbered, the scheduler crashed) */
++				     : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "a3", "memory", "cc");
++		} else
++			memmove(d, s, n);
++		return;
++	}
++	for (y = 0; y < a->height; y++) {
++		/* top down when moving up, else bottom up (they may overlap) */
++		unsigned int r = a->dy <= a->sy ? y : a->height - 1 - y, i = x0;
++		u8 __iomem *d = base + (a->dy + r) * stride, *s = base + (a->sy + r) * stride;
++		u8 m;
++
++		if (x0 == xe) {
++			m = lm & rm;
++			d[x0] = (d[x0] & ~m) | (s[x0] & m);
++			continue;
++		}
++		if (lm != 0xff) {
++			d[i] = (d[i] & ~lm) | (s[i] & lm);
++			i++;
++		}
++		if (xe > i)
++			memmove((u8 __force *)d + i, (u8 __force *)s + i, xe - i);
++		if (rm)
++			d[xe] = (d[xe] & ~rm) | (s[xe] & rm);
++	}
++}
++
+ static const struct fb_ops macfb_ops = {
+ 	.owner		= THIS_MODULE,
+-	FB_DEFAULT_IOMEM_OPS,
++	__FB_DEFAULT_IOMEM_OPS_RDWR,
++	.fb_fillrect	= cfb_fillrect,
++	.fb_copyarea	= macfb_copyarea,
++	.fb_imageblit	= macfb_imageblit,
++	__FB_DEFAULT_IOMEM_OPS_MMAP,
+ 	.fb_setcolreg	= macfb_setcolreg,
+ };
+ 
+@@ -871,6 +991,20 @@ static int __init macfb_init(void)
+ 		}
+ 
+ 	fb_info.fbops		= &macfb_ops;
++
++	/*
++
++	 * (Nugget Linux) the console scrolled by moving the screen's rows,
++
++	 * not by drawing every character again for each line: the video
++
++	 * memory reads fast enough (the SE/30's 21 rows of 64: a whole
++
++	 * screen of glyphs a line was most of a 16 MHz 030's time)
++
++	 */
++
++	fb_info.flags |= FBINFO_HWACCEL_COPYAREA | FBINFO_READS_FAST;
+ 	fb_info.var		= macfb_defined;
+ 	fb_info.fix		= macfb_fix;
+ 	fb_info.pseudo_palette	= pseudo_palette;
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
 index 000000000..1e239c39a

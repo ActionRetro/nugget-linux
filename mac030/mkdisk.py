@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """mkdisk.py OUT.dsk --boot bb.bin --stage2 stage2.bin --kernel vmlinux.bin
---stext ADDR --end ADDR [--size MB]: the Macintosh TV's boot volume.
+--stext ADDR --end ADDR [--size MB]: a 68030 Mac's boot volume (the SE/30,
+the Macintosh TV: mac030/).
 
 An HFS volume (the ROM mounts it before it runs its boot blocks, as the
 Plus's does) holding one file, "Linux": [stage 2, padded to 64 KB][the
@@ -34,7 +35,7 @@ def main():
     a = ap.parse_args()
 
     s2 = bytearray(open(a.stage2, 'rb').read())
-    assert s2[:16] == b'NuggetMacTVBoot!', 'not stage 2'
+    assert s2[:16] == b'NuggetMac030Boot', 'not stage 2'
     assert len(s2) <= STAGE2_SIZE, 'stage 2 is %d bytes' % len(s2)
     k = open(a.kernel, 'rb').read()
     k += bytes(-len(k) % 4)

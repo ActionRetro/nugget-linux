@@ -1,0 +1,94 @@
+# Nugget Linux on the 68030 Macs
+
+One image (`mac030/out/HD00_512.hda`) for the 68030 Macs with an MMU: the user's SE/30 and Macintosh TV so far. The folder began as `mactv/`, for the Mac TV, and was renamed when the same booter and kernel booted the SE/30.
+
+## The Macintosh TV
+
+The user's Macintosh TV: a 32 MHz 68030 (with an MMU, no FPU), 8 MB, Cuda ADB, a 640 × 480 screen, LC-family I/O. It boots from a BlueSCSI. This is full MMU Linux, mainline's Mac support (which knows the machine: `MAC_MODEL_TV`, Gestalt 88), like the NeXT port, not the Plus's nommu build.
+
+## Building
+
+    mac030/make-mac030.sh          # -> mac030/out/HD00_512.hda (BB=1: BusyBox again)
+    MACHINE=macse30 RAM=16M DISK=mac030/out/HD00_512.hda SECS=90 SHOTS=30,90 mac030/run-mame.sh
+
+- **BusyBox:** the Plus's applet set (`userland/busybox-nommu-base.config`) plus `mac030/busybox.frag` (glibc, static, `-m68030`, its own init). 1.15 MB.
+- **Kernel:** `src/linux/arch/m68k/configs/mac030_defconfig`: 68030 only, FPU emulation, Cuda ADB, `macfb`, the SCC, a gzipped initramfs. No block devices or networking yet.
+- **Boot:** `boot/bb.S` (the boot blocks), `boot/start.S` and `boot/stage2.c` (stage 2), `boot/layout.h` (where things go).
+- **Disk:** `mkdisk.py` (an HFS volume with one file, "Linux": stage 2 then the kernel), then `floppy/mkhda.py` (the partition map and the Plus's SCSI driver, `floppy/build/scsidrvr.bin`).
+
+## How it boots
+
+1. The ROM loads our driver from the disk's driver partition. It goes through the ROM's SCSI Manager, so it works on any Mac ROM, not just the Plus's. The ROM then mounts the HFS volume and runs its boot blocks: a System floppy's header with bbVersion's high byte set to 0x44 ('D'), else the ROM won't run our code.
+2. `bb.S` reads stage 2 (the file's first 64 KB) to 0x700000 with `_Read` and jumps to it.
+3. Stage 2, with the ROM still running, reads:
+   - Gestalt 'mach' and 'proc'
+   - MemTop
+   - the main GDevice's PixMap (screen address, depth, row bytes, size)
+   - SCCRd, VIA, ROMBase, Time
+   - the MMU's TC and the CACR
+
+   It prints all of this on the screen in the kernel's 8×16 font, at whatever depth the ROM set, so a photo shows what it found.
+4. It reads the kernel 64 KB at a time with a progress bar, in whole 512-byte blocks (our driver reads no less). The first part goes to 0x100000–0x3E0000 and the rest to 0x420000–0x6F0000. The ROM's boot blocks and stack sit at MemTop / 2 (4 MB), as on the Plus, so the kernel goes either side of them. It checks the system heap ends below 0x100000 and the stack is where expected.
+5. It writes the bootinfo (`MACH_MAC`, 68030, no FPU, the memory, the `BI_MAC_*` records), waits two seconds for a photo, then `go_linux` (start.S) does the rest:
+   - interrupts off
+   - the MMU off (TC, TT0, TT1)
+   - the caches emptied and off
+   - both parts copied down to 0x1000 and the bss cleared
+   - the bootinfo put at `_end`
+   - a jump to `_stext`
+
+## Testing
+
+- **MAME's `mactv` doesn't boot** (0.289): with or without a disk, at any memory size, the ROM fails startup test 0x0A (D7 = 0x01020A00) and sits in its serial Test Manager loop. Its ROMs are in `mame/roms` (git-ignored) and a copy of the ROM is in `mac030/rom/`.
+- **MAME's `maclc2` at 8 MB is the stand-in:** an 030 with V8, which Linux also supports. `mac030/run-mame.sh` runs any of them (`MACHINE=`). For the LC II, run `mame maclc2 -ramsize 8M -hard file.hd` with `mac030/shot.lua` for screenshots.
+- **2026-12-14, on the LC II:** stage 2 found machine 19 (the LC: the LC II's ROM says so), 8192 KB, the screen at 0x50F40000 (1 bit, 1024-byte rows), the MMU on (TC 0x80F84500), the system heap to 0xBBE8, and SP 0x40FDA4. Linux booted to the BusyBox shell: `macfb`, the SCC, Cuda/Egret ADB with the keyboard and mouse.
+
+Lessons:
+- An unpatched header (bbVersion 0x0017) gave the "?" disk.
+- The kernel's font file has a hex comment before each glyph; those comments must be stripped before reading the glyph data.
+- A read that isn't a whole number of blocks gets paramErr (-50) from our driver.
+- With the full BusyBox and an untrimmed kernel, the initramfs's unpacking ran out of memory (3.3 MB free of 8).
+
+## On the real Mac TV (2026-12-14)
+
+- The Plus's hard disk image boots there as far as its loader: the ROM takes our driver, mounts the volume and runs its boot blocks.
+- The first Mac TV image sat at the Happy Mac. The second, with progress blocks, showed two blocks, white, not black: the screen is in thousands or millions of colors, where an all-ones byte is white. So the boot blocks ran and found enough memory, but reading stage 2 (64 KB in one go, to 0x600000) failed all four tries.
+- The third image (untried) reads the way the Plus's boot blocks do, 16 KB at a time to 0x3C0000, and reads the kernel 16 KB at a time too. Nothing goes above 0x500000. A failed read shows its error (negated) in binary as a second row of marks. It still boots on the LC II.
+- Then the Mac TV's power supply failed, so the work is paused there.
+- The user's archive has ROM EDE66CBD (Color Classic II, LC 550, Performa 275/550/560, Macintosh TV), copied to `mac030/rom/ede66cbd.rom`. In MAME's `mactv` it gives a white screen instead of gray, so it doesn't fix the emulator either. A second `cuda.zip` was identical to MAME's.
+
+## The SE/30 (2026-12-14)
+
+The same image boots the SE/30. The booter and kernel are for 68030 Macs, not just the Mac TV; stage 2 now says "Nugget Linux for 68030 Macs".
+
+- MAME's `macse30`: `mame/roms/macse30.zip` (the user's: the 97221136 ROM and `se30vrom.uk6`), plus `adbmodem.zip` for the ADB chip. Boots to the shell at 8, 16 and 32 MB, with `macfb` on the built-in 512 × 342 screen and the Mac II ADB driver.
+- **No Gestalt in the ROM** (it came with System 6.0.4): calling `_Gestalt` was a Sad Mac 0F/0C (unimplemented trap). Stage 2 checks the OS trap table first (`_Gestalt` the same as `_Unimplemented`: missing). Without it, the model is BoxFlag + 6 and the processor CPUFlag + 1. But BoxFlag + 6 made MAME's SE/30 a Portable (10), so the 97221136 ROM with a screen at 0xFExxxxxx is taken as the SE/30 (9).
+- **The ROM's MMU:** in 24-bit mode it's on (TC 0x80F84500, its tables in ROM at 0x40800050). Logical 0–8 MB is RAM, above that the ROM and I/O; the screen's 0x00FE8040 is physically 0xFEE08040. Stage 2 asks the 030 with PTESTR for each address's physical one: the screen's, and the memory chunks (runs of physical pages, RAM only: below 0x40000000). It copies the kernel with the MMU still on, after checking that the kernel's place and stage 2 are the same with it off, then turns it off and jumps (`go_linux`'s zero from stage 2, not the stack).
+- A bug, fixed: unmapped pages made fake chunks at 0xFFFFFFFF; at 16 MB the kernel crashed in its memory setup (PC 0xFFFFFFFF, A4 in `m68k_memory`).
+- The kernel's console is also on the modem port (`console=ttyS0,9600 console=tty0`); MAME: `-modem null_modem -bitb1 socket.127.0.0.1:PORT` with `mame/serial-bridge.py`.
+- `CONFIG_ADB_MACII` (the SE/30's VIA ADB) is on; `M68KFPU_EMU_ONLY` is off (the SE/30 has a 68882; the Mac TV has none, emulated). The bootinfo still says "no FPU": to do.
+- **Still to do:** more than 8 MB. In 24-bit mode the ROM maps only 8 MB, so Linux gets that much. The rest needs finding (banks A at 0, B at 0x04000000).
+
+## The real SE/30 boots (2026-12-15)
+
+The user's SE/30 (BMOW ROM, 128 MB) reached the BusyBox shell. What it took:
+
+- **BMOW's ROM** runs the SE/30 in 24-bit mode with 128 MB: TC 80F84500, its MMU tables at 0x07FFFD10 (the top of the 128 MB, short format), no TT. Its Gestalt says machine 9 and processor 4. It shows its own screen and a "Press R for RAM disk, X for ROM disk" prompt before booting from the disk.
+- **Stage 2 moved:** a fixed 0x3C0000 was overwritten, so stage 2 crashed partway through its first line. It now goes 0x40000 under the ROM's stack (`bb.S` works it out) and is position independent (`-mpcrel`; the build links it at two addresses and compares). The kernel is read from past the system heap's real end.
+- **The screen:** drawn through ScrnBase and ScreenRow, as the progress blocks are. The PixMap gives only the depth and size, when it's the same screen.
+- **Interrupts:** off while stage 2 works, on only around the ROM's calls. (The two-second wait with interrupts on passed fine; the crash it was meant to catch was the next item.)
+- **The MMU tables are read physically,** through a TT0 window (that address's 16 MB, cache inhibited) for each read: at 0x07FFFD10 they're beyond what 24-bit mode maps, and reading them through the MMU was a bus error. Stage 2 walks the tables itself, short or long descriptors as each pointer says (the LC II's are long; PTEST's last descriptor read as short gave nonsense), early termination included.
+- **The RAM the ROM doesn't map** (8 of 128 MB) is found physically: a tag written in every megabyte up to MemTop, then each read back (a mirror shows), bus errors caught by a handler of stage 2's own (`probe_vec`), then everything put back. The SE/30's second bank (at 64 MB) is looked for when the first ends early. MAME at 32 and 64 MB: Linux gets it all ("61164K/65536K available").
+- **The screen is cleared to black before the jump,** and `fbcon=margin:1` goes on the command line on 1-bit screens: the console's margin is color 0, white on MONO01, which left a white strip under the SE/30's 21 rows (336 of 342).
+- **The SE/30 is identified** as 9 by its 64-byte-row screen (512 × 342), when the ROM has no Gestalt (the stock 97221136) or says a IIci or IIsi (11, 18, as BMOW's might). Gestalt 'fpu ' or, for the SE/30, a 68882 goes in the bootinfo.
+- **MAME's SE/30 can't take the FPU:** with the bootinfo saying 68882, every program failed ("can't open /dev/tty1", `/dev` never mounted). The real SE/30 is fine. `NOFPU=1 ./make-mac030.sh` builds a MAME test image without it.
+- **Bugs fixed along the way:**
+  - A ROM call's result was read after `ints_off`, which reused the register: the LC II's machine came out as an address.
+  - The long screen lines were cut off at 512 pixels; the lines are short now.
+
+## The console and NugDesk on the SE/30 (2026-12-15)
+
+- **Console speed:** with no hint from `macfb`, the console scrolled by redrawing all 64 × 21 glyphs for each new line, through the generic pixel-at-a-time `cfb_imageblit`. `macfb` now sets `FBINFO_HWACCEL_COPYAREA | FBINFO_READS_FAST`, and the config turns on `FRAMEBUFFER_CONSOLE_LEGACY_ACCELERATION`, so our fbcon patch's single block move applies. On 1-bit screens `macfb` also uses macplusfb's byte-wise glyph drawing and its `movem` row move. In MAME, a listing went from 8.9 s to 4.2 s. The `movem` uses A3, not the Plus's A2: in an MMU kernel A2 is `current`, and clobbering it crashed the scheduler.
+- **The Command key:** `CONFIG_ADB_COMMAND_IS_CTRL` (our addition to `adbhid`) reports ADB Command (0x37) as `KEY_RIGHTCTRL`, as the Plus's and NeXT's kernels do, so Command-letter is the letter's control code to the console, NugDesk and the apps.
+- **NugDesk:** built `-DMACPLUS -DSE30` (static glibc, `-m68030`) into the image. `SE30` means the Plus's 512 × 342 1-bit screen drawn on directly, at its offset into the mapped page (0xFE008040: 0x40 in); our own pointer, as there's no `/dev/kcursor`; and the ROM mapped through `/dev/mem` for Chicago, at the address stage 2 adds to the command line (`nugget.rom=`). `MMUMAC` (shared with the NeXT) means apps in `/apps` with the games among them, and no Plus installer. The About box takes the model from `/proc/hardware`. The kernel gets legacy ptys (NugTerm's `/dev/ptyp0`…) and `/dev/mem`.
+- **In MAME's SE/30 at 32 MB:** the desktop in Chicago, the Apps menu and its submenus, NugTerm running a shell; `free` showed 26 MB free with the desktop up.

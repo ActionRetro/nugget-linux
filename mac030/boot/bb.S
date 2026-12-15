@@ -1,6 +1,6 @@
-| The Macintosh TV's boot blocks (mactv/mkdisk.py): stage 2 read with the
+| The 68030 Macs' boot blocks (mac030/mkdisk.py): stage 2 read with the
 | ROM's _Read, through the boot disk's driver (our scsidrvr: the ROM's own
-| SCSI Manager), to STAGE2_ADDR, and run. Assembled at offset 0x8A, after
+| SCSI Manager), to STAGE2_BELOW under the ROM's stack, and run. Assembled at offset 0x8A, after
 | a System floppy's header (floppy/bootblock-header.bin), as the Plus's
 | boot.S; mkdisk.py patches PAYL and the length after it.
 
@@ -19,14 +19,17 @@ payload_len:
 	cmpi.l	#MIN_MEMTOP,0x108	| MemTop: enough, else stop, the screen's
 	bhs.s	2f			| top inverted (no font here)
 	bra.w	fail
-2:	moveq	#MARK_W,%d0		| block 1: the memory's enough
+2:	moveq	#1,%d0		| block 1: the memory's enough
 	bsr.w	mark
+	move.l	%sp,%d4			| (where: under the ROM's stack -- D4)
+	andi.w	#0,%d4
+	subi.l	#STAGE2_BELOW,%d4
 	moveq	#0,%d5			| (read so far)
 chunk:	moveq	#3,%d6			| 16 KB at a time, as the Plus's (64 KB
 retry:	lea	pb(%pc),%a0		| at once failed on the Mac TV), four tries
 	move.w	0x210,22(%a0)		| ioVRefNum = BootDrive
 	move.w	0xB34,24(%a0)		| ioRefNum = BtDskRfn
-	move.l	#STAGE2_ADDR,%d0
+	move.l	%d4,%d0
 	add.l	%d5,%d0
 	move.l	%d0,32(%a0)		| ioBuffer
 	move.l	#0x4000,36(%a0)		| ioReqCount
@@ -42,30 +45,45 @@ retry:	lea	pb(%pc),%a0		| at once failed on the Mac TV), four tries
 1:	add.l	#0x4000,%d5
 	cmpi.l	#STAGE2_SIZE,%d5
 	blo.s	chunk
-ok:	moveq	#2*MARK_W,%d0		| block 2: stage 2 read
+ok:	moveq	#2,%d0			| block 2: stage 2 read
 	bsr.w	mark
-	movea.l	#STAGE2_ADDR,%a1
+	movea.l	%d4,%a1
 	cmpi.l	#0x4E756767,(%a1)	| "Nugg": stage 2's
 	bne.w	fail
-	moveq	#3*MARK_W,%d0		| block 3: it's stage 2
+	moveq	#3,%d0			| block 3: it's stage 2
 	bsr.w	mark
-	movea.l	#STAGE2_ADDR,%a1
+	movea.l	%d4,%a1
 	move.l	payload_off(%pc),S2_OFF(%a1)
 	move.l	payload_len(%pc),S2_LEN(%a1)
 	move.w	0x210,S2_DRIVE(%a1)
 	move.w	0xB34,S2_REFNUM(%a1)
 	jmp	S2_ENTRY(%a1)
 
-| a black block, 12 bytes by 8 rows, D0 bytes along the screen's top
-| (ScrnBase, ScreenRow: whatever its depth)
-mark:	movea.l	0x824,%a0
-	adda.w	%d0,%a0
-	moveq	#7,%d1
-1:	move.l	#-1,(%a0)
-	move.l	#-1,4(%a0)
-	move.l	#-1,8(%a0)
+| block D0 along the screen's top, 8 rows
+mark:	moveq	#0,%d2
+	moveq	#7,%d3
+| block D0 of the progress row, D3 + 1 rows tall from screen row D2:
+| ScrnBase and ScreenRow, whatever the depth -- 3 bytes wide, 4 apart on a
+| narrow screen (the SE/30's 1-bit rows of 64: 16 fit), 12 wide and 16
+| apart on a wide one (the Mac TV's in color). Uses D0-D3, A0-A1.
+markr:	movea.l	0x824,%a0
+	move.w	0x106,%d1
+	mulu.w	%d2,%d1
+	adda.l	%d1,%a0
+	moveq	#11,%d1
+	cmpi.w	#128,0x106
+	bhi.s	1f
+	moveq	#2,%d1
+	lsl.w	#2,%d0
+	bra.s	2f
+1:	lsl.w	#4,%d0
+2:	adda.w	%d0,%a0
+3:	movea.l	%a0,%a1
+	move.w	%d1,%d0
+4:	st	(%a1)+
+	dbra	%d0,4b
 	adda.w	0x106,%a0
-	dbra	%d1,1b
+	dbra	%d3,3b
 	rts
 
 fail:	bsr.s	invert
@@ -78,23 +96,14 @@ failerr:
 	neg.w	%d7
 	bsr.s	invert
 	moveq	#15,%d6
-5:	movea.l	0x824,%a0
-	move.w	0x106,%d1
-	mulu.w	#24,%d1
-	adda.l	%d1,%a0			| (24 rows down)
-	moveq	#15,%d0
+5:	moveq	#15,%d0
 	sub.w	%d6,%d0
-	mulu.w	#MARK_W,%d0
-	adda.w	%d0,%a0
-	moveq	#1,%d1			| (a 0: 2 rows)
+	moveq	#24,%d2			| (24 rows down)
+	moveq	#1,%d3			| (a 0: 2 rows)
 	btst	%d6,%d7
 	beq.s	6f
-	moveq	#7,%d1			| (a 1: 8)
-6:	move.l	#-1,(%a0)
-	move.l	#-1,4(%a0)
-	move.l	#-1,8(%a0)
-	adda.w	0x106,%a0
-	dbra	%d1,6b
+	moveq	#7,%d3			| (a 1: 8)
+6:	bsr.w	markr
 	dbra	%d6,5b
 7:	bra.s	7b
 

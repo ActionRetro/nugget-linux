@@ -90,6 +90,16 @@ typedef unsigned short GR_BITMAP;
 #include "microwindows/src/nanox/wmicons.h"	/* the apps' icons */
 #include "nugapp/nugproto.h"	/* apps of their own (the SDK's) */
 
+/*
+ * MMUMAC: the MMU Macs' and the NeXT's system (mainline Linux, glibc): the
+ * apps in /apps, the games among them, no Plus installer. SE30: the 68030
+ * Macs (mac030/: the SE/30 first) -- the Plus's 512 x 342 1-bit screen,
+ * drawn on as it is, the pointer ours (no /dev/kcursor), the ROM through
+ * /dev/mem (nugget.rom= on the kernel's command line: stage 2's).
+ */
+#if defined(NEXT) || defined(SE30)
+#define MMUMAC	1
+#endif
 #ifdef MACPLUS
 #ifndef SINGLE
 #define MACDISK	1		/* Mac floppies (hfsd: the set's, not the single disk's) */
@@ -995,30 +1005,91 @@ static void sysfont_6x11(void)
 }
 
 #ifdef MACPLUS
+#ifdef SE30
+/* (the ROM mapped from /dev/mem at its physical address, as stage 2 says:
+ * a megabyte -- the SE/30's 256 KB mirrored, BMOW's larger) */
+static const u8 *rom_base;
+#define ROM_BASE	rom_base
+#define ROM_SIZE	0x100000UL
+#else
 #define ROM_BASE	((const u8 *)0x400000)
 /* (the Plus's ROM is 128 KB; the SE's and the Classic's (version word not
  * 0x0075) 256 and 512, their resources' data reaching past 128 KB) */
 #define ROM_SIZE	((ROM_BASE[8] << 8 | ROM_BASE[9]) == 0x0075 ? 0x20000UL : 0x40000UL)
+#endif
 
 static unsigned rd16(const u8 *p) { return p[0] << 8 | p[1]; }
 
 /* the Mac, from its ROM: the Plus's version word 0x0075; the SE's and the
  * Classic's 0x0276, the Classic's ROM 512 KB (its second 256 KB not the
  * first again, as the SE's mirror is) */
+#ifdef SE30
+/* the Mac, as the kernel's /proc/hardware says ("Model: Macintosh SE/30") */
+static const char *mac_model(void)
+{
+	static char m[48];
+	char b[512], *p;
+	int fd = open("/proc/hardware", O_RDONLY), n;
+
+	strcpy(m, "Macintosh");
+	if (fd < 0)
+		return m;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	if ((p = strstr(b, "Model:"))) {
+		for (p += 6; *p == ' ' || *p == '\t'; p++)
+			;
+		for (n = 0; p[n] && p[n] != '\n' && n < (int)sizeof(m) - 1; n++)
+			m[n] = p[n];
+		m[n] = 0;
+	}
+	return m;
+}
+
+/* the ROM: its physical address from nugget.rom= (hex), mapped */
+static void rom_map(void)
+{
+	char b[512], *p;
+	int fd = open("/proc/cmdline", O_RDONLY), n;
+	unsigned long a = 0;
+	void *m;
+
+	if (fd < 0)
+		return;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	if (!(p = strstr(b, "nugget.rom=")))
+		return;
+	a = strtoul(p + 11, NULL, 16);
+	if (!a || (fd = open("/dev/mem", O_RDONLY)) < 0)
+		return;
+	m = mmap(0, ROM_SIZE, PROT_READ, MAP_SHARED, fd, a);
+	close(fd);
+	if (m != MAP_FAILED)
+		rom_base = m;
+}
+#else
 static const char *mac_model(void)
 {
 	if (rd16(ROM_BASE + 8) == 0x0075)
 		return "Macintosh Plus";
 	return memcmp(ROM_BASE, ROM_BASE + 0x40000, 64) ? "Macintosh Classic" : "Macintosh SE";
 }
+#endif
 static unsigned long rd32(const u8 *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
 
 /* FONT 12 in the ROM: its data, or NULL */
 static const u8 *rom_font(void)
 {
 	const u8 *r = ROM_BASE, *map, *tl, *e;
-	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
+	unsigned long m;
 	int nt, i, j;
+
+	if (!r)				/* (the SE/30's: not mapped) */
+		return NULL;
+	m = rd32(r + 0x1a);		/* the resource map's offset */
 
 	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
 		return NULL;
@@ -2635,8 +2706,8 @@ static char pf_from[NPF];	/* (the disk each is on: the Plus's, Apps and Games
 static int npf;
 static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
-#ifdef NEXT
-#define NSDK_MAX	40		/* (the NeXT: all the apps, from /apps) */
+#ifdef MMUMAC
+#define NSDK_MAX	40		/* (the NeXT, the SE/30: all the apps, from /apps) */
 #else
 #define NSDK_MAX	8
 #endif
@@ -2679,8 +2750,8 @@ static const char *const mtitles[NMENUS] = { NULL, "Apps", "Disk", "Edit" };	/* 
 #define NBAR		NMENUS
 #endif
 static int mtitle_x[NBAR], mtitle_w[NBAR];
-#ifdef NEXT
-static struct mitem mitems[40];		/* (the NeXT's screen: room for all the apps) */
+#ifdef MMUMAC
+static struct mitem mitems[40];		/* (room for all the apps) */
 #else
 static struct mitem mitems[20];
 #endif
@@ -2811,7 +2882,7 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
-#ifdef NEXT	/* (the NeXT's games: in /apps with the rest -- no Games folder) */
+#ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
 	{ "Bricks", C_GAMES }, { "Bubbles", C_GAMES }, { "Chuck-a Puck", C_GAMES },
 	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
 	{ "Great Borrow Car 6", C_GAMES }, { "Landmine", C_GAMES },
@@ -2849,7 +2920,7 @@ static int app_list(struct appent *l, int max)
 
 	for (i = 0; i < NAPPS && n < max; i++)
 		if ((strcmp(apps[i].name, "FloppySaver") || !access("/bin/floppysaver", X_OK))
-#ifdef NEXT	/* (the Plus's installer: not the NeXT's) */
+#ifdef MMUMAC	/* (the Plus's installer: not the NeXT's, the SE/30's) */
 		    && strcmp(apps[i].name, "NuggetInstall")
 #endif
 		    ) {
@@ -5450,7 +5521,12 @@ static void about(void)
 #else
 	p = put_str(a->lines[3], "Computer: ");
 	p = put_str(p, mac_model());
+#ifdef SE30
+	put_str(p, ", Motorola 68030");
+	ram = total;
+#else
 	put_str(p, ", Motorola 68000 at 7.83 MHz");
+#endif
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
 #endif
 #else
@@ -5479,6 +5555,8 @@ static void about(void)
 #ifdef MACPLUS
 #ifdef NEXT
 	put_str(p, ", BusyBox");
+#elif defined(SE30)
+	put_str(p, " with the 68030's MMU, BusyBox");
 #else
 	put_str(p, " without an MMU, BusyBox");
 #endif
@@ -21801,7 +21879,19 @@ int main(int argc, char **argv)
 		say("nugdesk: no screen (/dev/fb0)\n");
 		return 1;
 	}
+#ifdef SE30
+	/* (the screen needn't start on a page: the SE/30's is 0x40 into its
+	 * own -- the mapping's from the page, the screen that far in) */
+	{
+		unsigned long off = fix.smem_start & 0xFFF;
+		u8 *m = mmap(0, fix.smem_len + off, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+
+		fb = m == MAP_FAILED ? MAP_FAILED : (pixb *)(m + off);
+	}
+	rom_map();
+#else
 	fb = mmap(0, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+#endif
 	scr_fb = fb;
 	if (fb == MAP_FAILED) {
 		say("nugdesk: can't map the screen\n");
