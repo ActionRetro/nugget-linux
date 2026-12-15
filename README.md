@@ -59,6 +59,10 @@ the desktop; for SLIP on the printer port, `net-up`. The network icon in
 the menu bar, left of the clock, is solid while a connection is up, and a
 click on it opens the Network panel.
 
+`print FILE` prints text, a MacPaint document or a PBM on an ImageWriter on
+the printer port (`print -x` if the printer is set to XON/XOFF). It's on every
+disk but the single floppy, which has no room for it.
+
 ## The desktop
 
 NugDesk is a custom ultra-light desktop, one program that draws straight to
