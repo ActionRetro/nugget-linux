@@ -111,8 +111,13 @@ static void laid_at(NugWin *n, int *ox, int *oy) {
   *oy = w->y() - n->host->fl->y();
 }
 
-static void dump(NugBitmap *b) {
+static void dump(NugBitmap *b, int win) {
   const char *f = getenv("NUGFLTK_DUMP");
+  char p[256];
+  if (f && strstr(f, "%d")) {           // (one file a window: its number for %d)
+    snprintf(p, sizeof p, f, win);
+    f = p;
+  }
   FILE *o = f ? fopen(f, "wb") : 0;
   if (!o) return;
   fprintf(o, "P4\n%d %d\n", b->w, b->h);
@@ -124,7 +129,7 @@ static void dump(NugBitmap *b) {
 void nug_push(NugWin *n) {
   NugBitmap *b = n->bm;
   if (n->win < 0 || b->dx0 >= b->dx1) return;
-  if (nodesk) { dump(b); b->dx0 = b->dx1 = 0; return; }
+  if (nodesk) { dump(b, n->win); b->dx0 = b->dx1 = 0; return; }
   TRACE("push %d: %d,%d %dx%d\n", n->win, b->dx0, b->dy0, b->dx1 - b->dx0, b->dy1 - b->dy0);
   int x0 = b->dx0 & ~15, x1 = (b->dx1 + 15) & ~15;
   if (x1 > b->stride * 16) x1 = b->stride * 16;

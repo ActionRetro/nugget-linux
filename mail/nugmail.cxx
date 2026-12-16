@@ -10,9 +10,12 @@
 // it as a pair of functions: what it does there, then what's done with
 // that here, the window's thread (a byte down a pipe: Fl::add_fd).
 //
-// The account: Gmail (an app password), Proton Mail Bridge (its IMAP and
-// SMTP on another computer, its own certificate), or any IMAP server --
-// kept in /hd/NugPrefs/NugMail (or ~/.nugmail), readable by root alone.
+// The account: Gmail, iCloud, Yahoo, AOL, Fastmail, Zoho, GMX or mail.com
+// (each with an app password, as they ask), or any IMAP server -- kept in
+// /hd/NugPrefs/NugMail (or ~/.nugmail), readable by root alone.
+//
+// It looks as the desktop's own apps do (FL/Nug_Look.H): Chicago, rounded
+// buttons, the Mac's pop-up menus, fields and scroll bars, its alerts.
 #include <FL/Fl.H>
 #include <FL/Fl_Window.H>
 #include <FL/Fl_Double_Window.H>
@@ -28,10 +31,10 @@
 #include <FL/Fl_Help_View.H>
 #include <FL/Fl_Tile.H>
 #include <FL/Fl_Text_Editor.H>
+#include <FL/Nug_Look.H>
 #include <FL/Fl_Text_Buffer.H>
 #include <FL/Fl_Sys_Menu_Bar.H>
 #include <FL/fl_ask.H>
-#include <FL/Fl_File_Chooser.H>
 #include <string>
 #include <vector>
 #include <deque>
@@ -46,6 +49,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <ctype.h>
 #include <sys/stat.h>
 #include "imap.h"
 #include "smtp.h"
@@ -65,9 +69,9 @@ using std::vector;
 struct Account {
 	string name, email, user, pass, imap_host, smtp_host;
 	int imap_port, imap_sec, smtp_port, smtp_sec;	// (sec: 0 none, 1 TLS, 2 STARTTLS)
-	int provider;					// 0 Gmail, 1 Proton Bridge, 2 other
+	string provider;				// (a PROVIDERS name: "Other" else)
 	bool verify;
-	Account() : imap_port(993), imap_sec(1), smtp_port(465), smtp_sec(1), provider(0), verify(true) {}
+	Account() : imap_port(993), imap_sec(1), smtp_port(465), smtp_sec(1), provider("Gmail"), verify(true) {}
 	bool gmail() const { return strcasestr(imap_host.c_str(), "gmail.com") != NULL; }
 };
 
@@ -105,7 +109,8 @@ static void prefs_load()
 		else if (k == "smtp") acc.smtp_host = v;
 		else if (k == "smtp_port") acc.smtp_port = atoi(v.c_str());
 		else if (k == "smtp_security") acc.smtp_sec = atoi(v.c_str());
-		else if (k == "provider") acc.provider = atoi(v.c_str());
+		else if (k == "provider")	// (1.0's a number: 0 Gmail)
+			acc.provider = v == "0" ? "Gmail" : isdigit((unsigned char)v[0]) ? "Other" : v;
 		else if (k == "verify") acc.verify = atoi(v.c_str()) != 0;
 	}
 	fclose(f);
@@ -121,10 +126,10 @@ static bool prefs_save()
 	FILE *f = fdopen(fd, "w");
 	// (the password not in plain sight; not secret from anyone who looks)
 	fprintf(f, "name=%s\nemail=%s\nuser=%s\npassword=%s\nimap=%s\nimap_port=%d\n"
-		   "imap_security=%d\nsmtp=%s\nsmtp_port=%d\nsmtp_security=%d\nprovider=%d\nverify=%d\n",
+		   "imap_security=%d\nsmtp=%s\nsmtp_port=%d\nsmtp_security=%d\nprovider=%s\nverify=%d\n",
 		acc.name.c_str(), acc.email.c_str(), acc.user.c_str(), b64_encode(acc.pass).c_str(),
 		acc.imap_host.c_str(), acc.imap_port, acc.imap_sec, acc.smtp_host.c_str(),
-		acc.smtp_port, acc.smtp_sec, acc.provider, acc.verify ? 1 : 0);
+		acc.smtp_port, acc.smtp_sec, acc.provider.c_str(), acc.verify ? 1 : 0);
 	fclose(f);
 	return true;
 }
@@ -259,7 +264,6 @@ static Fl_Hold_Browser *list;
 static Fl_Help_View *view;
 static Fl_Box *statusbar;
 static Fl_Choice *folder_ch;
-static Fl_Menu_Button *move_mb;
 static Fl_Button *archive_b;
 static Fl_Sys_Menu_Bar *bar;
 
@@ -301,7 +305,7 @@ static void say_failed(const string &what, const string &why)
 		fprintf(stderr, "FAILED: %s: %s\n", what.c_str(), why.c_str());
 		return;
 	}
-	fl_alert("%s\n%s", what.c_str(), why.c_str());
+	nug_alert("%s\n%s", what.c_str(), why.c_str());
 }
 
 static const Folder *folder_by_special(const char *sp)
@@ -444,10 +448,11 @@ static void buttons_update();
 
 // ---- folders ----
 
+static void move_ask();
+
 static void folder_menu_fill()
 {
 	folder_ch->clear();
-	move_mb->clear();
 	int sel = -1;
 	for (size_t i = 0; i < folders.size(); i++) {
 		if (folders[i].noselect)
@@ -456,8 +461,6 @@ static void folder_menu_fill()
 		int k = folder_ch->add(l.c_str(), 0, NULL, (void *)(long)i);
 		if (folders[i].name == cur)
 			sel = k;
-		if (folders[i].name != cur)
-			move_mb->add(l.c_str(), 0, NULL, (void *)(long)i);
 	}
 	if (sel >= 0)
 		folder_ch->value(sel);
@@ -875,7 +878,7 @@ static void delete_msg()
 		move_to(uid, tr->name, "delete");
 		return;
 	}
-	if (fl_choice("Delete this message for good?", "Cancel", "Delete", NULL) != 1)
+	if (!nug_ask("Delete this message for good?", "Cancel", "Delete"))
 		return;
 	string name = cur;
 	string *err = new string;
@@ -953,7 +956,7 @@ static void compose_close_cb(Fl_Widget *, void *d)
 	if (c->sending)
 		return;
 	if ((c->buf->length() > 0 || c->subj->size() > 0) &&
-	    fl_choice("Close without sending?", "Cancel", "Close", NULL) != 1)
+	    !nug_ask("Close without sending?", "Cancel", "Close"))
 		return;
 	compose_close(c);
 }
@@ -974,7 +977,7 @@ static void compose_send(Compose *c)
 		return;
 	vector<Addr> to = parse_addrs(c->to->value()), cc = parse_addrs(c->cc->value());
 	if (to.empty() && cc.empty()) {
-		fl_alert("Who is it to? Fill in To: first.");
+		nug_alert("Who is it to? Fill in To: first.");
 		return;
 	}
 	vector<string> rcpts;
@@ -984,7 +987,7 @@ static void compose_send(Compose *c)
 		rcpts.push_back(cc[i].mbox);
 	for (size_t i = 0; i < rcpts.size(); i++)
 		if (rcpts[i].find('@') == string::npos) {
-			fl_alert("\"%s\" isn't an email address.", rcpts[i].c_str());
+			nug_alert("\"%s\" isn't an email address.", rcpts[i].c_str());
 			return;
 		}
 	char *t = c->buf->text();
@@ -1068,20 +1071,22 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	int W = 470, H = 250;
 	c->w = new Fl_Window(W, H, "New Message");
 	c->w->callback(compose_close_cb, c);
-	c->to = new Fl_Input(54, 4, W - 112, 20, "To:");
-	c->cc = new Fl_Input(54, 26, W - 112, 20, "Cc:");
-	c->subj = new Fl_Input(54, 48, W - 58, 20, "Subject:");
-	c->send_b = new Fl_Button(W - 54, 4, 50, 42, "Send");
+	int L = 66;
+	c->to = new Fl_Input(L, 6, W - L - 82, 20, "To:");
+	c->send_b = new Nug_Button(W - 70, 6, 62, 20, "Send");
 	c->send_b->callback(compose_send_cb, c);
+	c->cc = new Fl_Input(L, 30, W - L - 8, 20, "Cc:");
+	c->subj = new Fl_Input(L, 54, W - L - 8, 20, "Subject:");
 	Fl_Input *ins[] = { c->to, c->cc, c->subj };
 	for (int i = 0; i < 3; i++) {
-		ins[i]->labelsize(11);
+		ins[i]->box(NUG_FRAME_BOX);
 		ins[i]->textsize(12);
 	}
 	c->buf = new Fl_Text_Buffer;
-	c->ed = new Fl_Text_Editor(4, 72, W - 8, H - 76);
+	c->ed = new Fl_Text_Editor(0, 80, W, H - 80);
+	c->ed->box(NUG_FRAME_BOX);
 	c->ed->buffer(c->buf);
-	c->ed->textfont(FL_HELVETICA);
+	c->ed->textfont(NUG_TEXT_FONT);
 	c->ed->textsize(12);
 	c->ed->wrap_mode(Fl_Text_Display::WRAP_AT_BOUNDS, 0);
 	c->w->resizable(c->ed);
@@ -1178,30 +1183,73 @@ static Fl_Choice *a_prov, *a_isec, *a_ssec;
 static Fl_Input *a_name, *a_email, *a_user, *a_ihost, *a_shost;
 static Fl_Secret_Input *a_pass;
 static Fl_Int_Input *a_iport, *a_sport;
-static Fl_Check_Button *a_verify;
+static Nug_Check *a_verify;
 static Fl_Box *a_note;
+
+// the providers: their servers, and what to do first (each wants an app
+// password: a password just for a mail app, made on their website).
+// (Outlook.com isn't here: it takes no password, only Microsoft's own
+// sign-in, OAuth.)
+static const struct Provider {
+	const char *name, *ihost, *shost;
+	int iport, isec, sport, ssec;
+	const char *note;
+} PROVIDERS[] = {
+	{ "Gmail", "imap.gmail.com", "smtp.gmail.com", 993, 1, 465, 1,
+	  "Turn on 2-Step Verification, then make an app password "
+	  "(myaccount.google.com/apppasswords) and use it here." },
+	{ "iCloud Mail", "imap.mail.me.com", "smtp.mail.me.com", 993, 1, 587, 2,
+	  "Make an app-specific password (account.apple.com, "
+	  "Sign-In and Security) and use it here." },
+	{ "Yahoo Mail", "imap.mail.yahoo.com", "smtp.mail.yahoo.com", 993, 1, 465, 1,
+	  "Make an app password (Account Info, Account Security) "
+	  "and use it here." },
+	{ "AOL Mail", "imap.aol.com", "smtp.aol.com", 993, 1, 465, 1,
+	  "Make an app password (Account Info, Account Security) "
+	  "and use it here." },
+	{ "Fastmail", "imap.fastmail.com", "smtp.fastmail.com", 993, 1, 465, 1,
+	  "Make an app password (Settings, Privacy && Security) "
+	  "and use it here." },
+	{ "Zoho Mail", "imap.zoho.com", "smtp.zoho.com", 993, 1, 465, 1,
+	  "Turn IMAP on in Zoho's mail settings. In Europe the "
+	  "servers are imap.zoho.eu and smtp.zoho.eu." },
+	{ "GMX", "imap.gmx.com", "mail.gmx.com", 993, 1, 587, 2,
+	  "Turn IMAP on in GMX's settings (POP3 && IMAP). For gmx.net "
+	  "the servers are imap.gmx.net and mail.gmx.net." },
+	{ "mail.com", "imap.mail.com", "smtp.mail.com", 993, 1, 587, 2,
+	  "Turn IMAP on in mail.com's settings (POP3 && IMAP)." },
+	{ "Other", "", "", 993, 1, 465, 1,
+	  "Any IMAP and SMTP server: as your provider says." },
+};
+#define NPROV ((int)(sizeof PROVIDERS / sizeof PROVIDERS[0]))
+
+static int provider_index(const string &n)
+{
+	for (int i = 0; i < NPROV; i++)
+		if (n == PROVIDERS[i].name)
+			return i;
+	return NPROV - 1;
+}
 
 static void acct_preset(int p, bool fill = true)
 {
-	static const char *notes[] = {
-		"Gmail: turn on 2-Step Verification, then make an app\n"
-		"password (myaccount.google.com/apppasswords) and use it here.",
-		"Proton Mail: Proton Mail Bridge, running on another computer\n"
-		"on your network, its address here (its own certificate).",
-		"Any IMAP and SMTP server: as your provider says."
-	};
-	a_note->label(notes[p]);
-	if (!fill)
+	if (p < 0 || p >= NPROV)
+		p = NPROV - 1;
+	const Provider &v = PROVIDERS[p];
+	a_note->label(v.note);
+	a_note->redraw();
+	if (!fill || !*v.ihost)
 		return;
-	if (p == 0) {
-		a_ihost->value("imap.gmail.com"); a_iport->value("993"); a_isec->value(1);
-		a_shost->value("smtp.gmail.com"); a_sport->value("465"); a_ssec->value(1);
-		a_verify->value(1);
-	} else if (p == 1) {
-		a_iport->value("1143"); a_isec->value(2);
-		a_sport->value("1025"); a_ssec->value(2);
-		a_verify->value(0);
-	}
+	char b[12];
+	a_ihost->value(v.ihost);
+	snprintf(b, sizeof b, "%d", v.iport);
+	a_iport->value(b);
+	a_isec->value(v.isec);
+	a_shost->value(v.shost);
+	snprintf(b, sizeof b, "%d", v.sport);
+	a_sport->value(b);
+	a_ssec->value(v.ssec);
+	a_verify->value(1);
 }
 
 static void acct_prov_cb(Fl_Widget *, void *) { acct_preset(a_prov->value()); }
@@ -1211,10 +1259,10 @@ static void connect_all();
 static void acct_save_cb(Fl_Widget *, void *)
 {
 	if (!strchr(a_email->value(), '@') || !*a_ihost->value() || !*a_shost->value()) {
-		fl_alert("Fill in your email address and the servers.");
+		nug_alert("Fill in your email address and the servers.");
 		return;
 	}
-	acc.provider = a_prov->value();
+	acc.provider = PROVIDERS[a_prov->value() >= 0 ? a_prov->value() : NPROV - 1].name;
 	acc.name = a_name->value();
 	acc.email = trim(a_email->value());
 	acc.user = trim(a_user->value());
@@ -1227,7 +1275,7 @@ static void acct_save_cb(Fl_Widget *, void *)
 	acc.smtp_sec = a_ssec->value();
 	acc.verify = a_verify->value() != 0;
 	if (!prefs_save())
-		fl_alert("Couldn't save the settings in %s.", prefs_path().c_str());
+		nug_alert("Couldn't save the settings in %s.", prefs_path().c_str());
 	acct_w->hide();
 	connect_all();
 }
@@ -1237,44 +1285,43 @@ static void acct_cancel_cb(Fl_Widget *, void *) { acct_w->hide(); }
 static void acct_open()
 {
 	if (!acct_w) {
-		int W = 420, H = 262, y = 4;
+		int W = 470, H = 300, y = 10, L = 118, R = W - 14;
 		acct_w = new Fl_Window(W, H, "Mail Account");
-		a_prov = new Fl_Choice(110, y, 180, 20, "Mail:");
-		a_prov->add("Gmail|Proton Mail Bridge|Other");
+		a_prov = new Nug_Choice(L, y, 160, 20, "Mail:");
+		for (int i = 0; i < NPROV; i++)
+			a_prov->add(menu_esc(PROVIDERS[i].name).c_str());
 		a_prov->callback(acct_prov_cb);
-		y += 24;
-		a_name = new Fl_Input(110, y, 300, 20, "Your name:"); y += 22;
-		a_email = new Fl_Input(110, y, 300, 20, "Email address:"); y += 22;
-		a_pass = new Fl_Secret_Input(110, y, 300, 20, "Password:"); y += 22;
-		a_user = new Fl_Input(110, y, 300, 20, "User name:"); y += 22;
+		y += 30;
+		a_name = new Fl_Input(L, y, R - L, 20, "Your name:"); y += 24;
+		a_email = new Fl_Input(L, y, R - L, 20, "Email address:"); y += 24;
+		a_pass = new Fl_Secret_Input(L, y, R - L, 20, "Password:"); y += 24;
+		a_user = new Fl_Input(L, y, R - L, 20, "User name:"); y += 30;
 		a_user->tooltip("The email address, if left empty");
-		a_ihost = new Fl_Input(110, y, 160, 20, "IMAP server:");
-		a_iport = new Fl_Int_Input(300, y, 44, 20, "Port");
-		a_isec = new Fl_Choice(348, y, 62, 20);
-		y += 22;
-		a_shost = new Fl_Input(110, y, 160, 20, "SMTP server:");
-		a_sport = new Fl_Int_Input(300, y, 44, 20, "Port");
-		a_ssec = new Fl_Choice(348, y, 62, 20);
-		y += 22;
+		a_ihost = new Fl_Input(L, y, 150, 20, "IMAP server:");
+		a_iport = new Fl_Int_Input(L + 190, y, 50, 20, "Port:");
+		a_isec = new Nug_Choice(R - 92, y, 92, 20);
+		y += 24;
+		a_shost = new Fl_Input(L, y, 150, 20, "SMTP server:");
+		a_sport = new Fl_Int_Input(L + 190, y, 50, 20, "Port:");
+		a_ssec = new Nug_Choice(R - 92, y, 92, 20);
+		y += 28;
 		a_isec->add("None|TLS|STARTTLS");
 		a_ssec->add("None|TLS|STARTTLS");
-		a_verify = new Fl_Check_Button(106, y, 300, 20, "Check the servers' certificates");
-		y += 22;
-		a_note = new Fl_Box(10, y, W - 20, 30);
-		a_note->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_TOP);
-		a_note->labelsize(10);
-		Fl_Button *s = new Fl_Button(W - 80, H - 26, 70, 22, "Save");
+		a_verify = new Nug_Check(L - 4, y, R - L, 20, "Check the servers' certificates");
+		y += 26;
+		a_note = new Fl_Box(14, y, W - 28, 34);
+		a_note->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_TOP | FL_ALIGN_WRAP);
+		Nug_Button *s = new Nug_Button(W - 14 - 74, H - 14 - 28, 74, 28, "Save", true);
 		s->callback(acct_save_cb);
-		Fl_Button *c = new Fl_Button(W - 160, H - 26, 70, 22, "Cancel");
+		Nug_Button *c = new Nug_Button(W - 14 - 74 - 12 - 66, H - 14 - 24, 66, 20, "Cancel");
 		c->callback(acct_cancel_cb);
-		Fl_Widget *ws[] = { a_prov, a_name, a_email, a_pass, a_user, a_ihost, a_iport, a_isec,
-				    a_shost, a_sport, a_ssec, a_verify };
-		for (unsigned i = 0; i < sizeof ws / sizeof ws[0]; i++)
-			ws[i]->labelsize(11);
+		Fl_Input *fs[] = { a_name, a_email, a_pass, a_user, a_ihost, a_iport, a_shost, a_sport };
+		for (unsigned i = 0; i < sizeof fs / sizeof fs[0]; i++)
+			fs[i]->box(NUG_FRAME_BOX);
 		acct_w->end();
 		acct_w->set_modal();
 	}
-	a_prov->value(acc.provider);
+	a_prov->value(provider_index(acc.provider));
 	a_name->value(acc.name.c_str());
 	a_email->value(acc.email.c_str());
 	a_pass->value(acc.pass.c_str());
@@ -1289,7 +1336,7 @@ static void acct_open()
 	a_isec->value(acc.imap_sec);
 	a_ssec->value(acc.smtp_sec);
 	a_verify->value(acc.verify);
-	acct_preset(acc.provider, acc.imap_host.empty());
+	acct_preset(provider_index(acc.provider), acc.imap_host.empty());
 	acct_w->show();
 }
 
@@ -1331,7 +1378,7 @@ static void save_attachment(const string &id)
 	for (size_t i = 0; i < nm.size(); i++)
 		if (nm[i] == '/')
 			nm[i] = '-';
-	const char *to = fl_file_chooser("Save the attachment as:", "*", (dir + nm).c_str());
+	const char *to = nug_input("Save the attachment as:", (dir + nm).c_str(), "Save");
 	if (!to)
 		return;
 	string path = to, enc = p->enc, name = cur;
@@ -1363,7 +1410,7 @@ static void dillo_open(const string &url)
 {
 	struct stat st;
 	if (stat("/apps/Dillo", &st)) {
-		fl_alert("Dillo isn't here (/apps/Dillo).");
+		nug_alert("Dillo isn't here (/apps/Dillo).");
 		return;
 	}
 	nug_launch(("/apps/Dillo\t" + url).c_str());
@@ -1410,7 +1457,7 @@ static void open_in_dillo()
 
 static string folder_ask(const char *q, const char *def)
 {
-	const char *r = fl_input("%s", def, q);
+	const char *r = nug_input(q, def);
 	return r ? trim(r) : "";
 }
 
@@ -1442,7 +1489,7 @@ static void folder_rename()
 {
 	const Folder *f = folder_named(cur);
 	if (!f || f->name == "INBOX" || !f->special.empty()) {
-		fl_alert("This folder can't be renamed.");
+		nug_alert("This folder can't be renamed.");
 		return;
 	}
 	string n = folder_ask("The folder's new name:", f->show.c_str());
@@ -1458,11 +1505,11 @@ static void folder_delete()
 {
 	const Folder *f = folder_named(cur);
 	if (!f || f->name == "INBOX" || !f->special.empty()) {
-		fl_alert("This folder can't be deleted.");
+		nug_alert("This folder can't be deleted.");
 		return;
 	}
-	if (fl_choice("Delete the folder \"%s\" and every message in it?", "Cancel", "Delete", NULL,
-		      folder_show(*f).c_str()) != 1)
+	string q = "Delete the folder \"" + folder_show(*f) + "\" and every message in it?";
+	if (!nug_ask(q.c_str(), "Cancel", "Delete"))
 		return;
 	string name = f->name;
 	submit([] { imap.close(); }, NULL);
@@ -1472,14 +1519,14 @@ static void folder_delete()
 // ---- the window: its buttons, its menus ----
 
 enum { C_NEW, C_GET, C_ACCOUNT, C_REPLY, C_REPLYALL, C_FORWARD, C_ARCHIVE, C_DELETE, C_UNREAD,
-       C_FLAG, C_DILLO, C_FNEW, C_FRENAME, C_FDELETE, C_SEND };
+       C_FLAG, C_DILLO, C_FNEW, C_FRENAME, C_FDELETE, C_SEND, C_MOVE };
 
 static Fl_Widget *b_reply, *b_replyall, *b_fwd, *b_delete;
 
 static void buttons_update()
 {
 	MsgInfo *m = selected_msg();
-	Fl_Widget *bs[] = { b_reply, b_replyall, b_fwd, b_delete, move_mb };
+	Fl_Widget *bs[] = { b_reply, b_replyall, b_fwd, b_delete };
 	for (unsigned i = 0; i < sizeof bs / sizeof bs[0]; i++)
 		if (m)
 			bs[i]->activate();
@@ -1493,7 +1540,8 @@ static void buttons_update()
 	if (!bar)
 		return;
 	static const char *need[] = { "Message/Reply", "Message/Reply All", "Message/Forward",
-				      "Message/Archive", "Message/Delete", "Message/Mark as Unread",
+				      "Message/Archive", "Message/Move To...", "Message/Delete",
+				      "Message/Mark as Unread",
 				      "Message/Flag", "Message/Open in Dillo", 0 };
 	for (int i = 0; need[i]; i++) {
 		Fl_Menu_Item *it = (Fl_Menu_Item *)bar->find_item(need[i]);
@@ -1538,6 +1586,7 @@ static void command(int c)
 	case C_UNREAD: if (m) flag_set("\\Seen", !m->seen); break;
 	case C_FLAG: if (m) flag_set("\\Flagged", !m->flagged); break;
 	case C_DILLO: open_in_dillo(); break;
+	case C_MOVE: move_ask(); break;
 	case C_FNEW: folder_new(); break;
 	case C_FRENAME: folder_rename(); break;
 	case C_FDELETE: folder_delete(); break;
@@ -1563,6 +1612,7 @@ static void menus_make()
 		{ "Message/Reply All", 0, C_REPLYALL, 0 },
 		{ "Message/Forward", 0, C_FORWARD, 1 },
 		{ "Message/Archive", 0, C_ARCHIVE, 0 },
+		{ "Message/Move To...", 0, C_MOVE, 0 },
 		{ "Message/Delete", 0, C_DELETE, 1 },
 		{ "Message/Mark as Unread", FL_CTRL + 'u', C_UNREAD, 0 },
 		{ "Message/Flag", FL_CTRL + 'l', C_FLAG, 1 },
@@ -1647,22 +1697,47 @@ static void folder_cb(Fl_Widget *, void *)
 		folder_load(folders[i].name);
 }
 
-static void move_cb(Fl_Widget *, void *)
+// Message > Move To...: the folders in a pop-up menu, in an alert
+static void move_ask()
 {
-	const Fl_Menu_Item *it = move_mb->mvalue();
 	MsgInfo *m = selected_msg();
-	if (!it || !m)
+	if (!m)
 		return;
-	long i = (long)it->user_data();
-	if (i >= 0 && i < (long)folders.size())
-		move_to(m->uid, folders[i].name, "move");
+	unsigned uid = m->uid;
+	int W = 300, H = 106;
+	Fl_Window *w = new Fl_Window(W, H, "Move To");
+	Fl_Box *t = new Fl_Box(16, 12, W - 32, 18, "Move the message to:");
+	t->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE);
+	Nug_Choice *ch = new Nug_Choice(16, 36, W - 32, 20);
+	for (size_t i = 0; i < folders.size(); i++)
+		if (!folders[i].noselect && folders[i].name != cur)
+			ch->add(menu_esc(folder_show(folders[i])).c_str(), 0, NULL, (void *)(long)i);
+	ch->value(0);
+	static int done;
+	done = -1;
+	Nug_Button *ok = new Nug_Button(W - 16 - 74, H - 14 - 28, 74, 28, "Move", true);
+	ok->callback([](Fl_Widget *, void *) { done = 1; });
+	Nug_Button *no = new Nug_Button(W - 16 - 74 - 12 - 66, H - 14 - 24, 66, 20, "Cancel");
+	no->callback([](Fl_Widget *, void *) { done = 0; });
+	w->callback([](Fl_Widget *, void *) { done = 0; });
+	w->end();
+	w->set_modal();
+	w->show();
+	while (done < 0 && w->shown())
+		Fl::wait();
+	const Fl_Menu_Item *it = ch->mvalue();
+	long i = it ? (long)it->user_data() : -1;
+	w->hide();
+	Fl::delete_widget(w);
+	if (done == 1 && i >= 0 && i < (long)folders.size())
+		move_to(uid, folders[i].name, "move");
 }
 
 static void main_close_cb(Fl_Widget *, void *)
 {
 	for (size_t i = 0; i < composes.size(); i++)
 		if (composes[i]->sending) {
-			fl_alert("A message is still being sent.");
+			nug_alert("A message is still being sent.");
 			return;
 		}
 	exit(0);
@@ -1672,9 +1747,9 @@ extern "C" const char *nugfltk_about(void)
 {
 	return "NugMail " VERSION "\n"
 	       "Email for Nugget Linux: IMAP to read and\n"
-	       "organize, SMTP to send. Gmail (with an app\n"
-	       "password), Proton Mail Bridge, or any IMAP\n"
-	       "server.\n"
+	       "organize, SMTP to send. Gmail, iCloud, Yahoo,\n"
+	       "AOL, Fastmail, Zoho, GMX, mail.com (each with\n"
+	       "an app password), or any IMAP server.\n"
 	       "\n"
 	       "TLS by Mbed TLS, its curves and RSA in\n"
 	       "68030 code of our own; the window by FLTK.\n"
@@ -1703,6 +1778,10 @@ static void step_timer(void *)
 	} else if (st == "reply") command(C_REPLY);
 	else if (st == "replyall") command(C_REPLYALL);
 	else if (st == "forward") command(C_FORWARD);
+	else if (st == "account")
+		acct_open();
+	else if (st == "moveask")
+		move_ask();
 	else if (st == "new") {
 		Compose *c = compose_open("test@nugget.local", "", "Hello from NugMail \xc3\xa9", "Caf\xc3\xa9 body.\n.leading dot\n");
 		(void)c;
@@ -1756,56 +1835,54 @@ int main(int argc, char **argv)
 	pthread_attr_setstacksize(&at, 1024 * 1024);
 	pthread_create(&th, &at, worker, NULL);
 
-	Fl::scheme("base");
+	nug_look();
 	int W = 508, H = 280;
 	win = new Fl_Double_Window(W, H, "NugMail");
 	win->callback(main_close_cb);
 	menus_make();
-	int x = 2, bh = 20;
-	struct { const char *l; int w, cmd; Fl_Widget **keep; } bs[] = {
-		{ "Get Mail", 50, C_GET, NULL }, { "New", 34, C_NEW, NULL },
-		{ "Reply", 38, C_REPLY, &b_reply }, { "Reply All", 52, C_REPLYALL, &b_replyall },
-		{ "Forward", 48, C_FORWARD, &b_fwd }, { "Archive", 46, C_ARCHIVE, NULL },
-		{ "Delete", 42, C_DELETE, &b_delete },
+	int x = 4, bh = 20;
+	struct { const char *l; int cmd; Fl_Widget **keep; } bs[] = {
+		{ "Get Mail", C_GET, NULL }, { "New", C_NEW, NULL },
+		{ "Reply", C_REPLY, &b_reply }, { "Reply All", C_REPLYALL, &b_replyall },
+		{ "Forward", C_FORWARD, &b_fwd }, { "Archive", C_ARCHIVE, NULL },
+		{ "Delete", C_DELETE, &b_delete },
 	};
+	fl_font(FL_HELVETICA, 12);
 	for (unsigned i = 0; i < sizeof bs / sizeof bs[0]; i++) {
-		Fl_Button *b = new Fl_Button(x, 2, bs[i].w, bh, bs[i].l);
-		b->labelsize(11);
+		int bw = (int)fl_width(bs[i].l) + 12;
+		Nug_Button *b = new Nug_Button(x, 4, bw, bh, bs[i].l);
 		b->callback(cmd_cb, (void *)(long)bs[i].cmd);
 		if (bs[i].keep)
 			*bs[i].keep = b;
 		if (bs[i].cmd == C_ARCHIVE)
 			archive_b = b;
-		x += bs[i].w + 2;
+		x += bw + 3;
 	}
-	move_mb = new Fl_Menu_Button(x, 2, 44, bh, "Move");
-	move_mb->labelsize(11);
-	move_mb->textsize(11);
-	move_mb->callback(move_cb);
-	x += 46;
-	folder_ch = new Fl_Choice(x, 2, W - x - 2, bh);
-	folder_ch->textsize(11);
+	folder_ch = new Nug_Choice(x + 3, 4, W - x - 7, bh);
 	folder_ch->callback(folder_cb);
-	Fl_Box *spring = new Fl_Box(x - 1, 2, 1, bh);	// (the buttons kept as they are)
+	Fl_Box *spring = new Fl_Box(x - 1, 4, 1, bh);	// (the buttons kept as they are)
 	(void)spring;
 
-	int ty = bh + 4, sh = 14;
+	int ty = bh + 8, sh = 18;
 	Fl_Tile *tile = new Fl_Tile(0, ty, W, H - ty - sh);
 	list = new MsgList(0, ty, W, 96);
-	list->textsize(11);
+	list->box(NUG_FRAME_BOX);
+	list->textsize(12);
 	list->callback(list_cb);
-	static int cols[] = { 10, 44, 120, 0 };
+	static int cols[] = { 12, 52, 130, 0 };
 	list->column_widths(cols);
 	list->column_char('\t');
 	list->has_scrollbar(Fl_Browser_::VERTICAL);
+	list->scrollbar.color(fl_rgb_color(128, 128, 128));	// (the Mac's gray track)
 	view = new Fl_Help_View(0, ty + 96, W, H - ty - sh - 96);
-	view->textfont(FL_HELVETICA);
+	view->box(NUG_FRAME_BOX);
+	view->textfont(NUG_TEXT_FONT);
+	view->scrollbar()->color(fl_rgb_color(128, 128, 128));
 	view->textsize(12);
 	view->link(link_cb);
 	tile->end();
 	tile->resizable(view);
-	statusbar = new Fl_Box(2, H - sh, W - 4, sh);
-	statusbar->labelsize(10);
+	statusbar = new Fl_Box(4, H - sh, W - 8, sh);
 	statusbar->align(FL_ALIGN_LEFT | FL_ALIGN_INSIDE | FL_ALIGN_CLIP);
 	win->resizable(tile);
 	win->end();
@@ -1816,8 +1893,8 @@ int main(int argc, char **argv)
 
 	prefs_load();
 	if (acc.email.empty() || acc.imap_host.empty()) {
-		view->value("<h2>Welcome to NugMail</h2><p>Set up your mail account: Gmail, "
-			    "Proton Mail (through Proton Mail Bridge), or any IMAP server.</p>");
+		view->value("<h2>Welcome to NugMail</h2><p>Set up your mail account: Gmail, iCloud, "
+			    "Yahoo, AOL, Fastmail, Zoho, GMX, mail.com, or any IMAP server.</p>");
 		acct_open();
 	} else
 		connect_all();

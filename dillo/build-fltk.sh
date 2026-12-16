@@ -7,7 +7,7 @@ set -e
 P=/p; D=$P/dillo; F=$D/src/fltk; N=$P/userland/nugapp
 B=$D/build/fltk; O=$B/obj
 mkdir -p $O $B/lib $B/include
-rm -rf $B/include/FL && cp -r $F/FL $B/include/FL && cp $D/fltk-nug/FL/fl_config.h $B/include/FL/
+rm -rf $B/include/FL && cp -r $F/FL $B/include/FL && cp $D/fltk-nug/FL/fl_config.h $D/fltk-nug/FL/Nug_Look.H $B/include/FL/
 CXX="m68k-linux-gnu-g++ -m68030 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -fno-exceptions -w"
 CC="m68k-linux-gnu-gcc -m68030 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -w"
 # FLTK's own, as its CMakeLists.txt's CPPFILES (no Cairo, no printing)
@@ -17,7 +17,7 @@ for f in $CPP drivers/Posix/Fl_Posix_System_Driver.cxx drivers/Unix/Fl_Unix_Syst
          drivers/Unix/Fl_Unix_Screen_Driver.cxx Fl_Native_File_Chooser_FLTK.cxx; do
   SRCS="$SRCS $F/src/$f"
 done
-SRCS="$SRCS $D/fltk-nug/Fl_Nug_Graphics_Driver.cxx $D/fltk-nug/Fl_Nug_Platform.cxx"
+SRCS="$SRCS $D/fltk-nug/Fl_Nug_Graphics_Driver.cxx $D/fltk-nug/Fl_Nug_Platform.cxx $D/fltk-nug/Nug_Look.cxx"
 CS="$F/src/flstring.c $F/src/numericsort.c $F/src/vsnprintf.c $F/src/xutf8/is_right2left.c
     $F/src/xutf8/is_spacing.c $F/src/xutf8/case.c $F/src/scandir_posix.c"
 obj() { echo $O/$(echo "$1" | sed "s|^$P/||; s|/|_|g").o; }

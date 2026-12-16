@@ -12,6 +12,9 @@
 //  - the text in X11's bitmap fonts (the Adobe 75 and 100 dpi: Helvetica,
 //    Times, Courier, Symbol; mkfonts.py makes them one file, each font's
 //    glyphs read from it as the font's first used)
+//  - and the desktop's own system font, the ROM's Chicago 12 ("Chicago",
+//    and "Chicago bold" as the Mac made it: each glyph twice, a pixel
+//    apart), its Mac Roman as Unicode
 //  - the clip a rectangle: a region is the box around its rectangles
 //
 
@@ -28,6 +31,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 // ---- pictures ----
 
@@ -137,12 +141,18 @@ void Fl_Nug_Graphics_Driver::set_pat_gray(int lum) {
   }
 }
 
+// (the dim color, Nug_Look.H's NUG_DIMMED: a fill with it clears every other
+// pixel of what's there -- the Mac's grayed button or item, its text too)
+#define NUG_DIM_COLOR 0x01020300u
+static bool dim_;
+
 // (what's drawn next: a fill's pattern, or a line's black or white)
 #define FILLS() (cur_ = patw_)
 #define STROKES() (cur_ = linew_)
 
 void Fl_Nug_Graphics_Driver::color(Fl_Color c) {
   color_ = c;
+  dim_ = c == NUG_DIM_COLOR;
   uchar r, g, b;
   Fl::get_color(c, r, g, b);
   set_pat_gray(lum_of(r, g, b));
@@ -150,6 +160,7 @@ void Fl_Nug_Graphics_Driver::color(Fl_Color c) {
 
 void Fl_Nug_Graphics_Driver::color(uchar r, uchar g, uchar b) {
   color_ = fl_rgb_color(r, g, b);
+  dim_ = false;
   set_pat_gray(lum_of(r, g, b));
 }
 
@@ -248,7 +259,11 @@ void Fl_Nug_Graphics_Driver::span(int y, int x0, int x1) {
   nugword pw = cur_[y & 7];
   int w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
   nugword m0 = (nugword)(0xFFFFu >> (x0 & 15)), m1 = (nugword)(0xFFFFu << (15 - ((x1 - 1) & 15)));
-  if (w0 == w1) {
+  if (dim_) {                           // (every other pixel cleared)
+    nugword d = y & 1 ? 0x5555 : 0xAAAA;
+    for (int k = w0; k <= w1; k++)
+      row[k] &= ~(d & (k == w0 ? m0 : 0xFFFF) & (k == w1 ? m1 : 0xFFFF));
+  } else if (w0 == w1) {
     nugword m = m0 & m1;
     row[w0] = (row[w0] & ~m) | (pw & m);
   } else {
@@ -516,11 +531,13 @@ struct nfont {
   const unsigned char *blk;     // (read when first used)
   const unsigned char *recs;
   const unsigned char *ascii[128];
+  int bold;                     // (drawn twice, a pixel apart: a pixel wider)
 };
 
 static int ffd = -1;
 static nfont *nfonts;
 static int nnfonts = -1;
+static void fonts_rom();
 
 static inline unsigned be16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static inline unsigned be32(const unsigned char *p) { return (unsigned)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
@@ -544,14 +561,14 @@ static void fonts_load() {
   const char *path = getenv("NUGFONTS");
   if (!path) path = "/usr/share/fonts/nugfonts.bin";
   ffd = open(path, O_RDONLY | O_CLOEXEC);
-  if (ffd < 0) { Fl::warning("no fonts: %s", path); return; }
+  if (ffd < 0) { Fl::warning("no fonts: %s", path); fonts_rom(); return; }
   unsigned char h[6];
-  if (pread(ffd, h, 6, 0) != 6 || memcmp(h, "NUGF", 4)) return;
+  if (pread(ffd, h, 6, 0) != 6 || memcmp(h, "NUGF", 4)) { fonts_rom(); return; }
   int n = be16(h + 4);
   unsigned char *t = (unsigned char *)malloc(n * 34);
   struct stat st;
   fstat(ffd, &st);
-  if (pread(ffd, t, n * 34, 6) != n * 34) { free(t); return; }
+  if (pread(ffd, t, n * 34, 6) != n * 34) { free(t); fonts_rom(); return; }
   nfonts = (nfont *)calloc(n, sizeof(nfont));
   for (int i = 0; i < n; i++) {
     const unsigned char *e = t + i * 34;
@@ -566,6 +583,150 @@ static void fonts_load() {
     nfonts[i].len = (i + 1 < n ? nfonts[i + 1].off : (unsigned)st.st_size) - nfonts[i].off;
   free(t);
   nnfonts = n;
+  fonts_rom();
+}
+
+// ---- Chicago, from the ROM ----
+
+// (the ROM: the kernel's nugget.rom= its physical address, mapped from
+// /dev/mem as the desktop does -- or NUGROM, a ROM's file, for testing)
+static const unsigned char *rom_get(unsigned long *size) {
+  if (const char *path = getenv("NUGROM")) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) < 0) { if (fd >= 0) close(fd); return 0; }
+    unsigned char *b = (unsigned char *)malloc(st.st_size);
+    if (b && pread(fd, b, st.st_size, 0) != st.st_size) { free(b); b = 0; }
+    close(fd);
+    *size = st.st_size;
+    return b;
+  }
+  char c[512];
+  int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC), n;
+  if (fd < 0) return 0;
+  n = read(fd, c, sizeof c - 1);
+  close(fd);
+  c[n > 0 ? n : 0] = 0;
+  const char *p = strstr(c, "nugget.rom=");
+  unsigned long a = p ? strtoul(p + 11, 0, 16) : 0;
+  if (!a || (fd = open("/dev/mem", O_RDONLY | O_CLOEXEC)) < 0) return 0;
+  void *m = mmap(0, 0x100000, PROT_READ, MAP_SHARED, fd, a);
+  close(fd);
+  if (m == MAP_FAILED) return 0;
+  *size = 0x100000;
+  return (const unsigned char *)m;
+}
+
+// FONT 12 in the ROM (the desktop's rom_font): a resource map's, or the
+// 32-bit clean ROMs' list's (the IIci's, the IIsi's, BMOW's SE/30 ROM)
+static const unsigned char *rom_font12(const unsigned char *r, unsigned long size) {
+  unsigned long m = be32(r + 0x1a);
+  if (m < 0x100 || m + 36 > size) return 0;
+  if (be16(r + 8) >= 0x0300) {
+    unsigned long o = be32(r + m);
+    for (int i = 0; i < 4096 && o >= 0x100 && o + 24 <= size; i++) {
+      const unsigned char *e = r + o;
+      if (!memcmp(e + 16, "FONT", 4) && be16(e + 20) == 12) {
+        unsigned long d = be32(e + 12);
+        return d + 26 < size ? r + d : 0;
+      }
+      o = be32(e + 8);
+    }
+    return 0;
+  }
+  const unsigned char *map = r + m + 4, *tl = map + be16(map + 24);
+  if (tl + 2 > r + size) return 0;
+  int nt = be16(tl) + 1;
+  for (int i = 0; i < nt && i < 64; i++) {
+    const unsigned char *t = tl + 2 + 8 * i;
+    if (t + 8 > r + size || memcmp(t, "FONT", 4)) continue;
+    for (int j = 0; j <= (int)be16(t + 4); j++) {
+      const unsigned char *e = tl + be16(t + 6) + 12 * j;
+      if (e + 8 > r + size || be16(e) != 12) continue;
+      unsigned long d = (unsigned long)be32(e + 4) & 0xffffff;
+      return d + 26 < size ? r + d : 0;
+    }
+  }
+  return 0;
+}
+
+// Mac Roman's upper half as Unicode
+static const unsigned short MACROMAN[128] = {
+  0xC4, 0xC5, 0xC7, 0xC9, 0xD1, 0xD6, 0xDC, 0xE1, 0xE0, 0xE2, 0xE4, 0xE3, 0xE5, 0xE7, 0xE9, 0xE8,
+  0xEA, 0xEB, 0xED, 0xEC, 0xEE, 0xEF, 0xF1, 0xF3, 0xF2, 0xF4, 0xF6, 0xF5, 0xFA, 0xF9, 0xFB, 0xFC,
+  0x2020, 0xB0, 0xA2, 0xA3, 0xA7, 0x2022, 0xB6, 0xDF, 0xAE, 0xA9, 0x2122, 0xB4, 0xA8, 0x2260, 0xC6, 0xD8,
+  0x221E, 0xB1, 0x2264, 0x2265, 0xA5, 0xB5, 0x2202, 0x2211, 0x220F, 0x3C0, 0x222B, 0xAA, 0xBA, 0x3A9, 0xE6, 0xF8,
+  0xBF, 0xA1, 0xAC, 0x221A, 0x192, 0x2248, 0x2206, 0xAB, 0xBB, 0x2026, 0xA0, 0xC0, 0xC3, 0xD5, 0x152, 0x153,
+  0x2013, 0x2014, 0x201C, 0x201D, 0x2018, 0x2019, 0xF7, 0x25CA, 0xFF, 0x178, 0x2044, 0x20AC, 0x2039, 0x203A, 0xFB01, 0xFB02,
+  0x2021, 0xB7, 0x201A, 0x201E, 0x2030, 0xC2, 0xCA, 0xC1, 0xCB, 0xC8, 0xCD, 0xCE, 0xCF, 0xCC, 0xD3, 0xD4,
+  0xF8FF, 0xD2, 0xDA, 0xDB, 0xD9, 0x131, 0x2C6, 0x2DC, 0xAF, 0x2D8, 0x2D9, 0x2DA, 0xB8, 0x2DD, 0x2DB, 0x2C7,
+};
+
+// the ROM's Chicago as one of ours: its glyphs as the file's records (12
+// bytes: Unicode, advance, width, height, x offset, bottom above the
+// baseline, its bits' offset), sorted, the bits after them -- 0 if none
+static bool rom_chicago(nfont *f) {
+  unsigned long size = 0;
+  const unsigned char *r = rom_get(&size), *ft;
+  if (!r || !(ft = rom_font12(r, size))) return false;
+  int fc = be16(ft + 2), lc = be16(ft + 4), kern = (short)be16(ft + 8);
+  int h = be16(ft + 14), asc = be16(ft + 18), rw = be16(ft + 24);
+  if (fc > 32 || lc < 126 || lc > 255 || h < 8 || h > 20 || rw < 1 || asc > h) return false;
+  const unsigned char *bits = ft + 26, *loc = bits + rw * 2 * h, *ow = loc + 2 * (lc - fc + 3);
+  if (ow + 2 * (lc - fc + 3) > r + size) return false;
+  struct gl { unsigned u; int c; } gs[256];
+  int n = 0;
+  for (int c = 32; c <= lc; c++) {
+    if (c == 127) continue;
+    if (be16(ow + 2 * (c - fc)) == 0xffff) continue;   // (a missing one)
+    unsigned u = c < 128 ? c : MACROMAN[c - 128];
+    int k = n++;
+    while (k > 0 && gs[k - 1].u > u) { gs[k] = gs[k - 1]; k--; }
+    gs[k].u = u; gs[k].c = c;
+  }
+  int nb_max = (lc + 16) / 8;
+  unsigned char *b = (unsigned char *)calloc(1, n * 12 + n * h * 4 + nb_max);
+  if (!b) return false;
+  unsigned off = n * 12;
+  for (int i = 0; i < n; i++) {
+    int c = gs[i].c, owv = be16(ow + 2 * (c - fc));
+    int x0 = be16(loc + 2 * (c - fc)), x1 = be16(loc + 2 * (c - fc) + 2), gw = x1 - x0;
+    if (gw < 0 || gw > 32) gw = 0;
+    unsigned char *e = b + i * 12;
+    e[0] = gs[i].u >> 8; e[1] = gs[i].u;
+    e[2] = owv & 0xff;                          // its advance
+    e[3] = gw; e[4] = gw ? h : 0;
+    e[5] = (signed char)((owv >> 8) + kern);
+    e[6] = (signed char)(asc - h);              // (its bottom, under the baseline)
+    e[8] = off >> 24; e[9] = off >> 16; e[10] = off >> 8; e[11] = off;
+    int nb = (gw + 7) >> 3;
+    for (int y = 0; y < h && gw; y++)
+      for (int x = 0; x < gw; x++)
+        if (bits[y * rw * 2 + (x0 + x) / 8] >> (7 - (x0 + x) % 8) & 1)
+          b[off + y * nb + x / 8] |= 0x80 >> (x % 8);
+    off += nb * h;
+  }
+  strcpy(f->family, "Chicago");
+  f->style = 0; f->px = 12; f->ascent = asc; f->descent = h - asc; f->n = n;
+  f->off = 0; f->len = off;
+  f->blk = f->recs = b;
+  for (int c = 32; c < 128; c++) f->ascii[c] = glyph_find(f, c);
+  return true;
+}
+
+// (Chicago and its bold after the file's fonts: their glyphs the same)
+static void fonts_rom() {
+  nfont c;
+  memset(&c, 0, sizeof c);
+  if (!rom_chicago(&c)) return;
+  nfont *a = (nfont *)realloc(nfonts, (nnfonts + 2) * sizeof(nfont));
+  if (!a) return;
+  nfonts = a;
+  nfonts[nnfonts] = c;
+  nfonts[nnfonts + 1] = c;
+  nfonts[nnfonts + 1].style = 1;
+  nfonts[nnfonts + 1].bold = 1;
+  nnfonts += 2;
 }
 
 static nfont *font_ready(nfont *f) {
@@ -719,7 +880,7 @@ double Fl_Nug_Graphics_Driver::width(const char *s, int n) {
     if (c < 128) s++;
     else { int l; c = fl_utf8decode(s, e, &l); s += l; }
     const unsigned char *g = glyph(f, c);
-    if (g) w += (signed char)g[2];
+    if (g) w += (signed char)g[2] + f->bold;
   }
   return w;
 }
@@ -728,7 +889,7 @@ double Fl_Nug_Graphics_Driver::width(unsigned int c) {
   nfont *f = (nfont *)font_;
   if (!f) return 0;
   const unsigned char *g = glyph(f, c);
-  return g ? (signed char)g[2] : 0;
+  return g ? (signed char)g[2] + f->bold : 0;
 }
 
 void Fl_Nug_Graphics_Driver::text_extents(const char *s, int n, int &dx, int &dy, int &w, int &h) {
@@ -750,8 +911,9 @@ void Fl_Nug_Graphics_Driver::text_extents(const char *s, int n, int &dx, int &dy
       if (x + gx + gw > x1) x1 = x + gx + gw;
       if (gy + gh > top) top = gy + gh;
       if (gy < bot) bot = gy;
+      x1 += f->bold;
     }
-    x += (signed char)g[2];
+    x += (signed char)g[2] + f->bold;
   }
   if (x1 < x0) return;
   dx = x0; dy = -top; w = x1 - x0; h = top - bot;
@@ -769,9 +931,10 @@ void Fl_Nug_Graphics_Driver::text_run(const char *s, int n, int x, int y) {
     s += l;
     const unsigned char *g = glyph(f, c);
     if (!g) continue;
-    int gw = g[3], gh = g[4], gx = lx + (signed char)g[5];
+    int gw = g[3], gh = g[4], gx0 = lx + (signed char)g[5];
     int top = y - (signed char)g[6] - gh;
-    lx += (signed char)g[2];
+    lx += (signed char)g[2] + f->bold;
+    for (int gx = gx0; gx <= gx0 + f->bold; gx++) {   // (bold: twice, a pixel apart)
     if (!gw || !gh || gx >= cx1 || gx + gw <= cx0 || top >= cy1 || top + gh <= cy0) continue;
     const unsigned char *b = gbits(f, g);
     int nb = (gw + 7) >> 3;
@@ -797,6 +960,7 @@ void Fl_Nug_Graphics_Driver::text_run(const char *s, int n, int x, int y) {
       }
     }
     nug_dirty(dst, ma, top > cy0 ? top : cy0, mb, top + gh < cy1 ? top + gh : cy1);
+    }
   }
 }
 

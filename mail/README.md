@@ -20,7 +20,7 @@ built the same way as Dillo (`../dillo`), with the same TLS.
 - **Organize:**
   - Archive: Gmail's All Mail, or the server's Archive folder.
   - Delete: to Trash, or deleted for good when already in Trash.
-  - Move: to any folder.
+  - Move: Message > Move To..., then pick a folder.
   - Flag, and Mark as Unread.
   - Mailbox > New, Rename and Delete Folder. Folder names can be in any
     language (IMAP's modified UTF-7).
@@ -39,15 +39,14 @@ The password is base64-encoded there: hidden from a glance, not encrypted.
 - **Gmail:** turn on 2-Step Verification, make an app password at
   myaccount.google.com/apppasswords, and use it as the password. The servers
   are imap.gmail.com:993 and smtp.gmail.com:465, both TLS.
-- **Proton Mail:** this needs Proton Mail Bridge (a paid plan), running on
-  another computer.
-  - Bridge listens only on that computer's own address (127.0.0.1), so it has
-    to be reachable from the network: Bridge's advanced settings, or a port
-    forward.
-  - Use Bridge's IMAP and SMTP ports (1143 and 1025, STARTTLS) and the
-    password Bridge shows (not your Proton password).
-  - Turn "Check the servers' certificates" off: Bridge's certificate is its
-    own, not signed by a CA.
+- **iCloud Mail, Yahoo Mail, AOL Mail, Fastmail:** each wants an app
+  password, made on its website (the dialog says where). The servers are
+  filled in.
+- **Zoho Mail, GMX, mail.com:** turn IMAP on in the provider's settings
+  first. Zoho's European accounts use imap.zoho.eu and smtp.zoho.eu, and
+  gmx.net's use imap.gmx.net and mail.gmx.net.
+- **Outlook.com isn't offered:** Microsoft no longer accepts a password for
+  IMAP, only its own sign-in (OAuth).
 - **Anything else:** any IMAP server, with TLS (993), STARTTLS (143), or none.
 
 ## How it's made
@@ -72,6 +71,11 @@ The password is base64-encoded there: hidden from a glance, not encrypted.
   - addresses and dates
   - HTML made plain
   - modified UTF-7
+- The look: `../dillo/fltk-nug/FL/Nug_Look.H`, as the desktop's own apps
+  look. Chicago 12 from the ROM for labels, menus and fields (Helvetica for
+  the messages themselves); rounded buttons, the default one ringed; the
+  Mac's pop-up menus, check boxes and scroll bars; grayed controls dimmed;
+  the desktop's alerts in place of FLTK's.
 - `nugmail.cxx`: the window.
   - The servers are talked to by one worker thread. A TLS handshake's math
     takes seconds on a 16 MHz 68030, and the window keeps answering
@@ -86,8 +90,9 @@ Build: `../dillo/make-dillo.sh` first (FLTK, mbedTLS), then `./make-mail.sh`
 
 Testing:
 - `NUGMAIL_TEST="list;show 1;html;reply;send;..."` runs steps when the worker
-  is idle and logs to stderr, with `NUGFLTK_NODESK=1 NUGFLTK_DUMP=x.pbm`
-  under qemu-m68k.
+  is idle and logs to stderr, with `NUGFLTK_NODESK=1 NUGFLTK_DUMP=x%d.pbm`
+  (a file per window) under qemu-m68k. `NUGROM=` a Mac ROM's file gives it
+  Chicago there. The steps `account` and `moveask` open those dialogs.
 - It was checked against Dovecot 2.4 (STARTTLS and TLS) and a small SMTP sink
   in the build container: reading (multipart/alternative HTML in Latin-1,
   Windows-1252 text, attachments), reply-all, sending, Sent, archive, delete,

@@ -28,7 +28,13 @@ bitmap fonts.
     part drawn again comes out the same.
   - **Fonts:** Helvetica, Times, Courier and Symbol from X11's BDFs.
     `mkfonts.py` makes them one file, `/usr/share/fonts/nugfonts.bin`, and
-    each font's glyphs are read the first time that font is used.
+    each font's glyphs are read the first time that font is used. Also
+    "Chicago", the desktop's system font, read from the ROM through
+    `/dev/mem` (both ROM layouts, as the desktop reads it; Mac Roman as
+    Unicode), and "Chicago bold" made the Mac's way: each glyph twice, a
+    pixel apart.
+  - **Dimming:** a fill in `NUG_DIMMED` clears every other pixel of what's
+    there, for grayed controls.
 - `Fl_Nug_Platform.cxx`: the screen, window and surface drivers.
   - **Windows:** each FLTK window is a desktop window, framed, with a size
     box if it's resizable. After a flush, what changed is sent with
@@ -41,13 +47,25 @@ bitmap fonts.
     - Command-letters arrive as Control-letters.
     - Quit and Edit's Cut, Copy, Paste and Select All work from the menu
       bar.
+- `Nug_Look.cxx`, `FL/Nug_Look.H`: the desktop's own look for an FLTK app,
+  from `nug_look()`. NugMail uses it; Dillo doesn't yet.
+  - **Fonts:** FL_HELVETICA becomes Chicago. `NUG_TEXT_FONT` is Helvetica,
+    for what's read.
+  - **Controls:** rounded `Nug_Button`s (the default one ringed),
+    `Nug_Choice` pop-up menus, `Nug_Check` boxes with an X, fields and lists
+    in a black frame, and scroll bars with a gray track.
+  - **Alerts:** `nug_alert`, `nug_ask` and `nug_input`, laid out as the
+    desktop's own.
 - Debugging, by environment variable:
   - `NUGFLTK_TRACE=1`: flushes, pushes and events, timed.
   - `NUGFLTK_DOG=N`: every N seconds, the pc and the return addresses on the
     stack (for a hang in MAME; resolve them with addr2line on
     `build/dillo.elf`).
   - `NUGFLTK_NODESK=1`: no desktop, for qemu-m68k. With
-    `NUGFLTK_DUMP=file.pbm` it writes the window out at each flush.
+    `NUGFLTK_DUMP=file.pbm` it writes the window out at each flush; a `%d`
+    in the name gives each window its own file.
+  - `NUGROM=file`: a Mac ROM's file for Chicago, where there's no
+    `/dev/mem` (qemu).
 
 ## Dillo's changes (dillo-nugget.patch, dillorc)
 
