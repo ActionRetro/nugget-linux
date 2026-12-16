@@ -814,12 +814,34 @@ static nfont *font_pick(const char *name, int px) {
   return font_ready(nfonts);
 }
 
+// (the faces and sizes picked, remembered: FLTK sets the font again for
+// nearly every character it measures -- Fl_Text_Display a character at a
+// time -- and font_pick's search of every font by name, each time, was
+// most of a key typed into a message; forgotten when a face is renamed)
+#define FONT_MEMO 32
+static struct { Fl_Font face; Fl_Fontsize size; nfont *f; } font_memo[FONT_MEMO];
+static int font_memo_n;
+
 void Fl_Nug_Graphics_Driver::font(Fl_Font face, Fl_Fontsize fsize) {
-  if (face < 0) { font_face_ = 0; size_ = 0; font_ = 0; return; }   // (Fl::set_font's reset)
+  if (face < 0) {                       // (Fl::set_font's reset: a face renamed)
+    font_face_ = 0; size_ = 0; font_ = 0;
+    font_memo_n = 0;
+    return;
+  }
   if (fsize <= 0) fsize = 12;
+  if (font_ && face == font_face_ && fsize == size_) return;
   font_face_ = face;
   size_ = fsize;
+  for (int i = 0; i < font_memo_n; i++)
+    if (font_memo[i].face == face && font_memo[i].size == fsize) {
+      font_ = font_memo[i].f;
+      return;
+    }
   font_ = font_pick(fl_fonts[face].name, fsize);
+  int k = font_memo_n < FONT_MEMO ? font_memo_n++ : (int)(face * 7 + fsize) % FONT_MEMO;
+  font_memo[k].face = face;
+  font_memo[k].size = fsize;
+  font_memo[k].f = (nfont *)font_;
 }
 
 static int nfont_count;

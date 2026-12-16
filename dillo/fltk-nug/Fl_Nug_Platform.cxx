@@ -126,11 +126,80 @@ static void dump(NugBitmap *b, int win) {
   fclose(o);
 }
 
+// what each window's picture was when last sent: what's sent is only what
+// differs from it, its rows and words -- a part drawn again just the same
+// isn't sent (Fl_Text_Display, typing at the end of a message, cleared
+// all below its text again each key: 470 x 170 of white sent, and drawn
+// by the desktop, a key)
+static struct Shadow { NugWin *n; nugword *bits; int w, h, stride; } shadows[32];
+static bool push_all_of_it;     // (an expose: the desktop wants all of it)
+
+static Shadow *shadow_of(NugWin *n) {
+  NugBitmap *b = n->bm;
+  Shadow *f = 0;
+  for (int i = 0; i < 32; i++)
+    if (shadows[i].n == n) { f = &shadows[i]; break; }
+  if (!f)
+    for (int i = 0; i < 32; i++)
+      if (!shadows[i].n) { f = &shadows[i]; break; }
+  if (!f) return 0;
+  if (f->n != n || f->w != b->w || f->h != b->h || f->stride != b->stride) {
+    free(f->bits);
+    f->bits = (nugword *)calloc((size_t)b->stride * b->h + 1, sizeof(nugword));
+    f->n = f->bits ? n : 0;
+    f->w = b->w; f->h = b->h; f->stride = b->stride;
+    if (!f->bits) return 0;
+    return 0;                   // (new: all of what's changed sent, then kept)
+  }
+  return f;
+}
+
+static void shadow_keep(NugWin *n, int y0, int y1, int w0, int w1) {
+  for (int i = 0; i < 32; i++)
+    if (shadows[i].n == n && shadows[i].bits) {
+      NugBitmap *b = n->bm;
+      for (int y = y0; y < y1; y++)
+        memcpy(shadows[i].bits + (size_t)y * b->stride + w0, b->bits + (size_t)y * b->stride + w0,
+               (w1 - w0) * sizeof(nugword));
+      return;
+    }
+}
+
+static void shadow_free(NugWin *n) {
+  for (int i = 0; i < 32; i++)
+    if (shadows[i].n == n) { free(shadows[i].bits); shadows[i].bits = 0; shadows[i].n = 0; }
+}
+
 void nug_push(NugWin *n) {
   NugBitmap *b = n->bm;
   if (n->win < 0 || b->dx0 >= b->dx1) return;
-  if (nodesk) { dump(b, n->win); b->dx0 = b->dx1 = 0; return; }
+  {                             // (only what differs from what was sent)
+    int w0 = b->dx0 >> 4, w1 = (b->dx1 + 15) >> 4, y0 = b->dy0, y1 = b->dy1;
+    if (w1 > b->stride) w1 = b->stride;
+    Shadow *sh = push_all_of_it ? 0 : shadow_of(n);
+    if (sh) {
+      int fy = -1, ly = -1, fw = w1, lw = w0 - 1;
+      for (int y = y0; y < y1; y++) {
+        const nugword *r = b->bits + (size_t)y * b->stride, *o = sh->bits + (size_t)y * b->stride;
+        int a = w0, z = w1 - 1;
+        while (a <= z && r[a] == o[a]) a++;
+        if (a > z) continue;
+        while (z > a && r[z] == o[z]) z--;
+        if (fy < 0) fy = y;
+        ly = y;
+        if (a < fw) fw = a;
+        if (z > lw) lw = z;
+      }
+      if (fy < 0) { b->dx0 = b->dx1 = 0; return; }      // (all as it was)
+      b->dy0 = fy; b->dy1 = ly + 1;
+      b->dx0 = fw * 16; b->dx1 = (lw + 1) * 16;
+      if (b->dx1 > b->w) b->dx1 = b->w;
+      w0 = fw; w1 = lw + 1; y0 = fy; y1 = ly + 1;
+    }
+    shadow_keep(n, y0, y1, w0, w1);
+  }
   TRACE("push %d: %d,%d %dx%d\n", n->win, b->dx0, b->dy0, b->dx1 - b->dx0, b->dy1 - b->dy0);
+  if (nodesk) { dump(b, n->win); b->dx0 = b->dx1 = 0; return; }
   int x0 = b->dx0 & ~15, x1 = (b->dx1 + 15) & ~15;
   if (x1 > b->stride * 16) x1 = b->stride * 16;
   nug_bits_stride(n->win, x0, b->dy0, x1 - x0, b->dy1 - b->dy0,
@@ -294,6 +363,7 @@ void Fl_Nug_Window_Driver::hide() {
       nug_active = 0;
       for (NugWin *t = nug_wins; t; t = t->next) if (t->win >= 0) { nug_active = t; break; }
     }
+    shadow_free(n);
     nug_bitmap_free(n->bm);
     delete n;
   }
@@ -660,7 +730,12 @@ void Fl_Nug_Screen_Driver::events() {
       if (top) Fl::handle(FL_CLOSE, top->fl);
       break;
     case NUG_EXPOSE:
-      if (top) { nug_dirty(top->bm, e.x, e.y, e.x1, e.y1); nug_push(top); }
+      if (top) {
+        nug_dirty(top->bm, e.x, e.y, e.x1, e.y1);
+        push_all_of_it = true;
+        nug_push(top);
+        push_all_of_it = false;
+      }
       break;
     case NUG_MENU: {
       NugWin *w = top ? top : nug_active;
