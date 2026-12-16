@@ -162,6 +162,45 @@ gb_jit_ret_ic:
 	SYNC	%a6,-24,24
 	jmp	(%a0)
 
+#if defined(SE30) && !defined(NO_RETD)
+/*
+ * (the 68030's: gbjit.c's exit_ret, its key not the one in its data
+ * words after the jsr -- d0.w's code found (else the dispatcher's), its
+ * key and code put there, no code changed: no cacheflush)
+ */
+	.globl	gb_jit_ret_d
+gb_jit_ret_d:
+	move.l	(%sp)+,%a6			/* (the words: key, code) */
+	cmp.w	#0x8000,%d0
+	bcc	gb_jit_dispatch
+	moveq	#0,%d1
+	move.w	%d0,%d1
+	moveq	#0,%d2
+	cmp.w	#0x4000,%d0
+	bcs.s	1f
+	move.w	156(%a4),%d2
+	swap	%d2
+	or.l	%d2,%d1
+	swap	%d2
+1:	lsl.w	#5,%d2
+	eor.w	%d0,%d2
+	and.w	#0xfff,%d2
+	lsl.w	#3,%d2
+	move.l	160(%a4),%a0
+	cmp.l	0(%a0,%d2.w),%d1
+	beq.s	2f
+	eor.w	#8,%d2
+	cmp.l	0(%a0,%d2.w),%d1
+	bne	gb_jit_dispatch			/* (none yet: there, C makes it) */
+2:	move.l	4(%a0,%d2.w),%a0
+	move.w	156(%a4),%d1
+	swap	%d1
+	move.w	%d0,%d1
+	move.l	%d1,(%a6)
+	move.l	%a0,4(%a6)
+	jmp	(%a0)
+#endif
+
 /* jsr'd from a block's exit, after its "move.w #pc,d0" (10 bytes in all):
  * that pc's code, if there is some -- the exit then made "jmp" to it */
 	.globl	gb_jit_link

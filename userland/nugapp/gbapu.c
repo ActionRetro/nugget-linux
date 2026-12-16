@@ -25,6 +25,8 @@ struct apu_sq {				/* channels 1 and 2 */
 	int len;
 	int freq;
 	uint32_t ph, inc;
+	uint16_t lev_key;		/* (lev's duty and volume, 0xffff: none yet) */
+	int16_t lev[8];			/* (its level at each of its 8 steps) */
 };
 
 struct apu {
@@ -37,6 +39,8 @@ struct apu {
 	int w_len, w_freq;
 	uint32_t w_ph, w_inc;
 	uint8_t wave[32];
+	uint8_t w_dirty;		/* (w_lev to be made again: the table or shift changed) */
+	int16_t w_lev[32];
 	/* channel 4, the noise */
 	uint8_t n_on, n_dac, n_len_en, n_vol, n_env_vol, n_env_add, n_env_per, n_env_t, n_short;
 	int n_len;
@@ -116,50 +120,114 @@ static void apu_status(gb_t *g)
 		      (a->w_on ? 4 : 0) | (a->n_on ? 8 : 0);
 }
 
-/* one sample (made twice), mixed */
-static inline void apu_sample(struct apu *a)
-{
-	int s = 0, k, mv;
-	uint8_t pan = a->nr51 | a->nr51 >> 4;
+/*
+ * n samples (each given twice), mixed: a channel at a time, each its own
+ * loop -- its phase and step in registers, its level a table's (its 8
+ * steps, the wave's 32) by the phase's top bits (the 68030's shifter: one
+ * instruction) -- summed into mix[], then each sum out as both bytes at
+ * once through a table of the volume's (the old way, a sample at a time
+ * through all four channels' fields, was a third of the 68030's time).
+ * The same samples as that, exactly.
+ */
+static int16_t apu_mix[APU_BUF / 2];
 
+long gb_apu_calls, gb_apu_made;		/* (a test's: spans made, samples in them) */
+
+static void apu_samples(struct apu *a, int n)
+{
+	int16_t *m = apu_mix;
+	uint8_t pan = a->nr51 | a->nr51 >> 4;
+	int i, k, used = 0, mv;
+	uint16_t *o;
+
+	if (n > (APU_BUF - 1 - a->n) / 2)
+		n = (APU_BUF - 1 - a->n) / 2;
+	if (n <= 0)
+		return;
+	gb_apu_calls++, gb_apu_made += n;
 	for (k = 0; k < 2; k++) {
 		struct apu_sq *q = &a->sq[k];
+		const int16_t *lev = q->lev;
+		uint32_t ph = q->ph, inc = q->inc;
+		int j;
 
-		if (q->on && (pan & (1 << k)) && q->inc) {
-			q->ph += q->inc;
-			s += (duties[q->duty] << (q->ph >> 29)) & 0x80 ? q->vol : -q->vol;
+		if (!q->on || !(pan & (1 << k)) || !inc)
+			continue;
+		if (q->lev_key != (q->duty << 8 | q->vol)) {	/* (made again only if changed) */
+			q->lev_key = q->duty << 8 | q->vol;
+			for (j = 0; j < 8; j++)
+				q->lev[j] = (duties[q->duty] << j) & 0x80 ? q->vol : -q->vol;
 		}
+		if (used)
+			for (i = 0; i < n; i++)
+				ph += inc, m[i] += lev[ph >> 29];
+		else
+			for (i = 0; i < n; i++)
+				ph += inc, m[i] = lev[ph >> 29];
+		q->ph = ph;
+		used = 1;
 	}
 	if (a->w_on && (pan & 4) && a->w_inc) {
-		a->w_ph += a->w_inc;
-		s += ((a->wave[a->w_ph >> 27] >> a->w_shift) << 1) - (15 >> a->w_shift);
+		const int16_t *lev = a->w_lev;
+		uint32_t ph = a->w_ph, inc = a->w_inc;
+
+		if (a->w_dirty) {
+			a->w_dirty = 0;
+			for (k = 0; k < 32; k++)
+				a->w_lev[k] = ((a->wave[k] >> a->w_shift) << 1) - (15 >> a->w_shift);
+		}
+		if (used)
+			for (i = 0; i < n; i++)
+				ph += inc, m[i] += lev[ph >> 27];
+		else
+			for (i = 0; i < n; i++)
+				ph += inc, m[i] = lev[ph >> 27];
+		a->w_ph = ph;
+		used = 1;
 	}
 	if (a->n_on && (pan & 8)) {
-		unsigned i;
+		const uint8_t *bits = a->n_short ? lfsr7 : lfsr15;
+		uint32_t pos = a->n_pos, step = a->n_step, wrap = (a->n_short ? 127u : 32767u) << 16;
+		int v = a->n_vol;
 
-		a->n_pos += a->n_step;
-		if (a->n_short) {
-			if (a->n_pos >= 127u << 16)
-				a->n_pos -= 127u << 16;
-			i = a->n_pos >> 16;
-			s += lfsr7[i >> 3] & (1 << (i & 7)) ? a->n_vol : -a->n_vol;
-		} else {
-			if (a->n_pos >= 32767u << 16)
-				a->n_pos -= 32767u << 16;
-			i = a->n_pos >> 16;
-			s += lfsr15[i >> 3] & (1 << (i & 7)) ? a->n_vol : -a->n_vol;
+		if (!used)
+			memset(m, 0, n * sizeof *m);
+		for (i = 0; i < n; i++) {
+			unsigned b;
+
+			pos += step;
+			if (pos >= wrap)	/* (% : the 15-bit's place past the 7-bit's
+						 * end, switched mid-note) */
+				pos %= wrap;
+			b = pos >> 16;
+			m[i] += bits[b >> 3] & (1 << (b & 7)) ? v : -v;
 		}
+		a->n_pos = pos;
+		used = 1;
 	}
+	/* (out: s * (NR50's louder side + 1) / 4 -- four channels' +-15 at most:
+	 * +-120, never past a byte -- as two bytes) */
 	mv = ((a->nr50 >> 4) & 7) > (a->nr50 & 7) ? (a->nr50 >> 4) & 7 : a->nr50 & 7;
-	s = s * (mv + 1) / 4;		/* (+-60 at 8: +-120) */
-	if (s > 127)
-		s = 127;
-	if (s < -128)
-		s = -128;
-	if (a->n < APU_BUF - 1) {
-		a->buf[a->n++] = 0x80 + s;
-		a->buf[a->n++] = 0x80 + s;
+	o = (uint16_t *)(a->buf + a->n);	/* (a->n even: a word's place) */
+	if (!used) {
+		for (i = 0; i < n; i++)
+			o[i] = 0x8080;
+	} else {
+		static uint16_t tab[121];
+		static int tab_mv = -1;
+
+		if (tab_mv != mv) {
+			for (k = -60; k <= 60; k++) {
+				uint8_t b = 0x80 + k * (mv + 1) / 4;
+
+				tab[k + 60] = b << 8 | b;
+			}
+			tab_mv = mv;
+		}
+		for (i = 0; i < n; i++)
+			o[i] = tab[m[i] + 60];
 	}
+	a->n += 2 * n;
 }
 
 /* (the sweep's next frequency: over 2047, the channel off) */
@@ -231,11 +299,12 @@ static void apu_run(gb_t *g, int32_t to)
 		int32_t e = to < a->fs_next ? to : a->fs_next;
 
 		if (a->power) {
+			uint32_t n;
+
 			a->acc += (uint32_t)(e - a->t) << 16;
-			while (a->acc >= APU_CPS) {
-				a->acc -= APU_CPS;
-				apu_sample(a);
-			}
+			n = a->acc / APU_CPS;		/* (the samples in it: one divide) */
+			a->acc -= n * APU_CPS;
+			apu_samples(a, n);
 		} else {		/* (off: silence, the time kept) */
 			a->acc += (uint32_t)(e - a->t) << 16;
 			while (a->acc >= APU_CPS && a->n < APU_BUF - 1) {
@@ -272,6 +341,7 @@ static void apu_write(gb_t *g, uint16_t addr, uint8_t v)
 		g->io[r] = v;
 		a->wave[(r - 0x30) * 2] = v >> 4;
 		a->wave[(r - 0x30) * 2 + 1] = v & 15;
+		a->w_dirty = 1;
 		return;
 	}
 	if (r == 0x26) {
@@ -281,6 +351,8 @@ static void apu_write(gb_t *g, uint16_t addr, uint8_t v)
 			memcpy(w, a->wave, 32);
 			memset(a, 0, offsetof(struct apu, t));
 			memcpy(a->wave, w, 32);
+			a->w_dirty = 1;
+			a->sq[0].lev_key = a->sq[1].lev_key = 0xffff;
 			memset(g->io + 0x10, 0, 0x16);
 		} else if ((v & 0x80) && !a->power) {
 			a->power = 1;
@@ -348,6 +420,7 @@ static void apu_write(gb_t *g, uint16_t addr, uint8_t v)
 		static const uint8_t sh[4] = { 4, 0, 1, 2 };
 
 		a->w_shift = sh[(v >> 5) & 3];
+		a->w_dirty = 1;
 		break;
 	}
 	case 0x1d:
@@ -416,6 +489,8 @@ void gb_apu_on(gb_t *g, int on)
 		struct apu *a = g->apu;
 		int r;
 
+		a->w_dirty = 1;
+		a->sq[0].lev_key = a->sq[1].lev_key = 0xffff;
 		a->t = g->cyc;
 		a->fs_next = g->cyc + FS_CLOCKS;
 		/* (what the registers say already: as written) */

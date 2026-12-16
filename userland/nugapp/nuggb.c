@@ -115,7 +115,15 @@ static char *cat(char *d, const char *s)
 
 static void say(const char *s)		/* (a test's: out the modem port) */
 {
-	int fd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY | O_NONBLOCK);
+	int fd;
+
+#ifdef SE30	/* (MAME's SE/30: no serial port to read -- a file, read off its disk) */
+	if ((fd = open("/root/gbtest.log", O_WRONLY | O_CREAT | O_APPEND, 0644)) >= 0) {
+		write(fd, s, strlen(s));
+		close(fd);
+	}
+#endif
+	fd = open("/dev/ttyS0", O_WRONLY | O_NOCTTY | O_NONBLOCK);
 
 	if (fd >= 0) {
 		write(fd, s, strlen(s));
@@ -123,6 +131,77 @@ static void say(const char *s)		/* (a test's: out the modem port) */
 	}
 }
 
+
+#ifdef SE30
+/*
+ * (a test's profile, /tmp/gbprof: SIGPROF at the kernel's 100 Hz from the
+ * benchmark's frame 600 to 2400, each sample the program counter -- the
+ * app, its libraries, the translated code -- into /root/gbprof.bin, with
+ * /proc/self/maps and the translated blocks (gb_jit_map) beside it)
+ */
+#include <signal.h>
+#include <sys/time.h>
+#include <ucontext.h>
+#define NPROF	65536
+static unsigned long *prof_pc;
+static volatile int prof_n;
+static void prof_sig(int sig, siginfo_t *si, void *uc)
+{
+	(void)sig, (void)si;
+	if (prof_n < NPROF)
+		prof_pc[prof_n++] = ((ucontext_t *)uc)->uc_mcontext.gregs[R_PC];
+}
+static int jit_map_fd = -1;
+static void jit_map_out(const char *s)
+{
+	if (jit_map_fd >= 0)
+		write(jit_map_fd, s, strlen(s));
+}
+void gb_jit_map(gb_t *g, void (*out)(const char *));
+static void prof_frame(gb_t *g, long f)
+{
+	static int on = -1;
+	struct itimerval it = { { 0, 10000 }, { 0, 10000 } };
+
+	if (on < 0)
+		on = access("/tmp/gbprof", F_OK) == 0;
+	if (!on)
+		return;
+	if (f == 600) {
+		struct sigaction sa;
+
+		prof_pc = malloc(NPROF * sizeof *prof_pc);
+		memset(&sa, 0, sizeof sa);
+		sa.sa_sigaction = prof_sig;
+		sa.sa_flags = SA_SIGINFO | SA_RESTART;
+		sigaction(SIGPROF, &sa, NULL);
+		setitimer(ITIMER_PROF, &it, NULL);
+	}
+	if (f == 2400) {
+		int fd, n;
+		char b[4096];
+
+		memset(&it, 0, sizeof it);
+		setitimer(ITIMER_PROF, &it, NULL);
+		if ((fd = open("/root/gbprof.bin", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+			write(fd, prof_pc, prof_n * sizeof *prof_pc);
+			close(fd);
+		}
+		int in = open("/proc/self/maps", O_RDONLY);
+		if ((fd = open("/root/gbmaps.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0 && in >= 0)
+			while ((n = read(in, b, sizeof b)) > 0)
+				write(fd, b, n);
+		close(in);
+		close(fd);
+		if (g->jit && (jit_map_fd = open("/root/gbjit.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+			gb_jit_map(g, jit_map_out);
+			close(jit_map_fd);
+		}
+		say("gbprof written\n");
+		on = 0;
+	}
+}
+#endif
 
 /* (a test ROM's serial port: its lines out the modem port) */
 static void serial_say(int c)
@@ -1176,8 +1255,10 @@ static void sound_out(void)
 		static long fr, tot, loud, sent;
 		int k;
 
-		for (k = 0; k < n; k++)
-			loud += snd[SND_LEAD + k] != 0x80;
+		if (fr % 30 == 0)	/* (a sample of them: counted every frame, a
+					 * twelfth of a benchmark's time) */
+			for (k = 0; k < n; k++)
+				loud += snd[SND_LEAD + k] != 0x80;
 		tot += n;
 		if (++fr % 300 == 0) {
 			char b[160];
@@ -1491,6 +1572,10 @@ static void game_frame(void)
 	}
 	frames++;
 	fps_frames++;
+#ifdef SE30
+	if (test)
+		prof_frame(g, frames);
+#endif
 #ifdef GB_APU
 	sound_out();
 #endif
@@ -1549,6 +1634,25 @@ static void game_frame(void)
 			p = num(cat(p, ", code thrown away "), fl - bf0);
 			p = num(cat(p, " times; translating "), (long)(gb_jit_tvbls - bt0));
 			p = num(cat(p, " blanks; timer skipped "), g->tim_skip);
+			{	/* (the machine's state then: the same each run, each build) */
+				unsigned long h = 5381;
+				int i;
+
+				for (i = 0; i < 0x2000; i++)
+					h = h * 33 + g->wram[i] + (g->vram[i] << 8);
+				for (i = 0; i < 0x7f; i++)
+					h = h * 33 + g->hram[i];
+				h = h * 33 + g->pc + (g->sp << 16);
+				p = num(cat(p, "; state "), (long)(h & 0x7fffffff));
+#ifdef GB_APU
+				{
+					extern long gb_apu_calls, gb_apu_made;
+
+					p = num(cat(p, "; sound spans "), gb_apu_calls);
+					p = num(cat(p, " samples "), gb_apu_made);
+				}
+#endif
+			}
 			cat(p, "\n");
 			say(m);
 		}

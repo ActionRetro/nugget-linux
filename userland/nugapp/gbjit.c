@@ -31,7 +31,10 @@
 #include "gbcore.h"
 
 #define NHASH		4096	/* (gbjit_s.S's mask: 4095) */
-#define PIECE		32768		/* (the code's room: pieces of this) */
+#define PIECE		32768		/* (the code's room: pieces of this -- not more on
+					 * the SE/30: the hash's 4096 pairs, the limit then,
+					 * kept fewer blocks thrashing each other: 2262 ->
+					 * 3790 blanks with 1 MB) */
 #define NPIECE		12		/* (4 our own; the rest 16 KB each, the front
 					 * end's -- gb_jit_more -- when they're full) */
 #define MAXBLOCK	32		/* (instructions a block, at most) */
@@ -88,7 +91,7 @@ void gb_jit_dispatch(void), gb_jit_link(void), gb_jit_time(void), gb_jit_interp(
 void gb_jit_rd(void), gb_jit_wr(void), gb_jit_spin(void), gb_jit_spin_line(void);
 void gb_jit_push16(void), gb_jit_pop16(void), gb_jit_nosp(void), gb_jit_rd_ic(void), gb_jit_wr_ic(void),
      gb_jit_rd_p(void), gb_jit_ly(void), gb_jit_stat(void), gb_jit_wr_c(void), gb_jit_wr_mbc(void),
-     gb_jit_ret_ic(void);
+     gb_jit_ret_ic(void), gb_jit_ret_d(void);
 extern void gb_step(gb_t *g);
 extern int gb_irq(gb_t *g);
 
@@ -707,6 +710,27 @@ static void exit_dyn(void)
 static void exit_ret(void)
 {
 	flush();
+#if defined(SE30) && !defined(NO_RETD)
+	/*
+	 * (the 68030: the place last returned to kept in data words after the
+	 * exit, not patched into its instructions -- a return site whose
+	 * routine is called from several places changes it again and again,
+	 * and each patch of code costs the 030 a cacheflush system call; data
+	 * needs none. Its key: the bank and the pc, as jbank and d0 make it.)
+	 */
+	w16(0x41fa); w16(24);			/* lea SLOT(pc),a0 */
+	w16(0x322c); w16(156);			/* move.w jbank(a4),d1 */
+	w16(0x4841);				/* swap d1 */
+	w16(0x3200);				/* move.w d0,d1 */
+	w16(0xb298);				/* cmp.l (a0)+,d1 */
+	w16(0x6604);				/* bne.s: the call */
+	w16(0x2050);				/* movea.l (a0),a0 */
+	w16(0x4ed0);				/* jmp (a0) */
+	jsr_(ADDR(gb_jit_ret_d));
+	w32(0xffffffff);			/* SLOT: the key (none yet) */
+	w32(0);					/* and its code */
+	return;
+#endif
 	w16(0x0c40); w16(0xffff);		/* cmpi.w #PC,d0 (patched) */
 	w16(0x660e);				/* bne.s: the call */
 	w16(0x0c6c); w16(0); w16(156);		/* cmpi.w #BANK,jbank(a4) (or bra.s past) */
