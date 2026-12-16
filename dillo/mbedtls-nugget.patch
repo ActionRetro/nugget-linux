@@ -1,18 +1,40 @@
+diff -ru a/bn_mul.h b/bn_mul.h
+--- a/library/bn_mul.h	2026-12-15 22:31:35
++++ b/library/bn_mul.h	2026-12-15 23:09:34
+@@ -1084,6 +1084,13 @@
+ #define MULADDC_X4_CORE MULADDC_X2_CORE MULADDC_X2_CORE
+ #endif /* MULADDC_X4_CORE */
+ 
++#if defined(__mc68020__) || defined(__mcpu32__)
++/* (Nugget Linux: the 68020's unrolled 8 begin with addx, the X flag never
++ * cleared before -- moveq clears C, not X: a wrong carry in, now and then;
++ * every EC public key failed its check. As 8 of the single one instead) */
++#undef MULADDC_X8_CORE
++#endif
++
+ #if !defined(MULADDC_X8_CORE)
+ #define MULADDC_X8_INIT MULADDC_X4_INIT
+ #define MULADDC_X8_STOP MULADDC_X4_STOP
 diff -ru a/ecp.c b/ecp.c
 --- a/library/ecp.c	2026-12-15 22:31:35
-+++ b/library/ecp.c	2026-12-15 22:31:36
-@@ -2633,6 +2633,19 @@
++++ b/library/ecp.c	2026-12-15 23:30:06
+@@ -2633,6 +2633,24 @@
          MBEDTLS_MPI_CHK(mbedtls_ecp_check_pubkey(grp, P));
      }
  
-+#if defined(NUGGET_P256)
-+    /* (Nugget Linux: P-256 by nugp256.c, ~4x quicker on a 68030 -- unless
-+     * it says it's not its to do: 1) */
-+    if (grp->id == MBEDTLS_ECP_DP_SECP256R1 && !restarting) {
++#if defined(NUGGET_ECP)
++    /* (Nugget Linux: P-256 and P-384 by nugp256.c and nugp384.c, 3-4x
++     * quicker on a 68030 -- unless it says it's not its to do: 1) */
++    if (!restarting && (grp->id == MBEDTLS_ECP_DP_SECP256R1 ||
++                        grp->id == MBEDTLS_ECP_DP_SECP384R1)) {
 +        extern int nugp256_mul(mbedtls_ecp_point *, const mbedtls_mpi *,
 +                               const mbedtls_ecp_point *);
++        extern int nugp384_mul(mbedtls_ecp_point *, const mbedtls_mpi *,
++                               const mbedtls_ecp_point *);
 +
-+        if ((ret = nugp256_mul(R, m, P)) != 1) {
++        ret = grp->id == MBEDTLS_ECP_DP_SECP256R1 ? nugp256_mul(R, m, P) :
++              nugp384_mul(R, m, P);
++        if (ret != 1) {
 +            goto cleanup;
 +        }
 +    }
@@ -21,18 +43,22 @@ diff -ru a/ecp.c b/ecp.c
      ret = MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
  #if defined(MBEDTLS_ECP_MONTGOMERY_ENABLED)
      if (mbedtls_ecp_get_type(grp) == MBEDTLS_ECP_TYPE_MONTGOMERY) {
-@@ -2785,6 +2798,26 @@
+@@ -2785,6 +2803,32 @@
      if (mbedtls_ecp_get_type(grp) != MBEDTLS_ECP_TYPE_SHORT_WEIERSTRASS) {
          return MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE;
      }
 +
-+#if defined(NUGGET_P256)
-+    /* (Nugget Linux: m*P + n*Q at once, by nugp256.c -- the points checked
-+     * first, as mbedtls_ecp_mul would) */
-+    if (grp->id == MBEDTLS_ECP_DP_SECP256R1 && rs_ctx == NULL &&
++#if defined(NUGGET_ECP)
++    /* (Nugget Linux: m*P + n*Q at once, by nugp256.c or nugp384.c -- the
++     * points checked first, as mbedtls_ecp_mul would) */
++    if ((grp->id == MBEDTLS_ECP_DP_SECP256R1 || grp->id == MBEDTLS_ECP_DP_SECP384R1) &&
++        rs_ctx == NULL &&
 +        mbedtls_mpi_cmp_int(m, 0) >= 0 && mbedtls_mpi_cmp_mpi(m, &grp->N) < 0 &&
 +        mbedtls_mpi_cmp_int(n, 0) >= 0 && mbedtls_mpi_cmp_mpi(n, &grp->N) < 0) {
 +        extern int nugp256_muladd(mbedtls_ecp_point *, const mbedtls_mpi *,
++                                  const mbedtls_ecp_point *, const mbedtls_mpi *,
++                                  const mbedtls_ecp_point *);
++        extern int nugp384_muladd(mbedtls_ecp_point *, const mbedtls_mpi *,
 +                                  const mbedtls_ecp_point *, const mbedtls_mpi *,
 +                                  const mbedtls_ecp_point *);
 +
@@ -40,7 +66,9 @@ diff -ru a/ecp.c b/ecp.c
 +            (ret = mbedtls_ecp_check_pubkey(grp, Q)) != 0) {
 +            return ret;
 +        }
-+        if ((ret = nugp256_muladd(R, m, P, n, Q)) != 1) {
++        ret = grp->id == MBEDTLS_ECP_DP_SECP256R1 ? nugp256_muladd(R, m, P, n, Q) :
++              nugp384_muladd(R, m, P, n, Q);
++        if (ret != 1) {
 +            return ret;
 +        }
 +    }
@@ -48,3 +76,26 @@ diff -ru a/ecp.c b/ecp.c
  
      mbedtls_ecp_point_init(&mP);
      mpi_init_many(tmp, sizeof(tmp) / sizeof(mbedtls_mpi));
+diff -ru a/rsa.c b/rsa.c
+--- a/library/rsa.c	2026-12-15 22:31:35
++++ b/library/rsa.c	2026-12-15 23:03:27
+@@ -1233,6 +1233,19 @@
+         return MBEDTLS_ERR_RSA_BAD_INPUT_DATA;
+     }
+ 
++#if defined(NUGGET_RSA)
++    /* (Nugget Linux: by nugrsa.c, ~5x quicker on a 68030 -- R^2 mod N
++     * without a division -- unless it says it's not its to do: 1) */
++    {
++        extern int nugrsa_public(mbedtls_rsa_context *, const unsigned char *,
++                                 unsigned char *);
++
++        if ((ret = nugrsa_public(ctx, input, output)) != 1) {
++            return ret;
++        }
++    }
++#endif
++
+     mbedtls_mpi_init(&T);
+ 
+ #if defined(MBEDTLS_THREADING_C)

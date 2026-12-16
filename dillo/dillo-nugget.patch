@@ -81,8 +81,16 @@ diff -ru a/src/IO/tls.h b/src/IO/tls.h
  void a_Tls_freeall(void);
 diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
 --- a/src/IO/tls_mbedtls.c	2026-12-15 20:47:18
-+++ b/src/IO/tls_mbedtls.c	2026-12-15 22:15:13
-@@ -61,6 +61,10 @@
++++ b/src/IO/tls_mbedtls.c	2026-12-15 23:25:21
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "config.h"
++#include <unistd.h>
+ #include "../msg.h"
+ 
+ #ifndef ENABLE_TLS
+@@ -61,6 +62,10 @@
     char *hostname;
     int port;
     int cert_status;
@@ -93,7 +101,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  } Server_t;
  
  typedef struct {
-@@ -88,6 +92,20 @@
+@@ -88,6 +93,20 @@
  
  static bool_t ssl_enabled = TRUE;
  static mbedtls_ssl_config ssl_conf;
@@ -114,7 +122,76 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  static mbedtls_x509_crt cacerts;
  static mbedtls_ctr_drbg_context ctr_drbg;
  static mbedtls_entropy_context entropy;
-@@ -340,15 +358,21 @@
+@@ -255,6 +274,68 @@
+ }
+ 
+ /*
++ * (Nugget Linux) The trusted CAs from one file, each looked at only when a
++ * certificate names it as its issuer (mbedTLS's trusted CA callback) --
++ * parsing all of them, 148 files, as Dillo's first HTTPS connection began
++ * took 20 s on a 68030. /etc/ssl/nugget-ca.bin (build-dillo.sh makes it
++ * from Debian's bundle): each CA as [u16 its subject's length][the subject,
++ * DER][u32 the certificate's length][the certificate, DER], big-endian.
++ */
++#define CA_BUNDLE "/etc/ssl/nugget-ca.bin"
++static unsigned char *ca_bundle;
++static size_t ca_bundle_len;
++
++static void Tls_ca_bundle_load(void)
++{
++   FILE *f;
++   long n;
++
++   if (ca_bundle || !(f = fopen(CA_BUNDLE, "rb")))
++      return;
++   if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 0 && fseek(f, 0, SEEK_SET) == 0 &&
++       (ca_bundle = dNew(unsigned char, n)) && fread(ca_bundle, 1, n, f) == (size_t)n) {
++      ca_bundle_len = n;
++   } else {
++      dFree(ca_bundle);
++      ca_bundle = NULL;
++   }
++   fclose(f);
++}
++
++static int Tls_ca_cb(void *ctx, mbedtls_x509_crt const *child,
++                     mbedtls_x509_crt **candidates)
++{
++   mbedtls_x509_crt *list = NULL;
++   size_t p = 0;
++
++   (void)ctx;
++   Tls_ca_bundle_load();
++   while (ca_bundle && p + 6 <= ca_bundle_len) {
++      size_t sl = ca_bundle[p] << 8 | ca_bundle[p + 1], cl;
++      const unsigned char *subj = ca_bundle + p + 2;
++
++      if (p + 2 + sl + 4 > ca_bundle_len)
++         break;
++      cl = (size_t)ca_bundle[p + 2 + sl] << 24 | ca_bundle[p + 3 + sl] << 16 |
++           ca_bundle[p + 4 + sl] << 8 | ca_bundle[p + 5 + sl];
++      if (p + 6 + sl + cl > ca_bundle_len)
++         break;
++      if (sl == child->issuer_raw.len && !memcmp(subj, child->issuer_raw.p, sl)) {
++         if (!list) {
++            list = mbedtls_calloc(1, sizeof(*list));
++            if (!list)
++               return -1;
++            mbedtls_x509_crt_init(list);
++         }
++         mbedtls_x509_crt_parse_der(list, ca_bundle + p + 6 + sl, cl);
++      }
++      p += 6 + sl + cl;
++   }
++   *candidates = list;
++   return 0;
++}
++
++/*
+  * Load trusted certificates.
+  */
+ static void Tls_load_certificates()
+@@ -340,15 +421,21 @@
     n++;
     our_ciphers = dNew(int, n);
  
@@ -143,7 +220,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
     }
     *q = 0;
  
-@@ -416,8 +440,33 @@
+@@ -416,8 +503,33 @@
      * There are security concerns surrounding session tickets --
      * wrecking forward security, for instance.
      */
@@ -178,8 +255,13 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  
     Tls_remove_psk_ciphersuites();
  
-@@ -437,11 +486,48 @@
+@@ -435,13 +547,53 @@
+ 
+    mbedtls_ssl_conf_authmode(&ssl_conf, MBEDTLS_SSL_VERIFY_OPTIONAL);
     mbedtls_ssl_conf_ca_chain(&ssl_conf, &cacerts, NULL);
++   /* (Nugget Linux: the CAs from one file, as they're needed) */
++   if (access(CA_BUNDLE, R_OK) == 0)
++      mbedtls_ssl_conf_ca_cb(&ssl_conf, Tls_ca_cb, NULL);
     mbedtls_ssl_conf_rng(&ssl_conf, mbedtls_ctr_drbg_random, &ctr_drbg);
  
 +   {  /* (Nugget Linux: the same, RSA's ciphersuites and signatures only) */
@@ -228,7 +310,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  }
  
  /*
-@@ -499,6 +585,8 @@
+@@ -499,6 +651,8 @@
        s->hostname = dStrdup(URL_HOST(url));
        s->port = URL_PORT(url);
        s->cert_status = CERT_STATUS_RECEIVING;
@@ -237,7 +319,31 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
        dList_insert_sorted(servers, s, Tls_servers_cmp);
     }
     return ret;
-@@ -840,6 +928,19 @@
+@@ -796,6 +950,13 @@
+    } else {
+       /* check the certificate */
+       st = mbedtls_ssl_get_verify_result(ssl);
++      /* (Nugget Linux: RSA key exchange, as asked for first (a server's tier
++       * 0) and as the server agreed: its certificate's keyUsage says
++       * "digital signature" only, not "key encipherment" (most now) -- the
++       * one complaint let go; any other's still a warning) */
++      if (st == MBEDTLS_X509_BADCERT_KEY_USAGE &&
++          !strncmp(mbedtls_ssl_get_ciphersuite(ssl), "TLS-RSA-WITH-", 13))
++         st = 0;
+       if (st == 0) {
+          if (srv->cert_status == CERT_STATUS_RECEIVING) {
+             /* first connection to server */
+@@ -815,6 +976,9 @@
+       } else {
+          char *dialog_warning_msg = Tls_make_bad_cert_msg(cert, st);
+ 
++         /* (Nugget Linux: why, in the log too) */
++         MSG("%s: certificate problem, verify flags 0x%x\n", srv->hostname, (unsigned)st);
++
+          choice = a_Dialog_choice(title, dialog_warning_msg, "Continue",
+                                   "Cancel", NULL);
+          if (choice == 1) {
+@@ -840,6 +1004,19 @@
   * If the connection was closed before we got the certificate, we need to
   * reset state so that we'll try again.
   */
@@ -257,7 +363,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  void a_Tls_mbedtls_reset_server_state(const DilloUrl *url)
  {
     if (servers) {
-@@ -1007,12 +1108,45 @@
+@@ -1007,12 +1184,45 @@
           if (srv->cert_status == CERT_STATUS_USER_ACCEPTED ||
               (Tls_examine_certificate(conn->ssl, srv) != -1)) {
              failed = FALSE;
@@ -303,7 +409,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
        } else if (ret == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) {
           /* Paul Bakker, the mbed tls guy, says "beware, this might change in
            * future versions" and "ssl->in_msg[1] is not going to change anytime
-@@ -1084,7 +1218,27 @@
+@@ -1084,7 +1294,28 @@
        success = FALSE;
     }
  
@@ -313,7 +419,8 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
 +
 +      if (!certs_loaded) {
 +         certs_loaded = TRUE;
-+         Tls_load_certificates();
++         if (access(CA_BUNDLE, R_OK) != 0)  /* (else Tls_ca_cb's, as needed) */
++            Tls_load_certificates();
 +      }
 +   }
 +
@@ -332,7 +439,7 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
        MSG("mbedtls_ssl_setup failed %d\n", ret);
        success = FALSE;
     }
-@@ -1100,6 +1254,13 @@
+@@ -1100,6 +1331,13 @@
     if (success && (ret = mbedtls_ssl_set_hostname(ssl, URL_HOST(url)))) {
        MSG("mbedtls_ssl_set_hostname failed %d\n", ret);
        success = FALSE;

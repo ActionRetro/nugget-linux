@@ -70,49 +70,58 @@ dpis talk through it), and `/etc/profile` sets `HOME=/root`.
 
 ## HTTPS on a 16 MHz 68030
 
-Timed with mbedTLS in MAME:
+Timed in MAME (16 MHz 68030):
 
 | Step | mbedTLS's own | Now |
 |---|---|---|
-| P-256 key exchange (each half) | 6.8 s | 1.9 s |
-| ECDSA P-256 signature check | 10.6 s | 3 s |
-| ECDSA P-384 signature check | 23 s | 23 s |
-| RSA signature check | ms | ms |
+| P-256 key exchange's secret | 6.8 s | 1.9 s |
+| ECDSA P-256 signature check | 10.6 s | 3.4 s |
+| ECDSA P-384 signature check | 23 s | 8.5 s |
+| RSA-2048 signature check | 3.8 s | 1.0 s |
+| RSA-4096 signature check | 14 s | 4.5 s |
+| The 148 trusted CAs, at the first HTTPS connection | 20 s | one file read; a CA parsed when needed |
 
-A whole ECDSA handshake took over a minute, so servers gave up. Three changes,
-in `dillo-nugget.patch` and `tls68k/`:
+A handshake used to take about a minute and the servers gave up. The
+changes:
 
-- **Tiers.** What's offered goes in three tiers, tried in turn when a
-  server refuses (alert 40):
-  1. RSA key exchange: the 68030 does one RSA public-key operation, a few
-     ms. There's no forward secrecy.
+- **Tiers** (`dillo-nugget.patch`). What's offered goes in three tiers,
+  each tried only if the server refused the one before (alert 40):
+  1. RSA key exchange: no forward secrecy. Its certificates' keyUsage says
+     "digital signature" only (most now), the one complaint let go.
   2. ECDHE with an RSA certificate.
   3. Anything.
 
   A server picks its own favorite among what it's offered, so the cheap
-  options are offered alone first. Sessions are resumed (tickets on), so a
-  site's second connection skips the public-key work.
-- **P-256, our own** (`tls68k/nugp256.c`):
-  - The field is 8 words, with NIST's reduction.
+  options are offered alone first. Sessions are resumed (tickets on).
+- **Trusted CAs** (mbedTLS's trusted-CA callback): read from
+  `/etc/ssl/nugget-ca.bin`, one file of Debian's (Mozilla's) roots, each
+  with its subject, made by `build-dillo.sh`. A CA is parsed only when a
+  certificate names it as its issuer.
+- **P-256 and P-384, our own** (`tls68k/nugecp.h`, `nugp256.c`,
+  `nugp384.c`):
+  - The field is 8 or 12 words, with NIST's reductions (FIPS 186-4 D.2.3,
+    D.2.4).
   - Points use Jacobian coordinates, with 4-bit windows; m·G + n·Q are done
     in one pass (Shamir's trick).
-  - The 256-bit multiply and square are unrolled 68030 assembly
-    (`mkasm.py`: `mulu.l` by columns, 36 multiplies for a square).
-  - `mbedtls-nugget.patch` hands mbedTLS's P-256 point multiplications to it
-    after mbedTLS's own checks.
+  - The multiplies and squares are unrolled 68030 assembly (`mkasm.py`:
+    `mulu.l` by columns; a square's cross products once, added twice).
   - It isn't constant-time. A checked signature is public, and ECDH keys
     here are made for one connection.
-- **Checks.** `tls68k/test.c` checks it against mbedTLS's own results (300
-  random and edge cases, on the host and under qemu-m68k); `bench.c` times
-  it.
-
-Also note: MAME's SE/30 runs these builds without its FPU, and the kernel's
-FPU emulation gets doubles wrong (benchmarks: integer time only).
+- **RSA's public operation, our own** (`tls68k/nugrsa.c`): R² mod N by a
+  long division (mbedTLS's own way cost the most of a 4096-bit check), then
+  mbedTLS's Montgomery multiplication.
+- **mbedTLS's own 68020 assembly for its multiply-accumulate**, turned on
+  (`__mc68020__`, which `-m68030` doesn't define). Its unrolled 8-word
+  version starts with `addx` while the X flag isn't cleared, which failed
+  every EC key's check, so 8 of the single-word one are used instead
+  (`mbedtls-nugget.patch`).
+- **Checks.** `tls68k/test.c` checks the curves against mbedTLS (on the host
+  and under qemu-m68k); `rsatest.c` does the same for RSA; mbedTLS's own
+  self-tests all pass as m68k code. `tlstime.c`, `rsatime.c`, `certtime.c`
+  and `bench.c` time them in MAME, in integer milliseconds (MAME's no-FPU
+  builds get doubles wrong).
 
 ## Not yet
-
-- **P-384 the same way:** many sites' intermediate certificates are signed
-  with it (Let's Encrypt's E-series, for example), at 23 s a check.
 
 - Downloads: the downloads dpi is an FLTK program of its own, and it isn't
   started by the desktop, so it has no window.

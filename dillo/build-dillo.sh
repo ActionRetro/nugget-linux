@@ -26,17 +26,28 @@ if [ ! -f $R/lib/libjpeg.a ]; then
   CFLAGS="$OPT" $S/jpeg-9f/configure --host=m68k-linux-gnu --prefix=$R --disable-shared --enable-static > /dev/null
   make -j$J > /dev/null && make install > /dev/null
 fi
-# mbedTLS, with P-256 by tls68k/nugp256.c (mbedtls-nugget.patch hands it
-# over: NUGGET_P256), its multiply and square in 68030 assembly (mkasm.py)
+# mbedTLS, with P-256 and P-384 by tls68k/nugp256.c, nugp384.c (nugecp.h)
+# and RSA's public operation by tls68k/nugrsa.c (mbedtls-nugget.patch hands
+# them over: NUGGET_ECP, NUGGET_RSA), the curves' multiplies and squares
+# in 68030 assembly (mkasm.py)
 if [ ! -f $R/lib/libmbedtls.a ] || [ $D/mbedtls-nugget.patch -nt $R/lib/libmbedtls.a ] ||
-   [ $D/tls68k/nugp256.c -nt $R/lib/libmbedtls.a ] || [ $D/tls68k/mkasm.py -nt $R/lib/libmbedtls.a ]; then
+   [ $D/tls68k/nugp256.c -nt $R/lib/libmbedtls.a ] || [ $D/tls68k/mkasm.py -nt $R/lib/libmbedtls.a ] ||
+   [ $D/tls68k/nugp384.c -nt $R/lib/libmbedtls.a ] || [ $D/tls68k/nugecp.h -nt $R/lib/libmbedtls.a ] ||
+   [ $D/tls68k/nugrsa.c -nt $R/lib/libmbedtls.a ] || [ $D/build-dillo.sh -nt $R/lib/libmbedtls.a ]; then
   rm -rf $B/mbedtls && cp -a $S/mbedtls-3.6.8 $B/mbedtls && cd $B/mbedtls
   patch -s -p1 < $D/mbedtls-nugget.patch
-  make -j$J -C library CC=$CC AR=$AR CFLAGS="$OPT -DNUGGET_P256" static > /dev/null
-  python3 $D/tls68k/mkasm.py nugp256_68k.S
-  $CC $OPT -DNUGP256_ASM -Iinclude -c $D/tls68k/nugp256.c -o nugp256.o
-  $CC -m68030 -c nugp256_68k.S -o nugp256_68k.o
-  $AR rs library/libmbedcrypto.a nugp256.o nugp256_68k.o
+  # (the trusted CAs found by a callback: Dillo's, from one file, as needed)
+  sed -i 's|^//#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK|#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK|' include/mbedtls/mbedtls_config.h
+  grep -q '^#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK' include/mbedtls/mbedtls_config.h
+  # (__mc68020__: mbedTLS's own 68020 assembly for its multiply-accumulate --
+  # gcc defines it for -m68020, not -m68030; C's loop took twice as long)
+  make -j$J -C library CC=$CC AR=$AR CFLAGS="$OPT -D__mc68020__ -DNUGGET_ECP -DNUGGET_RSA" static > /dev/null
+  python3 $D/tls68k/mkasm.py nugecp_68k.S
+  $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp256.c -o nugp256.o
+  $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp384.c -o nugp384.o
+  $CC -m68030 -c nugecp_68k.S -o nugecp_68k.o
+  $CC $OPT -D__mc68020__ -Iinclude -Ilibrary -c $D/tls68k/nugrsa.c -o nugrsa.o
+  $AR rs library/libmbedcrypto.a nugp256.o nugp384.o nugecp_68k.o nugrsa.o
   cp library/libmbedtls.a library/libmbedx509.a library/libmbedcrypto.a $R/lib/
   cp -r include/mbedtls include/psa $R/include/
   rm -f $B/dillo-build/src/dillo         # (linked again with it)
@@ -74,9 +85,9 @@ make -j$J > make.out 2>&1 || { grep -B2 -A8 "error" make.out | head -60; exit 1;
 rm -rf $B/dillo-root && make install DESTDIR=$B/dillo-root > /dev/null
 # as it goes into the root: stripped; our settings; the app's trailer on
 # dillo (the desktop's Apps menu runs it: /apps/Dillo); the CA certificates
-# (Debian's: Mozilla's roots) each a DER file in /etc/ssl/certs -- a PEM
-# bundle's base64, decoded in constant time, took mbedTLS minutes at 16
-# MHz; no HSTS preload list (2016's, 10,000 lines read at each start:
+# (Debian's: Mozilla's roots) in one file, /etc/ssl/nugget-ca.bin, each
+# parsed only when needed -- a PEM bundle's base64, decoded in constant
+# time, took minutes at 16 MHz, 148 DER files 20 s; no HSTS preload list (2016's, 10,000 lines read at each start:
 # sites' own HSTS headers still kept); the fonts (mkfonts.py)
 X=$B/dillo-root
 rm -rf $X/usr/share/man $X/usr/share/applications $X/usr/share/icons $X/usr/bin/dillo-install-hyphenation
@@ -85,14 +96,40 @@ cp $X/usr/bin/dillo $B/dillo.elf
 for f in $X/usr/bin/* $(find $X/usr/lib/dillo -name "*.dpi"); do m68k-linux-gnu-strip "$f"; done
 cp $D/dillorc $X/etc/dillo/dillorc
 printf 'NUGAPP1\n' >> $X/usr/bin/dillo
-mkdir -p $X/etc/ssl/certs $X/usr/share/fonts
-python3 - /etc/ssl/certs/ca-certificates.crt $X/etc/ssl/certs <<'EOT'
-import base64, re, sys
+mkdir -p $X/etc/ssl $X/usr/share/fonts
+python3 - /etc/ssl/certs/ca-certificates.crt $X/etc/ssl/nugget-ca.bin <<'EOT'
+# the trusted CAs as one file, each with its subject (Dillo's Tls_ca_cb
+# parses only the one a certificate names as its issuer):
+#   [u16 subject length][subject, DER][u32 certificate length][certificate]
+import base64, re, struct, sys
+
+def tlv(b, i):              # (tag, start of its value, end) at b[i]
+    n = b[i + 1]
+    if n < 0x80:
+        return b[i], i + 2, i + 2 + n
+    k = n & 0x7f
+    return b[i], i + 2 + k, i + 2 + k + int.from_bytes(b[i + 2:i + 2 + k], "big")
+
+def subject(der):
+    _, s, _ = tlv(der, 0)                   # Certificate
+    _, s, _ = tlv(der, s)                   # tbsCertificate
+    i = s
+    if der[i] == 0xa0:                      # [0] version
+        i = tlv(der, i)[2]
+    for _ in range(4):                      # serial, signature, issuer, validity
+        i = tlv(der, i)[2]
+    return der[i:tlv(der, i)[2]]            # subject, its tag and length too
+
 pem = open(sys.argv[1]).read()
-certs = re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem, re.S)
-for i, c in enumerate(certs):
-    open("%s/ca%03d.der" % (sys.argv[2], i), "wb").write(base64.b64decode("".join(c.split())))
-print("%d CA certificates (DER)" % len(certs))
+out = b""
+n = 0
+for c in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", pem, re.S):
+    der = base64.b64decode("".join(c.split()))
+    sub = subject(der)
+    out += struct.pack(">H", len(sub)) + sub + struct.pack(">I", len(der)) + der
+    n += 1
+open(sys.argv[2], "wb").write(out)
+print("%d CA certificates in %s (%d bytes)" % (n, sys.argv[2], len(out)))
 EOT
 python3 $D/fltk-nug/mkfonts.py $X/usr/share/fonts/nugfonts.bin \
   $S/font-adobe-75dpi-1.0.4/{helv,tim,cour,symb}*.bdf $S/font-adobe-100dpi-1.0.4/{helv,tim,cour,symb}*.bdf
