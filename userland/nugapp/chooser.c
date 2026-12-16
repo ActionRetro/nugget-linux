@@ -3,12 +3,10 @@
  * (nugapp.h).
  *
  * Opened (the triangle menu's "Chooser..."), the Chooser: the printer at
- * the left (one kind so far), the Mac's port it's plugged into at the
- * right, and how the printer says it's full, as its switches are set:
- * "Hardware", the ready line, how it's sold; or XON/XOFF. A choice holds
- * at once: it's in /tmp/.printer, and on the apps disk (NugPrefs:Printer)
- * for the next start. The modem port is shown, dimmed: it's the kernel's
- * console, with a shell on it, so a printer there would print its messages.
+ * the left (one kind so far), and the Mac's port it's plugged into at the
+ * right. The modem port is shown, dimmed: it's the kernel's console, with a
+ * shell on it, so a printer there would print its messages. With one of
+ * each there's nothing to keep.
  *
  * Opened with a page ("FILE NAME": nug_print, or NugEdit in the desktop, by
  * way of the desktop's print_open), the Print window: how many copies, then
@@ -25,19 +23,15 @@
 #include <string.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <stdio.h>		/* (rename) */
 #include <unistd.h>
 #include <sys/wait.h>
 #include "nugapp.h"
 #include "chooserart.h"
 
-#define PREFS	"/tmp/.printer"
-
 #define BW	76		/* buttons */
 #define BH	20
 
 static int win, fh;
-static int xon;			/* the printer's handshake: XON/XOFF, not its ready line */
 static char msg[100];
 
 static int str_w(const char *s) { return nug_text_w(NUG_SYSTEM, s, strlen(s)); }
@@ -75,94 +69,6 @@ static void draw_msg(int x, int y, int x1)
 	}
 }
 
-/* ---- what's chosen ---- */
-
-static char ans[100];
-
-static void got(const char *line, void *ctx)
-{
-	(void)ctx;
-	strncpy(ans, line, sizeof(ans) - 1);
-}
-
-static int ask(const char *req)
-{
-	ans[0] = 0;
-	return nug_disk(req, got, NULL) >= 0 && !strncmp(ans + 1, "\tok", 3);
-}
-
-/* "@0" and the apps disk's name, at p: 0 if there's none */
-static int disk_at(char *p)
-{
-	char *n;
-
-	if (!ask("n\t@0") || !(n = strchr(ans + 2, '\t')) || strlen(n) > 32)
-		return 0;
-	strcpy(p, "@0");
-	strcat(p, n + 1);
-	return 1;
-}
-
-static int prefs_read(void)
-{
-	char b[120];
-	int fd = open(PREFS, O_RDONLY), n;
-
-	if (fd < 0)
-		return 0;
-	n = read(fd, b, sizeof(b) - 1);
-	close(fd);
-	b[n > 0 ? n : 0] = 0;
-	xon = strstr(b, "handshake=xon") != NULL;
-	return n > 0;
-}
-
-static void prefs_load(void)
-{
-	char req[100] = "c\t";
-
-	if (prefs_read() || !disk_at(req + 2))
-		return;
-	strcat(req, ":NugPrefs:Printer\t" PREFS);
-	if (ask(req))
-		prefs_read();
-	else
-		unlink(PREFS);		/* (none kept: as a printer's sold) */
-}
-
-/* 1; 0, not on the disk; -1, not at all */
-static int prefs_save(void)
-{
-	static const char *const f[2] = {
-		"printer=imagewriter\nport=printer\nhandshake=hardware\n",
-		"printer=imagewriter\nport=printer\nhandshake=xon\n" };
-	char at[60], req[100];
-	int fd, n = strlen(f[xon]), ok;
-
-	fd = open(PREFS ".new", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-	ok = fd >= 0 && write(fd, f[xon], n) == n;
-	if (fd >= 0)
-		close(fd);
-	if (!ok || rename(PREFS ".new", PREFS) < 0) {
-		unlink(PREFS ".new");
-		return -1;
-	}
-	if (!disk_at(at))
-		return 0;
-	/* (in order: the folder, made if it isn't there; the old one out; the
-	 * new in; written out) */
-	strcat(at, ":NugPrefs");
-	strcat(strcpy(req, "k\t"), at);
-	nug_disk(req, NULL, NULL);
-	strcat(at, ":Printer");
-	strcat(strcpy(req, "x\t"), at);
-	nug_disk(req, NULL, NULL);
-	strcat(strcpy(req, "c\t" PREFS "\t"), at);
-	ok = ask(req);
-	nug_disk("f\t@0", NULL, NULL);
-	return ok;
-}
-
 /* ---- the Chooser ---- */
 
 #define CW	348
@@ -174,12 +80,7 @@ static int prefs_save(void)
 #define RX	(LX + LW + 16)	/* the right side */
 #define PY	34		/* the ports */
 #define PW	76
-#define HY	102		/* the handshake */
 #define MY	(CH - 12 - 2 * fh)
-
-static const unsigned short ring[11] = { 0x1F00, 0x6080, 0x4040, 0x8020, 0x8020, 0x8020, 0x8020,
-					 0x8020, 0x4040, 0x6080, 0x1F00 };
-static const unsigned short dot[11] = { 0, 0, 0x0E00, 0x1F00, 0x3F80, 0x3F80, 0x3F80, 0x1F00, 0x0E00, 0, 0 };
 
 /* an icon and its name under it, centered in w from x; chosen: inverted */
 static void pick(int x, int y, int w, const unsigned short *icon, const char *name, int chosen)
@@ -192,24 +93,6 @@ static void pick(int x, int y, int w, const unsigned short *icon, const char *na
 	text(tx, y + 37, name, chosen ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
 }
 
-static int hand_x(void) { return RX + str_w("Handshake:") + 12; }
-
-static void draw_hand(void)
-{
-	static const char *const name[2] = { "Hardware", "XON/XOFF" };
-	int i, x = hand_x();
-
-	for (i = 0; i < 2; i++) {
-		int y = HY + i * (fh + 2);
-
-		nug_fill(win, x, y, x + 12, y + 12, NUG_WHITE);
-		nug_bits(win, x, y + 1, 11, 11, ring, NUG_OR);
-		if (i == xon)
-			nug_bits(win, x, y + 1, 11, 11, dot, NUG_OR);
-		text(x + 16, y, name[i], NUG_TEXT_BLACK);
-	}
-}
-
 static void draw_chooser(void)
 {
 	nug_fill(win, 0, 0, CW, CH, NUG_WHITE);
@@ -219,8 +102,6 @@ static void draw_chooser(void)
 	pick(RX, PY, PW, printer_port, "Printer", 1);
 	pick(RX + PW + 16, PY, PW, modem_port, "Modem", 0);
 	nug_fill(win, RX + PW + 16, PY - 2, RX + 2 * PW + 16, PY + 37 + fh, NUG_DIM);
-	text(RX, HY, "Handshake:", NUG_TEXT_BLACK);
-	draw_hand();
 	draw_msg(RX, MY, CW - 8);
 }
 
@@ -231,35 +112,12 @@ static void say(const char *s)
 	nug_show();
 }
 
-static void set_hand(int x)
-{
-	int r;
-
-	if (x == xon)
-		return;
-	xon = x;
-	draw_hand();
-	if ((r = prefs_save()) < 0) {	/* (as it was) */
-		xon = !x;
-		draw_hand();
-	}
-	say(r > 0 ? "" : r ? "It couldn't be changed: the RAM disk is full." :
-	    "Not kept on the disk: it holds until you restart.");
-}
-
 static void chooser_click(int x, int y)
 {
-	int i;
-
-	if (in(x, y, RX + PW + 16, PY, PW, 37 + fh)) {
+	if (in(x, y, RX + PW + 16, PY, PW, 37 + fh))
 		say("Nugget uses the modem port itself.");
-		return;
-	}
-	if (msg[0])
+	else if (msg[0])
 		say("");
-	for (i = 0; i < 2; i++)
-		if (in(x, y, hand_x(), HY + i * (fh + 2), 16 + 76, fh + 2))
-			set_hand(i);
 }
 
 /* ---- the Print window ---- */
@@ -359,7 +217,6 @@ static void start(void)
 		nug_beep();
 		return;
 	}
-	prefs_read();			/* (chosen meanwhile, in the Chooser) */
 	lseek(doc, 0, SEEK_SET);
 	if (pipe(p) < 0) {
 		tell("There isn't enough memory to print.");
@@ -368,8 +225,6 @@ static void start(void)
 	a[n++] = "print";
 	a[n++] = "-n";
 	a[n++] = copies;
-	if (xon)
-		a[n++] = "-x";
 	a[n++] = "-";
 	a[n] = NULL;
 	canceled = said[0] = 0;
@@ -501,7 +356,6 @@ static int print_window(char *arg)
 		fcntl(doc, F_SETFD, FD_CLOEXEC);
 	if ((win = nug_window(DW, DH, NUG_REDRAWS | NUG_ASK_CLOSE, "Print")) < 0)
 		return 1;
-	prefs_load();
 	while ((r = nug_event(&e, kid ? 400 : -1)) >= 0) {
 		if (kid && look())
 			return 0;
@@ -580,7 +434,6 @@ int main(int argc, char **argv)
 		return print_window(argv[1]);
 	if ((win = nug_window(CW, CH, NUG_REDRAWS, "Chooser")) < 0)
 		return 1;
-	prefs_load();
 	while (nug_event(&e, -1) >= 0)
 		switch (e.type) {
 		case NUG_DOWN:
