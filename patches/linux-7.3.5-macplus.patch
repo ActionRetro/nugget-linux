@@ -16428,7 +16428,7 @@ index 000000000..ad98f9e48
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
 diff --git a/drivers/scsi/NCR5380.c b/drivers/scsi/NCR5380.c
-index 006dcf981..1278e8bc6 100644
+index 006dcf981..5758494db 100644
 --- a/drivers/scsi/NCR5380.c
 +++ b/drivers/scsi/NCR5380.c
 @@ -1189,6 +1189,25 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
@@ -16438,10 +16438,10 @@ index 006dcf981..1278e8bc6 100644
 +	/*
 +	 * (Nugget Linux: a SCSI-1 target may ignore ATN and go on to its
 +	 * command phase -- as Snow's emulated drives do, the Mac's ROM never
-+	 * sending a message. Then no IDENTIFY: the command as it is, to LUN 0,
-+	 * without disconnecting.)
++	 * sending a message. Then, in COMMAND phase, no IDENTIFY: the command
++	 * as it is, to LUN 0, without disconnecting.)
 +	 */
-+	if ((NCR5380_read(STATUS_REG) & PHASE_MASK) != PHASE_MSGOUT) {
++	if ((NCR5380_read(STATUS_REG) & PHASE_MASK) == PHASE_CMDOUT) {
 +		NCR5380_write(INITIATOR_COMMAND_REG, ICR_BASE);
 +		if (cmd->device->lun) {
 +			cmd->result = DID_BAD_TARGET << 16;
