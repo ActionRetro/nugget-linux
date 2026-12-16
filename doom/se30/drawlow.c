@@ -1,9 +1,11 @@
 /*
- * DOOM on the 68030 Macs: Low detail's column and span drawing, set up as
- * r_draw.c's (renamed R_DrawColumnLow_c and R_DrawSpanLow_c by
- * build-doom-030.sh, and kept for what this can't do), the inner loops in
- * drawasm.S: each pixel pair one word, from the colormaps' colors made
- * words (cmw: COLORMAP's 34 maps, each byte doubled -- made once).
+ * DOOM on the 68030 Macs: the column and span drawing, Low and High
+ * detail, set up as r_draw.c's (its own renamed R_DrawColumnLow_c,
+ * R_DrawSpanLow_c, R_DrawColumn_c and R_DrawSpan_c by build-doom-030.sh,
+ * and kept for what this can't do), the inner loops in drawasm.S. Low
+ * detail's each pixel pair one word, from the colormaps' colors made words
+ * (cmw: COLORMAP's 34 maps, each byte doubled -- made once); High detail's
+ * a byte, through the colormap as it is.
  */
 #include <stdlib.h>
 #include "doomtype.h"
@@ -18,6 +20,9 @@ extern int columnofs[];
 
 void R_DrawColumnLow_c(void);
 void R_DrawSpanLow_c(void);
+void col_high(byte *dest, int frac, int step, int count, const byte *src, const byte *colormap);
+void span_high(byte *dest, unsigned pos, unsigned step, int count, const byte *src,
+	       const byte *colormap);
 void col_low(byte *dest, int frac, int step, int count, const byte *src, const unsigned short *cmw);
 void span_low(byte *dest, unsigned pos, unsigned step, int count, const byte *src,
 	      const unsigned short *cmw);
@@ -72,4 +77,24 @@ void R_DrawSpanLow(void)
 	pos = ((ds_xfrac << 10) & 0xffff0000) | ((ds_yfrac >> 6) & 0x0000ffff);
 	step = ((ds_xstep << 10) & 0xffff0000) | ((ds_ystep >> 6) & 0x0000ffff);
 	span_low(ylookup[ds_y] + columnofs[ds_x1 << 1], pos, step, ds_x2 - ds_x1, ds_source, w);
+}
+
+/* High detail's: each pixel a byte, through the colormap as it is */
+void R_DrawColumn(void)
+{
+	int count = dc_yh - dc_yl;
+
+	if (count < 0)
+		return;
+	col_high(ylookup[dc_yl] + columnofs[dc_x], dc_texturemid + (dc_yl - centery) * dc_iscale,
+		 dc_iscale, count, dc_source, dc_colormap);
+}
+
+void R_DrawSpan(void)
+{
+	unsigned pos, step;
+
+	pos = ((ds_xfrac << 10) & 0xffff0000) | ((ds_yfrac >> 6) & 0x0000ffff);
+	step = ((ds_xstep << 10) & 0xffff0000) | ((ds_ystep >> 6) & 0x0000ffff);
+	span_high(ylookup[ds_y] + columnofs[ds_x1], pos, step, ds_x2 - ds_x1, ds_source, ds_colormap);
 }

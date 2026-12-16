@@ -39,6 +39,10 @@
 #include "w_wad.h"
 #include "z_zone.h"
 #include "nugapp.h"
+#include "p_local.h"
+#include "doomstat.h"
+#include "r_main.h"
+#include "r_state.h"
 
 #define SW	512
 #define SH	342
@@ -119,10 +123,14 @@ static void grays(void)
  * 320 across to 512 is 5 to 8: each byte of the screen is 5 of Doom's
  * pixels, always as 2, 2, 1, 2 and 1 of its 8 -- and the dither's 4
  * columns line up with every byte. So a byte is five lookups, OR'd: for
- * each of the 4 rows of the dither, each of the 5 places, each color, the
- * bits it makes black there (made again when the palette's grays change).
+ * each of the 5 places, each color, the bits it makes black there in each
+ * of the dither's 4 rows -- a long, row 0 its first byte (made again when
+ * the palette's grays change). A Doom row is looked up once (dither_src:
+ * 64 longs, a screen byte's 4 rows each), and each of the 1 or 2 screen
+ * rows made from it picks its row's bytes from them (dither_out).
  */
 static unsigned char slot5[4][5][256];
+static unsigned long slot4[5][256];
 static unsigned char lum_was[256];
 static int slots_made;
 
@@ -141,25 +149,42 @@ static void make_slots(void)
 						v |= 0x80 >> j;
 				slot5[ph][k][c] = v;
 			}
+	for (k = 0; k < 5; k++)
+		for (c = 0; c < 256; c++)
+			slot4[k][c] = (unsigned long)slot5[0][k][c] << 24 | slot5[1][k][c] << 16 |
+				      slot5[2][k][c] << 8 | slot5[3][k][c];
 	memcpy(lum_was, lum, 256);
 	slots_made = 1;
 }
 
-void dither_row(const unsigned char *src, unsigned char *dst, const unsigned char *slots, int bytes);
+void dither_src(const unsigned char *src, unsigned long *g, const unsigned long *slots, int bytes);
+void dither_out(const unsigned char *g, unsigned char *dst, int bytes);
 
 /*
  * The frame: the rows whose Doom row (and grays) changed since the last,
  * dithered into the one page (the status bar, a menu, the title: not
  * again), then shown -- nug_page_show copies what differs from what's on
- * the screen, after the blank.
+ * the screen, after the blank. Read from Doom's own screen (I_VideoBuffer:
+ * i_video.c's copy of it into DG_ScreenBuffer not made); in a level, the
+ * view's rows dithered without looking (drawn again every frame), the
+ * rest compared.
  */
+void I_FinishUpdate(void)
+{
+	DG_DrawFrame();
+}
+
+static void sync_print(void);
+
 void DG_DrawFrame(void)
 {
 	static unsigned char was[320 * 200];
 	static unsigned char row_new[200];
-	const unsigned char *src = (const unsigned char *)DG_ScreenBuffer;
+	static int view_stale;		/* (was's view rows not kept up: the view's rows, + 1) */
+	const unsigned char *src = I_VideoBuffer;
 	unsigned char *p = page[0];
-	int y, all = 0;
+	static unsigned long g[SW / 8];	/* (a Doom row's screen bytes, their 4 rows) */
+	int y, all = 0, v0 = 0, v1 = 0, g_row;
 	uint32_t ta = show_fps ? DG_GetTicksMs() : 0, tb, tc;
 
 	if (!p)
@@ -170,15 +195,47 @@ void DG_DrawFrame(void)
 		make_slots();
 		all = 1;
 	}
+	if (gamestate == GS_LEVEL) {
+		v0 = viewwindowy, v1 = viewwindowy + viewheight;
+		if (v0 < 0 || v1 > 200 || v0 > v1)
+			v0 = v1 = 0;
+		if (view_stale && view_stale != (v0 << 8 | v1) + 1)
+			all = 1;	/* (the view's size changed) */
+		view_stale = (v0 << 8 | v1) + 1;
+	} else if (view_stale)
+		all = 1, view_stale = 0;
 	for (y = 0; y < 200; y++) {
+		if (y >= v0 && y < v1) {
+			row_new[y] = 1;
+			continue;
+		}
 		row_new[y] = all || memcmp(src + y * 320, was + y * 320, 320);
 		if (row_new[y])
 			memcpy(was + y * 320, src + y * 320, 320);
 	}
-	for (y = 0; y < SH; y++)
-		if (row_new[ysrc[y]])
-			dither_row(src + ysrc[y] * 320, p + y * (SW / 8), slot5[y & 3][0], SW / 8);
+	for (y = 0, g_row = -1; y < SH; y++)
+		if (row_new[ysrc[y]]) {
+			if (g_row != ysrc[y]) {
+				g_row = ysrc[y];
+				dither_src(src + g_row * 320, g, slot4[0], SW / 8);
+			}
+			dither_out((const unsigned char *)g + (y & 3), p + y * (SW / 8), SW / 8);
+		}
 	tb = show_fps ? DG_GetTicksMs() : 0;
+	if (show_fps && gamestate == GS_LEVEL) {	/* (a test's, DOOMSTOP=N: Nth frame in a level) */
+		static int nf, stop = -1;
+		static uint32_t t1;
+
+		if (stop < 0)
+			stop = getenv("DOOMSTOP") ? atoi(getenv("DOOMSTOP")) : 0;
+		if (!nf++)
+			t1 = DG_GetTicksMs();
+		else if (stop && nf == stop + 1) {
+			fprintf(stderr, "stop: %d frames in %u ms\n", stop, DG_GetTicksMs() - t1);
+			sync_print();
+			exit(0);
+		}
+	}
 	nug_page_show(0);
 	tc = show_fps ? DG_GetTicksMs() : 0;
 	if (show_fps) {			/* (a test's, DOOMFPS: the rate in doom.log) */
@@ -309,6 +366,8 @@ struct chan {
 	long long at;			/* the output sample it starts at */
 	int vol;			/* 0..127 */
 	sfxinfo_t *sfx;
+	int vt_vol;			/* (the volume vt was made for: 0 at first, all 0) */
+	short vt[256];			/* a sample at vol: (s - 128) * vol */
 };
 static struct chan ch[NCH];
 static int pcm = -1;
@@ -332,12 +391,22 @@ static void mix_out(long long from, long long to)
 		n = AHEAD + LEAD;
 	memset(acc, 0, n * sizeof(int));
 	for (c = 0; c < NCH; c++) {
-		const struct chan *h = &ch[c];
+		struct chan *h = &ch[c];
 		long long i0, i1;
 		unsigned pos, end;
+		const short *vt = h->vt;
+		const unsigned char *d = h->d;
+		unsigned step = h->step;
 
 		if (!h->d || !h->step)
 			continue;
+		if (h->vt_vol != h->vol) {	/* (no multiply a sample) */
+			int k;
+
+			for (k = 0; k < 256; k++)
+				h->vt[k] = (k - 128) * h->vol;
+			h->vt_vol = h->vol;
+		}
 		/* (its samples from i0 to i1 of these: where it starts, where
 		 * it's played out) */
 		end = (unsigned)(((unsigned long long)h->len << 16) / h->step);
@@ -348,8 +417,8 @@ static void mix_out(long long from, long long to)
 		if (i1 > n)
 			i1 = n;
 		pos = (unsigned)(from + i0 - h->at) * h->step;	/* (16.16) */
-		for (i = i0; i < i1; i++, pos += h->step)
-			acc[i] += ((int)h->d[pos >> 16] - 128) * h->vol;
+		for (i = i0; i < i1; i++, pos += step)
+			acc[i] += vt[d[pos >> 16]];
 	}
 	for (i = 0; i < n; i++) {
 		int v = 128 + (acc[i] >> 7);
@@ -683,6 +752,27 @@ static const char *find_wad(void)
 	return NULL;
 }
 
+/* (a test's, DOOMFPS: at the end, a fingerprint of the game's state --
+ * the random index, the tic, every thing's place and health -- for checking
+ * that a change to the math plays a demo just as before) */
+static void sync_print(void)
+{
+	extern int prndindex, detailshift;
+	unsigned h = 0, n = 0;
+	thinker_t *t;
+
+	for (t = thinkercap.next; t && t != &thinkercap; t = t->next) {
+		mobj_t *m = (mobj_t *)t;
+
+		if (t->function.acp1 != (actionf_p1)P_MobjThinker)
+			continue;
+		h = h * 31 + m->x, h = h * 31 + m->y, h = h * 31 + m->z;
+		h = h * 31 + m->health, h = h * 31 + m->angle, n++;
+	}
+	fprintf(stderr, "sync: tic %d rnd %d things %u hash %08x (detail %d)\n", gametic, prndindex, n, h,
+		detailshift);
+}
+
 int main(int argc, char **argv)
 {
 	const char *wad;
@@ -775,6 +865,13 @@ int main(int argc, char **argv)
 	}
 	av[ac] = NULL;
 	show_fps = getenv("DOOMFPS") != NULL;
+	if (getenv("DOOMHIGH")) {	/* (a test's: High detail -- doomgeneric reads no config) */
+		extern int detailLevel;
+
+		detailLevel = 0;
+	}
+	if (show_fps)
+		I_AtExit(sync_print, true);
 	doomgeneric_Create(ac, av);
 	for (;;)
 		doomgeneric_Tick();
