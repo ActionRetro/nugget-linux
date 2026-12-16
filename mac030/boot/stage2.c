@@ -474,8 +474,11 @@ void main(void)
 	u32 k1, k1_end, k2, k2_end, s2_base = (u32)s2_hdr;
 	int err, e2;
 	/* (the modem port too; the root the disk's fourth partition, ext2 --
-	 * rootwait: the SCSI bus scanned after the kernel would look) */
-	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1 quiet";
+	 * rootwait: the SCSI bus scanned after the kernel would look; quiet,
+	 * and loglevel=1: no message but an emergency on the screen -- the
+	 * first word there ends the loading screen, the console seen till the
+	 * desktop's up. dmesg has them all) */
+	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1 quiet loglevel=1";
 #ifdef NOFPU	/* (MAME's test build: its 5380's pseudo-DMA crashed mac_scsi --
 		 * a jump to 0 in macscsi_pread; the real SE/30's is fine) */
 	const char *cl0 = " mac_scsi.setup_use_pdma=0";

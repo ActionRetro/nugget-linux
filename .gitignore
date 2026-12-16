@@ -103,3 +103,6 @@ snow/
 /mac030/boot/font8x16.h
 /mac030/boot/font6x11.h
 /mac030/boot/icon.h
+# Dillo and FLTK sources (dillo/fetch.sh gets them)
+dillo/src/
+dillo/build/

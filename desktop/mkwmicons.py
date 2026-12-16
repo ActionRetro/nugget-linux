@@ -356,6 +356,41 @@ def nugirc():
     return ic
 
 
+def dillo():
+    # Dillo: an armadillo (its namesake), walking left -- an arched,
+    # banded shell, its head with a pointed snout, an ear, legs, a tail
+    ic = Icon()
+    cx, cy, rx, ry = 19, 21, 11, 15
+    for y in range(4, 22):          # the shell: an arch, outlined
+        for x in range(32):
+            d = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+            if 0.80 <= d <= 1.0:
+                ic.set(x, y)
+    for bx in (13, 17, 21, 25):     # its bands, bowed out from the middle
+        for y in range(8, 21):
+            x = bx + round((bx - cx) * (21 - y) / 40)
+            if ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 < 0.85:
+                ic.set(x, y)
+    ic.hline(7, 31, 21)             # its rim
+    ic.hline(7, 30, 22)
+    ic.patch(0, 12, [               # the head
+        ".....#...",
+        "....##...",
+        "...####..",
+        "..#...##.",
+        ".#..#..#.",
+        "#.......#",
+        ".##.....#",
+        "...###..#",
+        "......###",
+    ])
+    for lx in (10, 14, 22, 26):     # the legs
+        ic.vline(lx, 23, 26)
+        ic.vline(lx + 1, 23, 26)
+    ic.line(30, 20, 31, 27)         # the tail
+    return ic
+
+
 def nugmud():
     # NugMUD: a castle's tower -- battlements, a window, an arched door
     ic = Icon()
@@ -767,7 +802,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu),
+    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo),
 ]
 
 
@@ -785,7 +820,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"),
+    ("gb emu", "GBEMU"), ("dillo", "DILLO"),
 ]
 
 

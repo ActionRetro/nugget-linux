@@ -1,0 +1,50 @@
+diff -ru a/ecp.c b/ecp.c
+--- a/library/ecp.c	2026-12-15 22:31:35
++++ b/library/ecp.c	2026-12-15 22:31:36
+@@ -2633,6 +2633,19 @@
+         MBEDTLS_MPI_CHK(mbedtls_ecp_check_pubkey(grp, P));
+     }
+ 
++#if defined(NUGGET_P256)
++    /* (Nugget Linux: P-256 by nugp256.c, ~4x quicker on a 68030 -- unless
++     * it says it's not its to do: 1) */
++    if (grp->id == MBEDTLS_ECP_DP_SECP256R1 && !restarting) {
++        extern int nugp256_mul(mbedtls_ecp_point *, const mbedtls_mpi *,
++                               const mbedtls_ecp_point *);
++
++        if ((ret = nugp256_mul(R, m, P)) != 1) {
++            goto cleanup;
++        }
++    }
++#endif
++
+     ret = MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
+ #if defined(MBEDTLS_ECP_MONTGOMERY_ENABLED)
+     if (mbedtls_ecp_get_type(grp) == MBEDTLS_ECP_TYPE_MONTGOMERY) {
+@@ -2785,6 +2798,26 @@
+     if (mbedtls_ecp_get_type(grp) != MBEDTLS_ECP_TYPE_SHORT_WEIERSTRASS) {
+         return MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE;
+     }
++
++#if defined(NUGGET_P256)
++    /* (Nugget Linux: m*P + n*Q at once, by nugp256.c -- the points checked
++     * first, as mbedtls_ecp_mul would) */
++    if (grp->id == MBEDTLS_ECP_DP_SECP256R1 && rs_ctx == NULL &&
++        mbedtls_mpi_cmp_int(m, 0) >= 0 && mbedtls_mpi_cmp_mpi(m, &grp->N) < 0 &&
++        mbedtls_mpi_cmp_int(n, 0) >= 0 && mbedtls_mpi_cmp_mpi(n, &grp->N) < 0) {
++        extern int nugp256_muladd(mbedtls_ecp_point *, const mbedtls_mpi *,
++                                  const mbedtls_ecp_point *, const mbedtls_mpi *,
++                                  const mbedtls_ecp_point *);
++
++        if ((ret = mbedtls_ecp_check_pubkey(grp, P)) != 0 ||
++            (ret = mbedtls_ecp_check_pubkey(grp, Q)) != 0) {
++            return ret;
++        }
++        if ((ret = nugp256_muladd(R, m, P, n, Q)) != 1) {
++            return ret;
++        }
++    }
++#endif
+ 
+     mbedtls_ecp_point_init(&mP);
+     mpi_init_many(tmp, sizeof(tmp) / sizeof(mbedtls_mpi));

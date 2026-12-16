@@ -2733,6 +2733,9 @@ static void sdk_scan(void);
 static void sdk_run(int i);
 static int is_app_file(const char *path);
 static int app_launch(const char *path, const char *run);
+#ifdef APPDISK
+static void app_launch_wait(const char *path);
+#endif
 static const char *app_arg;		/* (app_launch: an argument for it, once) */
 #ifdef APPDISK
 static void edit_text(const char *doc, int unix_, const char *title);
@@ -2932,6 +2935,7 @@ static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet",
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
+	{ "Dillo", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
@@ -6769,7 +6773,11 @@ static void open_fi(struct folder *f, struct item *it)
 			cat(m, sizeof(m), "\"", it->name, "\" isn't part of this desktop.", (char *)0);
 			alert(m, "OK", NULL, NULL);
 		} else if (is_app_file(full))	/* (one of the SDK's) */
+#ifdef APPDISK
+			app_launch_wait(full);
+#else
 			app_launch(full, NULL);
+#endif
 		else
 			run_in_terminal("", full, it->name);
 	}
@@ -15527,6 +15535,12 @@ static void desk_save(struct appc *c, const u8 *pat)
 #define SX	84		/* the sound rows' controls (past "Volume:") */
 #define VX	(SX + 40)	/* the volume's bars */
 #define AW	110		/* the alert sound's box */
+/* the alert sounds' list: popped up over the rows above it (the panel's
+ * last row: no room under it), each sound a row */
+#define AL_RH	(font_h + 4)
+#define AL_H	(NALERT * AL_RH + 2)
+#define AL_X	(SX - 2)
+#define AL_Y	(ROW4 - 3 - AL_H)
 #else
 #define ST_H	140
 #define MSG_Y	74
@@ -15555,6 +15569,7 @@ struct settings {
 	long long at, last_click;
 	int last_row;
 	int zopen, ztop, zsel;		/* (the zones' list: open, its first shown, the lit one) */
+	int aopen, asel;		/* (the alert sounds' list: open, the lit one) */
 };
 
 static struct win *st_win;
@@ -15876,12 +15891,14 @@ static void st_draw(struct win *w, struct rect r)
 		fill(bx, by, bx + 14, by + bh, i <= snd_vol ? BLACK : WHITE);
 		rect(bx, by, 14, bh, BLACK);
 	}
-	/* the alert sound: its name in a box, a click the next one */
+	/* the alert sound: its name in a box, a list as the zone's */
 	text(x0 + 12, y0 + ROW4, "Alert:", BLACK);
 	fill(x0 + SX - 2, y0 + ROW4 - 3, x0 + SX - 2 + AW, y0 + ROW4 + font_h + 3, WHITE);
 	rect(x0 + SX - 2, y0 + ROW4 - 3, AW, font_h + 6, BLACK);
 	text(x0 + SX + 6, y0 + ROW4, alert_names[snd_alert], BLACK);
-	text(x0 + SX - 2 + AW + 8, y0 + ROW4, "(click: the next)", BLACK);
+	for (i = 0; i < 5; i++)			/* (its triangle: a list) */
+		fill(x0 + SX - 2 + AW - 16 + i, y0 + ROW4 + 3 + i, x0 + SX - 2 + AW - 7 - i,
+		     y0 + ROW4 + 4 + i, BLACK);
 #endif
 #ifdef SND_PANEL
 	if (s->zopen) {				/* the zones' list, over what's under it */
@@ -15909,6 +15926,21 @@ static void st_draw(struct win *w, struct rect r)
 		for (k = 0; k < 4; k++) {
 			fill(sx + 8 - k, ly + 5 + k, sx + 9 + k, ly + 6 + k, BLACK);
 			fill(sx + 8 - k, ly + ZL_H - 6 - k, sx + 9 + k, ly + ZL_H - 5 - k, BLACK);
+		}
+	}
+	if (s->aopen) {				/* the alert sounds' list, over what's above */
+		int lx = x0 + AL_X, ly = y0 + AL_Y, k;
+
+		fill(lx, ly, lx + AW, ly + AL_H, WHITE);
+		rect(lx, ly, AW, AL_H, BLACK);
+		fill(lx + 2, ly + AL_H, lx + AW + 1, ly + AL_H + 1, BLACK);	/* (its shadow) */
+		fill(lx + AW, ly + 2, lx + AW + 1, ly + AL_H + 1, BLACK);
+		for (k = 0; k < NALERT; k++) {
+			int ry = ly + 1 + k * AL_RH;
+
+			text(lx + 8, ry + 2, alert_names[k], BLACK);
+			if (k == s->asel)
+				fill(lx + 1, ry, lx + AW - 1, ry + AL_RH, INVERT);
 		}
 	}
 #endif
@@ -16112,6 +16144,20 @@ static void st_click(struct win *w, int x, int y, int dbl)
 	s->last_row = row;
 	s->last_click = now_ms();
 #ifdef SND_PANEL
+	if (s->aopen) {				/* the alert sounds' list: one, heard */
+		if (st_in(x, y, AL_X, AL_Y, AW, AL_H)) {
+			int k = (y - AL_Y - 1) / AL_RH;
+
+			if (k >= 0 && k < NALERT) {
+				snd_alert = k;
+				alert_play(snd_alert);
+				prefs_save();
+			}
+		}
+		s->aopen = 0;			/* (a click elsewhere: only shut) */
+		win_redraw(w);
+		return;
+	}
 	if (s->zopen) {				/* the zones' list: a zone, its scroll bar */
 		int sx = ZL_X + ZW - ZL_SB, track = ZL_H - 2 * ZL_SB, th = track * ZL_N / NTZ;
 		int ty = ZL_Y + ZL_SB + (track - th) * s->ztop / (NTZ - ZL_N);
@@ -16162,10 +16208,9 @@ static void st_click(struct win *w, int x, int y, int dbl)
 		win_redraw(w);
 		return;
 	}
-	if (st_in(x, y, SX - 2, ROW4 - 3, AW, font_h + 6)) {
-		snd_alert = (snd_alert + 1) % NALERT;	/* the next sound, heard */
-		alert_play(snd_alert);
-		prefs_save();
+	if (st_in(x, y, SX - 2, ROW4 - 3, AW, font_h + 6)) {	/* the alert sounds' list, popped up */
+		s->aopen = 1;
+		s->asel = snd_alert;
 		win_redraw(w);
 		return;
 	}
@@ -16257,6 +16302,22 @@ static void st_key(struct win *w, const char *k, int n)
 		return;
 	}
 #ifdef SND_PANEL
+	if (s->aopen) {				/* the alert sounds' list: as the zones' */
+		if (ch == 1001 || ch == 1002) {
+			s->asel += ch == 1001 ? -1 : 1;
+			s->asel = s->asel < 0 ? 0 : s->asel >= NALERT ? NALERT - 1 : s->asel;
+		} else if (ch == '\r' || ch == '\n') {
+			snd_alert = s->asel;
+			alert_play(snd_alert);
+			prefs_save();
+			s->aopen = 0;
+		} else if (ch == 033)
+			s->aopen = 0;
+		else
+			return;
+		win_redraw(w);
+		return;
+	}
 	if (s->zopen) {				/* the zones' list: Up, Down, Return, Escape */
 		if (ch == 1001 || ch == 1002) {
 			s->zsel += ch == 1001 ? -1 : 1;
@@ -18165,6 +18226,24 @@ static int app_launch_pf(const char *path, const char *run)
 		launch_t = now_ms();
 	}
 	return r;
+}
+
+/* any app from the Apps menu or a folder: the same Wait box, "Opening
+ * NAME...", till its first window opens (or it ends) -- Dillo, DOOM and
+ * the rest take seconds before they show anything */
+static void app_launch_wait(const char *path)
+{
+	char m[60] = "Opening ";
+
+	last_app = NULL;
+	if (app_launch(path, NULL) < 0 || !last_app)
+		return;
+	launch_wait_done();
+	strncat(m, last_app->name, 40);
+	strcat(m, "...");
+	launch_wait = wait_open(m);
+	launch_app = last_app;
+	launch_t = now_ms();
 }
 #endif
 
@@ -20579,7 +20658,11 @@ static void sdk_run(int i)
 		return;
 	strcpy(p, "/apps/");
 	strcat(p, sdk_names[i]);
+#ifdef APPDISK
+	app_launch_wait(p);
+#else
 	app_launch(p, NULL);
+#endif
 }
 
 /* at the end: the apps told (their pipes closed), and waited for a little */
@@ -22805,7 +22888,7 @@ int main(int argc, char **argv)
 #ifdef APPMENUS
 		bar_check();
 #ifdef APPDISK
-		if (launch_wait && now_ms() - launch_t > 40000)
+		if (launch_wait && now_ms() - launch_t > 120000)
 			launch_wait_done();	/* (no window yet: not kept waiting) */
 #endif
 #endif

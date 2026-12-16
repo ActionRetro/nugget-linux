@@ -2049,6 +2049,8 @@ void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
 
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
+	if (nug_direct(win))
+		lease_peek();		/* (still ours? see nug_bits_stride) */
 	if (nug_direct(win)) {
 		pend_wait(win, x0, y0, x1, y1);
 		if (scr_cut(win, &x0, &y0, &x1, &y1))
@@ -2071,6 +2073,8 @@ void nug_fill_pat(int win, int x0, int y0, int x1, int y1, const unsigned char p
 
 	if (!cut(win, &x0, &y0, &x1, &y1))
 		return;
+	if (nug_direct(win))
+		lease_peek();
 	if (nug_direct(win)) {		/* (its corner where it was: the screen's) */
 		pend_wait(win, x0, y0, x1, y1);
 		int px = ox + dr[win].x, py = oy + dr[win].y;
@@ -2101,6 +2105,8 @@ void nug_frame(int win, int x0, int y0, int x1, int y1)
 
 	if (x0 >= x1 || y0 >= y1 || outside(win, x0, y0, x1, y1))
 		return;
+	if (nug_direct(win))
+		lease_peek();
 	if (nug_direct(win)) {		/* (as the desktop: four lines) */
 		pend_wait(win, x0, y0, x1, y1);
 		int s0, s1, s2, s3;
@@ -2160,8 +2166,13 @@ void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *
 
 	if (words <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
 		return;
-	if (nug_direct(win) && words * h >= 256)
-		lease_peek();		/* (a big one: the lease still ours?) */
+	/* (the lease still ours? -- each time, not only for a big one: an app
+	 * busy drawing a picture a row at a time, its events unread (FrogSurf
+	 * loading), drew on after the desktop had taken the window back and
+	 * drew there itself, the pointer too: a trail of pointers. It's a read
+	 * once in two blanks at most) */
+	if (nug_direct(win))
+		lease_peek();
 	if (nug_direct(win)) {		/* (a word of 16 at a time, cut to the window) */
 		pend_wait(win, x, y, x + w, y + h);
 		int r, c;

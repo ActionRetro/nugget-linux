@@ -34,3 +34,7 @@ USER build
 USER root
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libc6-dev-m68k-cross && rm -rf /var/lib/apt/lists/*
 USER build
+# Dillo (dillo/): C++ for it and FLTK
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends g++-m68k-linux-gnu cmake && rm -rf /var/lib/apt/lists/*
+USER build

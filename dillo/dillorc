@@ -1,0 +1,52 @@
+# Dillo's settings on Nugget Linux (the 68030 Macs: 512 x 342, black and
+# white) -- the rest as Dillo's own defaults (its dillorc, in the source,
+# says what each one does). ~/.dillo/dillorc overrides any of these.
+
+# the window: as big as the screen allows under the menu bar and its title
+geometry=508x280
+
+# the fonts: X11's bitmap Helvetica, Times and Courier (the only ones there)
+font_serif="Times"
+font_sans_serif="Helvetica"
+font_cursive="Times"
+font_fantasy="Helvetica"
+font_monospace="Courier"
+font_factor=0.8
+font_min_size=8
+
+# black on white: a page's background is a pattern of gray otherwise
+bg_color=0xffffff
+allow_white_bg=YES
+theme=none
+ui_fg_color=black
+ui_main_bg_color=white
+ui_text_bg_color=white
+ui_selection_color=black
+ui_button_highlight_color=#c0c0c0
+ui_tab_active_bg_color=white
+ui_tab_active_fg_color=black
+ui_tab_bg_color=#c0c0c0
+ui_tab_fg_color=black
+ui_tab_height=16
+
+# the window keeps its own picture: no second buffer to draw into
+buffered_drawing=0
+show_tooltip=NO
+show_ui_tooltip=NO
+
+# a small panel, its smaller icons
+panel_size=tiny
+small_icons=YES
+show_help=NO
+show_save=NO
+
+scroll_step=60
+
+start_page="about:splash"
+home="http://frogfind.com/"
+
+search_url="ff FrogFind http://frogfind.com/?q=%s"
+search_url="dd DuckDuckGo https://duckduckgo.com/lite/?kp=-1&kd=-1&q=%s"
+search_url="wi Wikipedia https://www.wikipedia.org/w/index.php?search=%s&go=Go"
+search_url="wb Wiby https://wiby.org/?q=%s"
+search_url="mg Marginalia https://marginalia-search.com/search?query=%s"

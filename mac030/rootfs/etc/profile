@@ -1,5 +1,8 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PS1='\h:\w\$ '
+# (init's shells get HOME=/: root's own, for the programs that keep files
+# there -- Dillo's ~/.dillo)
+[ "$HOME" = / ] || [ -z "$HOME" ] && export HOME=/root
 
 # The desktop at boot, as startx from a .profile: tty1's first login shell
 # runs it, once a boot (after Quit Desktop, that shell; init's respawned

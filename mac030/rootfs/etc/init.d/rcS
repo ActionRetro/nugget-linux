@@ -5,6 +5,17 @@ mount -t sysfs sysfs /sys
 mount -t tmpfs tmpfs /tmp
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 hostname nugget
-echo
-echo "Nugget Linux on the $(cat /proc/hardware 2>/dev/null | sed -n 's/^Model:[[:space:]]*//p')"
-echo
+# the loopback, always (eth-up brings it up too): programs that talk to
+# themselves through it -- Dillo's dpid
+ifconfig lo 127.0.0.1 up 2>/dev/null
+# the banner: not on the Mac's screen when the desktop starts there (the
+# first word written to the console ends the loading screen: fbcon takes
+# over, then the desktop draws over it) -- on the modem port then
+BANNER="Nugget Linux on the $(cat /proc/hardware 2>/dev/null | sed -n 's/^Model:[[:space:]]*//p')"
+DESKTOP=no
+[ -r /etc/default/nugdesk ] && . /etc/default/nugdesk
+if [ "$DESKTOP" = yes ] && [ -x /bin/nugdesk ]; then
+	[ -c /dev/ttyS0 ] && printf '\n%s\n\n' "$BANNER" > /dev/ttyS0 2>/dev/null
+else
+	printf '\n%s\n\n' "$BANNER"
+fi

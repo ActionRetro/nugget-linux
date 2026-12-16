@@ -18,6 +18,7 @@ M=$PWD
 mkdir -p out
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
+  -v "$M/../dillo/build":/dillo:ro \
   -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
@@ -121,6 +122,15 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   # DOOM: id'"'"'s, as doomgeneric has it (fetched at a fixed commit), with
   # doom/se30/doomnug.c its screen, keys and sound
   /doom/se30/build-doom-030.sh "$A/DOOM" | grep -E "error|DOOM:" || echo "NOT BUILT: DOOM"
+  # Dillo: dillo/make-dillo.sh'"'"'s (FLTK on the desktop'"'"'s SDK; its dpid
+  # and dpis, settings, CA certificates, the fonts) -- the browser itself
+  # the app /apps/Dillo, /usr/bin/dillo a link to it
+  if [ -x /dillo/dillo-root/usr/bin/dillo ]; then
+    cp -a /dillo/dillo-root/. $R/
+    mv $R/usr/bin/dillo "$A/Dillo" && ln -s /apps/Dillo $R/usr/bin/dillo
+  else
+    echo "NOT BUILT: Dillo (dillo/make-dillo.sh)"
+  fi
   # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
   # repository)
   # Nugget HD (the desktop'"'"'s disk, /hd): its Applications and Games, as the
@@ -128,7 +138,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   H=$R/hd && mkdir -p $H/Applications $H/Games/ROMs
   for a in $A/*; do
     n=${a##*/}; [ -L "$a" ] && continue
-    case "$n" in Calculator|FrogSurf|NugIRC|NugMUD|Scribble) d=Applications;; *) d=Games;; esac
+    case "$n" in Calculator|Dillo|FrogSurf|NugIRC|NugMUD|Scribble) d=Applications;; *) d=Games;; esac
     ln -sf "/apps/$n" "$H/$d/$n"
   done
   cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
