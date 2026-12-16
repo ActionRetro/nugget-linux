@@ -2937,7 +2937,7 @@ static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet",
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
-	{ "Dillo", C_NET }, { "NugMail", C_NET },
+	{ "Dillo", C_NET }, { "NugMail", C_NET }, { "NugFTP", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */

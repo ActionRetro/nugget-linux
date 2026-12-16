@@ -404,6 +404,25 @@ def nugmail():
     return ic
 
 
+def nugftp():
+    # NugFTP: files both ways -- the server above, this computer's disk below,
+    # an arrow up and an arrow down between them
+    ic = Icon()
+    ic.rect(3, 2, 28, 7)                # the server
+    ic.fill(5, 4, 7, 5)                 # its light
+    ic.rect(3, 24, 28, 29)              # the disk
+    ic.fill(5, 26, 7, 27)
+    ic.vline(11, 13, 21)                # up, at the left
+    ic.vline(12, 13, 21)
+    for i in range(4):                  # (its head)
+        ic.hline(11 - i, 12 + i, 10 + i)
+    ic.vline(19, 10, 18)                # down, at the right
+    ic.vline(20, 10, 18)
+    for i in range(4):
+        ic.hline(19 - i, 20 + i, 21 - i)
+    return ic
+
+
 def nugmud():
     # NugMUD: a castle's tower -- battlements, a window, an arched door
     ic = Icon()
@@ -815,7 +834,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail),
+    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail), ("NUGFTP", nugftp),
 ]
 
 
@@ -833,7 +852,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"),
+    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"), ("nugftp", "NUGFTP"),
 ]
 
 

@@ -110,3 +110,5 @@ dillo/build/
 classic/disks/
 classic/src/
 /mail/build/
+/ftp/src/
+/ftp/build/
