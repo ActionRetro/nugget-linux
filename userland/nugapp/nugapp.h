@@ -145,7 +145,8 @@ unsigned long nug_page_show(int n);
 unsigned char *nug_page_screen(void);
 #endif
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
-					 * ProFile's Applications, by name) */
+					 * ProFile's Applications, by name; or
+					 * "/path\targument": NugMail's links) */
 
 /* drawing outside x0, y0 to x1, y1 of win isn't sent (fills are cut to
  * it): for an expose, nug_clip to it, draw it all, nug_clip_off */

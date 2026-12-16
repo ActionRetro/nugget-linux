@@ -2937,7 +2937,7 @@ static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet",
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
-	{ "Dillo", C_NET },
+	{ "Dillo", C_NET }, { "NugMail", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
@@ -20221,12 +20221,27 @@ again:
 			break;
 		case NP_LAUNCH: {	/* another app opened (Settings' Wallpaper...) */
 #ifdef APPDISK
-			char name[32];
+			char name[300];
 			int l = min(len - 4, (int)sizeof(name) - 1);
 
 			memcpy(name, m + 4, l);
 			name[l] = 0;
-			pf_app_open(name);
+			if (name[0] == '/') {	/* (a path, a tab, its argument:
+						 * NugMail's link in Dillo) */
+				static char arg[300];
+				char *t = strchr(name, '\t');
+
+				arg[0] = 0;
+				if (t) {
+					*t = 0;
+					snprintf(arg, sizeof(arg), "%s", t + 1);
+				}
+				if (is_app_file(name)) {
+					app_arg = arg[0] ? arg : NULL;
+					app_launch_wait(name);
+				}
+			} else
+				pf_app_open(name);
 #endif
 			break;
 		}

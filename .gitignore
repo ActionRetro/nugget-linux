@@ -106,3 +106,7 @@ snow/
 # Dillo and FLTK sources (dillo/fetch.sh gets them)
 dillo/src/
 dillo/build/
+# the classic Mac OS work: disk images and ROMs (never committed)
+classic/disks/
+classic/src/
+/mail/build/

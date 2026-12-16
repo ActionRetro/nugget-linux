@@ -391,6 +391,19 @@ def dillo():
     return ic
 
 
+def nugmail():
+    # NugMail: an envelope, its flap folded down to a point, a stamp
+    ic = Icon()
+    ic.rect(2, 8, 29, 25)               # the envelope
+    ic.line(3, 9, 15, 18)               # the flap
+    ic.line(28, 9, 16, 18)
+    ic.line(3, 24, 12, 16)              # the folds below
+    ic.line(28, 24, 19, 16)
+    ic.rect(23, 11, 27, 15)             # the stamp
+    ic.fill(24, 12, 26, 14)
+    return ic
+
+
 def nugmud():
     # NugMUD: a castle's tower -- battlements, a window, an arched door
     ic = Icon()
@@ -802,7 +815,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo),
+    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail),
 ]
 
 
@@ -820,7 +833,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"), ("dillo", "DILLO"),
+    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"),
 ]
 
 
