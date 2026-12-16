@@ -12031,6 +12031,14 @@ static void floppysaver(void)
 #endif
 #define NE_SBW	16
 #define NE_TY	(NE_MB + 2)	/* the first row of text */
+/* line numbers (Edit > Show Line Numbers): a gutter of NE_GUT cells at the
+ * rows' left, the line's number where a line starts (a wrapped line's
+ * rows after its first: blank) -- part of each row's cells, so it's drawn,
+ * scrolled and compared with them */
+#define NE_GUT	5
+#define GUT	(ne_lnums ? NE_GUT : 0)
+#define NE_TB	(NE_MAXC + 2 + NE_GUT)	/* a row's cells, the gutter's too */
+static int ne_lnums;
 #ifdef MMUMAC
 #define POOLMAX	262144		/* what Undo may keep of the text it changed */
 #define MAXOPS	512
@@ -12070,7 +12078,9 @@ struct ed {
 	 * was every row laid out, rendered and compared.
 	 */
 	int lay_lo, ref_lo, ref_hi, ref_delta;
-	struct { char valid; short n, c0, c1; int a, b; char t[NE_MAXC + 2]; } shown[NE_MAXR];
+	struct { char valid; short n, c0, c1; int a, b; char t[NE_TB]; } shown[NE_MAXR];
+	int lnum[NE_MAXR + 1];		/* each row's line number (0: a wrapped line's rest) */
+	int ln_pos, ln_n, ln_lo;	/* ln_n lines end before ln_pos; changes from ln_lo on */
 	int caret_on, caret_row, caret_col, thumb_drawn, goal, strip_inv;
 	long long caret_at;
 	char find_s[64];
@@ -12147,6 +12157,8 @@ static void ed_changed(int p, int ins, int del)
 {
 	if (p < E->lay_lo)
 		E->lay_lo = p;
+	if (p < E->ln_lo)
+		E->ln_lo = p;
 	if (E->ref_hi >= p && E->ref_hi != 0x7fffffff)	/* (the changed part moves with it) */
 		E->ref_hi = ins ? E->ref_hi + ins : max(p, E->ref_hi - del);
 	if (p < E->ref_lo)
@@ -12160,6 +12172,7 @@ static void ed_changed(int p, int ins, int del)
 static void ed_all_changed(void)
 {
 	E->lay_lo = 0;
+	E->ln_lo = 0;
 	E->ref_lo = 0;
 	E->ref_hi = 0x7fffffff;
 }
@@ -12464,6 +12477,49 @@ static int pos_at_col(int a, int c)
 	return i;
 }
 
+/* the lines that end before the top row: counted from where they were
+ * last, or from the start if the text changed before there */
+static int top_line(void)
+{
+	int p = E->top, i;
+
+	if (E->ln_lo < E->ln_pos || E->ln_pos > LEN) {
+		E->ln_pos = 0;
+		E->ln_n = 0;
+	}
+	if (p >= E->ln_pos) {
+		for (i = E->ln_pos; i < p; i++)
+			E->ln_n += at(i) == '\n';
+	} else
+		for (i = p; i < E->ln_pos; i++)
+			E->ln_n -= at(i) == '\n';
+	E->ln_pos = p;
+	E->ln_lo = 0x7fffffff;
+	return E->ln_n;
+}
+
+/* each row's line number, the rows laid out */
+static void lnums_now(void)
+{
+	int r, i, n;
+
+	if (!ne_lnums)
+		return;
+	n = top_line() + 1;
+	for (r = 0; r < E->rows; r++) {
+		int a = E->starts[r];
+
+		if (a < 0) {
+			E->lnum[r] = 0;
+			continue;
+		}
+		if (r > 0 && E->starts[r - 1] >= 0)
+			for (i = E->starts[r - 1]; i < a; i++)
+				n += at(i) == '\n';
+		E->lnum[r] = a == 0 || at(a - 1) == '\n' ? n : 0;
+	}
+}
+
 static void layout(void)
 {
 	int r = 0;
@@ -12484,6 +12540,7 @@ static void layout(void)
 	E->lay_gen = E->text_gen;
 	E->lay_cols = E->cols;
 	E->lay_rows = E->rows;
+	lnums_now();
 }
 
 static void fix_top(void)
@@ -12530,7 +12587,7 @@ static int render(int a, int b, char *t)
 /* row r as it is now: its cells, and the selection's (c0 == c1: none) */
 static int row_now(int r, char *t, int *c0, int *c1)
 {
-	int n = 0, a = E->starts[r], s0 = SEL0, s1 = SEL1;
+	int n = 0, a = E->starts[r], s0 = SEL0, s1 = SEL1, g = GUT;
 
 	*c0 = *c1 = 0;
 	if (a < 0)
@@ -12538,10 +12595,17 @@ static int row_now(int r, char *t, int *c0, int *c1)
 	{
 		int b = E->starts[r + 1] >= 0 ? E->starts[r + 1] : LEN;
 
-		n = render(a, b, t);
+		n = render(a, b, t + g) + g;
+		if (g) {		/* (its number, right-aligned; blank on a line's rest) */
+			int k, v = E->lnum[r];
+
+			memset(t, ' ', g);
+			for (k = g - 1; v > 0 && k >= 0; k--, v /= 10)
+				t[k] = '0' + v % 10;
+		}
 		if (s0 != s1 && s0 < b && s1 > a) {
-			*c0 = 1 + col_of(a, s0 > a ? s0 : a);
-			*c1 = s1 >= b && E->starts[r + 1] >= 0 ? EDGE : 1 + col_of(a, s1 < b ? s1 : b);
+			*c0 = g + 1 + col_of(a, s0 > a ? s0 : a);
+			*c1 = s1 >= b && E->starts[r + 1] >= 0 ? EDGE : g + 1 + col_of(a, s1 < b ? s1 : b);
 			if (*c0 > n)
 				*c0 = n;
 			if (*c1 != EDGE && *c1 > n)
@@ -12630,7 +12694,7 @@ static void ne_draw(struct win *w, struct rect r)
 	}
 	/* the rows */
 	for (row = 0; row < E->rows; row++) {
-		char tt[NE_MAXC + 2];
+		char tt[NE_TB];
 		int ry = y + NE_TY + row * FH, n, c0, c1;
 
 		if (ry >= r.y1 || ry + FH <= r.y0)
@@ -12651,7 +12715,7 @@ static void ne_draw(struct win *w, struct rect r)
 	}
 	/* the caret */
 	if (E->caret_on && E->caret_row >= 0) {
-		int cx = x + (1 + E->caret_col) * FW - 1, cy = y + NE_TY + E->caret_row * FH;
+		int cx = x + (GUT + 1 + E->caret_col) * FW - 1, cy = y + NE_TY + E->caret_row * FH;
 
 		fill(cx, cy, cx + 1, cy + FH, INVERT);
 	}
@@ -12684,7 +12748,7 @@ static struct rect row_rect(int r)
 /* the caret's column in row r inverted (on or off), straight if it can be */
 static void caret_xor(int r, int c)
 {
-	int cx = EW->x + (1 + c) * FW - 1, cy = EW->y + NE_TY + r * FH;
+	int cx = EW->x + (GUT + 1 + c) * FW - 1, cy = EW->y + NE_TY + r * FH;
 	struct rect cr = R(cx, cy, cx + 1, cy + FH);
 
 	if (quiet() || EW->tile)
@@ -12765,7 +12829,7 @@ static void ne_refresh(void)
 		moved = oldr != newr || oldc != E->caret_col;
 	}
 	for (r = 0; r < E->rows; r++) {
-		char tt[NE_MAXC + 2];
+		char tt[NE_TB];
 		int n, c0, c1, a = E->starts[r], b = E->starts[r + 1] >= 0 ? E->starts[r + 1] : LEN;
 
 		/* (no selection, then or now: a row wholly before the change, or
@@ -12773,7 +12837,7 @@ static void ne_refresh(void)
 		if (E->shown[r].valid && a >= 0 && SEL0 == SEL1 && E->shown[r].c0 == E->shown[r].c1) {
 			if (b <= E->ref_lo && a == E->shown[r].a && b == E->shown[r].b)
 				continue;
-			if (a >= E->ref_hi && a - E->ref_delta == E->shown[r].a &&
+			if (!ne_lnums && a >= E->ref_hi && a - E->ref_delta == E->shown[r].a &&
 			    b - E->ref_delta == E->shown[r].b) {
 				E->shown[r].a = a;
 				E->shown[r].b = b;
@@ -14263,13 +14327,53 @@ static void then_close(struct win *w, int ok_)
 }
 
 enum { F_NEW, F_OPEN, F_S1, F_SAVE, F_SAVEAS, F_S2, F_CLOSE, F_N };
-enum { E_UNDO, E_REDO, E_S1, E_CUT, E_COPY, E_PASTE, E_CLEAR, E_ALL, E_S2, E_FIND, E_AGAIN, E_N };
+enum { E_UNDO, E_REDO, E_S1, E_CUT, E_COPY, E_PASTE, E_CLEAR, E_ALL, E_S2, E_FIND, E_AGAIN, E_S3,
+       E_LNUMS, E_N };
 static const char *const file_items[F_N] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
 static const char file_keys[F_N] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
 static const char *const edit_items[E_N] = {
-	"Undo", "Redo", "", "Cut", "Copy", "Paste", "Clear", "Select All", "", "Find...", "Find Again"
+	"Undo", "Redo", "", "Cut", "Copy", "Paste", "Clear", "Select All", "", "Find...", "Find Again",
+	"", "Show Line Numbers"
 };
-static const char edit_keys[E_N] = { 'Z', 'Y', 0, 'X', 'C', 'V', 0, 'A', 0, 'F', 'G' };
+static const char edit_keys[E_N] = { 'Z', 'Y', 0, 'X', 'C', 'V', 0, 'A', 0, 'F', 'G', 0, 'L' };
+
+static const struct win_ops ne_ops;
+static void ne_resized(struct win *w);
+
+/* Show Line Numbers: kept on Nugget HD (NugPrefs/NugEdit), where it is */
+#define NE_PREFS	"/hd/NugPrefs/NugEdit"
+static void lnums_load(void)
+{
+	static int done;
+	char b[32];
+	int fd, n;
+
+	if (done)
+		return;
+	done = 1;
+	if ((fd = open(NE_PREFS, O_RDONLY)) < 0)
+		return;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	ne_lnums = strstr(b, "lnums=1") != NULL;
+}
+
+static void lnums_set(int on)
+{
+	int fd, i;
+
+	ne_lnums = on;
+	if ((fd = open(NE_PREFS, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+		(void)!write(fd, on ? "lnums=1\n" : "lnums=0\n", 8);
+		close(fd);
+	}
+	for (i = 0; i < nwins; i++)	/* (every document's rows laid out again) */
+		if (wins[i]->ops == &ne_ops) {
+			ne_resized(wins[i]);
+			win_redraw(wins[i]);
+		}
+}
 
 static void do_cmd(int menu, int item)
 {
@@ -14335,6 +14439,10 @@ static void do_cmd(int menu, int item)
 	case E_AGAIN:
 		find_again();
 		break;
+	case E_LNUMS:
+		lnums_set(!ne_lnums);
+		ne_use(EW);
+		break;
 	}
 	ensure_visible();
 	ne_refresh();
@@ -14378,6 +14486,8 @@ static void ne_mbuild(struct win *w, int t, int *x, int *y)
 		}
 		add_mitem(t ? edit_items[i] : file_items[i], A_NONE, i, en);
 		mitems[menu_n - 1].key = t ? edit_keys[i] : file_keys[i];
+		if (t && i == E_LNUMS)
+			mitems[menu_n - 1].check = ne_lnums;
 	}
 	*x = w->x + ne_title_x(t);
 	*y = w->y + NE_MB - 1;
@@ -14562,7 +14672,7 @@ static void ne_key(struct win *w, const char *s, int n)
 
 static int pos_at_xy(int x, int y)
 {
-	int r = y < NE_TY ? 0 : (y - NE_TY) / FH, c = (x + 1 + FW / 2) / FW - 1;
+	int r = y < NE_TY ? 0 : (y - NE_TY) / FH, c = (x + 1 + FW / 2) / FW - 1 - GUT;
 
 	if (r >= E->rows)
 		r = E->rows - 1;
@@ -14721,14 +14831,18 @@ static void ne_up(struct win *w, int x, int y)
 	E->sb_held = 0;
 }
 
+static void lnums_load(void);
+
 static void ne_geometry(struct win *w)
 {
 	struct ed *e = w->data;
 
+	lnums_load();
+
 	e->tw = w->w - NE_SBW;
-	e->cols = e->tw / FW - 2;
-	if (e->cols > NE_MAXC - 1)
-		e->cols = NE_MAXC - 1;
+	e->cols = e->tw / FW - 2 - GUT;
+	if (e->cols > NE_MAXC - 1 - GUT)
+		e->cols = NE_MAXC - 1 - GUT;
 	if (e->cols < 4)
 		e->cols = 4;
 	e->rows = (w->h - NE_TY - 2) / FH;
