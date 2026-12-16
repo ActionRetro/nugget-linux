@@ -60,10 +60,11 @@ the menu bar, left of the clock, is solid while a connection is up, and a
 click on it opens the Network panel.
 
 `print FILE` prints text, a MacPaint document or a PBM on an ImageWriter on
-the printer port (`print -x` if the printer is set to XON/XOFF). It's on every
-disk but the single floppy, which has no room for it. It prints on AirPrint
-printers too, once the network is up: `print -l` lists them, `print -p NAME
-FILE` prints on one, and `print -a ADDRESS FILE` on one that `-l` can't find.
+the printer port, whether it's set to hardware handshake or XON/XOFF (`print
+-x` is for XON/XOFF on a cable with no handshake line). It's on every disk but
+the single floppy, which has no room for it. It prints on AirPrint printers
+too, once the network is up: `print -l` lists them, `print -p NAME FILE`
+prints on one, and `print -a ADDRESS FILE` on one that `-l` can't find.
 
 ## The desktop
 

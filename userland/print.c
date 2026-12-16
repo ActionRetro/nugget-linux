@@ -18,10 +18,11 @@
  * starts an inch down the sheet: so no margin is added at the top, and text
  * ends half an inch above the bottom. (All this the ImageWriter on a port's.)
  *
- * The port is the printer port unless -d names another. The printer says
- * "wait" with its ready line (the Mac's handshake input: CRTSCTS), its
- * factory setting; -x is for one set to XON/XOFF. It has 2 KB of memory, so
- * one of the two it must be: a port that can't watch the line is refused.
+ * The port is the printer port unless -d names another. The printer, with
+ * its 2 KB of memory, says "wait" with its ready line (the Mac's handshake
+ * input: CRTSCTS), as it's sold, or with XOFF, if its switches are set so:
+ * we heed both, and nobody need know which. A port that can't watch the line
+ * is refused; -x is for one, or a cable without it: XOFF alone, then.
  *
  * One at a time on a port: another waits its turn. Not on the port that's
  * the kernel's console: its messages would land in the page.
@@ -216,7 +217,7 @@ static void take(const char *num)
 		say("print: its turn\n");
 }
 
-static void port(const char *dev, int xon)
+static void port(const char *dev, int noline)
 {
 	struct termios t;
 	char num[16];
@@ -235,17 +236,17 @@ static void port(const char *dev, int xon)
 		die("the port is in use (SLIP?)");
 #endif
 	out = fd;			/* (ours: till now, not ours to flush) */
-	t.c_iflag = xon ? IXON : 0;
+	t.c_iflag = IXON;
 	t.c_oflag = 0;
 	t.c_lflag = 0;
-	t.c_cflag = CS8 | CREAD | CLOCAL | (xon ? 0 : CRTSCTS);
+	t.c_cflag = CS8 | CREAD | CLOCAL | (noline ? 0 : CRTSCTS);
 	t.c_cc[VMIN] = 1, t.c_cc[VTIME] = 0;
 	t.c_cc[VSTART] = 0x11, t.c_cc[VSTOP] = 0x13;
 	cfsetispeed(&t, B9600);
 	cfsetospeed(&t, B9600);
 	if (tcsetattr(out, TCSANOW, &t) < 0 || tcgetattr(out, &t) < 0)
 		die("can't set the port up");
-	if (!xon && !(t.c_cflag & CRTSCTS))
+	if (!noline && !(t.c_cflag & CRTSCTS))
 		die("this port can't tell when the printer is full.\n"
 		    "Set the printer to XON/XOFF, and use print -x");
 }
@@ -636,7 +637,7 @@ int main(int argc, char **argv)
 {
 	const char *dev = "/dev/ttyS1", *file = 0, *where = 0, *who = 0, *base;
 	struct sigaction sa;
-	int i, xon = 0, copies = 1, size[2] = { 0, 0 }, list = 0;
+	int i, noline = 0, copies = 1, size[2] = { 0, 0 }, list = 0;
 	long n;
 
 	while ((i = open("/dev/null", O_RDWR)) >= 0 && i < 3)
@@ -644,7 +645,7 @@ int main(int argc, char **argv)
 	close(i);
 	for (i = 1; i < argc; i++)
 		if (!strcmp(argv[i], "-x"))
-			xon = 1;
+			noline = 1;
 		else if (!strcmp(argv[i], "-l"))
 			list = 1;
 		else if (!strcmp(argv[i], "-d") && i + 1 < argc)
@@ -686,7 +687,7 @@ int main(int argc, char **argv)
 	if (copies > 1 && lseek(in, 0, SEEK_CUR) < 0)
 		die("what's piped in can be printed only once");
 	if (!net) {
-		port(dev, xon);
+		port(dev, noline);
 		sync_();
 		run(i, size, copies);
 		drain();

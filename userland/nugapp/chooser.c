@@ -4,13 +4,11 @@
  *
  * Opened (the triangle menu's "Chooser..."), the Chooser: the kinds of
  * printer at the left. An ImageWriter: at the right, the Mac's port it's
- * plugged into, and how it says it's full, as its switches are set:
- * "Hardware", the ready line, how it's sold; or XON/XOFF. The modem port
- * is shown, dimmed: it's the kernel's console, with a shell on it, so a
- * printer there would print its messages. AirPrint: the printers on the
- * network, as /bin/print finds them (its -l); one it can't find, by its
- * address. A choice holds at once: it's in /tmp/.printer, and on the apps
- * disk (NugPrefs:Printer) for the next start.
+ * plugged into. The modem port is shown, dimmed: it's the kernel's console,
+ * with a shell on it, so a printer there would print its messages.
+ * AirPrint: the printers on the network, as /bin/print finds them (its -l);
+ * one it can't find, by its address. A choice holds at once: it's in
+ * /tmp/.printer, and on the apps disk (NugPrefs:Printer) for the next start.
  *
  * Opened with a page ("FILE NAME": nug_print, or NugEdit in the desktop, by
  * way of the desktop's print_open), the Print window: how many copies, then
@@ -39,7 +37,6 @@
 #define BH	20
 
 static int win, fh;
-static int xon;			/* the ImageWriter's handshake: XON/XOFF, not its ready line */
 static int air;			/* the kind: one on the network */
 static char who[64], at[92];	/* which, and where it was found ("10.0.1.2:631/ipp/print") */
 static char msg[100];
@@ -134,7 +131,6 @@ static int prefs_read(void)
 	n = read(fd, b, sizeof(b) - 1);
 	close(fd);
 	b[n > 0 ? n : 0] = 0;
-	xon = strstr(b, "handshake=xon") != NULL;
 	pref(b, "\nname=", who, sizeof(who));
 	pref(b, "\naddress=", at, sizeof(at));
 	air = !strncmp(b, "printer=airprint\n", 17) && who[0] && at[0];
@@ -161,7 +157,7 @@ static int prefs_save(void)
 	int fd, n, ok;
 
 	strcpy(f, air ? "printer=airprint\n" : "printer=imagewriter\n");
-	strcat(strcat(f, "port=printer\nhandshake="), xon ? "xon\n" : "hardware\n");
+	strcat(f, "port=printer\n");
 	if (who[0]) {			/* (kept, the other kind chosen too) */
 		strcat(strcat(strcat(f, "name="), who), "\n");
 		strcat(strcat(strcat(f, "address="), at), "\n");
@@ -274,7 +270,6 @@ static char *sentence(char *s)
 #define RX	(LX + LW + 16)	/* the right side */
 #define PY	34		/* the ports */
 #define PW	76
-#define HY	102		/* the handshake */
 #define MY	(CH - 12 - 2 * fh)
 #define KY(i)	(LY + 12 + 64 * (i))	/* the kinds */
 #define VIS	5		/* the printers found: so many of them in sight */
@@ -285,10 +280,6 @@ static char *sentence(char *s)
 #define AY	(TY + TH + 5)	/* the address */
 #define AX	(RX + 66)
 
-static const unsigned short ring[11] = { 0x1F00, 0x6080, 0x4040, 0x8020, 0x8020, 0x8020, 0x8020,
-					 0x8020, 0x4040, 0x6080, 0x1F00 };
-static const unsigned short dot[11] = { 0, 0, 0x0E00, 0x1F00, 0x3F80, 0x3F80, 0x3F80, 0x1F00, 0x0E00, 0, 0 };
-
 /* an icon and its name under it, centered in w from x; chosen: inverted */
 static void pick(int x, int y, int w, const unsigned short *icon, const char *name, int chosen)
 {
@@ -298,24 +289,6 @@ static void pick(int x, int y, int w, const unsigned short *icon, const char *na
 	nug_bits(win, ix, y, 32, 32, icon, chosen ? NUG_CLEAR : NUG_OR);
 	nug_fill(win, tx - 3, y + 37, tx + tw + 3, y + 37 + fh, chosen ? NUG_BLACK : NUG_WHITE);
 	text(tx, y + 37, name, chosen ? NUG_TEXT_WHITE : NUG_TEXT_BLACK);
-}
-
-static int hand_x(void) { return RX + str_w("Handshake:") + 12; }
-
-static void draw_hand(void)
-{
-	static const char *const name[2] = { "Hardware", "XON/XOFF" };
-	int i, x = hand_x();
-
-	for (i = 0; i < 2; i++) {
-		int y = HY + i * (fh + 2);
-
-		nug_fill(win, x, y, x + 12, y + 12, NUG_WHITE);
-		nug_bits(win, x, y + 1, 11, 11, ring, NUG_OR);
-		if (i == xon)
-			nug_bits(win, x, y + 1, 11, 11, dot, NUG_OR);
-		text(x + 16, y, name[i], NUG_TEXT_BLACK);
-	}
 }
 
 static struct { char name[64], at[92]; } pr[12];	/* the printers found */
@@ -401,8 +374,6 @@ static void draw_chooser(void)
 	pick(RX, PY, PW, printer_port, "Printer", 1);
 	pick(RX + PW + 16, PY, PW, modem_port, "Modem", 0);
 	nug_fill(win, RX + PW + 16, PY - 2, RX + 2 * PW + 16, PY + 37 + fh, NUG_DIM);
-	text(RX, HY, "Handshake:", NUG_TEXT_BLACK);
-	draw_hand();
 }
 
 static void say(const char *s)
@@ -420,18 +391,6 @@ static int keep(void)
 	say(r > 0 ? "" : r ? "It couldn't be changed: the RAM disk is full." :
 	    "Not kept on the disk: it holds until you restart.");
 	return r >= 0;
-}
-
-static void set_hand(int x)
-{
-	if (x == xon)
-		return;
-	xon = x;
-	draw_hand();
-	if (!keep()) {
-		xon = !x;
-		draw_hand();
-	}
 }
 
 /* a printer of the list's chosen (in sight) */
@@ -620,15 +579,10 @@ static void chooser_click(int x, int y)
 		air_click(x, y);
 		return;
 	}
-	if (in(x, y, RX + PW + 16, PY, PW, 37 + fh)) {
+	if (in(x, y, RX + PW + 16, PY, PW, 37 + fh))
 		say("Nugget uses the modem port itself.");
-		return;
-	}
-	if (msg[0])
+	else if (msg[0])
 		say("");
-	for (i = 0; i < 2; i++)
-		if (in(x, y, hand_x(), HY + i * (fh + 2), 16 + 76, fh + 2))
-			set_hand(i);
 }
 
 /* ---- the Print window ---- */
@@ -754,8 +708,7 @@ static void start(void)
 		a[n++] = at;
 		a[n++] = "-p";		/* (looked for, if it isn't there any more) */
 		a[n++] = who;
-	} else if (xon)
-		a[n++] = "-x";
+	}
 	a[n++] = "-";
 	a[n] = NULL;
 	canceled = 0;
