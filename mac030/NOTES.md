@@ -153,3 +153,47 @@ The user's SE/30 (BMOW ROM, 128 MB) reached the BusyBox shell. What it took:
 - **GB Emu sound:** `userland/nugapp/gbapu.c` (GB_APU, SE/30 only, included by gbcore.c): the DMG's four channels, length, envelope, sweep, the 512 Hz frame sequencer, made up to each sound write's clock and at the frame's end, at 11,128 Hz given twice to /dev/pcm, paced by the clock (a lead of 1/20 s when dry, 1/4 s at most ahead). The JIT sends sound writes to C while `japu` (offset 330) is set. Machine > Sound (saved as "sound"); the music's code runs whenever it's on.
 - **nugsound:** a FIFO that asks for nothing for 100 ms while samples wait is set up again (the ASC left in another mode: /dev/pcm had stayed full, EAGAIN, silence).
 - **DOOM 1.1 shareware:** `doom/se30/oldwad.py` (run by build-doom-030.sh): STMBARL/STMBARR for STBAR, no STTMINUS/WIMINUS, missing music skipped, the old demo format (and no "is turbo!"). The image carries Freedoom only when there's no other WAD. Zone: a quarter of RAM, 4-48 MB.
+
+## The SE/30 in Snow (2026-12-16)
+
+Snow 1.6 runs the normal image (`out/HD00_512.hda`, the disk at SCSI ID 0)
+with its own SE/30 ROM (97221136, plus the video ROM `se30vrom.uk6`) and
+its default settings. Three kernel changes made that work. On real hardware
+each takes a path that is never reached.
+
+- **No IDENTIFY.** Snow's 5380 targets ignore ATN and go straight to the
+  command phase: no MESSAGE OUT, as the Mac ROM never sends a message.
+  Linux's driver (`drivers/scsi/NCR5380.c`) insisted on sending IDENTIFY,
+  so every ID looked empty and the kernel waited for `/dev/sda4` forever.
+  Now, if the phase after selection isn't MESSAGE OUT, it drops ATN and
+  goes on without IDENTIFY, LUN 0 only. That's allowed for SCSI-1 targets.
+- **Pseudo-DMA without the erratum fixup.** On reads, the driver moves one
+  byte fewer than asked, then waits for the 5380 to latch the last byte and
+  drop REQ. Snow never latches it, which showed as `PDMA fixup: !REQ
+  timeout`, and Linux then fell back to slow polled I/O for good. Now that
+  timeout turns `FLAG_DMA_FIXUP` off for the host (`fixup_dropped`), so
+  whole transfers go by pseudo-DMA.
+- **Snow's absolute mouse** (`arch/m68k/mac/nugsnow.c`). In its default
+  mouse mode, Snow moves no ADB mouse (clicks still come by ADB). Instead it
+  writes the host pointer's place into Mac OS's MTemp (0x828) and RawMouse
+  (0x82C), through the CPU's tables, and only once RawMouse reads (15, 15),
+  which the ROM sets as it boots.
+  - The kernel leaves page 0 unmapped, to catch null pointers.
+  - So once a disk answers INQUIRY with vendor `SNOW`, the driver maps
+    page 0 for the kernel (SRP: supervisor mode, where the CPU idles) and
+    writes (15, 15).
+  - It then turns each change of MTemp into a relative move on a mouse of
+    its own (`/dev/input/mice`): first far to the top left, then the place
+    itself, so the desktop's pointer sits where Snow's is.
+
+Keys always reached the kernel. Command-Q with no app open just does
+nothing, which looked like a dead keyboard.
+
+Testing in Snow:
+- Swap `quiet loglevel=1` for `ignore_loglevel ` (same length) in
+  `out/nugget-mac030.dsk` to see the boot messages.
+- A line in `/etc/init.d/rcS` can log `/proc/interrupts` and raw
+  `/dev/input/event*` to /root, read back with debugfs after Snow stops.
+- Snow's TCP serial bridge (`--serial-bridge-a tcp:N`) streams NUL bytes
+  into the modem port's shell, so it's no use for commands. Use macOS's
+  `nc` with `-d` to read the port.

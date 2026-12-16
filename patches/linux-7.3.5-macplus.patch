@@ -14161,16 +14161,17 @@ index 000000000..1a86053ca
 +}
 +EXPORT_SYMBOL(__muldi3);
 diff --git a/arch/m68k/mac/Makefile b/arch/m68k/mac/Makefile
-index aa0eae562..43c026f14 100644
+index aa0eae562..2d6c4ac75 100644
 --- a/arch/m68k/mac/Makefile
 +++ b/arch/m68k/mac/Makefile
-@@ -5,3 +5,6 @@
+@@ -5,3 +5,7 @@
  
  obj-y		:= config.o macints.o iop.o via.o oss.o psc.o \
  			baboon.o macboing.o misc.o
 +obj-$(CONFIG_MAC_NUGSOUND)	+= nugsound.o
 +obj-$(CONFIG_MAC_NUGFLOPPY)	+= nugfloppy.o nugiwm.o
 +obj-$(CONFIG_MAC_NUGDAYNA)	+= nugdayna.o
++obj-$(CONFIG_SCSI)	+= nugsnow.o
 diff --git a/arch/m68k/mac/nugdayna.c b/arch/m68k/mac/nugdayna.c
 new file mode 100644
 index 000000000..0bcb3866f
@@ -14554,6 +14555,166 @@ index 000000000..9303ba938
 +#define IWM		0x50F16000
 +#define IWM_GAP		1	/* (a pause after each byte read: see GETB) */
 +#include "../68000/macplus/iwm.S"
+diff --git a/arch/m68k/mac/nugsnow.c b/arch/m68k/mac/nugsnow.c
+new file mode 100644
+index 000000000..75015d6ff
+--- /dev/null
++++ b/arch/m68k/mac/nugsnow.c
+@@ -0,0 +1,154 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nugget Linux: the Snow emulator's mouse in its default mode, "Absolute
++ * (memory patching)" -- Snow doesn't move its ADB mouse then (its clicks
++ * still come by ADB), it writes the host pointer's place where Mac OS keeps
++ * the mouse's: MTemp (0x828: v, h, 16 bits each, the screen's pixels) and
++ * RawMouse (0x82C), and sets CrsrNew (0x8CE). It starts only once the ROM
++ * has set RawMouse to (15, 15), as Mac OS boots -- Linux never would, so
++ * that's set here.
++ *
++ * The kernel's page 0 is left unmapped (a null pointer's fault), and Snow
++ * reads and writes these through the CPU's tables -- in supervisor mode,
++ * the kernel's: so on Snow alone (its disks say "SNOW" to INQUIRY, looked
++ * for as the SCSI bus is scanned) page 0 is mapped for the kernel, then
++ * (15, 15) written. A real Mac's is never mapped nor touched.
++ *
++ * Each change of MTemp is a move of the difference, as a mouse of its own
++ * (/dev/input/mice: the desktop adds the moves to its pointer). The first,
++ * a move far up and left (the desktop stops the pointer at the screen's
++ * edges), then the place itself: the pointer where Snow's is.
++ */
++#include <linux/init.h>
++#include <linux/input.h>
++#include <linux/timer.h>
++#include <linux/jiffies.h>
++#include <linux/workqueue.h>
++#include <linux/pgtable.h>
++#include <scsi/scsi_device.h>
++#include <scsi/scsi_host.h>
++#include <asm/setup.h>
++#include <asm/tlbflush.h>
++
++#define MTEMP		0x828		/* v, h */
++#define RAWMOUSE	0x82C		/* v, h */
++#define POLL		(HZ / 50 ? HZ / 50 : 1)
++#define SETTLE		10		/* polls between the move to the corner and the first place */
++#define LOOK		60		/* seconds to look for Snow's disk */
++
++static struct input_dev *snow_dev;
++static struct timer_list snow_timer;
++static u32 snow_was;			/* MTemp as last seen */
++static int snow_v, snow_h;		/* the place last sent */
++static int snow_state;			/* 0: not seen moving; n > 0: settling; -1: following */
++
++static void snow_poll(struct timer_list *t)
++{
++	u32 now = *(volatile u32 *)MTEMP;
++
++	if (now != snow_was) {
++		int v = (s16)(now >> 16), h = (s16)now;
++
++		snow_was = now;
++		if (snow_state == 0) {
++			input_report_rel(snow_dev, REL_X, -4096);
++			input_report_rel(snow_dev, REL_Y, -4096);
++			input_sync(snow_dev);
++			snow_v = snow_h = 0;
++			snow_state = SETTLE;
++		} else if (snow_state < 0) {
++			input_report_rel(snow_dev, REL_X, h - snow_h);
++			input_report_rel(snow_dev, REL_Y, v - snow_v);
++			input_sync(snow_dev);
++			snow_v = v, snow_h = h;
++		}
++	}
++	if (snow_state > 0 && --snow_state == 0) {
++		int v = (s16)(snow_was >> 16), h = (s16)snow_was;
++
++		input_report_rel(snow_dev, REL_X, h);
++		input_report_rel(snow_dev, REL_Y, v);
++		input_sync(snow_dev);
++		snow_v = v, snow_h = h;
++		snow_state = -1;
++	}
++	mod_timer(&snow_timer, jiffies + POLL);
++}
++
++/* a disk of Snow's on the first SCSI bus? */
++static bool snow_seen(void)
++{
++	struct Scsi_Host *sh = scsi_host_lookup(0);
++	struct scsi_device *sd;
++	bool snow = false;
++
++	if (!sh)
++		return false;
++	shost_for_each_device(sd, sh)
++		if (sd->vendor && !strncmp(sd->vendor, "SNOW", 4))
++			snow = true;
++	scsi_host_put(sh);
++	return snow;
++}
++
++/* page 0 for the kernel, as the rest of its memory (paging_init's zero map
++ * left it out) */
++static bool snow_map0(void)
++{
++	pgd_t *pgd = pgd_offset_k(0);
++	p4d_t *p4d = p4d_offset(pgd, 0);
++	pud_t *pud = pud_offset(p4d, 0);
++	pmd_t *pmd = pmd_offset(pud, 0);
++	pte_t *pte;
++
++	if (pmd_none(*pmd))
++		return false;
++	pte = pte_offset_kernel(pmd, 0);
++	set_pte(pte, pfn_pte(0, PAGE_KERNEL));
++	flush_tlb_kernel_page(0);
++	return true;
++}
++
++static struct delayed_work snow_look;
++static int snow_looks;
++
++static void snow_start(struct work_struct *w)
++{
++	if (!snow_seen()) {
++		if (++snow_looks < LOOK)
++			schedule_delayed_work(&snow_look, HZ);
++		return;
++	}
++	if (!snow_map0())
++		return;
++	snow_dev = input_allocate_device();
++	if (!snow_dev)
++		return;
++	snow_dev->name = "Snow absolute mouse";
++	snow_dev->phys = "nugsnow/input0";
++	snow_dev->id.bustype = BUS_HOST;
++	input_set_capability(snow_dev, EV_REL, REL_X);
++	input_set_capability(snow_dev, EV_REL, REL_Y);
++	input_set_capability(snow_dev, EV_KEY, BTN_LEFT);	/* (as a mouse: mousedev's) */
++	if (input_register_device(snow_dev)) {
++		input_free_device(snow_dev);
++		snow_dev = NULL;
++		return;
++	}
++	*(volatile u16 *)RAWMOUSE = 15;		/* (Snow's sign the ROM's done) */
++	*(volatile u16 *)(RAWMOUSE + 2) = 15;
++	snow_was = *(volatile u32 *)MTEMP;
++	pr_info("nugsnow: Snow's absolute mouse followed\n");
++	timer_setup(&snow_timer, snow_poll, 0);
++	mod_timer(&snow_timer, jiffies + POLL);
++}
++
++static int __init snow_init(void)
++{
++	if (!MACH_IS_MAC)
++		return 0;
++	INIT_DELAYED_WORK(&snow_look, snow_start);
++	schedule_delayed_work(&snow_look, HZ);
++	return 0;
++}
++late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
 index 000000000..96348e3d8
@@ -16266,6 +16427,92 @@ index 000000000..ad98f9e48
 +device_initcall(nextenet_init);
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
+diff --git a/drivers/scsi/NCR5380.c b/drivers/scsi/NCR5380.c
+index 006dcf981..1278e8bc6 100644
+--- a/drivers/scsi/NCR5380.c
++++ b/drivers/scsi/NCR5380.c
+@@ -1189,6 +1189,25 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+ 		return false;
+ 	}
+ 
++	/*
++	 * (Nugget Linux: a SCSI-1 target may ignore ATN and go on to its
++	 * command phase -- as Snow's emulated drives do, the Mac's ROM never
++	 * sending a message. Then no IDENTIFY: the command as it is, to LUN 0,
++	 * without disconnecting.)
++	 */
++	if ((NCR5380_read(STATUS_REG) & PHASE_MASK) != PHASE_MSGOUT) {
++		NCR5380_write(INITIATOR_COMMAND_REG, ICR_BASE);
++		if (cmd->device->lun) {
++			cmd->result = DID_BAD_TARGET << 16;
++			complete_cmd(instance, cmd);
++			ret = false;
++			goto out;
++		}
++		dsprintk(NDEBUG_SELECTION, instance, "target %d selected, no MESSAGE OUT phase.\n",
++			 scmd_id(cmd));
++		goto nexus;
++	}
++
+ 	dsprintk(NDEBUG_SELECTION, instance, "target %d selected, going into MESSAGE OUT phase.\n",
+ 	         scmd_id(cmd));
+ 	tmp[0] = IDENTIFY(can_disconnect, cmd->device->lun);
+@@ -1206,6 +1225,7 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+ 		goto out;
+ 	}
+ 
++nexus:
+ 	dsprintk(NDEBUG_SELECTION, instance, "nexus established.\n");
+ 
+ 	hostdata->connected = cmd;
+@@ -1629,6 +1649,16 @@ static int NCR5380_transfer_dma(struct Scsi_Host *instance,
+ 					result = -1;
+ 					scmd_printk(KERN_ERR, hostdata->connected,
+ 						    "PDMA fixup: !REQ timeout\n");
++					/*
++					 * (Nugget Linux: a 5380 without the erratum --
++					 * Snow's, its last byte never latched, REQ kept
++					 * up: the whole transfer by pseudo-DMA from now
++					 * on, the workaround off, not polled I/O)
++					 */
++					if (hostdata->flags & FLAG_DMA_FIXUP) {
++						hostdata->flags &= ~FLAG_DMA_FIXUP;
++						hostdata->fixup_dropped = true;
++					}
+ 				}
+ 			}
+ 		} else if (NCR5380_read(BUS_AND_STATUS_REG) & BASR_PHASE_MATCH) {
+@@ -1767,9 +1797,15 @@ static void NCR5380_information_transfer(struct Scsi_Host *instance)
+ 						 * accesses to this device will use the
+ 						 * polled-IO.
+ 						 */
+-						scmd_printk(KERN_INFO, cmd,
+-							"switching to slow handshake\n");
+-						cmd->device->borken = 1;
++						if (hostdata->fixup_dropped) {
++							hostdata->fixup_dropped = false;
++							scmd_printk(KERN_INFO, cmd,
++								"pseudo-DMA without its fixup\n");
++						} else {
++							scmd_printk(KERN_INFO, cmd,
++								"switching to slow handshake\n");
++							cmd->device->borken = 1;
++						}
+ 						do_reset(instance);
+ 						bus_reset_cleanup(instance);
+ 					}
+diff --git a/drivers/scsi/NCR5380.h b/drivers/scsi/NCR5380.h
+index d402d4bff..1c0c66a98 100644
+--- a/drivers/scsi/NCR5380.h
++++ b/drivers/scsi/NCR5380.h
+@@ -211,6 +211,7 @@ struct NCR5380_hostdata {
+ 	int flags;				/* Board-specific quirks */
+ 	int dma_len;				/* Requested length of DMA */
+ 	int read_overruns;	/* Transfer size reduction for DMA erratum */
++	bool fixup_dropped;	/* (Nugget Linux: FLAG_DMA_FIXUP just dropped) */
+ 	unsigned long io_port;			/* Device IO port */
+ 	unsigned long base;			/* Device base address */
+ 	struct list_head unissued;		/* Waiting to be issued */
 diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
 index a86bd839d..cfe2ca5f7 100644
 --- a/drivers/scsi/mac_scsi.c
