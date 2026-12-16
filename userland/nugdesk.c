@@ -2726,7 +2726,9 @@ static int drag_hl(void);
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
-       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM };
+       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FORCEQUIT };
+static const char *force_quit_name(void);	/* (the app in front's, or NULL) */
+static void force_quit(void);
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -3032,6 +3034,7 @@ static void build_menu_desk(int which)
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
+		add_mitem("Force Quit...", A_FORCEQUIT, 0, force_quit_name() != NULL);
 		add_mitem("", A_NONE, 0, 0);
 #ifdef FINDER
 		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
@@ -18134,6 +18137,7 @@ struct appc {
 	int reaped, st;			/* (reaped before its pipes said it went) */
 	char name[24];			/* (for telling how it ended) */
 	int opened;			/* it opened a window */
+	int forced;			/* (Force Quit's: its end not told) */
 	int in, out;			/* its messages; ours to it */
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
@@ -19773,6 +19777,9 @@ static void app_ended(struct appc *c, int st)
 	const char *why = NULL;
 	char m[120];
 
+	if (c->forced)			/* (Force Quit's: as asked -- nothing to tell) */
+		st = 0;
+	c->forced = 0;
 	if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
 		/* (killed before it had a window: its start, out of memory --
 		 * an exec past its point of no return that found no room) */
@@ -20587,6 +20594,7 @@ static int app_launch(const char *path, const char *run)
 	c->in = from[0];
 	c->n = 0;
 	c->opened = 0;
+	c->forced = 0;
 	c->reaped = 0;
 	{
 		const char *b = strrchr(path, '/');
@@ -20623,6 +20631,61 @@ static int app_launch(const char *path, const char *run)
 	memcpy(hello + CH_COUNT, desk_pat, 8);	/* (and the desktop's pattern) */
 	app_send(c, NE_HELLO, 0, f, 8, hello, CH_COUNT + 8);
 	return 0;
+}
+
+/*
+ * Force Quit (the triangle menu's): the app whose window's in front --
+ * one busy, its window not answering, its close box unheard (Dillo, a
+ * handshake's arithmetic: seconds at a time) -- killed, once asked. Its
+ * windows go as when any app ends (its pipe closed). Not one that never
+ * opened a window: there's none in front to pick it by.
+ */
+static struct appc *force_quit_app(void)
+{
+	int i;
+
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->ops == &aw_ops) {
+			struct appc *c = ((struct awin *)wins[i]->data)->c;
+
+			return c && c->pid > 0 ? c : NULL;
+		}
+	return NULL;
+}
+
+static const char *force_quit_name(void)
+{
+	struct appc *c = force_quit_app();
+
+	return c ? c->name : NULL;
+}
+
+static pid_t force_quit_pid;
+
+static void force_quit_ok(int yes)
+{
+	int i;
+
+	if (yes && force_quit_pid > 0) {
+		for (i = 0; i < NAPPC; i++)
+			if (appcs[i].pid == force_quit_pid)
+				appcs[i].forced = 1;
+		kill(force_quit_pid, SIGKILL);
+	}
+	force_quit_pid = 0;
+}
+
+static void force_quit(void)
+{
+	struct appc *c = force_quit_app();
+	char m[96];
+
+	if (!c)
+		return;
+	force_quit_pid = c->pid;
+	m[0] = 0;
+	cat(m, sizeof(m), "Force \"", c->name, "\" to quit?\nAnything not saved in it is lost.", (char *)0);
+	alert(m, "Cancel", "Force Quit", force_quit_ok);
 }
 
 /* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
@@ -21508,6 +21571,9 @@ static void do_mitem(int i)
 		break;
 	case A_SETTINGS:
 		settings_open();
+		break;
+	case A_FORCEQUIT:
+		force_quit();
 		break;
 	case A_RESTART:
 		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);

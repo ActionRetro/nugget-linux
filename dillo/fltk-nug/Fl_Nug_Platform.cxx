@@ -28,6 +28,8 @@
 #include "Fl_Screen_Driver.H"
 #include "Fl_System_Driver.H"
 #include "drivers/Unix/Fl_Unix_System_Driver.H"
+#include "Fl_Sys_Menu_Bar_Driver.H"
+#include <FL/Fl_Sys_Menu_Bar.H>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -70,6 +72,10 @@ __attribute__((constructor)) static void dog_init() {
 }
 
 extern Fl_Window *fl_xfocus, *fl_xmousewin;   // (Fl.cxx's: the windows with the keys, the pointer)
+
+// (an app's own About box, its text: nugfltk_about(), if the app has one --
+// the application menu's "About NAME...", nug_about's; else the SDK's own)
+extern "C" const char *nugfltk_about(void) __attribute__((weak));
 
 Window fl_window;                       // (each platform's own: the window drawn in)
 NugWin *nug_wins;
@@ -127,7 +133,9 @@ void nug_push(NugWin *n) {
   b->dx0 = b->dx1 = 0;
 }
 
+static void nug_menus_send();
 void nug_push_all() {
+  nug_menus_send();
   // what's laid over a host's changes: laid on it again
   for (NugWin *n = nug_wins; n; n = n->next) {
     if (n->win >= 0 || !n->host || !n->fl->visible()) continue;
@@ -414,6 +422,7 @@ void Fl_Nug_Screen_Driver::open_display_platform() {
     return;
   }
   nug_up = 1;
+  if (nugfltk_about) nug_about(nugfltk_about());
   nug_item_enable(NUG_MCUT, 1);
   nug_item_enable(NUG_MCOPY, 1);
   nug_item_enable(NUG_MPASTE, 1);
@@ -618,6 +627,8 @@ static void menu_keys(NugWin *top, char k) {    // (Edit's items: as their Comma
   key(top, k, t, 1, FL_CTRL);
 }
 
+static int nug_menu_pick(int id, NugWin *w);   // (the menu bar's: below)
+
 void Fl_Nug_Screen_Driver::events() {
   struct nug_event e;
   for (;;) {
@@ -660,6 +671,8 @@ void Fl_Nug_Screen_Driver::events() {
       case NUG_MCOPY: menu_keys(w, 'c'); break;
       case NUG_MPASTE: menu_keys(w, 'v'); break;
       case NUG_MSELALL: menu_keys(w, 'a'); break;
+      default:
+        nug_menu_pick(e.x, w);
       }
       break;
     }
@@ -717,9 +730,105 @@ void Fl_Nug_Copy_Surface_Driver::set_current() {
   ((Fl_Nug_Graphics_Driver *)driver())->target(bm_);
 }
 
+// ---- the menu bar: an app's Fl_Sys_Menu_Bar as the desktop's menus ----
+//
+// FLTK's system menu bar (macOS's own menu bar) as the desktop's: each of
+// the bar's menus one of the desktop's (nug_menu; "File" and "Edit" into
+// its own: above Close, below Paste), each item an item (nug_item: its
+// Command-key a Control- or Command-letter shortcut of its; a divider after
+// it as "-"; dimmed if inactive; checked if a checked toggle) -- chosen, the
+// item picked (Fl_Menu_::picked: its callback; a toggle flipped) in the
+// window it was chosen in. Made once, as the app's menu first goes to the
+// desktop (Dillo's: fixed); after, only the items' checks and dimming kept
+// up. Its widget isn't shown.
+
+#define NUGM_BASE	0x100		// (our items' ids: the SDK's from 1 to 0x7fef)
+#define NUGM_MAX	64
+
+class Fl_Nug_Sys_Menu_Bar_Driver : public Fl_Sys_Menu_Bar_Driver {
+public:
+  const Fl_Menu_Item *items[NUGM_MAX];
+  int nitems, made, dirty;
+  Fl_Nug_Sys_Menu_Bar_Driver() : nitems(0), made(0), dirty(0) {}
+  void update() FL_OVERRIDE { dirty = 1; }
+  void draw() FL_OVERRIDE {}
+  int add(const char *l, int sc, Fl_Callback *cb, void *d, int f) FL_OVERRIDE {
+    int r = bar->Fl_Menu_Bar::add(l, sc, cb, d, f); update(); return r; }
+  int add(const char *str) FL_OVERRIDE { int r = bar->Fl_Menu_Bar::add(str); update(); return r; }
+  int insert(int i, const char *l, int sc, Fl_Callback *cb, void *d, int f) FL_OVERRIDE {
+    int r = bar->Fl_Menu_Bar::insert(i, l, sc, cb, d, f); update(); return r; }
+  void menu(const Fl_Menu_Item *m) FL_OVERRIDE { bar->Fl_Menu_Bar::menu(m); update(); }
+  void shortcut(int i, int sc) FL_OVERRIDE { bar->Fl_Menu_Bar::shortcut(i, sc); update(); }
+  void setonly(Fl_Menu_Item *it) FL_OVERRIDE { bar->Fl_Menu_Bar::setonly(it); update(); }
+  void clear() FL_OVERRIDE { bar->Fl_Menu_Bar::clear(); update(); }
+  int clear_submenu(int i) FL_OVERRIDE { int r = bar->Fl_Menu_Bar::clear_submenu(i); update(); return r; }
+  void remove(int i) FL_OVERRIDE { bar->Fl_Menu_Bar::remove(i); update(); }
+  void replace(int i, const char *n) FL_OVERRIDE { bar->Fl_Menu_Bar::replace(i, n); update(); }
+  void mode(int i, int fl) FL_OVERRIDE { bar->Fl_Menu_Bar::mode(i, fl); update(); }
+  void send();                          // (to the desktop: nug_push_all's)
+  int pick(int id, NugWin *w);          // (NUG_MENU's: 1 if one of ours)
+};
+
+static Fl_Nug_Sys_Menu_Bar_Driver *nug_menubar;
+
+static char key_of(int sc)              // (a Command-key: a letter's)
+{
+  int k = sc & 0xffff;
+  if (!(sc & (FL_CTRL | FL_META)) || k < 'a' || k > 'z') return 0;
+  return (char)(k - 32);
+}
+
+void Fl_Nug_Sys_Menu_Bar_Driver::send()
+{
+  if (!dirty || !bar || !nug_up || nodesk) return;
+  dirty = 0;
+  const Fl_Menu_Item *t = bar->menu();
+  if (!made) {
+    made = 1;
+    for (; t && t->label(); t = t->next()) {
+      if (!t->submenu()) continue;
+      const Fl_Menu_Item *c = (t->flags & FL_SUBMENU_POINTER) ? (const Fl_Menu_Item *)t->user_data() : t + 1;
+      int num = !strcmp(t->label(), "File") ? NUG_FILE : !strcmp(t->label(), "Edit") ? NUG_EDIT :
+                nug_menu(t->label());
+      for (; c && c->label(); c = c->next()) {
+        if (c->submenu() || nitems == NUGM_MAX) continue;
+        int id = NUGM_BASE + nitems;
+        items[nitems++] = c;
+        nug_item(num, c->label(), id, key_of(c->shortcut()));
+        if (c->flags & FL_MENU_DIVIDER) nug_item(num, "-", 0, 0);
+      }
+    }
+  }
+  for (int i = 0; i < nitems; i++) {    // (their dimming, their checks)
+    const Fl_Menu_Item *c = items[i];
+    nug_item_enable(NUGM_BASE + i, c->active());
+    if (c->checkbox()) nug_item_check(NUGM_BASE + i, c->value() != 0);
+  }
+}
+
+int Fl_Nug_Sys_Menu_Bar_Driver::pick(int id, NugWin *w)
+{
+  if (id < NUGM_BASE || id >= NUGM_BASE + nitems || !bar) return 0;
+  if (w && fl_xfocus != w->fl) Fl::handle(FL_FOCUS, w->fl);   // (the window it's for)
+  bar->picked(items[id - NUGM_BASE]);
+  update();
+  return 1;
+}
+
+class Fl_Nug_System_Driver : public Fl_Unix_System_Driver {
+public:
+  Fl_Sys_Menu_Bar_Driver *sys_menu_bar_driver() FL_OVERRIDE {
+    if (!nug_menubar) nug_menubar = new Fl_Nug_Sys_Menu_Bar_Driver;
+    return nug_menubar;
+  }
+};
+
+static void nug_menus_send() { if (nug_menubar) nug_menubar->send(); }
+static int nug_menu_pick(int id, NugWin *w) { return nug_menubar ? nug_menubar->pick(id, w) : 0; }
+
 // ---- the platform: its drivers ----
 
-Fl_System_Driver *Fl_System_Driver::newSystemDriver() { return new Fl_Unix_System_Driver(); }
+Fl_System_Driver *Fl_System_Driver::newSystemDriver() { return new Fl_Nug_System_Driver(); }
 Fl_Graphics_Driver *Fl_Graphics_Driver::newMainGraphicsDriver() { return new Fl_Nug_Graphics_Driver(); }
 Fl_Copy_Surface_Driver *Fl_Copy_Surface_Driver::newCopySurfaceDriver(int w, int h) {
   return new Fl_Nug_Copy_Surface_Driver(w, h);

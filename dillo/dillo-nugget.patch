@@ -464,6 +464,138 @@ diff -ru a/src/IO/tls_mbedtls.h b/src/IO/tls_mbedtls.h
  void a_Tls_mbedtls_connect(int fd, const DilloUrl *url);
  void *a_Tls_mbedtls_connection(int fd);
  void a_Tls_mbedtls_freeall(void);
+diff -ru a/src/dillo.cc b/src/dillo.cc
+--- a/src/dillo.cc	2026-12-15 20:47:18
++++ b/src/dillo.cc	2026-12-15 23:59:51
+@@ -67,6 +67,120 @@
+ #include "dw/fltkcore.hh"
+ #include "dw/widget.hh"
+ #include "dw/textblock.hh"
++#include <FL/Fl_Sys_Menu_Bar.H>
++#include "ui.hh"
++#include "nav.h"
++
++/*
++ * (Nugget Linux) Dillo's commands in the desktop's menu bar: an FLTK system
++ * menu bar (Fl_Sys_Menu_Bar), which FLTK's Nug platform makes the
++ * desktop's menus ("File" and "Edit" into its own) -- each for the window
++ * it's chosen in, their Command-keys Dillo's own Control-keys
++ */
++enum { NM_NEW_WINDOW = 1, NM_NEW_TAB, NM_LOCATION, NM_OPEN_FILE, NM_SAVE, NM_FIND,
++       NM_BACK, NM_FORWARD, NM_HOME, NM_RELOAD, NM_STOP, NM_SEARCH,
++       NM_SOURCE, NM_ZOOM_IN, NM_ZOOM_OUT, NM_ZOOM_RESET, NM_PANELS,
++       NM_BOOKMARKS, NM_ADD_BOOKMARK };
++
++static void Nug_menu_cb(Fl_Widget *, void *d)
++{
++   BrowserWindow *bw = Fl::focus() ? a_UIcmd_get_bw_by_widget(Fl::focus()) : NULL;
++   const DilloUrl *url;
++
++   if (!bw)
++      bw = a_UIcmd_get_first_active_bw();
++   if (!bw)
++      return;
++   UI *ui = (UI *)bw->ui;
++   switch ((int)(long)d) {
++   case NM_NEW_WINDOW: a_UIcmd_open_url_nw(bw, NULL); break;
++   case NM_NEW_TAB: a_UIcmd_open_url_nt(bw, NULL, 1); break;
++   case NM_LOCATION: ui->focus_location(); break;
++   case NM_OPEN_FILE: a_UIcmd_open_file(bw); break;
++   case NM_SAVE: a_UIcmd_save(bw); break;
++   case NM_FIND: ui->findbar_toggle(1); break;
++   case NM_BACK: a_UIcmd_back(bw); break;
++   case NM_FORWARD: a_UIcmd_forw(bw); break;
++   case NM_HOME: a_UIcmd_home(bw, 0); break;
++   case NM_RELOAD: a_UIcmd_reload(bw); break;
++   case NM_STOP: a_UIcmd_stop(bw); break;
++   case NM_SEARCH: a_UIcmd_search_dialog(bw); break;
++   case NM_SOURCE:
++      if ((url = a_History_get_url(NAV_TOP_UIDX(bw))))
++         a_UIcmd_view_page_source(bw, url);
++      break;
++   case NM_ZOOM_IN: a_UIcmd_zoom_in(bw); break;
++   case NM_ZOOM_OUT: a_UIcmd_zoom_out(bw); break;
++   case NM_ZOOM_RESET: a_UIcmd_zoom_reset(bw); break;
++   case NM_PANELS: ui->panels_toggle(); break;
++   case NM_BOOKMARKS: a_UIcmd_book(bw, 0); break;
++   case NM_ADD_BOOKMARK:
++      if ((url = a_History_get_url(NAV_TOP_UIDX(bw))))
++         a_UIcmd_add_bookmark(bw, url);
++      break;
++   }
++}
++
++static void Nug_menus_make(void)
++{
++   static const struct { const char *label; int key, cmd, divider; } m[] = {
++      { "File/New Window", FL_CTRL + 'n', NM_NEW_WINDOW, 0 },
++      { "File/New Tab", FL_CTRL + 't', NM_NEW_TAB, 0 },
++      { "File/Open Location...", FL_CTRL + 'l', NM_LOCATION, 0 },
++      { "File/Open File...", FL_CTRL + 'o', NM_OPEN_FILE, 0 },
++      { "File/Save Page...", 0, NM_SAVE, 1 },
++      { "Edit/Find...", FL_CTRL + 'f', NM_FIND, 0 },
++      { "Go/Back", 0, NM_BACK, 0 },
++      { "Go/Forward", 0, NM_FORWARD, 0 },
++      { "Go/Home", FL_CTRL + 'h', NM_HOME, 1 },
++      { "Go/Reload", FL_CTRL + 'r', NM_RELOAD, 0 },
++      { "Go/Stop", 0, NM_STOP, 1 },
++      { "Go/Search the Web...", FL_CTRL + 's', NM_SEARCH, 0 },
++      { "View/Page Source", FL_CTRL + 'u', NM_SOURCE, 1 },
++      { "View/Larger Text", 0, NM_ZOOM_IN, 0 },
++      { "View/Smaller Text", 0, NM_ZOOM_OUT, 0 },
++      { "View/Normal Size", 0, NM_ZOOM_RESET, 1 },
++      { "View/Hide Toolbar", 0, NM_PANELS, 0 },
++      { "Bookmarks/Show Bookmarks", FL_CTRL + 'b', NM_BOOKMARKS, 0 },
++      { "Bookmarks/Add Bookmark", 0, NM_ADD_BOOKMARK, 0 },
++   };
++   Fl_Group *cur = Fl_Group::current();
++   Fl_Group::current(NULL);
++   Fl_Sys_Menu_Bar *bar = new Fl_Sys_Menu_Bar(0, 0, 0, 0);
++   Fl_Group::current(cur);
++   for (unsigned i = 0; i < sizeof m / sizeof m[0]; i++)
++      bar->add(m[i].label, m[i].key, Nug_menu_cb, (void *)(long)m[i].cmd,
++               m[i].divider ? FL_MENU_DIVIDER : 0);
++}
++
++/*
++ * (Nugget Linux) The desktop's About box, "About Dillo..." in its
++ * application menu: FLTK's Nug platform asks for its text as it starts
++ * (its first line the box's heading)
++ */
++extern "C" const char *nugfltk_about(void)
++{
++   static char t[600];
++   char tls[64];
++
++   snprintf(t, sizeof t,
++            "Dillo %s\n"
++            "A graphical web browser, known for its speed and\n"
++            "small footprint, developed with a focus on\n"
++            "personal security and privacy.\n"
++            "dillo-browser.org\n"
++            "\n"
++            "Copyright 1999-2007 Jorge Arellano Cid,\n"
++            "2024-2025 Rodrigo Arias Mallo, and the Dillo\n"
++            "developers. GNU GPL, version 3 or later.\n"
++            "\n"
++            "On Nugget Linux: FLTK %d.%d.%d, drawn on the\n"
++            "desktop; %s, its curves and RSA\n"
++            "made quick for the 68030.",
++            VERSION, FL_MAJOR_VERSION, FL_MINOR_VERSION, FL_PATCH_VERSION,
++            a_Tls_version(tls, sizeof tls) ? tls : "no TLS");
++   return t;
++}
+ #include "dw/table.hh"
+ 
+ static volatile sig_atomic_t sig_reload = 0;
+@@ -566,6 +680,7 @@
+ 
+    // Create a new UI/bw pair
+    BrowserWindow *bw = a_UIcmd_browser_window_new(0, 0, xid, NULL);
++   Nug_menus_make();   /* (Nugget Linux: the desktop's menu bar) */
+ 
+    /* We need this so that fl_text_extents() in dw/fltkplatform.cc can
+     * work when FLTK is configured without XFT and Dillo is opening
 diff -ru a/src/nav.c b/src/nav.c
 --- a/src/nav.c	2026-12-15 20:47:18
 +++ b/src/nav.c	2026-12-15 21:10:47
