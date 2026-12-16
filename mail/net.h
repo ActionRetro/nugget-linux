@@ -9,7 +9,7 @@ extern "C" {
 struct net;
 
 /* a connection to host:port, TLS at once if tls; NULL and err said if not */
-/* verify 0: the certificate not checked (Proton Mail Bridge's own) */
+/* verify 0: the certificate not checked (a server's own, self-signed) */
 struct net *net_open(const char *host, int port, int tls, int verify, char *err, int errn);
 /* (after STARTTLS's OK) 0; -1; 1 refused: connect again (the next tier then) */
 int net_starttls(struct net *n, char *err, int errn, int verify);
@@ -18,6 +18,7 @@ int net_write(struct net *n, const void *p, int len);	/* 0, or -1 */
 int net_printf(struct net *n, const char *fmt, ...);
 int net_getline(struct net *n, char *line, int max);	/* its length (CRLF off), or -1 */
 int net_read(struct net *n, void *p, int len);		/* exactly len: 0, or -1 */
+int net_read_some(struct net *n, void *p, int len);	/* what's come, up to len: 0 the end, -1 */
 
 #ifdef __cplusplus
 }

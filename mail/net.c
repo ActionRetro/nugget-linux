@@ -10,9 +10,14 @@
  *  - tiers: RSA key exchange offered alone first (the 68030's part one RSA
  *    operation, ms), then ECDHE with an RSA certificate, then anything --
  *    each only if the server refused the one before; remembered per host
- *  - RSA key exchange's certificates saying "digital signature" only (most
- *    now): that one complaint let go
+ *  - (RSA key exchange's certificates saying "digital signature" only, most
+ *    now, fine: the TLS layer's keyUsage check is the handshake's, not done)
  *  - each host's last session resumed (no public key arithmetic at all)
+ *  - the certificate checked after the handshake, not during it: its chain's
+ *    signatures (an RSA-4096 among them, seconds here) the server waited
+ *    out mid-handshake, and some don't (Gmail's SMTP reset the connection);
+ *    nothing's sent before it's checked. One checked before for the host
+ *    (a resumed session's) not checked again.
  */
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <stdio.h>
@@ -44,6 +49,8 @@ struct net {
 	char host[128];
 	unsigned char buf[4096];
 	int bp, bn;		/* (read ahead: buf[bp .. bn)) */
+	int eof;		/* (the other end closed: fill's 0) */
+	int sock_err;		/* (the socket's errno when a send or receive failed) */
 };
 
 static mbedtls_entropy_context entropy;
@@ -55,6 +62,8 @@ static struct hostmem {
 	char host[128];
 	int tier;
 	mbedtls_ssl_session *session;
+	unsigned char *ok_der;	/* (the certificate last found good for it) */
+	size_t ok_len;
 } hosts[8];
 
 static struct hostmem *host_mem(const char *host)
@@ -69,6 +78,7 @@ static struct hostmem *host_mem(const char *host)
 	}
 	if (free_i < 0)
 		free_i = 0;
+	free(hosts[free_i].ok_der);
 	memset(&hosts[free_i], 0, sizeof hosts[free_i]);
 	snprintf(hosts[free_i].host, sizeof hosts[free_i].host, "%s", host);
 	return &hosts[free_i];
@@ -173,9 +183,8 @@ static int tls_init(void)
 #if defined(MBEDTLS_SSL_PROTO_TLS1_3)
 		mbedtls_ssl_conf_max_tls_version(c, MBEDTLS_SSL_VERSION_TLS1_2);
 #endif
-		/* (checked after: handshake's -- the TLS layer's keyUsage check
-		 * comes after any callback could let it go) */
-		mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_OPTIONAL);
+		/* (checked after the handshake: cert_check) */
+		mbedtls_ssl_conf_authmode(c, MBEDTLS_SSL_VERIFY_NONE);
 		mbedtls_ssl_conf_ca_cb(c, ca_cb, NULL);
 		mbedtls_ssl_conf_rng(c, mbedtls_ctr_drbg_random, &drbg);
 		mbedtls_ssl_conf_session_tickets(c, MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
@@ -198,6 +207,8 @@ static int sock_send(void *ctx, const unsigned char *b, size_t n)
 	do
 		r = send(((struct net *)ctx)->fd, b, n, MSG_NOSIGNAL);
 	while (r < 0 && errno == EINTR);
+	if (r < 0)
+		((struct net *)ctx)->sock_err = errno;
 	return r < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : r;
 }
 
@@ -210,6 +221,8 @@ static int sock_recv(void *ctx, unsigned char *b, size_t n)
 	while (r < 0 && errno == EINTR);
 	if (r == 0)
 		return MBEDTLS_ERR_SSL_CONN_EOF;
+	if (r < 0)
+		((struct net *)ctx)->sock_err = errno;
 	return r < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : r;
 }
 
@@ -272,21 +285,38 @@ static int handshake(struct net *n, struct hostmem *hm, char *err, int errn)
 			mbedtls_ssl_free(&n->ssl);
 			return 1;
 		}
-		if ((flags = mbedtls_ssl_get_verify_result(&n->ssl)) && flags != (uint32_t)-1) {
-			mbedtls_x509_crt_verify_info(m, sizeof m, "", flags);
-			m[strcspn(m, "\n")] = 0;
-			snprintf(err, errn, "%s's certificate: %s.", n->host, m);
-		} else {
+		if (n->sock_err == ECONNRESET || n->sock_err == EPIPE)
+			snprintf(err, errn, "TLS with %s failed: the server closed the connection.", n->host);
+		else if (n->sock_err == EAGAIN || n->sock_err == EWOULDBLOCK)
+			snprintf(err, errn, "TLS with %s failed: the server stopped answering.", n->host);
+		else {
 			mbedtls_strerror(r, m, sizeof m);
 			snprintf(err, errn, "TLS with %s failed: %s.", n->host, m);
 		}
 		mbedtls_ssl_free(&n->ssl);
 		return -1;
 	}
-	/* the certificate: nothing wrong, or (RSA key exchange's) its keyUsage
-	 * "digital signature" only */
-	flags = mbedtls_ssl_get_verify_result(&n->ssl);
-	if (flags && n->verify && !(hm->tier == 0 && flags == MBEDTLS_X509_BADCERT_KEY_USAGE)) {
+	/* the certificate, now: its chain to a trusted CA, the host's name (the
+	 * same one as last time for the host: as it was) */
+	flags = 0;
+	if (n->verify) {
+		const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&n->ssl);
+
+		if (!peer)
+			flags = MBEDTLS_X509_BADCERT_MISSING;
+		else if (!(hm->ok_der && hm->ok_len == peer->raw.len &&
+			   !memcmp(hm->ok_der, peer->raw.p, peer->raw.len))) {
+			if (mbedtls_x509_crt_verify_with_ca_cb((mbedtls_x509_crt *)peer, ca_cb, NULL,
+							       &mbedtls_x509_crt_profile_default,
+							       n->host, &flags, NULL, NULL) && !flags)
+				flags = MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+			if (!flags && (hm->ok_der = realloc(hm->ok_der, peer->raw.len))) {
+				memcpy(hm->ok_der, peer->raw.p, peer->raw.len);
+				hm->ok_len = peer->raw.len;
+			}
+		}
+	}
+	if (flags) {
 		char m[100];
 
 		mbedtls_x509_crt_verify_info(m, sizeof m, "", flags);
@@ -429,6 +459,7 @@ static int fill(struct net *n)
 		break;
 	}
 	n->bn = r > 0 ? r : 0;
+	n->eof = r == 0 || r == MBEDTLS_ERR_SSL_CONN_EOF;	/* (closed, or TLS's close_notify) */
 	return r > 0 ? r : -1;
 }
 
@@ -457,6 +488,20 @@ int net_getline(struct net *n, char *line, int max)
 				line[k++] = c;
 		}
 	}
+}
+
+int net_read_some(struct net *n, void *p, int len)
+{
+	int m;
+
+	if (n->bp >= n->bn && fill(n) < 0)
+		return n->eof ? 0 : -1;
+	m = n->bn - n->bp;
+	if (m > len)
+		m = len;
+	memcpy(p, n->buf + n->bp, m);
+	n->bp += m;
+	return m;
 }
 
 int net_read(struct net *n, void *p, int len)

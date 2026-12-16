@@ -429,7 +429,7 @@ static void title_set()
 {
 	static string t;
 	const Folder *f = folder_named(cur);
-	t = "NugMail" + (f ? " \xe2\x80\x94 " + folder_show(*f) : string());
+	t = "NugMail" + (f ? ": " + folder_show(*f) : string());	// (ASCII: the desktop's titles are)
 	win->label(t.c_str());
 }
 
@@ -1756,6 +1756,38 @@ extern "C" const char *nugfltk_about(void)
 	       "HTML mail shown plainly, or in Dillo whole.";
 }
 
+// (a test's: NUGMAIL_PROF=file -- the program counter sampled while keys
+// are typed, for finding where the time goes)
+#include <sys/time.h>
+#include <ucontext.h>
+static FILE *prof_f;
+static void prof_sig(int, siginfo_t *, void *uc)
+{
+	unsigned long pc = ((ucontext_t *)uc)->uc_mcontext.gregs[16];
+	if (prof_f)
+		fwrite(&pc, sizeof pc, 1, prof_f);
+}
+static void prof_on()
+{
+	const char *f = getenv("NUGMAIL_PROF");
+	if (!f || !(prof_f = fopen(f, "wb")))
+		return;
+	struct sigaction sa = {};
+	sa.sa_sigaction = prof_sig;
+	sa.sa_flags = SA_SIGINFO | SA_RESTART;
+	sigaction(SIGPROF, &sa, NULL);
+	struct itimerval it = { { 0, 1000 }, { 0, 1000 } };
+	setitimer(ITIMER_PROF, &it, NULL);
+}
+static void prof_off()
+{
+	struct itimerval it = {};
+	setitimer(ITIMER_PROF, &it, NULL);
+	if (prof_f)
+		fclose(prof_f);
+	prof_f = NULL;
+}
+
 // (a test's steps, NUGMAIL_TEST="show 1;reply;send;..." -- each when the
 // worker's idle: under qemu, with no desktop to click in)
 static vector<string> steps;
@@ -1766,9 +1798,13 @@ static void step_timer(void *)
 			Fl::repeat_timeout(1.0, step_timer);
 		return;
 	}
-	string st = steps.front();
+	string st = steps.front(), arg;
 	steps.erase(steps.begin());
 	fprintf(stderr, "step: %s (status: %s)\n", st.c_str(), last_status.c_str());
+	if (!st.compare(0, 7, "typeed ") || !st.compare(0, 7, "typeto ")) {
+		arg = st.substr(7);
+		st = st.substr(0, 6);
+	}
 	if (!st.compare(0, 5, "show ")) {
 		int n = atoi(st.c_str() + 5);
 		list->select(n);
@@ -1785,6 +1821,28 @@ static void step_timer(void *)
 	else if (st == "new") {
 		Compose *c = compose_open("test@nugget.local", "", "Hello from NugMail \xc3\xa9", "Caf\xc3\xa9 body.\n.leading dot\n");
 		(void)c;
+	} else if ((st == "typeed" || st == "typeto") && !composes.empty()) {
+		// (keys typed into the last message's text or its To, each timed:
+		// its handling and the drawing after)
+		Compose *c = composes.back();
+		Fl_Widget *w = st == "typeed" ? (Fl_Widget *)c->ed : (Fl_Widget *)c->to;
+		w->take_focus();
+		Fl::flush();
+		struct timespec a, b;
+		prof_on();
+		clock_gettime(CLOCK_MONOTONIC, &a);
+		for (size_t i = 0; i < arg.size(); i++) {
+			char k[2] = { arg[i], 0 };
+			Fl::e_keysym = (unsigned char)arg[i];
+			Fl::e_text = k;
+			Fl::e_length = 1;
+			Fl::handle(FL_KEYBOARD, c->w);
+			Fl::flush();
+		}
+		clock_gettime(CLOCK_MONOTONIC, &b);
+		prof_off();
+		fprintf(stderr, "typed %zu keys in %s: %.2f ms a key\n", arg.size(), st.c_str(),
+			((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / (arg.size() ? arg.size() : 1));
 	} else if (st == "send") {
 		if (!composes.empty())
 			compose_send(composes.back());
