@@ -2200,6 +2200,20 @@ void nug_sync(void)
 
 void nug_launch(const char *name) { msg(NP_LAUNCH, 0, NULL, 0, name, strlen(name)); }
 
+int nug_print(const char *path, const char *name)
+{
+	char b[100];
+
+	if (path[0] != '/' || strlen(path) > 40 || strpbrk(path, " \t\n"))
+		return -1;
+	strcpy(b, path);
+	strcat(b, " ");
+	strncat(b, name, 50);
+	msg(NP_PRINT, 0, NULL, 0, b, strlen(b));
+	nug_show();			/* (now: you may be about to quit) */
+	return 0;
+}
+
 unsigned char nug_desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 
 void nug_desk_pattern(const unsigned char pat[8], int save)

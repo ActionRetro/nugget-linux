@@ -59,6 +59,13 @@ the desktop; for SLIP on the printer port, `net-up`. The network icon in
 the menu bar, left of the clock, is solid while a connection is up, and a
 click on it opens the Network panel.
 
+`print FILE` prints text, a MacPaint document or a PBM on an ImageWriter on
+the printer port, whether it's set to hardware handshake or XON/XOFF (`print
+-x` is for XON/XOFF on a cable with no handshake line). It's on every disk but
+the single floppy, which has no room for it. It prints on AirPrint printers
+too, once the network is up: `print -l` lists them, `print -p NAME FILE`
+prints on one, and `print -a ADDRESS FILE` on one that `-l` can't find.
+
 ## The desktop
 
 NugDesk is a custom ultra-light desktop, one program that draws straight to
@@ -97,6 +104,10 @@ Minions of Eep, ten floors down; the Plus's), LisaQuest (a roguelike),
 Solitaire, Super Action Guy (a platformer) and Time Guy 3D. With that disk in a drive they're in
 the Apps menu (the games in a Games submenu); each runs from a copy on the
 RAM disk.
+
+NugEdit and Scribble print, with Print... in their File menus. The Chooser,
+in the triangle menu, sets the printer: an ImageWriter on the printer port, or
+an AirPrint printer on the network.
 
 Settings saved from the desktop go in a `NugPrefs` folder on a Mac floppy
 and come back when that disk is inserted.

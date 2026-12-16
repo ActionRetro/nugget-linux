@@ -668,6 +668,15 @@ def settings():
     return ic
 
 
+def chooser():
+    # the printer it chooses: the app's own picture of it
+    sys.path.insert(0, os.path.join(HERE, "..", "userland", "nugapp"))
+    import mkchooserart
+    ic = Icon()
+    ic.patch(0, 0, mkchooserart.rows("imagewriter"))
+    return ic
+
+
 def generic():
     ic = Icon()
     # any other program: a window (its title bar, close box, contents)
@@ -767,7 +776,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu),
+    ("DOOM", doom), ("GBEMU", gbemu), ("CHOOSER", chooser),
 ]
 
 
@@ -785,7 +794,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"),
+    ("gb emu", "GBEMU"), ("chooser", "CHOOSER"),
 ]
 
 

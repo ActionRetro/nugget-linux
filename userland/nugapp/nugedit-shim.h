@@ -106,6 +106,7 @@ static void place(struct win *w) { }
 static void center(struct win *w) { }
 static void center_new(struct win *w) { }
 static void refresh_vol(int v) { }
+static void print_open(const char *file, const char *name) { nug_print(file, name); }
 
 static long long now_ms(void)
 {
