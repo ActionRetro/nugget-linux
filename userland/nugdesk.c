@@ -2262,7 +2262,7 @@ static int drag_hl(void);
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
-       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM };
+       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_CHOOSER };
 
 /* apps of their own (the SDK's, in /apps) */
 static void sdk_scan(void);
@@ -2281,7 +2281,7 @@ static int pf_find(const char *name);
 static void pfc_touched(const char *cmd);
 static int pfc_free_unused(const char *keep);
 static void pfc_trim(void);
-static void pf_run(const char *loc, const char *name, const char *arg);
+static int pf_run(const char *loc, const char *name, const char *arg);
 #define NPF	32
 static char pf_apps[NPF][32];	/* the ProFile's Applications and Games (pf_apps_scan) */
 static int pf_vol = 2;		/* (the apps disk: the ProFile; on the Plus, the disk
@@ -2514,7 +2514,8 @@ static int app_list(struct appent *l, int max)
 	}
 #ifdef APPDISK
 	for (i = 0; i < npf && n < max; i++)
-		if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper")
+		if (strcasecmp(pf_apps[i], "Settings") && strcasecmp(pf_apps[i], "Wallpaper") &&
+		    strcasecmp(pf_apps[i], "Chooser")
 #ifdef MACPLUS
 		    && (pf_dir[i] == 1 || !builtin_app(pf_apps[i]))	/* (its own, above; a game
 								 * the disk's: its own's left out) */
@@ -2534,6 +2535,9 @@ static void build_menu_desk(int which)
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
+#ifdef APPDISK
+		add_mitem("Chooser...", A_CHOOSER, 0, pf_has("Chooser"));
+#endif
 		add_mitem("", A_NONE, 0, 0);
 #ifdef FINDER
 		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
@@ -6830,7 +6834,8 @@ static struct win *wait_open(const char *msg)
 {
 	/* (as wide as its message needs: "Opening Great Borrow Car 6..."
 	 * ran past the edge) */
-	struct win *w = new_win(max(WAIT_W, 16 + 60 + 20 + str_w(msg) + 20), WAIT_H, msg, &waitw_ops);
+	struct win *w = nwins >= MAXWIN ? NULL :	/* (win_add would free it) */
+		new_win(max(WAIT_W, 16 + 60 + 20 + str_w(msg) + 20), WAIT_H, msg, &waitw_ops);
 
 	if (!w)
 		return NULL;
@@ -7006,6 +7011,7 @@ static char run_arg[170];		/* (for an app: a document for it to open) */
 static char run_loc[80];		/* (where on the ProFile it's from) */
 static int run_n, run_slot = -1, run_retry;
 static struct win *run_wait;
+static u8 run_busy;		/* (its copy on its way: a Wait box or not) */
 /* the Wait box kept up from the copy till the app's first window opens
  * (an app makes its pictures and the rest first: gone, it seemed to have
  * crashed) */
@@ -7237,6 +7243,19 @@ static void room_ask(unsigned long need, unsigned long have)
 }
 #endif
 
+/* the Chooser won't open for a page (arg, print_open's): its file deleted */
+static void print_drop(const char *name, const char *arg)
+{
+	char f[42];
+	int n = strcspn(arg, " ");
+
+	if (arg[0] == '/' && n < (int)sizeof(f) && !strcmp(name, "Chooser")) {
+		memcpy(f, arg, n);
+		f[n] = 0;
+		unlink(f);
+	}
+}
+
 static void ran_go(void);
 static void again_after(void);
 
@@ -7244,6 +7263,7 @@ static void ran(const char *a, int ctx)
 {
 	char w[100], m[200];
 
+	run_busy = 0;
 	if (ok(a)) {			/* (its Wait box: the app's, if it starts) */
 		pending_wait = run_wait;
 		run_wait = NULL;
@@ -7266,6 +7286,7 @@ static void ran(const char *a, int ctx)
 			m[0] = 0;
 			cat(m, sizeof(m), "Opening ", run_title, "...", (char *)0);
 			run_wait = wait_open(m);
+			run_busy = 1;
 			hfs_ask(ran, 0, "c", l, run_path);
 			return;
 		}
@@ -7273,6 +7294,7 @@ static void ran(const char *a, int ctx)
 		m[0] = 0;
 		cat(m, sizeof(m), "\"", run_title, "\" couldn't be copied to the RAM disk to run (",
 		    field(a, 2, w, sizeof(w)), ").", (char *)0);
+		print_drop(run_title, run_arg);
 		alert(m, "OK", NULL, NULL);
 		again_after();
 		return;
@@ -7338,8 +7360,11 @@ static void ran_go1(void)
 			}
 		}
 #endif
-		if (app_launch_pf(run_path, slot >= 0 ? NULL : run_path) < 0 && slot < 0)
-			unlink(run_path);
+		if (app_launch_pf(run_path, slot >= 0 ? NULL : run_path) < 0) {
+			if (slot < 0)
+				unlink(run_path);
+			print_drop(run_title, run_arg);
+		}
 		run_arg[0] = 0;
 		pfc_trim();
 		return;
@@ -7367,16 +7392,18 @@ static void ran_go(void)
 /*
  * A program on the ProFile (loc: ProFile:folder:name), run: copied to the
  * RAM disk and run from there (an app as one, arg its argument: a document
- * to open). One at a time (its copy's on its way).
+ * to open). One at a time (its copy's on its way): -1, not now.
  */
-static void pf_run(const char *loc, const char *name, const char *arg)
+static int pf_run(const char *loc, const char *name, const char *arg)
 {
 	char l[170] = "@0", n[12], m[100];
 	struct stat st;
 	int i;
 
-	if (run_wait)			/* (another on its way: one at a time) */
-		return;
+	if (run_busy || nwins >= MAXWIN) {	/* (another on its way: one at a time; */
+		sys_beep();			/* or no room for its window) */
+		return -1;
+	}
 	/* (loc "@N..." on drive N, else the apps disk's) */
 	if (loc[0] == '@')
 		l[0] = 0;
@@ -7410,7 +7437,7 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 			strcpy(run_path, pfc[i].path);
 			run_slot = i;
 			ran_go();
-			return;
+			return 0;
 		}
 	for (i = 0; i < NPFC && run_slot < 0; i++)	/* a slot for its copy */
 		if (!pfc[i].loc[0])
@@ -7436,14 +7463,16 @@ static void pf_run(const char *loc, const char *name, const char *arg)
 		if (need && (have = room_have(need, NULL)) < need && !again_run) {
 			run_slot = -1;
 			room_ask(need, have);
-			return;
+			return 0;
 		}
 	}
 #endif
 	m[0] = 0;
 	cat(m, sizeof(m), "Opening ", name, "...", (char *)0);
 	run_wait = wait_open(m);
+	run_busy = 1;
 	hfs_ask(ran, 0, "c", l, run_path);
+	return 0;
 }
 
 /* the ProFile's apps (its Applications folder's programs), read when it
@@ -7577,7 +7606,7 @@ static int pf_has(const char *name)
 	return pf_find(name) >= 0;
 }
 
-static void pf_app_open(const char *name)
+static int pf_app_run(const char *name, const char *arg)
 {
 	char loc[80];
 
@@ -7593,10 +7622,38 @@ static void pf_app_open(const char *name)
 		cat(m, sizeof(m), "\"", name, "\" isn't on a disk in a drive.\nPut in the Applications disk.", (char *)0);
 #endif
 		alert(m, "OK", NULL, NULL);
-		return;
+		return -1;
 	}
 	pf_loc(i, loc, sizeof(loc));
-	pf_run(loc, name, NULL);
+	return pf_run(loc, name, arg);
+}
+
+static void pf_app_open(const char *name) { pf_app_run(name, NULL); }
+
+static const char *launch_arg(void);	/* (launch_app's argument) */
+
+/*
+ * Print...: file (no space in its path), the document name's, to the
+ * Chooser's Print window, which deletes it (nug_print: an app's).
+ */
+static void print_open(const char *file, const char *name)
+{
+	const char *busy = run_busy ? run_arg : launch_app ? launch_arg() : NULL;
+	char a[100], *p;
+
+	a[0] = 0;
+	cat(a, sizeof(a), file, " ", name, (char *)0);
+	for (p = a; *p; p++)		/* (Free Memory's record: a line, its fields by tabs) */
+		if ((u8)*p < ' ')
+			*p = ' ';
+	if (busy) {
+		/* (one at a time. Command-P pressed twice, it's this page again:
+		 * not deleted, the first is still to open it) */
+		if (strcmp(busy, a))
+			print_drop("Chooser", a);
+		sys_beep();
+	} else if (pf_app_run("Chooser", a) < 0)
+		print_drop("Chooser", a);
 }
 
 /*
@@ -12120,14 +12177,39 @@ static void save_done(const char *a, int serial)
 	opened(w, ok_);
 }
 
+static int doc_write(int fd)		/* the document's text: 1, all of it */
+{
+	return write_all(fd, E->buf, E->g0) == 0 && write_all(fd, E->buf + E->g1, E->cap - E->g1) == 0;
+}
+
+/* Print...: the text as it is now, to the Print window */
+static void ne_print(void)
+{
+	char f[28] = "/tmp/.print0-";	/* (and whose: NugEdit may be open twice) */
+	int fd, ok_;
+
+	f[11] += E->serial % 10;
+	put_num(f + 13, getpid(), 0)[0] = 0;
+	unlink(f);
+	fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	ok_ = fd >= 0 && doc_write(fd);
+	if (fd >= 0 && close(fd) < 0)
+		ok_ = 0;
+	if (ok_) {
+		print_open(f, base_name());
+		return;
+	}
+	unlink(f);
+	alert("It couldn't be printed: the RAM disk is full.", "OK", NULL, NULL);
+}
+
 static void save_to(int drive, const char *path)
 {
 	const char *f = drive < 0 ? path : ne_tmp_path();
 	int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644), ok_;
 	char msg[160], loc[170];
 
-	ok_ = fd >= 0 && write_all(fd, E->buf, E->g0) == 0 &&
-	      write_all(fd, E->buf + E->g1, E->cap - E->g1) == 0;
+	ok_ = fd >= 0 && doc_write(fd);
 	if (fd >= 0 && close(fd) < 0)
 		ok_ = 0;
 	if (!ok_) {
@@ -13274,10 +13356,12 @@ static void then_close(struct win *w, int ok_)
 	}
 }
 
-enum { F_NEW, F_OPEN, F_S1, F_SAVE, F_SAVEAS, F_S2, F_CLOSE, F_N };
+enum { F_NEW, F_OPEN, F_S1, F_SAVE, F_SAVEAS, F_S2, F_PRINT, F_S3, F_CLOSE, F_N };
 enum { E_UNDO, E_REDO, E_S1, E_CUT, E_COPY, E_PASTE, E_CLEAR, E_ALL, E_S2, E_FIND, E_AGAIN, E_N };
-static const char *const file_items[F_N] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
-static const char file_keys[F_N] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
+static const char *const file_items[F_N] = {
+	"New", "Open...", "", "Save", "Save As...", "", "Print...", "", "Close"
+};
+static const char file_keys[F_N] = { 'N', 'O', 0, 'S', 0, 0, 'P', 0, 'W' };
 static const char *const edit_items[E_N] = {
 	"Undo", "Redo", "", "Cut", "Copy", "Paste", "Clear", "Select All", "", "Find...", "Find Again"
 };
@@ -13300,6 +13384,10 @@ static void do_cmd(int menu, int item)
 		case F_SAVEAS:
 			E->then = NULL;
 			save_as();
+			return;
+		case F_PRINT:
+			if (LEN)
+				ne_print();
 			return;
 		case F_CLOSE:
 			may_close(then_close);
@@ -13387,7 +13475,8 @@ static void ne_mbuild(struct win *w, int t, int *x, int *y)
 				en = LEN > 0;
 			else if (i == E_AGAIN)
 				en = E->find_s[0] != 0;
-		}
+		} else if (i == F_PRINT)
+			en = LEN > 0;
 		add_mitem(t ? edit_items[i] : file_items[i], A_NONE, i, en);
 		mitems[menu_n - 1].key = t ? edit_keys[i] : file_keys[i];
 	}
@@ -17090,6 +17179,8 @@ static void pfc_orphan(const char *path)
 
 /* a ProFile app started from its copy: where from, to try again */
 static int app_launch(const char *path, const char *run);
+static const char *launch_arg(void) { return launch_app->pfarg; }
+
 static int app_launch_pf(const char *path, const char *run)
 {
 	int r, retried = run_retry;
@@ -18325,6 +18416,7 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	if (!w || !a) {
 		free(w);
 		free(a);
+		app_send(c, NE_CLOSED, id, NULL, 0, NULL, 0);
 		return;
 	}
 	a->c = c;
@@ -18668,7 +18760,9 @@ static void app_ended(struct appc *c, int st)
 		strcpy(arg, c->pfarg);
 		strcpy(name, c->name);
 		c->pfloc[0] = 0;
-		pf_run(loc, name, arg[0] ? arg : NULL);
+		last_app = NULL;
+		if (pf_run(loc, name, arg[0] ? arg : NULL) < 0)
+			print_drop(name, arg);
 		run_retry = 1;
 		if (last_app)
 			last_app->retried = 1;
@@ -18680,6 +18774,10 @@ static void app_ended(struct appc *c, int st)
 		pfc_trim();
 #endif
 	if (why) {
+#ifdef APPDISK
+		if (!c->opened)
+			print_drop(c->name, c->pfarg);
+#endif
 		m[0] = 0;
 		cat(m, sizeof(m), "\"", c->name, "\" ", why, (char *)0);
 		alert(m, "OK", NULL, NULL);
@@ -19078,6 +19176,23 @@ again:
 #endif
 			break;
 		}
+		case NP_PRINT: {	/* a page of its, to the printer */
+			char a[100], *s;
+			int l = min(len - 4, (int)sizeof(a) - 1);
+
+			memcpy(a, m + 4, l);
+			a[l] = 0;
+			if (a[0] == '/' && (s = strchr(a, ' '))) {
+				*s = 0;
+#ifdef APPDISK
+				print_open(a, s + 1);
+#else
+				unlink(a);	/* (no Chooser on these disks) */
+				sys_beep();
+#endif
+			}
+			break;
+		}
 #ifdef APPMENUS
 		case NP_MENUS: {	/* its menus, all of them (the bar's, in front) */
 			int l = len - 4;
@@ -19379,6 +19494,9 @@ static int app_launch(const char *path, const char *run)
 	int to[2], from[2], i;
 	short f[8];
 	u8 hello[16 + CH_COUNT];
+	const char *arg = app_arg;
+
+	app_arg = NULL;
 
 	for (i = 0; i < NAPPC && !c; i++)
 		if (!appcs[i].pid)
@@ -19420,10 +19538,9 @@ static int app_launch(const char *path, const char *run)
 		/* (a little behind the desktop: a game busy every frame still
 		 * leaves it the pointer and the menus at once) */
 		setpriority(PRIO_PROCESS, 0, 4);
-		execl(path, path, app_arg, (char *)0);
+		execl(path, path, arg, (char *)0);
 		_exit(127);
 	}
-	app_arg = NULL;
 	close(to[0]);
 	close(from[1]);
 	if (c->pid < 0) {
@@ -20232,6 +20349,8 @@ static void room_ok(int yes)
 {
 	if (yes)
 		close_editors(do_again);
+	else
+		print_drop(room_name, room_arg);
 }
 
 /* (as it starts: what Free Memory left to do) */
@@ -20304,7 +20423,7 @@ static void again_ready(int vol)
 		again_name[0] = 0;
 		again_run = 1;
 		pf_run(loc, name, arg[0] ? arg : NULL);
-		if (!run_wait)		/* (started at once, or not at all) */
+		if (!run_busy)		/* (started at once, or not at all) */
 			again_after();
 		return;
 	}
@@ -20354,6 +20473,11 @@ static void do_mitem(int i)
 	case A_SETTINGS:
 		settings_open();
 		break;
+#ifdef APPDISK
+	case A_CHOOSER:
+		pf_app_open("Chooser");
+		break;
+#endif
 	case A_RESTART:
 		alert("Restart the " MACHINE "?", "Cancel", "Restart", restart_ok);
 		break;
@@ -21542,7 +21666,7 @@ int main(int argc, char **argv)
 #ifdef APPMENUS
 		bar_check();
 #ifdef APPDISK
-		if (launch_wait && now_ms() - launch_t > 40000)
+		if (launch_app && now_ms() - launch_t > 40000)
 			launch_wait_done();	/* (no window yet: not kept waiting) */
 #endif
 #endif

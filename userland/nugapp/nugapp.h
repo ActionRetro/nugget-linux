@@ -123,6 +123,15 @@ void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 int nug_fullscreen(int on);
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name) */
+/*
+ * Print...: path, a file you've just written for it (from the top, "/tmp/...",
+ * 40 letters at most and no space; your process's number in its name, so that
+ * it's yours; text, a PBM or a MacPaint picture), shown as name in the Print
+ * window, which is the Chooser's: how many copies, which printer, what went
+ * wrong. You're not asked again: the file's deleted once it's there. -1: not a
+ * path it can take, and the file's still yours.
+ */
+int nug_print(const char *path, const char *name);
 
 /* drawing outside x0, y0 to x1, y1 of win isn't sent (fills are cut to
  * it): for an expose, nug_clip to it, draw it all, nug_clip_off */
