@@ -1,10 +1,10 @@
 # NugFTP
 
-Files to and from servers for Nugget Linux on the 68030 Macs (the SE/30), in
-the manner of FileZilla. It speaks FTP, FTPS and SFTP. This computer's files
-are on the left and the server's on the right. It's an FLTK app on the
-desktop's SDK, drawn in the desktop's own look (`../dillo/fltk-nug/FL/Nug_Look.H`),
-as NugMail is.
+Files to and from servers for Nugget Linux on the 68030 Macs and up (the
+SE/30, the NeXT), in the manner of FileZilla. It speaks FTP, FTPS and SFTP.
+This computer's files are on the left and the server's on the right. It's a
+native app of the desktop's, on nugui (`../userland/nugui`: C++ controls on
+the SDK, drawn as the desktop draws its own). It isn't for the Plus.
 
 - **Sites:** File > Sites... (Command-K) keeps a list of servers, each
   with its protocol, server, port, user name, password, and the folders to
@@ -59,21 +59,23 @@ encrypted.
     `ls -l` (with or without the group) or as Windows'.
 - `sftp.cxx`: SFTP through libssh2, its cryptography Dillo's mbedTLS (P-256
   and RSA in 68030 code of our own, `../dillo/tls68k`).
-- `nugftp.cxx`: the window, and the worker thread (as NugMail's: each job a
-  pair of functions, the work done there and then what's done with it in
-  the window's thread).
+- `nugftp.cxx`: the window (nugui), and the worker thread: each job a pair
+  of functions, the work done there and then what's done with it in the
+  window's thread, woken by a byte down a pipe that nugui's loop watches.
 
-Build: `../dillo/make-dillo.sh` first (FLTK, mbedTLS), then `./fetch.sh`
+Build: `../dillo/make-dillo.sh` first (for mbedTLS), then `./fetch.sh`
 (libssh2's source, never committed) and `./make-ftp.sh` → `build/NugFTP`.
 `../mac030/make-mac030.sh` puts it in the root as `/apps/NugFTP`
 (Apps > Internet).
 
 Testing: `NUGFTP_TEST="connect;up f;down g;rmkdir x;..."` runs steps when
-nothing's pending, logging to stderr, with `NUGFLTK_NODESK=1` under
-qemu-m68k (`NUGFLTK_DUMP=x%d.pbm` writes each window; `NUGROM=` a Mac ROM's
-file gives it Chicago). The steps: `connect`, `sites`, `lcd` and `rcd` a
+nothing's pending, logging to stderr (`NUGUI_TRACE=1` logs the desktop's
+events too). It needs the desktop, so it's tested in MAME, against
+BusyBox's ftpd in the emulated machine. The steps: `connect`, `sites`, `lcd` and `rcd` a
 folder, `up` and `down` a name, `rmkdir` a name, `rdel` a name, `rren` a
-name and its new name, `list`, `quit`. It was checked in the build
-container against vsftpd (FTP, FTPS explicit with `require_ssl_reuse`, FTPS
-implicit) and OpenSSH's sshd (SFTP): listings, uploads and downloads of
-files and folder trees (checksums compared), new folders and renames.
+name and its new name, `list`, `quit`. The protocol code (`ftp.cxx`,
+`sftp.cxx`) was checked in the build container against vsftpd (FTP, FTPS
+explicit with `require_ssl_reuse`, FTPS implicit) and OpenSSH's sshd (SFTP):
+listings, uploads and downloads of files and folder trees (checksums
+compared), new folders and renames. The native window was checked in MAME
+against BusyBox's ftpd: the same steps, the Sites window, typing.

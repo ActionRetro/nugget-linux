@@ -1,15 +1,20 @@
 # NugMail
 
-Email for Nugget Linux on the 68030 Macs (the SE/30). It reads and organizes
-mail over IMAP and sends it over SMTP. It's an FLTK app on the desktop's SDK,
-built the same way as Dillo (`../dillo`), with the same TLS.
+Email for Nugget Linux on the 68030 Macs and up (the SE/30, the NeXT). It
+reads and organizes mail over IMAP and sends it over SMTP. It's a native app
+of the desktop's, on nugui (`../userland/nugui`: C++ controls on the SDK,
+drawn as the desktop draws its own), with Dillo's TLS. It isn't for the Plus.
 
-- **Read:** pick a folder from the toolbar's menu. The newest 60 messages are
-  listed, and the "(older messages)" row at the end loads 60 more. Unread mail
-  is bold, `!` marks a flagged message, and `<` one you've answered.
-- **The message view:** HTML mail is shown by FLTK's `Fl_Help_View`, with its
-  styles, colors, scripts and pictures removed (a picture shows its alt text).
-  Plain text is shown with its links made into links.
+- **Read:** pick a folder from the pop-up menu at the top right. The newest
+  60 messages are listed, and the "(older messages)" row at the end loads 60
+  more. Unread mail is bold with a `*`, `!` marks a flagged message, and `<`
+  one you've answered. Click a message to read it below the list;
+  double-click it (or press D or Return) to open it in a window of its own.
+- **The message view:** HTML mail is shown with its headings and bold, links,
+  lists, quotes, preformatted text and rules; its styles, colors, scripts and
+  pictures are removed (a picture shows its alt text). Plain text is shown
+  with its links made into links, and its `>` quoting as a bar for each
+  level.
   - Message > Open in Dillo opens the whole HTML message in Dillo.
   - A web link opens in Dillo; a `mailto:` link opens a new message.
   - An attachment's name saves it to a file.
@@ -26,9 +31,11 @@ built the same way as Dillo (`../dillo`), with the same TLS.
     language (IMAP's modified UTF-7).
 - **Checking:** every 5 minutes it checks for new mail, and beeps when there
   is some. Get Mail checks at once.
-- **Keys:** W/S (or J/K) move up and down the list, as the arrows do. Delete
-  moves a message to Trash, and Return replies. The Command-keys are N (new),
-  D (send), G (get mail), R (reply), U (unread) and L (flag).
+- **Keys:** W and S move up and down the list, as the arrows do. D or Return
+  opens the message in its own window, Space pages through the one shown, and
+  Delete moves it to Trash. The Command-keys are N (new), D (send), G (get
+  mail), O (open in a window), R (reply), U (unread) and L (flag). Reply,
+  Forward and the rest act on the message in the front window.
 
 ## Accounts
 
@@ -71,29 +78,31 @@ The password is base64-encoded there: hidden from a glance, not encrypted.
   - addresses and dates
   - HTML made plain
   - modified UTF-7
-- The look: `../dillo/fltk-nug/FL/Nug_Look.H`, as the desktop's own apps
-  look. Chicago 12 from the ROM for labels, menus and fields (Helvetica for
-  the messages themselves); rounded buttons, the default one ringed; the
-  Mac's pop-up menus, check boxes and scroll bars; grayed controls dimmed;
-  the desktop's alerts in place of FLTK's.
-- `nugmail.cxx`: the window.
+- `rich.cxx`: a message's HTML or text as nugui's paragraphs of styled spans
+  (`TextView`), after `mime.cxx` has made the HTML safe.
+- `nugmail.cxx`: the windows (the list and the message, a message on its
+  own, a new message on nugui's `TextEdit`, the account, Move To).
   - The servers are talked to by one worker thread. A TLS handshake's math
     takes seconds on a 16 MHz 68030, and the window keeps answering
     meanwhile.
   - Each job is a pair of functions: the work done on the worker, then what's
     done with the result in the window's thread. A byte down a pipe wakes the
-    window's thread (`Fl::add_fd`).
+    window's thread (nugui's `App::watch`).
 
-Build: `../dillo/make-dillo.sh` first (FLTK, mbedTLS), then `./make-mail.sh`
+Build: `../dillo/make-dillo.sh` first (for mbedTLS), then `./make-mail.sh`
 → `build/NugMail`. `../mac030/make-mac030.sh` puts it in the root as
 `/apps/NugMail` (Apps > Internet).
 
 Testing:
 - `NUGMAIL_TEST="list;show 1;html;reply;send;..."` runs steps when the worker
-  is idle and logs to stderr, with `NUGFLTK_NODESK=1 NUGFLTK_DUMP=x%d.pbm`
-  (a file per window) under qemu-m68k. `NUGROM=` a Mac ROM's file gives it
-  Chicago there. The steps `account` and `moveask` open those dialogs.
-- It was checked against Dovecot 2.4 (STARTTLS and TLS) and a small SMTP sink
-  in the build container: reading (multipart/alternative HTML in Latin-1,
-  Windows-1252 text, attachments), reply-all, sending, Sent, archive, delete,
-  and a non-ASCII folder.
+  is idle and logs to stderr. `html` prints the message as it's shown (its
+  paragraphs) and the last new message's fields and text; `account` and
+  `moveask` open those dialogs; `eml FILE` puts a one-part message from a
+  file in the list (the window tried without a server); `typeed TEXT` and
+  `typeto TEXT` type into the last new message, timed.
+- Under qemu-m68k, with no desktop, a stand-in that only says hello lets it
+  run (its drawing is dropped): that's how it was checked against Dovecot 2.4
+  (STARTTLS and TLS) and a small SMTP sink in the build container: reading
+  (multipart/alternative HTML in Latin-1, Windows-1252 text, attachments,
+  lists, nested quotes), reply-all, sending, Sent, archive, delete, and a
+  non-ASCII folder. The windows themselves were checked in MAME.

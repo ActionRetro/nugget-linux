@@ -168,6 +168,8 @@ bool Imap::cmd(const string &c)
 			vector<IVal> &u = untagged.back();
 			if (u.size() >= 2 && u[1].is("EXISTS"))
 				exists = strtoul(u[0].s.c_str(), NULL, 10);
+			if (u.size() >= 2 && u[1].is("EXPUNGE") && exists > 0)	// (one gone: the rest move up)
+				exists--;
 			if (u.size() >= 1 && u[0].is("BYE") && c != "LOGOUT") {
 				close();
 				return fail("The server closed the connection: " + r.substr(6));

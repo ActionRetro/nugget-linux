@@ -10,6 +10,10 @@
 #ifndef NUGFIELD_H
 #define NUGFIELD_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 struct nf {
 	char *s;		/* the text (s[len] 0) */
 	int len, cap;		/* (cap: the most it holds) */
@@ -59,5 +63,9 @@ int nf_cell_index(const struct nf *f, int cell);
 void nf_diff(const char *was, const unsigned char *wasinv, const char *now,
 	     const unsigned char *nowinv, int n, int all,
 	     void (*draw)(void *ctx, int i, int n, int inv), void *ctx);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

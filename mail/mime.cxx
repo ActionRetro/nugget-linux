@@ -693,7 +693,7 @@ string text_to_html(const string &t)
 	return r + "</p>";
 }
 
-static void put_entity(string &r, const string &name)
+void put_entity(string &r, const string &name)
 {
 	static const struct { const char *n; unsigned c; } E[] = {
 		{ "nbsp", ' ' }, { "amp", '&' }, { "lt", '<' }, { "gt", '>' }, { "quot", '"' },

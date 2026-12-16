@@ -133,7 +133,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   else
     echo "NOT BUILT: Dillo (dillo/make-dillo.sh)"
   fi
-  # NugMail: mail/make-mail.sh'"'"'s (FLTK and mbedTLS as Dillo'"'"'s; its CA
+  # NugMail: mail/make-mail.sh'"'"'s (nugui, and mbedTLS as Dillo'"'"'s; its CA
   # certificates Dillo'"'"'s /etc/ssl/nugget-ca.bin)
   if [ -x /mail/NugMail ]; then cp /mail/NugMail "$A/NugMail"; else echo "NOT BUILT: NugMail (mail/make-mail.sh)"; fi
   # NugFTP: ftp/make-ftp.sh'"'"'s (FTP, FTPS, SFTP: libssh2 on Dillo'"'"'s mbedTLS)

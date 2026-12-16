@@ -48,7 +48,8 @@ bitmap fonts.
     - Quit and Edit's Cut, Copy, Paste and Select All work from the menu
       bar.
 - `Nug_Look.cxx`, `FL/Nug_Look.H`: the desktop's own look for an FLTK app,
-  from `nug_look()`. NugMail uses it; Dillo doesn't yet.
+  from `nug_look()`, for FLTK apps (ours are native now, on `../userland/nugui`;
+  Dillo doesn't use it yet).
   - **Fonts:** FL_HELVETICA becomes Chicago. `NUG_TEXT_FONT` is Helvetica,
     for what's read.
   - **Controls:** rounded `Nug_Button`s (the default one ringed),

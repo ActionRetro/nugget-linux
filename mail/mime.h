@@ -45,6 +45,7 @@ std::string html_clean(const std::string &html);
 std::string text_to_html(const std::string &text);
 std::string html_to_text(const std::string &html);
 std::string html_esc(const std::string &s);
+void put_entity(std::string &out, const std::string &name);	// ("amp", "#233": its UTF-8 added)
 
 // IMAP's modified UTF-7 mailbox names
 std::string mutf7_decode(const std::string &s);

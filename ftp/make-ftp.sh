@@ -1,7 +1,8 @@
 #!/bin/bash
 # make-ftp.sh [STEP...]: NugFTP for the 68030 Macs (the SE/30), built in the
-# macplus-build container -- FLTK and mbedTLS from Dillo's build first
-# (../dillo/make-dillo.sh), libssh2 from ./fetch.sh. Steps (default: ssh app):
+# macplus-build container -- a native app (userland/nugui on the SDK);
+# mbedTLS from Dillo's build first (../dillo/make-dillo.sh), libssh2 from
+# ./fetch.sh. Steps (default: ssh app):
 #   ssh   libssh2, static, its cryptography mbedTLS's: build/sysroot
 #   app   NugFTP itself: build/NugFTP (the NUGAPP1 trailer);
 #         ../mac030/make-mac030.sh puts it in the root as /apps/NugFTP
@@ -9,7 +10,7 @@ set -e
 cd "$(dirname "$0")"
 mkdir -p build
 STEPS=${*:-ssh app}
-docker run --rm -v "$PWD/..":/p macplus-build bash -c "
+docker run --rm -v "$PWD/..":/p -v "$PWD/../src":/src macplus-build bash -c "
 set -e
 M=/p/ftp; O=\$M/build; B=/p/dillo/build; F=\$B/fltk; R=\$B/sysroot; Q=\$O/sysroot
 for s in $STEPS; do
@@ -27,14 +28,17 @@ for s in $STEPS; do
     make -j\$(nproc) install >> \$O/libssh2.log 2>&1 || { tail -30 \$O/libssh2.log; exit 1; }
     ls -l \$Q/lib/libssh2.a ;;
   app)
-    CXX=\"m68k-linux-gnu-g++ -m68030 -Os -DSE30 -fno-exceptions -I\$F/include -I/p/userland/nugapp -I\$R/include -I\$Q/include -I/p/mail\"
+    U=/p/userland; N=\$U/nugapp; G=\$U/nugui
+    CXX=\"m68k-linux-gnu-g++ -m68030 -Os -DSE30 -fno-exceptions -I\$N -I\$G -I\$R/include -I\$Q/include -I/p/mail\"
     for f in nugftp ftp sftp; do \$CXX -c \$M/\$f.cxx -o \$O/\$f.o; done
+    \$CXX -c \$G/nugui.cxx -o \$O/nugui.o
+    m68k-linux-gnu-gcc -m68030 -Os -DSE30 -I\$N -c \$N/nugapp.c -o \$O/nugapp.o
     m68k-linux-gnu-gcc -m68030 -Os -I\$R/include -c /p/mail/net.c -o \$O/net.o
-    m68k-linux-gnu-g++ -m68030 -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/net.o \
-      \$F/lib/libfltk.a \$Q/lib/libssh2.a -L\$R/lib -lmbedtls -lmbedx509 -lmbedcrypto -lpthread -lm -static-libstdc++ -static-libgcc
+    m68k-linux-gnu-g++ -m68030 -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/nugui.o \$O/nugapp.o \$O/net.o \
+      \$Q/lib/libssh2.a -L\$R/lib -lmbedtls -lmbedx509 -lmbedcrypto -lpthread -lm -static-libstdc++ -static-libgcc
     cp \$O/nugftp.elf \$O/NugFTP
     m68k-linux-gnu-strip \$O/NugFTP
-    printf 'NUGAPP1\n' >> \$O/NugFTP
+    printf 'NUGAPP1\\n' >> \$O/NugFTP
     ls -l \$O/NugFTP ;;
   esac
 done"

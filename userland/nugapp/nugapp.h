@@ -11,6 +11,10 @@
 #ifndef NUGAPP_H
 #define NUGAPP_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* nug_window()'s flags */
 #define NUG_GROW	1		/* a size box: the user may resize it */
 #define NUG_REDRAWS	2		/* the desktop keeps no picture of it (saves
@@ -353,5 +357,9 @@ int nug_mods(void);
 /* the text boxes' editing, shared (nugfield.h: a selection, typing,
  * a double click for a word, Cut, Copy, Paste) */
 #include "nugfield.h"
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
