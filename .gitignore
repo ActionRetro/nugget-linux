@@ -101,3 +101,5 @@ snow/
 /mac030/rom/
 /mac030/out/
 /mac030/boot/font8x16.h
+/mac030/boot/font6x11.h
+/mac030/boot/icon.h

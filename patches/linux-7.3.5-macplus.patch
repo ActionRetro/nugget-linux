@@ -11521,10 +11521,10 @@ index 11835eb59..6bb5c1c6d 100644
  
  config PGTABLE_LEVELS
 diff --git a/arch/m68k/Kconfig.devices b/arch/m68k/Kconfig.devices
-index e6e3efac1..aeaf198ad 100644
+index e6e3efac1..0dee3c222 100644
 --- a/arch/m68k/Kconfig.devices
 +++ b/arch/m68k/Kconfig.devices
-@@ -85,6 +85,23 @@ endmenu
+@@ -85,6 +85,31 @@ endmenu
  
  menu "Character devices"
  
@@ -11544,6 +11544,14 @@ index e6e3efac1..aeaf198ad 100644
 +	  The Mac Plus's floppy driver (/dev/fd0, /dev/fd1: 800K and 400K
 +	  GCR disks as 512-byte blocks) on the 68030 Macs' SWIM, in its IWM
 +	  mode. Not for 1.44 MB disks (BLK_DEV_SWIM's).
++
++config MAC_NUGDAYNA
++	bool "Nugget DaynaPORT SCSI/Link Ethernet (eth0)"
++	depends on MAC && SCSI && NET
++	help
++	  The DaynaPORT SCSI/Link, and what emulates one (the BlueSCSI's
++	  network mode), as eth0 on the 68030 Macs: a SCSI driver of its
++	  own, polled while eth0 is up.
 +
  config ATARI_DSP56K
  	tristate "Atari DSP56k support"
@@ -11806,10 +11814,10 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..2490a32d6
+index 000000000..e07512186
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +# Nugget Linux for the 68030 Macs (the SE/30, the Macintosh TV): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
 +CONFIG_SYSVIPC=y
@@ -11845,8 +11853,10 @@ index 000000000..2490a32d6
 +CONFIG_FB_MAC=y
 +# CONFIG_FB_VALKYRIE is not set
 +CONFIG_FRAMEBUFFER_CONSOLE=y
++CONFIG_FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER=y
 +CONFIG_FONTS=y
 +CONFIG_FONT_8x16=y
++CONFIG_FONT_6x11=y
 +CONFIG_LOGO=y
 +CONFIG_TMPFS=y
 +CONFIG_PROC_FS=y
@@ -11887,8 +11897,8 @@ index 000000000..2490a32d6
 +# sound: the Plus's /dev/sound, on the Apple Sound Chip
 +CONFIG_MAC_NUGSOUND=y
 +CONFIG_MAC_NUGFLOPPY=y
-+# the network: the BlueSCSI's DaynaPORT, through SCSI generic (/dev/sg*)
-+# and a TAP device (userland/dayna030.c, the daemon)
++# the network: the BlueSCSI's DaynaPORT as eth0 (arch/m68k/mac/nugdayna.c)
++CONFIG_MAC_NUGDAYNA=y
 +CONFIG_NET=y
 +CONFIG_INET=y
 +CONFIG_UNIX=y
@@ -11897,10 +11907,8 @@ index 000000000..2490a32d6
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set
 +CONFIG_NETDEVICES=y
-+CONFIG_TUN=y
 +# CONFIG_ETHERNET is not set
 +# CONFIG_WLAN is not set
-+CONFIG_CHR_DEV_SG=y
 +# (room: the kernel under 3.6 MB with its bss -- an 8 MB Mac's ROM keeps its
 +# stack at 4 MB, stage 2 under it)
 +CONFIG_LOG_BUF_SHIFT=12
@@ -11908,6 +11916,8 @@ index 000000000..2490a32d6
 +# CONFIG_HID_SUPPORT is not set
 +# CONFIG_COREDUMP is not set
 +# CONFIG_INET_DIAG is not set
++CONFIG_RTC_CLASS=y
++CONFIG_RTC_DRV_GENERIC=y
 diff --git a/arch/m68k/configs/macplus_defconfig b/arch/m68k/configs/macplus_defconfig
 new file mode 100644
 index 000000000..b913e5a87
@@ -14151,15 +14161,320 @@ index 000000000..1a86053ca
 +}
 +EXPORT_SYMBOL(__muldi3);
 diff --git a/arch/m68k/mac/Makefile b/arch/m68k/mac/Makefile
-index aa0eae562..1c9a481f9 100644
+index aa0eae562..43c026f14 100644
 --- a/arch/m68k/mac/Makefile
 +++ b/arch/m68k/mac/Makefile
-@@ -5,3 +5,5 @@
+@@ -5,3 +5,6 @@
  
  obj-y		:= config.o macints.o iop.o via.o oss.o psc.o \
  			baboon.o macboing.o misc.o
 +obj-$(CONFIG_MAC_NUGSOUND)	+= nugsound.o
 +obj-$(CONFIG_MAC_NUGFLOPPY)	+= nugfloppy.o nugiwm.o
++obj-$(CONFIG_MAC_NUGDAYNA)	+= nugdayna.o
+diff --git a/arch/m68k/mac/nugdayna.c b/arch/m68k/mac/nugdayna.c
+new file mode 100644
+index 000000000..0bcb3866f
+--- /dev/null
++++ b/arch/m68k/mac/nugdayna.c
+@@ -0,0 +1,298 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nugget Linux's DaynaPORT on the 68030 Macs: the DaynaPORT SCSI/Link (and
++ * what emulates one: the BlueSCSI's network mode) as eth0 -- a SCSI driver
++ * of its own, on mac_scsi's bus, with the Plus's commands (68000/macplus/
++ * dayna.c; userland/dayna030.c did this through SCSI generic and a TAP
++ * device before):
++ *
++ *  - found by INQUIRY: vendor "Dayna", product "SCSI/Link"; its Ethernet
++ *    address the first 6 of the 18 bytes of command 0x09
++ *  - 0x0E enables it (CDB byte 5 bit 7) and disables it: on with eth0
++ *  - READ(6) 08 00 00 05 F4 C0: what it has received, as [6-byte header:
++ *    length (with the 4-byte CRC) and flags][frame + CRC], one or more, or
++ *    a header of length 0 with nothing
++ *  - WRITE(6) 0A 00 00 LL LL 80: a frame, as [4-byte header: its length]
++ *    [the frame][4-byte header of length 0]
++ *
++ * It never interrupts: polled, from a work queue -- at once again while
++ * frames come, every 5 ms with traffic lately, every 40 ms for 2 s after,
++ * then 4 times a second; a frame to send polls at once. Not at all while
++ * eth0 is down: the BlueSCSI holds the system's disk too, and each poll is
++ * a command on its bus that a disk read waits behind.
++ */
++#include <linux/module.h>
++#include <linux/netdevice.h>
++#include <linux/etherdevice.h>
++#include <linux/skbuff.h>
++#include <linux/workqueue.h>
++#include <linux/delay.h>
++#include <linux/slab.h>
++#include <scsi/scsi.h>
++#include <scsi/scsi_device.h>
++#include <scsi/scsi_driver.h>
++
++#define READ_LEN	1524		/* (as Dayna's own driver: a frame, its CRC, its header) */
++#define RX_BUF		(8 * READ_LEN)	/* (more may come in one READ) */
++#define FRAME_MAX	1514
++#define TX_QUEUE	16
++#define CMD_TIMEOUT	(3 * HZ)
++
++struct dayna {
++	struct scsi_device *sdev;
++	struct net_device *dev;
++	struct workqueue_struct *wq;
++	struct delayed_work poll;
++	struct sk_buff_head txq;
++	unsigned long hot;		/* (traffic until: polled quickly) */
++	bool up;
++	u8 *rx;				/* RX_BUF */
++	u8 *tx;				/* 4 + FRAME_MAX + 4 */
++	u8 *small;			/* INQUIRY's, 0x09's */
++};
++
++/* a 6-byte command: 0 done, how much came in *got */
++static int dayna_cmd(struct dayna *d, const u8 *cdb, void *buf, int len, bool out, int *got)
++{
++	int resid = 0, r;
++	const struct scsi_exec_args args = { .resid = &resid };
++
++	r = scsi_execute_cmd(d->sdev, cdb, out ? REQ_OP_DRV_OUT : REQ_OP_DRV_IN,
++			     buf, len, CMD_TIMEOUT, 0, &args);
++	if (got)
++		*got = len - resid;
++	return r;
++}
++
++/* a frame to the wire */
++static void dayna_send(struct dayna *d, struct sk_buff *skb)
++{
++	u8 cdb[6] = { 0x0a, 0, 0, 0, 0, 0x80 };
++	int n = skb->len, len;
++
++	if (n > FRAME_MAX) {
++		d->dev->stats.tx_dropped++;
++		return;
++	}
++	len = max(n, ETH_ZLEN);		/* (the shortest frame: padded) */
++	memset(d->tx, 0, 4 + len + 4);
++	skb_copy_bits(skb, 0, d->tx + 4, n);
++	d->tx[0] = len >> 8, d->tx[1] = len;
++	cdb[3] = len >> 8, cdb[4] = len;
++	if (dayna_cmd(d, cdb, d->tx, 4 + len + 4, true, NULL)) {
++		d->dev->stats.tx_errors++;
++		return;
++	}
++	d->dev->stats.tx_packets++;
++	d->dev->stats.tx_bytes += n;
++}
++
++/* the queue sent (whether anything was) */
++static bool dayna_send_all(struct dayna *d)
++{
++	struct sk_buff *skb;
++	bool sent = false;
++
++	while ((skb = skb_dequeue(&d->txq))) {
++		dayna_send(d, skb);
++		dev_kfree_skb(skb);
++		sent = true;
++	}
++	if (netif_queue_stopped(d->dev))
++		netif_wake_queue(d->dev);
++	return sent;
++}
++
++/* one READ: its frames to the network (how many) */
++static int dayna_receive(struct dayna *d)
++{
++	static const u8 cdb[6] = { 0x08, 0, 0, READ_LEN >> 8, READ_LEN & 0xff, 0xc0 };
++	int got = 0, p = 0, frames = 0;
++
++	if (dayna_cmd(d, cdb, d->rx, RX_BUF, false, &got))
++		return 0;
++	while (p + 6 <= got) {
++		int len = d->rx[p] << 8 | d->rx[p + 1];
++		struct sk_buff *skb;
++
++		if (len < ETH_HLEN + 4 || len > FRAME_MAX + 4 || p + 6 + len > got)
++			break;
++		skb = netdev_alloc_skb_ip_align(d->dev, len - 4);
++		if (skb) {
++			skb_put_data(skb, d->rx + p + 6, len - 4);	/* (its CRC left off) */
++			skb->protocol = eth_type_trans(skb, d->dev);
++			d->dev->stats.rx_packets++;
++			d->dev->stats.rx_bytes += len - 4;
++			netif_rx(skb);
++		} else {
++			d->dev->stats.rx_dropped++;
++		}
++		frames++;
++		p += 6 + len;
++	}
++	return frames;
++}
++
++static void dayna_poll(struct work_struct *w)
++{
++	struct dayna *d = container_of(w, struct dayna, poll.work);
++	unsigned long wait;
++	bool sent;
++	int n, i;
++
++	if (!READ_ONCE(d->up))
++		return;
++	sent = dayna_send_all(d);
++	if (sent)			/* (an answer coming: looked for quickly) */
++		d->hot = jiffies + msecs_to_jiffies(1500);
++	n = dayna_receive(d);
++	/* (just sent, nothing back: the answer's usually a ms or two behind --
++	 * asked again for some 20 ms, as the Plus's) */
++	for (i = 0; sent && n == 0 && i < 8; i++) {
++		usleep_range(2500, 3000);
++		n = dayna_receive(d);
++	}
++	for (i = 0; n > 0 && i < 8; i++) {	/* (at once again while frames come) */
++		d->hot = jiffies + msecs_to_jiffies(1500);
++		dayna_send_all(d);
++		n = dayna_receive(d);
++	}
++	if (n > 0)
++		d->hot = jiffies + msecs_to_jiffies(1500);
++	if (!READ_ONCE(d->up))
++		return;
++	wait = time_before(jiffies, d->hot) ? msecs_to_jiffies(5) :
++	       time_before(jiffies, d->hot + msecs_to_jiffies(2000)) ? msecs_to_jiffies(40) :
++	       msecs_to_jiffies(250);
++	/* (a frame queued meanwhile has already asked for one at once) */
++	queue_delayed_work(d->wq, &d->poll, wait);
++}
++
++/* the adapter on or off (twice if need be: as the Plus's) */
++static void dayna_enable(struct dayna *d, bool on)
++{
++	const u8 cdb[6] = { 0x0e, 0, 0, 0, 0, on ? 0x80 : 0 };
++
++	if (dayna_cmd(d, cdb, NULL, 0, false, NULL))
++		dayna_cmd(d, cdb, NULL, 0, false, NULL);
++}
++
++static int dayna_open(struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++
++	dayna_enable(d, true);
++
++	WRITE_ONCE(d->up, true);
++	d->hot = jiffies;
++	netif_start_queue(dev);
++	queue_delayed_work(d->wq, &d->poll, 0);
++	return 0;
++}
++
++static int dayna_stop(struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++
++	WRITE_ONCE(d->up, false);
++	netif_stop_queue(dev);
++	cancel_delayed_work_sync(&d->poll);
++	skb_queue_purge(&d->txq);
++	dayna_enable(d, false);
++	return 0;
++}
++
++static netdev_tx_t dayna_xmit(struct sk_buff *skb, struct net_device *dev)
++{
++	struct dayna *d = netdev_priv(dev);
++
++	skb_queue_tail(&d->txq, skb);
++	if (skb_queue_len(&d->txq) >= TX_QUEUE)
++		netif_stop_queue(dev);
++	mod_delayed_work(d->wq, &d->poll, 0);
++	return NETDEV_TX_OK;
++}
++
++static const struct net_device_ops dayna_ops = {
++	.ndo_open		= dayna_open,
++	.ndo_stop		= dayna_stop,
++	.ndo_start_xmit		= dayna_xmit,
++	.ndo_validate_addr	= eth_validate_addr,
++};
++
++static int dayna_probe(struct scsi_device *sdev)
++{
++	static const u8 stats[6] = { 0x09, 0, 0, 0, 18, 0 };
++	struct net_device *dev;
++	struct dayna *d;
++	int r = -ENOMEM;
++
++	if (strncmp(sdev->vendor, "Dayna", 5) ||
++	    strncmp(sdev->model, "SCSI/Link", 9))
++		return -ENODEV;
++	dev = alloc_etherdev(sizeof(*d));
++	if (!dev)
++		return -ENOMEM;
++	d = netdev_priv(dev);
++	d->sdev = sdev;
++	d->dev = dev;
++	skb_queue_head_init(&d->txq);
++	INIT_DELAYED_WORK(&d->poll, dayna_poll);
++	d->rx = kmalloc(RX_BUF, GFP_KERNEL);
++	d->tx = kmalloc(4 + FRAME_MAX + 4, GFP_KERNEL);
++	d->small = kzalloc(32, GFP_KERNEL);
++	d->wq = alloc_ordered_workqueue("dayna", 0);
++	if (!d->rx || !d->tx || !d->small || !d->wq)
++		goto fail;
++	r = -EIO;
++	if (dayna_cmd(d, stats, d->small, 18, false, NULL))
++		goto fail;
++	if (is_valid_ether_addr(d->small))
++		eth_hw_addr_set(dev, d->small);
++	else
++		eth_hw_addr_random(dev);
++	dev->netdev_ops = &dayna_ops;
++	dev->watchdog_timeo = 5 * HZ;
++	SET_NETDEV_DEV(dev, &sdev->sdev_gendev);
++	r = register_netdev(dev);
++	if (r)
++		goto fail;
++	dev_set_drvdata(&sdev->sdev_gendev, d);
++	netdev_info(dev, "DaynaPORT, %pM\n", dev->dev_addr);
++	return 0;
++fail:
++	if (d->wq)
++		destroy_workqueue(d->wq);
++	kfree(d->small);
++	kfree(d->tx);
++	kfree(d->rx);
++	free_netdev(dev);
++	return r;
++}
++
++static void dayna_remove(struct scsi_device *sdev)
++{
++	struct dayna *d = dev_get_drvdata(&sdev->sdev_gendev);
++
++	unregister_netdev(d->dev);
++	destroy_workqueue(d->wq);
++	kfree(d->small);
++	kfree(d->tx);
++	kfree(d->rx);
++	free_netdev(d->dev);
++}
++
++static struct scsi_driver dayna_driver = {
++	.probe	= dayna_probe,
++	.remove	= dayna_remove,
++	.gendrv	= {
++		.name	= "nugdayna",
++		.owner	= THIS_MODULE,
++	},
++};
++
++static int __init dayna_init(void)
++{
++	return scsi_register_driver(&dayna_driver);
++}
++device_initcall(dayna_init);
 diff --git a/arch/m68k/mac/nugfloppy.c b/arch/m68k/mac/nugfloppy.c
 new file mode 100644
 index 000000000..59c39fbc1
@@ -14241,10 +14556,10 @@ index 000000000..9303ba938
 +#include "../68000/macplus/iwm.S"
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..3e445e837
+index 000000000..96348e3d8
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,405 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14425,7 +14740,8 @@ index 000000000..3e445e837
 +		asc[ASC_FIFO_A] = mix[i];
 +}
 +
-+static void chip_on(void)
++/* the ASC set for FIFO A at 22,257 Hz */
++static void chip_set(void)
 +{
 +	asc[ASC_MODE] = 0;
 +	asc[ASC_FIFOMODE] = 0x80;	/* (emptied) */
@@ -14435,7 +14751,15 @@ index 000000000..3e445e837
 +	asc[ASC_VOLUME] = hw_of[volume] << 5;
 +	asc[ASC_MODE] = 1;
 +	(void)asc[ASC_STATUS];
++}
++
++static int stalled;			/* (ticks the FIFO's asked for nothing) */
++
++static void chip_on(void)
++{
++	chip_set();
 +	quiet = 0;
++	stalled = 0;
 +	fill(FIRST);
 +	on = 1;
 +	hrtimer_start(&timer, ms_to_ktime(10), HRTIMER_MODE_REL);
@@ -14448,10 +14772,20 @@ index 000000000..3e445e837
 +
 +	spin_lock_irqsave(&lock, flags);
 +	s = asc[ASC_STATUS];
-+	if (s & 2)			/* (empty: a tick missed) */
++	if (s & 2) {			/* (empty: a tick missed) */
 +		fill(FIRST);
-+	else if (s & 1)
++		stalled = 0;
++	} else if (s & 1) {
 +		fill(BLOCK);
++		stalled = 0;
++	} else if (++stalled > 10) {
++		/* (asked for nothing for 100 ms -- its FIFO drains in some
++		 * 45: set otherwise meanwhile (the console's beep: the ASC's
++		 * wavetable), so set again; else /dev/pcm stayed full) */
++		chip_set();
++		fill(FIRST);
++		stalled = 0;
++	}
 +	if (quiet > 3 && !have && qh == qt && !PCM_HAVE) {	/* (played out: off) */
 +		asc[ASC_MODE] = 0;
 +		on = 0;
@@ -15393,7 +15727,7 @@ index d00e713c1..c6827e014 100644
  	bool "Support for ADB input devices (keyboard, mice, ...)"
  	depends on ADB && INPUT=y
 diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
-index 6155da580..622df648b 100644
+index 6155da580..3e7d9aca5 100644
 --- a/drivers/macintosh/adbhid.c
 +++ b/drivers/macintosh/adbhid.c
 @@ -132,10 +132,20 @@ static const u16 adb_to_linux_keycodes[128] = {
@@ -15417,6 +15751,15 @@ index 6155da580..622df648b 100644
  	/* 0x3b */ KEY_LEFT,		/* 105 */
  	/* 0x3c */ KEY_RIGHT,		/* 106 */
  	/* 0x3d */ KEY_DOWN,		/* 108 */
+@@ -268,7 +278,7 @@ adbhid_keyboard_input(unsigned char *data, int nb, int apoll)
+ 	int id = (data[0] >> 4) & 0x0f;
+ 
+ 	if (!adbhid[id]) {
+-		pr_err("ADB HID on ID %d not yet registered, packet %#02x, %#02x, %#02x, %#02x\n",
++		pr_warn("ADB HID on ID %d not yet registered, packet %#02x, %#02x, %#02x, %#02x\n",
+ 		       id, data[0], data[1], data[2], data[3]);
+ 		return;
+ 	}
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -15923,6 +16266,31 @@ index 000000000..ad98f9e48
 +device_initcall(nextenet_init);
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
+diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
+index a86bd839d..cfe2ca5f7 100644
+--- a/drivers/scsi/mac_scsi.c
++++ b/drivers/scsi/mac_scsi.c
+@@ -30,6 +30,7 @@
+ #include <asm/setup.h>
+ 
+ #include <scsi/scsi_host.h>
++#include <scsi/scsi_device.h>
+ 
+ /* Definitions for the core NCR5380 driver. */
+ 
+@@ -408,6 +409,12 @@ static int macscsi_dma_xfer_len(struct NCR5380_hostdata *hostdata,
+ 
+ 	if (hostdata->flags & FLAG_NO_PSEUDO_DMA || resid < setup_use_pdma)
+ 		return 0;
++	/* (Nugget Linux: a disk's alone -- what else is on the bus, the
++	 * DaynaPORT, answers a READ with less than it was asked for, often
++	 * 6 bytes, and pseudo-DMA's short reads lost it: by REQ/ACK instead,
++	 * as the Plus's driver reads its headers) */
++	if (cmd->device->type != TYPE_DISK)
++		return 0;
+ 
+ 	return resid;
+ }
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
 index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c
@@ -16982,10 +17350,10 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..04406f412 100644
+index ef3d2304e..8d021c9a3 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
-@@ -33,6 +33,10 @@
+@@ -33,6 +33,14 @@
  #include <asm/setup.h>
  #include <asm/macintosh.h>
  #include <asm/io.h>
@@ -16993,10 +17361,14 @@ index ef3d2304e..04406f412 100644
 +#include <linux/mm.h>
 +#include <linux/uaccess.h>
 +#include <linux/wait.h>
++#include <linux/interrupt.h>
++#include <asm/mac_via.h>
++#include <asm/macints.h>
++#include <linux/font.h>
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +500,190 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +504,243 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -17041,8 +17413,18 @@ index ef3d2304e..04406f412 100644
 +	}
 +}
 +
++/* (the console's drawn: the screen's its, the boot status no longer drawn) */
++static bool macfb_console_drew;
++
++static void macfb_fillrect(struct fb_info *info, const struct fb_fillrect *r)
++{
++	macfb_console_drew = true;
++	cfb_fillrect(info, r);
++}
++
 +static void macfb_imageblit(struct fb_info *info, const struct fb_image *image)
 +{
++	macfb_console_drew = true;
 +	unsigned int y, pitch = (image->width + 7) / 8, bit = image->dx & 7;
 +	unsigned int stride = info->fix.line_length;
 +	u8 fgm = (image->fg_color & 1) ? 0xff : 0, bgm = (image->bg_color & 1) ? 0xff : 0;
@@ -17118,8 +17500,7 @@ index ef3d2304e..04406f412 100644
 +
 +/*
 + * (Nugget Linux) The Plus's blanks, as its macplusfb has them for its
-+ * programs: a count, 60 a second (here a timer's: the VIA's blank
-+ * interrupt is the SE/30's off), in a page a program maps read only
++ * programs: a count, 60 a second, in a page a program maps read only
 + * (offset MACFB_VBL_OFF), and two calls -- the count so far, and a wait
 + * till there's been one since a count. Its games pace by it (nextfb's
 + * the same, on the NeXT).
@@ -17132,11 +17513,50 @@ index ef3d2304e..04406f412 100644
 +static DECLARE_WAIT_QUEUE_HEAD(macfb_vbl_wait);
 +static struct hrtimer macfb_vbl_timer;
 +
++/*
++ * The SE/30's own blank: its built-in video's interrupt, slot E's (VIA 2
++ * port A bit 5, through CA1), on while VIA 1's PB6 is 0 (mainline turns it
++ * off), answered by PB6 to 1 and back. Counted by the time since the last
++ * -- MAME's comes every other frame -- so the count's still 60 a second,
++ * now on the beam's own time: a game's page copied at once after one
++ * (nugapp's nug_page_show) is ahead of it all the way down. The timer
++ * counts instead while no blank interrupt has come for 100 ms.
++ */
++#define VBL_US		16626		/* (60.15 a second) */
++static ktime_t vbl_last;
++static int vbl_hw;
++
++static void macfb_vbl_count(unsigned long n)
++{
++	macfb_vbls[0] = (macfb_vbls[0] + n) & 0x7fffffff;
++	wake_up(&macfb_vbl_wait);
++}
++
++static irqreturn_t macfb_vbl_irq(int irq, void *dev_id)
++{
++	ktime_t now = ktime_get();
++	s64 us = ktime_us_delta(now, vbl_last);
++	unsigned long n = 1;
++
++	via1[vBufB] |= 0x40;		/* (answered) */
++	via1[vBufB] &= ~0x40;
++	if (vbl_hw && us > VBL_US * 3 / 2 && us < 1000000)
++		n = ((u32)us + VBL_US / 2) / VBL_US;
++	vbl_last = now;
++	vbl_hw = 1;
++	macfb_vbl_count(n);
++	return IRQ_HANDLED;
++}
++
 +static enum hrtimer_restart macfb_vbl_tick(struct hrtimer *t)
 +{
-+	macfb_vbls[0] = (macfb_vbls[0] + 1) & 0x7fffffff;
-+	wake_up(&macfb_vbl_wait);
-+	hrtimer_forward_now(t, ns_to_ktime(NSEC_PER_SEC / 60));
++	/* (the blank interrupt's coming: only looked at, ten times a second;
++	 * gone 100 ms, the timer counts again, 60 a second) */
++	if (vbl_hw && ktime_us_delta(ktime_get(), vbl_last) > 100000)
++		vbl_hw = 0;
++	if (!vbl_hw)
++		macfb_vbl_count(1);
++	hrtimer_forward_now(t, ns_to_ktime(NSEC_PER_SEC / (vbl_hw ? 10 : 60)));
 +	return HRTIMER_RESTART;
 +}
 +
@@ -17147,6 +17567,11 @@ index ef3d2304e..04406f412 100644
 +		return;
 +	hrtimer_setup(&macfb_vbl_timer, macfb_vbl_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	hrtimer_start(&macfb_vbl_timer, ns_to_ktime(NSEC_PER_SEC / 60), HRTIMER_MODE_REL);
++	if (macintosh_config->ident == MAC_MODEL_SE30 &&
++	    !request_irq(IRQ_NUBUS_E, macfb_vbl_irq, 0, "vbl", &macfb_vbls)) {
++		vbl_last = ktime_get();
++		via1[vBufB] &= ~0x40;	/* (on) */
++	}
 +}
 +
 +static int macfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
@@ -17180,7 +17605,7 @@ index ef3d2304e..04406f412 100644
  	.owner		= THIS_MODULE,
 -	FB_DEFAULT_IOMEM_OPS,
 +	__FB_DEFAULT_IOMEM_OPS_RDWR,
-+	.fb_fillrect	= cfb_fillrect,
++	.fb_fillrect	= macfb_fillrect,
 +	.fb_copyarea	= macfb_copyarea,
 +	.fb_imageblit	= macfb_imageblit,
 +	.fb_mmap	= macfb_mmap,
@@ -17188,7 +17613,55 @@ index ef3d2304e..04406f412 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -871,6 +1056,20 @@ static int __init macfb_init(void)
+@@ -535,6 +777,47 @@ static void __init iounmap_macfb(void)
+ 		iounmap(csc_cmap_regs);
+ }
+ 
++/*
++ * Nugget Linux's boot screen, as the Plus's (macplus/early.c's
++ * macplus_boot_status): the loader's (mac030/boot/stage2.c: the penguin,
++ * the name, a bar and a line, the Plus's 512 x 342 centered on the screen)
++ * stays -- "quiet", FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER: the console takes
++ * the screen at the first text a program writes -- and what the kernel's
++ * doing goes on its line, the bar filling in eighths. 1-bit screens (the
++ * SE/30's) alone; the 6x11 font, each letter in 8 pixels.
++ */
++#define ST_BAR_Y	220
++#define ST_BAR_H	10
++#define ST_BAR_X0	11		/* in bytes, of the Plus's 64 */
++#define ST_BAR_X1	53
++#define ST_MSG_Y	242
++
++static void __init nug_boot_status(const char *msg, int eighths)
++{
++	u8 __iomem *base = fb_info.screen_base;
++	unsigned int stride = macfb_fix.line_length, xb, yo, y, x;
++	int n = (ST_BAR_X1 - ST_BAR_X0) * eighths / 8, len = strlen(msg), i;
++
++	if (!base || macfb_console_drew || macfb_defined.bits_per_pixel != 1 || macfb_defined.xres < 512 ||
++	    macfb_defined.yres < 342)
++		return;
++	xb = (macfb_defined.xres - 512) / 16;
++	yo = (macfb_defined.yres - 342) / 2;
++	base += yo * stride + xb;
++	for (y = ST_BAR_Y; y < ST_BAR_Y + ST_BAR_H; y++)
++		for (x = ST_BAR_X0; x < ST_BAR_X1; x++)
++			writeb(x < ST_BAR_X0 + n ? 0xff : 0, base + y * stride + x);
++	for (y = ST_MSG_Y - 2; y < ST_MSG_Y + 13; y++)
++		for (x = 0; x < 64; x++)
++			writeb(0, base + y * stride + x);
++	for (i = 0, x = (64 - len) / 2; i < len; i++, x++) {
++		const u8 *g = (const u8 *)font_vga_6x11.data + 11 * (u8)msg[i];
++
++		for (y = 0; y < 11; y++)
++			writeb(g[y] >> 1, base + (ST_MSG_Y + y) * stride + x);
++	}
++}
++
+ static int __init macfb_init(void)
+ {
+ 	int video_cmap_len, video_is_nubus = 0;
+@@ -871,6 +1154,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -17209,7 +17682,7 @@ index ef3d2304e..04406f412 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,6 +1078,7 @@ static int __init macfb_init(void)
+@@ -879,11 +1176,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -17217,6 +17690,25 @@ index ef3d2304e..04406f412 100644
  	err = register_framebuffer(&fb_info);
  	if (err)
  		goto fail_dealloc;
+ 
+ 	fb_info(&fb_info, "%s frame buffer device\n", fb_info.fix.id);
++	nug_boot_status("STARTING THE DEVICES", 4);
+ 
+ 	return 0;
+ 
+@@ -896,4 +1195,12 @@ static int __init macfb_init(void)
+ }
+ 
+ module_init(macfb_init);
++
++/* (the kernel's last step before the system: its status said) */
++static int __init nug_status_system(void)
++{
++	nug_boot_status("STARTING THE SYSTEM", 7);
++	return 0;
++}
++late_initcall_sync(nug_status_system);
+ MODULE_LICENSE("GPL");
 diff --git a/drivers/video/fbdev/macplusfb.c b/drivers/video/fbdev/macplusfb.c
 new file mode 100644
 index 000000000..1e239c39a

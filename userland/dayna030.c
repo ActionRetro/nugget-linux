@@ -16,8 +16,13 @@
  *    [the frame][4-byte header of length 0]
  *
  * It never interrupts: polled -- at once again while frames come, every
- * 5 ms with traffic lately, every 40 ms when quiet. Run at boot
- * (/etc/init.d/rcS): with no DaynaPORT on the bus, it says so and goes.
+ * 5 ms with traffic lately, every 40 ms for 2 s after, then 4 times a
+ * second; and not at all while eth0 is down (not set up yet: no address).
+ * The BlueSCSI holds the system's disk too, and each poll is a command on
+ * its bus -- polled all the time, everything read from the disk waited
+ * behind them (the shell, the desktop: slow to start). Run at boot, in the
+ * background (/etc/init.d/rcS): with no DaynaPORT on the bus, it says so
+ * and goes.
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -159,6 +164,19 @@ static int receive(int t)
 	return frames;
 }
 
+/* eth0 up (an address given: eth-up, the Network panel) */
+static int is_up(void)
+{
+	static int s = -1;
+	struct ifreq r;
+
+	if (s < 0 && (s = socket(AF_INET, SOCK_DGRAM, 0)) < 0)
+		return 1;
+	memset(&r, 0, sizeof(r));
+	strcpy(r.ifr_name, "eth0");
+	return ioctl(s, SIOCGIFFLAGS, &r) < 0 || (r.ifr_flags & IFF_UP);
+}
+
 static long long now_ms(void)
 {
 	struct timeval tv;
@@ -192,8 +210,16 @@ int main(int argc, char **argv)
 	for (;;) {
 		struct pollfd p = { t, POLLIN, 0 };
 		int n, sent = 0, i;
+		long long now = now_ms();
 
-		poll(&p, 1, now_ms() < hot ? 5 : 40);
+		if (!is_up()) {			/* (down: the adapter left alone) */
+			usleep(500000);
+			while (read(t, f, sizeof(f)) > 0)
+				;
+			continue;
+		}
+		/* (a frame to send wakes it at once, whatever the wait) */
+		poll(&p, 1, now < hot ? 5 : now < hot + 2000 ? 40 : 250);
 		while ((n = read(t, f, sizeof(f))) > 0) {
 			transmit(f, n);
 			sent = 1;

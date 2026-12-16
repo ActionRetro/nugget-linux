@@ -19,7 +19,12 @@
 #pragma GCC optimize ("O2")
 
 #include <string.h>
+#include <stdlib.h>
+#include <stddef.h>
 #include "gbcore.h"
+#ifdef GB_APU
+#include "gbapu.c"
+#endif
 
 #define IO(r)		g->io[(r) & 0x7f]
 #define R_P1		0xff00
@@ -1220,6 +1225,12 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			g->hram[a - 0xff80] = v;
 		return;
 	}
+#ifdef GB_APU
+	if (a >= 0xff10 && a < 0xff40 && g->apu) {	/* (the sound's: heard) */
+		apu_write(g, a, v);
+		return;
+	}
+#endif
 	switch (a) {
 	case R_P1:
 		IO(R_P1) = v & 0x30;
@@ -1273,6 +1284,10 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			if (v & 0x80) {		/* (on: the frame begins again, line 0 now) */
 				int32_t d = g->cyc;
 
+#ifdef GB_APU
+				if (g->apu)
+					apu_shift(g, d);
+#endif
 				g->lcd_on = g->jlcd = 1;
 				g->cyc -= d, g->target -= d, g->div_base -= d, g->tima_t -= d;
 				if (timer_next != NEVER)
@@ -1469,6 +1484,10 @@ void gb_frame(gb_t *g)
 			set_target(g);
 	}
 	/* the next frame: the clocks from 0 again */
+#ifdef GB_APU
+	if (g->apu)
+		apu_shift(g, GB_FRAME);
+#endif
 	g->cyc -= GB_FRAME;
 	g->div_base -= GB_FRAME;
 	g->tima_t -= GB_FRAME;

@@ -636,7 +636,8 @@ static int wr_const(uint16_t a, int dn)
 		mov(0, DR(dn), ABS(ADDR(G->hram + (a - 0xff80))));
 		return 0;
 	}
-	if (a >= 0xff10 && a < 0xff40) {	/* (the sound's: kept, nothing else) */
+	if (a >= 0xff10 && a < 0xff40 && !G->japu) {	/* (the sound's: kept, nothing else --
+						 * or heard: C's) */
 		mov(0, DR(dn), ABS(ADDR(G->io + (a - 0xff00))));
 		return 0;
 	}

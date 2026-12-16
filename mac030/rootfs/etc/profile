@@ -1,2 +1,14 @@
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
 export PS1='\h:\w\$ '
+
+# The desktop at boot, as startx from a .profile: tty1's first login shell
+# runs it, once a boot (after Quit Desktop, that shell; init's respawned
+# ones don't start it again). /etc/default/nugdesk says whether.
+if [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.nugdesk-started ]; then
+	DESKTOP=no
+	[ -r /etc/default/nugdesk ] && . /etc/default/nugdesk
+	if [ "$DESKTOP" = yes ] && [ -x /bin/nugdesk ]; then
+		: > /tmp/.nugdesk-started
+		/bin/nugdesk
+	fi
+fi

@@ -1569,7 +1569,7 @@ static int read_keys(int *pressed)
 				held[k >> 3] &= ~(1 << (k & 7));
 			if (ev[i].value != 1)
 				continue;
-			if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
+			if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT))))
 				return -1;
 			*pressed = k;
 			last_dir = k == KEY_UP || k == KEY_W ? 0 : k == KEY_RIGHT || k == KEY_D ? 1 :

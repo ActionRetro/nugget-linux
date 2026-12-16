@@ -18,6 +18,12 @@
 #define GB_FRAME	(154 * GB_LINE)	/* 70224 clocks: 59.7 frames a second */
 #define GB_CLOCK	4194304
 
+/* (the sound: the SE/30's alone, /dev/pcm's -- gbapu.c) */
+#ifdef SE30
+#define GB_APU		1
+#define NUG_APU_PCM_RATE	22257
+#endif
+
 /* the joypad's buttons (gb_t's keys: 1 held) */
 #define GB_RIGHT	0x01
 #define GB_LEFT		0x02
@@ -90,7 +96,8 @@ struct gb {
 	int32_t rom_bank;			/* 324: the 4000 page's bank, as the MBC has it */
 	uint16_t jmask;				/* 328: rom_banks - 1, for gbjit_s.S's bank switch
 						 * (an MBC5's, pages from pagetab); 0: C's */
-	uint16_t jpad3;
+	uint16_t japu;				/* 330: the sound on: its registers' writes
+						 * C's (gb_wr_io), not stored straight */
 	const uint8_t **pagetab;		/* 332: (with page_fn: each bank's 4 pages as the
 						 * front end keeps them, NULL those it hasn't --
 						 * read at each switch, no call) */
@@ -201,6 +208,8 @@ struct gb {
 
 	/* the translator's (gbjit.c): its own; NULL, the interpreter alone */
 	void *jit;
+	/* the sound's (gbapu.c): NULL, none */
+	void *apu;
 };
 
 /* a cartridge's header: what's needed; 0, or -1 (not one we can run) */
@@ -216,6 +225,12 @@ void gb_scr_set(gb_t *g, uint8_t *scr, int stride, int scale);
 int gb_ram_size(const uint8_t *rom0);
 /* one frame of the machine's time (GB_FRAME clocks) */
 void gb_frame(gb_t *g);
+#ifdef GB_APU
+/* the sound on or off (gb_init forgets it: off first); a frame's samples
+ * (8-bit, 0x80 silence, at NUG_APU_PCM_RATE) taken */
+void gb_apu_on(gb_t *g, int on);
+int gb_apu_take(gb_t *g, uint8_t *out, int max);
+#endif
 
 /* (for gbjit.c, and the interpreter) */
 uint8_t gb_rd_io(gb_t *g, uint16_t a);

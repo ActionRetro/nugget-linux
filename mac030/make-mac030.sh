@@ -17,7 +17,8 @@ cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
-  -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs \
+  -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
+  -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
   C=m68k-linux-gnu-
@@ -53,10 +54,12 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   ln -sf /bin/busybox $R/init
   # fetch (userland/fetch.c, -DSE30: the model and CPU from the kernel)
   ${C}gcc -Os -m68030 -DSE30 -o $R/bin/fetch /userland/fetch.c && ${C}strip $R/bin/fetch
-  # the network: the BlueSCSI'"'"'s DaynaPORT as eth0 (userland/dayna030.c: SCSI
-  # generic and a TAP device, started at boot), eth-up as the Plus'"'"'s, the
-  # name server where eth-up and the desktop'"'"'s Network panel write it
-  ${C}gcc -Os -m68030 -o $R/bin/dayna030 /userland/dayna030.c && ${C}strip $R/bin/dayna030
+  # the network: the BlueSCSI'"'"'s DaynaPORT as eth0 (the kernel'"'"'s: nugdayna.c),
+  # eth-up as the Plus'"'"'s, the name server where eth-up and the desktop'"'"'s
+  # Network panel write it
+  # (sntp: the time from a time server, for the desktop'"'"'s clock -- the Plus
+  # network set'"'"'s userland/sntp.c)
+  ${C}gcc -Os -m68030 -o $R/bin/sntp /userland/sntp.c && ${C}strip $R/bin/sntp
   cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
   # the floppies (the kernel'"'"'s nugfloppy: the Plus'"'"'s driver on the SWIM):
   # hfsutil as the Plus set'"'"'s (hfs/: hmount, hcopy ..., floppysaver, and
@@ -115,6 +118,9 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
       /desktop/frogsurf/doc.c /desktop/fmclient.c $N/nugnx.c
   fi
   CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
+  # DOOM: id'"'"'s, as doomgeneric has it (fetched at a fixed commit), with
+  # doom/se30/doomnug.c its screen, keys and sound
+  /doom/se30/build-doom-030.sh "$A/DOOM" | grep -E "error|DOOM:" || echo "NOT BUILT: DOOM"
   # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
   # repository)
   # Nugget HD (the desktop'"'"'s disk, /hd): its Applications and Games, as the
@@ -126,6 +132,14 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
     ln -sf "/apps/$n" "$H/$d/$n"
   done
   cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
+  # (DOOM'"'"'s WADs: doom-testing/, or DOOMWADS -- the user'"'"'s, in the image,
+  # never the repository; Freedoom'"'"'s only when there'"'"'s no other -- the
+  # shareware DOOM1.WAD played first)
+  mkdir -p $H/Games/WADs && for w in /doomwads/*.[Ww][Aa][Dd]; do [ -f "$w" ] && cp "$w" $H/Games/WADs/; done
+  if ls $H/Games/WADs | grep -qiv "^freedoom"; then rm -f $H/Games/WADs/[Ff][Rr][Ee][Ee][Dd][Oo][Oo][Mm]*; fi
+  # (the desktop'"'"'s pictures: the Plus hard disk'"'"'s Wallpapers, mkwallpapers.py'"'"'s
+  # MacPaint documents -- made by ./make-floppy.sh into floppy/build)
+  mkdir -p $H/Wallpapers && cp /floppy/build/wallpapers/* $H/Wallpapers/ 2>/dev/null || true
   ls $A | tr "\n" " "; echo
   # the root, for the disk'"'"'s ext2 partition (mke2fs, on the host, from
   # this): its mount points too -- devtmpfs on /dev at the kernel'"'"'s start
@@ -157,7 +171,18 @@ with open("font8x16.h", "w") as f:
     for i in range(0, 4096, 16):
         f.write("\t" + ", ".join("0x" + x for x in b[i:i + 16]) + ",\n")
     f.write("};\n")
+s = open("/src/linux/lib/fonts/font_6x11.c").read()
+s = re.sub(r"/\*.*?\*/", "", s[s.index("fontdata_6x11"):], flags=re.S)
+b = re.findall(r"0x([0-9a-fA-F]{2})", s)
+assert len(b) == 2816, len(b)
+with open("font6x11.h", "w") as f:
+    f.write("/* the kernel'"'"'s font_6x11.c: 256 glyphs, 11 rows (make-mac030.sh) */\n")
+    f.write("static const unsigned char font6x11[2816] = {\n")
+    for i in range(0, 2816, 11):
+        f.write("\t" + ", ".join("0x" + x for x in b[i:i + 11]) + ",\n")
+    f.write("};\n")
 PY
+  cp /floppy/icon.h icon.h	# (the penguin: the Plus'"'"'s loader'"'"'s)
   ${C}gcc -m68030 -c -o /tmp/bb.o bb.S
   ${C}ld -Ttext=0 --oformat binary -o /mac030/out/bb.bin /tmp/bb.o
   ${C}gcc -m68030 -msoft-float -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static ${NOFPU:+-DNOFPU} \

@@ -64,17 +64,6 @@ static void screen_find(void)
 	}
 }
 
-/* stage 2's progress blocks, after bb.S's */
-static void mark(int n)
-{
-	int narrow = LM16(0x106) <= 128, r, i;	/* (as bb.S's markr) */
-	u8 *p = (u8 *)LM32(0x824) + n * (narrow ? 4 : 16);
-
-	for (r = 0; r < 8; r++, p += LM16(0x106))
-		for (i = 0; i < (narrow ? 3 : 12); i++)
-			p[i] = 0xFF;
-}
-
 /* a pixel, black (k) or white */
 static void pset(int x, int y, int k)
 {
@@ -128,12 +117,6 @@ static void puts_(const char *s)
 		putch(*s++);
 }
 
-static void puthex(u32 v, int n)
-{
-	while (n--)
-		putch("0123456789ABCDEF"[(v >> (4 * n)) & 15]);
-}
-
 static void putdec(u32 v)
 {
 	char t[12];
@@ -146,14 +129,97 @@ static void putdec(u32 v)
 		putch(t[--k]);
 }
 
-/* a bar under the text, w of it filled (0-256) */
-static void bar(int line, int w)
-{
-	int x, y, y0 = TY0 + line * CH + 4;
+/*
+ * The Plus's boot screen (floppy/stage2.c's: white, the penguin and the
+ * name, a bar and a line under it), its 512 x 342 centered on this screen
+ * (the SE/30's: all of it). The kernel goes on with the bar and the line
+ * (macfb.c's nug_boot_status: the same places).
+ */
+#include "font6x11.h"
+#include "icon.h"
 
-	for (y = y0; y < y0 + 8; y++)
-		for (x = 0; x < 258; x++)
-			pset(TX0 + x, y, y == y0 || y == y0 + 7 || x == 0 || x == 257 || x <= w);
+#define BAR_Y		220
+#define BAR_H		10
+#define BAR_X0		11	/* in bytes of the Plus's 64: pixels 88..423 */
+#define BAR_X1		53
+#define MSG_Y		242
+#define PENGUIN_Y	97
+#define NAME_Y		141
+static int ox, oy;		/* (the Plus's screen's corner on this one) */
+static int bar_done;		/* (bytes of the bar filled) */
+
+/* the Plus's row y, bytes x0 to x1, as v */
+static void prow(int y, int x0, int x1, u8 v)
+{
+	int x;
+
+	for (x = x0 * 8; x < x1 * 8; x++)
+		pset(ox + x, oy + y, v & (0x80 >> (x & 7)));
+}
+
+/* a line in the 6x11 font, each letter in 8 pixels, centered */
+static void plus_text(int y, const char *s)
+{
+	int len = 0, x, i, r;
+
+	while (s[len])
+		len++;
+	for (r = y - 2; r < y + 13; r++)
+		prow(r, 0, 64, 0);
+	for (i = 0, x = (64 - len) / 2; i < len; i++, x++)
+		for (r = 0; r < 11; r++) {
+			u8 g = font6x11[11 * (u8)s[i] + r] >> 1;
+			int b;
+
+			for (b = 0; b < 8; b++)
+				if (g & (0x80 >> b))
+					pset(ox + x * 8 + b, oy + y + r, 1);
+		}
+}
+
+static void plus_screen(void)
+{
+	int y, x;
+
+	ox = (scr_w - 512) / 2;
+	oy = (scr_h - 342) / 2;
+	(void)icon_mask;
+	for (y = 0; y < 32; y++)
+		for (x = 0; x < 32; x++)
+			if (icon_data[y] & (0x80000000u >> x))
+				pset(ox + 240 + x, oy + PENGUIN_Y + y, 1);
+	plus_text(NAME_Y, "NUGGET LINUX");
+	plus_text(MSG_Y, "LOADING");
+	prow(BAR_Y - 2, BAR_X0 - 1, BAR_X1 + 1, 0xff);
+	prow(BAR_Y + BAR_H + 1, BAR_X0 - 1, BAR_X1 + 1, 0xff);
+	for (y = BAR_Y - 1; y <= BAR_Y + BAR_H; y++) {
+		prow(y, BAR_X0 - 1, BAR_X0, 0x01);
+		prow(y, BAR_X1, BAR_X1 + 1, 0x80);
+	}
+}
+
+/* the bar filled to num/den (what's new of it), pattern on odd rows: the
+ * read's striped as the Plus's */
+static void plus_bar(u32 num, u32 den, u8 pattern)
+{
+	int width = BAR_X1 - BAR_X0, n = den ? (int)((unsigned long long)num * width / den) : width, y;
+
+	if (n > width)
+		n = width;
+	if (n <= bar_done)
+		return;
+	for (y = BAR_Y; y < BAR_Y + BAR_H; y++)
+		prow(y, BAR_X0 + bar_done, BAR_X0 + n, (y & 1) ? pattern : 0xff);
+	bar_done = n;
+}
+
+static void plus_bar_empty(void)
+{
+	int y;
+
+	for (y = BAR_Y; y < BAR_Y + BAR_H; y++)
+		prow(y, BAR_X0, BAR_X1, 0);
+	bar_done = 0;
 }
 
 static void halt(const char *why)
@@ -409,7 +475,7 @@ void main(void)
 	int err, e2;
 	/* (the modem port too; the root the disk's fourth partition, ext2 --
 	 * rootwait: the SCSI bus scanned after the kernel would look) */
-	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1";
+	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1 quiet";
 #ifdef NOFPU	/* (MAME's test build: its 5380's pseudo-DMA crashed mac_scsi --
 		 * a jump to 0 in macscsi_pread; the real SE/30's is fine) */
 	const char *cl0 = " mac_scsi.setup_use_pdma=0";
@@ -421,23 +487,20 @@ void main(void)
 						 * strip under the SE/30's 21 rows) */
 
 	screen_find();
-	mark(5);			/* (block 5: stage 2's C, the screen found) */
 	tc = read_tc();
 	__asm__ volatile("pmove %%crp,%0" : "=m"(crp));
 	__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
 	__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
-	mark(6);			/* (6: the MMU's registers read) */
-	{			/* (2 seconds, interrupts on, nothing drawn: a crash
-				 * here is the ROM's, on a timer, not our drawing) */
-		u32 t = LM32(0x16A), n = 0;
-
-		while (LM32(0x16A) - t < 120 && ++n < 20000000)
-			;
-	}
-	mark(7);			/* (7: waited) */
 	ints_off();
-	puts_("Nugget Linux for 68030 Macs -- stage 2\n\n");
-	mark(8);			/* (8: text drawn, interrupts off) */
+	{		/* (the screen white: the ROM's gray and its happy Mac gone) */
+		int y, x, nb = scr_w * scr_depth / 8;
+		u8 k = scr_depth <= 8 ? 0x00 : 0xFF;
+
+		for (y = 0; y < scr_h; y++)
+			for (x = 0; x < nb; x++)
+				scr[y * scr_row + x] = k;
+	}
+	plus_screen();
 	if (has_gestalt()) {
 		int e3;
 
@@ -471,64 +534,6 @@ void main(void)
 		fpu = 2;
 #endif
 	}
-	mark(9);			/* (9: Gestalt, or not) */
-	puts_("machine ");
-	putdec(err ? 0 : mach);
-	puts_("   processor ");
-	putdec(e2 ? 0 : proc);
-	puts_("   memory ");
-	putdec(memtop >> 10);
-	puts_(" KB   ROM ");
-	puthex(LM32(0x2AE), 8);
-	puts_("\nMMU TC ");
-	puthex(read_tc(), 8);
-	puts_(" tables ");
-	puthex(crp[1], 8);
-	puts_(crp[0] & 1 ? "L" : "S");
-	puts_(" TT ");
-	puthex(tt[0], 8);
-	puts_(" ");
-	puthex(tt[1], 8);
-	puts_("\nscreen ");
-	puthex((u32)scr, 8);
-	puts_("   ");
-	putdec(scr_w);
-	puts_(" x ");
-	putdec(scr_h);
-	puts_(", ");
-	putdec(scr_depth);
-	puts_(" bits, rows of ");
-	putdec(scr_row);
-	puts_("\nPixMap ");
-	puthex(pm_base, 8);
-	puts_(" CACR ");
-	puthex(read_cacr(), 8);
-	puts_(" VIA ");
-	puthex(LM32(0x1D4), 8);
-	puts_(" SCC ");
-	puthex(LM32(0x1D8), 8);
-	puts_("\nheap to ");
-	puthex(LM32(LM32(0x2A6)), 8);		/* SysZone's bkLim */
-	puts_(" BufPtr ");
-	puthex(LM32(0x10C), 8);
-	{
-		u32 sp;
-
-		__asm__ volatile("move.l %%sp,%0" : "=r"(sp));
-		puts_(" SP ");
-		puthex(sp, 8);
-	}
-	mark(10);			/* (10: about to translate) */
-	puts_("\nthe screen is at ");
-	puthex(phys_of((u32)scr), 8);
-	puts_("\nkernel ");
-	putdec(ksize >> 10);
-	puts_(" KB _stext ");
-	puthex(kstext, 8);
-	puts_(" _end ");
-	puthex(kend, 8);
-	puts_("\n");
-
 	{			/* (where the ROM's stack is: kept clear) */
 		u32 sp;
 
@@ -542,13 +547,6 @@ void main(void)
 		k1_end = s2_base & ~0xFFFF;
 		k2 = (sp + STACK_CLEAR + 0xFFFF) & ~0xFFFF;
 		k2_end = KSTAGE2_END > k2 ? KSTAGE2_END : k2;
-		puts_("read to ");
-		puthex(k1, 8);
-		puts_("-");
-		puthex(k1_end, 8);
-		puts_(", ");
-		puthex(k2, 8);
-		puts_("-\n");
 		if (k1_end <= k1)
 			halt("no room between the system heap and the ROM's stack.");
 	}
@@ -559,8 +557,6 @@ void main(void)
 
 	/* the kernel, 64 KB at a time, a bar as it comes: its first part
 	 * below the ROM's stack, the rest above */
-	mark(11);			/* (11: the kernel's to be read) */
-	puts_("\nreading the kernel\n");
 	for (got = 0; got < ksize; got += chunk) {
 		u32 at = got < k1_end - k1 ? k1 + got : k2 + got - (k1_end - k1);
 		u32 room = got < k1_end - k1 ? k1_end - k1 - got : 0x4000;
@@ -576,11 +572,12 @@ void main(void)
 			putdec((u32)-err);
 			halt("can't read the kernel.");
 		}
-		bar(cy + 1, (int)((unsigned long long)(got + chunk) * 256 / ksize));
+		plus_bar(got + chunk, ksize, 0x55);
 	}
-	cy += 2;
+	plus_text(MSG_Y, "STARTING LINUX");
+	plus_bar_empty();
+	plus_bar(1, 8, 0xff);
 
-	mark(12);			/* (12: read) */
 	/* the bootinfo */
 	bi_u32(1, 3);				/* BI_MACHTYPE: MACH_MAC */
 	bi_u32(2, 2);				/* BI_CPUTYPE: CPU_68030 */
@@ -645,13 +642,7 @@ void main(void)
 			mem[0] = seen[i][0];
 			mem[1] = seen[i][1];
 			bi_rec(5, mem, 8);	/* BI_MEMCHUNK */
-			puts_(i ? ", " : "memory ");
-			puthex(mem[0], 8);
-			puts_("+");
-			putdec(mem[1] >> 10);
-			puts_(" KB");
 		}
-		puts_("\n");
 	}
 	{
 		static char line[256];
@@ -693,27 +684,6 @@ void main(void)
 	*(u16 *)(bi + bi_len) = 0;		/* BI_LAST */
 	bi_len += 4;
 
-	/* (for now, time for a photo: a click, or 15 seconds) */
-	puts_("click to start Linux");
-	ints_on();
-	{
-		u32 t = LM32(0x16A);
-
-		while (LM32(0x16A) - t < 900 && (LM8(0x172) & 0x80))	/* MBState */
-			;
-	}
-	ints_off();
-	puts_(" -- starting");
-	/* (the screen black, all of it: the kernel's console covers only its
-	 * rows -- 21 of 16 on the SE/30's 342, the last 6 left white) */
-	{
-		int y, x, nb = scr_w * scr_depth / 8;
-		u8 k = scr_depth <= 8 ? 0xFF : 0x00;
-
-		for (y = 0; y < scr_h; y++)
-			for (x = 0; x < nb; x++)
-				scr[y * scr_row + x] = k;
-	}
 	{
 		u32 n1 = ksize < k1_end - k1 ? ksize : k1_end - k1;
 		static u32 g[8];

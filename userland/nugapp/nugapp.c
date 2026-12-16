@@ -1056,10 +1056,53 @@ void nug_capture(int win, int on)
 
 int nug_captured(int win) { return win && cap_win == win; }
 
+#ifdef SE30
+/*
+ * (The SE/30: no kernel's totals of the mouse, as the Plus's macplusfb has
+ * after its blanks' count -- kept here instead, as they'd be there, from
+ * /dev/input/mice's packets: x, y, and the button's state in bit 0 with
+ * its changes counted above it. The desktop doesn't read the mouse while a
+ * game has the screen.)
+ */
+static long se_ms[3];
+static int se_mfd = -2, se_n;
+static unsigned char se_pk[3];
+
+static void se30_mice(void)
+{
+	unsigned char b[48];
+	int n, i;
+
+	if (se_mfd == -2)
+		se_mfd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+	while (se_mfd >= 0 && (n = read(se_mfd, b, sizeof(b))) > 0)
+		for (i = 0; i < n; i++) {
+			int down;
+
+			if (se_n == 0 && !(b[i] & 8))
+				continue;	/* (not a packet's start) */
+			se_pk[se_n++] = b[i];
+			if (se_n < 3)
+				continue;
+			se_n = 0;
+			se_ms[0] += (signed char)se_pk[1];
+			se_ms[1] -= (signed char)se_pk[2];
+			down = se_pk[0] & 1;
+			if (down != (se_ms[2] & 1))
+				se_ms[2] = (((se_ms[2] >> 1) + 1) << 1) | down;
+		}
+}
+#endif
+
 int nug_button(void)
 {
 	unsigned long v;
 
+#ifdef SE30
+	se30_mice();
+	if (se_mfd >= 0)
+		return se_ms[2] & 1;
+#endif
 	if (!vbl_count(&v) || !kms)
 		return -1;
 	return kms[2] & 1;
@@ -1103,9 +1146,17 @@ int nug_mouse(int *dx, int *dy, int *down, int *presses)
 	long x, y, b, c;
 
 	*dx = *dy = *down = *presses = 0;
+#ifdef SE30
+	se30_mice();
+	if (se_mfd < 0)
+		return 0;
+	(void)v;
+	x = se_ms[0], y = se_ms[1], b = se_ms[2];
+#else
 	if (!vbl_count(&v) || !kms)
 		return 0;
 	x = kms[0], y = kms[1], b = kms[2];
+#endif
 	if (!started) {
 		started = 1;
 		lx = x, ly = y, lb = b;
@@ -1224,7 +1275,13 @@ int nug_pages(unsigned char **p0, unsigned char **p1)
 	return 1;
 }
 
-/* (page n shown: answers the blanks so far, as MACPLUSFB_PAGE) */
+/*
+ * (page n shown, as MACPLUSFB_PAGE: the Plus's from the next blank, the
+ * game waiting for it before it draws in the other. Here the copy waits
+ * for the blank instead -- the SE/30's own, its beam at the top, the copy
+ * ahead of it all the way down: no tear -- and answers the count before
+ * it, so the game's own wait is over at once.)
+ */
 unsigned long nug_page_show(int n)
 {
 	unsigned long *a = pg_mem[n & 1], *c = pg_mem[2], v = 0;
@@ -1233,6 +1290,8 @@ unsigned long nug_page_show(int n)
 
 	if (!s || !a)
 		return 0;
+	if (ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v) == 0)	/* (MACPLUSFB_VBLS) */
+		ioctl(pg_fd, _IOW('F', 0x93, unsigned long), v);	/* (MACPLUSFB_WAITVBL) */
 	if (pg_full) {
 		pg_full = 0;
 		for (i = 0; i < NUG_PAGE / 4; i++)
@@ -1242,7 +1301,7 @@ unsigned long nug_page_show(int n)
 			if (a[i] != c[i])
 				s[i] = c[i] = a[i];
 	ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v);	/* (MACPLUSFB_VBLS) */
-	return v;
+	return (v - 1) & 0x7fffffff;
 }
 
 /* (the screen itself: drawn on as it's shown -- GB Emu's) */

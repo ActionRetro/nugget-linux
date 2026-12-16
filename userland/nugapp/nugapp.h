@@ -124,6 +124,18 @@ void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
  */
 int nug_fullscreen(int on);
 int nug_keyboard(void);		/* (the keyboard's events: an fd) */
+/*
+ * Command and Option as a game reading the keyboard's events sees them: the
+ * Plus's kernel gives Command as Control and Option as Alt; the SE/30's ADB
+ * keyboard gives Command as Left Alt (CONFIG_ADB_COMMAND_IS_ALT: the
+ * console's Meta) and Option as Right Alt (its AltGr) -- NUG_CMD_ALT: Left
+ * Alt is Command, not Option (Control's still Command too).
+ */
+#ifdef SE30
+#define NUG_CMD_ALT	1
+#else
+#define NUG_CMD_ALT	0
+#endif
 #ifdef SE30
 /* (full screen's two pages, the Plus's flipping: in memory, the one shown
  * copied to the screen -- its changes) */

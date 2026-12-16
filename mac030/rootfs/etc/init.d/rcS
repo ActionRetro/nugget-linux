@@ -8,5 +8,3 @@ hostname nugget
 echo
 echo "Nugget Linux on the $(cat /proc/hardware 2>/dev/null | sed -n 's/^Model:[[:space:]]*//p')"
 echo
-# the BlueSCSI's DaynaPORT, if there is one: eth0 (Settings, Network... or eth-up)
-[ -x /bin/dayna030 ] && /bin/dayna030 2>/dev/null

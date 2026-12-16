@@ -15,6 +15,7 @@
  *
  * Copyright (C) 2026 the Nugget Linux port. GPL-2.0-or-later.
  */
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -623,8 +624,8 @@ static int keys_read(void)
 	return first;
 }
 
-#define CMD_HELD	(HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL))	/* (Command: Control) */
-#define OPT_HELD	(HELD(KEY_LEFTALT) || HELD(KEY_RIGHTALT))	/* (Option: Alt) */
+#define CMD_HELD	(HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT)))	/* (Command) */
+#define OPT_HELD	((!NUG_CMD_ALT && HELD(KEY_LEFTALT)) || HELD(KEY_RIGHTALT))	/* (Option) */
 
 static uint8_t pad(void)
 {
@@ -777,8 +778,12 @@ static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
 					 * clock -- however far behind) */
 static int settle = 1;				/* (or: drawn when the picture's come to rest -- the
 					 * start's) */
+#ifdef GB_APU
+static int musskip = 0;				/* (the sound on: the music's code run) */
+#else
 static int musskip = 1;				/* (Machine's: the music's code not run -- gbcore.h's
 					 * tim_skip) */
+#endif
 static int settings_changed;
 #define SETTINGS	"GB Emu Settings"	/* (in rom_dir) */
 #define SETTMP		"/tmp/gbset"
@@ -818,8 +823,13 @@ static void settings_load(void)
 		rate = atoi(p + 5);
 	if ((p = strstr(b, "settle ")))
 		settle = atoi(p + 7) != 0;
+#ifdef GB_APU
+	if ((p = strstr(b, "sound ")))	/* (Machine's Sound: the music's code run) */
+		musskip = atoi(p + 6) == 0;
+#else
 	if ((p = strstr(b, "music ")))
 		musskip = atoi(p + 6) != 0;
+#endif
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
 		for (i = 0; i < 8 && *p; i++) {
@@ -842,7 +852,11 @@ static void settings_save(void)
 	p = num(cat(p, "\nskip "), skipn);
 	p = num(cat(p, "\nrate "), rate);
 	p = num(cat(p, "\nsettle "), settle);
+#ifdef GB_APU
+	p = num(cat(p, "\nsound "), !musskip);
+#else
 	p = num(cat(p, "\nmusic "), musskip);
+#endif
 	p = cat(p, "\nkeys");
 	for (i = 0; i < 8; i++)
 		p = num(cat(p, " "), kmap[i]);
@@ -884,7 +898,11 @@ static void menus(void)
 	nug_item(m, "Pause", M_PAUSE, 'P');
 	nug_item(m, "Reset", M_RESET, 'R');
 	nug_item(m, "-", 0, 0);
+#ifdef GB_APU
+	nug_item(m, "Sound", M_MUSIC, 0);
+#else
 	nug_item(m, "Skip Music Code", M_MUSIC, 0);
+#endif
 	nug_item(m, "Keys...", M_KEYS, 0);
 	m = nug_menu("View");
 	nug_item(m, "Window 1x", M_X1, '1');
@@ -917,7 +935,11 @@ static void menu_marks(void)
 	nug_item_check(M_RATE5, !settle && rate == 5);
 	nug_item_check(M_RATE2, !settle && rate == 2);
 	nug_item_check(M_RATE1, !settle && rate == 1);
+#ifdef GB_APU
+	nug_item_check(M_MUSIC, !musskip);
+#else
 	nug_item_check(M_MUSIC, musskip);
+#endif
 	nug_item_check(M_PAUSE, paused);
 	nug_item_enable(M_PAUSE, loaded);
 	nug_item_enable(M_RESET, loaded);
@@ -1106,14 +1128,105 @@ static void say_in_window(const char *s, const char *name)
 		show_empty();
 }
 
+#ifdef GB_APU
+/*
+ * The sound: each frame's samples (gbapu.c's) to /dev/pcm, by the clock --
+ * a little ahead of what's playing. Run dry (the game behind the real
+ * thing, a moment slow), a little silence first, so the next frame's come
+ * in time; too far ahead (it shouldn't be: the frames are paced), dropped.
+ */
+#define SND_LEAD	(NUG_PCM_RATE / 20)
+#define SND_AHEAD	(NUG_PCM_RATE / 4)
+static uint8_t snd[SND_LEAD + 4096];
+static long long snd_written = -1;
+static long snd_ok, snd_bad;		/* (a test's: written, not) */
+
+static void snd_put(const uint8_t *p, int n)
+{
+	int r = nug_pcm(p, n, 0);
+
+	if (r > 0)
+		snd_ok += r;
+	if (r < n)
+		snd_bad += n - (r > 0 ? r : 0);
+}
+
+static long long snd_now(void)
+{
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * (long long)NUG_PCM_RATE + (long long)ts.tv_nsec * NUG_PCM_RATE / 1000000000;
+}
+
+/* what's waiting to play let go (paused, reset, off) */
+static void sound_drop(void)
+{
+	if (snd_written >= 0)
+		nug_pcm(NULL, 0, 1);
+	snd_written = -1;
+}
+
+static void sound_out(void)
+{
+	int n = gb_apu_take(g, snd + SND_LEAD, sizeof(snd) - SND_LEAD), i;
+	long long now = snd_now();
+
+	if (test) {			/* (a test's: what's made, to /root/gbsnd.log) */
+		static long fr, tot, loud, sent;
+		int k;
+
+		for (k = 0; k < n; k++)
+			loud += snd[SND_LEAD + k] != 0x80;
+		tot += n;
+		if (++fr % 300 == 0) {
+			char b[160];
+			FILE *f = fopen("/root/gbsnd.log", "a");
+
+			snprintf(b, sizeof(b), "fr %ld samples %ld loud %ld now %lld written %lld wrote %ld fails %ld\n",
+				 fr, tot, loud, now, snd_written, snd_ok, snd_bad);
+			if (f) {
+				fputs(b, f);
+				fclose(f);
+			}
+		}
+		sent += n;
+	}
+
+	if (n <= 0)
+		return;
+	for (i = 0; i < n && snd[SND_LEAD + i] == 0x80; i++)
+		;
+	if (i == n && snd_written < now)	/* (silence, and nothing playing: not sent) */
+		return;
+	if (snd_written < now) {
+		memset(snd, 0x80, SND_LEAD);
+		snd_put(snd, SND_LEAD + n);
+		snd_written = now + SND_LEAD + n;
+		return;
+	}
+	if (snd_written + n > now + SND_AHEAD)
+		return;
+	snd_put(snd + SND_LEAD, n);
+	snd_written += n;
+}
+#endif
+
 /* g as a cartridge's machine, its save RAM in (a new game, or Reset) */
 static int machine(int jit)
 {
 	int ram = gb_ram_size(bank0);
 
+#ifdef GB_APU
+	gb_apu_on(g, 0);		/* (gb_init forgets it) */
+	sound_drop();
+#endif
 	if (gb_init(g, bank_get, NULL) < 0)
 		return 0;
 	g->mus_off = !musskip;
+#ifdef GB_APU
+	gb_apu_on(g, !musskip);
+#endif
 	page_g = g;
 	gb_set_pages(g, page_get, pagetab);	/* (the other banks a page at a time) */
 	if (jit) {			/* (gb_init cleared it: its place again) */
@@ -1280,6 +1393,9 @@ static void game_reset(void)
 static void set_paused(int p)
 {
 	paused = p;
+#ifdef GB_APU
+	sound_drop();
+#endif
 	resync = 1;
 	title();
 	menu_marks();
@@ -1375,6 +1491,9 @@ static void game_frame(void)
 	}
 	frames++;
 	fps_frames++;
+#ifdef GB_APU
+	sound_out();
+#endif
 	if (test && g->jit) {		/* (a test's: /tmp/gbretrans, all made again each frame
 					 * -- to see the making's own cost) */
 		static int rt = -1;
@@ -1762,6 +1881,14 @@ static void command(int id)
 		g->mus_off = !musskip;
 		if (!musskip)
 			g->tim_skip = 0;
+#ifdef GB_APU
+		if (loaded) {
+			gb_apu_on(g, !musskip);
+			sound_drop();
+			if (g->jit)	/* (its writes to the sound's made again: C's, or not) */
+				gb_jit_init(g);
+		}
+#endif
 		settings_changed = 1;
 		menu_marks();
 		break;

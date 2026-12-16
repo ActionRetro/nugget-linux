@@ -1,0 +1,781 @@
+/*
+ * DOOM on the 68030 Macs (mac030/: the SE/30), as an app of the desktop's:
+ * id's own game, as doomgeneric (ozkl/doomgeneric, GPL: fetched at a fixed
+ * commit by make-mac030.sh) has it portable, with this as its platform --
+ *
+ *  - the screen: the desktop lends it whole (nug_fullscreen); each frame,
+ *    Doom's 320 x 200 of palette colors, is made gray by the palette as it
+ *    is then (its red when hurt, its gold on a pickup), dithered 4 x 4 onto
+ *    all 512 x 342, into one of the SDK's pages in memory, then shown after
+ *    the next blank (nug_page_show: the changed longs, ahead of the beam)
+ *  - the keys: the ADB keyboard's own (nug_keyboard, grabbed), as Doom's --
+ *    the arrows, Control or Command fire, Option strafe, Shift run, Space
+ *    use, comma and period step sideways, Escape the menu
+ *  - the sound: its effects (8-bit, 11,025 a second) mixed here, eight at
+ *    once, at the sound chip's 22,257, written a little ahead to /dev/pcm
+ *    (nugsound.c); a new one drops what's written and mixes again from
+ *    now, so it's heard at once. No music yet.
+ *  - the WADs: in Nugget HD's Games/WADs (DOOM1.WAD, DOOM.WAD, DOOM2.WAD,
+ *    or Freedoom's); saved games and settings in /root.
+ */
+#define _GNU_SOURCE	/* (fopencookie: the loading bar's stream) */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <time.h>
+#include <dirent.h>
+#include <strings.h>
+#include <sys/ioctl.h>
+#include <sys/sysinfo.h>
+
+#include "doomgeneric.h"
+#include "doomkeys.h"
+#include "doomtype.h"
+#include "i_video.h"
+#include "i_system.h"
+#include "i_sound.h"
+#include "w_wad.h"
+#include "z_zone.h"
+#include "nugapp.h"
+
+#define SW	512
+#define SH	342
+#define WADS	"/hd/Games/WADs"
+
+/* ---- time ---- */
+
+uint32_t DG_GetTicksMs(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+void DG_SleepMs(uint32_t ms)
+{
+	usleep(ms * 1000);
+}
+
+void DG_SetWindowTitle(const char *title)
+{
+	(void)title;
+}
+
+/* ---- the screen ---- */
+
+static unsigned char *page[2];
+static int show_fps;
+static int loading;		/* (the loading screen up: till the first frame) */
+static unsigned short ysrc[SH];		/* an output row's source row */
+static unsigned char lum[256];		/* a palette color's gray, 0 (black) to 16 */
+static const unsigned char bayer[4][4] = {
+	{ 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 }
+};
+/* per row of the 4, per pixel of a byte: the gray at or under which it's
+ * black, per gray: the byte's mask of black -- by its column's 4 */
+static unsigned char black[4][17][4];	/* [row & 3][gray][x & 3]: 1 black */
+
+void DG_Init(void)
+{
+	int x, y, g;
+
+	for (y = 0; y < SH; y++)
+		ysrc[y] = y * 200 / SH;
+	for (y = 0; y < 4; y++)
+		for (g = 0; g <= 16; g++)
+			for (x = 0; x < 4; x++)
+				black[y][g][x] = g <= bayer[y][x];
+}
+
+/* the grays from the palette as it is now (Doom's gamma, F11, applied
+ * there), stretched: Doom's scenes are mostly dark, brightness 0.06 to
+ * 0.62 holding nearly all of a frame -- that, as black to white (tried on
+ * a demo's frames: as dark a level's lit, its shadows dark, not mush) */
+#define LUM_LO	15			/* (0.06 of 255) */
+#define LUM_HI	158			/* (0.62) */
+static unsigned char level[256];	/* brightness 0..255 -> 0..16 */
+
+static void grays(void)
+{
+	int i;
+
+	if (!level[255])
+		for (i = 0; i < 256; i++) {
+			int k = (i - LUM_LO) * 17 / (LUM_HI - LUM_LO + 1);
+
+			level[i] = k < 0 ? 0 : k > 16 ? 16 : k;
+		}
+	for (i = 0; i < 256; i++) {
+		int l = colors[i].r * 77 + colors[i].g * 150 + colors[i].b * 29;	/* (0..65280) */
+
+		lum[i] = level[l >> 8];
+	}
+}
+
+/*
+ * 320 across to 512 is 5 to 8: each byte of the screen is 5 of Doom's
+ * pixels, always as 2, 2, 1, 2 and 1 of its 8 -- and the dither's 4
+ * columns line up with every byte. So a byte is five lookups, OR'd: for
+ * each of the 4 rows of the dither, each of the 5 places, each color, the
+ * bits it makes black there (made again when the palette's grays change).
+ */
+static unsigned char slot5[4][5][256];
+static unsigned char lum_was[256];
+static int slots_made;
+
+static void make_slots(void)
+{
+	static const unsigned char first[5] = { 0, 2, 4, 5, 7 }, count[5] = { 2, 2, 1, 2, 1 };
+	int ph, k, c, j;
+
+	for (ph = 0; ph < 4; ph++)
+		for (k = 0; k < 5; k++)
+			for (c = 0; c < 256; c++) {
+				unsigned v = 0;
+
+				for (j = first[k]; j < first[k] + count[k]; j++)
+					if (black[ph][lum[c]][j & 3])
+						v |= 0x80 >> j;
+				slot5[ph][k][c] = v;
+			}
+	memcpy(lum_was, lum, 256);
+	slots_made = 1;
+}
+
+void dither_row(const unsigned char *src, unsigned char *dst, const unsigned char *slots, int bytes);
+
+/*
+ * The frame: the rows whose Doom row (and grays) changed since the last,
+ * dithered into the one page (the status bar, a menu, the title: not
+ * again), then shown -- nug_page_show copies what differs from what's on
+ * the screen, after the blank.
+ */
+void DG_DrawFrame(void)
+{
+	static unsigned char was[320 * 200];
+	static unsigned char row_new[200];
+	const unsigned char *src = (const unsigned char *)DG_ScreenBuffer;
+	unsigned char *p = page[0];
+	int y, all = 0;
+	uint32_t ta = show_fps ? DG_GetTicksMs() : 0, tb, tc;
+
+	if (!p)
+		return;
+	loading = 0;
+	grays();
+	if (!slots_made || memcmp(lum, lum_was, 256)) {
+		make_slots();
+		all = 1;
+	}
+	for (y = 0; y < 200; y++) {
+		row_new[y] = all || memcmp(src + y * 320, was + y * 320, 320);
+		if (row_new[y])
+			memcpy(was + y * 320, src + y * 320, 320);
+	}
+	for (y = 0; y < SH; y++)
+		if (row_new[ysrc[y]])
+			dither_row(src + ysrc[y] * 320, p + y * (SW / 8), slot5[y & 3][0], SW / 8);
+	tb = show_fps ? DG_GetTicksMs() : 0;
+	nug_page_show(0);
+	tc = show_fps ? DG_GetTicksMs() : 0;
+	if (show_fps) {			/* (a test's, DOOMFPS: the rate in doom.log) */
+		static uint32_t t0, td, ts;
+		static int n;
+
+		td += tb - ta, ts += tc - tb;
+
+		if (!n++)
+			t0 = DG_GetTicksMs();
+		else if (n == 51) {
+			uint32_t t = DG_GetTicksMs() - t0;
+
+			printf("fps: 50 frames in %u ms: %u.%02u (dither %u ms, show %u ms)\n", t,
+			       50000 / t, 5000000 / t % 100, td, ts);
+			n = 0, td = ts = 0;
+		}
+	}
+}
+
+/* ---- the keys ---- */
+
+static int kfd = -1;
+static unsigned char kq[64][2];		/* (pressed, Doom's key) */
+static int kq_h, kq_t;
+
+/* a Linux key code (linux/input.h's: not included -- its KEY_ names are
+ * Doom's too) as Doom's */
+static int doom_key(int c)
+{
+	static const char row1[] = "1234567890";
+	static const char qrow[] = "qwertyuiop[]";
+	static const char arow[] = "asdfghjkl;'`";
+	static const char zrow[] = "\\zxcvbnm,./";
+
+	switch (c) {
+	case 1: return KEY_ESCAPE;
+	case 12: return KEY_MINUS;
+	case 13: return KEY_EQUALS;
+	case 14: return KEY_BACKSPACE;
+	case 15: return KEY_TAB;
+	case 28: case 96: return KEY_ENTER;
+	case 29: case 97: return KEY_FIRE;		/* Control */
+	case 42: case 54: return KEY_RSHIFT;
+	case 56: case 125: case 126: return KEY_FIRE;	/* Command (Alt here), the Meta keys */
+	case 100: return KEY_RALT;			/* Option (AltGr): strafe */
+	case 57: return KEY_USE;			/* Space */
+	case 51: return KEY_STRAFE_L;			/* , */
+	case 52: return KEY_STRAFE_R;			/* . */
+	case 103: return KEY_UPARROW;
+	case 108: return KEY_DOWNARROW;
+	case 105: return KEY_LEFTARROW;
+	case 106: return KEY_RIGHTARROW;
+	case 119: return KEY_PAUSE;
+	case 87: return KEY_F11;
+	case 88: return KEY_F12;
+	}
+	if (c >= 2 && c <= 11)
+		return row1[c - 2];
+	if (c >= 16 && c <= 27)
+		return qrow[c - 16];
+	if (c >= 30 && c <= 41)
+		return arow[c - 30];
+	if (c >= 43 && c <= 53)
+		return zrow[c - 43];
+	if (c >= 59 && c <= 68)
+		return KEY_F1 + (c - 59);
+	return 0;
+}
+
+static void keys_read(void)
+{
+	struct { long s, us; unsigned short type, code; int value; } ev[16];	/* (struct input_event, 32-bit) */
+	int n, i;
+
+	while (kfd >= 0 && (n = read(kfd, ev, sizeof(ev))) > 0)
+		for (i = 0; i < n / (int)sizeof(ev[0]); i++) {
+			int k;
+
+			if (ev[i].type != 1 || ev[i].value == 2)	/* (EV_KEY; not repeats) */
+				continue;
+			{	/* (Command-Q: quit, as every app -- Command Left Alt
+				 * here, or Control) */
+				static int cmd;
+				int c = ev[i].code;
+
+				if (c == 29 || c == 97 || c == 56 || c == 125 || c == 126)
+					cmd = ev[i].value != 0;
+				else if (c == 16 && ev[i].value && cmd)
+					I_Quit();
+			}
+			if (!(k = doom_key(ev[i].code)))
+				continue;
+			if ((kq_t + 1) % 64 == kq_h)
+				continue;
+			kq[kq_t][0] = ev[i].value != 0;
+			kq[kq_t][1] = k;
+			kq_t = (kq_t + 1) % 64;
+		}
+}
+
+int DG_GetKey(int *pressed, unsigned char *key)
+{
+	struct nug_event e;
+
+	while (nug_event(&e, 0) > 0)		/* (the desktop's: nothing for us) */
+		;
+	keys_read();
+	if (kq_h == kq_t)
+		return 0;
+	*pressed = kq[kq_h][0];
+	*key = kq[kq_h][1];
+	kq_h = (kq_h + 1) % 64;
+	return 1;
+}
+
+/* ---- the sound: effects mixed here into /dev/pcm ---- */
+
+#define RATE	NUG_PCM_RATE
+#define NCH	8
+#define AHEAD	(RATE * 2 / 5)		/* what's kept written ahead: 0.4 s */
+#define LEAD	(RATE / 20)		/* (a new sound after what's in the chip) */
+
+struct chan {
+	const unsigned char *d;		/* its samples (unsigned, 0x80 silence) */
+	unsigned len;			/* how many */
+	unsigned step;			/* its rate to ours, 16.16 */
+	long long at;			/* the output sample it starts at */
+	int vol;			/* 0..127 */
+	sfxinfo_t *sfx;
+};
+static struct chan ch[NCH];
+static int pcm = -1;
+static long long t0_ms, written;	/* when output sample 0 was; how far it's written */
+static unsigned char mixbuf[AHEAD + LEAD];
+
+static long long now_sample(void)
+{
+	return (long long)(DG_GetTicksMs() - t0_ms) * RATE / 1000;
+}
+
+/* output samples from..to mixed, written */
+static void mix_out(long long from, long long to)
+{
+	static int acc[AHEAD + LEAD];
+	int n = to - from, i, c;
+
+	if (n <= 0)
+		return;
+	if (n > AHEAD + LEAD)
+		n = AHEAD + LEAD;
+	memset(acc, 0, n * sizeof(int));
+	for (c = 0; c < NCH; c++) {
+		const struct chan *h = &ch[c];
+		long long i0, i1;
+		unsigned pos, end;
+
+		if (!h->d || !h->step)
+			continue;
+		/* (its samples from i0 to i1 of these: where it starts, where
+		 * it's played out) */
+		end = (unsigned)(((unsigned long long)h->len << 16) / h->step);
+		i0 = h->at - from;
+		i1 = h->at + end - from;
+		if (i0 < 0)
+			i0 = 0;
+		if (i1 > n)
+			i1 = n;
+		pos = (unsigned)(from + i0 - h->at) * h->step;	/* (16.16) */
+		for (i = i0; i < i1; i++, pos += h->step)
+			acc[i] += ((int)h->d[pos >> 16] - 128) * h->vol;
+	}
+	for (i = 0; i < n; i++) {
+		int v = 128 + (acc[i] >> 7);
+
+		mixbuf[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+	}
+	{
+		static int told;
+		int w = write(pcm, mixbuf, n);
+
+		if (show_fps && told < 5)	/* (a test's) */
+			told++, printf("sound: %d samples written: %d\n", n, w);
+	}
+	written = from + n;
+}
+
+/* the channels done playing, freed */
+static void chans_done(long long now)
+{
+	int c;
+
+	for (c = 0; c < NCH; c++)
+		if (ch[c].d && now - ch[c].at >= 0 &&
+		    (((unsigned long long)(now - ch[c].at) * ch[c].step) >> 16) >= ch[c].len)
+			ch[c].d = NULL;
+}
+
+static snddevice_t snd_devices[] = { SNDDEVICE_SB, SNDDEVICE_PAS, SNDDEVICE_GUS,
+				     SNDDEVICE_WAVEBLASTER, SNDDEVICE_SOUNDCANVAS, SNDDEVICE_AWE32 };
+
+static boolean snd_init(boolean use_sfx_prefix)
+{
+	(void)use_sfx_prefix;
+	pcm = open("/dev/pcm", O_WRONLY | O_NONBLOCK);
+	printf("sound: /dev/pcm %s\n", pcm >= 0 ? "open" : "not there");
+	t0_ms = DG_GetTicksMs();
+	written = 0;
+	return pcm >= 0;
+}
+
+static void snd_shutdown(void)
+{
+	if (pcm >= 0) {
+		ioctl(pcm, _IO('S', 1));
+		close(pcm);
+	}
+	pcm = -1;
+}
+
+static int snd_lump(sfxinfo_t *s)
+{
+	char name[16];
+
+	if (s->link)
+		s = s->link;
+	snprintf(name, sizeof(name), "ds%s", s->name);
+	return W_GetNumForName(name);
+}
+
+/* (written ahead while something plays: nothing else -- the driver's
+ * silence when there's nothing) */
+static void snd_update(void)
+{
+	long long now = now_sample(), end = 0;
+	int c;
+
+	if (pcm < 0)
+		return;
+	chans_done(now);
+	for (c = 0; c < NCH; c++)	/* (where the last one playing ends) */
+		if (ch[c].d && ch[c].step) {
+			long long e = ch[c].at + (((unsigned long long)ch[c].len << 16) / ch[c].step);
+
+			if (e > end)
+				end = e;
+		}
+	if (written < now)		/* (behind: from now) */
+		written = now;
+	if (end > now + AHEAD)
+		end = now + AHEAD;
+	if (written < end)
+		mix_out(written, end);
+}
+
+static void snd_params(int c, int vol, int sep)
+{
+	(void)sep;
+	if (c >= 0 && c < NCH)
+		ch[c].vol = vol;
+}
+
+static int snd_start(sfxinfo_t *s, int c, int vol, int sep)
+{
+	const unsigned char *d;
+	unsigned rate, len;
+	long long now;
+
+	if (pcm < 0 || c < 0 || c >= NCH)
+		return -1;
+	if (s->lumpnum < 0)
+		s->lumpnum = snd_lump(s);
+	d = W_CacheLumpNum(s->lumpnum, PU_STATIC);
+	if (W_LumpLength(s->lumpnum) < 8 || d[0] != 3 || d[1] != 0)
+		return -1;
+	rate = d[2] | d[3] << 8;
+	len = d[4] | d[5] << 8 | d[6] << 16 | (unsigned)d[7] << 24;
+	if (len > (unsigned)W_LumpLength(s->lumpnum) - 8)
+		len = W_LumpLength(s->lumpnum) - 8;
+	if (len > 32) {			/* (DMX's 16 of padding, each end) */
+		d += 16;
+		len -= 32;
+	}
+	now = now_sample();
+	if (show_fps) {			/* (a test's) */
+		static int told;
+
+		if (told++ < 5)
+			printf("sound: %s on %d, %u at %u Hz\n", s->name, c, len, rate);
+	}
+	ch[c].d = d + 8;
+	ch[c].len = len;
+	ch[c].step = (rate << 16) / RATE;
+	ch[c].at = now + LEAD;
+	ch[c].vol = vol;
+	ch[c].sfx = s;
+	(void)sep;
+	/* what's written ahead dropped, all mixed again from now: heard at once */
+	ioctl(pcm, _IO('S', 1));
+	written = now + LEAD;
+	snd_update();
+	return c;
+}
+
+static void snd_stop(int c)
+{
+	if (c >= 0 && c < NCH)
+		ch[c].d = NULL;
+}
+
+static boolean snd_playing(int c)
+{
+	return c >= 0 && c < NCH && ch[c].d != NULL;
+}
+
+static void snd_cache(sfxinfo_t *s, int n)
+{
+	(void)s, (void)n;
+}
+
+sound_module_t DG_sound_module = {
+	snd_devices, sizeof(snd_devices) / sizeof(snd_devices[0]),
+	snd_init, snd_shutdown, snd_lump, snd_update, snd_params,
+	snd_start, snd_stop, snd_playing, snd_cache,
+};
+
+/* (no music yet: its module, doing nothing) */
+static boolean mus_init(void) { return true; }
+static void mus_none(void) { }
+static void mus_vol(int v) { (void)v; }
+static void *mus_reg(void *d, int n) { (void)d, (void)n; return (void *)1; }
+static void mus_unreg(void *h) { (void)h; }
+static void mus_play(void *h, boolean l) { (void)h, (void)l; }
+static boolean mus_playing(void) { return false; }
+
+music_module_t DG_music_module = {
+	snd_devices, sizeof(snd_devices) / sizeof(snd_devices[0]),
+	mus_init, mus_none, mus_vol, mus_none, mus_none, mus_reg, mus_unreg,
+	mus_play, mus_none, mus_playing, mus_none,
+};
+
+int use_libsamplerate = 0;
+float libsamplerate_scale = 0.65f;
+
+/* ---- the start ---- */
+
+/*
+ * The loading screen: DOOM's startup reads most of its WAD (Freedoom's 28
+ * MB: minutes, on the SE/30's SCSI) before its first frame -- the desktop
+ * frozen meanwhile looked like nothing had happened. So at once a white
+ * screen, LOADING DOOM in a little font of its own, and a bar that grows
+ * with each line and dot of Doom's startup messages (stdout, doom.log's:
+ * a stream of ours, counting as it writes).
+ */
+static const unsigned char glyph5x7[][7] = {	/* (rows, 5 bits: the letters needed) */
+	{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F },	/* L */
+	{ 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },	/* O */
+	{ 0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 },	/* A */
+	{ 0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E },	/* D */
+	{ 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E },	/* I */
+	{ 0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11 },	/* N */
+	{ 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F },	/* G */
+	{ 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 },	/* M */
+};
+#define LOAD_STEPS	90		/* (about how many lines and dots there are) */
+#define BAR_X	128
+#define BAR_Y	190
+#define BAR_W	256
+static FILE *log_real;
+static int load_n, load_shown = -1;
+
+static void px_black(int x, int y)
+{
+	page[0][y * (SW / 8) + (x >> 3)] |= 0x80 >> (x & 7);
+}
+
+static void load_draw(void)
+{
+	int w = load_n * (BAR_W - 4) / LOAD_STEPS, x, y;
+
+	if (w > BAR_W - 4)
+		w = BAR_W - 4;
+	if (w == load_shown)
+		return;
+	load_shown = w;
+	for (y = BAR_Y + 2; y < BAR_Y + 10; y++)
+		for (x = BAR_X + 2; x < BAR_X + 2 + w; x++)
+			px_black(x, y);
+	nug_page_show(0);
+}
+
+static void load_screen(void)
+{
+	static const char text[] = "LOADING DOOM", map[] = "LOADINGM";
+	int i, r, c, x = (SW - 12 * 18) / 2, y;
+
+	memset(page[0], 0, SW * SH / 8);
+	for (i = 0; text[i]; i++, x += 18) {
+		const char *g = strchr(map, text[i]);
+
+		if (text[i] == ' ' || !g)
+			continue;
+		for (r = 0; r < 7; r++)
+			for (c = 0; c < 5; c++)
+				if (glyph5x7[g - map][r] & (0x10 >> c))
+					for (y = 0; y < 9; y++)	/* (each dot 3 x 3) */
+						px_black(x + c * 3 + y % 3, 150 + r * 3 + y / 3);
+	}
+	for (x = BAR_X; x < BAR_X + BAR_W; x++)
+		px_black(x, BAR_Y), px_black(x, BAR_Y + 11);
+	for (y = BAR_Y; y < BAR_Y + 12; y++)
+		px_black(BAR_X, y), px_black(BAR_X + BAR_W - 1, y);
+	loading = 1;
+	load_draw();
+}
+
+static ssize_t log_write(void *c, const char *b, size_t n)
+{
+	size_t i;
+
+	(void)c;
+	if (loading) {
+		for (i = 0; i < n; i++)
+			if (b[i] == '\n' || b[i] == '.')
+				load_n++;
+		load_draw();
+	}
+	return log_real ? (ssize_t)fwrite(b, 1, n, log_real) : (ssize_t)n;
+}
+
+/* a message in a window of its own, till it's closed */
+static void tell(const char *l1, const char *l2)
+{
+	struct nug_event e;
+	int w = nug_window(360, 56, NUG_REDRAWS, "DOOM");
+
+	if (w < 0)
+		return;
+	for (;;) {
+		int r = nug_event(&e, -1);
+
+		if (r < 0 || (r > 0 && e.type == NUG_CLOSED))
+			return;
+		if (r > 0 && e.type == NUG_EXPOSE) {
+			nug_fill(w, 0, 0, 360, 56, NUG_WHITE);
+			nug_text(w, 12, 20, NUG_SYSTEM, NUG_TEXT_BLACK, l1, strlen(l1));
+			nug_text(w, 12, 40, NUG_SYSTEM, NUG_TEXT_BLACK, l2, strlen(l2));
+		}
+	}
+}
+
+/* (a WAD this Doom can play: an IWAD with a status bar -- STBAR, or the
+ * 1.1 shareware's in halves, STMBARL: oldwad.py's) */
+static int wad_ok(const char *path)
+{
+	unsigned char h[12], *dir;
+	long n, off, i;
+	int ok = 0;
+	FILE *f = fopen(path, "rb");
+
+	if (!f)
+		return 0;
+	if (fread(h, 1, 12, f) == 12 && !memcmp(h + 1, "WAD", 3)) {
+		n = h[4] | h[5] << 8 | h[6] << 16 | (long)h[7] << 24;
+		off = h[8] | h[9] << 8 | h[10] << 16 | (long)h[11] << 24;
+		if (n > 0 && n < 100000 && (dir = malloc(n * 16))) {
+			if (!fseek(f, off, SEEK_SET) && fread(dir, 16, n, f) == (size_t)n)
+				for (i = 0; i < n && !ok; i++)
+					ok = !strncmp((char *)dir + i * 16 + 8, "STBAR", 8) ||
+					     !strncmp((char *)dir + i * 16 + 8, "STMBARL", 8);
+			free(dir);
+		}
+	}
+	fclose(f);
+	return ok;
+}
+
+/* the first WAD there is in WADS, as -iwad (NULL: none) */
+static const char *find_wad(void)
+{
+	static const char *const pref[] = { "doom.wad", "doom2.wad", "doom1.wad", "plutonia.wad",
+					     "tnt.wad", "freedoom2.wad", "freedoom1.wad", NULL };
+	static char path[300];
+	int i;
+
+	for (i = 0; pref[i]; i++) {
+		DIR *d = opendir(WADS);
+		struct dirent *e;
+
+		if (!d)
+			return NULL;
+		while ((e = readdir(d)))
+			if (!strcasecmp(e->d_name, pref[i])) {
+				snprintf(path, sizeof(path), WADS "/%s", e->d_name);
+				if (wad_ok(path)) {
+					closedir(d);
+					return path;
+				}
+			}
+		closedir(d);
+	}
+	return NULL;
+}
+
+int main(int argc, char **argv)
+{
+	const char *wad;
+	char *av[16];
+	int ac = 0, i;
+
+	if (nug_init() < 0)
+		return 1;
+	nug_about("DOOM\nid Software's, 1993, as doomgeneric has it\n(ozkl, GPL), on Nugget Linux's SE/30.\nPart of Nugget Linux.");
+	nug_help("DOOM",
+		 "DOOM\n"
+		 "The arrows: move and turn. Control or Command:\n"
+		 "fire. Space: open doors, press switches.\n"
+		 "Shift: run. Option and an arrow: step aside\n"
+		 "(or comma and period). 1 to 7: weapons.\n"
+		 "Tab: the map. Escape: the menu (Quit Game\n"
+		 "there).\n"
+		 "\n"
+		 "Its WAD is in Nugget HD, Games, WADs: DOOM1.WAD\n"
+		 "(the shareware), DOOM.WAD, DOOM2.WAD or\n"
+		 "Freedoom's.");
+	if (!(wad = find_wad())) {
+		tell("DOOM needs its game data: put DOOM1.WAD (or DOOM.WAD,",
+		     "DOOM2.WAD, freedoom1.wad) in Nugget HD, Games, WADs.");
+		return 1;
+	}
+	{	/* (the screen: asked for again for 5 s -- not given while a
+		 * menu's open or the mouse is still down from the double click
+		 * that opened us, a drag to the desktop) */
+		int t, got = nug_pages(&page[0], &page[1]) && nug_fullscreen(1);
+
+		for (t = 0; !got && page[0] && t < 50; t++) {
+			usleep(100000);
+			got = nug_fullscreen(1);
+		}
+		if (!got) {
+			tell("DOOM needs the whole screen, and it isn't free now:",
+			     "close any menu, then open DOOM again.");
+			return 1;
+		}
+	}
+	if ((kfd = nug_keyboard()) >= 0) {
+		fcntl(kfd, F_SETFL, O_NONBLOCK);
+		ioctl(kfd, _IOW('E', 0x90, int), 1);	/* (EVIOCGRAB: ours) */
+	}
+	setenv("HOME", "/root", 1);
+	if (chdir("/root"))		/* (saved games, settings) */
+		(void)!chdir("/tmp");
+	/* (what it says as it starts, and why if it stops: doom.log there --
+	 * stdout a stream of ours, the loading bar counting it; stderr the
+	 * file itself) */
+	if ((log_real = fopen("doom.log", "w"))) {
+		cookie_io_functions_t io = { NULL, log_write, NULL, NULL };
+		FILE *f = fopencookie(NULL, "w", io);
+
+		setvbuf(log_real, NULL, _IOLBF, 0);
+		dup2(fileno(log_real), 2);
+		if (f) {
+			stdout = f;
+			setvbuf(stdout, NULL, _IONBF, 0);
+		}
+	}
+	load_screen();
+	av[ac++] = argv[0];
+	av[ac++] = "-iwad";
+	av[ac++] = (char *)wad;
+	{			/* (its zone: a quarter of the memory, 8 to 48 MB -- the 6
+				 * it takes else drops lumps, read again from the disk) */
+		static char mb[8];
+		struct sysinfo si;
+		unsigned long m = 4;
+
+		if (sysinfo(&si) == 0)
+			m = (unsigned long long)si.totalram * si.mem_unit / 4 >> 20;
+		snprintf(mb, sizeof(mb), "%lu", m < 4 ? 4 : m > 48 ? 48 : m);	/* (4: the shareware's enough) */
+		av[ac++] = "-mb";
+		av[ac++] = mb;
+	}
+	for (i = 1; i < argc && ac < 15; i++)
+		av[ac++] = argv[i];
+	{			/* (a test's: DOOMARGS, more of Doom's own, -timedemo demo1) */
+		static char ab[128];
+		char *t, *a = getenv("DOOMARGS");
+
+		if (a) {
+			strncpy(ab, a, sizeof(ab) - 1);
+			for (t = strtok(ab, " "); t && ac < 15; t = strtok(NULL, " "))
+				av[ac++] = t;
+		}
+	}
+	av[ac] = NULL;
+	show_fps = getenv("DOOMFPS") != NULL;
+	doomgeneric_Create(ac, av);
+	for (;;)
+		doomgeneric_Tick();
+}

@@ -1,0 +1,6 @@
+# NugDesk, the desktop: started at boot on the screen's console (tty1)?
+#   DESKTOP=yes   the desktop at boot; Quit Desktop leaves you at a shell,
+#                 and "nugdesk" starts it again
+#   DESKTOP=no    a shell at boot
+# (Read by /etc/profile. The modem port's shell, ttyS0, is never the desktop.)
+DESKTOP=yes

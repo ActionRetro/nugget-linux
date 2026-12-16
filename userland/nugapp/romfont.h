@@ -22,10 +22,50 @@ static unsigned short fbits[CH_COUNT][16];
 static unsigned char fwid[CH_COUNT];
 static int rf_h = 11;			/* (its rows) */
 
+#ifdef SE30
+/* (the SE/30: the ROM isn't in an app's memory -- mapped from /dev/mem at
+ * its physical address, nugget.rom= on the kernel's command line, as the
+ * desktop maps it (nugdesk.c's rom_map): a megabyte) */
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+static const unsigned char *rf_rom;
+#define ROM_BASE	rf_rom
+#define ROM_SIZE	0x100000UL
+
+static int rf_rom_map(void)
+{
+	char b[512], *p;
+	int fd = open("/proc/cmdline", O_RDONLY), n;
+	unsigned long a;
+	void *m;
+
+	if (rf_rom)
+		return 1;
+	if (fd < 0)
+		return 0;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	b[n > 0 ? n : 0] = 0;
+	if (!(p = strstr(b, "nugget.rom=")) || !(a = strtoul(p + 11, NULL, 16)) ||
+	    (fd = open("/dev/mem", O_RDONLY)) < 0)
+		return 0;
+	m = mmap(0, ROM_SIZE, PROT_READ, MAP_SHARED, fd, a);
+	close(fd);
+	if (m == MAP_FAILED)
+		return 0;
+	rf_rom = m;
+	return 1;
+}
+#else
 #define ROM_BASE	((const unsigned char *)0x400000)
 /* (the Plus's ROM is 128 KB; the SE's and the Classic's (version word not
  * 0x0075) 256 and 512, their resources' data reaching past 128 KB) */
 #define ROM_SIZE	((ROM_BASE[8] << 8 | ROM_BASE[9]) == 0x0075 ? 0x20000UL : 0x40000UL)
+#define rf_rom_map()	1
+#endif
 
 static unsigned rd16(const unsigned char *p) { return p[0] << 8 | p[1]; }
 static unsigned long rd32(const unsigned char *p) { return (unsigned long)rd16(p) << 16 | rd16(p + 2); }
@@ -33,9 +73,14 @@ static unsigned long rd32(const unsigned char *p) { return (unsigned long)rd16(p
 /* FONT 12 in the ROM: its data, or NULL */
 static const unsigned char *rom_font(void)
 {
-	const unsigned char *r = ROM_BASE, *map, *tl, *e;
-	unsigned long m = rd32(r + 0x1a);	/* the resource map's offset */
+	const unsigned char *r, *map, *tl, *e;
+	unsigned long m;
 	int nt, i, j;
+
+	if (!rf_rom_map())
+		return NULL;
+	r = ROM_BASE;
+	m = rd32(r + 0x1a);		/* the resource map's offset */
 
 	if (m < 0x100 || m + 4 + 32 > ROM_SIZE)
 		return NULL;

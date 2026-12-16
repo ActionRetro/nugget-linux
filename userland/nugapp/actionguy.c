@@ -1083,7 +1083,7 @@ static void guy_step(void)
 	int up = HELD(KEY_UP) || HELD(KEY_W), down = HELD(KEY_DOWN) || HELD(KEY_S);
 	int jump = HELD(KEY_SPACE) || HELD(KEY_UP) || HELD(KEY_W) || HELD(KEY_Z);
 	int run = HELD(KEY_LEFTSHIFT) || HELD(KEY_RIGHTSHIFT), top = run ? RUNV : MAXV;
-	int opt = HELD(KEY_LEFTALT) || HELD(KEY_RIGHTALT), fly = HELD(KEY_SPACE) || HELD(KEY_Z) ||
+	int opt = (!NUG_CMD_ALT && HELD(KEY_LEFTALT)) || HELD(KEY_RIGHTALT), fly = HELD(KEY_SPACE) || HELD(KEY_Z) ||
 	    HELD(KEY_W) || HELD(KEY_UP);	/* (W as Space: the jump, and the flap in the air) */
 	int dpress = opt && !dheld, fpress = fly && !fheld;
 	int cx, ny, nx, x0, x1, y, oy;
@@ -2302,7 +2302,7 @@ static int menu_key(void)
 					held[k >> 3] &= ~(1 << (k & 7));
 				if (ev[i].value != 1)
 					continue;
-				if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
+				if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT))))
 					return K_QUIT;
 				if (k == KEY_UP || k == KEY_W)
 					return K_UP;
@@ -2595,7 +2595,7 @@ int main(void)
 						held[k >> 3] &= ~(1 << (k & 7));
 					if (ev[i].value != 1)
 						continue;
-					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
+					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT))))
 						return 0;
 					if (k == KEY_F) {	/* (the frames a second, shown or not) */
 						show_fps = !show_fps;

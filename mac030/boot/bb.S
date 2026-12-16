@@ -14,14 +14,10 @@ payload_off:
 	.ascii	"PAYL"			| patched: the payload's byte offset
 payload_len:
 	.long	0			| patched: its length
-1:	moveq	#0,%d0			| block 0: the boot blocks run
-	bsr.w	mark
-	cmpi.l	#MIN_MEMTOP,0x108	| MemTop: enough, else stop, the screen's
+1:	cmpi.l	#MIN_MEMTOP,0x108	| MemTop: enough, else stop, the screen's
 	bhs.s	2f			| top inverted (no font here)
 	bra.w	fail
-2:	moveq	#1,%d0		| block 1: the memory's enough
-	bsr.w	mark
-	move.l	%sp,%d4			| (where: under the ROM's stack -- D4)
+2:	move.l	%sp,%d4			| (where: under the ROM's stack -- D4)
 	andi.w	#0,%d4
 	subi.l	#STAGE2_BELOW,%d4
 	moveq	#0,%d5			| (read so far)
@@ -45,13 +41,9 @@ retry:	lea	pb(%pc),%a0		| at once failed on the Mac TV), four tries
 1:	add.l	#0x4000,%d5
 	cmpi.l	#STAGE2_SIZE,%d5
 	blo.s	chunk
-ok:	moveq	#2,%d0			| block 2: stage 2 read
-	bsr.w	mark
-	movea.l	%d4,%a1
+ok:	movea.l	%d4,%a1
 	cmpi.l	#0x4E756767,(%a1)	| "Nugg": stage 2's
 	bne.w	fail
-	moveq	#3,%d0			| block 3: it's stage 2
-	bsr.w	mark
 	movea.l	%d4,%a1
 	move.l	payload_off(%pc),S2_OFF(%a1)
 	move.l	payload_len(%pc),S2_LEN(%a1)
@@ -59,9 +51,6 @@ ok:	moveq	#2,%d0			| block 2: stage 2 read
 	move.w	0xB34,S2_REFNUM(%a1)
 	jmp	S2_ENTRY(%a1)
 
-| block D0 along the screen's top, 8 rows
-mark:	moveq	#0,%d2
-	moveq	#7,%d3
 | block D0 of the progress row, D3 + 1 rows tall from screen row D2:
 | ScrnBase and ScreenRow, whatever the depth -- 3 bytes wide, 4 apart on a
 | narrow screen (the SE/30's 1-bit rows of 64: 16 fit), 12 wide and 16

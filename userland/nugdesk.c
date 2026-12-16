@@ -68,6 +68,10 @@ static void keep_in(int on);
 #include <sys/sysinfo.h>
 #include <sys/utsname.h>
 #include <dirent.h>
+#if defined(NEXT) || defined(SE30)	/* (MMUMAC's: set_local) */
+#include <sys/time.h>
+#include <linux/rtc.h>
+#endif
 #include <stdarg.h>
 #include <stdio.h>		/* (rename only) */
 #include <linux/fd.h>
@@ -165,7 +169,9 @@ static int nx_color;		/* (the Color's screen: else 4 grays) */
 				 * the Apps menu's, each run from a copy on the
 				 * RAM disk (pf_vol: that disk's icon) */
 #endif
-#if defined(MACPLUS) && defined(APPDISK)
+#if defined(MACPLUS) && defined(APPDISK) && !defined(MMUMAC)	/* (the MMU Macs: no
+				 * piece in one needed -- after a few games, the
+				 * largest free piece small however much is free) */
 #define ROOMCHECK 1		/* an app's room looked for before it starts;
 				 * short, Free Memory: the desktop started again */
 #endif
@@ -1925,6 +1931,10 @@ static void ptr_hide(void)
 	ptr_hide_r(R(0, 0, SW, SH));
 }
 
+#if !defined(MACPLUS) || defined(SE30)
+static struct win *cap_win;		/* (a game reading the mouse: no pointer -- below) */
+#endif
+
 static void ptr_show(void)
 {
 #ifdef NEXT	/* (the screen's picture, whatever fb is now -- a band, a
@@ -1935,6 +1945,10 @@ static void ptr_show(void)
 #endif
 	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
+#if !defined(MACPLUS) || defined(SE30)
+	if (cap_win)		/* (the game's mouse: its card, say, the pointer) */
+		return;
+#endif
 #ifdef NATIVE	/* (nx_present lays it over the screen, where it is now) */
 	(void)row, (void)b, (void)x, (void)y;
 	ptr_on = 1;
@@ -2925,7 +2939,7 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
 	{ "Great Borrow Car 6", C_GAMES }, { "Landmine", C_GAMES },
 	{ "Legend of Moof", C_GAMES }, { "LisaQuest", C_GAMES }, { "Solitaire", C_GAMES },
-	{ "Super Action Guy", C_GAMES }, { "Time Guy 3D", C_GAMES },
+	{ "Super Action Guy", C_GAMES }, { "Time Guy 3D", C_GAMES }, { "DOOM", C_GAMES },
 #endif
 };
 #define NPF_OR_0	NPF
@@ -2937,6 +2951,16 @@ static int app_cat(const char *name)
 	for (i = 0; i < (int)(sizeof(app_cats) / sizeof(app_cats[0])); i++)
 		if (!strcasecmp(app_cats[i].name, name))
 			return app_cats[i].cat;
+#ifdef UNIXHD
+	{		/* (one not named here: a game if it's in Nugget HD's Games) */
+		char p[80];
+
+		p[0] = 0;
+		cat(p, sizeof(p), "/hd/Games/", name, (char *)0);
+		if (!access(p, F_OK))
+			return C_GAMES;
+	}
+#endif
 	return -1;
 }
 #else
@@ -7139,11 +7163,204 @@ static void hd_send(void)
 	hq_sent = 1;
 }
 
+#ifdef UNIXHD
+/*
+ * (The SE/30's Nugget HD is Linux's /hd, not an HFS disk: a request for a
+ * place there -- the wallpapers', the kept settings' -- done here, at once,
+ * answered as hfsd answers: c a copy, g a part of a file into another, k a
+ * folder made, x a file deleted, l a folder's listing; the rest, not done.)
+ */
+static void unix_ans(void (*k)(const char *, int), int ctx, char cmd, int good)
+{
+	char a[8] = { cmd, '\t', 0 };
+
+	strcat(a, good ? "ok" : "err");
+	if (k)
+		k(a, ctx);
+}
+
+/* from's bytes off to off + len into a new file to (len -1: all of it) */
+static int unix_copy(const char *from, long off, long len, const char *to)
+{
+	char buf[4096];
+	int i = open(from, O_RDONLY), o, good = 1;
+
+	if (i < 0)
+		return 0;
+	if (off && lseek(i, off, SEEK_SET) != off) {
+		close(i);
+		return 0;
+	}
+	if ((o = open(to, O_WRONLY | O_CREAT | O_TRUNC, 0644)) < 0) {
+		close(i);
+		return 0;
+	}
+	while (len) {
+		long n = read(i, buf, len < 0 || len > (long)sizeof(buf) ? (long)sizeof(buf) : len);
+
+		if (n < 0 || (n > 0 && write(o, buf, n) != n))
+			good = 0;
+		if (n <= 0)
+			break;
+		if (len > 0)
+			len -= n;
+	}
+	close(i);
+	close(o);
+	return good;
+}
+
+static void unix_ask(void (*k)(const char *, int), int ctx, char cmd, const char *b, const char *c)
+{
+	switch (cmd) {
+	case 'c':
+		unix_ans(k, ctx, cmd, unix_copy(b, 0, -1, c));
+		return;
+	case 'g': {		/* (c: off, len, the file to: tabs between) */
+		char t[300], *l, *f;
+		long off;
+
+		t[0] = 0;
+		cat(t, sizeof(t), c ? c : "", (char *)0);
+		if (!(l = strchr(t, '\t')) || !(f = strchr(l + 1, '\t'))) {
+			unix_ans(k, ctx, cmd, 0);
+			return;
+		}
+		*l++ = 0, *f++ = 0;
+		off = atol(t);
+		unix_ans(k, ctx, cmd, unix_copy(b, off, atol(l), f));
+		return;
+	}
+	case 'k':
+		unix_ans(k, ctx, cmd, mkdir(b, 0755) == 0 || errno == EEXIST);
+		return;
+	case 'p': {		/* (where its bytes are: the file itself its "device",
+				 * one run from its start -- read there as hfsd's) */
+		struct stat st;
+		char line[340], nb[16];
+
+		if (stat(b, &st) < 0 || !S_ISREG(st.st_mode)) {
+			unix_ans(k, ctx, cmd, 0);
+			return;
+		}
+		put_num(nb, ((long)st.st_size + 511) / 512, 0)[0] = 0;
+		line[0] = 0;
+		cat(line, sizeof(line), "e\t0\t", nb, (char *)0);
+		if (k)
+			k(line, ctx);
+		put_num(nb, (long)st.st_size, 0)[0] = 0;
+		line[0] = 0;
+		cat(line, sizeof(line), "p\tok\t", b, "\t", nb, (char *)0);
+		if (k)
+			k(line, ctx);
+		return;
+	}
+	case 'x':
+		unix_ans(k, ctx, cmd, unlink(b) == 0 || rmdir(b) == 0 || errno == ENOENT);
+		return;
+	case 'l': {		/* (each: e, kind, type, creator, size, name -- a
+				 * file a MacPaint document's, PNTG, if it starts as
+				 * one: a version long of 0 to 3) */
+		DIR *dir = opendir(b);
+		struct dirent *e;
+
+		if (!dir) {
+			unix_ans(k, ctx, cmd, 0);
+			return;
+		}
+		while ((e = readdir(dir))) {
+			char path[300], line[300], sz[16];
+			struct stat st;
+			unsigned char v[4];
+			int fd, pntg = 0;
+
+			if (e->d_name[0] == '.')
+				continue;
+			path[0] = 0;
+			cat(path, sizeof(path), b, "/", e->d_name, (char *)0);
+			if (stat(path, &st) < 0)
+				continue;
+			if (S_ISREG(st.st_mode) && st.st_size > 512 && (fd = open(path, O_RDONLY)) >= 0) {
+				pntg = read(fd, v, 4) == 4 && !v[0] && !v[1] && !v[2] && v[3] <= 3;
+				close(fd);
+			}
+			put_num(sz, S_ISDIR(st.st_mode) ? 0 : (long)st.st_size, 0)[0] = 0;
+			line[0] = 0;
+			cat(line, sizeof(line), "e\t", S_ISDIR(st.st_mode) ? "d" : "f", "\t",
+			    pntg ? "PNTG" : "", "\t", pntg ? "MPNT" : "", "\t", sz, "\t", e->d_name,
+			    (char *)0);
+			if (k)
+				k(line, ctx);
+		}
+		closedir(dir);
+		unix_ans(k, ctx, cmd, 1);
+		return;
+	}
+	}
+	unix_ans(k, ctx, cmd, 0);
+}
+#endif
+
+#ifdef UNIXHD
+static void app_disk_k(const char *a, int ci);
+static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const char *b,
+		    const char *c);
+
+/* an app's request with "@0:" (the startup disk's) in it: done on /hd (1),
+ * or not one (0). Its first two places translated; the rest (g's offset,
+ * length, file) as they are, after the second. */
+static int unix_app_ask(char *req, int ci)
+{
+	char f[3][200], *t, *p;
+	int n = 0, hd = 0, i;
+
+	if (!strcmp(req, "n\t@0")) {	/* (the startup disk's name) */
+		app_disk_k("n\tok\tNugget HD", ci);
+		return 1;
+	}
+	for (p = req; n < 3; n++) {
+		t = n < 2 ? strchr(p, '\t') : NULL;
+		if (t)
+			*t = 0;
+		if (n && !strncmp(p, "@0:", 3)) {
+			f[n][0] = 0;
+			cat(f[n], sizeof(f[n]), "/hd/", p + 3, (char *)0);
+			for (i = 4; f[n][i]; i++)
+				if (f[n][i] == ':')
+					f[n][i] = '/';
+			hd = 1;
+		} else {
+			f[n][0] = 0;
+			cat(f[n], sizeof(f[n]), p, (char *)0);
+		}
+		if (t)
+			*t = '\t';
+		if (!t) {
+			n++;
+			break;
+		}
+		p = t + 1;
+	}
+	if (!hd)
+		return 0;
+	hfs_ask(app_disk_k, ci, f[0], n > 1 ? f[1] : NULL, n > 2 ? f[2] : NULL);
+	return 1;
+}
+#endif
+
 /* a request: fields joined by tabs (k: told each line of the answer) */
 static void hfs_ask(void (*k)(const char *, int), int ctx, const char *a, const char *b,
 		    const char *c)
 {
 	struct hreq *r;
+
+#ifdef UNIXHD
+	if ((b && !strncmp(b, "/hd/", 4)) ||	/* (Nugget HD's: done here) */
+	    (a[0] == 'c' && c && !strncmp(c, "/hd/", 4))) {
+		unix_ask(k, ctx, a[0], b, c);
+		return;
+	}
+#endif
 
 	if (!hq)
 		hq = calloc(HQ_N, sizeof(*hq));
@@ -14842,8 +15059,13 @@ static void desk_pic_load(const char *name, int d)
 	}
 	strncpy(PIC_NAME(pic_pend), name, 31);
 	PIC_NAME(pic_pend)[31] = 0;
+#ifdef UNIXHD
+	pic_loc[0] = 0;			/* (Nugget HD's: /hd/Wallpapers) */
+	cat(pic_loc, 100, "/hd/Wallpapers/", name, (char *)0);
+#else
 	pic_loc[0] = '@', pic_loc[1] = '0' + d, pic_loc[2] = 0;
 	cat(pic_loc, 100, dicons[2 + d].name, wpt(T_WALLS), name, (char *)0);
+#endif
 	pic_run = malloc(PIC_RUNS * 2 * sizeof(*pic_run));
 	pic_nrun = 0;
 	hfs_ask_next(desk_pic_where, d, "p", pic_loc, NULL);	/* (first: it's waited for) */
@@ -15098,8 +15320,13 @@ static void prefs_save(void)
 	char loc[80] = "@0", *b;
 	int fd, n;
 
+#ifdef UNIXHD
+	if (!(b = malloc(PREFS_MAX)))	/* (Nugget HD's NugPrefs: always there) */
+		return;
+#else
 	if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked || !(b = malloc(PREFS_MAX)))
 		return;
+#endif
 	n = prefs_text(b);
 	fd = open("/tmp/.prefsave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0 || write(fd, b, n) != n) {
@@ -15110,10 +15337,18 @@ static void prefs_save(void)
 	}
 	close(fd);
 	free(b);
+#ifdef UNIXHD
+	strcpy(loc, "/hd/NugPrefs");
+#else
 	pf_at(loc);
 	cat(loc, sizeof(loc), dicons[pf_vol].name, ":NugPrefs", (char *)0);
+#endif
 	hfs_ask(NULL, 0, "k", loc, NULL);
+#ifdef UNIXHD
+	strcat(loc, "/Desktop");
+#else
 	strcat(loc, ":Desktop");
+#endif
 	hfs_ask(NULL, 0, "x", loc, NULL);
 	hfs_ask(prefs_saved, 0, "c", "/tmp/.prefsave", loc);
 }
@@ -15432,6 +15667,23 @@ static int set_local(long t)
 	r = fd >= 0 && write(fd, b, p - b) == p - b;
 	if (fd >= 0)
 		close(fd);
+#ifdef MMUMAC
+	if (fd < 0) {		/* (no Plus kernel's: the system's time, and the
+				 * chip's through the RTC class's /dev/rtc0) */
+		struct timeval tv = { t, 0 };
+		struct tm g;
+		struct rtc_time rt;
+
+		r = settimeofday(&tv, NULL) == 0;
+		if (r && gmtime_r(&tv.tv_sec, &g) && (fd = open("/dev/rtc0", O_WRONLY)) >= 0) {
+			memset(&rt, 0, sizeof(rt));
+			rt.tm_sec = g.tm_sec, rt.tm_min = g.tm_min, rt.tm_hour = g.tm_hour;
+			rt.tm_mday = g.tm_mday, rt.tm_mon = g.tm_mon, rt.tm_year = g.tm_year;
+			ioctl(fd, RTC_SET_TIME, &rt);
+			close(fd);
+		}
+	}
+#endif
 	clock_text[0] = 0;		/* (the menu bar's, again) */
 	return r;
 }
@@ -16544,8 +16796,13 @@ static void wp_raw_read(const char *a, int ctx)
 /* (where the chosen one is: in loc) */
 static void wp_loc(struct wallp *p, char *loc, int n)
 {
+#ifdef UNIXHD
+	loc[0] = 0;
+	cat(loc, n, "/hd/Wallpapers/", p->names[p->cur], (char *)0);
+#else
 	pf_at(loc);
 	cat(loc, n, dicons[pf_vol].name, wpt(T_WALLS), p->names[p->cur], (char *)0);
+#endif
 }
 
 /* (its whole picture asked for: wp_pic_read) */
@@ -16664,6 +16921,9 @@ static void wp_list(struct win *w)
 	struct wallp *p = w->data;
 	char loc[100];
 
+#ifdef UNIXHD
+	strcpy(loc, "/hd/Wallpapers");
+#else
 	if (dicons[pf_vol].state != VS_HFS) {
 		p->listed = 2;
 		strcpy(p->msg, wpt(T_NOFOLD));
@@ -16672,6 +16932,7 @@ static void wp_list(struct win *w)
 	pf_at(loc);
 	cat(loc, sizeof(loc), dicons[pf_vol].name, wpt(T_WALLS), (char *)0);
 	loc[strlen(loc) - 1] = 0;	/* (the folder: no colon after) */
+#endif
 	p->listed = 1;
 	p->n = 0;
 	strcpy(p->msg, wpt(T_LOOK));
@@ -16763,11 +17024,17 @@ static void wp_apply(struct wallp *p, int save)
 	} else
 		set_desk_pattern(p->pat);
 	if (save) {		/* (with the rest the desktop keeps: NugPrefs:Desktop) */
+#ifdef UNIXHD
+		prefs_save();
+		wp_msg("Saved on Nugget HD.");
+		if (0)
+#else
 		if (dicons[pf_vol].state != VS_HFS || dicons[pf_vol].locked) {
 			wp_msg("To save it, insert a Mac disk.");
 			return;
 		}
 		prefs_save();
+#endif
 		{
 			char m[96], n[2] = { '0' + pf_vol - 2, 0 };
 
@@ -17414,6 +17681,10 @@ static int nw_floppy(void)
 {
 	int d;
 
+#ifdef UNIXHD
+	return 0;		/* (Nugget HD's NugPrefs: always there) */
+#endif
+
 	for (d = 0; d < 2; d++)
 		if (dicons[2 + d].state == VS_HFS)
 			return d;
@@ -17443,8 +17714,12 @@ static void nw_load(int d, int win)
 {
 	char loc[80] = "@0";
 
+#ifdef UNIXHD
+	strcpy(loc, "/hd/NugPrefs/Network");
+#else
 	loc[1] = '0' + d;
 	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs:Network", (char *)0);
+#endif
 	unlink("/tmp/.netprefs");
 	hfs_ask(nw_loaded, win, "c", loc, "/tmp/.netprefs");
 }
@@ -17456,10 +17731,15 @@ static void nw_saved(const char *a, int d)
 	unlink("/tmp/.netsave");
 	NW.msg[0] = 0;
 	if (ok(a)) {
+#ifdef UNIXHD
+		strcpy(NW.msg, "Saved on Nugget HD.");
+		(void)d;
+#else
 		char n[2] = { '0' + d, 0 };
 
 		hfs_ask(NULL, 0, "f", n, NULL);
 		cat(NW.msg, sizeof(NW.msg), "Saved on the disk \"", dicons[2 + d].name, "\".", (char *)0);
+#endif
 	} else
 		cat(NW.msg, sizeof(NW.msg), "Not saved: ", field(a, 2, wy, sizeof(wy)), (char *)0);
 	nw_show();
@@ -17470,7 +17750,11 @@ static void nw_save(void)
 	char b[300], k[8], loc[80] = "@0";
 	int d = nw_floppy(), fd, n;
 
+#ifdef UNIXHD
+	if (0) {
+#else
 	if (d < 0 || dicons[2 + d].locked) {
+#endif
 		strcpy(NW.msg, "To save, insert a Mac disk.");
 		return;
 	}
@@ -17490,10 +17774,16 @@ static void nw_save(void)
 	}
 	close(fd);
 	strcpy(NW.msg, "Saving on the disk...");
+#ifdef UNIXHD
+	strcpy(loc, "/hd/NugPrefs");
+	hfs_ask(NULL, d, "k", loc, NULL);
+	strcat(loc, "/Network");
+#else
 	loc[1] = '0' + d;
 	cat(loc, sizeof(loc), dicons[2 + d].name, ":NugPrefs", (char *)0);
 	hfs_ask(NULL, d, "k", loc, NULL);
 	strcat(loc, ":Network");
+#endif
 	hfs_ask(NULL, d, "x", loc, NULL);
 	hfs_ask(nw_saved, d, "c", "/tmp/.netsave", loc);
 }
@@ -19529,6 +19819,10 @@ static void capture_end(int x, int y, int tell)
 	}
 	if (x >= 0)
 		pointer_to(x < 0 ? 0 : x >= SW ? SW - 1 : x, y < 0 ? 0 : y >= SH ? SH - 1 : y, button);
+#if !defined(MACPLUS) || defined(SE30)
+	if (!ptr_on)		/* (ours, drawn again) */
+		ptr_show();
+#endif
 }
 
 /* each loop: taken back if its window isn't so any more */
@@ -19630,6 +19924,9 @@ static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
 				ptr_hide_r0(R(0, 0, SW, SH));
 				kc->on = 0;
 			}
+#endif
+#if !defined(MACPLUS) || defined(SE30)
+			ptr_hide_r0(R(0, 0, SW, SH));	/* (ours off: the game's mouse) */
 #endif
 		}
 	}
@@ -19879,6 +20176,12 @@ again:
 
 			memcpy(req, m + 4, l);
 			req[l] = 0;
+#ifdef UNIXHD
+			/* (an app's "@0", the startup disk -- its settings, NugPrefs:
+			 * Nugget HD, /hd: "@0:A:B" made /hd/A/B, done by unix_ask) */
+			if (unix_app_ask(req, c - appcs))
+				break;
+#endif
 #ifdef APPDISK
 			/* (an app's "@0", the Lisa's ProFile: the apps disk's drive) */
 			{
@@ -22218,6 +22521,15 @@ int main(int argc, char **argv)
 #endif
 #ifdef MACDISK
 	hfsd_start();
+#endif
+#ifdef UNIXHD
+	/* (what's kept -- the pattern or picture, the sound ... -- from Nugget
+	 * HD's NugPrefs; none, the first picture) */
+	hfs_ask(prefs_read, 0, "c", "/hd/NugPrefs/Desktop", "/tmp/.prefs");
+#ifdef EDITOR
+	if (!net_up())		/* (the network settings kept: connected so) */
+		nw_load(0, 0);
+#endif
 #endif
 #ifdef ROOMCHECK
 	again_load();

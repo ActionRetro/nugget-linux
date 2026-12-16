@@ -2152,7 +2152,8 @@ static int read_keys(void (*press)(int))
 				held[k >> 3] &= ~(1 << (k & 7));
 			if (ev[i].value != 1)
 				continue;
-			if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || HELD(KEY_LEFTMETA)))
+			if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || HELD(KEY_LEFTMETA) ||
+				       (NUG_CMD_ALT && HELD(KEY_LEFTALT))))
 				return -1;
 			if (press)
 				press(k);

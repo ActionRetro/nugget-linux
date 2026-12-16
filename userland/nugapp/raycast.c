@@ -2775,7 +2775,7 @@ int main(void)
 						held[k >> 3] &= ~(1 << (k & 7));
 					if (ev[i].value != 1)		/* (a press: not a repeat, not let go) */
 						continue;
-					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL)))
+					if (k == KEY_Q && (HELD(KEY_LEFTCTRL) || HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT))))
 						return 0;	/* (Command-Q: Q alone's a step aside) */
 					if (k == KEY_ESC) {	/* (the menu: Resume, Save, Load, Options, Quit) */
 						if (vblp && vblp[7] == 0x4E515431)
@@ -2794,10 +2794,12 @@ int main(void)
 						break;
 					}
 					if (k == KEY_LEFTCTRL || k == KEY_RIGHTCTRL ||
+					    (NUG_CMD_ALT && k == KEY_LEFTALT) ||
 					    k == KEY_ENTER || k == KEY_KPENTER)
 						if (!dead && !won)
 							fire(t);
-					if ((k == KEY_SPACE || k == KEY_LEFTALT || k == KEY_RIGHTALT) && !dead && !won)
+					if ((k == KEY_SPACE || (!NUG_CMD_ALT && k == KEY_LEFTALT) ||
+					     k == KEY_RIGHTALT) && !dead && !won)
 						use(t);	/* (Space too: the action -- a door, the machine) */
 					if (k == KEY_N)
 						start_level(won ? 0 : level, !(dead || won) && level);
@@ -2865,7 +2867,7 @@ int main(void)
 					fire(t);
 			}
 			if (weap[weapon].autofire && (mdown || HELD(KEY_LEFTCTRL) ||
-			    HELD(KEY_RIGHTCTRL) || HELD(KEY_ENTER) || HELD(KEY_KPENTER))) {
+			    HELD(KEY_RIGHTCTRL) || (NUG_CMD_ALT && HELD(KEY_LEFTALT)) || HELD(KEY_ENTER) || HELD(KEY_KPENTER))) {
 				int n;		/* (the machine gun: while it's held, ten a second) */
 
 				for (n = 0; n < 3 && t - fire_t >= weap[weapon].rate && weapon == 2; n++)

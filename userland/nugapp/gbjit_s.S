@@ -583,6 +583,8 @@ gb_jit_wr:
 	bcs.s	4f
 	cmp.w	#0xff40,%d0
 	bcc.s	2f
+	tst.w	330(%a4)			/* (japu: the sound on -- C's, heard) */
+	bne.s	2f
 	move.l	312(%a4),%a0
 	move.b	%d5,0(%a0,%d0.w)
 	rts
