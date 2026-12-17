@@ -3422,6 +3422,39 @@ static void repaint(struct rect r)
 	depth--;
 }
 
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+static int pb;				/* (repaint_'s: the pointer drawn in its bands) */
+static u8 pb_under[16][3], pb_m[16][3];
+
+/* the pointer, where it is, drawn into the band s (fb its rows now): what
+ * it covers kept, as ptr_show keeps it */
+static void ptr_band(struct rect s)
+{
+	int x = under_px, y = under_y, row, b;
+	int near = lease_in(R(x - 8, y, x + 32, y + 16));
+
+	for (row = max(y, max(s.y0, 0)); row < min(y + 16, min(s.y1, SH)); row++) {
+		int r = row - y;
+		unsigned int m = (unsigned int)pshape->mask[r] << 8 >> (x & 7);
+		unsigned int v = (unsigned int)pshape->ink[r] << 8 >> (x & 7);
+
+		for (b = 0; b < 3; b++) {
+			int bx = (x >> 3) + b;
+			u8 *p, bm = m >> (16 - 8 * b), bv = v >> (16 - 8 * b);
+
+			if (bx < 0 || bx >= STRIDE)
+				continue;
+			if (near)
+				bm &= ~ptr_lease_bits(row, bx);	/* (over a leased window: its app's) */
+			p = fb + row * STRIDE + bx;
+			pb_under[r][b] = *p;
+			pb_m[r][b] = bm;
+			*p = (*p & ~bm) | (bv & bm);
+		}
+	}
+}
+#endif
+
 static void repaint_(struct rect r)
 {
 	int y, bx0, bx1;
@@ -3439,6 +3472,23 @@ static void repaint_(struct rect r)
 		repaint_draw(r);
 		return;
 	}
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+	/* (the pointer over it: drawn into the bands too, as they're put on
+	 * the screen -- taken off first and put back after, it was off the
+	 * screen between, and flickered each time an app drew under it:
+	 * Sketch's lines, drawn where the pointer is) */
+	pb = 0;
+	if (ptr_on && !cap_win && under_px == mx - pshape->hx && under_y == my - pshape->hy) {
+		struct rect P = R(under_x, under_y, under_x + 24, under_y + 16);
+
+		if (!r_empty(r_and(r, P))) {
+			r = r_and(R(min(r.x0, P.x0), min(r.y0, P.y0), max(r.x1, P.x1), max(r.y1, P.y1)),
+				  R(0, 0, SW, SH));
+			memset(pb_m, 0, sizeof(pb_m));
+			pb = 1;
+		}
+	}
+#endif
 	ptr_hide_r(r);
 	bx0 = r.x0 >> 3;
 	bx1 = (r.x1 + 7) >> 3;
@@ -3454,10 +3504,21 @@ static void repaint_(struct rect r)
 		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
 		banding = 1;
 		repaint_draw(s);
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+		if (pb)
+			ptr_band(s);
+#endif
 		banding = 0;
 		fb = scr_fb;
 		band_put(band_buf, s);
 	}
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+	if (pb) {			/* (on the screen again, as it went: what's under it kept) */
+		memcpy(under, pb_under, sizeof(under));
+		memcpy(under_m, pb_m, sizeof(under_m));
+		ptr_on = 1;
+	}
+#endif
 	if (!r_empty(rep_after)) {
 		r = rep_after;
 		rep_after = R(0, 0, 0, 0);
