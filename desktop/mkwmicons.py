@@ -423,6 +423,35 @@ def nugftp():
     return ic
 
 
+def visuallua():
+    # VisualLua: a form being made -- a window, a field and a button on it,
+    # a selection's handles around the button -- and Lua's planet and moon
+    ic = Icon()
+    ic.rect(1, 1, 24, 22)               # the form
+    ic.fill(1, 1, 24, 4)                # its title bar
+    ic.rect(4, 7, 20, 10)               # a field
+    ic.rect(7, 13, 17, 17)              # a button, picked:
+    for x, y in ((5, 11), (18, 11), (5, 18), (18, 18)):
+        ic.fill(x, y, x + 1, y + 1)     # its handles
+    ic.patch(18, 19, [                  # the planet, its white spot (o: the
+        "ooooooooooooo",                # form cleared around it)
+        "oooo#####oooo",
+        "oo#########oo",
+        "o#######oo##o",
+        "o######oooo#o",
+        "o#######oo##o",
+        "o###########o",
+        "o###########o",
+        "o###########o",
+        "oo#########oo",
+        "oo#########oo",
+        "oooo#####oooo",
+        "ooooooooooooo",
+    ])
+    ic.patch(28, 14, [".##.", "####", "####", ".##."])   # its moon
+    return ic
+
+
 def nugmud():
     # NugMUD: a castle's tower -- battlements, a window, an arched door
     ic = Icon()
@@ -834,7 +863,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail), ("NUGFTP", nugftp),
+    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail), ("NUGFTP", nugftp), ("VISUALLUA", visuallua),
 ]
 
 
@@ -852,7 +881,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"), ("nugftp", "NUGFTP"),
+    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"), ("nugftp", "NUGFTP"), ("visuallua", "VISUALLUA"),
 ]
 
 

@@ -1,8 +1,8 @@
 # nugui
 
 C++ controls on the desktop's SDK (`../nugapp`), for the native apps of the
-68030 Macs and up (the SE/30, the NeXT). They're drawn the way the desktop
-draws its own: Chicago, rounded buttons with the default one ringed, the
+68030 Macs (the SE/30; the NeXT would build them with `-DNEXT`). They're
+drawn the way the desktop draws its own: Chicago, rounded buttons with the default one ringed, the
 Mac's pop-up menus and check boxes, fields and lists in a black frame,
 scroll bars with arrows, a gray track and a white thumb, and grayed
 controls dimmed. Not for the Plus: its apps stay C (its toolchain has no

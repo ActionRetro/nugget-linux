@@ -1,6 +1,6 @@
 # NugMail
 
-Email for Nugget Linux on the 68030 Macs and up (the SE/30, the NeXT). It
+Email for Nugget Linux on the 68030 Macs (the SE/30). It
 reads and organizes mail over IMAP and sends it over SMTP. It's a native app
 of the desktop's, on nugui (`../userland/nugui`: C++ controls on the SDK,
 drawn as the desktop draws its own), with Dillo's TLS. It isn't for the Plus.

@@ -1,7 +1,7 @@
 # NugFTP
 
-Files to and from servers for Nugget Linux on the 68030 Macs and up (the
-SE/30, the NeXT), in the manner of FileZilla. It speaks FTP, FTPS and SFTP.
+Files to and from servers for Nugget Linux on the 68030 Macs (the SE/30),
+in the manner of FileZilla. It speaks FTP, FTPS and SFTP.
 This computer's files are on the left and the server's on the right. It's a
 native app of the desktop's, on nugui (`../userland/nugui`: C++ controls on
 the SDK, drawn as the desktop draws its own). It isn't for the Plus.

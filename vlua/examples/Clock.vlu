@@ -1,0 +1,20 @@
+VisualLua 1
+form Form1 Caption="Clock" Width=180 Height=70
+ctl Label Time Caption="" Align="center" Bold=true Left=8 Top=16 Width=164 Height=16 Enabled=true Visible=true
+ctl Label Day Caption="" Align="center" Bold=false Left=8 Top=38 Width=164 Height=16 Enabled=true Visible=true
+ctl Timer Timer1 Interval=1000 Enabled=true Left=4 Top=4
+code
+-- A Timer calls Timer1_Timer every Interval milliseconds (1000: each second).
+
+function Show()
+	Time.Caption = os.date("%I:%M:%S %p")
+	Day.Caption = os.date("%A, %B %d")
+end
+
+function Form1_Load()
+	Show()
+end
+
+function Timer1_Timer()
+	Show()
+end

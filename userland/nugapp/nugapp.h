@@ -86,7 +86,14 @@ int nug_fd(void);		/* readable when an event's waiting (select) */
 int nug_window(int w, int h, int flags, const char *title);	/* its number, or -1 */
 void nug_title(int win, const char *title);
 void nug_close(int win);
-void nug_min_size(int win, int w, int h);	/* (NUG_GROW) the smallest it may be made */
+void nug_min_size(int win, int w, int h);
+/* the window moved: its content's top left to x, y on the screen (kept on
+ * it; under the menu bar and the title). The desktop places a new window
+ * itself (centered); this is for an app that lays out several */
+void nug_place(int win, int x, int y);
+/* a window opened there, not centered (as nug_window, then nug_place,
+ * without its being seen in the middle first) */
+int nug_window_at(int w, int h, int flags, const char *title, int x, int y);	/* (NUG_GROW) the smallest it may be made */
 
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat);	/* x1, y1 past */
 /* a pattern of your own: 8 rows, the top bit leftmost, its corner at x0, y0

@@ -70,6 +70,10 @@ enum {
 	NP_RESTART,	/* how: the machine restarted, as the Special menu's (an
 			 * app's own button); how 1, into the hard disk's second
 			 * system (DOOM: "Boot into DOOM") -- not there, an alert */
+	NP_PLACE,	/* x y: the window's content moved there (the screen's
+			 * terms: its top left), kept on the screen -- an app's
+			 * windows laid out (VisualLua's form and its tools);
+			 * sent before its NP_OPEN, it opens there */
 };
 
 /*

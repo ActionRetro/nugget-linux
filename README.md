@@ -140,7 +140,11 @@ See [desktop/README.md](desktop/README.md) for how the desktop works.
 The desktop has an SDK. [sdk/README.md](sdk/README.md) is the guide: setting
 up, a first app, how the desktop and the 68000 shape what you write, and
 full-screen games. `sdk/build.sh` builds an app, and `sdk/mkdisk.py` puts
-it on a floppy image.
+it on a floppy image. For the SE/30, `sdk/build.sh --030` builds C++ apps on
+nugui, a toolkit of the desktop's own controls ([userland/nugui](userland/nugui/README.md)).
+
+On the SE/30 itself, VisualLua makes programs the way Visual Basic did:
+controls drawn on a form, and Lua code behind them ([vlua/README.md](vlua/README.md)).
 
 ## Building
 
@@ -189,6 +193,7 @@ case-sensitive volume.
 | `docker/` | The build image and toolchain |
 | `mame/` | Emulator tests and profiling scripts |
 | `sdk/` | For writing your own apps and games: the developer guide, build and disk scripts, templates |
+| `vlua/` | VisualLua, for making programs on the SE/30: the designer, the Lua runtime, examples |
 | `asante/` | Notes from working out the Asante EN/SC's protocol |
 | `slip/` | A SLIP gateway for testing networking |
 
@@ -198,8 +203,8 @@ case-sensitive volume.
   [Mackerel-08](https://github.com/crmaykish/mackerel-linux).
 - The DaynaPORT driver and the emulators' absolute mouse are from Benjamin
   Herrenschmidt's ([ozbenh](https://github.com/ozbenh)) pull requests #5 and #7.
-- Linux, BusyBox, uClibc-ng, Microwindows (Nano-X) and hfsutils are the work of
-  their authors, under their own licenses.
+- Linux, BusyBox, uClibc-ng, Microwindows (Nano-X), hfsutils and Lua are the
+  work of their authors, under their own licenses.
 - Time Guy 3D's officer is by Nmn; its walls, other foes, weapons, pickups
   and HUD face are free-to-use art, most from [OpenGameArt](https://opengameart.org).
 - Super Action Guy's art is Kenney's [1-Bit Platformer Pack](https://kenney.nl) (CC0),

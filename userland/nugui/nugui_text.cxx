@@ -95,6 +95,8 @@ TextView::TextView(Window *w, int x, int y, int ww, int hh)
 	sb->on_change = [this] { scroll_to(sb->value); };
 }
 
+TextView::~TextView() { if (win) delete sb; }
+
 void TextView::set_plain(const string &t)
 {
 	vector<Para> ps;
@@ -369,6 +371,26 @@ TextEdit::TextEdit(Window *w, int x, int y, int ww, int hh)
 	sb = new Scroll(w, x + ww - SBW, y, SBW, hh);
 	sb->on_change = [this] { scroll_to(sb->value); };
 	starts.push_back(0);
+}
+
+TextEdit::~TextEdit() { if (win) delete sb; }
+
+void TextEdit::select(int a, int b)
+{
+	int n = text.size();
+	anchor = a < 0 ? 0 : a > n ? n : a;
+	caret = b < 0 ? 0 : b > n ? n : b;
+	goal_x = -1;
+	make_visible();
+	refresh();
+}
+
+void TextEdit::replace_range(int a, int b, const string &with)
+{
+	int n = text.size();
+	a = a < 0 ? 0 : a > n ? n : a;
+	b = b < a ? a : b > n ? n : b;
+	replace(a, b, with);	// (on_change told)
 }
 
 int TextEdit::rows_shown() const { int k = (r.h - 4) / (font_h() + 1); return k < 1 ? 1 : k; }

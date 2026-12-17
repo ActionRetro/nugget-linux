@@ -2939,7 +2939,7 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "Dillo", C_NET }, { "NugMail", C_NET }, { "NugFTP", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
-	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
+	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL }, { "VisualLua", C_UTIL },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
 	{ "Bricks", C_GAMES }, { "Bubbles", C_GAMES }, { "Chuck-a Puck", C_GAMES },
 	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
@@ -18256,6 +18256,8 @@ struct appc {
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
 	int acks;			/* NP_DIRECT answers come (a lease taken back) */
+	int place_id, place_x, place_y;	/* (NP_PLACE before its NP_OPEN: where
+					 * that window opens, not centered) */
 	int reading;			/* (in app_read: not to be read again inside) */
 	char exe[64];			/* what it runs from */
 #ifdef APPDISK
@@ -19598,7 +19600,12 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 		free(w);
 		return;
 	}
-	center_new(w);
+	if (c->place_id == id) {	/* (where the app asked: on the screen) */
+		w->x = max(1, min(c->place_x, SW - w->w - 1));
+		w->y = max(MBH + TOP, min(c->place_y, SH - w->h - grow_h(w) - 1));
+		c->place_id = 0;
+	} else
+		center_new(w);
 	win_add(w);
 }
 
@@ -20322,6 +20329,27 @@ again:
 				ptr_pick();
 			}
 			break;
+		case NP_PLACE:		/* (the app's own place for it: on the screen) */
+			if (len < 8)
+				break;
+			if (!w) {	/* (not open yet: it opens there) */
+				c->place_id = m[3];
+				c->place_x = fld(m, 0);
+				c->place_y = fld(m, 1);
+			} else if (!w->tile) {
+				int x = min(fld(m, 0), SW - w->w - 1), y = min(fld(m, 1), SH - w->h - grow_h(w) - 1);
+
+				x = max(x, 1);
+				y = max(y, MBH + TOP);
+				if (x != w->x || y != w->y) {
+					struct rect was = w_outer(w);
+
+					move_window(w, x, y);
+					/* (its shadow, past its outer edge, where it was) */
+					repaint(R(was.x0, was.y0, was.x1 + 2, was.y1 + 2));
+				}
+			}
+			break;
 		case NP_MINSIZE:	/* (the smallest it may be resized to) */
 			if (w && len >= 8) {
 				w->minw = max(60, fld(m, 0));
@@ -20675,6 +20703,7 @@ static int app_launch(const char *path, const char *run)
 		return -1;
 	}
 	i = c - appcs;
+	c->place_id = 0;
 	if (!c->buf && !(c->buf = malloc(NP_MAX)))
 		return -1;
 	if (pipe(to) < 0)

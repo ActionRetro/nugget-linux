@@ -21,6 +21,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   -v "$M/../dillo/build":/dillo:ro \
   -v "$M/../mail/build":/mail:ro \
   -v "$M/../ftp/build":/ftp:ro \
+  -v "$M/../vlua":/vlua:ro \
   -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
@@ -138,6 +139,8 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   if [ -x /mail/NugMail ]; then cp /mail/NugMail "$A/NugMail"; else echo "NOT BUILT: NugMail (mail/make-mail.sh)"; fi
   # NugFTP: ftp/make-ftp.sh'"'"'s (FTP, FTPS, SFTP: libssh2 on Dillo'"'"'s mbedTLS)
   if [ -x /ftp/NugFTP ]; then cp /ftp/NugFTP "$A/NugFTP"; else echo "NOT BUILT: NugFTP (ftp/make-ftp.sh)"; fi
+  # VisualLua: vlua/make-vlua.sh'"'"'s (Lua and nugui); its examples in Nugget HD'"'"'s VisualLua
+  if [ -x /vlua/build/VisualLua ]; then cp /vlua/build/VisualLua "$A/VisualLua"; else echo "NOT BUILT: VisualLua (vlua/make-vlua.sh)"; fi
   # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
   # repository)
   # Nugget HD (the desktop'"'"'s disk, /hd): its Applications and Games, as the
@@ -145,7 +148,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   H=$R/hd && mkdir -p $H/Applications $H/Games/ROMs
   for a in $A/*; do
     n=${a##*/}; [ -L "$a" ] && continue
-    case "$n" in Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble) d=Applications;; *) d=Games;; esac
+    case "$n" in Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble|VisualLua) d=Applications;; *) d=Games;; esac
     ln -sf "/apps/$n" "$H/$d/$n"
   done
   cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
@@ -157,6 +160,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   # (the desktop'"'"'s pictures: the Plus hard disk'"'"'s Wallpapers, mkwallpapers.py'"'"'s
   # MacPaint documents -- made by ./make-floppy.sh into floppy/build)
   mkdir -p $H/Wallpapers && cp /floppy/build/wallpapers/* $H/Wallpapers/ 2>/dev/null || true
+  mkdir -p $H/VisualLua/Examples && cp /vlua/examples/*.vlu $H/VisualLua/Examples/
   ls $A | tr "\n" " "; echo
   # the root, for the disk'"'"'s ext2 partition (mke2fs, on the host, from
   # this): its mount points too -- devtmpfs on /dev at the kernel'"'"'s start

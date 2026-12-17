@@ -112,4 +112,6 @@ classic/src/
 /mail/build/
 /ftp/src/
 /ftp/build/
+/vlua/src/
+/vlua/build/
 /userland/nugui/build/

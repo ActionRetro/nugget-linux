@@ -801,6 +801,9 @@ Rect List::row_rect(int i) const
 	return Rect(r.x + 1, r.y + 1 + (i - top) * row_h, r.w - SBW - 1, row_h);
 }
 
+// (the window's own teardown deletes the scroll bar itself: win is 0 then)
+List::~List() { if (win) delete sb; }
+
 void List::moved()
 {
 	sb->r = Rect(r.x1() - SBW, r.y, SBW, r.h);
@@ -1026,11 +1029,12 @@ void List::focused(bool) { if (cur >= 0) changed_row(cur); }
 
 // ---- Window ----
 
-Window::Window(int ww, int hh, const string &t, int flags)
+Window::Window(int ww, int hh, const string &t, int flags, int x, int y)
 	: w(ww), h(hh), focus(0), grab(0), overlay(0), def(0), cancel(0), modal(false), closed(false)
 {
 	// (its close box only asks: on_close may keep it open)
-	id = nug_window(ww, hh, flags | NUG_ASK_CLOSE, to_chicago(t).c_str());
+	id = x >= 0 ? nug_window_at(ww, hh, flags | NUG_ASK_CLOSE, to_chicago(t).c_str(), x, y)
+		    : nug_window(ww, hh, flags | NUG_ASK_CLOSE, to_chicago(t).c_str());
 	App::get().windows.push_back(this);
 	App::get().front = this;
 	dirty_all();
@@ -1048,6 +1052,7 @@ Window::~Window()
 }
 
 void Window::title(const string &t) { if (id >= 0) nug_title(id, to_chicago(t).c_str()); }
+void Window::place(int x, int y) { if (id >= 0) nug_place(id, x, y); }
 
 void Window::close()
 {

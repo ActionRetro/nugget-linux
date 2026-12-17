@@ -1,6 +1,6 @@
 //
 // nugui.h: windows of controls for the desktop's apps on the 68030 Macs
-// and up (the SE/30, the NeXT) -- C++ on the SDK (nugapp.h), drawn as the
+// (the SE/30; the NeXT with -DNEXT) -- C++ on the SDK (nugapp.h), drawn as the
 // desktop draws its own: Chicago, rounded buttons with the default one
 // ringed, the Mac's pop-up menus and check boxes, fields and lists in a
 // black frame, scroll bars with arrows, a gray track and a white thumb,
@@ -216,6 +216,7 @@ struct Column {
 class List : public Widget {
 public:
 	List(Window *w, int x, int y, int ww, int hh, bool multi = false);
+	~List();			// (its scroll bar too)
 	vector<Column> cols;
 	std::function<int()> count;
 	std::function<string(int row, int col)> cell;
@@ -272,6 +273,7 @@ struct Para {
 class TextView : public Widget {
 public:
 	TextView(Window *w, int x, int y, int ww, int hh);
+	~TextView();
 	void set(const vector<Para> &p);	// (to its top)
 	void set_plain(const string &utf8);	// (paragraphs at its newlines)
 	std::function<void(const string &link)> on_link;
@@ -301,6 +303,7 @@ private:
 class TextEdit : public Widget {
 public:
 	TextEdit(Window *w, int x, int y, int ww, int hh);
+	~TextEdit();
 	string text;
 	std::function<void()> on_change;
 	void set(const string &utf8);	// (the caret at its start, Undo forgotten)
@@ -315,6 +318,8 @@ public:
 	bool can_edit(int id) const override;
 	bool can_undo() const { return !undo_.empty(); }
 	void undo();
+	void select(int a, int b);	// (bytes a to b picked, the caret at b, shown)
+	void replace_range(int a, int b, const string &with);	// (as typed: Undo takes it back)
 	int caret, anchor;
 	Scroll *sb;
 private:
@@ -349,7 +354,7 @@ class App;
 
 class Window {
 public:
-	Window(int w, int h, const string &title, int flags = 0);
+	Window(int w, int h, const string &title, int flags = 0, int x = -1, int y = -1);	// (x, y: where it opens)
 	virtual ~Window();
 	int id;
 	int w, h;
@@ -361,6 +366,7 @@ public:
 	std::function<bool(const KeyEv &)> on_key;	// (the keys no widget took)
 	bool modal;
 	void title(const string &t);
+	void place(int x, int y);	// (the screen's terms: its content's top left)
 	void close();
 	void dirty(const Rect &r);	// (drawn before the next wait)
 	void dirty_all();

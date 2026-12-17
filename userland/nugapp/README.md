@@ -61,6 +61,8 @@ in all.
 | `nug_window(w, h, flags, title)` | a window; returns its number. Flags: `NUG_GROW` (a size box), `NUG_OWN_GROW` (with `NUG_GROW`: you draw the size box; a press in the content's bottom right 16 by 11 resizes, as NugIRC's at the end of its typing line), `NUG_REDRAWS` (see below), `NUG_ASK_CLOSE` (its close box only asks: `NUG_CLOSED` with `x` 1, the window still open; `nug_close` it, or not), `NUG_DIRECT` (with `NUG_REDRAWS`: drawn on the screen itself when it can be, see Animation) |
 | `nug_title(win, title)`, `nug_close(win)` | |
 | `nug_min_size(win, w, h)` | the smallest a `NUG_GROW` window may be resized to |
+| `nug_window_at(w, h, flags, title, x, y)` | a window opened with its content's top left at `x`, `y` on the screen (kept on it), not centered: an app that lays out several (VisualLua's toolbox and form) |
+| `nug_place(win, x, y)` | an open window moved there |
 | `nug_beep()` | the alert sound chosen in Settings (the Plus's speaker, with the networking kernel) |
 | `nug_tone(hz, ms)`, `nug_glide(hz, hz2, ms)` | a note, or one gliding from one pitch to another; queued, played while the app goes on |
 | `nug_play(tune)` | a tune: `"T140 V6 C5/8 E5/8 G5/4. R/8"` -- T tempo, V loudness 1-9, notes A-G (# or b), octave 0-8, /length, `.` dotted, R a rest; each note plucked (it fades) |

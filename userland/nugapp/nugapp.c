@@ -1850,6 +1850,20 @@ int nug_init(void)
 	return 0;
 }
 
+int nug_window_at(int w, int h, int flags, const char *title, int x, int y)
+{
+	int i;
+
+	for (i = 1; i <= NP_MAXWIN && used[i]; i++)
+		;
+	if (i <= NP_MAXWIN) {		/* (its place first: it opens there) */
+		short f[2] = { x, y };
+
+		msg(NP_PLACE, i, f, 2, NULL, 0);
+	}
+	return nug_window(w, h, flags, title);
+}
+
 int nug_window(int w, int h, int flags, const char *title)
 {
 	short f[3];
@@ -1879,6 +1893,13 @@ void nug_pointer_areas(int win, const short *a, int n)
 void nug_title(int win, const char *title)
 {
 	msg(NP_TITLE, win, NULL, 0, title, strlen(title));
+}
+
+void nug_place(int win, int x, int y)
+{
+	short f[2] = { x, y };
+
+	msg(NP_PLACE, win, f, 2, NULL, 0);
 }
 
 void nug_min_size(int win, int w, int h)

@@ -1,0 +1,37 @@
+VisualLua 1
+form Form1 Caption="To Do" Width=260 Height=220
+ctl TextBox Entry Text="" Password=false Left=8 Top=8 Width=170 Height=20 Enabled=true Visible=true
+ctl Button Add Caption="Add" Default=true Left=188 Top=8 Width=64 Height=20 Enabled=true Visible=true
+ctl ListBox Things Items="Water the plants|Back up the SE/30" ListIndex=0 Left=8 Top=36 Width=244 Height=148 Enabled=true Visible=true
+ctl Button Done Caption="Done" Default=false Left=8 Top=192 Width=64 Height=20 Enabled=false Visible=true
+ctl Label Count Caption="" Align="right" Bold=false Left=80 Top=194 Width=172 Height=16 Enabled=true Visible=true
+code
+-- Type a thing to do and press Add. Pick one and press Done when it's done.
+
+function Counted()
+	Count.Caption = Things.ListCount .. " to do"
+	Done.Enabled = Things.ListIndex > 0
+end
+
+function Form1_Load()
+	Counted()
+end
+
+function Add_Click()
+	if Entry.Text ~= "" then
+		Things.AddItem(Entry.Text)
+		Entry.Text = ""
+		Counted()
+	end
+end
+
+function Things_Click()
+	Counted()
+end
+
+function Done_Click()
+	if Things.ListIndex > 0 then
+		Things.RemoveItem(Things.ListIndex)
+		Counted()
+	end
+end

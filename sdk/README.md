@@ -1,10 +1,10 @@
 # Writing software for Nugget Linux
 
 Nugget Linux runs a small desktop, `nugdesk`, on a 4 MB Macintosh Plus
-(and on a Lisa 2/10). This guide is for C programmers who want to write
-apps and games for it. You'll build on a modern computer with a cross
-compiler, put the result on a floppy image, and run it on a real Plus or
-in an emulator.
+(and on a Lisa 2/10, and on the 68030 Macs: the SE/30). This guide is for
+C and C++ programmers who want to write apps and games for it. You'll
+build on a modern computer with a cross compiler, put the result on a
+floppy image, and run it on a real Mac or in an emulator.
 
 You can make two kinds of program:
 
@@ -16,15 +16,20 @@ You can make two kinds of program:
   directly. This is how the fast games work (Super Action Guy, Great Borrow
   Car 6, Time Guy 3D, Legend of Moof). They run on the Plus only.
 
+Most of this guide is about the Plus. The SE/30 runs the same desktop with
+far more room, and its apps can be C++ with a toolkit of real controls:
+that's [section 9](#9-native-apps-for-the-se30).
+
 The rest of this folder:
 
 | | |
 |---|---|
-| `build.sh` | Builds an app from your C and assembly files |
+| `build.sh` | Builds an app from your C and assembly files (`--030`: C++ too, for the SE/30) |
 | `mkdisk.py` | Puts your apps on an 800K Mac floppy image |
 | `make-sdk-image.sh`, `Dockerfile` | Packages the toolchain as one Docker image (for sharing) |
 | `template/hello.c` | A desktop app to start from |
 | `template/game.c` | A full-screen game to start from |
+| `template/notes.cxx` | A native SE/30 app, on nugui, to start from |
 
 The API reference is [userland/nugapp/README.md](../userland/nugapp/README.md),
 and the header is [nugapp.h](../userland/nugapp/nugapp.h). This guide is
@@ -35,7 +40,8 @@ the part that comes before and around it.
 You need Docker, Python 3, and this repository.
 
 **The toolchain** (gcc for the 68000, building flat binaries for uClinux,
-and the C library apps link with) comes one of two ways:
+and the C library apps link with; and for the SE/30, Debian's gcc and g++
+for the 68030) comes one of two ways:
 
 - **The SDK image.** If someone gives you `nugget-sdk.tar.gz`, load it:
 
@@ -43,7 +49,8 @@ and the C library apps link with) comes one of two ways:
   docker load -i nugget-sdk.tar.gz
   ```
 
-  That's all: about 90 MB to download, 355 MB loaded.
+  That's all: about 150 MB to download, 580 MB loaded (the Plus's
+  toolchain and the SE/30's).
 - **Build it yourself.** Follow "Building" in the [main README](../README.md):
   build the `macplus-build` image and the toolchain (this takes a few
   hours), then run `./make-floppy.sh` once, which builds the C library.
@@ -312,11 +319,126 @@ Desktop apps run on the Lisa unchanged. Things to allow for:
   `NUG_REDRAWS | NUG_DIRECT` window (see "Animation" in the API reference).
 - Apps live on the ProFile hard disk and run from a copy in the RAM disk.
 
-## 9. Sharing what you make
+## 9. Native apps for the SE/30
+
+The SE/30 runs its own Nugget image (`mac030/`; the Macintosh TV runs it
+too). It's the same desktop, so the apps look and behave the same, but
+the machine underneath is a different world:
+
+| | The Plus | The SE/30 |
+|---|---|---|
+| CPU | 68000, 7.8 MHz | 68030, 16 MHz, with an FPU |
+| Memory | 4 MB, a few hundred KB free | up to 128 MB |
+| Protection | none: a bad pointer can crash the machine | an MMU: a bad pointer ends your app only |
+| C library | uClibc, flat binaries, no threads | glibc, ELF, threads |
+| Languages | C and 68000 assembly | C, C++ and 68030 assembly |
+| Controls | you draw them yourself | nugui: buttons, fields, lists, text, menus |
+
+### Building
+
+Add `--030`:
+
+```sh
+sdk/build.sh --030 Notes sdk/template/notes.cxx
+```
+
+That compiles with Debian's `m68k-linux-gnu` gcc and g++ (`-m68030`,
+glibc, the same release as the SE/30's root), and links in the SDK and
+nugui. Sources can be `.c`, `.cxx`, `.cpp`, `.cc` and `.S`; `-I` and `-D`
+work as before, and `-s` isn't needed (the stack grows). The C++ library
+is linked into your program, because the SE/30's root has none, so a
+nugui app starts at about 220 KB. That's nothing on this machine.
+
+You need a `nugget-sdk` image made after the 68030 compiler was added to
+it (`docker run --rm nugget-sdk m68k-linux-gnu-g++ --version` answers), or
+the project's own `macplus-build` image.
+
+A desktop app written in C for the Plus also builds with `--030`, and runs
+on the SE/30 unchanged. Full-screen games don't: the SE/30's screen is
+reached through `nug_pages` and its companions in
+[nugapp.h](../userland/nugapp/nugapp.h), not the Plus's framebuffer
+`ioctl`s.
+
+### nugui
+
+[nugui](../userland/nugui/README.md) is a small C++ toolkit on the SDK.
+Its controls are drawn the way the desktop draws its own: Chicago, rounded
+buttons with the default one ringed, the Mac's pop-up menus, fields and
+lists in a black frame, scroll bars, dimmed controls. NugMail and NugFTP
+are written with it. Read [notes.cxx](template/notes.cxx) alongside this.
+
+- **The app.** `App::get()` is the one app. `init` connects to the
+  desktop, and `run` is the loop. Everything happens on the main thread,
+  in callbacks: a button's `on_click`, a list's `on_select`, a menu item's
+  function, a timer's (`app.after(ms, f)`).
+- **Windows and controls.** `new Window(w, h, "Title", NUG_GROW)`, then
+  controls created in it with their position: `Label`, `Button`, `Check`,
+  `Popup`, `Field`, `List`, `TextView` (styled read-only text with links)
+  and `TextEdit` (a multi-line editor). The window owns them. Each
+  control's `anchor` says how it follows a resize.
+- **Drawing.** You don't. A control redraws only what changed, and the
+  window sends all of it in one batch before each wait, so nothing
+  flashes. Change a control's value (`label->set("...")`,
+  `button->enable(false)`) and it takes care of the rest.
+- **Lists ask for their rows.** Give a `List` a `count` function and a
+  `cell(row, column)` function. When your data changes, call `changed()`
+  (or `changed_row(i)` for one row).
+- **Keys.** Tab moves between controls. Return pushes the window's default
+  button (`true` as a `Button`'s last argument), and Escape or
+  Command-period pushes its `cancel` button. Lists move with W and S as
+  well as the arrows (the Plus's keyboard had none, and the house keeps to
+  that). The Edit menu works in fields and text by itself.
+- **Menus.** `app.menu("Name")` adds a menu; `app.item(menu, "Label", 'K',
+  f)` adds an item with Command-K. Set `app.on_menus` to a function that
+  turns items on and off as things stand; it runs before each wait.
+- **Alerts.** `alert("...")`, `ask("...", "Cancel", "OK")` and
+  `input("...", value)` wait for an answer and return it, as the desktop's
+  own alerts do.
+- **Closing.** A window's `on_close` returns false to keep it open (ask
+  "Save changes?" first). The app quits when its last window closes, or
+  call `exit(0)`.
+
+**Slow work goes on a thread.** A TLS handshake takes seconds on a 16 MHz
+68030, and the window must keep answering meanwhile. Do the work on a
+`pthread`, and when it's done, write a byte down a pipe that the main
+thread watches with `app.watch(fd, f)`; `f` then updates the controls.
+Never touch a control from another thread. `ftp/nugftp.cxx` and
+`mail/nugmail.cxx` do this with a small queue of jobs, each a pair of
+functions: the work, then what's done with its result.
+
+### Getting it onto the machine
+
+- **A floppy.** `sdk/mkdisk.py` makes the same 800K floppy as for the
+  Plus, and the SE/30 reads it: put it in (a Floppy Emu, a real disk, or
+  Snow's drive), and its icon appears on the desktop. Open it, open its
+  Applications folder, and open your app. To keep it, drag it to Nugget
+  HD's Applications folder; the Apps menu lists that folder's apps when
+  the desktop starts.
+- **The network.** With the SE/30 on a network, NugFTP can download your
+  app from your computer into Nugget HD.
+
+### Testing
+
+- **Snow** runs the SE/30 image with an SE/30 ROM, and takes your floppy
+  in its drive.
+- **MAME** (`macse30`) runs it scripted: [mac030/run-mame.sh](../mac030/run-mame.sh)
+  boots a disk image, clicks and types from a script, puts a floppy in at
+  a given time (`FLOPAT`), and takes screenshots.
+- **Printing.** Your app has no terminal either. Write messages to a file
+  in `/tmp` and look at it in a terminal window.
+- **Crashes** end your app with a segmentation fault, not the machine.
+  `build.sh` leaves `Notes.gdb` beside your app, with its symbols.
+
+The house rules are the same: never flash (nugui does that for you), keep
+the Mac's ways (menus, Command-keys, About and Help: `nug_about` and
+`nug_help` work as in C), and give every key a WASD alternative to the
+arrows.
+
+## 10. Sharing what you make
 
 Give people the floppy image (`.dsk` or `.image`): it works with a Floppy
 Emu, a real disk, or an emulator. Say which Nugget release you built
-against. If your app could be part of Nugget itself, the project's own
+against, and whether it's for the Plus or the SE/30. If your app could be part of Nugget itself, the project's own
 apps live in [userland/nugapp/](../userland/nugapp/) and are built into
 the disks by `make-floppy.sh`.
 
@@ -332,3 +454,7 @@ the disks by `make-floppy.sh`.
 | `userland/nugapp/actionguy.c` | A full-screen platformer: rings, sprites, smooth scrolling |
 | `userland/nugapp/gbcity.c` | A full-screen top-down game: traffic, four-way vehicles (its art not in the tree) |
 | `userland/nugapp/raycast.c` | A full-screen 3D maze (Time Guy 3D) |
+| `sdk/template/notes.cxx` | The SE/30: a nugui app (a field, a list, a menu, saving) |
+| `userland/nugui/demo.cxx`, `editdemo.cxx` | The SE/30: every nugui control; the text ones |
+| `ftp/nugftp.cxx` | The SE/30: a big nugui app with a worker thread (FTP, SFTP) |
+| `mail/nugmail.cxx` | The SE/30: several windows, styled text, an editor, dialogs |
