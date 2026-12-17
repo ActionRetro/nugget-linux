@@ -270,7 +270,7 @@ public:
 			       : true;
 	}
 
-	bool get(const string &remote, const string &local, Progress p, string &err) {
+	bool get(const string &remote, const string &local, XferProgress p, string &err) {
 		LIBSSH2_SFTP_HANDLE *h = libssh2_sftp_open(sftp, remote.c_str(), LIBSSH2_FXF_READ, 0);
 		if (!h)
 			return why(err, "Couldn't download the file");
@@ -304,7 +304,7 @@ public:
 		return ok;
 	}
 
-	bool put(const string &local, const string &remote, Progress p, string &err) {
+	bool put(const string &local, const string &remote, XferProgress p, string &err) {
 		int fd = ::open(local.c_str(), O_RDONLY);
 		if (fd < 0) {
 			err = "Couldn't read " + local;

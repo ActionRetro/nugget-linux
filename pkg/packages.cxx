@@ -4,6 +4,7 @@
 // tabs, "@progress GOT TOTAL", "@status WORDS"): the command does the work,
 // this shows it. A native app (nugui), for the 68030 Macs.
 #include "nugui.h"
+#include "pkgdb.h"		// (the list and descriptions read here: no nugpkg run for them)
 #include <string>
 #include <vector>
 #include <functional>
@@ -45,6 +46,7 @@ static List *list;
 static TextView *desc;
 static Button *b_update, *b_act, *b_file;
 static Label *status;
+static Progress *bar;		// (an install's: the download, then the unpacking)
 
 // ---- nugpkg, run: its output read as it comes ----
 
@@ -85,16 +87,47 @@ static string size_show(double kb)
 static string job_label;
 static bool job_quiet;		// (the status line left as it is: a description's read, behind)
 
+// the bar shown beside the status line (narrowed), or not
+static void bar_show(bool on)
+{
+	if (bar->shown == on)
+		return;
+	Rect r = status->r;
+	r.w = on ? bar->r.x - 8 - r.x : win->w - 100;	// (as it's made: W - 100)
+	status->r = r;
+	status->redraw();
+	bar->set(0);
+	bar->show(on);
+}
+
 static void job_line(const string &l)
 {
-	if (!l.compare(0, 10, "@progress ")) {
+	if (!l.compare(0, 10, "@progress ")) {	// (the download's bytes)
 		long long got = 0, total = 0;
 		sscanf(l.c_str() + 10, "%lld %lld", &got, &total);
 		string s = job_label + ": " + size_show(got / 1024.0);
 		if (total > 0)
-			s += " of " + size_show(total / 1024.0) + " (" + std::to_string((int)(got * 100 / total)) + "%)";
+			s += " of " + size_show(total / 1024.0);
 		if (!job_quiet)
 			status->set(s);
+		if (bar->shown && total > 0)	// (the download: the whole bar, then again for
+			bar->set((double)got / total);	// checking and unpacking)
+	} else if (!l.compare(0, 7, "@check ")) {	// (its contents read first: the bar's first half)
+		long long done = 0, total = 0;
+		sscanf(l.c_str() + 7, "%lld %lld", &done, &total);
+		string name = job_label.substr(job_label.find(' ') + 1);
+		if (!job_quiet && total > 0)
+			status->set("Checking " + name + ": " + std::to_string((int)(done * 100 / total)) + "%");
+		if (bar->shown && total > 0)
+			bar->set(0.5 * done / total);
+	} else if (!l.compare(0, 8, "@unpack ")) {	// (the files unpacked: its second)
+		long k = 0, total = 0;
+		sscanf(l.c_str() + 8, "%ld %ld", &k, &total);
+		string name = job_label.substr(job_label.find(' ') + 1);
+		if (!job_quiet)
+			status->set("Installing " + name + ": " + std::to_string(k) + " of " + std::to_string(total) + " files");
+		if (bar->shown && total > 0)
+			bar->set(0.5 + 0.5 * k / total);
 	} else if (!l.compare(0, 8, "@status ")) {
 		if (!job_quiet)
 			status->set(l.substr(8));
@@ -129,6 +162,7 @@ static void job_read()
 		job_out.clear();
 		was_cancelled = job_cancelled;
 		job_cancelled = job_can_cancel = false;
+		bar_show(false);
 		busy_show();
 		// (what's next done from a timer, not here: it may start the next
 		// job -- a new watch, a new job_done -- while nugui's going through
@@ -148,6 +182,7 @@ static void job(const vector<string> &args, const string &label, std::function<v
 		return;
 	job_can_cancel = can_cancel;
 	job_cancelled = false;
+	bar_show(can_cancel);		// (an install's progress)
 	int p[2];
 	if (pipe(p) < 0)
 		return;
@@ -198,42 +233,40 @@ static string why(const string &out)
 
 static void describe();
 
+// the list, read (the sources' lists nugpkg update fetched, and what's
+// installed) -- then, after
 static void list_load(const std::function<void()> &then = nullptr)
 {
-	job({ "list" }, "Reading the list", [then](int rc, const string &out) {
-		string keep = list->cur >= 0 && list->cur < (int)rows.size() ? rows[list->cur].name : "";
-		rows.clear();
-		size_t i = 0;
-		while (i < out.size()) {
-			size_t e = out.find('\n', i);
-			string l = out.substr(i, e == string::npos ? string::npos : e - i);
-			i = e == string::npos ? out.size() : e + 1;
-			vector<string> f;
-			size_t a = 0;
-			while (true) {
-				size_t t = l.find('\t', a);
-				f.push_back(l.substr(a, t == string::npos ? string::npos : t - a));
-				if (t == string::npos)
-					break;
-				a = t + 1;
-			}
-			if (f.size() < 6)
-				continue;
-			rows.push_back({ f[0], f[1], f[2], f[5], atol(f[3].c_str()), atol(f[4].c_str()) });
+	string keep = list->cur >= 0 && list->cur < (int)rows.size() ? rows[list->cur].name : "";
+	rows.clear();
+	std::map<string, Pkg> seen;
+	for (const Pkg &p : available())
+		seen[p.get("Package")] = p;
+	for (const string &n : installed_names())
+		if (!seen.count(n)) {
+			Pkg p;
+			installed(n, &p);
+			seen[n] = p;
 		}
-		list->sel.clear();
-		list->cur = -1;
-		list->changed();
-		for (size_t k = 0; k < rows.size(); k++)
-			if (rows[k].name == keep)
-				list->select(k);
-		status->set(rc ? "Couldn't read the list." :
-			    rows.empty() ? "No packages known yet: Update List fetches them." :
-			    std::to_string(rows.size()) + (rows.size() == 1 ? " package." : " packages."));
-		describe();
-		if (then)
-			then();
-	});
+	for (auto &kv : seen) {
+		const Pkg &p = kv.second;
+		string d = p.get("Description");
+		Pkg ip;
+		bool in = installed(kv.first, &ip);
+		rows.push_back({ kv.first, p.get("Version"), in ? ip.get("Version") : "", d.substr(0, d.find('\n')),
+				 atol(p.get("Installed-Size").c_str()), atol(p.get("Size").c_str()) });
+	}
+	list->sel.clear();
+	list->cur = -1;
+	list->changed();
+	for (size_t k = 0; k < rows.size(); k++)
+		if (rows[k].name == keep)
+			list->select(k);
+	status->set(rows.empty() ? "No packages known yet: Update List fetches them." :
+		    std::to_string(rows.size()) + (rows.size() == 1 ? " package." : " packages."));
+	describe();
+	if (then)
+		App::get().after(0, then);	// (as the job's was: from the loop)
 }
 
 static void describe()
@@ -250,27 +283,33 @@ static void describe()
 	b_act->t = w.inst.empty() ? "Install" : "Remove";
 	b_act->redraw();
 	busy_show();
-	if (job_pid)
-		return;
-	string name = w.name;
-	job({ "info", name }, "Reading about " + name, [name](int, const string &out) {
-		int k = list->cur;
-		if (k < 0 || k >= (int)rows.size() || rows[k].name != name)
-			return;
-		vector<Para> ps;
-		size_t i = 0;
-		bool first = true;
-		while (i < out.size()) {
-			size_t e = out.find('\n', i);
-			string l = out.substr(i, e == string::npos ? string::npos : e - i);
-			i = e == string::npos ? out.size() : e + 1;
-			Para p;
-			p.spans.push_back(Span{ l, first ? S_BOLD : 0, "" });
-			ps.push_back(p);
-			first = false;
-		}
-		desc->set(ps);
-	}, true);
+	// (as nugpkg info says it: its name and version, the sizes, what it
+	// needs, then its description)
+	const Pkg *p = NULL;
+	vector<Pkg> av = available();
+	for (const Pkg &q : av)
+		if (q.get("Package") == w.name)
+			p = &q;
+	Pkg ip;
+	bool in = installed(w.name, &ip);
+	const Pkg &q = p ? *p : ip;
+	vector<string> ls;
+	ls.push_back(w.name + " " + q.get("Version") + (in ? " (installed: " + ip.get("Version") + ")" : ""));
+	if (!q.get("Size").empty())
+		ls.push_back("Download: " + size_show(atof(q.get("Size").c_str()) / 1024));
+	ls.push_back("Installed: " + size_show(atof(q.get("Installed-Size").c_str())));
+	if (!q.get("Depends").empty())
+		ls.push_back("Needs: " + q.get("Depends"));
+	ls.push_back("");
+	for (const string &d : lines(q.get("Description")))
+		ls.push_back(d);
+	vector<Para> ps;
+	for (size_t k = 0; k < ls.size(); k++) {
+		Para pa;
+		pa.spans.push_back(Span{ ls[k], k == 0 ? S_BOLD : 0, "" });
+		ps.push_back(pa);
+	}
+	desc->set(ps);
 }
 
 static void act()
@@ -411,6 +450,9 @@ int main(int argc, char **argv)
 	b_act->anchor = A_RIGHT | A_BOTTOM;
 	status = new Label(win, 6, H - 22, W - 100, 16, "");
 	status->anchor = A_LEFT | A_RIGHT | A_BOTTOM;
+	bar = new Progress(win, W - 6 - 80 - 12 - 120, H - 20, 120, 12);
+	bar->anchor = A_RIGHT | A_BOTTOM;
+	bar->show(false);
 	int m = app.menu("Packages");
 	app.item(m, "Update List", 'U', update);
 	app.item(m, "Install or Remove", 'I', act);

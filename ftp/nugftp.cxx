@@ -625,7 +625,7 @@ static void queue_next()
 		struct timeval last = { 0, 0 };	// (progress said at most twice a second)
 		long long total = x.size;
 		const char *verb = x.kind == X_GET ? "Downloading " : "Uploading ";
-		Progress p = [&](long long done) {
+		XferProgress p = [&](long long done) {
 			struct timeval now;
 			gettimeofday(&now, NULL);
 			if ((now.tv_sec - last.tv_sec) * 1000 + (now.tv_usec - last.tv_usec) / 1000 >= 500) {

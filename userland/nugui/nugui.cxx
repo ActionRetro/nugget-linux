@@ -980,6 +980,40 @@ bool Tabs::down(int x, int y, int)
 	return true;
 }
 
+// ---- Progress ----
+
+Progress::Progress(Window *w, int x, int y, int ww, int hh) : Widget(w, x, y, ww, hh), value(0), px(0) {}
+
+int Progress::fill_px(double v) const
+{
+	if (v < 0) v = 0;
+	if (v > 1) v = 1;
+	return (int)((r.w - 2) * v + 0.5);
+}
+
+void Progress::set(double v)
+{
+	int n = fill_px(v);
+	value = v;
+	if (n == px)
+		return;
+	if (n > px && shown)	// (on: only the new part)
+		redraw(Rect(r.x + 1 + px, r.y + 1, n - px, r.h - 2));
+	else
+		redraw();
+	px = n;
+}
+
+void Progress::draw(const Rect &)
+{
+	int n = fill_px(value);
+	frame(r.x, r.y, r.x1(), r.y1());
+	if (n > 0)
+		fill(r.x + 1, r.y + 1, r.x + 1 + n, r.y1() - 1, NUG_GRAY);
+	if (n < r.w - 2)
+		fill(r.x + 1 + n, r.y + 1, r.x1() - 1, r.y1() - 1, NUG_WHITE);
+}
+
 // ---- Splitter ----
 
 Splitter::Splitter(Window *w, int x, int y, int ww, int hh)

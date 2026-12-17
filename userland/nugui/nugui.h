@@ -244,6 +244,18 @@ private:
 	int tab_x(int i) const;
 };
 
+// a bar filling as something goes, 0 to 1 (only what's newly filled drawn)
+class Progress : public Widget {
+public:
+	Progress(Window *w, int x, int y, int ww, int hh);
+	double value;
+	void set(double v);
+	void draw(const Rect &part) override;
+private:
+	int px;			// (how much is drawn filled)
+	int fill_px(double v) const;
+};
+
 // a divider between two panes, dragged to move them: up and down (made wider
 // than it's tall) or left and right. A line follows the pointer; let go,
 // on_moved(pos) -- pos where its top (or left) is asked to go, between lo

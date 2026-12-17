@@ -399,7 +399,7 @@ public:
 		return simple("RNTO " + b, err, "Couldn't rename it");
 	}
 
-	bool get(const string &remote, const string &local, Progress p, string &err) {
+	bool get(const string &remote, const string &local, XferProgress p, string &err) {
 		struct net *d = data(err);
 		if (!d)
 			return false;
@@ -440,7 +440,7 @@ public:
 		return end(err, "The download failed");
 	}
 
-	bool put(const string &local, const string &remote, Progress p, string &err) {
+	bool put(const string &local, const string &remote, XferProgress p, string &err) {
 		int fd = ::open(local.c_str(), O_RDONLY);
 		if (fd < 0) {
 			err = "Couldn't read " + local;

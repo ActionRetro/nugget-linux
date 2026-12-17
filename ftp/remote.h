@@ -33,7 +33,7 @@ struct RFile {
 };
 
 // a transfer's progress: the bytes done so far; false to stop it
-typedef std::function<bool(long long done)> Progress;
+typedef std::function<bool(long long done)> XferProgress;
 
 class Remote {
 public:
@@ -47,8 +47,8 @@ public:
 	virtual bool rmdir(const string &path, string &err) = 0;
 	virtual bool remove(const string &path, string &err) = 0;
 	virtual bool rename(const string &from, const string &to, string &err) = 0;
-	virtual bool get(const string &remote, const string &local, Progress p, string &err) = 0;
-	virtual bool put(const string &local, const string &remote, Progress p, string &err) = 0;
+	virtual bool get(const string &remote, const string &local, XferProgress p, string &err) = 0;
+	virtual bool put(const string &local, const string &remote, XferProgress p, string &err) = 0;
 	// (each line said to and by the server, for the log: the worker's)
 	std::function<void(const string &)> log;
 };

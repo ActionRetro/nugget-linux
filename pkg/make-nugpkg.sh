@@ -20,7 +20,7 @@ N=/p/userland/nugapp; G=/p/userland/nugui; F="-m68030 -Os -DSE30 -I$N -I$G"
 m68k-linux-gnu-gcc $F -c $N/nugapp.c -o $O/nugapp.o
 m68k-linux-gnu-g++ $F -fno-exceptions -c $G/nugui.cxx -o $O/nugui.o
 m68k-linux-gnu-g++ $F -fno-exceptions -c $G/nugui_text.cxx -o $O/nugui_text.o
-m68k-linux-gnu-g++ $F -fno-exceptions -c /p/pkg/packages.cxx -o $O/packages.o
+m68k-linux-gnu-g++ $F -fno-exceptions -I/p/pkg -c /p/pkg/packages.cxx -o $O/packages.o
 m68k-linux-gnu-g++ -m68030 -o $O/Packages $O/packages.o $O/nugui.o $O/nugui_text.o $O/nugapp.o -lm -static-libstdc++ -static-libgcc
 m68k-linux-gnu-strip $O/Packages
 printf "NUGAPP1\n" >> $O/Packages
