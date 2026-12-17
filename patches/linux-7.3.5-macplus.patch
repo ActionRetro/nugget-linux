@@ -16514,7 +16514,7 @@ index d402d4bff..1c0c66a98 100644
  	unsigned long base;			/* Device base address */
  	struct list_head unissued;		/* Waiting to be issued */
 diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
-index a86bd839d..cfe2ca5f7 100644
+index a86bd839d..34ec02873 100644
 --- a/drivers/scsi/mac_scsi.c
 +++ b/drivers/scsi/mac_scsi.c
 @@ -30,6 +30,7 @@
@@ -16538,6 +16538,21 @@ index a86bd839d..cfe2ca5f7 100644
  
  	return resid;
  }
+@@ -436,7 +443,14 @@ static struct scsi_host_template mac_scsi_template = {
+ 	.cmd_per_lun		= 2,
+ 	.dma_boundary		= PAGE_SIZE - 1,
+ 	.cmd_size		= sizeof(struct NCR5380_cmd),
++#ifdef CONFIG_MMU
++	/* (Nugget Linux, the 68030 Macs: a command's data moves with interrupts
++	 * off, all of it -- 64 KB was the mouse, the clock and the desktop
++	 * stopped some 60 ms at each; 16 KB a command, a quarter of that) */
++	.max_sectors		= 32,
++#else
+ 	.max_sectors		= 128,
++#endif
+ };
+ 
+ static int __init mac_scsi_probe(struct platform_device *pdev)
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
 index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c

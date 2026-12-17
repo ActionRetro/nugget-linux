@@ -4832,8 +4832,11 @@ static void term_bar(struct win *w)
 	struct term *t = w->data;
 	int x = w->x + w->w - TSBW, y = w->y, i, ty = t_thumb(w);
 
-	fill(x, y, x + TSBW, y + w->h, WHITE);
+	/* (each part drawn once: on the screen itself, all of it white first
+	 * and then its gray and thumb was seen -- it flashed as it scrolled) */
 	fill(x, y, x + 1, y + w->h, BLACK);
+	fill(x + 1, y, x + TSBW, y + TSBW - 1, WHITE);
+	fill(x + 1, y + w->h - TSBW + 1, x + TSBW, y + w->h, WHITE);
 	fill(x, y + TSBW - 1, x + TSBW, y + TSBW, BLACK);
 	fill(x, y + w->h - TSBW, x + TSBW, y + w->h - TSBW + 1, BLACK);
 	for (i = 0; i < 5; i++) {		/* the arrows */
@@ -4841,10 +4844,12 @@ static void term_bar(struct win *w)
 		fill(x + 8 - i, y + w->h - 5 - i, x + 9 + i, y + w->h - 4 - i, BLACK);
 	}
 	if (ty >= 0) {
-		fill(x + 1, y + TSBW, x + TSBW, y + w->h - TSBW, GRAY);
-		fill(x + 1, y + ty, x + TSBW, y + ty + TSBW, WHITE);
+		fill(x + 1, y + TSBW, x + TSBW, y + ty, GRAY);
+		fill(x + 1, y + ty + 1, x + TSBW - 1, y + ty + TSBW - 1, WHITE);
 		rect(x, y + ty, TSBW, TSBW, BLACK);
-	}
+		fill(x + 1, y + ty + TSBW, x + TSBW, y + w->h - TSBW, GRAY);
+	} else
+		fill(x + 1, y + TSBW, x + TSBW, y + w->h - TSBW, WHITE);
 	t->thumb_drawn = ty;
 }
 
@@ -6800,8 +6805,11 @@ static void draw_scrollbar(struct win *w)
 	struct folder *f = w->data;
 	int x = w->x + w->w - SBW, y = w->y, ch = content_h(w), track = w->h - 2 * SBW, i;
 
-	fill(x, y, x + SBW, y + w->h, WHITE);
+	/* (each part drawn once: white first, it flashed when drawn on the
+	 * screen itself) */
 	fill(x, y, x + 1, y + w->h, BLACK);
+	fill(x + 1, y, x + SBW, y + SBW - 1, WHITE);
+	fill(x + 1, y + w->h - SBW + 1, x + SBW, y + w->h, WHITE);
 	fill(x, y + SBW - 1, x + SBW, y + SBW, BLACK);
 	fill(x, y + w->h - SBW, x + SBW, y + w->h - SBW + 1, BLACK);
 	for (i = 0; i < 5; i++) {		/* the arrows */
@@ -6811,10 +6819,12 @@ static void draw_scrollbar(struct win *w)
 	if (ch > w->h && track > SBW) {		/* scrollable: gray, the thumb */
 		int ty = y + SBW + (track - SBW) * f->scroll / (ch - w->h);
 
-		fill(x + 1, y + SBW, x + SBW, y + SBW + track, GRAY);
-		fill(x + 1, ty, x + SBW, ty + SBW, WHITE);
+		fill(x + 1, y + SBW, x + SBW, ty, GRAY);
+		fill(x + 1, ty + 1, x + SBW - 1, ty + SBW - 1, WHITE);
 		rect(x, ty, SBW, SBW, BLACK);
-	}
+		fill(x + 1, ty + SBW, x + SBW, y + SBW + track, GRAY);
+	} else
+		fill(x + 1, y + SBW, x + SBW, y + w->h - SBW, WHITE);
 }
 
 #ifdef FINDER
@@ -20938,7 +20948,13 @@ again:
  * scr_touch) takes the lease back first, and waits (a little) for the app
  * to say it has stopped. The pointer isn't drawn over a leased window.
  */
+#if !defined(MACPLUS) || defined(SE30)
+/* (the pointer's ours, drawn by this loop: frozen while it waits -- and an
+ * answer later than this is put right when it comes, c->late) */
+#define LEASE_WAIT	80		/* ms for the app's answer, at most */
+#else
 #define LEASE_WAIT	300		/* ms for the app's answer, at most */
+#endif
 
 #if !defined(MACPLUS) || defined(SE30)
 static struct rect lease_or(struct rect a, struct rect b)

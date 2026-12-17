@@ -848,8 +848,9 @@ static void lease_peek(void)
 
 	if (vbl_count(&v)) {		/* (read in this blank or the last -- the last
 					 * three, while a game reads the mouse here:
-					 * enough, the desktop waits LEASE_WAIT, 300
-					 * ms, to see the lease's given back) */
+					 * enough, the desktop waits LEASE_WAIT -- 300
+					 * ms, the SE/30's 80 -- to see the lease's
+					 * given back) */
 		fresh = v - rd_v >= (cap_win ? 4 : 2);
 		if (fresh)
 			rd_v = v;

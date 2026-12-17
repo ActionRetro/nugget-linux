@@ -359,11 +359,16 @@ static void bar_track(int w, int x, int y0, int y1, int ty, int right)
 
 	if (y1 - y0 < 2 * SBW)
 		return;
-	nug_fill(w, x + 1, y0 + SBW, x1, y1 - SBW, ty < 0 ? NUG_WHITE : NUG_GRAY);
-	if (ty >= 0) {
-		nug_fill(w, x + 1, ty, x1, ty + SBW, NUG_WHITE);
-		nug_frame(w, x, ty, x + SBW, ty + SBW);
+	/* (each part once: the gray all over the track, then the thumb white
+	 * over it, was the thumb gray a moment each step of a scroll) */
+	if (ty < 0) {
+		nug_fill(w, x + 1, y0 + SBW, x1, y1 - SBW, NUG_WHITE);
+		return;
 	}
+	nug_fill(w, x + 1, y0 + SBW, x1, ty, NUG_GRAY);
+	nug_fill(w, x + 1, ty + 1, x + SBW - 1, ty + SBW - 1, NUG_WHITE);
+	nug_frame(w, x, ty, x + SBW, ty + SBW);
+	nug_fill(w, x + 1, ty + SBW, x1, y1 - SBW, NUG_GRAY);
 }
 
 enum { H_NONE, H_UP, H_DN, H_PUP, H_PDN, H_THUMB };
