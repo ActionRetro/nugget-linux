@@ -38,7 +38,7 @@ void Canvas::add(const Op &o)
 {
 	// (a fill hides all wholly under it: those forgotten -- a game's
 	// moves, each a fill over the last, kept the list short)
-	if (o.k == 'f') {
+	if (o.k == 'f' && (o.x1 - o.x0) * (o.y1 - o.y0) >= 16) {	// (a line's runs, thin: not worth the look)
 		Rect f = op_rect(o);
 		size_t j = 0;
 		for (size_t i = 0; i < ops.size(); i++) {
@@ -51,7 +51,30 @@ void Canvas::add(const Op &o)
 	if (ops.size() >= 6000)		// (the oldest forgotten: Cls starts afresh)
 		ops.erase(ops.begin(), ops.begin() + 1000);
 	ops.push_back(o);
-	redraw(op_rect(o));
+	// (drawn now, on what's there, alone -- each is opaque and on top: not
+	// its part cleared and all under it drawn again, each line of a sketch.
+	// A part already to be drawn again: with that, as before)
+	Rect q = op_rect(o).cut(r);
+	if (q.empty() || !win || !shown || win->closed)
+		return;
+	for (const Rect &t : win->todo)
+		if (!t.cut(Rect(q.x - 1, q.y - 1, q.w + 2, q.h + 2)).empty()) {
+			redraw(q);
+			return;
+		}
+	nug_clip(win->id, r.x + 1, r.y + 1, r.x1() - 1, r.y1() - 1);	// (inside its frame)
+	draw_op(o, q);
+	nug_clip_off();
+}
+
+void Canvas::draw_op(const Op &o, const Rect &q)
+{
+	if (o.k == 'f')
+		Widget::fill(q.x, q.y, q.x1(), q.y1(), o.pat);
+	else if (o.k == 'r')
+		frame(r.x + o.x0, r.y + o.y0, r.x + o.x1, r.y + o.y1);
+	else if (r.y + o.y0 + font_h() <= r.y1())	// (text isn't cut: kept inside)
+		text(r.x + o.x0, r.y + o.y0, o.t, NUG_TEXT_BLACK, o.pat != 0);
 }
 
 void Canvas::cls()
@@ -120,12 +143,7 @@ void Canvas::draw(const Rect &part)
 		Rect q = op_rect(o).cut(r);
 		if (q.cut(part).empty())
 			continue;
-		if (o.k == 'f')
-			Widget::fill(q.x, q.y, q.x1(), q.y1(), o.pat);
-		else if (o.k == 'r')
-			frame(r.x + o.x0, r.y + o.y0, r.x + o.x1, r.y + o.y1);
-		else if (r.y + o.y0 + font_h() <= r.y1())	// (text isn't cut: kept inside)
-			text(r.x + o.x0, r.y + o.y0, o.t, NUG_TEXT_BLACK, o.pat != 0);
+		draw_op(o, q);
 	}
 	frame(r.x, r.y, r.x1(), r.y1());
 	if (!label.empty())

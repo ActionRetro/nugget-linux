@@ -702,6 +702,7 @@ static void code_open()
 	nug_min_size(codew->id, 240, 140);
 	code_obj = new Popup(codew, 4, 4, 160, 20);
 	code_ev = new Popup(codew, 170, 4, W - 174, 20);
+	code_obj->every = code_ev->every = true;	// (chosen again: gone to again)
 	code_ev->anchor = A_LEFT | A_RIGHT | A_TOP;
 	code_ed = new TextEdit(codew, 0, 28, W, H - 28 - 46);
 	code_ed->anchor = A_ALL;
@@ -714,7 +715,23 @@ static void code_open()
 		prj.code = code_ed->text;
 		changed();
 	};
-	code_obj->on_change = code_events_fill;
+	// (a control picked: its first function there is, else its first event's
+	// written -- as Visual Basic's)
+	code_obj->on_change = [] {
+		code_events_fill();
+		vector<std::pair<string, int>> objs = code_objects();
+		int o = code_obj->value;
+		if (o < 0 || o >= (int)objs.size())
+			return;
+		const TypeInfo &ti = info(objs[o].second);
+		for (const Event &e : ti.events)
+			if (find_handler(code_ed->text, objs[o].first + "_" + e.name) >= 0) {
+				code_goto(objs[o].first + "_" + e.name, e.args, false);
+				return;
+			}
+		if (!ti.events.empty())
+			code_goto(objs[o].first + "_" + ti.events[0].name, ti.events[0].args, true);
+	};
 	code_ev->on_change = [] {
 		vector<std::pair<string, int>> objs = code_objects();
 		int o = code_obj->value, e = code_ev->value;
@@ -756,13 +773,26 @@ static void code_goto(const string &fname, const char *args, bool make)
 		code_ed->replace_range(end, end, add);
 		at = find_handler(code_ed->text, fname);
 	}
-	// (the caret at the body's first line's end)
+	// (its first line at the top, the caret at its body's first line's end)
 	size_t nl = code_ed->text.find('\n', at);
 	size_t body_end = nl == string::npos ? code_ed->text.size() : code_ed->text.find('\n', nl + 1);
 	if (body_end == string::npos)
 		body_end = code_ed->text.size();
+	code_ed->show_top(at);
 	code_ed->select(body_end, body_end);
 	codew->set_focus(code_ed);
+	// (the pop-ups saying where: its control, its event)
+	vector<std::pair<string, int>> objs = code_objects();
+	for (int i = 0; i < (int)objs.size(); i++) {
+		const TypeInfo &ti = info(objs[i].second);
+		for (int e = 0; e < (int)ti.events.size(); e++)
+			if (objs[i].first + "_" + ti.events[e].name == fname) {
+				code_obj->set(i);
+				code_events_fill();
+				code_ev->set(e);
+				return;
+			}
+	}
 }
 
 static void code_goto_line(int line)
@@ -1380,6 +1410,14 @@ static void step_next()
 			fprintf(stderr, "lua: %s\n", lua_tostring(runner.L, -1));
 			lua_pop(runner.L, 1);
 		}
+	} else if (st == "codepick") {	// codepick NAME (the code window's left pop-up, as chosen)
+		code_open();
+		vector<std::pair<string, int>> objs = code_objects();
+		for (int i = 0; i < (int)objs.size(); i++)
+			if (objs[i].first == arg) {
+				code_obj->value = i;
+				code_obj->on_change();
+			}
 	} else if (st == "menueditor") {
 		menu_editor();
 	} else if (st == "menu") {	// menu NAME (a running program's menu item chosen)

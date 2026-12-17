@@ -44,6 +44,7 @@ private:
 	struct Op { char k; short x0, y0, x1, y1; int pat; string t; };
 	vector<Op> ops;
 	void add(const Op &o);
+	void draw_op(const Op &o, const Rect &q);
 	Rect op_rect(const Op &o) const;
 };
 
