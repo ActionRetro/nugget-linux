@@ -47,6 +47,7 @@ another.
 | `gdb`, `strace` | the debugger; a program's system calls |
 | **Languages** | |
 | `python3` | Python 3.14 and its standard library (its tests, IDLE and tkinter left out) |
+| `python3-nug` | desktop apps in Python: `import nug` -- windows, buttons, text boxes, lists, menus, timers, alerts (the desktop's own controls, through `libnugpy`, nugui as C calls). A program ending with the line `# NUGAPP1` runs as an app; Hello, To Do, Notes and Clock in Nugget HD's Python folder. `pkg/nugpy/` |
 | `perl` | Perl 5 (git, autoconf and automake need it) |
 | `lua` | Lua 5.4's interpreter: the language VisualLua's programs are in |
 | **Editors** | |
@@ -67,6 +68,12 @@ another.
 | `file`, `tree`, `bc`, `jq`, `sqlite3` | a file's kind; a folder as a tree; a calculator; JSON; a database in a file |
 | **Underneath** | |
 | `terminfo`, `ca-certificates` | the terminals' descriptions (NugTerm is a VT102), and the certificates HTTPS is checked against: installed with what needs them |
+
+Full-screen programs come with a launcher in `/apps` -- htop (System),
+Vim and nano (Accessories), Midnight Commander and tmux (Utilities), Lynx
+(Internet), Python and Lua (Developer) -- in the Apps menu once they're
+installed, opened in NugTerm (a script ending `#NUGTRM`, its `# NugTerm:
+CATEGORY` line its menu).
 
 Packages that need the same Debian library both have it, and share it:
 removing one leaves the library for the other. NugTerm is a VT102 (`TERM`

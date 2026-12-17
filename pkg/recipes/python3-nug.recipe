@@ -1,0 +1,13 @@
+# python3-nug: desktop apps in Python -- nugui's controls (pkg/nugpy)
+Package: python3-nug
+Version: 1.0-1
+Description: Desktop apps in Python: windows, buttons, lists, menus (import nug)
+ The desktop's own controls, from Python: nug.Window, nug.Button,
+ nug.TextBox, nug.ListBox, menus, timers and alerts. A program that ends
+ with the line "# NUGAPP1" runs as an app. Examples (Hello, To Do, Notes,
+ Clock) in Nugget HD's Python folder; help(nug) in python3 says the rest.
+Debian: libstdc++6
+Depends: python3
+Files: build/nugpy/libnugpy.so:usr/lib/nug/libnugpy.so nugpy/nug.py:usr/lib/python3/dist-packages/nug.py
+ nugpy/examples/Hello.py:hd/Python/Hello.py nugpy/examples/To%20Do.py:hd/Python/To%20Do.py
+ nugpy/examples/Notes.py:hd/Python/Notes.py nugpy/examples/Clock.py:hd/Python/Clock.py
