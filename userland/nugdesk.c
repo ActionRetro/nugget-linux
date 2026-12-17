@@ -2510,14 +2510,16 @@ static void draw_frame(struct win *w)
 
 #define TILE		52
 #define TILE_GAP	4
-#define NSLOTS		18
+#define TROW		9		/* tiles in a row */
+#define NROWS		4		/* rows, from the bottom up */
+#define NSLOTS		(TROW * NROWS)	/* (a tile's place: its row * TROW + its column) */
 
 static int tile_held;			/* the tile held down: its place + 1 */
 static int tile_drag, tile_px, tile_py, tile_lx, tile_ly;	/* dragged: where from; its outline */
 
 static struct rect tile_rect(int slot)
 {
-	int x = TILE_GAP + (slot % 9) * (TILE + TILE_GAP), y = SH - (TILE + TILE_GAP) * (1 + slot / 9);
+	int x = TILE_GAP + (slot % TROW) * (TILE + TILE_GAP), y = SH - (TILE + TILE_GAP) * (1 + slot / TROW);
 
 	return R(x, y, x + TILE, y + TILE);
 }
@@ -2932,14 +2934,16 @@ static int drive_hd;		/* drive 1 a hard disk (below) */
  * one not named there, the Apps menu's.
  */
 #ifdef APPDISK
-enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, NCAT };
-static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities" };
+enum { C_ACC, C_GAMES, C_NET, C_SYS, C_UTIL, C_DEV, NCAT };
+static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet", "System", "Utilities",
+					      "Developer" };	/* (a menu only when it has apps: sorted by name) */
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "Dillo", C_NET }, { "NugMail", C_NET }, { "NugFTP", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS },
-	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL }, { "VisualLua", C_UTIL },
+	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
+	{ "VisualLua", C_DEV },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
 	{ "Bricks", C_GAMES }, { "Bubbles", C_GAMES }, { "Chuck-a Puck", C_GAMES },
 	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
@@ -3689,22 +3693,24 @@ static void win_close(struct win *w)
 	free(w);
 }
 
-/* minimized: a tile in the first free place */
+static int tile_rows(struct win *rows[NROWS][TROW], int cnt[NROWS]);
+
+/* minimized: a tile at the end of the lowest row with room (a row of its
+ * own above them all, if they're full) */
 static void minimize(struct win *w)
 {
-	int used[NSLOTS], i;
+	struct win *rows[NROWS][TROW];
+	int cnt[NROWS], nrows, i;
 	struct rect r = w_outer(w);
 
 	if (w->flags & (WF_NOMOVE | WF_MODAL))
 		return;
-	memset(used, 0, sizeof(used));
-	for (i = 0; i < nwins; i++)
-		if (wins[i]->tile)
-			used[wins[i]->tile - 1] = 1;
-	for (i = 0; i < NSLOTS && used[i]; i++)
+	nrows = tile_rows(rows, cnt);
+	for (i = 0; i < nrows && cnt[i] == TROW; i++)
 		;
-	if (i == NSLOTS)
+	if (i == NROWS)
 		return;
+	i = i * TROW + (i < nrows ? cnt[i] : 0);
 	w->tile = i + 1;
 	/* (behind the others: the desktop's) */
 	repaint(r);
@@ -3735,41 +3741,50 @@ static void tile_moved(void)
 	outline(tile_lx, tile_ly, TILE, TILE);
 }
 
+static void tiles_place(struct win *rows[NROWS][TROW], int cnt[NROWS]);
+
+/* let go: the row it's over (one of a new row's above the top one), and
+ * the place in it between the tiles it's dropped between */
 static void tile_drop(void)
 {
-	struct win *by[NSLOTS], *w;
-	int n = 0, i, from = tile_held - 1, to = 0, best = 1 << 30;
+	struct win *rows[NROWS][TROW], *w = NULL;
+	int cnt[NROWS], nrows, i, k, fr = 0, tr, at, cx, cy;
 
 	outline(tile_lx, tile_ly, TILE, TILE);
-	for (i = 0; i < NSLOTS; i++)
-		by[i] = NULL;
-	for (i = 0; i < nwins; i++)
-		if (wins[i]->tile) {
-			by[wins[i]->tile - 1] = wins[i];
-			n++;
-		}
-	for (i = 0; i < n; i++) {		/* the place nearest the outline */
-		struct rect t = tile_rect(i);
-		int dx = t.x0 - tile_lx, dy = t.y0 - tile_ly;
-
-		if (dx * dx + dy * dy < best)
-			best = dx * dx + dy * dy, to = i;
-	}
-	w = by[from];
+	nrows = tile_rows(rows, cnt);
+	for (i = 0; i < nrows && !w; i++)
+		for (k = 0; k < cnt[i]; k++)
+			if (rows[i][k]->tile == tile_held) {
+				w = rows[i][k];
+				fr = i;
+				memmove(rows[i] + k, rows[i] + k + 1, (cnt[i] - k - 1) * sizeof(w));
+				cnt[i]--;
+				break;
+			}
 	tile_held = 0;
-	if (!w || to == from) {
-		repaint(tile_rect(from));
+	if (!w)
+		return;
+	cx = tile_lx + TILE / 2;
+	cy = tile_ly + TILE / 2;
+	tr = cy >= SH ? 0 : (SH - cy) / (TILE + TILE_GAP);
+	if (tr > nrows)
+		tr = nrows;
+	/* (no room there -- a full row, or no more rows: back where it was) */
+	if (tr == NROWS || (tr < nrows && cnt[tr] == TROW && tr != fr)) {
+		repaint(tile_rect(w->tile - 1));
 		return;
 	}
-	if (to < from)				/* (the ones between: along one) */
-		memmove(by + to + 1, by + to, (from - to) * sizeof(by[0]));
-	else
-		memmove(by + from, by + from + 1, (to - from) * sizeof(by[0]));
-	by[to] = w;
-	for (i = 0; i < n; i++)
-		by[i]->tile = i + 1;
-	for (i = min(from, to); i <= max(from, to); i++)
-		repaint(tile_rect(i));
+	if (tr == nrows) {			/* a new row, above */
+		cnt[tr] = 0;
+		at = 0;
+	} else
+		for (at = 0; at < cnt[tr] && tile_rect(rows[tr][at]->tile - 1).x0 + TILE / 2 < cx; at++)
+			;
+	memmove(rows[tr] + at + 1, rows[tr] + at, (cnt[tr] - at) * sizeof(w));
+	rows[tr][at] = w;
+	cnt[tr]++;
+	w->tile = -w->tile;	/* (moved, whatever its place: drawn again in tiles_place) */
+	tiles_place(rows, cnt);
 }
 #endif
 
@@ -3777,23 +3792,65 @@ static void repaint_minus(struct rect r, struct rect n);
 static struct rect gaps_skip;		/* (drawn already: not again -- a window
 					 * just restored over the tiles) */
 
-/* the tiles after a gap move up into it */
-static void close_gaps(void)
+/* the tiles in their rows, each row left to right (cnt: how many in each;
+ * the rows above the last with any: none) */
+static int tile_rows(struct win *rows[NROWS][TROW], int cnt[NROWS])
 {
-	int i, k, slot = 0;
+	int i, k, n = 0;
 
+	for (i = 0; i < NROWS; i++)
+		cnt[i] = 0;
 	for (k = 0; k < NSLOTS; k++)
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->tile == k + 1) {
-				if (k != slot) {
-					struct rect was = tile_rect(k);
+				int r = k / TROW;
 
-					wins[i]->tile = slot + 1;
-					repaint_minus(was, gaps_skip);
-					repaint_minus(tile_rect(slot), gaps_skip);
-				}
-				slot++;
+				rows[r][cnt[r]++] = wins[i];
+				if (r + 1 > n)
+					n = r + 1;
 			}
+	return n;
+}
+
+/* the tiles put in their places: each row from the left, no row empty
+ * below one that isn't; each that moved drawn where it was and is (a tile
+ * moved marked by its place negated) */
+static void tiles_place(struct win *rows[NROWS][TROW], int cnt[NROWS])
+{
+	struct rect was[NSLOTS], now[NSLOTS];
+	int i, k, r = 0, n = 0;
+
+	for (i = 0; i < NROWS; i++) {
+		if (!cnt[i])
+			continue;
+		for (k = 0; k < cnt[i]; k++) {
+			struct win *w = rows[i][k];
+			int old = w->tile < 0 ? -w->tile : w->tile, moved = w->tile < 0;
+
+			w->tile = r * TROW + k + 1;
+			if (moved || old != w->tile) {
+				was[n] = tile_rect(old - 1);
+				now[n++] = tile_rect(w->tile - 1);
+			}
+		}
+		r++;
+	}
+	/* (drawn once all are in their places: none drawn where another was) */
+	for (i = 0; i < n; i++) {
+		repaint_minus(was[i], gaps_skip);
+		repaint_minus(now[i], gaps_skip);
+	}
+}
+
+/* the tiles after a gap move along into it (a row emptied: the rows above
+ * move down) */
+static void close_gaps(void)
+{
+	struct win *rows[NROWS][TROW];
+	int cnt[NROWS];
+
+	tile_rows(rows, cnt);
+	tiles_place(rows, cnt);
 }
 
 static void restore_tile(struct win *w)
@@ -21107,6 +21164,16 @@ static void draw_mitem(int i, int hot)
  * desktop's data past the 32 KB a process may have beside a shell) */
 static struct mitem *subitems;
 static int sub_n, sub_x, sub_y, sub_w, sub_h, sub_hot = -1, sub_open, sub_of = -1;
+/* (a submenu opened once the pointer rests on its item, as the Mac's: run
+ * down the menu, each one passed was opened and closed -- the apps' folders
+ * read, its picture kept and drawn -- and the pointer fell behind) */
+#define SUB_DELAY	130		/* ms */
+static int sub_pend = -1;
+static long long sub_at;
+/* (the apps listed once while the menu's open, not again for each submenu:
+ * sdk_scan reads the apps' folders) */
+static struct appent *sub_apps;
+static int sub_napps;
 static pixb *sub_under;
 static int sub_bx, sub_bw;
 
@@ -21155,9 +21222,14 @@ static void open_sub(int item)
 	sub_n = 0;
 	if (!(subitems = malloc(NPF * sizeof(*subitems))))
 		return;
+	if (!sub_apps) {
+		if (!(sub_apps = malloc((NAPPS + NSDK_MAX + NPF) * sizeof(*sub_apps))))
+			return;
+		sub_napps = app_list(sub_apps, NAPPS + NSDK_MAX + NPF);
+	}
 	{				/* its kind's apps, by name */
-		struct appent l[NAPPS + NSDK_MAX + NPF];
-		int n = app_list(l, (int)(sizeof(l) / sizeof(l[0])));
+		struct appent *l = sub_apps;
+		int n = sub_napps;
 
 		for (i = 0; i < n && sub_n < NPF; i++)
 			if (l[i].cat == mitems[item].arg) {
@@ -21208,6 +21280,23 @@ static void open_sub(int item)
 	sub_open = 1;
 	sub_of = item;
 	sub_hot = -1;
+}
+
+/* (the submenu the pointer rests on: opened, its time come) */
+static void sub_tick(void)
+{
+	if (sub_pend < 0)
+		return;
+	if (open_menu < 0 || menu_hot != sub_pend) {
+		sub_pend = -1;
+		return;
+	}
+	if (now_ms() >= sub_at) {
+		int it = sub_pend;
+
+		sub_pend = -1;
+		open_sub(it);
+	}
 }
 
 static int subitem_at(int x, int y)
@@ -21389,6 +21478,11 @@ static void close_menu(void)
 	if (open_menu < 0)
 		return;
 	close_sub();			/* (its submenu first: it's over it) */
+#ifdef APPDISK
+	sub_pend = -1;
+	free(sub_apps);
+	sub_apps = NULL;
+#endif
 	b = menu_rect();
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	if (menu_under) {			/* put back what was under it */
@@ -22070,8 +22164,11 @@ static void mouse_moved(void)
 				draw_mitem(it, 1);
 			clip = old;
 #ifdef APPDISK
-			if (it >= 0 && !menu_owner && mitems[it].action == A_SUB)
-				open_sub(it);
+			sub_pend = -1;
+			if (it >= 0 && !menu_owner && mitems[it].action == A_SUB) {
+				sub_pend = it;		/* (opened when it's rested on: sub_tick) */
+				sub_at = now_ms() + SUB_DELAY;
+			}
 #endif
 		}
 	} else if (dragging) {
@@ -22907,6 +23004,18 @@ int main(int argc, char **argv)
 				tv.tv_usec = EYES_GAP * 1000;
 			}
 		}
+#ifdef APPDISK
+		if (sub_pend >= 0) {		/* (a submenu to open soon) */
+			long long d = sub_at - now_ms();
+
+			if (d < 0)
+				d = 0;
+			if (tv.tv_sec || tv.tv_usec > d * 1000) {
+				tv.tv_sec = 0;
+				tv.tv_usec = d * 1000;
+			}
+		}
+#endif
 #ifdef FINDER
 		if (ren.pend) {			/* (a rename to start soon) */
 			tv.tv_sec = 0;
@@ -22966,7 +23075,7 @@ int main(int argc, char **argv)
 
 			if (d < 0)
 				d = 0;
-			if (d < 1000) {
+			if (d < 1000 && (tv.tv_sec || tv.tv_usec > d * 1000)) {	/* (a sooner one kept) */
 				tv.tv_sec = 0;
 				tv.tv_usec = d * 1000;
 			}
@@ -23094,6 +23203,9 @@ int main(int argc, char **argv)
 		for (i = 0; i < nwins; i++)
 			if (wins[i]->ops->tick)
 				wins[i]->ops->tick(wins[i]);
+#ifdef APPDISK
+		sub_tick();		/* (before a script's next move: as a hand's pause) */
+#endif
 		script_step();
 #ifdef FINDER
 		ren_tick();

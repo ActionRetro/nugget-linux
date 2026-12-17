@@ -5,7 +5,7 @@ buttons, text boxes and lists on a form, set their properties, and write a
 little Lua code for what should happen when someone clicks or types. Run
 tries the program at once, and Make App turns it into an app of its own.
 
-It runs on the 68030 Macs (the SE/30). Open it from Apps > Utilities.
+It runs on the 68030 Macs (the SE/30). Open it from Apps > Developer.
 
 ## Your first program
 
