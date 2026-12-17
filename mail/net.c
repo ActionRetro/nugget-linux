@@ -18,6 +18,11 @@
  *    out mid-handshake, and some don't (Gmail's SMTP reset the connection);
  *    nothing's sent before it's checked. One checked before for the host
  *    (a resumed session's) not checked again.
+ *  - each host's tier, last session and certificate found good kept on the
+ *    disk too (/var/cache/nugtls, root's alone), for the next program: a
+ *    session resumed, a certificate not checked again (if it's not run out)
+ *    -- nugpkg's each run, NugMail started again, a VisualLua program's,
+ *    seconds saved each time.
  */
 #define MBEDTLS_ALLOW_PRIVATE_ACCESS
 #include <stdio.h>
@@ -30,6 +35,7 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include "mbedtls/ssl.h"
@@ -40,6 +46,7 @@
 #include "net.h"
 
 #define CA_BUNDLE "/etc/ssl/nugget-ca.bin"
+#define TLS_CACHE "/var/cache/nugtls"	/* (a file a host: its tier, session, certificate) */
 #define TIMEOUT_S 90		/* (a read: a slow handshake's counted too) */
 
 struct net {
@@ -66,6 +73,8 @@ static struct hostmem {
 	size_t ok_len;
 } hosts[8];
 
+static void cache_load(struct hostmem *hm);
+
 static struct hostmem *host_mem(const char *host)
 {
 	int i, free_i = -1;
@@ -79,9 +88,112 @@ static struct hostmem *host_mem(const char *host)
 	if (free_i < 0)
 		free_i = 0;
 	free(hosts[free_i].ok_der);
+	if (hosts[free_i].session) {
+		mbedtls_ssl_session_free(hosts[free_i].session);
+		free(hosts[free_i].session);
+	}
 	memset(&hosts[free_i], 0, sizeof hosts[free_i]);
 	snprintf(hosts[free_i].host, sizeof hosts[free_i].host, "%s", host);
+	cache_load(&hosts[free_i]);	/* (what an earlier program learned of it) */
 	return &hosts[free_i];
+}
+
+/* ---- what's known of a host, kept for the next program ---- */
+
+/* its file's name: the host's, if it's a name (letters, digits, - and .) */
+static int cache_path(const struct hostmem *hm, char *out, int n)
+{
+	const char *p;
+
+	for (p = hm->host; *p; p++)
+		if (!(*p >= 'a' && *p <= 'z') && !(*p >= 'A' && *p <= 'Z') && !(*p >= '0' && *p <= '9') &&
+		    *p != '-' && *p != '.')
+			return -1;
+	if (!hm->host[0] || hm->host[0] == '.')
+		return -1;
+	snprintf(out, n, "%s/%s", TLS_CACHE, hm->host);
+	return 0;
+}
+
+/* "NTC1", its tier; the session's length and bytes; the certificate's */
+static void cache_load(struct hostmem *hm)
+{
+	char path[200];
+	unsigned char *b = NULL;
+	long len;
+	FILE *f;
+	size_t sl, cl;
+
+	if (cache_path(hm, path, sizeof path) || !(f = fopen(path, "rb")))
+		return;
+	if (fseek(f, 0, SEEK_END) == 0 && (len = ftell(f)) > 12 && len < 65536 && fseek(f, 0, SEEK_SET) == 0 &&
+	    (b = malloc(len)) && fread(b, 1, len, f) == (size_t)len && !memcmp(b, "NTC1", 4)) {
+		sl = (size_t)b[8] << 24 | b[9] << 16 | b[10] << 8 | b[11];
+		if (b[4] <= 2 && 12 + sl + 4 <= (size_t)len) {
+			const unsigned char *c = b + 12 + sl;
+
+			cl = (size_t)c[0] << 24 | c[1] << 16 | c[2] << 8 | c[3];
+			if (16 + sl + cl == (size_t)len) {
+				hm->tier = b[4];
+				if (sl && (hm->session = calloc(1, sizeof *hm->session))) {
+					mbedtls_ssl_session_init(hm->session);
+					if (mbedtls_ssl_session_load(hm->session, b + 12, sl)) {
+						mbedtls_ssl_session_free(hm->session);
+						free(hm->session);
+						hm->session = NULL;
+					}
+				}
+				if (cl && (hm->ok_der = malloc(cl))) {
+					memcpy(hm->ok_der, c + 4, cl);
+					hm->ok_len = cl;
+				}
+			}
+		}
+	}
+	free(b);
+	fclose(f);
+}
+
+static void put32(FILE *f, size_t v)
+{
+	fputc(v >> 24, f);
+	fputc(v >> 16 & 255, f);
+	fputc(v >> 8 & 255, f);
+	fputc(v & 255, f);
+}
+
+static void cache_save(const struct hostmem *hm)
+{
+	char path[200], tmp[210];
+	unsigned char *sb = NULL;
+	size_t sl = 0;
+	FILE *f;
+
+	if (cache_path(hm, path, sizeof path))
+		return;
+	if (hm->session) {
+		mbedtls_ssl_session_save(hm->session, NULL, 0, &sl);	/* (its size) */
+		if (sl && (!(sb = malloc(sl)) || mbedtls_ssl_session_save(hm->session, sb, sl, &sl)))
+			sl = 0;
+	}
+	mkdir(TLS_CACHE, 0700);
+	snprintf(tmp, sizeof tmp, "%s.%d", path, (int)getpid());
+	if ((f = fopen(tmp, "wb"))) {
+		int ok;
+
+		fwrite("NTC1", 1, 4, f);
+		put32(f, (size_t)hm->tier << 24);	/* (the tier in its first byte) */
+		put32(f, sl);
+		if (sl)
+			fwrite(sb, 1, sl, f);
+		put32(f, hm->ok_der ? hm->ok_len : 0);
+		if (hm->ok_der)
+			fwrite(hm->ok_der, 1, hm->ok_len, f);
+		ok = fclose(f) == 0;
+		if (!ok || rename(tmp, path))
+			unlink(tmp);
+	}
+	free(sb);
 }
 
 /* ---- the trusted CAs, as they're needed ---- */
@@ -312,6 +424,8 @@ static int handshake(struct net *n, struct hostmem *hm, char *err, int errn)
 	if (hm->session)
 		mbedtls_ssl_get_session(&n->ssl, hm->session);
 	n->tls = 1;
+	if (n->verify != 2)		/* (checked, or not to be: kept for the next program) */
+		cache_save(hm);
 	return 0;
 }
 
@@ -327,7 +441,8 @@ static int verify_peer(struct net *n, struct hostmem *hm, char *err, int errn)
 		if (!peer)
 			flags = MBEDTLS_X509_BADCERT_MISSING;
 		else if (!(hm->ok_der && hm->ok_len == peer->raw.len &&
-			   !memcmp(hm->ok_der, peer->raw.p, peer->raw.len))) {
+			   !memcmp(hm->ok_der, peer->raw.p, peer->raw.len) &&
+			   !mbedtls_x509_time_is_past(&peer->valid_to))) {	/* (not run out since) */
 			if (mbedtls_x509_crt_verify_with_ca_cb((mbedtls_x509_crt *)peer, ca_cb, NULL,
 							       &mbedtls_x509_crt_profile_default,
 							       n->host, &flags, NULL, NULL) && !flags)
@@ -357,9 +472,12 @@ int net_verify(struct net *n, char *err, int errn)
 {
 	if (!n->tls || n->verify != 2)
 		return 0;
-	if (verify_peer(n, host_mem(n->host), err, errn))
+	struct hostmem *hm = host_mem(n->host);
+
+	if (verify_peer(n, hm, err, errn))
 		return -1;
 	n->verify = 1;
+	cache_save(hm);			/* (checked now: kept for the next program) */
 	return 0;
 }
 

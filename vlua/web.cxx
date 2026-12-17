@@ -16,6 +16,7 @@
 #include <strings.h>
 #include <ctype.h>
 #include <deque>
+#include <time.h>
 #include <set>
 
 using std::string;
@@ -63,6 +64,53 @@ static string trim(const char *s)
 	return r;
 }
 
+// ---- connections kept open: a host's next request (a widget's, every few
+// minutes) without its connection, or its TLS, made again ----
+
+#define IDLE_MS 20000		// (kept this long after its last answer)
+#define POOL 4
+
+struct Idle { string key; struct net *n; long long at; };
+static pthread_mutex_t pool_mu = PTHREAD_MUTEX_INITIALIZER;
+static vector<Idle> pool;
+
+static long long ms_now()
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static struct net *pool_take(const string &key)
+{
+	struct net *n = NULL;
+	pthread_mutex_lock(&pool_mu);
+	for (size_t i = 0; i < pool.size(); i++)
+		if (pool[i].key == key && ms_now() - pool[i].at < IDLE_MS) {
+			n = pool[i].n;
+			pool.erase(pool.begin() + i);
+			break;
+		}
+	pthread_mutex_unlock(&pool_mu);
+	return n;
+}
+
+static void pool_put(const string &key, struct net *n)
+{
+	vector<struct net *> old;
+	pthread_mutex_lock(&pool_mu);
+	for (size_t i = 0; i < pool.size();)	// (run out, or the oldest past POOL: closed)
+		if (ms_now() - pool[i].at >= IDLE_MS || pool.size() >= POOL) {
+			old.push_back(pool[i].n);
+			pool.erase(pool.begin() + i);
+		} else
+			i++;
+	pool.push_back(Idle{ key, n, ms_now() });
+	pthread_mutex_unlock(&pool_mu);
+	for (size_t i = 0; i < old.size(); i++)
+		net_close(old[i]);
+}
+
 // (the worker's) one request, redirects followed: a's status and text, or err
 static void http_do(string method, string url, string body, const vector<string> &headers, WebAnswer &a)
 {
@@ -76,11 +124,10 @@ static void http_do(string method, string url, string body, const vector<string>
 			return;
 		}
 		char e[200];
-		struct net *n = net_open(host.c_str(), port, tls, 1, e, sizeof e);
-		if (!n) {
-			a.err = host + ": " + e;
-			return;
-		}
+		string key = string(tls ? "s:" : "p:") + host + ":" + std::to_string(port);
+		// (one kept open, for a GET: a POST's never sent twice, on a fresh one)
+		struct net *n = method == "GET" ? pool_take(key) : NULL;
+		bool reused = n != NULL;
 		string req = method + " " + path + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: " UA "\r\n";
 		bool accept = false, ctype = false;
 		for (size_t i = 0; i < headers.size(); i++) {
@@ -95,26 +142,33 @@ static void http_do(string method, string url, string body, const vector<string>
 				req += "Content-Type: application/x-www-form-urlencoded\r\n";
 			req += "Content-Length: " + std::to_string(body.size()) + "\r\n";
 		}
-		req += "Connection: close\r\n\r\n";
+		req += "Connection: keep-alive\r\n\r\n";
 		if (method != "GET")
 			req += body;
-		if (net_write(n, req.data(), req.size()) < 0) {
-			net_close(n);
-			a.err = host + ": the connection closed before the request went";
-			return;
-		}
 		char line[2048];
-		if (net_getline(n, line, sizeof line) < 0) {
+		for (;;) {		// (a kept one the server's closed since: once more, a new one)
+			if (!n && !(n = net_open(host.c_str(), port, tls, 1, e, sizeof e))) {
+				a.err = host + ": " + e;
+				return;
+			}
+			if (net_write(n, req.data(), req.size()) == 0 && net_getline(n, line, sizeof line) >= 0)
+				break;
 			net_close(n);
-			a.err = host + ": no answer (the connection closed or timed out)";
-			return;
+			n = NULL;
+			if (!reused) {
+				a.err = host + ": no answer (the connection closed or timed out)";
+				return;
+			}
+			reused = false;
 		}
 		int code = 0;
 		sscanf(line, "HTTP/%*s %d", &code);
 		long long length = -1;
-		bool chunked = false;
+		bool chunked = false, keep = true;
 		string location;
 		while (net_getline(n, line, sizeof line) > 0) {
+			if (!strncasecmp(line, "Connection:", 11) && strcasestr(line, "close"))
+				keep = false;
 			if (!strncasecmp(line, "Content-Length:", 15))
 				length = atoll(line + 15);
 			else if (!strncasecmp(line, "Location:", 9))
@@ -148,8 +202,16 @@ static void http_do(string method, string url, string body, const vector<string>
 					if (net_getline(n, line, sizeof line) < 0) { ok = false; break; }
 					if (!line[0] && net_getline(n, line, sizeof line) < 0) { ok = false; break; }
 					chunk_left = strtoll(line, NULL, 16);
-					if (chunk_left == 0)
+					if (chunk_left == 0) {	// (the last: its trailers, to the blank
+						// line -- left unread, the next answer on a kept
+						// connection began with them)
+						int k;
+						while ((k = net_getline(n, line, sizeof line)) > 0)
+							;
+						if (k < 0)
+							keep = false;
 						break;
+					}
 				}
 				if (want > chunk_left)
 					want = chunk_left;
@@ -173,7 +235,11 @@ static void http_do(string method, string url, string body, const vector<string>
 			if (chunked)
 				chunk_left -= k;
 		}
-		net_close(n);
+		// (its end known -- a length, or chunks -- and not closed: kept for the next)
+		if (ok && keep && (chunked || length >= 0))
+			pool_put(key, n);
+		else
+			net_close(n);
 		if (!ok) {
 			a.err = host + ": the answer was cut off (" + std::to_string(t.size()) + " bytes)";
 			t.clear();

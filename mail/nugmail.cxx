@@ -994,8 +994,11 @@ static void message_show(unsigned uid)
 				if (shown_uid == uid)
 					view_say("Couldn't get the message: " + *err);
 			} else {
-				if (cache.size() > 40)
-					cache.clear();
+				// (the SE/30's room: 150 kept, the oldest -- lowest UIDs --
+				// let go first; all of them went at 40 before, the Plus's
+				// size, and going back up the list fetched them again)
+				while (cache.size() >= 150 && cache.begin()->first != shown_uid)
+					cache.erase(cache.begin());
 				cache[uid] = *s;
 				int k = msg_index(uid);
 				if (k >= 0 && !msgs[k].seen && set_.mark_read) {
