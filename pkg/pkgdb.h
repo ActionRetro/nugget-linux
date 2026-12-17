@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <dirent.h>
 #include <sys/stat.h>
 
@@ -154,6 +155,89 @@ static vector<string> installed_names()
 		closedir(d);
 	std::sort(v.begin(), v.end());
 	return v;
+}
+
+// ---- versions, compared as Debian's are (dpkg's rules): "3.4.1-2" after
+// "3.4.1-1", "1.10" after "1.9", "1.0~rc1" before "1.0"; an epoch ("2:")
+// first, then the upstream part, then the revision (past the last '-') ----
+
+static int ver_order(int c)
+{
+	if (c >= '0' && c <= '9')
+		return 0;
+	if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+		return c;
+	if (c == '~')
+		return -1;
+	return c ? c + 256 : 0;
+}
+
+static int ver_part_cmp(const char *a, const char *b)
+{
+	while (*a || *b) {
+		int diff = 0;
+		while ((*a && !(*a >= '0' && *a <= '9')) || (*b && !(*b >= '0' && *b <= '9'))) {
+			int ac = ver_order(*a), bc = ver_order(*b);
+			if (ac != bc)
+				return ac - bc;
+			a++;
+			b++;
+		}
+		while (*a == '0')
+			a++;
+		while (*b == '0')
+			b++;
+		while (*a >= '0' && *a <= '9' && *b >= '0' && *b <= '9') {
+			if (!diff)
+				diff = *a - *b;
+			a++;
+			b++;
+		}
+		if (*a >= '0' && *a <= '9')
+			return 1;
+		if (*b >= '0' && *b <= '9')
+			return -1;
+		if (diff)
+			return diff;
+	}
+	return 0;
+}
+
+// <0: a older than b; 0 the same; >0 a newer
+static int ver_cmp(const string &a, const string &b)
+{
+	auto split = [](const string &v, long &epoch, string &up, string &rev) {
+		size_t c = v.find(':');
+		epoch = c == string::npos ? 0 : atol(v.substr(0, c).c_str());
+		string r = c == string::npos ? v : v.substr(c + 1);
+		size_t d = r.rfind('-');
+		up = d == string::npos ? r : r.substr(0, d);
+		rev = d == string::npos ? "" : r.substr(d + 1);
+	};
+	long ea, eb;
+	string ua, ra, ub, rb;
+	split(a, ea, ua, ra);
+	split(b, eb, ub, rb);
+	if (ea != eb)
+		return ea < eb ? -1 : 1;
+	int c = ver_part_cmp(ua.c_str(), ub.c_str());
+	return c ? c : ver_part_cmp(ra.c_str(), rb.c_str());
+}
+
+// the installed packages a source has newer: name -> the newer one (the
+// first source's, as nugpkg takes it)
+static std::map<string, Pkg> updates(const vector<Pkg> &av)
+{
+	std::map<string, Pkg> u, first;
+	for (const Pkg &p : av)
+		if (!first.count(p.get("Package")))
+			first[p.get("Package")] = p;
+	for (const string &n : installed_names()) {
+		Pkg ip;
+		if (first.count(n) && installed(n, &ip) && ver_cmp(first[n].get("Version"), ip.get("Version")) > 0)
+			u[n] = first[n];
+	}
+	return u;
 }
 
 #endif

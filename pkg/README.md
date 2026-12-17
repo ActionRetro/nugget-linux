@@ -12,6 +12,7 @@ nugpkg list                    # it (* installed)
 nugpkg info build-essential    # a package's description
 nugpkg install build-essential
 nugpkg remove build-essential
+nugpkg upgrade                 # the installed ones a source has newer (+ in the list)
 nugpkg files lua               # what a package installed
 nugpkg install /hd/lua_5.4.9-1.nugpkg   # a package file, from a disk
 ```
@@ -33,7 +34,17 @@ unpacked. A package is installed whole or not at all. Its files are listed
 in `/var/lib/nugpkg/info/NAME.files`, and anything it replaced is kept and
 put back when it's removed (a BusyBox command's link, say). Packages that
 need others get them first; one that's needed can't be removed from under
-another.
+another. A package file installed from a disk gets what it needs too:
+from beside it (the same folder) first, else from the sources.
+
+Packages checks for updates when it opens, once a day (the list fetched
+again, quietly: no network, it says so on its status line). An installed
+package a source has a newer version of is marked `+`; Update gets it, and
+Update All (with how many, on the button) gets them all. A newer version
+is decided as Debian's are (`3.4.1-2` after `3.4.1-1`, `1.10` after `1.9`).
+Each is fetched and checked first, then the old one taken away and the new
+one put in its place -- what it needs that the old one didn't, installed
+first.
 
 ## The packages
 
@@ -106,6 +117,10 @@ On the host, after `../vlua/make-vlua.sh` (Lua) and `../dillo/make-dillo.sh`
 `LOCALPKGS=1 ../mac030/make-mac030.sh` makes a test image with
 `build/repo`'s packages in Nugget HD's Packages folder, to install from the
 disk.
+
+A package changed (a recipe's files, a launcher added) needs its `Version`
+raised -- its revision, `3.4.1-1` to `3.4.1-2` -- or the Macs that have it
+won't see an update.
 
 `make-pkgs.py` fetches Debian's packages from the snapshot (once, into
 `build/cache`), checks each against the snapshot's Packages index, and

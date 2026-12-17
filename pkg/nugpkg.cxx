@@ -457,6 +457,7 @@ static int cmd_list()
 			printf("No packages known: nugpkg update first.\n");
 		return 0;
 	}
+	std::map<string, Pkg> up = updates(av);
 	for (auto &kv : seen) {
 		const Pkg &p = kv.second;
 		string d = p.get("Description");
@@ -469,12 +470,12 @@ static int cmd_list()
 			       d.c_str());
 			continue;
 		}
-		printf("%c %-18s %-10s %9s  %s\n", in ? '*' : ' ', kv.first.c_str(),
+		printf("%c %-18s %-10s %9s  %s\n", up.count(kv.first) ? '+' : in ? '*' : ' ', kv.first.c_str(),
 		       (in ? ip.get("Version") : p.get("Version")).c_str(),
 		       size_show(atof(p.get("Installed-Size").c_str())).c_str(), d.c_str());
 	}
 	if (!machine)
-		printf("(* installed)\n");
+		printf(up.empty() ? "(* installed)\n" : "(* installed, + installed and newer here: nugpkg upgrade)\n");
 	return 0;
 }
 
@@ -540,7 +541,67 @@ static std::map<string, string> owners_of(const string &except)
 	return own;
 }
 
-static int install_file(const string &file, const string &want_name);
+static int install_file(const string &file, const string &want_name, string *got_name = NULL);
+static int install_name(const string &name, std::vector<string> &stack);
+
+// what p needs, installed first (what's installed already left as it is)
+static void install_deps(const Pkg &p, std::vector<string> &stack)
+{
+	string deps = p.get("Depends");
+	for (char &c : deps)
+		if (c == ',' || c == '\n')
+			c = ' ';
+	size_t i = 0;
+	while (i < deps.size()) {
+		while (i < deps.size() && deps[i] == ' ')
+			i++;
+		size_t e = deps.find(' ', i);
+		string dn = deps.substr(i, e == string::npos ? string::npos : e - i);
+		if (!dn.empty())
+			install_name(dn, stack);
+		if (e == string::npos)
+			break;
+		i = e;
+	}
+}
+
+// p's file: downloaded to the cache (or where it is, a source on a disk),
+// checked against the list's SHA-256 -- its path
+static string fetch_pkg(const Pkg &p, const string &name)
+{
+	string file = p.get("File"), path;
+	if (p.src[0] == '/')
+		path = join_url(p.src, file);
+	else {
+		mkdirs(CACHE);
+		path = string(CACHE) + "/" + file;
+		string sha, err;
+		if (!download(join_url(p.src, file), path, NULL, "Getting " + name, sha, err)) {
+			unlink(path.c_str());
+			die(err);
+		}
+	}
+	if (cancelled)
+		die("Cancelled.");
+	string sha;
+	if (!file_sha(path, sha))
+		die("can't read " + path);
+	if (sha != p.get("SHA256")) {
+		if (p.src[0] != '/')
+			unlink(path.c_str());
+		die(file + " isn't what the list says it is (its SHA-256 differs): not installed.");
+	}
+	return path;
+}
+
+static string base_mismatch(const Pkg &p, const string &name)
+{
+	string base = base_glibc(), need = p.get("Base");
+	if (!need.empty() && need != base)
+		return name + " is for " + need + "; this system has " + (base.empty() ? "an older one" : base) +
+		       ": a newer Nugget Linux image is needed";
+	return "";
+}
 
 static int install_name(const string &name, std::vector<string> &stack)
 {
@@ -555,56 +616,17 @@ static int install_name(const string &name, std::vector<string> &stack)
 	const Pkg *p = find_pkg(av, name);
 	if (!p)
 		die(name + ": no such package (nugpkg update, then nugpkg list)");
-	string base = base_glibc(), need = p->get("Base");
-	if (!need.empty() && need != base)
-		die(name + " is for " + need + "; this system has " + (base.empty() ? "an older one" : base) +
-		    ": a newer Nugget Linux image is needed");
+	string bad = base_mismatch(*p, name);
+	if (!bad.empty())
+		die(bad);
 	stack.push_back(name);
-	string deps = p->get("Depends");
-	for (char &c : deps)
-		if (c == ',')
-			c = ' ';
-	for (const string &d : lines(deps)) {
-		size_t i = 0;
-		while (i < d.size()) {
-			while (i < d.size() && d[i] == ' ')
-				i++;
-			size_t e = d.find(' ', i);
-			string dn = d.substr(i, e == string::npos ? string::npos : e - i);
-			if (!dn.empty())
-				install_name(dn, stack);
-			if (e == string::npos)
-				break;
-			i = e;
-		}
-	}
+	install_deps(*p, stack);
 	stack.pop_back();
 	long long need_kb = atoll(p->get("Installed-Size").c_str()) + atoll(p->get("Size").c_str()) / 1024;
 	long long fr = free_kb("/");
 	if (fr >= 0 && fr < need_kb + 1024)
 		die(name + " needs " + size_show(need_kb) + " free; there's " + size_show(fr) + ".");
-	string file = p->get("File"), path;
-	if (p->src[0] == '/')
-		path = join_url(p->src, file);
-	else {
-		mkdirs(CACHE);
-		path = string(CACHE) + "/" + file;
-		string sha, err;
-		if (!download(join_url(p->src, file), path, NULL, "Getting " + name, sha, err)) {
-			unlink(path.c_str());
-			die(err);
-		}
-	}
-	if (cancelled)
-		die("Cancelled.");
-	string sha;
-	if (!file_sha(path, sha))
-		die("can't read " + path);
-	if (sha != p->get("SHA256")) {
-		if (p->src[0] != '/')
-			unlink(path.c_str());
-		die(file + " isn't what the list says it is (its SHA-256 differs): not installed.");
-	}
+	string path = fetch_pkg(*p, name);
 	int r = install_file(path, name);
 	if (p->src[0] != '/')
 		unlink(path.c_str());
@@ -636,7 +658,7 @@ static bool read_list(const string &file, string &list)
 	return ok;
 }
 
-static int install_file(const string &file, const string &want_name)
+static int install_file(const string &file, const string &want_name, string *got_name)
 {
 	// its contents, its manifest's name: its list, at its start (else tar's)
 	string list;
@@ -716,10 +738,82 @@ static int install_file(const string &file, const string &want_name)
 	Pkg m;
 	installed(name, &m);
 	printf("%s %s installed.\n", name.c_str(), m.get("Version").c_str());
+	if (got_name)
+		*got_name = name;
 	return 0;
 }
 
+// a package file's (installed from where it is): what it needs, installed
+// after it (its manifest, the tar's last member, read once it's unpacked) --
+// from beside it first (a folder of packages: /hd/Packages, a floppy's), else
+// from the sources. htop from a file, without terminfo: "cannot initialize
+// terminal type"
+static string beside(const string &dir, const string &name)
+{
+	string best, bestv;
+	DIR *d = opendir(dir.c_str());
+	struct dirent *e;
+	string pre = name + "_";
+	while (d && (e = readdir(d))) {
+		string n = e->d_name;
+		if (n.compare(0, pre.size(), pre) || n.size() < pre.size() + 8 || n.compare(n.size() - 7, 7, ".nugpkg"))
+			continue;
+		string v = n.substr(pre.size(), n.size() - 7 - pre.size());
+		if (best.empty() || ver_cmp(v, bestv) > 0)
+			best = dir + "/" + n, bestv = v;
+	}
+	if (d)
+		closedir(d);
+	return best;
+}
+
+static int install_file_deps(const string &file)
+{
+	string name;
+	int r = install_file(file, "", &name);
+	if (r || name.empty())
+		return r;
+	Pkg m;
+	installed(name, &m);
+	string deps = m.get("Depends");
+	for (char &c : deps)
+		if (c == ',' || c == '\n')
+			c = ' ';
+	string dir = file.find('/') == string::npos ? "." : file.substr(0, file.rfind('/'));
+	if (dir.empty())
+		dir = "/";
+	vector<Pkg> av = available();
+	size_t i = 0;
+	while (i < deps.size()) {
+		while (i < deps.size() && deps[i] == ' ')
+			i++;
+		size_t e = deps.find(' ', i);
+		string dn = deps.substr(i, e == string::npos ? string::npos : e - i);
+		i = e == string::npos ? deps.size() : e;
+		if (dn.empty() || installed(dn))
+			continue;
+		if (machine)
+			fprintf(stderr, "@name %s (%s needs it)\n", dn.c_str(), name.c_str());
+		else
+			printf("%s needs %s:\n", name.c_str(), dn.c_str());
+		string f = beside(dir, dn);
+		if (!f.empty())
+			r |= install_file_deps(f);
+		else if (find_pkg(av, dn)) {
+			std::vector<string> stack;
+			r |= install_name(dn, stack);
+		} else {
+			fprintf(stderr, "nugpkg: %s is installed, but it needs %s, which isn't beside it or in a "
+				"source's list (nugpkg update, then nugpkg install %s)\n", name.c_str(), dn.c_str(), dn.c_str());
+			r = 1;
+		}
+	}
+	return r;
+}
+
 // ---- remove ----
+
+static int remove_pkg(const string &name, bool quiet);
 
 static int cmd_remove(const string &name)
 {
@@ -737,6 +831,13 @@ static int cmd_remove(const string &name)
 		if (d.find(" " + name + " ") != string::npos)
 			die(n + " needs " + name + ": remove " + n + " first");
 	}
+	return remove_pkg(name, false);
+}
+
+// its files gone, what it replaced put back (quiet: an update's, the new one
+// installed next)
+static int remove_pkg(const string &name, bool quiet)
+{
 	string t;
 	read_file(string(INFO) + "/" + name + ".files", t);
 	std::map<string, string> own = owners_of(name);	// (files shared: left for the others)
@@ -773,8 +874,84 @@ static int cmd_remove(const string &name)
 			rmdir(x.c_str());
 	for (const char *ext : { ".files", ".dirs", ".replaced", ".manifest", ".list" })
 		unlink((string(INFO) + "/" + name + ext).c_str());
-	printf("%s removed (%d files).\n", name.c_str(), n);
+	if (!quiet)
+		printf("%s removed (%d files).\n", name.c_str(), n);
 	return 0;
+}
+
+// ---- upgrade ----
+
+// the installed packages a source has newer (or those named): each fetched
+// and checked first, then the old one taken away and the new one installed
+// -- its replaced files put back and set aside again, shared ones kept
+static int cmd_upgrade(const vector<string> &names)
+{
+	vector<Pkg> av = available();
+	std::map<string, Pkg> up = updates(av);
+	vector<string> todo;
+	if (names.empty())
+		for (auto &kv : up)
+			todo.push_back(kv.first);
+	else
+		for (const string &n : names) {
+			if (!installed(n))
+				die(n + " isn't installed");
+			if (up.count(n))
+				todo.push_back(n);
+			else if (!machine)
+				printf("%s is up to date.\n", n.c_str());
+		}
+	if (todo.empty()) {
+		if (names.empty())
+			printf("Everything is up to date.\n");
+		return 0;
+	}
+	int done = 0, skipped = 0;
+	for (size_t k = 0; k < todo.size(); k++) {
+		if (cancelled)
+			die("Cancelled.");
+		const string &name = todo[k];
+		const Pkg &p = up[name];
+		Pkg ip;
+		installed(name, &ip);
+		string bad = base_mismatch(p, name);
+		if (!bad.empty()) {
+			fprintf(stderr, "nugpkg: %s\n", bad.c_str());
+			skipped++;
+			continue;
+		}
+		if (machine)
+			fprintf(stderr, todo.size() > 1 ? "@name %s (%zu of %zu)\n" : "@name %s\n", name.c_str(),
+				k + 1, todo.size());
+		else
+			printf("%s: %s -> %s\n", name.c_str(), ip.get("Version").c_str(), p.get("Version").c_str());
+		std::vector<string> stack = { name };
+		install_deps(p, stack);		// (what the new one needs that the old didn't)
+		long long need_kb = atoll(p.get("Installed-Size").c_str()) - atoll(ip.get("Installed-Size").c_str()) +
+				    atoll(p.get("Size").c_str()) / 1024;
+		long long fr = free_kb("/");
+		if (fr >= 0 && fr < need_kb + 1024)
+			die(name + " needs " + size_show(need_kb) + " more free; there's " + size_show(fr) + ".");
+		string path = fetch_pkg(p, name);
+		if (cancelled)
+			die("Cancelled.");
+		// (from here not stopped part way: the old one gone, the new one in)
+		signal(SIGTERM, SIG_IGN);
+		remove_pkg(name, true);
+		int r = install_file(path, name);
+		if (p.src[0] != '/')
+			unlink(path.c_str());
+		struct sigaction sa;
+		memset(&sa, 0, sizeof sa);
+		sa.sa_handler = on_cancel;
+		sigaction(SIGTERM, &sa, NULL);
+		if (r)
+			return r;
+		done++;
+	}
+	if (!machine)
+		printf("%d updated%s.\n", done, skipped ? (", " + std::to_string(skipped) + " needing a newer image").c_str() : "");
+	return skipped ? 1 : 0;
 }
 
 static int cmd_files(const string &name)
@@ -795,6 +972,7 @@ static void usage()
 		"  nugpkg info NAME             a package's description\n"
 		"  nugpkg install NAME|FILE...  installed (FILE: a .nugpkg, from where it is)\n"
 		"  nugpkg remove NAME...        removed, what it replaced put back\n"
+		"  nugpkg upgrade [NAME...]     the installed ones a source has newer, updated\n"
 		"  nugpkg files NAME            the files it installed\n"
 		"  (-q: no progress shown; -m: for a program, lists by tabs, @progress lines)\n");
 	exit(2);
@@ -822,7 +1000,7 @@ int main(int argc, char **argv)
 		usage();
 	string c = a[0];
 	bool root = geteuid() == 0;
-	if ((c == "update" || c == "install" || c == "remove") && !root)
+	if ((c == "update" || c == "install" || c == "remove" || c == "upgrade") && !root)
 		die("only root may " + c);
 	if (c == "update")
 		return cmd_update();
@@ -839,12 +1017,14 @@ int main(int argc, char **argv)
 			if (a[i].find('/') != string::npos || (a[i].size() > 7 && a[i].compare(a[i].size() - 7, 7, ".nugpkg") == 0)) {
 				if (!exists(a[i]))
 					die(a[i] + ": no such file");
-				r |= install_file(a[i], "");
+				r |= install_file_deps(a[i]);
 			} else
 				r |= install_name(a[i], stack);
 		}
 		return r;
 	}
+	if (c == "upgrade")
+		return cmd_upgrade(vector<string>(a.begin() + 1, a.end()));
 	if (c == "remove" && a.size() >= 2) {
 		for (size_t i = 1; i < a.size(); i++)
 			cmd_remove(a[i]);

@@ -17,6 +17,7 @@
 #include <signal.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <time.h>
 
 using namespace nui;
 
@@ -33,19 +34,24 @@ static const char *HELP =
 	"Packages\n"
 	"Update List fetches what there is (from the Internet: the DaynaPORT, connected).\n"
 	"Pick a package to read about it; Install or Remove it. Installed ones are\n"
-	"marked. A download can take a while: its progress is shown at the bottom.\n"
+	"marked *; ones with a newer version to get are marked +: Update gets it,\n"
+	"Update All gets them all. Packages checks for them when it opens (once a\n"
+	"day). A download can take a while: its progress is shown at the bottom.\n"
 	"Install from File... installs a .nugpkg file from a disk (or double-click one).\n"
-	"In a terminal, nugpkg does the same: nugpkg list, nugpkg install NAME.";
+	"In a terminal, nugpkg does the same: nugpkg list, nugpkg install NAME,\n"
+	"nugpkg upgrade.";
 
 struct Row {
 	string name, avail, inst, summary;
 	long isize, dsize;
+	bool upd;		// (installed, and a newer one there)
 };
+static int n_upd;
 static vector<Row> rows;
 static Window *win;
 static List *list;
 static TextView *desc;
-static Button *b_update, *b_act, *b_file;
+static Button *b_update, *b_act, *b_file, *b_all;
 static Label *status;
 static Progress *bar;		// (an install's: the download, then the unpacking)
 static bool checked;		// (a package without its list up front: checked first, the bar's half)
@@ -66,9 +72,11 @@ static void busy_show()
 	bool busy = job_pid != 0;
 	b_update->enable(!busy);
 	b_file->enable(!busy);
+	b_all->enable(!busy && n_upd > 0);
 	int r = list->cur;
 	bool row = r >= 0 && r < (int)rows.size() && list->picked(r);
-	string t = busy && job_can_cancel ? "Cancel" : row && !rows[r].inst.empty() ? "Remove" : "Install";
+	string t = busy && job_can_cancel ? "Cancel" : row && rows[r].upd ? "Update" :
+		   row && !rows[r].inst.empty() ? "Remove" : "Install";
 	if (b_act->t != t) {
 		b_act->t = t;
 		b_act->redraw();
@@ -142,6 +150,13 @@ static void job_line(const string &l)
 			status->set("Installing " + name + ": " + std::to_string(k) + " of " + std::to_string(total) + " files");
 		if (bar->shown && total > 0)
 			bar->set(checked ? 0.5 + 0.5 * k / total : (double)k / total);
+	} else if (!l.compare(0, 6, "@name ")) {	// (Update All: the next package)
+		job_label = "Updating " + l.substr(6);
+		checked = false;
+		if (bar->shown)
+			bar->set(0);
+		if (!job_quiet)
+			status->set(job_label + "...");
 	} else if (!l.compare(0, 8, "@status ")) {
 		if (!job_quiet)
 			status->set(l.substr(8));
@@ -258,6 +273,7 @@ static void list_load(const std::function<void()> &then = nullptr)
 {
 	string keep = list->cur >= 0 && list->cur < (int)rows.size() ? rows[list->cur].name : "";
 	rows.clear();
+	n_upd = 0;
 	avail_by.clear();
 	inst_by.clear();
 	for (const Pkg &p : available())
@@ -277,8 +293,10 @@ static void list_load(const std::function<void()> &then = nullptr)
 		string d = p.get("Description");
 		bool in = inst_by.count(kv.first);
 		const Pkg &ip = in ? inst_by[kv.first] : p;
+		bool upd = in && avail_by.count(kv.first) && ver_cmp(p.get("Version"), ip.get("Version")) > 0;
 		rows.push_back({ kv.first, p.get("Version"), in ? ip.get("Version") : "", d.substr(0, d.find('\n')),
-				 atol(p.get("Installed-Size").c_str()), atol(p.get("Size").c_str()) });
+				 atol(p.get("Installed-Size").c_str()), atol(p.get("Size").c_str()), upd });
+		n_upd += upd;
 	}
 	list->sel.clear();
 	list->cur = -1;
@@ -287,7 +305,11 @@ static void list_load(const std::function<void()> &then = nullptr)
 		if (rows[k].name == keep)
 			list->select(k);
 	status->set(rows.empty() ? "No packages known yet: Update List fetches them." :
+		    n_upd == 1 ? "An update: Update All installs it." :
+		    n_upd ? std::to_string(n_upd) + " updates: Update All installs them." :
 		    std::to_string(rows.size()) + (rows.size() == 1 ? " package." : " packages."));
+	b_all->t = n_upd ? "Update All (" + std::to_string(n_upd) + ")" : "Update All";
+	b_all->redraw();
 	describe();
 	if (then)
 		App::get().after(0, then);	// (as the job's was: from the loop)
@@ -298,14 +320,10 @@ static void describe()
 	int r = list->cur;
 	if (r < 0 || r >= (int)rows.size() || !list->picked(r)) {
 		desc->set_plain("Pick a package to read about it.");
-		b_act->t = "Install";
-		b_act->redraw();
 		busy_show();
 		return;
 	}
 	const Row &w = rows[r];
-	b_act->t = w.inst.empty() ? "Install" : "Remove";
-	b_act->redraw();
 	busy_show();
 	// (as nugpkg info says it: its name and version, the sizes, what it
 	// needs, then its description)
@@ -315,6 +333,8 @@ static void describe()
 	const Pkg &q = p ? *p : ip;
 	vector<string> ls;
 	ls.push_back(w.name + " " + q.get("Version") + (in ? " (installed: " + ip.get("Version") + ")" : ""));
+	if (w.upd)
+		ls.push_back("A newer version: Update gets it.");
 	if (!q.get("Size").empty())
 		ls.push_back("Download: " + size_show(atof(q.get("Size").c_str()) / 1024));
 	ls.push_back("Installed: " + size_show(atof(q.get("Installed-Size").c_str())));
@@ -332,6 +352,63 @@ static void describe()
 	desc->set(ps);
 }
 
+static void remove_row(const Row &w)
+{
+	if (!ask("Remove " + w.name + "?", "Cancel", "Remove"))
+		return;
+	job({ "remove", w.name }, "Removing " + w.name, [w](int rc, const string &out) {
+		if (rc)
+			alert("Couldn't remove " + w.name + ".\n" + why(out));
+		list_load([w, rc] { if (!rc) status->set(w.name + " is removed."); });
+	});
+}
+
+// Packages > Remove: the package picked, installed (an update's or not)
+static void remove_pick()
+{
+	int r = list->cur;
+	if (job_pid || r < 0 || r >= (int)rows.size() || !list->picked(r))
+		return;
+	if (rows[r].inst.empty()) {
+		alert(rows[r].name + " isn't installed.");
+		return;
+	}
+	remove_row(rows[r]);
+}
+
+// Update All: every installed package with a newer one there
+static void update_all()
+{
+	if (job_pid || !n_upd)
+		return;
+	long dl = 0;
+	string names;
+	int k = 0;
+	for (const Row &w : rows)
+		if (w.upd) {
+			dl += w.dsize;
+			if (k++ < 6)
+				names += (names.empty() ? "" : ", ") + w.name;
+		}
+	if (k > 6)
+		names += " and " + std::to_string(k - 6) + " more";
+	if (!ask("Update " + names + "? " + (k == 1 ? "It's a " : "They're a ") + size_show(dl / 1024.0) +
+		 " download.", "Cancel", "Update"))
+		return;
+	int n = n_upd;
+	job({ "upgrade" }, "Updating", [n](int rc, const string &out) {
+		bool cancelled = was_cancelled;
+		if (rc && !cancelled)
+			alert("Couldn't update everything.\n" + why(out));
+		list_load([n, rc, cancelled] {
+			if (!rc)
+				status->set(n == 1 ? "The update is installed." : "All " + std::to_string(n) + " updates are installed.");
+			else if (cancelled)
+				status->set("Cancelled: " + std::to_string(n_upd) + " updates left.");
+		});
+	}, false, true);
+}
+
 static void act()
 {
 	if (job_pid && job_can_cancel && !job_cancelled) {	// (Cancel)
@@ -345,7 +422,22 @@ static void act()
 	if (r < 0 || r >= (int)rows.size() || job_pid)
 		return;
 	Row w = rows[r];
-	if (w.inst.empty()) {
+	if (w.upd) {
+		if (!ask("Update " + w.name + " from " + w.inst + " to " + w.avail + "? It's a " +
+			 size_show(w.dsize / 1024.0) + " download.", "Cancel", "Update"))
+			return;
+		job({ "upgrade", w.name }, "Updating " + w.name, [w](int rc, const string &out) {
+			bool cancelled = was_cancelled;
+			if (rc && !cancelled)
+				alert("Couldn't update " + w.name + ".\n" + why(out));
+			list_load([w, rc, cancelled] {
+				if (!rc)
+					status->set(w.name + " is updated.");
+				else if (cancelled)
+					status->set("Cancelled: " + w.name + " isn't updated.");
+			});
+		}, false, true);
+	} else if (w.inst.empty()) {
 		if (!ask("Install " + w.name + "? It's a " + size_show(w.dsize / 1024.0) + " download, " +
 			 size_show(w.isize) + " installed.", "Cancel", "Install"))
 			return;
@@ -360,15 +452,8 @@ static void act()
 					status->set("Cancelled: " + w.name + " isn't installed.");
 			});
 		}, false, true);
-	} else {
-		if (!ask("Remove " + w.name + "?", "Cancel", "Remove"))
-			return;
-		job({ "remove", w.name }, "Removing " + w.name, [w](int rc, const string &out) {
-			if (rc)
-				alert("Couldn't remove " + w.name + ".\n" + why(out));
-			list_load([w, rc] { if (!rc) status->set(w.name + " is removed."); });
-		});
-	}
+	} else
+		remove_row(w);
 }
 
 // a package file (double-clicked on the desktop, or Packages' argument):
@@ -385,8 +470,10 @@ static void install_file(const string &path)
 		return;
 	job({ "install", path }, "Installing " + name, [name](int rc, const string &out) {
 		bool cancelled = was_cancelled;
+		// (it, but not all it needs: said as that)
 		if (rc && !cancelled)
-			alert("Couldn't install " + name + ".\n" + why(out));
+			alert((out.find("is installed, but") != string::npos ? string() :
+			       "Couldn't install " + name + ".\n") + why(out));
 		list_load([name, rc, cancelled] {
 			if (!rc)
 				status->set(name + " is installed.");
@@ -425,6 +512,24 @@ static void update()
 	});
 }
 
+// on opening: the list fetched again if it's a day old (or never was) -- what
+// there's newer of what's installed, then shown; no network, said quietly
+#define CHECK_EVERY (24 * 60 * 60)
+static void check_updates()
+{
+	struct stat st;
+	vector<string> src = sources();
+	if (src.empty() || (stat(list_path(0).c_str(), &st) == 0 && time(NULL) - st.st_mtime < CHECK_EVERY &&
+			    st.st_mtime <= time(NULL)))
+		return;
+	job({ "update" }, "Checking for updates", [](int rc, const string &) {
+		list_load([rc] {
+			if (rc && !n_upd)
+				status->set("Couldn't check for updates (no network?).");
+		});
+	});
+}
+
 int main(int argc, char **argv)
 {
 	signal(SIGPIPE, SIG_IGN);
@@ -447,13 +552,15 @@ int main(int argc, char **argv)
 	b_file = new Button(win, b_update->r.x1() + 8, 6, Button::width_for("Install from File..."), 20,
 			    "Install from File...");
 	b_file->on_click = install_pick;
+	b_all = new Button(win, b_file->r.x1() + 8, 6, Button::width_for("Update All (99)"), 20, "Update All");
+	b_all->on_click = update_all;
 	list = new List(win, 0, 32, W, 100);
 	list->cols = { { 14, -1 }, { 170, -1 }, { 110, -1 }, { 0, 1 } };
 	list->count = [] { return (int)rows.size(); };
 	list->cell = [](int r, int c) -> string {
 		const Row &w = rows[r];
 		switch (c) {
-		case 0: return w.inst.empty() ? "" : "*";
+		case 0: return w.upd ? "+" : w.inst.empty() ? "" : "*";
 		case 1: return w.name;
 		case 2: return w.inst.empty() ? w.avail : w.inst;
 		default: return size_show(w.isize) + "  ";
@@ -475,7 +582,9 @@ int main(int argc, char **argv)
 	bar->show(false);
 	int m = app.menu("Packages");
 	app.item(m, "Update List", 'U', update);
-	app.item(m, "Install or Remove", 'I', act);
+	app.item(m, "Install, Update or Remove", 'I', act);
+	app.item(m, "Update All", 0, update_all);
+	app.item(m, "Remove", 0, remove_pick);
 	app.item(m, "Install from File...", 'O', install_pick);
 	list->take_focus();
 	if (access(NUGPKG, X_OK) != 0)
@@ -484,7 +593,7 @@ int main(int argc, char **argv)
 		string f = argv[1];
 		list_load([f] { App::get().after(0, [f] { install_file(f); }); });
 	} else
-		list_load();
+		list_load(check_updates);
 	app.run();
 	return 0;
 }
