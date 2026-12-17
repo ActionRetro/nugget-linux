@@ -1,6 +1,7 @@
 #!/bin/bash
 # (NOFPU=1: stage 2 tells Linux there's no FPU, whatever the Mac has --
 # for MAME's SE/30, whose 68882 breaks Linux's FPU state)
+# (LOCALPKGS=1: a test image -- pkg/build/repo's packages in Nugget HD's Packages)
 # make-mac030.sh: Nugget Linux for the 68030 Macs (the SE/30, the Macintosh
 # TV: one image) -> mac030/out/HD00_512.hda,
 # a SCSI disk image for the BlueSCSI (the ROM boots it as the Plus's):
@@ -19,7 +20,7 @@ mkdir -p out
 # (the C library: Debian's, from the snapshot nugpkg's packages come from --
 # pkg/make-pkgs.py, fetched once into pkg/build/cache)
 python3 "$M/../pkg/make-pkgs.py" --base "$M/out/base-glibc.tar"
-docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
+docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e LOCALPKGS=${LOCALPKGS:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
   -v "$M/../dillo/build":/dillo:ro \
   -v "$M/../mail/build":/mail:ro \
@@ -173,6 +174,11 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   # MacPaint documents -- made by ./make-floppy.sh into floppy/build)
   mkdir -p $H/Wallpapers && cp /floppy/build/wallpapers/* $H/Wallpapers/ 2>/dev/null || true
   mkdir -p $H/VisualLua/Examples && cp /vlua/examples/*.vlu $H/VisualLua/Examples/
+  # LOCALPKGS=1 (for a test image): the packages made (pkg/make-pkgs.py) in
+  # Nugget HD'"'"'s Packages, to install from the disk -- double-click one
+  if [ -n "$LOCALPKGS" ] && ls /pkg/repo/*.nugpkg >/dev/null 2>&1; then
+    mkdir -p $H/Packages && cp /pkg/repo/*.nugpkg /pkg/repo/INDEX $H/Packages/
+  fi
   ls $A | tr "\n" " "; echo
   # the root, for the disk'"'"'s ext2 partition (mke2fs, on the host, from
   # this): its mount points too -- devtmpfs on /dev at the kernel'"'"'s start

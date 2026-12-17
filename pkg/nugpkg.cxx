@@ -138,8 +138,10 @@ static int run(const vector<string> &argv, string *out)
 		char b[4096];
 		ssize_t n;
 		out->clear();
-		while ((n = read(pfd[0], b, sizeof b)) > 0)
-			out->append(b, n);
+		// (a signal -- Cancel -- not the end: else tar, its output not read, waits)
+		while ((n = read(pfd[0], b, sizeof b)) > 0 || (n < 0 && errno == EINTR))
+			if (n > 0)
+				out->append(b, n);
 		close(pfd[0]);
 	}
 	int st;
@@ -285,9 +287,19 @@ static string join_url(const string &base, const string &file)
 }
 
 // url into path (or, with no path, into *mem); its SHA-256's hex in *sha
+// SIGTERM (Packages' Cancel): stopped where it's safe -- a download at
+// once, its file deleted; an unpacking finished, then taken away again, as a
+// failed one is: a package installed whole or not at all
+static volatile sig_atomic_t cancelled;
+static void on_cancel(int) { cancelled = 1; }
+
 static bool download(string url, const string &path, string *mem, const string &label, string &sha, string &err)
 {
 	for (int hops = 0; hops < 6; hops++) {
+		if (cancelled) {
+			err = "Cancelled.";
+			return false;
+		}
 		bool tls;
 		string host, rpath;
 		int port;
@@ -296,17 +308,33 @@ static bool download(string url, const string &path, string *mem, const string &
 			return false;
 		}
 		char e[200];
-		struct net *n = net_open(host.c_str(), port, tls, 1, e, sizeof e);
+		if (progress && !machine && !label.empty())
+			fprintf(stderr, "Connecting to %s...\n", host.c_str());
+		else if (machine && !label.empty())
+			fprintf(stderr, "@status Connecting to %s...\n", host.c_str());
+		// (its certificate checked after the request's sent: seconds at 16
+		// MHz, and GitHub won't wait that long for a request -- nothing's
+		// read before it's checked)
+		struct net *n = net_open(host.c_str(), port, tls, 2, e, sizeof e);
 		if (!n) {
 			err = host + ": " + e;
 			return false;
 		}
-		net_printf(n, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: nugpkg/" VERSION "\r\n"
-			      "Accept: */*\r\nConnection: close\r\n\r\n", rpath.c_str(), host.c_str());
+		if (net_printf(n, "GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: nugpkg/" VERSION "\r\n"
+				  "Accept: */*\r\nConnection: close\r\n\r\n", rpath.c_str(), host.c_str()) < 0) {
+			net_close(n);
+			err = host + ": the connection closed before the request went (the network, or the server?)";
+			return false;
+		}
+		if (net_verify(n, e, sizeof e)) {
+			net_close(n);
+			err = e;
+			return false;
+		}
 		char line[2048];
 		if (net_getline(n, line, sizeof line) < 0) {
 			net_close(n);
-			err = host + ": no answer";
+			err = host + ": no answer to the request (the connection closed or timed out)";
 			return false;
 		}
 		int code = 0;
@@ -363,6 +391,10 @@ static bool download(string url, const string &path, string *mem, const string &
 				want = length - got;
 			if (want == 0)
 				break;
+			if (cancelled) {
+				ok = false;
+				break;
+			}
 			int k = net_read_some(n, buf, want);
 			if (k <= 0) {
 				if (k < 0 || (length >= 0 && got < length) || chunked)
@@ -391,6 +423,10 @@ static bool download(string url, const string &path, string *mem, const string &
 		net_close(n);
 		if (f && fclose(f) != 0)
 			ok = false;
+		if (cancelled) {
+			err = "Cancelled.";
+			return false;
+		}
 		unsigned char d[32];
 		mbedtls_sha256_finish(&h, d);
 		mbedtls_sha256_free(&h);
@@ -618,6 +654,8 @@ static int install_name(const string &name, std::vector<string> &stack)
 			die(err);
 		}
 	}
+	if (cancelled)
+		die("Cancelled.");
 	string sha;
 	if (!file_sha(path, sha))
 		die("can't read " + path);
@@ -636,8 +674,8 @@ static int install_file(const string &file, const string &want_name)
 {
 	// its contents, its manifest's name
 	string list;
-	if (run({ "tar", "-tzf", file }, &list) != 0)
-		die(file + ": not a package (tar couldn't read it)");
+	if (run({ "tar", "-tzf", file }, &list) != 0 || cancelled)
+		die(cancelled ? "Cancelled." : file + ": not a package (tar couldn't read it)");
 	vector<string> paths, dirs;
 	string name = want_name;
 	for (string l : lines(list)) {
@@ -680,14 +718,14 @@ static int install_file(const string &file, const string &want_name)
 		fprintf(stderr, "@status Installing %s (%zu files)...\n", name.c_str(), paths.size());
 	else if (progress)
 		fprintf(stderr, "Installing %s (%zu files)...\n", name.c_str(), paths.size());
-	if (run({ "tar", "-xzf", file, "-C", "/" }, NULL) != 0) {
+	if (run({ "tar", "-xzf", file, "-C", "/" }, NULL) != 0 || cancelled) {
 		// (back as it was: what's unpacked gone, what was kept put back)
 		for (const string &p : paths)
 			unlink(("/" + p).c_str());
 		for (const string &a : lines(replaced))
 			if (!a.empty())
 				rename((kept + a).c_str(), a.c_str());
-		die(name + ": couldn't unpack it (the disk full?)");
+		die(cancelled ? string("Cancelled.") : name + ": couldn't unpack it (the disk full?)");
 	}
 	// (its own: the files, the directories it made, what it replaced)
 	mkdirs(INFO);
@@ -777,6 +815,12 @@ static void usage()
 int main(int argc, char **argv)
 {
 	signal(SIGPIPE, SIG_IGN);
+	{	// (no SA_RESTART: a read waiting on the network ends at once)
+		struct sigaction sa;
+		memset(&sa, 0, sizeof sa);
+		sa.sa_handler = on_cancel;
+		sigaction(SIGTERM, &sa, NULL);
+	}
 	vector<string> a;
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-q"))

@@ -21,6 +21,13 @@ project's GitHub release, `https://github.com/ActionRetro/nugget-linux/releases/
 to start), or a folder on a disk with an `INDEX` and packages in it (a
 floppy, the BlueSCSI's card, a folder made by NugFTP): nothing downloaded.
 
+A package file on a disk (`NAME_VERSION.nugpkg`, shown as a taped box)
+opens in Packages when it's double-clicked, which asks to install it from
+there. While a package downloads or installs, Packages' Install button is
+Cancel: a download stops at once and its file is deleted; an unpacking
+finishes and is then taken away again -- the package installed whole or not
+at all (`nugpkg` does the same on SIGTERM).
+
 Every download is checked against its SHA-256 in the INDEX before it's
 unpacked. A package is installed whole or not at all. Its files are listed
 in `/var/lib/nugpkg/info/NAME.files`, and anything it replaced is kept and
@@ -57,6 +64,10 @@ On the host, after `../vlua/make-vlua.sh` (Lua) and `../dillo/make-dillo.sh`
 ./make-nugpkg.sh             # nugpkg and Packages, for the image
 ./publish.sh build/repo      # (the project's: up to its GitHub release)
 ```
+
+`LOCALPKGS=1 ../mac030/make-mac030.sh` makes a test image with
+`build/repo`'s packages in Nugget HD's Packages folder, to install from the
+disk.
 
 `make-pkgs.py` fetches Debian's packages from the snapshot (once, into
 `build/cache`), checks each against the snapshot's Packages index, and

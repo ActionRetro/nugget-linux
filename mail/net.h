@@ -9,8 +9,11 @@ extern "C" {
 struct net;
 
 /* a connection to host:port, TLS at once if tls; NULL and err said if not */
-/* verify 0: the certificate not checked (a server's own, self-signed) */
+/* verify 0: the certificate not checked (a server's own, self-signed); 2:
+ * checked later, by net_verify, after a request's been sent (a server that
+ * won't wait while it's checked: GitHub's) -- nothing read before that */
 struct net *net_open(const char *host, int port, int tls, int verify, char *err, int errn);
+int net_verify(struct net *n, char *err, int errn);	/* 0, or -1 and err why */
 /* (after STARTTLS's OK) 0; -1; 1 refused: connect again (the next tier then) */
 int net_starttls(struct net *n, char *err, int errn, int verify);
 void net_close(struct net *n);

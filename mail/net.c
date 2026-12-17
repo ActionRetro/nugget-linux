@@ -259,10 +259,11 @@ static int tcp_connect(const char *host, int port, char *err, int errn)
 }
 
 /* the handshake on n's socket: 0, or -1 (err says why), or 1 refused (the next tier) */
+static int verify_peer(struct net *n, struct hostmem *hm, char *err, int errn);
+
 static int handshake(struct net *n, struct hostmem *hm, char *err, int errn)
 {
 	int r;
-	uint32_t flags;
 
 	mbedtls_ssl_init(&n->ssl);
 	if ((r = mbedtls_ssl_setup(&n->ssl, &conf[hm->tier])) ||
@@ -296,10 +297,31 @@ static int handshake(struct net *n, struct hostmem *hm, char *err, int errn)
 		mbedtls_ssl_free(&n->ssl);
 		return -1;
 	}
-	/* the certificate, now: its chain to a trusted CA, the host's name (the
-	 * same one as last time for the host: as it was) */
-	flags = 0;
-	if (n->verify) {
+	if (n->verify == 1 && verify_peer(n, hm, err, errn)) {
+		mbedtls_ssl_free(&n->ssl);
+		return -1;
+	}
+	if (!hm->session) {
+		hm->session = calloc(1, sizeof *hm->session);
+		if (hm->session)
+			mbedtls_ssl_session_init(hm->session);
+	} else {
+		mbedtls_ssl_session_free(hm->session);
+		mbedtls_ssl_session_init(hm->session);
+	}
+	if (hm->session)
+		mbedtls_ssl_get_session(&n->ssl, hm->session);
+	n->tls = 1;
+	return 0;
+}
+
+/* the certificate: its chain to a trusted CA, the host's name (the same one
+ * as last time for the host: as it was) -- 0, or -1 and err says why */
+static int verify_peer(struct net *n, struct hostmem *hm, char *err, int errn)
+{
+	uint32_t flags = 0;
+
+	{
 		const mbedtls_x509_crt *peer = mbedtls_ssl_get_peer_cert(&n->ssl);
 
 		if (!peer)
@@ -322,20 +344,22 @@ static int handshake(struct net *n, struct hostmem *hm, char *err, int errn)
 		mbedtls_x509_crt_verify_info(m, sizeof m, "", flags);
 		m[strcspn(m, "\n")] = 0;
 		snprintf(err, errn, "%s's certificate: %s.", n->host, m);
-		mbedtls_ssl_free(&n->ssl);
 		return -1;
 	}
-	if (!hm->session) {
-		hm->session = calloc(1, sizeof *hm->session);
-		if (hm->session)
-			mbedtls_ssl_session_init(hm->session);
-	} else {
-		mbedtls_ssl_session_free(hm->session);
-		mbedtls_ssl_session_init(hm->session);
-	}
-	if (hm->session)
-		mbedtls_ssl_get_session(&n->ssl, hm->session);
-	n->tls = 1;
+	return 0;
+}
+
+/* (verify 2's: the certificate checked now, after the request's sent --
+ * checking it takes seconds at 16 MHz, and a server waiting for a request
+ * meanwhile (GitHub's) gave up on the connection; nothing's read from it
+ * till it's checked) */
+int net_verify(struct net *n, char *err, int errn)
+{
+	if (!n->tls || n->verify != 2)
+		return 0;
+	if (verify_peer(n, host_mem(n->host), err, errn))
+		return -1;
+	n->verify = 1;
 	return 0;
 }
 

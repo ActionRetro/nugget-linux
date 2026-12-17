@@ -14,6 +14,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
+#include <sys/stat.h>
 
 using namespace nui;
 
@@ -51,12 +52,22 @@ static int job_fd = -1;
 static string job_buf, job_out;
 static std::function<void(int, const string &)> job_done;
 
+static bool job_can_cancel;	// (an install: Install's Cancel while it goes)
+static bool job_cancelled;	// (asked to stop: SIGTERM, nugpkg stopping where it's safe)
+static bool was_cancelled;	// (the job just done: stopped by Cancel)
+
 static void busy_show()
 {
 	bool busy = job_pid != 0;
 	b_update->enable(!busy);
 	int r = list->cur;
-	b_act->enable(!busy && r >= 0 && r < (int)rows.size() && list->picked(r));
+	bool row = r >= 0 && r < (int)rows.size() && list->picked(r);
+	string t = busy && job_can_cancel ? "Cancel" : row && !rows[r].inst.empty() ? "Remove" : "Install";
+	if (b_act->t != t) {
+		b_act->t = t;
+		b_act->redraw();
+	}
+	b_act->enable(busy ? job_can_cancel && !job_cancelled : row);
 }
 
 static string size_show(double kb)
@@ -114,6 +125,8 @@ static void job_read()
 		int rc = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
 		string out = job_out;
 		job_out.clear();
+		was_cancelled = job_cancelled;
+		job_cancelled = job_can_cancel = false;
 		busy_show();
 		// (what's next done from a timer, not here: it may start the next
 		// job -- a new watch, a new job_done -- while nugui's going through
@@ -127,10 +140,12 @@ static void job_read()
 }
 
 static void job(const vector<string> &args, const string &label, std::function<void(int, const string &)> done,
-		bool quiet = false)
+		bool quiet = false, bool can_cancel = false)
 {
 	if (job_pid)
 		return;
+	job_can_cancel = can_cancel;
+	job_cancelled = false;
 	int p[2];
 	if (pipe(p) < 0)
 		return;
@@ -258,6 +273,13 @@ static void describe()
 
 static void act()
 {
+	if (job_pid && job_can_cancel && !job_cancelled) {	// (Cancel)
+		kill(job_pid, SIGTERM);
+		job_cancelled = true;
+		status->set("Cancelling...");
+		busy_show();
+		return;
+	}
 	int r = list->cur;
 	if (r < 0 || r >= (int)rows.size() || job_pid)
 		return;
@@ -267,10 +289,16 @@ static void act()
 			 size_show(w.isize) + " installed.", "Cancel", "Install"))
 			return;
 		job({ "install", w.name }, "Getting " + w.name, [w](int rc, const string &out) {
-			if (rc)
+			bool cancelled = was_cancelled;
+			if (rc && !cancelled)
 				alert("Couldn't install " + w.name + ".\n" + why(out));
-			list_load([w, rc] { if (!rc) status->set(w.name + " is installed."); });
-		});
+			list_load([w, rc, cancelled] {
+				if (!rc)
+					status->set(w.name + " is installed.");
+				else if (cancelled)
+					status->set("Cancelled: " + w.name + " isn't installed.");
+			});
+		}, false, true);
 	} else {
 		if (!ask("Remove " + w.name + "?", "Cancel", "Remove"))
 			return;
@@ -280,6 +308,31 @@ static void act()
 			list_load([w, rc] { if (!rc) status->set(w.name + " is removed."); });
 		});
 	}
+}
+
+// a package file (double-clicked on the desktop, or Packages' argument):
+// installed from there, nothing downloaded
+static void install_file(const string &path)
+{
+	if (job_pid)
+		return;
+	string base = path.substr(path.rfind('/') + 1);
+	string name = base.substr(0, base.find('_'));
+	struct stat st;
+	string sz = stat(path.c_str(), &st) == 0 ? " (" + size_show(st.st_size / 1024.0) + ")" : "";
+	if (!ask("Install " + name + " from the file \"" + base + "\"" + sz + "?", "Cancel", "Install"))
+		return;
+	job({ "install", path }, "Installing " + name, [name](int rc, const string &out) {
+		bool cancelled = was_cancelled;
+		if (rc && !cancelled)
+			alert("Couldn't install " + name + ".\n" + why(out));
+		list_load([name, rc, cancelled] {
+			if (!rc)
+				status->set(name + " is installed.");
+			else if (cancelled)
+				status->set("Cancelled: " + name + " isn't installed.");
+		});
+	}, false, true);
 }
 
 static void update()
@@ -292,7 +345,7 @@ static void update()
 	});
 }
 
-int main()
+int main(int argc, char **argv)
 {
 	signal(SIGPIPE, SIG_IGN);
 	App &app = App::get();
@@ -340,7 +393,10 @@ int main()
 	list->take_focus();
 	if (access(NUGPKG, X_OK) != 0)
 		status->set("No nugpkg here (" NUGPKG ").");
-	else
+	else if (argc > 1 && argv[1][0]) {	// (a package file, opened: the list, then it)
+		string f = argv[1];
+		list_load([f] { App::get().after(0, [f] { install_file(f); }); });
+	} else
 		list_load();
 	app.run();
 	return 0;
