@@ -75,6 +75,19 @@ struct Account {
 	bool verify;
 	Account() : imap_port(993), imap_sec(1), smtp_port(465), smtp_sec(1), provider("Gmail"), verify(true) {}
 	bool gmail() const { return strcasestr(imap_host.c_str(), "gmail.com") != NULL; }
+	// the password as sent: Google shows an app password in groups of four
+	// ("abcd efgh ijkl mnop"); its IMAP takes it so, its SMTP refuses it
+	// (5.7.8) -- the spaces were never part of it
+	string login_pass() const
+	{
+		if (!gmail() && !strcasestr(smtp_host.c_str(), "gmail.com"))
+			return pass;
+		string p;
+		for (size_t i = 0; i < pass.size(); i++)
+			if (pass[i] != ' ')
+				p += pass[i];
+		return p;
+	}
 };
 
 static Account acc;
@@ -232,7 +245,7 @@ static bool ensure(const string &folder)
 	if (!imap.up()) {
 		wstatus("Connecting to " + wacct.imap_host + "...");
 		if (!imap.open(wacct.imap_host, wacct.imap_port, wacct.imap_sec, wacct.verify,
-			       wacct.user.empty() ? wacct.email : wacct.user, wacct.pass))
+			       wacct.user.empty() ? wacct.email : wacct.user, wacct.login_pass()))
 			return false;
 	}
 	if (!folder.empty() && imap.selected != folder) {
@@ -1118,7 +1131,7 @@ static void compose_send(Compose *c)
 	submit([a, rcpts, m, sent_name, ruid, rfolder, err] {
 		wstatus("Sending to " + a.smtp_host + "...");
 		if (!smtp_send(a.smtp_host, a.smtp_port, a.smtp_sec, a.verify, a.user.empty() ? a.email : a.user,
-			       a.pass, a.email, rcpts, m, *err))
+			       a.login_pass(), a.email, rcpts, m, *err))
 			return;
 		if (!sent_name.empty())
 			with("", [&] { return imap.append(sent_name, "\\Seen", m); });
