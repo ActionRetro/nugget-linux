@@ -1930,6 +1930,16 @@ void nug_title(int win, const char *title)
 	msg(NP_TITLE, win, NULL, 0, title, strlen(title));
 }
 
+void nug_moves(int win, int on)
+{
+	short f[1] = { on != 0 };
+
+	if (win < 1 || win > NP_MAXWIN)
+		return;
+	dr[win].moves = on != 0;
+	msg(NP_MOVES, win, f, 1, NULL, 0);
+}
+
 void nug_place(int win, int x, int y)
 {
 	short f[2] = { x, y };

@@ -34,6 +34,10 @@ extern "C" {
 #define NUG_MOVES	32		/* NUG_MOVE as the pointer moves with the
 					 * button up, while the window's in front
 					 * (a paddle that follows the mouse) */
+#define NUG_MAXIMIZED	128		/* (with NUG_GROW) opened maximized, the
+					 * screen's under the menu bar; its size
+					 * asked for is Restore Size's. NUG_SIZE
+					 * says what it is (the 68030 Macs') */
 #define NUG_NOPOINTER	64		/* (with NUG_DIRECT) while drawn on the
 					 * screen itself, no pointer over it (else
 					 * the SDK draws the pointer there) */
@@ -91,6 +95,9 @@ void nug_min_size(int win, int w, int h);
  * it; under the menu bar and the title). The desktop places a new window
  * itself (centered); this is for an app that lays out several */
 void nug_place(int win, int x, int y);
+/* NUG_MOVE from now (on 1), as NUG_MOVES asks at the start, or not (0): the
+ * pointer followed for a while -- a pop-up's list lit as it goes over */
+void nug_moves(int win, int on);
 /* a window opened there, not centered (as nug_window, then nug_place,
  * without its being seen in the middle first) */
 int nug_window_at(int w, int h, int flags, const char *title, int x, int y);	/* (NUG_GROW) the smallest it may be made */
@@ -180,6 +187,8 @@ void nug_desk_pattern(const unsigned char pat[8], int save);
 #define NUG_PTR_ARROW	0
 #define NUG_PTR_HAND	1
 #define NUG_PTR_IBEAM	2
+#define NUG_PTR_LEFTRIGHT 3	/* (a divider dragged across: the 68030 Macs' desktop) */
+#define NUG_PTR_UPDOWN	4	/* (one dragged up and down) */
 void nug_pointer_areas(int win, const short *a, int n);
 
 /* a request for the desktop's disk helper (the Lisa's ProFile: pfs -s's,

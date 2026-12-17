@@ -83,6 +83,8 @@ public:
 	virtual void moved() {}				// (after r changed)
 	virtual bool edit(int id) { (void)id; return false; }	// the Edit menu's: NUG_MCUT...
 	virtual bool can_edit(int id) const { (void)id; return false; }
+	virtual int pointer() const { return NUG_PTR_ARROW; }	// (its shape over it: NUG_PTR_...)
+	virtual class Scroll *scroll_bar() const { return 0; }	// (its own, a widget beside it)
 	void redraw();				// all of it
 	void redraw(const Rect &part);		// a part (the window's terms)
 	void enable(bool on);
@@ -157,9 +159,12 @@ public:
 	void up(int x, int y) override;
 	// (the list laid over the window while it's held)
 	bool open;
+	bool stuck = false, moved = false;	// (clicked, not dragged: open till a click picks)
 	int hot, lx, ly, lw, lh, top, rows;
 	Rect list_r() const { return Rect(lx, ly, lw, lh); }
 	void draw_list(const Rect &part);
+	void hover(int x, int y);	// (the pointer over its open list, the button up: lit)
+	void close_list();
 };
 
 // a line of text to type in (nugfield's editing); secret: bullets shown
@@ -170,6 +175,7 @@ public:
 	struct nf f;
 	char *buf;
 	bool secret;
+	string hint;			// (shown dimmed while it's empty, not typed in: "Search")
 	std::function<void()> on_enter;	// (Return: else the window's default button)
 	std::function<void()> on_change;
 	string value() const { return string(f.s, f.len); }
@@ -190,9 +196,14 @@ private:
 };
 
 // a vertical scroll bar: value 0..max, page rows a page; on_change as it moves
+// a scroll bar: down the side, or across (made wider than it's tall: its
+// arrows left and right). An arrow or the track held scrolls again and
+// again -- after a moment, a line each 60 ms (a page each 120), paused while
+// the pointer's off what was pressed.
 class Scroll : public Widget {
 public:
 	Scroll(Window *w, int x, int y, int ww, int hh);
+	~Scroll();
 	int value, max, page;
 	std::function<void()> on_change;
 	void set(int v, int mx, int pg);	// (redrawn only if it changed)
@@ -201,18 +212,64 @@ public:
 	void drag(int x, int y) override;
 	void up(int x, int y) override;
 private:
-	int held;			// 0, 1 up, 2 down, 3 page up, 4 page down, 5 the thumb
+	int held;			// 0, 1 up/left, 2 down/right, 3 a page back, 4 on, 5 the thumb
 	int grab, thumb_drawn;
-	int thumb_y() const;
+	int px, py;			// (the pointer, while held)
+	int rep_t;			// (the repeat's timer, 0 none)
+	bool across() const { return r.w > r.h; }
+	int thumb_y() const;		// (along it: x, across)
 	void step(int d);
-	long long last;
+	void rep();
+	bool over_held() const;
+	Rect arrow_box(int which) const;
+};
+
+// tabs: a row of them at the top, each a page of widgets below in its frame
+// (made before them, so drawn under them). add(page, w) puts a widget on a
+// page, shown only while it's picked. A click on a tab picks it (the picked
+// one taller, its name bold, open into its page); on_change after.
+class Tabs : public Widget {
+public:
+	Tabs(Window *w, int x, int y, int ww, int hh, const vector<string> &names);
+	int value;
+	std::function<void()> on_change;
+	Widget *add(int page, Widget *x);
+	void set(int page);
+	Rect page_r() const;		// (inside its frame: the page's room)
+	void draw(const Rect &part) override;
+	bool down(int x, int y, int clicks) override;
+private:
+	vector<string> names;
+	vector<vector<Widget *> > pages;
+	int tab_x(int i) const;
+};
+
+// a divider between two panes, dragged to move them: up and down (made wider
+// than it's tall) or left and right. A line follows the pointer; let go,
+// on_moved(pos) -- pos where its top (or left) is asked to go, between lo
+// and hi -- and the app lays its panes out again, this too.
+class Splitter : public Widget {
+public:
+	Splitter(Window *w, int x, int y, int ww, int hh);
+	int lo, hi;
+	std::function<void(int pos)> on_moved;
+	void draw(const Rect &part) override;
+	bool down(int x, int y, int clicks) override;
+	void drag(int x, int y) override;
+	void up(int x, int y) override;
+	int pointer() const override { return r.w > r.h ? NUG_PTR_UPDOWN : NUG_PTR_LEFTRIGHT; }
+private:
+	int grab, at;		// (at: the line's place while it's dragged, -1 none)
+	void line(int p);
+	int clamp(int p) const { return p < lo ? lo : p > hi ? hi : p; }
 };
 
 // a list of rows in columns, in a frame, its scroll bar at the right: rows
 // asked for as they're drawn (count, cell); one or many picked
 struct Column {
-	int w;			// (0: the rest)
+	int w;			// (0: the rest of its line)
 	int align;		// -1 left, 1 right
+	int line = 0;		// (its line in the row: rows of two lines, row_h made for them)
 };
 class List : public Widget {
 public:
@@ -245,6 +302,7 @@ public:
 	void focused(bool on) override;
 	void moved() override;
 	Scroll *sb;
+	Scroll *scroll_bar() const override { return sb; }
 private:
 	int n() const { return count ? count() : 0; }
 	void scroll_to(int t);
@@ -285,6 +343,7 @@ public:
 	void moved() override;
 	int top;			// (the first line shown)
 	Scroll *sb;
+	Scroll *scroll_bar() const override { return sb; }
 private:
 	struct Piece { int x; string text; int style; int link; };
 	struct Line { vector<Piece> pieces; int h; bool rule; int quote; };
@@ -324,6 +383,7 @@ public:
 	void replace_range(int a, int b, const string &with);	// (as typed: Undo takes it back)
 	int caret, anchor;
 	Scroll *sb;
+	Scroll *scroll_bar() const override { return sb; }
 private:
 	vector<int> starts;		// (each row's first byte)
 	struct Shown { string t; int s0, s1; bool caret_on; int cx; bool valid; };
@@ -380,6 +440,10 @@ public:
 	void resized(int nw, int nh);
 	vector<Rect> todo;
 	bool closed;
+	bool moves;			// (made with NUG_MOVES: its moves wanted anyway)
+private:
+	vector<short> ptr_sent;		// (the pointer's shapes as the desktop has them)
+	void pointers();
 };
 
 // the app: its windows, the loop, menus, fds and timers
@@ -427,6 +491,12 @@ private:
 void alert(const string &msg);
 bool ask(const string &msg, const string &cancel, const string &ok);	// true: ok
 bool input(const string &prompt, string &value, const string &ok = "OK");	// false: cancelled
+// three buttons (other at the left: "Don't Save"): 1 ok, 2 other, 0 cancel
+int choose(const string &msg, const string &other, const string &cancel, const string &ok);
+// a file picked from the disks' folders (as the Mac's Open): path, where it
+// starts (a folder, or a file in it; "" Nugget HD), and what's picked --
+// false: cancelled
+bool choose_file(const string &prompt, string &path, const string &ok = "Open");
 
 long long now_ms();
 vector<string> wrap_text(const string &utf8, int width);	// (lines at its newlines, and where a line's too wide)

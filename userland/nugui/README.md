@@ -10,8 +10,12 @@ C++).
 
 - **Controls:** `Label`, `Button` (`def` for the ringed default), `Check`,
   `Popup`, `Field` (single-line, on the SDK's `nugfield` editing; `secret`
-  for passwords), `Scroll`, and `List` (columns, one or many picked, W/S
-  and the arrows, D or Return to open).
+  for passwords), `Scroll` (down the side, or across if it's made wider
+  than tall; an arrow or the track held scrolls again and again), `List`
+  (columns, one or many picked, W/S and the arrows, D or Return to open;
+  a column's `line` makes rows of two lines), and `Splitter` (a divider
+  between panes, dragged: `on_moved` says where, the app lays them out;
+  the pointer shows which way it goes).
 - **Text** (`nugui_text.cxx`): `TextView`, read-only paragraphs of styled
   spans (bold, links, monospaced, quotes with a bar for each level,
   indents, rules), wrapped to its width and scrolled with the desktop's
@@ -27,7 +31,8 @@ C++).
   file descriptors it's given (`watch`: a worker thread's pipe) and timers
   (`after`). Menus are added with `menu` and `item`; the Edit menu's
   standard items go to the focused field.
-- **Alerts:** `alert`, `ask` and `input`, laid out as the desktop's own
+- **Alerts:** `alert`, `ask`, `choose` (three buttons: Don't Save, Cancel,
+  Save) and `input`, laid out as the desktop's own
   (`wrap_text` wraps words the same way for an app's own labels).
 - **Closing:** every window's close box only asks (`NUG_ASK_CLOSE`), so a
   window's `on_close` can keep it open ("Close without sending?").

@@ -8,6 +8,10 @@
 // a whole row at a time.
 //
 #include "nugui.h"
+#include <dirent.h>
+#include <sys/stat.h>
+#include <strings.h>
+#include <algorithm>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -417,10 +421,20 @@ void Popup::draw_list(const Rect &)
 		text_in(Rect(lx + lw - 14, ly + lh - rh - 1, 10, rh), "v", 0);
 }
 
-bool Popup::down(int, int, int)
+bool Popup::down(int x, int y, int)
 {
+	if (open) {		// (open from a click: this one picks, or closes it)
+		if (stuck)
+			nug_moves(win->id, win->moves);
+		stuck = false;
+		moved = true;
+		drag(x, y);
+		return true;
+	}
 	if (!enabled || items.empty())
 		return false;
+	stuck = false;
+	moved = false;
 	int rh = font_h() + 2;
 	rows = items.size();
 	int maxrows = (win->h - 4) / rh;
@@ -454,8 +468,10 @@ bool Popup::down(int, int, int)
 
 void Popup::drag(int x, int y)
 {
-	if (!open)
+	if (!open || stuck)
 		return;
+	if (!r.in(x, y))
+		moved = true;
 	int rh = font_h() + 2, h = -1;
 	if (x >= lx && x < lx + lw && y >= ly && y < ly + lh - 2)
 		h = top + (y - ly - 1) / rh;
@@ -477,15 +493,49 @@ void Popup::drag(int x, int y)
 	}
 }
 
-void Popup::up(int, int)
+// the list away (the window's moves as they were)
+void Popup::close_list()
 {
-	if (!open)
-		return;
+	if (stuck)
+		nug_moves(win->id, win->moves);
+	stuck = false;
 	Rect was = list_r();
 	open = false;
 	win->overlay = 0;
 	win->dirty(was);		// (what's under it, drawn again)
 	redraw();
+}
+
+void Popup::hover(int x, int y)
+{
+	if (!open || !stuck)
+		return;
+	int rh = font_h() + 2, h = -1;
+	if (x >= lx && x < lx + lw && y >= ly + 1 && y < ly + 1 + rows * rh)
+		h = top + (y - ly - 1) / rh;
+	if (h >= (int)items.size())
+		h = -1;
+	if (h != hot) {		// (only the two rows: what was lit, what is)
+		int was = hot;
+		hot = h;
+		for (int k : { was, h })
+			if (k >= top && k < top + rows)
+				win->dirty(Rect(lx, ly + 1 + (k - top) * rh, lw, rh));
+	}
+}
+
+void Popup::up(int x, int y)
+{
+	if (!open)
+		return;
+	// (a click on it, the pointer not moved off, nothing else chosen: it
+	// stays open, as the desktop's menus do, for a click on a choice)
+	if (!stuck && !moved && r.in(x, y) && (hot == value || hot < 0)) {
+		stuck = true;
+		nug_moves(win->id, 1);	// (its choices lit as the pointer goes over them)
+		return;
+	}
+	close_list();
 	if (hot >= 0 && (hot != value || every)) {
 		value = hot;
 		if (on_change)
@@ -583,6 +633,10 @@ void Field::draw(const Rect &)
 	}
 	if (b > a)
 		nug_text(win->id, px, ty, NUG_SYSTEM, NUG_TEXT_BLACK, &sh[a], b - a > 190 ? 190 : b - a);
+	if (!f.len && !hint.empty() && !has_focus()) {
+		text_in(Rect(r.x + 4, r.y + 1, r.w - 8, r.h - 2), hint, -1);
+		fill(r.x + 1, r.y + 1, r.x1() - 1, r.y1() - 1, NUG_DIM);
+	}
 	if (has_focus() && enabled) {
 		int s0, s1;
 		if (nf_sel(&f, &s0, &s1)) {
@@ -677,18 +731,39 @@ bool Field::can_edit(int id) const
 
 static const unsigned short up_arrow[9] = { 0x0400, 0x0A00, 0x1100, 0x2080, 0x4040, 0xF1E0, 0x1100, 0x1100, 0x1F00 };
 static const unsigned short down_arrow[9] = { 0x1F00, 0x1100, 0x1100, 0xF1E0, 0x4040, 0x2080, 0x1100, 0x0A00, 0x0400 };
+static const unsigned short left_arrow[11] = { 0x0400, 0x0C00, 0x1400, 0x2780, 0x4080, 0x8080, 0x4080, 0x2780, 0x1400, 0x0C00, 0x0400 };
+static const unsigned short right_arrow[11] = { 0x1000, 0x1800, 0x1400, 0xF200, 0x8100, 0x8080, 0x8100, 0xF200, 0x1400, 0x1800, 0x1000 };
 #define SBW 16
+#define REP_DELAY 350		// (held: the first repeat after this, ms)
+#define REP_LINE 60
+#define REP_PAGE 120
 
 Scroll::Scroll(Window *w, int x, int y, int ww, int hh)
-	: Widget(w, x, y, ww, hh), value(0), max(0), page(1), held(0), grab(0), thumb_drawn(-2), last(0) {}
+	: Widget(w, x, y, ww, hh), value(0), max(0), page(1), held(0), grab(0), thumb_drawn(-2),
+	  px(0), py(0), rep_t(0) {}
+
+Scroll::~Scroll()
+{
+	if (rep_t)
+		App::get().cancel(rep_t);
+}
 
 int Scroll::thumb_y() const
 {
-	int track = r.h - 2 * SBW;
+	int len = across() ? r.w : r.h, at = across() ? r.x : r.y;
+	int track = len - 2 * SBW;
 	if (max <= 0 || track < SBW)
 		return -1;
 	int v = value > max ? max : value < 0 ? 0 : value;
-	return r.y + SBW + (int)((long long)(track - SBW) * v / max);
+	return at + SBW + (int)((long long)(track - SBW) * v / max);
+}
+
+// an arrow's box: 1 up (left), 2 down (right)
+Rect Scroll::arrow_box(int which) const
+{
+	if (across())
+		return Rect(which == 1 ? r.x : r.x1() - SBW, r.y, SBW, SBW);
+	return Rect(r.x, which == 1 ? r.y : r.y1() - SBW, SBW, SBW);
 }
 
 void Scroll::set(int v, int mx, int pg)
@@ -707,7 +782,26 @@ void Scroll::set(int v, int mx, int pg)
 
 void Scroll::draw(const Rect &)
 {
-	int x = r.x, y = r.y, h = r.h;
+	int x = r.x, y = r.y, w = r.w, h = r.h, ty = thumb_y();
+	thumb_drawn = ty;
+	if (across()) {
+		fill(x + 1, y + 1, x + w - 1, y + SBW - 1, NUG_WHITE);
+		frame(x, y, x + w, y + SBW);
+		fill(x + SBW - 1, y, x + SBW, y + SBW, NUG_BLACK);
+		fill(x + w - SBW, y, x + w - SBW + 1, y + SBW, NUG_BLACK);
+		bits(x + 3, y + 3, 9, 11, left_arrow, NUG_OR);
+		bits(x + w - SBW + 3, y + 3, 9, 11, right_arrow, NUG_OR);
+		if (held == 1)
+			fill(x + 1, y + 1, x + SBW - 1, y + SBW - 1, NUG_INVERT);
+		if (held == 2)
+			fill(x + w - SBW + 1, y + 1, x + w - 1, y + SBW - 1, NUG_INVERT);
+		if (ty >= 0 && enabled) {
+			fill(x + SBW, y + 1, x + w - SBW, y + SBW - 1, NUG_GRAY);
+			fill(ty, y + 1, ty + SBW, y + SBW - 1, NUG_WHITE);
+			frame(ty, y, ty + SBW, y + SBW);
+		}
+		return;
+	}
 	fill(x + 1, y + 1, x + SBW - 1, y + h - 1, NUG_WHITE);
 	frame(x, y, x + SBW, y + h);
 	fill(x, y + SBW - 1, x + SBW, y + SBW, NUG_BLACK);
@@ -718,8 +812,6 @@ void Scroll::draw(const Rect &)
 		fill(x + 1, y + 1, x + SBW - 1, y + SBW - 1, NUG_INVERT);
 	if (held == 2)
 		fill(x + 1, y + h - SBW + 1, x + SBW - 1, y + h - 1, NUG_INVERT);
-	int ty = thumb_y();
-	thumb_drawn = ty;
 	if (ty >= 0 && enabled) {
 		fill(x + 1, y + SBW, x + SBW - 1, y + h - SBW, NUG_GRAY);
 		fill(x + 1, ty, x + SBW - 1, ty + SBW, NUG_WHITE);
@@ -741,38 +833,61 @@ void Scroll::step(int d)
 		on_change();
 }
 
+// the pointer still over what's held (an arrow; the track short of the thumb)
+bool Scroll::over_held() const
+{
+	if (held == 1 || held == 2)
+		return arrow_box(held).in(px, py);
+	int p = across() ? px : py, q = across() ? py : px, lo = across() ? r.y : r.x;
+	int at = across() ? r.x : r.y, end = across() ? r.x1() : r.y1(), ty = thumb_y();
+	if (q < lo || q >= lo + SBW || p < at + SBW || p >= end - SBW || ty < 0)
+		return false;
+	return held == 3 ? p < ty : p >= ty + SBW;
+}
+
+void Scroll::rep()
+{
+	rep_t = 0;
+	if (held < 1 || held > 4)
+		return;
+	if (over_held())
+		step(held == 1 ? -1 : held == 2 ? 1 : held == 3 ? -page : page);
+	// (the next from when this one's drawn: a slow draw doesn't pile up)
+	rep_t = App::get().after(held <= 2 ? REP_LINE : REP_PAGE, [this] { rep(); });
+}
+
 bool Scroll::down(int x, int y, int)
 {
-	(void)x;
 	if (!enabled || max <= 0)
 		return true;
-	int ty = thumb_y();
-	if (y < r.y + SBW) held = 1;
-	else if (y >= r.y1() - SBW) held = 2;
-	else if (ty >= 0 && y >= ty && y < ty + SBW) { held = 5; grab = y - ty; }
-	else held = y < ty ? 3 : 4;
+	int ty = thumb_y(), p = across() ? x : y, at = across() ? r.x : r.y;
+	int end = across() ? r.x1() : r.y1();
+	if (p < at + SBW) held = 1;
+	else if (p >= end - SBW) held = 2;
+	else if (ty >= 0 && p >= ty && p < ty + SBW) { held = 5; grab = p - ty; }
+	else held = p < ty ? 3 : 4;
+	px = x, py = y;
 	if (held <= 2)
-		redraw(Rect(r.x, held == 1 ? r.y : r.y1() - SBW, SBW, SBW));
+		redraw(arrow_box(held));
 	step(held == 1 ? -1 : held == 2 ? 1 : held == 3 ? -page : held == 4 ? page : 0);
-	last = now_ms();
+	if (held <= 4) {
+		if (rep_t)
+			App::get().cancel(rep_t);
+		rep_t = App::get().after(REP_DELAY, [this] { rep(); });
+	}
 	return true;
 }
 
-void Scroll::drag(int, int y)
+void Scroll::drag(int x, int y)
 {
+	px = x, py = y;
 	if (held == 5) {
-		int track = r.h - 3 * SBW, pos = y - grab - r.y - SBW;
+		int len = across() ? r.w : r.h, at = across() ? r.x : r.y;
+		int track = len - 3 * SBW, pos = (across() ? x : y) - grab - at - SBW;
 		if (track <= 0)
 			return;
 		int v = (int)((long long)pos * max / track);
 		step(v - value);
-		return;
-	}
-	if (held && now_ms() - last > 60) {	// (held: on again)
-		last = now_ms();
-		int ty = thumb_y();
-		if ((held == 3 && y < ty) || (held == 4 && y > ty + SBW) || held <= 2)
-			step(held == 1 ? -1 : held == 2 ? 1 : held == 3 ? -page : page);
 	}
 }
 
@@ -780,8 +895,152 @@ void Scroll::up(int, int)
 {
 	int h = held;
 	held = 0;
+	if (rep_t) {
+		App::get().cancel(rep_t);
+		rep_t = 0;
+	}
 	if (h == 1 || h == 2)
-		redraw(Rect(r.x, h == 1 ? r.y : r.y1() - SBW, SBW, SBW));
+		redraw(arrow_box(h));
+}
+
+// ---- Tabs ----
+
+#define TAB_H 20
+
+Tabs::Tabs(Window *w, int x, int y, int ww, int hh, const vector<string> &n)
+	: Widget(w, x, y, ww, hh), value(0), names(n), pages(n.size()) {}
+
+int Tabs::tab_x(int i) const
+{
+	int x = r.x + 8;
+	for (int k = 0; k < i; k++)
+		x += text_w(names[k], true) + 20;
+	return x;
+}
+
+Rect Tabs::page_r() const { return Rect(r.x + 1, r.y + TAB_H, r.w - 2, r.h - TAB_H - 1); }
+
+Widget *Tabs::add(int page, Widget *x)
+{
+	if (page >= 0 && page < (int)pages.size()) {
+		pages[page].push_back(x);
+		x->show(page == value);
+		// (its scroll bar, a widget of its own: with it)
+		Scroll *sb = x->scroll_bar();
+		if (sb) {
+			pages[page].push_back(sb);
+			sb->show(page == value);
+		}
+	}
+	return x;
+}
+
+void Tabs::set(int page)
+{
+	if (page < 0 || page >= (int)pages.size() || page == value)
+		return;
+	for (size_t i = 0; i < pages[value].size(); i++)
+		pages[value][i]->show(false);
+	value = page;
+	for (size_t i = 0; i < pages[value].size(); i++)
+		pages[value][i]->show(true);
+	redraw();
+	if (on_change)
+		on_change();
+}
+
+void Tabs::draw(const Rect &)
+{
+	fill(r.x, r.y, r.x1(), r.y1(), NUG_WHITE);
+	int fy = r.y + TAB_H - 1;		// (the page's frame's top)
+	frame(r.x, fy, r.x1(), r.y1());
+	for (int i = 0; i < (int)names.size(); i++) {
+		int x0 = tab_x(i), x1 = x0 + text_w(names[i], true) + 16;
+		bool on = i == value;
+		int y0 = on ? r.y : r.y + 3;
+		// (a tab: its top's corners cut, as the desktop's buttons are)
+		fill(x0 + 2, y0, x1 - 2, y0 + 1, NUG_BLACK);
+		fill(x0 + 1, y0 + 1, x0 + 2, y0 + 2, NUG_BLACK);
+		fill(x1 - 2, y0 + 1, x1 - 1, y0 + 2, NUG_BLACK);
+		fill(x0, y0 + 2, x0 + 1, fy + 1, NUG_BLACK);
+		fill(x1 - 1, y0 + 2, x1, fy + 1, NUG_BLACK);
+		if (on)		// (the picked one open into its page: no line under it)
+			fill(x0 + 1, fy, x1 - 1, fy + 1, NUG_WHITE);
+		text_in(Rect(x0 + 1, y0 + 1, x1 - x0 - 2, fy - y0 - 1), names[i], 0, NUG_TEXT_BLACK, on);
+	}
+}
+
+bool Tabs::down(int x, int y, int)
+{
+	if (y >= r.y + TAB_H)
+		return false;
+	for (int i = 0; i < (int)names.size(); i++)
+		if (x >= tab_x(i) && x < tab_x(i) + text_w(names[i], true) + 16)
+			set(i);
+	return true;
+}
+
+// ---- Splitter ----
+
+Splitter::Splitter(Window *w, int x, int y, int ww, int hh)
+	: Widget(w, x, y, ww, hh), lo(0), hi(10000), grab(0), at(-1) {}
+
+void Splitter::draw(const Rect &)
+{
+	fill(r.x, r.y, r.x1(), r.y1(), NUG_WHITE);
+	// (a grip in its middle: three dots)
+	if (r.w > r.h) {
+		int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+		for (int k = -1; k <= 1; k++)
+			fill(cx + 4 * k - 1, cy - 1, cx + 4 * k + 1, cy + 1, NUG_BLACK);
+	} else {
+		int cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+		for (int k = -1; k <= 1; k++)
+			fill(cx - 1, cy + 4 * k - 1, cx + 1, cy + 4 * k + 1, NUG_BLACK);
+	}
+}
+
+// the line where it'd go (its top or left at p), inverted -- again: off
+void Splitter::line(int p)
+{
+	nug_clip_off();
+	if (r.w > r.h)
+		nug_fill(win->id, r.x, p + r.h / 2 - 1, r.x1(), p + r.h / 2 + 1, NUG_INVERT);
+	else
+		nug_fill(win->id, p + r.w / 2 - 1, r.y, p + r.w / 2 + 1, r.y1(), NUG_INVERT);
+}
+
+bool Splitter::down(int x, int y, int)
+{
+	bool ud = r.w > r.h;
+	grab = ud ? y - r.y : x - r.x;
+	at = ud ? r.y : r.x;
+	win->paint();			// (what's pending drawn first: under the line)
+	line(at);
+	return true;
+}
+
+void Splitter::drag(int x, int y)
+{
+	if (at < 0)
+		return;
+	int p = clamp((r.w > r.h ? y : x) - grab);
+	if (p == at)
+		return;
+	line(at);
+	at = p;
+	line(at);
+}
+
+void Splitter::up(int, int)
+{
+	if (at < 0)
+		return;
+	int p = at;
+	line(at);
+	at = -1;
+	if (p != (r.w > r.h ? r.y : r.x) && on_moved)
+		on_moved(p);
 }
 
 // ---- List ----
@@ -913,21 +1172,33 @@ void List::draw_row(int i, const Rect &)
 	fill(rr.x, rr.y, rr.x1(), rr.y1(), on ? NUG_BLACK : NUG_WHITE);
 	if (i >= n())
 		return;
-	int x = rr.x + 4, avail = rr.w - 6;
+	int x = rr.x + 4, line = 0, lh = font_h() + 1, lines = 1;
+	for (size_t c = 0; c < cols.size(); c++)
+		if (cols[c].line + 1 > lines)
+			lines = cols[c].line + 1;
+	if (lines > 1)		// (two lines: their room shared, the gap above and below)
+		lh = rr.h / lines;
 	bool b = bold && bold(i);
 	for (size_t c = 0; c < cols.size() || (cols.empty() && c == 0); c++) {
+		int cl = cols.empty() ? 0 : cols[c].line;
+		if (cl != line) {	// (the next line: from the left again)
+			line = cl;
+			x = rr.x + 4;
+		}
 		int cw = cols.empty() || !cols[c].w ? rr.x1() - 3 - x : cols[c].w;
 		if (cw > rr.x1() - 3 - x)
 			cw = rr.x1() - 3 - x;
 		if (cw <= 0)
-			break;
+			continue;
 		string s = cell ? cell(i, c) : "";
 		if (!s.empty())
-			text_in(Rect(x, rr.y, cw - 4, rr.h), s, cols.empty() ? -1 : cols[c].align,
-				on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK, b);
+			text_in(Rect(x, rr.y + line * lh, cw - 4, lines > 1 ? lh : rr.h), s,
+				cols.empty() ? -1 : cols[c].align, on ? NUG_TEXT_WHITE : NUG_TEXT_BLACK,
+				b && (lines == 1 || line == 0));
 		x += cw;
-		(void)avail;
 	}
+	if (lines > 1 && !on && i + 1 < n())	// (a hairline between rows of two lines)
+		fill(rr.x + 4, rr.y1() - 1, rr.x1() - 4, rr.y1(), NUG_GRAY);
 	if (i == cur && !on && has_focus() && multi)	// (the caret's row, framed)
 		fill(rr.x, rr.y1() - 1, rr.x1(), rr.y1(), NUG_GRAY);
 }
@@ -1030,7 +1301,8 @@ void List::focused(bool) { if (cur >= 0) changed_row(cur); }
 // ---- Window ----
 
 Window::Window(int ww, int hh, const string &t, int flags, int x, int y)
-	: w(ww), h(hh), focus(0), grab(0), overlay(0), def(0), cancel(0), modal(false), closed(false)
+	: w(ww), h(hh), focus(0), grab(0), overlay(0), def(0), cancel(0), modal(false), closed(false),
+	  moves((flags & NUG_MOVES) != 0)
 {
 	// (its close box only asks: on_close may keep it open)
 	id = x >= 0 ? nug_window_at(ww, hh, flags | NUG_ASK_CLOSE, to_chicago(t).c_str(), x, y)
@@ -1125,7 +1397,27 @@ void Window::paint()
 			}
 		}
 	}
+	pointers();
 	nug_show();
+}
+
+// the pointer's shape over each widget that has one of its own (a divider's
+// arrows), to the desktop -- only when they've changed
+void Window::pointers()
+{
+	vector<short> a;
+	for (size_t i = 0; i < widgets.size(); i++) {
+		Widget *x = widgets[i];
+		int k = x->shown && x->enabled ? x->pointer() : NUG_PTR_ARROW;
+		if (k == NUG_PTR_ARROW)
+			continue;
+		short v[5] = { (short)x->r.x, (short)x->r.y, (short)x->r.x1(), (short)x->r.y1(), (short)k };
+		a.insert(a.end(), v, v + 5);
+	}
+	if (a == ptr_sent)
+		return;
+	ptr_sent = a;
+	nug_pointer_areas(id, a.data(), a.size() / 5);
 }
 
 void Window::set_focus(Widget *x)
@@ -1263,6 +1555,10 @@ void Window::handle(const struct nug_event &e)
 	case NUG_DRAG:
 		if (grab)
 			grab->drag(e.x, e.y);
+		break;
+	case NUG_MOVE:
+		if (Popup *p = dynamic_cast<Popup *>(overlay))
+			p->hover(e.x, e.y);
 		break;
 	case NUG_UP:
 		if (grab) {
@@ -1594,7 +1890,8 @@ vector<string> wrap_text(const string &msg, int tw)
 	return lines;
 }
 
-static int ask_box(const string &msg, const string &b0, const string &b1, string *value)
+static int ask_box(const string &msg, const string &b0, const string &b1, string *value,
+		   const string &b2 = "")
 {
 	int W = 340, tw = W - 32;
 	vector<string> lines = wrap_text(msg, tw);
@@ -1615,10 +1912,14 @@ static int ask_box(const string &msg, const string &b0, const string &b1, string
 	if (!b0.empty()) {
 		int bw0 = Button::width_for(b0);
 		Button *c0 = new Button(w, d->r.x - 4 - 12 - bw0, H - 14 - 24, bw0, 20, b0);
-		c0->on_click = [&result] { result = 2; };
+		c0->on_click = [&result] { result = 0; };
 		w->cancel = c0;
 	} else
 		w->cancel = d;
+	if (!b2.empty()) {		// (the third: at the left, "Don't Save")
+		Button *c2 = new Button(w, 16, H - 14 - 24, Button::width_for(b2), 20, b2);
+		c2->on_click = [&result] { result = 2; };
+	}
 	w->on_close = [&result] { result = 0; return true; };
 	w->modal = true;
 	if (f) {
@@ -1636,7 +1937,124 @@ static int ask_box(const string &msg, const string &b0, const string &b1, string
 	return result;
 }
 
+// ---- choose_file ----
+
+bool choose_file(const string &prompt, string &path, const string &ok)
+{
+	struct Ent { string name; bool dir; long long size; };
+	vector<Ent> ents;
+	vector<string> up;		// (the pop-up's: the folder, then those it's in)
+	struct stat st;
+	string dir = path;
+	if (dir.empty() || stat(dir.c_str(), &st) != 0)
+		dir = stat("/hd", &st) == 0 ? "/hd" : "/";
+	else if (!S_ISDIR(st.st_mode)) {
+		dir = dir.substr(0, dir.rfind('/'));
+		if (dir.empty())
+			dir = "/";
+	}
+	int W = 380, H = 270;
+	Window *w = new Window(W, H, "");
+	w->modal = true;
+	new Label(w, 14, 10, W - 28, 16, prompt);
+	Popup *where = new Popup(w, 14, 30, W - 28, 20);
+	List *l = new List(w, 14, 56, W - 28, H - 56 - 46);
+	l->cols = { { W - 28 - 16 - 8 - 80, -1 }, { 76, 1 } };
+	l->count = [&ents] { return (int)ents.size(); };
+	l->cell = [&ents](int r, int c) -> string {
+		const Ent &e = ents[r];
+		if (c == 0)
+			return e.name;
+		if (e.dir)
+			return "folder";
+		char b[32];
+		if (e.size < 1024)
+			snprintf(b, sizeof b, "%lld bytes", e.size);
+		else if (e.size < 1048576)
+			snprintf(b, sizeof b, "%lld KB", (e.size + 512) / 1024);
+		else
+			snprintf(b, sizeof b, "%.1f MB", e.size / 1048576.0);
+		return b;
+	};
+	l->bold = [&ents](int r) { return ents[r].dir; };
+	int bw = Button::width_for(ok);
+	Button *open = new Button(w, W - 14 - bw - 4, H - 14 - 22, bw, 20, ok, true);
+	Button *cancel = new Button(w, open->r.x - 16 - 66, H - 14 - 22, 66, 20, "Cancel");
+	w->cancel = cancel;
+	int result = -1;
+	std::function<void(const string &)> load = [&](const string &d) {
+		dir = d;
+		ents.clear();
+		if (DIR *dp = opendir(d.c_str())) {
+			while (struct dirent *de = readdir(dp)) {
+				if (de->d_name[0] == '.')
+					continue;
+				string full = (d == "/" ? "" : d) + "/" + de->d_name;
+				struct stat s2;
+				if (stat(full.c_str(), &s2) != 0)
+					continue;
+				ents.push_back(Ent{ de->d_name, S_ISDIR(s2.st_mode) != 0, (long long)s2.st_size });
+			}
+			closedir(dp);
+		}
+		std::sort(ents.begin(), ents.end(), [](const Ent &a, const Ent &b) {
+			if (a.dir != b.dir)
+				return a.dir;
+			return strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+		});
+		up.clear();
+		vector<string> names;
+		for (string p = d;;) {
+			up.push_back(p);
+			string n = p == "/" ? "/" : p == "/hd" ? "Nugget HD" : p.substr(p.rfind('/') + 1);
+			names.push_back(n);
+			if (p == "/")
+				break;
+			p = p.substr(0, p.rfind('/'));
+			if (p.empty())
+				p = "/";
+		}
+		where->set_items(names, 0);
+		l->sel.clear();
+		l->cur = -1;
+		l->top = 0;
+		l->changed();
+		if (!ents.empty())
+			l->select(0);
+	};
+	auto pick = [&](int r) {
+		if (r < 0 || r >= (int)ents.size())
+			return;
+		string full = (dir == "/" ? "" : dir) + "/" + ents[r].name;
+		if (ents[r].dir)
+			load(full);
+		else {
+			path = full;
+			result = 1;
+		}
+	};
+	where->on_change = [&] {
+		int v = where->value;
+		if (v > 0 && v < (int)up.size())
+			load(up[v]);
+	};
+	l->on_open = pick;
+	open->on_click = [&] { pick(l->cur); };
+	cancel->on_click = [&] { result = 0; };
+	w->on_close = [&] { result = 0; return true; };
+	load(dir);
+	w->set_focus(l);
+	App::get().run_until([&] { return result >= 0 || w->closed; });
+	w->close();
+	delete w;
+	return result == 1;
+}
+
 void alert(const string &msg) { ask_box(msg, "", "OK", 0); }
+int choose(const string &msg, const string &other, const string &cancel, const string &ok)
+{
+	return ask_box(msg, cancel, ok, 0, other);
+}
 bool ask(const string &msg, const string &cancel, const string &ok) { return ask_box(msg, cancel, ok, 0) == 1; }
 bool input(const string &prompt, string &value, const string &ok)
 {

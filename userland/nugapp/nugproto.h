@@ -74,6 +74,9 @@ enum {
 			 * terms: its top left), kept on the screen -- an app's
 			 * windows laid out (VisualLua's form and its tools);
 			 * sent before its NP_OPEN, it opens there */
+	NP_MOVES,	/* on: NE_MOVE as the pointer moves (NPF_MOVES), from
+			 * now -- or not (a pop-up's list open: its choices lit
+			 * as the pointer goes over them) */
 };
 
 /*
@@ -142,5 +145,8 @@ enum {
 #define NPF_MOVES	32	/* NE_MOVE as the pointer moves, the button up,
 				 * while it's in front */
 #define NPF_NOPTR	64	/* leased, no pointer over it at all */
+#define NPF_ZOOMED	128	/* (with NPF_GROW) opened maximized: as big as the
+				 * screen under the menu bar (Restore Size: as
+				 * asked, centered) */
 
 #endif
