@@ -2790,7 +2790,7 @@ static int drag_hl(void);
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
        A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FORCEQUIT };
-static const char *force_quit_name(void);	/* (the app in front's, or NULL) */
+static int force_quit_any(void);	/* (anything to stop) */
 static void force_quit(void);
 
 /* apps of their own (the SDK's, in /apps) */
@@ -3112,7 +3112,7 @@ static void build_menu_desk(int which)
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
-		add_mitem("Force Quit...", A_FORCEQUIT, 0, force_quit_name() != NULL);
+		add_mitem("Force Quit...", A_FORCEQUIT, 0, force_quit_any());
 		add_mitem("", A_NONE, 0, 0);
 #ifdef FINDER
 		add_mitem("Empty Trash...", A_EMPTY, 0, trash_full());
@@ -21614,58 +21614,291 @@ static int app_launch(const char *path, const char *run)
 }
 
 /*
- * Force Quit (the triangle menu's): the app whose window's in front --
- * one busy, its window not answering, its close box unheard (Dillo, a
- * handshake's arithmetic: seconds at a time) -- killed, once asked. Its
- * windows go as when any app ends (its pipe closed). Not one that never
- * opened a window: there's none in front to pick it by.
+ * Force Quit (the triangle menu's): a window listing what's running that can
+ * be stopped -- the apps (one busy, its window not answering, its close box
+ * unheard: Dillo, a handshake's arithmetic, seconds at a time; one that never
+ * opened a window), and the programs running in the terminals (htop, vim, a
+ * shell's command stuck: what's in front in its pty, not the shell itself).
+ * One picked, Force Quit: killed. An app's windows go as when any app ends
+ * (its pipe closed); a terminal's program stopped leaves its shell, or the
+ * window's closed with it (a launcher's: the program was all it ran). The
+ * list kept up to date while it's open: what ends goes from it.
  */
-static struct appc *force_quit_app(void)
+#define FQ_MAX	12
+#define FQ_LX	16
+#define FQ_LY	30
+#define FQ_LH	(font_h + 2)
+#define FQ_ROWS	7
+
+struct fq_ent {
+	pid_t pid;			/* an app's; a terminal's: its foreground group */
+	int term;			/* (a terminal's program: its group killed) */
+	char name[48];
+};
+
+struct fqw {
+	struct fq_ent e[FQ_MAX];
+	int n, sel, held;
+	long long at;			/* (the list read again: when) */
+};
+
+static struct win *fq_win;
+
+/* what's in front in a terminal's pty: its name, or 0 (the shell, waiting) */
+static pid_t term_front(struct term *t, char *name, int size)
 {
-	int i;
+	char p[32], b[32];
+	pid_t pg = tcgetpgrp(t->fd);
+	int fd, n;
 
-	for (i = nwins - 1; i >= 0; i--)
-		if (wins[i]->ops == &aw_ops) {
-			struct appc *c = ((struct awin *)wins[i]->data)->c;
+	if (pg <= 0)
+		return 0;
+	snprintf(p, sizeof(p), "/proc/%d/comm", (int)pg);
+	if ((fd = open(p, O_RDONLY)) < 0)
+		return 0;
+	n = read(fd, b, sizeof(b) - 1);
+	close(fd);
+	if (n <= 0)
+		return 0;
+	b[n] = 0;
+	if (b[n - 1] == '\n')
+		b[n - 1] = 0;
+	if (!strcmp(b, "sh") || !strcmp(b, "ash") || !strcmp(b, "bash") || !strcmp(b, "dash") ||
+	    !strcmp(b, "login") || !strcmp(b, "busybox"))
+		return 0;
+	snprintf(name, size, "%s", b);
+	return pg;
+}
 
-			return c && c->pid > 0 ? c : NULL;
+static int fq_read(struct fq_ent *e)
+{
+	int i, n = 0;
+
+	memset(e, 0, FQ_MAX * sizeof(*e));	/* (compared whole: a second's read, the same,
+						 * not drawn again) */
+	for (i = 0; i < NAPPC && n < FQ_MAX; i++)
+		if (appcs[i].pid > 0 && !appcs[i].forced) {
+			e[n].pid = appcs[i].pid;
+			e[n].term = 0;
+			snprintf(e[n].name, sizeof(e[n].name), "%s", appcs[i].name);
+			n++;
 		}
-	return NULL;
+	for (i = 0; i < nwins && n < FQ_MAX; i++)
+		if (wins[i]->ops == &term_ops) {
+			char nm[24];
+			pid_t pg = term_front(wins[i]->data, nm, sizeof(nm));
+
+			if (pg > 0) {
+				e[n].pid = pg;
+				e[n].term = 1;
+				/* (a launcher's window has its name: "htop (in htop)" not said) */
+				snprintf(e[n].name, sizeof(e[n].name), "%s (in %s)", nm,
+					 strncasecmp(nm, wins[i]->title, strlen(nm)) ? wins[i]->title : "NugTerm");
+				n++;
+			}
+		}
+	return n;
 }
 
-static const char *force_quit_name(void)
-{
-	struct appc *c = force_quit_app();
+static int fq_by(struct win *w) { return w->h - 32; }	/* the buttons' top */
 
-	return c ? c->name : NULL;
+static void fq_draw(struct win *w, struct rect r)
+{
+	struct fqw *q = w->data;
+	int i, lx = w->x + FQ_LX, ly = w->y + FQ_LY, lw = w->w - 2 * FQ_LX;
+
+	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	text(lx, w->y + 10, "Pick a program that isn't answering:", BLACK);
+	rect(lx, ly, lw, FQ_ROWS * FQ_LH + 2, BLACK);
+	if (!q->n)
+		text(lx + 6, ly + 1 + 1, "Nothing's running that can be stopped.", BLACK);
+	for (i = 0; i < q->n && i < FQ_ROWS; i++) {
+		int ry = ly + 1 + i * FQ_LH;
+
+		if (i == q->sel)
+			fill(lx + 1, ry, lx + lw - 1, ry + FQ_LH, BLACK);
+		text(lx + 6, ry + 1, q->e[i].name, i == q->sel ? WHITE : BLACK);
+	}
+	text(lx, w->y + fq_by(w) - font_h - 6, "Anything not saved in it is lost.", BLACK);
+	rbutton(w->x + w->w - 16 - 96, w->y + fq_by(w), 96, 20, "Force Quit", 1, q->held == 1,
+		q->sel >= 0 && q->sel < q->n);
+	rbutton(w->x + w->w - 16 - 96 - 14 - 76, w->y + fq_by(w), 76, 20, "Cancel", 0, q->held == 2, 1);
 }
 
-static pid_t force_quit_pid;
-
-static void force_quit_ok(int yes)
+/* the list read again: drawn again only if it's changed, the one picked
+ * kept picked (by its pid) */
+static void fq_refresh(struct win *w)
 {
+	struct fqw *q = w->data;
+	struct fq_ent e[FQ_MAX];
+	pid_t was = q->sel >= 0 && q->sel < q->n ? q->e[q->sel].pid : 0;
+	int i, n = fq_read(e), sel = -1;
+
+	q->at = now_ms();
+	for (i = 0; i < n; i++)
+		if (e[i].pid == was)
+			sel = i;
+	if (n == q->n && sel == q->sel && !memcmp(e, q->e, n * sizeof(e[0])))
+		return;
+	memcpy(q->e, e, sizeof(e));
+	q->n = n;
+	q->sel = sel >= 0 ? sel : n ? 0 : -1;
+	win_redraw(w);
+}
+
+static void fq_kill(struct win *w)
+{
+	struct fqw *q = w->data;
+	struct fq_ent *e;
 	int i;
 
-	if (yes && force_quit_pid > 0) {
+	if (q->sel < 0 || q->sel >= q->n)
+		return;
+	e = &q->e[q->sel];
+	if (e->term) {
+		if (kill(-e->pid, SIGKILL) < 0)
+			kill(e->pid, SIGKILL);
+	} else {
 		for (i = 0; i < NAPPC; i++)
-			if (appcs[i].pid == force_quit_pid)
+			if (appcs[i].pid == e->pid)
 				appcs[i].forced = 1;
-		kill(force_quit_pid, SIGKILL);
+		kill(e->pid, SIGKILL);
 	}
-	force_quit_pid = 0;
+	win_close(w);
+}
+
+static int fq_hit(struct win *w, int x, int y)
+{
+	if (y < fq_by(w) || y >= fq_by(w) + 20)
+		return 0;
+	if (x >= w->w - 16 - 96 && x < w->w - 16)
+		return 1;
+	if (x >= w->w - 16 - 96 - 14 - 76 && x < w->w - 16 - 96 - 14)
+		return 2;
+	return 0;
+}
+
+static void fq_click(struct win *w, int x, int y, int dbl)
+{
+	struct fqw *q = w->data;
+
+	if (x >= FQ_LX && x < w->w - FQ_LX && y > FQ_LY && y < FQ_LY + 1 + FQ_ROWS * FQ_LH) {
+		int i = (y - FQ_LY - 1) / FQ_LH;
+
+		if (i < q->n) {
+			if (i != q->sel) {
+				q->sel = i;
+				win_redraw(w);
+			}
+			if (dbl)
+				fq_kill(w);
+		}
+		return;
+	}
+	if ((q->held = fq_hit(w, x, y)) == 1 && q->sel < 0)
+		q->held = 0;
+	if (q->held)
+		win_redraw_r(w, R(0, fq_by(w) - 2, w->w, fq_by(w) + 22));
+}
+
+static void fq_up(struct win *w, int x, int y)
+{
+	struct fqw *q = w->data;
+	int h = q->held;
+
+	if (!h)
+		return;
+	q->held = 0;
+	if (fq_hit(w, x - w->x, y - w->y) == h) {
+		if (h == 1)
+			fq_kill(w);
+		else
+			win_close(w);
+		return;
+	}
+	win_redraw_r(w, R(0, fq_by(w) - 2, w->w, fq_by(w) + 22));
+}
+
+static void fq_key(struct win *w, const char *s, int n)
+{
+	struct fqw *q = w->data;
+	int ch = (u8)s[0], step = 0;
+
+	if (n >= 3 && s[0] == 033 && s[1] == '[' && (s[2] == 'A' || s[2] == 'B'))
+		step = s[2] == 'A' ? -1 : 1;
+	else if (n == 1 && (ch == 'w' || ch == 'W'))
+		step = -1;
+	else if (n == 1 && (ch == 's' || ch == 'S'))
+		step = 1;
+	else if (n == 1 && (ch == '\r' || ch == '\n'))
+		fq_kill(w);
+	else if (n == 1 && (ch == 033 || ch == '.'))
+		win_close(w);
+	if (step && q->n && q->sel + step >= 0 && q->sel + step < q->n) {
+		q->sel += step;
+		win_redraw(w);
+	}
+}
+
+static void fq_tick(struct win *w)
+{
+	struct fqw *q = w->data;
+
+	if (now_ms() - q->at >= 1000)
+		fq_refresh(w);
+}
+
+static void fq_close(struct win *w)
+{
+	fq_win = NULL;
+	plain_close(w);
+}
+
+static const struct win_ops fq_ops = { fq_draw, fq_key, fq_close, fq_click, fq_tick, NULL, fq_up };
+
+/* (the menu's item: enabled with anything to stop) */
+static int force_quit_any(void)
+{
+	struct fq_ent e[FQ_MAX];
+
+	return fq_read(e) > 0;
 }
 
 static void force_quit(void)
 {
-	struct appc *c = force_quit_app();
-	char m[96];
+	struct fqw *q;
+	struct win *w;
+	int i;
 
-	if (!c)
+	if (fq_win) {			/* (open already: to the front) */
+		win_raise(fq_win);
 		return;
-	force_quit_pid = c->pid;
-	m[0] = 0;
-	cat(m, sizeof(m), "Force \"", c->name, "\" to quit?\nAnything not saved in it is lost.", (char *)0);
-	alert(m, "Cancel", "Force Quit", force_quit_ok);
+	}
+	if (!(q = calloc(1, sizeof(*q))))
+		return;
+	q->n = fq_read(q->e);
+	q->sel = q->n ? 0 : -1;
+	/* (the app in front's picked first: what Force Quit was for, before) */
+	for (i = nwins - 1; i >= 0; i--)
+		if (wins[i]->ops == &aw_ops) {
+			struct appc *c = ((struct awin *)wins[i]->data)->c;
+			int k;
+
+			for (k = 0; c && k < q->n; k++)
+				if (!q->e[k].term && q->e[k].pid == c->pid)
+					q->sel = k;
+			break;
+		}
+	q->at = now_ms();
+	w = new_win(320, FQ_LY + FQ_ROWS * FQ_LH + 2 + 8 + font_h + 6 + 20 + 12, "Force Quit", &fq_ops);
+	if (!w) {
+		free(q);
+		return;
+	}
+	w->data = q;
+	fq_win = w;
+	center(w);
+	win_add(w);
 }
 
 /* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
