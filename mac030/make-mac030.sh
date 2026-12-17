@@ -16,12 +16,16 @@ set -e
 cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
+# (the C library: Debian's, from the snapshot nugpkg's packages come from --
+# pkg/make-pkgs.py, fetched once into pkg/build/cache)
+python3 "$M/../pkg/make-pkgs.py" --base "$M/out/base-glibc.tar"
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
   -v "$M/../dillo/build":/dillo:ro \
   -v "$M/../mail/build":/mail:ro \
   -v "$M/../ftp/build":/ftp:ro \
   -v "$M/../vlua":/vlua:ro \
+  -v "$M/../pkg/build":/pkg:ro \
   -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
   set -e
@@ -94,8 +98,16 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   # the apps and games (userland/nugapp: the Plus'"'"'s, built for the 68030 --
   # -DSE30: they draw on the screen as on the Plus), in /apps; glibc'"'"'s
   # libraries once
-  mkdir -p $R/lib && cp -a /usr/m68k-linux-gnu/lib/ld.so.1 /usr/m68k-linux-gnu/lib/libc.so.6 \
-    /usr/m68k-linux-gnu/lib/libm.so.6 /usr/m68k-linux-gnu/lib/libgcc_s.so.2 $R/lib/
+  # (Debian'"'"'s, the snapshot'"'"'s: in /usr/lib/m68k-linux-gnu, /lib'"'"'s names for
+  # it there -- the packages'"'"' compilers need it, and the apps built against
+  # the cross compiler'"'"'s older one run on it)
+  mkdir -p $R/lib && tar -xf /mac030/out/base-glibc.tar -C $R
+  for f in ld.so.1 libc.so.6 libm.so.6 libgcc_s.so.2; do ln -sf /usr/lib/m68k-linux-gnu/$f $R/lib/$f; done
+  [ -e $R/usr/lib/m68k-linux-gnu/ld.so.1 ] || { echo "no ld.so.1 in base-glibc.tar"; exit 1; }
+  # nugpkg: packages (pkg/make-nugpkg.sh); its sources: the project'"'"'s release
+  if [ -x /pkg/nugpkg ]; then cp /pkg/nugpkg $R/bin/nugpkg; else echo "NOT BUILT: nugpkg (pkg/make-nugpkg.sh)"; fi
+  if [ -x /pkg/Packages ]; then mkdir -p $R/apps && cp /pkg/Packages $R/apps/Packages; else echo "NOT BUILT: Packages (pkg/make-nugpkg.sh)"; fi
+  mkdir -p $R/etc/nugpkg && echo "https://github.com/ActionRetro/nugget-linux/releases/download/packages" > $R/etc/nugpkg/sources
   B=/mac030/build-app-030.sh N=/userland/nugapp A=$R/apps
   app() { "$B" "$@" 2>&1 | grep -E "error" || true; [ -f "$1" ] || echo "NOT BUILT: $1"; }
   app $A/Calculator $N/calculator.c
@@ -148,7 +160,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -v macplus-work:/home/build/wo
   H=$R/hd && mkdir -p $H/Applications $H/Games/ROMs
   for a in $A/*; do
     n=${a##*/}; [ -L "$a" ] && continue
-    case "$n" in Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble|VisualLua) d=Applications;; *) d=Games;; esac
+    case "$n" in Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble|VisualLua|Packages) d=Applications;; *) d=Games;; esac
     ln -sf "/apps/$n" "$H/$d/$n"
   done
   cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
@@ -231,5 +243,5 @@ MKE2FS=${MKE2FS:-/opt/homebrew/opt/e2fsprogs/sbin/mke2fs}
 # (Homebrew's mke2fs takes no tarball: unpacked here first -- its files the
 # Mac user's then, not root's: harmless on a single-user system)
 rm -rf out/root.ext2 out/rootfs && mkdir out/rootfs && tar -C out/rootfs -xpf out/rootfs.tar
-"$MKE2FS" -q -F -t ext2 -L nugget -E root_owner=0:0 -d out/rootfs out/root.ext2 ${ROOT_MB:-96}M
+"$MKE2FS" -q -F -t ext2 -L nugget -E root_owner=0:0 -d out/rootfs out/root.ext2 ${ROOT_MB:-1024}M
 $PY -I mkhda030.py out/nugget-mac030.dsk ../floppy/build/scsidrvr.bin out/root.ext2 out/HD00_512.hda

@@ -1,0 +1,347 @@
+// Packages: nugpkg's window (Apps > System) -- what there is to install,
+// installed or not; Install, Remove, Update List; a download's progress as
+// it goes. It runs /bin/nugpkg -m and reads what it says (its lists by
+// tabs, "@progress GOT TOTAL", "@status WORDS"): the command does the work,
+// this shows it. A native app (nugui), for the 68030 Macs.
+#include "nugui.h"
+#include <string>
+#include <vector>
+#include <functional>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/wait.h>
+
+using namespace nui;
+
+#define NUGPKG "/bin/nugpkg"
+
+static const char *ABOUT =
+	"Packages 1.0\n"
+	"Software to add to Nugget Linux, and to take\n"
+	"away again: the compilers (build-essential)\n"
+	"and more. nugpkg's window: the same packages\n"
+	"as the nugpkg command in a terminal.";
+
+static const char *HELP =
+	"Packages\n"
+	"Update List fetches what there is (from the Internet: the DaynaPORT, connected).\n"
+	"Pick a package to read about it; Install or Remove it. Installed ones are\n"
+	"marked. A download can take a while: its progress is shown at the bottom.\n"
+	"In a terminal, nugpkg does the same: nugpkg list, nugpkg install NAME.";
+
+struct Row {
+	string name, avail, inst, summary;
+	long isize, dsize;
+};
+static vector<Row> rows;
+static Window *win;
+static List *list;
+static TextView *desc;
+static Button *b_update, *b_act;
+static Label *status;
+
+// ---- nugpkg, run: its output read as it comes ----
+
+static pid_t job_pid;
+static int job_fd = -1;
+static string job_buf, job_out;
+static std::function<void(int, const string &)> job_done;
+
+static void busy_show()
+{
+	bool busy = job_pid != 0;
+	b_update->enable(!busy);
+	int r = list->cur;
+	b_act->enable(!busy && r >= 0 && r < (int)rows.size() && list->picked(r));
+}
+
+static string size_show(double kb)
+{
+	char b[32];
+	if (kb >= 1024)
+		snprintf(b, sizeof b, "%.1f MB", kb / 1024);
+	else
+		snprintf(b, sizeof b, "%.0f KB", kb);
+	return b;
+}
+
+static string job_label;
+static bool job_quiet;		// (the status line left as it is: a description's read, behind)
+
+static void job_line(const string &l)
+{
+	if (!l.compare(0, 10, "@progress ")) {
+		long long got = 0, total = 0;
+		sscanf(l.c_str() + 10, "%lld %lld", &got, &total);
+		string s = job_label + ": " + size_show(got / 1024.0);
+		if (total > 0)
+			s += " of " + size_show(total / 1024.0) + " (" + std::to_string((int)(got * 100 / total)) + "%)";
+		if (!job_quiet)
+			status->set(s);
+	} else if (!l.compare(0, 8, "@status ")) {
+		if (!job_quiet)
+			status->set(l.substr(8));
+	} else
+		job_out += l + "\n";
+}
+
+static void job_read()
+{
+	char b[1024];
+	ssize_t n;
+	while ((n = read(job_fd, b, sizeof b)) > 0) {
+		job_buf.append(b, n);
+		size_t e;
+		while ((e = job_buf.find('\n')) != string::npos) {
+			job_line(job_buf.substr(0, e));
+			job_buf.erase(0, e + 1);
+		}
+	}
+	if (n == 0) {			// (its end)
+		App::get().unwatch(job_fd);
+		close(job_fd);
+		job_fd = -1;
+		int st = 0;
+		waitpid(job_pid, &st, 0);
+		job_pid = 0;
+		if (!job_buf.empty())
+			job_line(job_buf);
+		job_buf.clear();
+		int rc = WIFEXITED(st) ? WEXITSTATUS(st) : 1;
+		string out = job_out;
+		job_out.clear();
+		busy_show();
+		// (what's next done from a timer, not here: it may start the next
+		// job -- a new watch, a new job_done -- while nugui's going through
+		// its watches and this job_done is running)
+		auto done = job_done;
+		job_done = nullptr;
+		if (done)
+			App::get().after(0, [done, rc, out] { done(rc, out); });
+		return;
+	}
+}
+
+static void job(const vector<string> &args, const string &label, std::function<void(int, const string &)> done,
+		bool quiet = false)
+{
+	if (job_pid)
+		return;
+	int p[2];
+	if (pipe(p) < 0)
+		return;
+	pid_t pid = fork();
+	if (pid < 0)
+		return;
+	if (pid == 0) {
+		dup2(p[1], 1);
+		dup2(p[1], 2);
+		close(p[0]);
+		close(p[1]);
+		close(3);	// (the desktop's: its own, not ours to share)
+		close(4);
+		vector<char *> a = { (char *)NUGPKG, (char *)"-m" };
+		for (const string &s : args)
+			a.push_back((char *)s.c_str());
+		a.push_back(NULL);
+		execv(NUGPKG, a.data());
+		_exit(127);
+	}
+	close(p[1]);
+	fcntl(p[0], F_SETFL, O_NONBLOCK);
+	job_pid = pid;
+	job_fd = p[0];
+	job_label = label;
+	job_done = done;
+	job_quiet = quiet;
+	if (!quiet)
+		status->set(label + "...");
+	App::get().watch(job_fd, job_read);
+	busy_show();
+}
+
+// the error's words: nugpkg's own "nugpkg: ..." lines
+static string why(const string &out)
+{
+	string w;
+	size_t i = 0;
+	while ((i = out.find("nugpkg: ", i)) != string::npos) {
+		size_t e = out.find('\n', i);
+		w += out.substr(i + 8, e == string::npos ? string::npos : e - i - 8) + "\n";
+		i = e == string::npos ? out.size() : e;
+	}
+	return w.empty() ? out : w;
+}
+
+// ---- the list ----
+
+static void describe();
+
+static void list_load(const std::function<void()> &then = nullptr)
+{
+	job({ "list" }, "Reading the list", [then](int rc, const string &out) {
+		string keep = list->cur >= 0 && list->cur < (int)rows.size() ? rows[list->cur].name : "";
+		rows.clear();
+		size_t i = 0;
+		while (i < out.size()) {
+			size_t e = out.find('\n', i);
+			string l = out.substr(i, e == string::npos ? string::npos : e - i);
+			i = e == string::npos ? out.size() : e + 1;
+			vector<string> f;
+			size_t a = 0;
+			while (true) {
+				size_t t = l.find('\t', a);
+				f.push_back(l.substr(a, t == string::npos ? string::npos : t - a));
+				if (t == string::npos)
+					break;
+				a = t + 1;
+			}
+			if (f.size() < 6)
+				continue;
+			rows.push_back({ f[0], f[1], f[2], f[5], atol(f[3].c_str()), atol(f[4].c_str()) });
+		}
+		list->sel.clear();
+		list->cur = -1;
+		list->changed();
+		for (size_t k = 0; k < rows.size(); k++)
+			if (rows[k].name == keep)
+				list->select(k);
+		status->set(rc ? "Couldn't read the list." :
+			    rows.empty() ? "No packages known yet: Update List fetches them." :
+			    std::to_string(rows.size()) + (rows.size() == 1 ? " package." : " packages."));
+		describe();
+		if (then)
+			then();
+	});
+}
+
+static void describe()
+{
+	int r = list->cur;
+	if (r < 0 || r >= (int)rows.size() || !list->picked(r)) {
+		desc->set_plain("Pick a package to read about it.");
+		b_act->t = "Install";
+		b_act->redraw();
+		busy_show();
+		return;
+	}
+	const Row &w = rows[r];
+	b_act->t = w.inst.empty() ? "Install" : "Remove";
+	b_act->redraw();
+	busy_show();
+	if (job_pid)
+		return;
+	string name = w.name;
+	job({ "info", name }, "Reading about " + name, [name](int, const string &out) {
+		int k = list->cur;
+		if (k < 0 || k >= (int)rows.size() || rows[k].name != name)
+			return;
+		vector<Para> ps;
+		size_t i = 0;
+		bool first = true;
+		while (i < out.size()) {
+			size_t e = out.find('\n', i);
+			string l = out.substr(i, e == string::npos ? string::npos : e - i);
+			i = e == string::npos ? out.size() : e + 1;
+			Para p;
+			p.spans.push_back(Span{ l, first ? S_BOLD : 0, "" });
+			ps.push_back(p);
+			first = false;
+		}
+		desc->set(ps);
+	}, true);
+}
+
+static void act()
+{
+	int r = list->cur;
+	if (r < 0 || r >= (int)rows.size() || job_pid)
+		return;
+	Row w = rows[r];
+	if (w.inst.empty()) {
+		if (!ask("Install " + w.name + "? It's a " + size_show(w.dsize / 1024.0) + " download, " +
+			 size_show(w.isize) + " installed.", "Cancel", "Install"))
+			return;
+		job({ "install", w.name }, "Getting " + w.name, [w](int rc, const string &out) {
+			if (rc)
+				alert("Couldn't install " + w.name + ".\n" + why(out));
+			list_load([w, rc] { if (!rc) status->set(w.name + " is installed."); });
+		});
+	} else {
+		if (!ask("Remove " + w.name + "?", "Cancel", "Remove"))
+			return;
+		job({ "remove", w.name }, "Removing " + w.name, [w](int rc, const string &out) {
+			if (rc)
+				alert("Couldn't remove " + w.name + ".\n" + why(out));
+			list_load([w, rc] { if (!rc) status->set(w.name + " is removed."); });
+		});
+	}
+}
+
+static void update()
+{
+	job({ "update" }, "Fetching the list", [](int rc, const string &out) {
+		if (rc)
+			alert("Couldn't fetch the list of packages.\n" + why(out) +
+			      "\n(Is the network connected?)");
+		list_load();
+	});
+}
+
+int main()
+{
+	signal(SIGPIPE, SIG_IGN);
+	App &app = App::get();
+	if (!app.init("Packages"))
+		return 1;
+	nug_about(ABOUT);
+	nug_help("Packages", HELP);
+	int W = 470, H = 250;
+	win = new Window(W, H, "Packages", NUG_GROW);
+	nug_min_size(win->id, 360, 200);
+	win->on_close = [] {
+		if (job_pid && !ask("Packages is still working. Quit anyway?", "Cancel", "Quit"))
+			return false;
+		exit(0);
+		return true;
+	};
+	b_update = new Button(win, 6, 6, Button::width_for("Update List"), 20, "Update List");
+	b_update->on_click = update;
+	list = new List(win, 0, 32, W, 100);
+	list->cols = { { 14, -1 }, { 170, -1 }, { 110, -1 }, { 0, 1 } };
+	list->count = [] { return (int)rows.size(); };
+	list->cell = [](int r, int c) -> string {
+		const Row &w = rows[r];
+		switch (c) {
+		case 0: return w.inst.empty() ? "" : "*";
+		case 1: return w.name;
+		case 2: return w.inst.empty() ? w.avail : w.inst;
+		default: return size_show(w.isize) + "  ";
+		}
+	};
+	list->bold = [](int r) { return !rows[r].inst.empty(); };
+	list->on_select = describe;
+	list->on_open = [](int) { act(); };
+	list->anchor = A_LEFT | A_RIGHT | A_TOP;
+	desc = new TextView(win, 0, 134, W, H - 134 - 28);
+	desc->anchor = A_ALL;
+	b_act = new Button(win, W - 6 - 80, H - 24, 80, 20, "Install", true);
+	b_act->on_click = act;
+	b_act->anchor = A_RIGHT | A_BOTTOM;
+	status = new Label(win, 6, H - 22, W - 100, 16, "");
+	status->anchor = A_LEFT | A_RIGHT | A_BOTTOM;
+	int m = app.menu("Packages");
+	app.item(m, "Update List", 'U', update);
+	app.item(m, "Install or Remove", 'I', act);
+	list->take_focus();
+	if (access(NUGPKG, X_OK) != 0)
+		status->set("No nugpkg here (" NUGPKG ").");
+	else
+		list_load();
+	app.run();
+	return 0;
+}

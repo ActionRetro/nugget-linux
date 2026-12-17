@@ -1,0 +1,27 @@
+#!/bin/sh
+# nugcc: an app for the desktop, built here (build-essential's) -- the
+# SDK (nugapp.h) and nugui (nugui.h, C++) linked in, the app's mark added.
+#   nugcc -o OUT SOURCE...   (.c; .cpp, .cxx or .cc: C++) and gcc's options
+# Put it in Nugget HD's Applications: the desktop lists it there.
+out=a.out
+cxx=
+args=
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-o) out=$2; shift 2; continue ;;
+	*.cpp|*.cxx|*.cc|*.C) cxx=1 ;;
+	esac
+	args="$args $1"
+	shift
+done
+if [ -z "$args" ]; then
+	echo "usage: nugcc -o APP SOURCE..." >&2
+	exit 2
+fi
+if [ -n "$cxx" ]; then
+	g++ -m68030 -Os -DSE30 -fno-exceptions -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lpthread -lm || exit 1
+else
+	gcc -m68030 -Os -DSE30 -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lm || exit 1
+fi
+strip "$out" && printf 'NUGAPP1\n' >> "$out"
+echo "$out: an app (in Nugget HD's Applications, the desktop lists it)"

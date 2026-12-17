@@ -1,0 +1,7 @@
+# lua: Lua's own interpreter, the language VisualLua's programs are in
+Package: lua
+Version: 5.4.9-1
+Description: Lua 5.4, the language, in a terminal (lua, and lua FILE.lua)
+ The interpreter by itself: scripts, or Lua typed in to try. The same Lua as
+ VisualLua's, without the windows. lua.org's (MIT license).
+Files: build/lua/lua:usr/bin/lua

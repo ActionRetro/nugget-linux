@@ -452,6 +452,21 @@ def visuallua():
     return ic
 
 
+def packages():
+    # Packages: a parcel, its flaps open, an arrow going down into it
+    ic = Icon()
+    ic.rect(4, 14, 27, 29)              # the box
+    ic.line(4, 14, 1, 9)                # its flaps
+    ic.line(27, 14, 30, 9)
+    ic.hline(4, 27, 14)
+    ic.fill(14, 1, 17, 11)              # the arrow's shaft
+    for i in range(5):                  # (its head)
+        ic.hline(11 + i, 20 - i, 11 + i)
+    ic.hline(9, 22, 21)                 # a label on its side
+    ic.hline(9, 18, 24)
+    return ic
+
+
 def nugmud():
     # NugMUD: a castle's tower -- battlements, a window, an arched door
     ic = Icon()
@@ -863,7 +878,7 @@ ICONS = [
     ("WALLPAPER", wallpaper), ("PAINT", paint), ("SOLITAIRE", solitaire), ("BRICKS", bricks), ("FACETS", facets), ("LISAQUEST", lisaquest), ("BUBBLES", bubbles),
     ("CHUCKAPUCK", chuckapuck), ("NUGIRC", nugirc), ("NUGMUD", nugmud),
     ("ACTIONGUY", actionguy), ("TIMEGUY", timeguy), ("MOOF", moof), ("BORROWCAR", borrowcar),
-    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail), ("NUGFTP", nugftp), ("VISUALLUA", visuallua),
+    ("DOOM", doom), ("GBEMU", gbemu), ("DILLO", dillo), ("NUGMAIL", nugmail), ("NUGFTP", nugftp), ("VISUALLUA", visuallua), ("PACKAGES", packages),
 ]
 
 
@@ -881,7 +896,7 @@ NAMES = [
     ("chuck-a-puck", "CHUCKAPUCK"), ("nugirc", "NUGIRC"), ("nugmud", "NUGMUD"),
     ("super action guy", "ACTIONGUY"), ("time guy 3d", "TIMEGUY"), ("legend of moof", "MOOF"),
     ("great borrow car 6", "BORROWCAR"), ("doom", "DOOM"),
-    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"), ("nugftp", "NUGFTP"), ("visuallua", "VISUALLUA"),
+    ("gb emu", "GBEMU"), ("dillo", "DILLO"), ("nugmail", "NUGMAIL"), ("nugftp", "NUGFTP"), ("visuallua", "VISUALLUA"), ("packages", "PACKAGES"),
 ]
 
 
