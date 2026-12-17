@@ -35,3 +35,18 @@ CONFIG_UNXZ=y
 CONFIG_XZCAT=y
 CONFIG_BUNZIP2=y
 CONFIG_BZCAT=y
+# (the shell's line editing, which the Plus goes without: a command's
+# history -- the up and down arrows, or Control-P and Control-N -- kept in
+# ~/.hush_history after each one; the left and right arrows and the rest of
+# its keys to edit the line; Tab to finish a name. Job control with it:
+# hush keeps its history only with that -- and Control-Z, fg, bg, each
+# command its own process group, what Force Quit sees in a terminal)
+CONFIG_FEATURE_EDITING=y
+CONFIG_FEATURE_EDITING_MAX_LEN=1024
+CONFIG_FEATURE_EDITING_HISTORY=500
+CONFIG_FEATURE_EDITING_SAVEHISTORY=y
+CONFIG_FEATURE_EDITING_FANCY_PROMPT=y
+CONFIG_FEATURE_EDITING_WINCH=y
+CONFIG_FEATURE_TAB_COMPLETION=y
+CONFIG_HUSH_SAVEHISTORY=y
+CONFIG_HUSH_JOB=y

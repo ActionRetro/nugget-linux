@@ -11,7 +11,7 @@ The user's Macintosh TV: a 32 MHz 68030 (with an MMU, no FPU), 8 MB, Cuda ADB, a
     mac030/make-mac030.sh          # -> mac030/out/HD00_512.hda (BB=1: BusyBox again)
     MACHINE=macse30 RAM=16M DISK=mac030/out/HD00_512.hda SECS=90 SHOTS=30,90 mac030/run-mame.sh
 
-- **BusyBox:** the Plus's applet set (`userland/busybox-nommu-base.config`) plus `mac030/busybox.frag` (glibc, static, `-m68030`, its own init). 1.15 MB.
+- **BusyBox:** the Plus's applet set (`userland/busybox-nommu-base.config`) plus `mac030/busybox.frag` (glibc, static, `-m68030`, its own init; the shell's line editing, history saved to `~/.hush_history`, Tab completion, and job control, which hush's saved history needs). 1.2 MB.
 - **Kernel:** `src/linux/arch/m68k/configs/mac030_defconfig`: 68030 only, FPU emulation, Cuda ADB, `macfb`, the SCC, a gzipped initramfs. No block devices or networking yet.
 - **Boot:** `boot/bb.S` (the boot blocks), `boot/start.S` and `boot/stage2.c` (stage 2), `boot/layout.h` (where things go).
 - **Disk:** `mkdisk.py` (an HFS volume with one file, "Linux": stage 2 then the kernel), then `floppy/mkhda.py` (the partition map and the Plus's SCSI driver, `floppy/build/scsidrvr.bin`).

@@ -37,7 +37,7 @@
  *   move X Y      the pointer to X, Y
  *   down / up     the button
  *   dbl           a double click
- *   key TEXT      typed (\n, \r, \e, \\ as in C; \cX Control-X)
+ *   key TEXT      typed (\n, \r, \t, \e, \\ as in C; \cX Control-X)
  *   wait MS       before the next line
  */
 #include <errno.h>
@@ -23550,7 +23550,8 @@ static void script_step(void)
 					if (*p == 'c' && p[1])	/* \cX: Control-X (Command-X) */
 						out[n++] = *++p & 0x1f;
 					else
-						out[n++] = *p == 'n' ? '\n' : *p == 'r' ? '\r' : *p == 'e' ? 033 : *p;
+						out[n++] = *p == 'n' ? '\n' : *p == 'r' ? '\r' : *p == 't' ? '\t' :
+						   *p == 'e' ? 033 : *p;
 				} else
 					out[n++] = *p;
 			}

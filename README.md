@@ -130,6 +130,13 @@ Plus's speaker), an underline cursor, and whether typing scrolls back to
 the bottom. File > Save Text As saves everything it's kept. The single
 shell floppy's NugTerm has the scrollback but no menu bar.
 
+On the 68030 Macs the shell in NugTerm keeps a history: Up and Down (or
+Control-P and Control-N) bring back the commands typed before, saved in
+`~/.hush_history` after each one, so they're there in the next window and
+after a restart. Left and Right edit the line, Tab finishes a file or
+command name, and Control-Z, `fg` and `bg` work. The Plus's shell goes
+without, to save its memory.
+
 FrogSurf is a web browser that uses FrogFind. Its source isn't in this
 repository, so a build from this source leaves it out.
 
