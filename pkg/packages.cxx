@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -93,10 +94,12 @@ static void bar_show(bool on)
 {
 	if (bar->shown == on)
 		return;
-	Rect r = status->r;
+	Rect r = status->r, was = status->r;
 	r.w = on ? bar->r.x - 8 - r.x : win->w - 100;	// (as it's made: W - 100)
 	status->r = r;
-	status->redraw();
+	// (all it covered, drawn again: narrowed, its words past the new edge stayed,
+	// a "1" left beside the bar)
+	win->dirty(Rect(was.x, was.y, std::max(was.w, r.w), was.h));
 	bar->set(0);
 	bar->show(on);
 }
@@ -122,6 +125,15 @@ static void job_line(const string &l)
 		checked = true;
 		if (bar->shown && total > 0)
 			bar->set(0.5 * done / total);
+	} else if (!l.compare(0, 9, "@unpackb ")) {	// (the package unpacked, by its bytes)
+		long long done = 0, total = 0;
+		sscanf(l.c_str() + 9, "%lld %lld", &done, &total);
+		string name = job_label.substr(job_label.find(' ') + 1);
+		double f = total > 0 ? (double)done / total : 0;
+		if (!job_quiet)
+			status->set("Installing " + name + ": " + std::to_string((int)(f * 100)) + "%");
+		if (bar->shown)
+			bar->set(checked ? 0.5 + 0.5 * f : f);
 	} else if (!l.compare(0, 8, "@unpack ")) {	// (the files unpacked: its second)
 		long k = 0, total = 0;
 		sscanf(l.c_str() + 8, "%ld %ld", &k, &total);
@@ -238,24 +250,33 @@ static void describe();
 
 // the list, read (the sources' lists nugpkg update fetched, and what's
 // installed) -- then, after
+// (what's known, read once a list -- a click on a package reads nothing: each
+// read the sources' lists and its manifest again, a moment at 16 MHz)
+static std::map<string, Pkg> avail_by, inst_by;
+
 static void list_load(const std::function<void()> &then = nullptr)
 {
 	string keep = list->cur >= 0 && list->cur < (int)rows.size() ? rows[list->cur].name : "";
 	rows.clear();
-	std::map<string, Pkg> seen;
+	avail_by.clear();
+	inst_by.clear();
 	for (const Pkg &p : available())
-		seen[p.get("Package")] = p;
-	for (const string &n : installed_names())
-		if (!seen.count(n)) {
-			Pkg p;
-			installed(n, &p);
-			seen[n] = p;
-		}
+		if (!avail_by.count(p.get("Package")))	// (the first source's, as nugpkg takes it)
+			avail_by[p.get("Package")] = p;
+	for (const string &n : installed_names()) {
+		Pkg p;
+		if (installed(n, &p))
+			inst_by[n] = p;
+	}
+	std::map<string, Pkg> seen = avail_by;
+	for (auto &kv : inst_by)
+		if (!seen.count(kv.first))
+			seen[kv.first] = kv.second;
 	for (auto &kv : seen) {
 		const Pkg &p = kv.second;
 		string d = p.get("Description");
-		Pkg ip;
-		bool in = installed(kv.first, &ip);
+		bool in = inst_by.count(kv.first);
+		const Pkg &ip = in ? inst_by[kv.first] : p;
 		rows.push_back({ kv.first, p.get("Version"), in ? ip.get("Version") : "", d.substr(0, d.find('\n')),
 				 atol(p.get("Installed-Size").c_str()), atol(p.get("Size").c_str()) });
 	}
@@ -288,13 +309,9 @@ static void describe()
 	busy_show();
 	// (as nugpkg info says it: its name and version, the sizes, what it
 	// needs, then its description)
-	const Pkg *p = NULL;
-	vector<Pkg> av = available();
-	for (const Pkg &q : av)
-		if (q.get("Package") == w.name)
-			p = &q;
-	Pkg ip;
-	bool in = installed(w.name, &ip);
+	const Pkg *p = avail_by.count(w.name) ? &avail_by[w.name] : NULL;
+	bool in = inst_by.count(w.name);
+	Pkg ip = in ? inst_by[w.name] : Pkg();
 	const Pkg &q = p ? *p : ip;
 	vector<string> ls;
 	ls.push_back(w.name + " " + q.get("Version") + (in ? " (installed: " + ip.get("Version") + ")" : ""));

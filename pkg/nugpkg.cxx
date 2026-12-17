@@ -101,7 +101,7 @@ static void on_cancel(int) { cancelled = 1; }
 // (gunzip: the feed gunzipped here, by zlib -- twice BusyBox's gunzip on a
 // 68030 -- and the command given it plain; check: "@check" said as it goes)
 static int run(const vector<string> &argv, string *out, std::function<void(long)> lines_so_far = nullptr,
-	       const string *feed = nullptr, bool gunzip = false, bool check = true)
+	       const string *feed = nullptr, bool gunzip = false, const char *tag = "@check")
 {
 	int pfd[2], ifd[2] = { -1, -1 };
 	pid_t feeder = -1;
@@ -117,6 +117,8 @@ static int run(const vector<string> &argv, string *out, std::function<void(long)
 				close(pfd[0]), close(pfd[1]);
 			signal(SIGPIPE, SIG_IGN);
 			signal(SIGTERM, SIG_DFL);	// (Cancel's, through nugpkg: stopped)
+			if (tag && machine)		// (at once: something moving from the start)
+				fprintf(stderr, "%s 0 1\n", tag);
 			FILE *f = gunzip ? NULL : fopen(feed->c_str(), "rb");
 			gzFile g = gunzip ? gzopen(feed->c_str(), "rb") : NULL;
 			struct stat st;
@@ -129,9 +131,9 @@ static int run(const vector<string> &argv, string *out, std::function<void(long)
 				if (write(ifd[1], b, n) != (ssize_t)n)
 					break;
 				done = g ? gzoffset(g) : done + n;	// (the package's bytes read so far)
-				if (check && machine && total > 0 && done * 50 / total != shown) {
-					shown = done * 50 / total;
-					fprintf(stderr, "@check %lld %lld\n", done, total);
+				if (tag && machine && total > 0 && done * 100 / total != shown) {
+					shown = done * 100 / total;
+					fprintf(stderr, "%s %lld %lld\n", tag, done, total);
 				}
 			}
 			_exit(0);
@@ -669,6 +671,8 @@ static int install_file(const string &file, const string &want_name)
 	// (another package's files -- a library they both have, Debian's same
 	// one, all from the same snapshot -- shared: kept as long as either is
 	// installed; not this package's to put aside)
+	if (machine)
+		fprintf(stderr, "@status Checking what's installed already...\n");
 	std::map<string, string> own = owners_of(name);
 	// (what's there already, not a package's: kept, put back at its removal)
 	string kept = string(KEPT) + "/" + name, replaced;
@@ -686,19 +690,10 @@ static int install_file(const string &file, const string &want_name)
 		fprintf(stderr, "@status Installing %s (%zu files)...\n", name.c_str(), paths.size());
 	else if (progress)
 		fprintf(stderr, "Installing %s (%zu files)...\n", name.c_str(), paths.size());
-	// (its files as they're unpacked: "@unpack DONE TOTAL", each 2% or so)
-	string vout;
-	long total = (long)(paths.size() + dirs.size()), shown = -1;	// (tar -v names folders too)
-	auto unpacked = [&](long k) {
-		if (!machine || total <= 0)
-			return;
-		long pct = k * 50 / total;
-		if (pct != shown) {
-			shown = pct;
-			fprintf(stderr, "@unpack %ld %ld\n", k < total ? k : total, total);
-		}
-	};
-	if (run({ "tar", "-xvf", "-", "-C", "/" }, &vout, unpacked, &file, true, false) != 0 || cancelled) {
+	// (its progress: the package's own bytes as they're gunzipped and fed to
+	// tar -- "@unpackb DONE TOTAL", from its first block: tar's names (-v)
+	// came through the pipe in 4 KB lumps, git's first after a third of it)
+	if (run({ "tar", "-xf", "-", "-C", "/" }, NULL, nullptr, &file, true, "@unpackb") != 0 || cancelled) {
 		// (back as it was: what's unpacked gone, what was kept put back)
 		for (const string &p : paths)
 			unlink(("/" + p).c_str());
