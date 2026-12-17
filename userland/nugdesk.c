@@ -1749,14 +1749,31 @@ static const u16 lr_mask[16] = {
 	0x0000, 0x07c0, 0x07c0, 0x07c0, 0x3ff8, 0x7ffc, 0xfffe, 0xfffe,
 	0xfffe, 0xfffe, 0x7ffc, 0x3ff8, 0x07c0, 0x07c0, 0x07c0, 0x0000,
 };
+#if !defined(MACPLUS) || defined(SE30)
+/* up and down: an app's divider between panes dragged (NugMail's) */
+static const u16 ud_ink[16] = {
+	0x0000, 0x0180, 0x03c0, 0x07e0, 0x0180, 0x0180, 0x3ffc, 0x0000,
+	0x3ffc, 0x0180, 0x0180, 0x07e0, 0x03c0, 0x0180, 0x0000, 0x0000,
+};
+static const u16 ud_mask[16] = {
+	0x03c0, 0x07e0, 0x0ff0, 0x0ff0, 0x0ff0, 0x7ffe, 0x7ffe, 0x7ffe,
+	0x7ffe, 0x7ffe, 0x0ff0, 0x0ff0, 0x0ff0, 0x07e0, 0x03c0, 0x0000,
+};
+#define NPSHAPES	5
+#else
+#define NPSHAPES	4
+#endif
 static const struct pshape {
 	const u16 *ink, *mask;
 	int hx, hy;
-} pshapes[4] = {
+} pshapes[NPSHAPES] = {
 	{ arrow_ink, arrow_mask, HOTX, HOTY },
 	{ hand_ink, hand_mask, 4, 0 },
 	{ ibeam_ink, ibeam_ink, 7, 8 },
 	{ lr_ink, lr_mask, 7, 7 },
+#if NPSHAPES > 4
+	{ ud_ink, ud_mask, 7, 7 },
+#endif
 };
 static const struct pshape *pshape = &pshapes[0];
 
@@ -2080,7 +2097,7 @@ static void ptr_set(int x, int y)
 /* ---- icons: 32x32, a bitmap and its mask (nxfiles' shapes) ---- */
 
 enum { I_FOLDER, I_DOC, I_TEXT, I_APP, I_FLOPPY, I_BADDISK, I_HD, I_RAM, I_TRASH, I_TRASHFULL,
-       I_COUNT };
+       I_PKG, I_COUNT };
 
 typedef struct {
 	u16 bits[64];
@@ -2159,6 +2176,29 @@ static void make_icons(void)
 	page(&icons[I_TEXT]);
 	for (i = 11; i <= 26; i += 3)
 		ihline(icons[I_TEXT].bits, 9, i == 26 ? 16 : 22, i);
+
+	/* a package (.nugpkg, Packages'): a box, taped shut */
+	ic = &icons[I_PKG];
+	ibox(ic->bits, 2, 11, 23, 30);			/* its front */
+	for (i = 0; i <= 7; i++) {
+		ipx(ic->bits, 2 + i, 11 - i);		/* the top's left edge */
+		ipx(ic->bits, 23 + i, 11 - i);		/* its front's top-right, back */
+		ipx(ic->bits, 23 + i, 30 - i);		/* the side's bottom */
+	}
+	ihline(ic->bits, 9, 30, 4);			/* the top's back */
+	ivline(ic->bits, 30, 4, 23);			/* the side's back */
+	for (y = 12; y <= 29; y++)			/* the tape down the front */
+		ihline(ic->bits, 11, 14, y);
+	for (i = 0; i <= 6; i++)			/* and over the top */
+		ihline(ic->bits, 12 + i, 15 + i, 10 - i);
+	for (y = 5; y <= 22; y += 2)			/* the side shaded */
+		for (x = 25; x <= 29; x++)
+			if (((x + y) & 1) && y <= 29 - (x - 23) && y >= 11 - (x - 23) + 1)
+				ipx(ic->bits, x, y);
+	for (y = 4; y <= 30; y++)			/* its mask: all of it */
+		for (x = 2; x <= 30; x++)
+			if (y >= 11 - (x - 2 < 7 ? x - 2 : 7) && (x <= 23 || y <= 30 - (x - 23)))
+				ipx(ic->mask, x, y);
 
 	ic = &icons[I_APP];
 	ibox(ic->bits, 2, 4, 29, 27);
@@ -3126,13 +3166,68 @@ static void build_menu_desk(int which)
 	}
 }
 
+#if !defined(MACPLUS) || defined(SE30)
+/*
+ * An app's menus never under the tray (the volume, the network, the
+ * clock): too many, or too long, for the room left of it, their titles go
+ * closer together, then the longest is cut ("Mail..") till they fit -- each
+ * still there, its menu whole (the SDK's, nugui's and VisualLua's alike).
+ */
+#define BAR_ROOM_CUT
+static int mtitle_pad = 8;		/* (each side of a title's words) */
+static u8 mtitle_cut[NBAR];		/* (a title cut to this wide: 0 whole) */
+static int bar_room(void);
+#endif
+
 static void layout_bar(void)
 {
 	int i, x = 8;
 
+#ifdef BAR_ROOM_CUT
+	int pass, room = bar_room();
+
+	for (pass = 0; pass < 2; pass++) {
+		int tot = 8;
+
+		mtitle_pad = pass ? 5 : 8;
+		for (i = 0; i < NTITLES; i++) {
+			mtitle_cut[i] = 0;
+			tot += i ? str_w(mtitles[i]) + 2 * mtitle_pad : 28;
+		}
+		if (tot <= room)
+			break;
+	}
+	{	/* (still too wide: the longest title cut, a little at a time) */
+		int tot, guard = 200;
+
+		do {
+			int big = -1, bw = 0;
+
+			tot = 8;
+			for (i = 0; i < NTITLES; i++) {
+				int tw = !i ? 0 : mtitle_cut[i] ? mtitle_cut[i] : str_w(mtitles[i]);
+
+				tot += i ? tw + 2 * mtitle_pad : 28;
+#ifdef APPMENUS
+				if (i && !(bar_k[i] & BK_SWITCH) && tw > bw)
+#else
+				if (i && tw > bw)
+#endif
+					big = i, bw = tw;
+			}
+			if (tot <= room || big < 0 || bw <= 24)
+				break;
+			mtitle_cut[big] = bw - 6;
+		} while (--guard);
+	}
+#endif
 	for (i = 0; i < NTITLES; i++) {
 		mtitle_x[i] = x;
+#ifdef BAR_ROOM_CUT
+		mtitle_w[i] = i ? (mtitle_cut[i] ? mtitle_cut[i] : str_w(mtitles[i])) + 2 * mtitle_pad : 28;
+#else
 		mtitle_w[i] = i ? str_w(mtitles[i]) + 16 : 28;
+#endif
 #ifdef APPMENUS
 		if (bar_k[i] & BK_SWITCH)
 			mtitle_w[i]++;		/* (bold) */
@@ -3179,10 +3274,21 @@ static void draw_title(int i, int inv)
 	if (i == 0)
 		blit(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? P_CLR : P_SET);
 	else {
-		text(x + 8, (MBH - font_h) / 2, mtitles[i], inv ? WHITE : BLACK);
+		const char *t = mtitles[i];
+		int tx = x + 8;
+#ifdef BAR_ROOM_CUT
+		char cut[16];
+
+		tx = x + mtitle_pad;
+		if (mtitle_cut[i]) {
+			cut_to(cut, t, mtitle_cut[i]);
+			t = cut;
+		}
+#endif
+		text(tx, (MBH - font_h) / 2, t, inv ? WHITE : BLACK);
 #ifdef APPMENUS
 		if (bar_k[i] & BK_SWITCH)	/* (the application's name: bold, twice) */
-			text(x + 9, (MBH - font_h) / 2, mtitles[i], inv ? WHITE : BLACK);
+			text(tx + 1, (MBH - font_h) / 2, t, inv ? WHITE : BLACK);
 #endif
 	}
 }
@@ -3230,6 +3336,20 @@ static void draw_vol_icon(void)
 
 #ifndef SND_PANEL
 #define VOL_UP	0
+#endif
+
+#ifdef BAR_ROOM_CUT
+/* the menus' room: to the tray's left, a gap kept */
+static int bar_room(void)
+{
+#ifdef SND_PANEL
+	return VOL_X - 3 - 10;
+#elif defined(EDITOR)
+	return TRAY_X - 10;
+#else
+	return SW - 14 - 70 - 10;	/* (the clock's) */
+#endif
+}
 #endif
 
 static void draw_tray(void)
@@ -3477,19 +3597,27 @@ static void repaint_(struct rect r)
 	 * the screen -- taken off first and put back after, it was off the
 	 * screen between, and flickered each time an app drew under it:
 	 * Sketch's lines, drawn where the pointer is) */
-	pb = 0;
-	if (ptr_on && !cap_win && under_px == mx - pshape->hx && under_y == my - pshape->hy) {
-		struct rect P = R(under_x, under_y, under_x + 24, under_y + 16);
+	{
+		int want = 0;
 
-		if (!r_empty(r_and(r, P))) {
-			r = r_and(R(min(r.x0, P.x0), min(r.y0, P.y0), max(r.x1, P.x1), max(r.y1, P.y1)),
-				  R(0, 0, SW, SH));
-			memset(pb_m, 0, sizeof(pb_m));
-			pb = 1;
+		if (ptr_on && !cap_win && under_px == mx - pshape->hx && under_y == my - pshape->hy) {
+			struct rect P = R(under_x, under_y, under_x + 24, under_y + 16);
+
+			if (!r_empty(r_and(r, P))) {
+				r = r_and(R(min(r.x0, P.x0), min(r.y0, P.y0), max(r.x1, P.x1), max(r.y1, P.y1)),
+					  R(0, 0, SW, SH));
+				want = 1;
+			}
 		}
+		ptr_hide_r(r);
+		/* (set after: a lease taken back there reads its app, whose
+		 * changes may be repainted meanwhile -- pb theirs then) */
+		pb = want;
+		memset(pb_m, 0, sizeof(pb_m));
 	}
-#endif
+#else
 	ptr_hide_r(r);
+#endif
 	bx0 = r.x0 >> 3;
 	bx1 = (r.x1 + 7) >> 3;
 	for (y = r.y0; y < r.y1; y += BATCH_ROWS) {
@@ -3741,9 +3869,24 @@ static void win_raise(struct win *w)
 
 	if (w == was || i == nwins)
 		return;
-	memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
-	wins[nwins - 1] = w;
-	repaint(w_outer(w));
+	/* (only what was covered drawn, and its title: the rest's on the screen
+	 * already -- all of it drawn, an app's window that draws itself was
+	 * white till it had, a flash at each click from one side of the split
+	 * screen to the other) */
+	{
+		struct rect o = w_outer(w);
+		int j;
+
+		memmove(wins + i, wins + i + 1, (nwins - i - 1) * sizeof(wins[0]));
+		wins[nwins - 1] = w;
+		for (j = i;	/* (those that were in front of it) */ j < nwins - 1; j++) {
+			struct rect c = r_and(o, w_outer(wins[j]));
+
+			if (!wins[j]->tile && !r_empty(c))
+				repaint(c);
+		}
+		repaint(w_title(w));
+	}
 	if (was)
 		repaint(w_title(was));
 }
@@ -6478,12 +6621,20 @@ static struct item *add_item(struct folder *f, const char *name, int kind)
 	return it;
 }
 
+/* a package for Packages (nugpkg's): NAME_VERSION.nugpkg */
+static int is_pkg(const char *name)
+{
+	int n = strlen(name);
+
+	return n > 7 && !strcmp(name + n - 7, ".nugpkg");
+}
+
 #ifdef FINDER
 static const char *kind_name(const struct item *it)
 {
 	return it->kind == K_FOLDER ? "folder" : it->kind == K_APP || it->kind == K_MACAPP ?
 	       "application" : it->kind == K_TEXT ? "text" : it->kind == K_SHORT ? "shortcut" :
-	       "document";
+	       is_pkg(it->name) ? "package" : "document";
 }
 #endif
 
@@ -6626,7 +6777,7 @@ static int item_icon(const struct item *it)
 	case K_MACAPP: return (i = app_icon(it->name)) >= 0 ? i : I_APP;
 	case K_TEXT: return I_TEXT;
 	case K_SHORT: return it->sicon;
-	default: return I_DOC;
+	default: return is_pkg(it->name) ? I_PKG : I_DOC;
 	}
 }
 
@@ -6952,6 +7103,10 @@ static void open_fi(struct folder *f, struct item *it)
 	else if (pic_open(full, it->name, 0))
 		;
 #endif
+	else if (it->kind == K_FILE && is_pkg(it->name) && access("/apps/Packages", X_OK) == 0) {
+		app_arg = full;		/* (Packages, asked to install it) */
+		app_launch("/apps/Packages", NULL);
+	}
 	else if (it->kind == K_TEXT)
 #ifdef EDITOR
 		nugedit_open(-1, full);
@@ -12246,6 +12401,7 @@ struct ed {
 	int lnum[NE_MAXR + 1];		/* each row's line number (0: a wrapped line's rest) */
 	int ln_pos, ln_n, ln_lo;	/* ln_n lines end before ln_pos; changes from ln_lo on */
 	int caret_on, caret_row, caret_col, thumb_drawn, goal, strip_inv;
+	int tl_gen, tl_n;		/* (the text's lines, as of text_gen tl_gen - 1: 0 not counted) */
 	long long caret_at;
 	char find_s[64];
 	int serial;
@@ -12810,26 +12966,48 @@ static int thumb_px(int y, int h, long pos, long range)
 	return y + NE_SBW + (int)((long)(th - NE_SBW) * pos / range);
 }
 
+/* (each part drawn once, as it is: on the screen itself, the bar white
+ * first and then its gray and thumb over it was seen -- it flashed) */
 static void draw_vsb(int x, int y, int h, int thumb)
 {
-	fill(x + 1, y + 1, x + NE_SBW - 1, y + h - 1, WHITE);
+	int t0 = y + NE_SBW, t1 = y + h - NE_SBW;	/* (the track) */
+
 	rect(x, y, NE_SBW, h, BLACK);
-	fill(x, y + NE_SBW - 1, x + NE_SBW, y + NE_SBW, BLACK);
-	fill(x, y + h - NE_SBW, x + NE_SBW, y + h - NE_SBW + 1, BLACK);
+	fill(x + 1, y + 1, x + NE_SBW - 1, y + NE_SBW - 1, WHITE);
+	fill(x + 1, t1 + 1, x + NE_SBW - 1, y + h - 1, WHITE);
+	fill(x, t0 - 1, x + NE_SBW, t0, BLACK);
+	fill(x, t1, x + NE_SBW, t1 + 1, BLACK);
 	blit(x + 3, y + 3, 11, 9, up_arrow, P_SET);
 	blit(x + 3, y + h - NE_SBW + 3, 11, 9, down_arrow, P_SET);
-	if (thumb >= 0) {
-		fill(x + 1, y + NE_SBW, x + NE_SBW - 1, y + h - NE_SBW, GRAY);
-		fill(x + 1, thumb, x + NE_SBW - 1, thumb + NE_SBW, WHITE);
-		rect(x, thumb, NE_SBW, NE_SBW, BLACK);
+	if (thumb < 0) {
+		fill(x + 1, t0, x + NE_SBW - 1, t1, WHITE);
+		return;
 	}
+	fill(x + 1, t0, x + NE_SBW - 1, thumb, GRAY);
+	fill(x + 1, thumb + 1, x + NE_SBW - 1, thumb + NE_SBW - 1, WHITE);
+	rect(x, thumb, NE_SBW, NE_SBW, BLACK);
+	fill(x + 1, thumb + NE_SBW, x + NE_SBW - 1, t1, GRAY);
 }
 
+/* the thumb's place (the window's terms; -1 none: it all shows): by lines,
+ * the top row's of all but the last screenful -- by characters, the top's
+ * never reached the end, and the thumb stopped short of the bottom */
 static int main_thumb(void)
 {
+	int range, i;
+
 	if (E->top == 0 && E->starts[E->rows] < 0)
 		return -1;
-	return thumb_px(NE_MB - 1, EW->h - NE_MB + 1, E->top, LEN);
+	if (E->tl_gen != E->text_gen + 1) {
+		E->tl_n = 1;
+		for (i = 0; i < LEN; i++)
+			E->tl_n += at(i) == '\n';
+		E->tl_gen = E->text_gen + 1;
+	}
+	range = E->tl_n - E->rows;
+	if (E->starts[E->rows] < 0 || range < 1)	/* (the end showing: the bottom) */
+		return thumb_px(NE_MB - 1, EW->h - NE_MB + 1, 1, 1);
+	return thumb_px(NE_MB - 1, EW->h - NE_MB + 1, top_line(), range);
 }
 
 static void ne_draw(struct win *w, struct rect r)
@@ -12883,8 +13061,10 @@ static void ne_draw(struct win *w, struct rect r)
 
 		fill(cx, cy, cx + 1, cy + FH, INVERT);
 	}
-	if (r.x1 > x + E->tw)
-		draw_vsb(x + E->tw, y + NE_MB - 1, w->h - NE_MB + 1, E->thumb_drawn = main_thumb());
+	if (r.x1 > x + E->tw) {		/* (its thumb kept in the window's terms: on the screen, there) */
+		E->thumb_drawn = main_thumb();
+		draw_vsb(x + E->tw, y + NE_MB - 1, w->h - NE_MB + 1, E->thumb_drawn >= 0 ? E->thumb_drawn + y : -1);
+	}
 }
 
 /* part of the window drawn again: straight, if nothing's in front of it */
@@ -18420,6 +18600,11 @@ struct appc {
 	int n;
 	char run[64];			/* a ProFile app's copy: deleted after */
 	int acks;			/* NP_DIRECT answers come (a lease taken back) */
+#if !defined(MACPLUS) || defined(SE30)
+	struct rect late;		/* (a lease taken back with no answer in time:
+					 * drawn again once it comes -- what the app
+					 * drew there till it read it, over ours) */
+#endif
 	int place_id, place_x, place_y;	/* (NP_PLACE before its NP_OPEN: where
 					 * that window opens, not centered) */
 	int reading;			/* (in app_read: not to be read again inside) */
@@ -18836,7 +19021,7 @@ static void ptr_pick(void)
 				const short *h = a->hot + 5 * j;
 
 				if (x >= h[0] && y >= h[1] && x < h[2] && y < h[3]) {
-					k = h[4] >= 0 && h[4] <= 2 ? h[4] : 0;
+					k = h[4] >= 0 && h[4] < NPSHAPES ? h[4] : 0;
 					break;
 				}
 			}
@@ -19794,6 +19979,19 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 		c->place_id = 0;
 	} else
 		center_new(w);
+#ifdef APPMENUS
+	if ((fld(m, 2) & NPF_ZOOMED) && (w->flags & (WF_GROW | WF_OWNGROW))) {
+		/* (opened maximized: as Maximize makes it, before it's drawn --
+		 * where it was asked for kept for Restore Size) */
+		w->zx = w->x, w->zy = w->y, w->zw = w->w, w->zh = w->h;
+		w->x = 0;
+		w->y = MBH + TOP;
+		w->w = SW;
+		w->h = SH - w->y - grow_h(w) - 1;
+		w->zoomed = 1;
+		aw_resized(w);		/* (its picture that size; NE_SIZE to the app) */
+	}
+#endif
 	win_add(w);
 }
 
@@ -20061,6 +20259,14 @@ static void app_gone(struct appc *c)
 	c->in = c->out = -1;
 	if (full_c == c)		/* (the screen it had: back) */
 		full_off();
+#if !defined(MACPLUS) || defined(SE30)
+	if (!r_empty(c->late)) {	/* (gone with no answer: what it drew there) */
+		struct rect r = c->late;
+
+		c->late = R(0, 0, 0, 0);
+		repaint(r);
+	}
+#endif
 	for (i = nwins - 1; i >= 0; i--)
 		if (i < nwins && wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->c == c) {
 			((struct awin *)wins[i]->data)->c = NULL;
@@ -20484,6 +20690,14 @@ again:
 			break;
 		case NP_DIRECT:		/* a lease given back (0), or not wanted (2) */
 			c->acks++;
+#if !defined(MACPLUS) || defined(SE30)
+			if (!r_empty(c->late)) {	/* (answered late: see lease_off) */
+				struct rect r = c->late;
+
+				c->late = R(0, 0, 0, 0);
+				repaint(r);
+			}
+#endif
 			if (w && len >= 6 && fld(m, 0) == 2) {
 				((struct awin *)w->data)->direct = 0;
 				((struct awin *)w->data)->leased = 0;
@@ -20527,6 +20741,10 @@ again:
 					a->hot[i] = fld(m, i);
 				ptr_pick();
 			}
+			break;
+		case NP_MOVES:		/* (NPF_MOVES from now, or not) */
+			if (w && len >= 6)
+				((struct awin *)w->data)->moves = fld(m, 0) != 0;
 			break;
 		case NP_PLACE:		/* (the app's own place for it: on the screen) */
 			if (len < 8)
@@ -20722,6 +20940,13 @@ again:
  */
 #define LEASE_WAIT	300		/* ms for the app's answer, at most */
 
+#if !defined(MACPLUS) || defined(SE30)
+static struct rect lease_or(struct rect a, struct rect b)
+{
+	return r_empty(a) ? b : R(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), max(a.y1, b.y1));
+}
+#endif
+
 static void lease_off(struct win *w)
 {
 	struct awin *a = w->data;
@@ -20743,6 +20968,14 @@ static void lease_off(struct win *w)
 		return;
 	acks = c->acks;
 	app_send(c, NE_DIRECT, a->id, f, 1, NULL, 0);
+#if !defined(MACPLUS) || defined(SE30)
+	/* (not answered in time -- an app busy a while, FrogSurf laying out a
+	 * page again: its pointer's part taken off late, what was under it
+	 * then put back over what we'd drawn since -- half a pointer left on
+	 * the window beside: the lease's place drawn again at its answer) */
+	if (c->reading)
+		c->late = lease_or(c->late, a->lease);
+#endif
 	if (c->reading)			/* (it's being read: its answer comes later) */
 		return;
 	until = now_ms() + LEASE_WAIT;
@@ -20761,6 +20994,10 @@ static void lease_off(struct win *w)
 			break;
 		app_read(c);		/* (its messages, drawn as usual, to its answer) */
 	}
+#if !defined(MACPLUS) || defined(SE30)
+	if (c->acks == acks && c->in >= 0)
+		c->late = lease_or(c->late, a->lease);
+#endif
 	ptr_hide_r0(R(0, 0, SW, SH));	/* (drawn again, whole: ours now) */
 #ifdef MACPLUS
 	if (kc)				/* (taken off as drawn, its part there left out:
@@ -20859,6 +21096,10 @@ static void leases_check(void)
 		      (!full_c || a->c == full_c) &&
 		      c.x0 >= 0 && c.y0 >= MBH && c.x1 <= SW && c.y1 <= SH &&
 		      aw_visible(w, part, 16) == 1 && r_eq(part[0], c);
+#if !defined(MACPLUS) || defined(SE30)
+		if (a->c && !r_empty(a->c->late))	/* (its last answer still to come) */
+			can = 0;
+#endif
 		if (a->leased && (!can || !r_eq(a->lease, c)))
 			lease_off(w);
 		if (can && !a->leased) {
@@ -20950,6 +21191,9 @@ static int app_launch(const char *path, const char *run)
 	c->out = to[1];
 	c->in = from[0];
 	c->n = 0;
+#if !defined(MACPLUS) || defined(SE30)
+	c->late = R(0, 0, 0, 0);
+#endif
 	c->opened = 0;
 	c->forced = 0;
 	c->reaped = 0;
