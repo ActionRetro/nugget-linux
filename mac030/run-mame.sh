@@ -10,6 +10,8 @@
 #   SHOTS=5,10   screenshots then (emulated seconds): OUT/shot-N.png
 #   OUT=dir      where they go (default mac030/out)
 #   KEYS="t:text;..."  typed at those emulated seconds (\r Return)
+#   MOUSE="t:dx:dy:b;..."  the ADB mouse moved (and its button) at those seconds:
+#                the kernel's way, as a hand's (NUGDESK_SCRIPT moves the pointer alone)
 #   WATCH=1      a window, at real speed (else headless, as fast as it goes)
 # The ROMs: mame/roms (git-ignored): macse30.zip and adbmodem.zip;
 # maclc2.zip, egret.zip; mactv.zip, cuda.zip.
@@ -28,7 +30,7 @@ if [ -z "$WATCH" ]; then
   export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
   A+=(-video none -sound none -nothrottle)
 fi
-MAC030_FLOP=$FLOPAT MAC030_KEYS=$KEYS MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
+MAC030_MOUSE=$MOUSE MAC030_FLOP=$FLOPAT MAC030_KEYS=$KEYS MAC030_SHOTS=$SHOTS mame "${MACHINE:-macse30}" "${A[@]}" > "$OUT/mame.log" 2>&1 || true
 # (MAME numbers its snapshots; named by the times asked for, in order)
 i=0
 for t in ${SHOTS//,/ }; do

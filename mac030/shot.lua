@@ -43,3 +43,33 @@ mac030_flop_sub = emu.add_machine_frame_notifier(function()
 		end
 	end
 end)
+
+-- MAC030_MOUSE="t:dx:dy:b;...": the ADB mouse itself, as a hand's -- at
+-- each emulated time t (seconds, fractions too), moved by dx, dy and its
+-- button b (1 down, 0 up). The desktop's own script (NUGDESK_SCRIPT)
+-- moves its pointer without the mouse; this goes the mouse's way, through
+-- the kernel and /dev/input/mice.
+local msteps = {}
+for t, dx, dy, b in string.gmatch(os.getenv("MAC030_MOUSE") or "", "([%d%.]+):(-?%d+):(-?%d+):(%d)") do
+	msteps[#msteps + 1] = { t = tonumber(t), dx = tonumber(dx), dy = tonumber(dy), b = tonumber(b) }
+end
+if #msteps > 0 then
+	local function field(port)
+		local p = manager.machine.ioport.ports[port]
+		for name, f in pairs(p.fields) do
+			if not name:find("Button 1") then return f end
+		end
+	end
+	local fb, fx, fy = field(":macadb:MOUSE0"), field(":macadb:MOUSE1"), field(":macadb:MOUSE2")
+	local mx, my, k = 0, 0, 1
+	mac030_mouse_sub = emu.add_machine_frame_notifier(function()
+		local s = manager.machine.time.seconds
+		while k <= #msteps and s >= msteps[k].t do
+			mx, my = mx + msteps[k].dx, my + msteps[k].dy
+			fx:set_value(mx % 256)
+			fy:set_value(my % 256)
+			fb:set_value(msteps[k].b)
+			k = k + 1
+		end
+	end)
+end

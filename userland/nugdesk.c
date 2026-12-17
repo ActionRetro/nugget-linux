@@ -3393,7 +3393,36 @@ static struct rect rep_after;
 static void repaint_draw(struct rect r);
 static void band_put(const pixb *band, struct rect r);
 
+/* (the outlines on the screen now -- a window dragged or sized, a tile:
+ * drawn by inverting, so anything drawn under one while it's there (an
+ * app's window, its list redrawn as its other window's sized over it) is
+ * taken off first and put back after: inverted again over the new, it was
+ * left there in lines) */
+static struct rect outl[4];
+static int noutl;
+static void outline_xor(int x, int y, int w, int h);
+static void repaint_(struct rect r);
+
 static void repaint(struct rect r)
+{
+	static int depth;	/* (one inside another -- what was asked for while
+				 * drawing -- the outermost's to take them off) */
+	int i;
+
+	if (!noutl || depth) {
+		repaint_(r);
+		return;
+	}
+	depth++;
+	for (i = 0; i < noutl; i++)
+		outline_xor(outl[i].x0, outl[i].y0, outl[i].x1 - outl[i].x0, outl[i].y1 - outl[i].y0);
+	repaint_(r);
+	for (i = 0; i < noutl; i++)
+		outline_xor(outl[i].x0, outl[i].y0, outl[i].x1 - outl[i].x0, outl[i].y1 - outl[i].y0);
+	depth--;
+}
+
+static void repaint_(struct rect r)
 {
 	int y, bx0, bx1;
 
@@ -4129,6 +4158,23 @@ static void plain_close(struct win *w)
  * desktop, dotted over a window. Drawn twice, it's gone.
  */
 static void outline(int x, int y, int w, int h)
+{
+	int i;
+
+	if (w <= 0 || h <= 0)
+		return;
+	/* (drawn twice, it's gone: so in the list once, or not at all) */
+	for (i = 0; i < noutl; i++)
+		if (outl[i].x0 == x && outl[i].y0 == y && outl[i].x1 == x + w && outl[i].y1 == y + h)
+			break;
+	if (i < noutl)
+		outl[i] = outl[--noutl];
+	else if (noutl < 4)
+		outl[noutl++] = R(x, y, x + w, y + h);
+	outline_xor(x, y, w, h);
+}
+
+static void outline_xor(int x, int y, int w, int h)
 {
 	int x2 = x + w - 1, y2 = y + h - 1, yy;
 	struct rect old = clip;
@@ -18577,11 +18623,32 @@ static void try_close(struct win *w)
 	win_close(w);
 }
 
+/* (an app's window's presses and drags logged, for finding why one's not
+ * seen: /hd/nugui-trace there, to /hd/nugdesk-trace.log -- as nugui's) */
+#ifdef SE30	/* (the Plus's desktop has no stdio: none there) */
+static FILE *aw_trace(void)
+{
+	static int made;
+	static FILE *f;
+
+	if (!made) {
+		made = 1;
+		if (access("/hd/nugui-trace", F_OK) == 0 && (f = fopen("/hd/nugdesk-trace.log", "a")))
+			setvbuf(f, NULL, _IOLBF, 0);
+	}
+	return f;
+}
+#define AWT(...)	do { if (aw_trace()) fprintf(aw_trace(), __VA_ARGS__); } while (0)
+#else
+#define AWT(...)	do { } while (0)
+#endif
+
 static void aw_click(struct win *w, int x, int y, int dbl)
 {
 	struct awin *a = w->data;
 	short f[3] = { x, y, dbl ? 2 : 1 };
 
+	AWT("%lld down %d,%d win %d\n", now_ms(), x, y, a->id);
 	a->down = 1;
 	a->lx = x;
 	a->ly = y;
@@ -18593,6 +18660,7 @@ static void aw_up(struct win *w, int x, int y)
 	struct awin *a = w->data;
 	short f[2] = { mx - w->x, my - w->y };
 
+	AWT("%lld up %d,%d down %d\n", now_ms(), f[0], f[1], a->down);
 	if (!a->down)
 		return;
 	a->down = 0;
@@ -18656,6 +18724,7 @@ static void aw_tick(struct win *w)
 						 * or two) */
 
 		if (t - a->dt < 30) {
+			AWT("%lld drag held %d,%d (t %lld dt %lld)\n", now_ms(), f[0], f[1], t, a->dt);
 			move_held = 1;
 			return;
 		}
@@ -18663,6 +18732,7 @@ static void aw_tick(struct win *w)
 	}
 	a->lx = f[0];
 	a->ly = f[1];
+	AWT("%lld drag sent %d,%d\n", now_ms(), f[0], f[1]);
 	app_send(a->c, NE_DRAG, a->id, f, 2, NULL, 0);
 }
 
@@ -19735,12 +19805,23 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 			break;
 		bx0 = s.x0 >> 3;
 		bx1 = (s.x1 + 7) >> 3;
-		if (dy <= 0)
-			for (y = s.y0; y < s.y1; y++)
-				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, (bx1 - bx0) * sizeof(pixb));
-		else
-			for (y = s.y1 - 1; y >= s.y0; y--)
-				memmove(fb + (y + dy) * stride + bx0 + dx / 8, fb + y * stride + bx0, (bx1 - bx0) * sizeof(pixb));
+		{
+			/* (whole bytes moved: the pixels of the end bytes outside r
+			 * -- a text's border, the scroll bar beside it, its thumb --
+			 * kept where they were, not moved with the rest) */
+			u8 lm = (u8)(0xff00 >> (s.x0 & 7)), rm = s.x1 & 7 ? (u8)(0xff >> (s.x1 & 7)) : 0;
+			int step = dy <= 0 ? 1 : -1;
+
+			for (y = dy <= 0 ? s.y0 : s.y1 - 1; dy <= 0 ? y < s.y1 : y >= s.y0; y += step) {
+				pixb *d = fb + (y + dy) * stride + bx0 + dx / 8, l = d[0], rr = d[bx1 - bx0 - 1];
+
+				memmove(d, fb + y * stride + bx0, (bx1 - bx0) * sizeof(pixb));
+				if (lm)
+					b_cpy(&d[0], &l, lm);
+				if (rm)
+					b_cpy(&d[bx1 - bx0 - 1], &rr, rm);
+			}
+		}
 		break;
 	}
 	}
