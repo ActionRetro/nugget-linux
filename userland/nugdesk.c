@@ -1794,6 +1794,21 @@ static int kc_draws(void) { return kc != NULL; }
 static void kc_open(void)
 {
 	struct macplus_cursor *c;
+#ifdef SE30
+	/* (the SE/30's: macfb's page, mapped -- the first to map it, us, its
+	 * owner; the kernel draws the pointer from it at each blank) */
+	int fd = open("/dev/kcursor", O_RDWR);
+	void *m;
+
+	if (fd < 0)
+		return;
+	m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	if (m == MAP_FAILED) {
+		close(fd);
+		return;
+	}
+	c = m;
+#else
 	int fd = open("/dev/kcursor", O_RDONLY);
 
 	if (fd < 0)
@@ -1802,6 +1817,7 @@ static void kc_open(void)
 		close(fd);
 		return;
 	}
+#endif
 	fcntl(fd, F_SETFD, FD_CLOEXEC);		/* kept open: closed, it goes */
 	mpc_busy(c);
 	c->on = 0;
@@ -1812,8 +1828,13 @@ static void kc_open(void)
 	c->miny = 0;
 	c->maxx = SW - 1;
 	c->maxy = SH - 1;
+#ifdef SE30
+	c->thresh = 32767;		/* (none: ADB's moves as they come, as before) */
+	c->scale = 1;
+#else
 	c->thresh = 5;			/* (Nano-X's acceleration) */
 	c->scale = 3;
+#endif
 	c->pitch = STRIDE;
 	c->rows = SH;
 	c->screen = (u8 *)fb;
@@ -4664,6 +4685,19 @@ struct term {
 	int sel_on, sel_drag, words, serial;
 #endif
 	char cell[TROWS][TCOLS];
+	/* (VT102's, for full-screen programs -- vim, htop, nano, less: TERM is
+	 * vt102) the screen's reverse cells (a status bar; not the scrollback's),
+	 * the scrolling region, the cursor saved, the modes */
+	u8 rev[TROWS][TCOLS];
+	int top, bot;			/* (the region's rows; bot -1: the last) */
+	int sx, sy;
+	u8 sattr, srv, rv;		/* (rv: reverse now, SGR 7) */
+	u8 wrapnext, ckm, ins, priv, noauto;
+	u8 gfx[2], so, gsel;		/* (DEC's line drawing: G0, G1; SO's G1; ESC ( or )) */
+	char (*alt)[TCOLS];		/* (the main screen, kept while the alternate's up:
+					 * ?1049 -- vim's gone, the shell's screen as it was) */
+	u8 (*altrev)[TCOLS];
+	int altx, alty;
 };
 
 /* the settings: beep at the bell, an underline for the cursor, a key typed
@@ -4875,12 +4909,15 @@ static void term_row(struct win *w, int d, int c0, int c1)
 			k = 1;
 		}
 	frow_bold = k && nt_bold;
-	/* runs of cells alike: inverted (selected, or the block cursor) or not */
+	{
+	/* (the screen's reverse cells: a status bar's) */
+	const u8 *rv = L >= t->sb_total && L - t->sb_total < (unsigned long)t->rows ? t->rev[L - t->sb_total] : NULL;
+#define T_INV(k)	(((k) >= s0 && (k) < s1) ^ ((k) == cur && !nt_under) ^ (rv && rv[k]))
+	/* runs of cells alike: inverted (selected, reverse, or the block cursor) or not */
 	for (c = c0; c < c1; c = k) {
-		int inv = (c >= s0 && c < s1) ^ (c == cur && !nt_under);
+		int inv = T_INV(c);
 
-		for (k = c + 1; k < c1 && ((k >= s0 && k < s1) ^ (k == cur && !nt_under)) == inv &&
-		     k != cur; k++)
+		for (k = c + 1; k < c1 && T_INV(k) == inv && k != cur; k++)
 			;
 		if (c == cur)
 			k = c + 1;
@@ -4891,6 +4928,8 @@ static void term_row(struct win *w, int d, int c0, int c1)
 		if (c == cur && nt_under)
 			fill(w->x + c * FW, y + FH - 2, w->x + c * FW + FW, y + FH - 1,
 			     (c >= s0 && c < s1) ^ nt_dark ? WHITE : BLACK);
+	}
+#undef T_INV
 	}
 	frow_bold = 0;
 }
@@ -5036,9 +5075,12 @@ static void term_scroll(struct win *w)
 		sel_clear(t);
 #endif
 	gone = sb_push(t, t->cell[0]);
-	for (r = 0; r < t->rows - 1; r++)
+	for (r = 0; r < t->rows - 1; r++) {
 		memcpy(t->cell[r], t->cell[r + 1], TCOLS);
+		memcpy(t->rev[r], t->rev[r + 1], TCOLS);
+	}
 	memset(t->cell[t->rows - 1], ' ', TCOLS);
+	memset(t->rev[t->rows - 1], 0, TCOLS);
 	if (t->view) {			/* scrolled back: what's shown stays */
 		t->view = min(t->view + 1 - gone, t->nsb);
 		if (gone)
@@ -5063,16 +5105,117 @@ static void term_scroll(struct win *w)
 	}
 }
 
+/* the scrolling region's last row */
+static int t_bot(struct term *t)
+{
+	return t->bot > t->top && t->bot < t->rows ? t->bot : t->rows - 1;
+}
+
+/* rows a..b moved up n (n < 0: down), blank rows in: a region scrolled, a
+ * line inserted or deleted */
+static void t_rscroll(struct term *t, int a, int b, int n)
+{
+	int r, k = n < 0 ? -n : n;
+
+	if (a > b || !k)
+		return;
+	if (k > b - a + 1)
+		k = b - a + 1;
+	if (n > 0) {
+		for (r = a; r <= b - k; r++) {
+			memcpy(t->cell[r], t->cell[r + k], TCOLS);
+			memcpy(t->rev[r], t->rev[r + k], TCOLS);
+		}
+		for (; r <= b; r++) {
+			memset(t->cell[r], ' ', TCOLS);
+			memset(t->rev[r], 0, TCOLS);
+		}
+	} else {
+		for (r = b; r >= a + k; r--) {
+			memcpy(t->cell[r], t->cell[r - k], TCOLS);
+			memcpy(t->rev[r], t->rev[r - k], TCOLS);
+		}
+		for (; r >= a; r--) {
+			memset(t->cell[r], ' ', TCOLS);
+			memset(t->rev[r], 0, TCOLS);
+		}
+	}
+	term_dirty(t, a);
+	term_dirty(t, b);
+}
+
+/* down a line: at the region's bottom, the region scrolled (the whole
+ * screen's, the main one's: into the scrollback, as ever) */
 static void term_newline(struct win *w)
 {
 	struct term *t = w->data;
 
 	term_dirty(t, t->cy);
-	if (++t->cy == t->rows) {
-		t->cy = t->rows - 1;
-		term_scroll(w);
-	}
+	t->wrapnext = 0;
+	if (t->cy == t_bot(t)) {
+		if (t->top == 0 && t_bot(t) == t->rows - 1 && !t->alt)
+			term_scroll(w);
+		else
+			t_rscroll(t, t->top, t_bot(t), 1);
+	} else if (t->cy < t->rows - 1)
+		t->cy++;
 	term_dirty(t, t->cy);
+}
+
+/* up a line (ESC M): at the region's top, the region scrolled down */
+static void term_rindex(struct term *t)
+{
+	term_dirty(t, t->cy);
+	t->wrapnext = 0;
+	if (t->cy == t->top)
+		t_rscroll(t, t->top, t_bot(t), -1);
+	else if (t->cy > 0)
+		t->cy--;
+	term_dirty(t, t->cy);
+}
+
+/* the alternate screen (?1049h: a full-screen program's), or back */
+static void term_alt(struct term *t, int on)
+{
+	if (on && !t->alt) {
+		t->alt = malloc(sizeof(t->cell));
+		t->altrev = malloc(sizeof(t->rev));
+		if (!t->alt || !t->altrev) {
+			free(t->alt);
+			free(t->altrev);
+			t->alt = NULL;
+			t->altrev = NULL;
+			return;
+		}
+		memcpy(t->alt, t->cell, sizeof(t->cell));
+		memcpy(t->altrev, t->rev, sizeof(t->rev));
+		t->altx = t->cx, t->alty = t->cy;
+		memset(t->cell, ' ', sizeof(t->cell));
+		memset(t->rev, 0, sizeof(t->rev));
+	} else if (!on && t->alt) {
+		memcpy(t->cell, t->alt, sizeof(t->cell));
+		memcpy(t->rev, t->altrev, sizeof(t->rev));
+		free(t->alt);
+		free(t->altrev);
+		t->alt = NULL;
+		t->altrev = NULL;
+		t->cx = t->altx, t->cy = t->alty;
+	} else
+		return;
+	t->dirty0 = 0;
+	t->dirty1 = t->rows;
+}
+
+/* everything as it starts (ESC c, Reset) */
+static void term_modes_reset(struct term *t)
+{
+	if (t->alt)
+		term_alt(t, 0);
+	t->top = 0;
+	t->bot = -1;
+	t->rv = t->attr = 0;
+	t->wrapnext = t->ckm = t->ins = t->noauto = 0;
+	t->gfx[0] = t->gfx[1] = t->so = 0;
 }
 
 /* the screen cleared but for the cursor's line, at the top */
@@ -5081,7 +5224,9 @@ static void term_clear(struct win *w)
 	struct term *t = w->data;
 
 	memmove(t->cell[0], t->cell[t->cy], TCOLS);
+	memmove(t->rev[0], t->rev[t->cy], TCOLS);
 	memset(t->cell[1], ' ', (TROWS - 1) * TCOLS);
+	memset(t->rev[1], 0, (TROWS - 1) * TCOLS);
 	t->cy = 0;
 	t->dirty0 = 0;
 	t->dirty1 = t->rows;
@@ -5439,17 +5584,33 @@ static void term_bell(void)
 #endif
 }
 
+/* row r's cells a..b-1 blank */
+static void t_blank(struct term *t, int r, int a, int b)
+{
+	a = max(0, a);
+	b = min(TCOLS, b);
+	if (a < b) {
+		memset(&t->cell[r][a], ' ', b - a);
+		memset(&t->rev[r][a], 0, b - a);
+	}
+	term_dirty(t, r);
+}
+
 static void term_csi(struct win *w, char c)
 {
 	struct term *t = w->data;
 	int n = t->npar ? t->par[0] : 0, n1 = n ? n : 1, i;
 
 	term_dirty(t, t->cy);
+	if (c != 'm' && c != 'n' && c != 'c')
+		t->wrapnext = 0;
 	switch (c) {
 	case 'A': t->cy = max(0, t->cy - n1); break;
 	case 'B': t->cy = min(t->rows - 1, t->cy + n1); break;
 	case 'C': t->cx = min(t->cols - 1, t->cx + n1); break;
 	case 'D': t->cx = max(0, t->cx - n1); break;
+	case 'G': case '`': t->cx = min(t->cols - 1, max(0, n1 - 1)); break;
+	case 'd': t->cy = min(t->rows - 1, max(0, n1 - 1)); break;
 	case 'H':
 	case 'f':
 		t->cy = min(t->rows - 1, max(0, n1 - 1));
@@ -5458,37 +5619,122 @@ static void term_csi(struct win *w, char c)
 	case 'J':
 		if (n == 2) {
 			memset(t->cell, ' ', sizeof(t->cell));
+			memset(t->rev, 0, sizeof(t->rev));
 			t->dirty0 = 0;
 			t->dirty1 = t->rows;
+		} else if (n == 1) {		/* (the start to the cursor) */
+			for (i = 0; i < t->cy; i++)
+				t_blank(t, i, 0, TCOLS);
+			t_blank(t, t->cy, 0, t->cx + 1);
 		} else {
-			memset(&t->cell[t->cy][t->cx], ' ', TCOLS - t->cx);
+			t_blank(t, t->cy, t->cx, TCOLS);
 			for (i = t->cy + 1; i < t->rows; i++)
-				memset(t->cell[i], ' ', TCOLS);
+				t_blank(t, i, 0, TCOLS);
 			t->dirty1 = t->rows;
 		}
 		break;
 	case 'K':
 		if (n == 0)
-			memset(&t->cell[t->cy][t->cx], ' ', TCOLS - t->cx);
+			t_blank(t, t->cy, t->cx, TCOLS);
 		else if (n == 1)
-			memset(t->cell[t->cy], ' ', t->cx + 1);
+			t_blank(t, t->cy, 0, t->cx + 1);
 		else
-			memset(t->cell[t->cy], ' ', TCOLS);
+			t_blank(t, t->cy, 0, TCOLS);
 		break;
-	case 'm':			/* (bold, a color: the cells shown bold) */
+	case 'X':			/* (characters erased: n of them) */
+		t_blank(t, t->cy, t->cx, t->cx + n1);
+		break;
+	case 'P':			/* (characters deleted: the rest of the line left) */
+		n1 = min(n1, t->cols - t->cx);
+		memmove(&t->cell[t->cy][t->cx], &t->cell[t->cy][t->cx + n1], t->cols - t->cx - n1);
+		memmove(&t->rev[t->cy][t->cx], &t->rev[t->cy][t->cx + n1], t->cols - t->cx - n1);
+		t_blank(t, t->cy, t->cols - n1, t->cols);
+		break;
+	case '@':			/* (blanks inserted: the rest right) */
+		n1 = min(n1, t->cols - t->cx);
+		memmove(&t->cell[t->cy][t->cx + n1], &t->cell[t->cy][t->cx], t->cols - t->cx - n1);
+		memmove(&t->rev[t->cy][t->cx + n1], &t->rev[t->cy][t->cx], t->cols - t->cx - n1);
+		t_blank(t, t->cy, t->cx, t->cx + n1);
+		break;
+	case 'L':			/* (lines inserted, in the region) */
+		if (t->cy >= t->top && t->cy <= t_bot(t))
+			t_rscroll(t, t->cy, t_bot(t), -n1);
+		t->cx = 0;
+		break;
+	case 'M':			/* (lines deleted) */
+		if (t->cy >= t->top && t->cy <= t_bot(t))
+			t_rscroll(t, t->cy, t_bot(t), n1);
+		t->cx = 0;
+		break;
+	case 'S':			/* (the region up n, down n) */
+		t_rscroll(t, t->top, t_bot(t), n1);
+		break;
+	case 'T':
+		t_rscroll(t, t->top, t_bot(t), -n1);
+		break;
+	case 'r': {			/* (the scrolling region: rows, from 1) */
+		int a = n1 - 1, b = t->npar > 1 && t->par[1] ? t->par[1] - 1 : t->rows - 1;
+
+		if (a < b && b < t->rows) {
+			t->top = a;
+			t->bot = b;
+		} else {
+			t->top = 0;
+			t->bot = -1;
+		}
+		t->cx = t->cy = 0;
+		break;
+	}
+	case 's':
+		t->sx = t->cx, t->sy = t->cy;
+		break;
+	case 'u':
+		t->cx = min(t->sx, t->cols - 1), t->cy = min(t->sy, t->rows - 1);
+		break;
+	case 'h':
+	case 'l':
+		for (i = 0; i < (t->npar ? t->npar : 1); i++) {
+			int p = t->npar ? t->par[i] : 0, on = c == 'h';
+
+			if (!t->priv) {
+				if (p == 4)
+					t->ins = on;	/* (insert mode) */
+				continue;
+			}
+			if (p == 1)
+				t->ckm = on;		/* (the arrows as ESC O A: vim's) */
+			else if (p == 7)
+				t->noauto = !on;
+			else if (p == 47 || p == 1047 || p == 1049)
+				term_alt(t, on);
+		}
+		break;
+	case 'c':			/* (what it is: a VT102) */
+		if (!t->priv && n == 0)
+			write(t->fd, "\033[?6c", 5);
+		break;
+	case 'm':			/* (bold, a color: the cells shown bold; reverse) */
 		for (i = 0; i < (t->npar ? t->npar : 1); i++) {
 			int p = t->npar ? t->par[i] : 0;
 
 			if (p == 0)
-				t->attr = 0;
-			else if (p == 1)
+				t->attr = t->rv = 0;
+			else if (p == 1 || p == 4)	/* (an underline: bold, the nearest) */
 				t->attr |= 1;
-			else if (p == 22)
+			else if (p == 22 || p == 24)
 				t->attr &= ~1;
+			else if (p == 7)
+				t->rv = 1;
+			else if (p == 27)
+				t->rv = 0;
 			else if ((p >= 31 && p <= 36) || (p >= 90 && p <= 97) || p == 38)
 				t->attr |= 2;
 			else if (p == 30 || p == 37 || p == 39)
 				t->attr &= ~2;
+			else if (p >= 41 && p <= 47)	/* (a background's color: reverse) */
+				t->rv = 1;
+			else if (p == 40 || p == 49)
+				t->rv = 0;
 		}
 		break;
 	case 'n':
@@ -5518,9 +5764,42 @@ static void term_put(struct win *w, u8 c)
 		sel_clear(t);
 #endif
 	if (t->esc == 1) {
-		t->esc = c == '[' ? 2 : 0;
-		t->npar = 0;
-		t->par[0] = t->par[1] = 0;
+		t->esc = 0;
+		switch (c) {
+		case '[':
+			t->esc = 2;
+			t->npar = t->priv = 0;
+			t->par[0] = t->par[1] = t->par[2] = t->par[3] = 0;
+			break;
+		case 'D': term_newline(w); break;			/* (index) */
+		case 'E': t->cx = 0; term_newline(w); break;		/* (next line) */
+		case 'M': term_rindex(t); break;			/* (reverse index) */
+		case '7': t->sx = t->cx, t->sy = t->cy, t->sattr = t->attr, t->srv = t->rv; break;
+		case '8':
+			term_dirty(t, t->cy);
+			t->cx = min(t->sx, t->cols - 1), t->cy = min(t->sy, t->rows - 1);
+			t->attr = t->sattr, t->rv = t->srv, t->wrapnext = 0;
+			term_dirty(t, t->cy);
+			break;
+		case 'c':						/* (reset) */
+			term_modes_reset(t);
+			memset(t->cell, ' ', sizeof(t->cell));
+			memset(t->rev, 0, sizeof(t->rev));
+			t->cx = t->cy = 0;
+			t->dirty0 = 0;
+			t->dirty1 = t->rows;
+			break;
+		case '(': case ')': case '#':				/* (a character set: its letter) */
+			t->esc = 3;
+			t->gsel = c == '(' ? 0 : c == ')' ? 1 : 2;
+			break;
+		}
+		return;
+	}
+	if (t->esc == 3) {
+		t->esc = 0;
+		if (t->gsel < 2)	/* (ESC ( 0: line drawing; ESC ( B: ASCII) */
+			t->gfx[t->gsel] = c == '0';
 		return;
 	}
 	if (t->esc == 2) {
@@ -5533,7 +5812,9 @@ static void term_put(struct win *w, u8 c)
 				t->par[t->npar++] = 0;
 			if (t->npar == 1)
 				t->par[t->npar++] = 0;
-		} else if (c != '?') {
+		} else if (c == '?' || c == '>' || c == '=') {
+			t->priv = 1;		/* (DEC's private modes: ?1, ?1049) */
+		} else {
 			t->esc = 0;
 			term_csi(w, c);
 		}
@@ -5541,23 +5822,44 @@ static void term_put(struct win *w, u8 c)
 	}
 	switch (c) {
 	case 033: t->esc = 1; return;
-	case '\r': term_dirty(t, t->cy); t->cx = 0; return;
-	case '\n': term_newline(w); return;
-	case '\b': if (t->cx) t->cx--; term_dirty(t, t->cy); return;
-	case '\t': t->cx = min(t->cols - 1, (t->cx + 8) & ~7); term_dirty(t, t->cy); return;
+	case '\r': term_dirty(t, t->cy); t->cx = 0; t->wrapnext = 0; return;
+	case '\n': case 013: case 014: term_newline(w); return;
+	case '\b': if (t->cx) t->cx--; t->wrapnext = 0; term_dirty(t, t->cy); return;
+	case '\t': t->cx = min(t->cols - 1, (t->cx + 8) & ~7); t->wrapnext = 0; term_dirty(t, t->cy); return;
 	case 7: term_bell(); return;
+	case 016: t->so = 1; return;	/* (SO: G1's characters) */
+	case 017: t->so = 0; return;	/* (SI: G0's) */
+	}
+	/* (DEC's line drawing -- boxes, htop's and mc's -- as ASCII's nearest) */
+	if (t->gfx[t->so] && c >= 0x5f && c <= 0x7e) {
+		/* (_ ` a..~: blank, diamond, checkerboard, controls' symbols, degree,
+		 * plus-minus, the corners and crossings (+), the lines (- and |),
+		 * less-equal, greater-equal, pi, not-equal, pound, middle dot) */
+		static const char dec[] = " *#    o#  +++++-----++++|<>*!#.";
+
+		c = dec[c - 0x5f];
 	}
 	if (c < ' ')
 		return;
-	if (t->cx >= t->cols) {
+	/* (the last column written: the next character wraps -- VT102's -- not
+	 * this one: a full-width line and then a newline, one line) */
+	if (t->wrapnext) {
+		t->wrapnext = 0;
 		t->cx = 0;
 		term_newline(w);
 	}
+	if (t->ins && t->cx < t->cols - 1) {
+		memmove(&t->cell[t->cy][t->cx + 1], &t->cell[t->cy][t->cx], t->cols - t->cx - 1);
+		memmove(&t->rev[t->cy][t->cx + 1], &t->rev[t->cy][t->cx], t->cols - t->cx - 1);
+	}
 	/* (a byte past ASCII: 127, a blank -- bit 7 is bold's) */
-	t->cell[t->cy][t->cx++] = (c > 126 ? 127 : c) | (t->attr && c != ' ' ? 0x80 : 0);
+	t->cell[t->cy][t->cx] = (c > 126 ? 127 : c) | (t->attr && c != ' ' ? 0x80 : 0);
+	t->rev[t->cy][t->cx] = t->rv;
 	term_dirty(t, t->cy);
-	if (t->cx == t->cols)
-		t->cx = t->cols - 1;
+	if (t->cx < t->cols - 1)
+		t->cx++;
+	else if (!t->noauto)
+		t->wrapnext = 1;
 }
 
 static void term_key(struct win *w, const char *s, int n)
@@ -5566,6 +5868,26 @@ static void term_key(struct win *w, const char *s, int n)
 
 	if (t->view && nt_jump)
 		term_view_to(w, 0);
+	if (t->ckm) {		/* (application cursor keys, ?1h: the arrows as ESC O A) */
+		char b[96];
+		int i, k = 0;
+
+		for (i = 0; i < n; i++) {
+			if (k >= (int)sizeof(b) - 3) {
+				write(t->fd, b, k);
+				k = 0;
+			}
+			if (s[i] == 033 && i + 2 < n && s[i + 1] == '[' && strchr("ABCDHF", s[i + 2])) {
+				b[k++] = 033;
+				b[k++] = 'O';
+				b[k++] = s[i + 2];
+				i += 2;
+			} else
+				b[k++] = s[i];
+		}
+		write(t->fd, b, k);
+		return;
+	}
 	write(t->fd, s, n);
 }
 
@@ -5747,6 +6069,8 @@ static void term_close(struct win *w)
 		unlink(t->run);
 #endif
 	free(t->sb);
+	free(t->alt);			/* (the main screen kept, the alternate's up) */
+	free(t->altrev);
 	free(t);
 }
 
@@ -5829,6 +6153,7 @@ static void new_terminal_cmd(const char *cmd, const char *title)
 	}
 	w->icon = I_COUNT + WMI_TERMINAL;
 	memset(t->cell, ' ', sizeof(t->cell));
+	t->bot = -1;			/* (the scrolling region: the whole screen) */
 	t->fd = fd;
 	t->dirty0 = t->d0 = TROWS;
 	t->sb = malloc(SBSIZE);		/* (none, if there's no room: no scrollback) */
@@ -18614,6 +18939,10 @@ struct appc {
 	struct rect late;		/* (a lease taken back with no answer in time:
 					 * drawn again once it comes -- what the app
 					 * drew there till it read it, over ours) */
+	struct rect late_rep;		/* (answered: to be drawn again, by the loop --
+					 * from inside an app's batch it went after,
+					 * over a lease given meanwhile, and took it
+					 * back: again and again) */
 #endif
 	int place_id, place_x, place_y;	/* (NP_PLACE before its NP_OPEN: where
 					 * that window opens, not centered) */
@@ -18836,6 +19165,9 @@ static void aw_resized(struct win *w)
 }
 
 static void lease_off(struct win *w);
+#if !defined(MACPLUS) || defined(SE30)
+static struct rect lease_or(struct rect a, struct rect b);
+#endif
 
 static void aw_close(struct win *w)
 {
@@ -19900,6 +20232,7 @@ static void term_item(int i)
 		break;
 	case TI_RESET:			/* (its own state: an escape sequence half in) */
 		t->esc = t->npar = t->attr = 0;
+		term_modes_reset(t);
 		/* fall through */
 	case TI_CLEAR:
 		sel_clear(t);
@@ -20270,10 +20603,11 @@ static void app_gone(struct appc *c)
 	if (full_c == c)		/* (the screen it had: back) */
 		full_off();
 #if !defined(MACPLUS) || defined(SE30)
-	if (!r_empty(c->late)) {	/* (gone with no answer: what it drew there) */
-		struct rect r = c->late;
+	if (!r_empty(c->late) || !r_empty(c->late_rep)) {	/* (gone with no answer:
+								 * what it drew there) */
+		struct rect r = lease_or(c->late, c->late_rep);
 
-		c->late = R(0, 0, 0, 0);
+		c->late = c->late_rep = R(0, 0, 0, 0);
 		repaint(r);
 	}
 #endif
@@ -20701,11 +21035,10 @@ again:
 		case NP_DIRECT:		/* a lease given back (0), or not wanted (2) */
 			c->acks++;
 #if !defined(MACPLUS) || defined(SE30)
-			if (!r_empty(c->late)) {	/* (answered late: see lease_off) */
-				struct rect r = c->late;
-
+			if (!r_empty(c->late)) {	/* (answered late: see lease_off --
+							 * drawn again by leases_check) */
+				c->late_rep = lease_or(c->late_rep, c->late);
 				c->late = R(0, 0, 0, 0);
-				repaint(r);
 			}
 #endif
 			if (w && len >= 6 && fld(m, 0) == 2) {
@@ -20973,6 +21306,7 @@ static void lease_off(struct win *w)
 
 	if (!a->leased)
 		return;
+	AWT("%lld lease off win %d\n", now_ms(), a->id);
 	a->leased = 0;
 #ifdef MACPLUS
 	if (kc && (!c || c->in < 0 || c->reading)) {
@@ -21032,8 +21366,10 @@ static void scr_touch(struct rect r)
 		struct win *w = wins[i];
 
 		if (w->ops == &aw_ops && w != drawing_for && ((struct awin *)w->data)->leased &&
-		    !r_empty(r_and(r, ((struct awin *)w->data)->lease)))
+		    !r_empty(r_and(r, ((struct awin *)w->data)->lease))) {
+			AWT("%lld touch %d,%d-%d,%d\n", now_ms(), r.x0, r.y0, r.x1, r.y1);
 			lease_off(w);
+		}
 	}
 }
 
@@ -21096,6 +21432,16 @@ static void leases_check(void)
 	struct rect part[16];
 	int i;
 
+#if !defined(MACPLUS) || defined(SE30)
+	for (i = 0; i < NAPPC; i++)	/* (late answers' places drawn again first, here:
+					 * none in a batch, none over a lease given since) */
+		if (!r_empty(appcs[i].late_rep)) {
+			struct rect r = appcs[i].late_rep;
+
+			appcs[i].late_rep = R(0, 0, 0, 0);
+			repaint(r);
+		}
+#endif
 	for (i = 0; i < nwins; i++) {
 		struct win *w = wins[i];
 		struct awin *a;
@@ -21113,14 +21459,18 @@ static void leases_check(void)
 		      c.x0 >= 0 && c.y0 >= MBH && c.x1 <= SW && c.y1 <= SH &&
 		      aw_visible(w, part, 16) == 1 && r_eq(part[0], c);
 #if !defined(MACPLUS) || defined(SE30)
-		if (a->c && !r_empty(a->c->late))	/* (its last answer still to come) */
+		if (a->c && (!r_empty(a->c->late) || !r_empty(a->c->late_rep)))	/* (its last answer
+							 * still to come, or its place still to draw) */
 			can = 0;
 #endif
-		if (a->leased && (!can || !r_eq(a->lease, c)))
+		if (a->leased && (!can || !r_eq(a->lease, c))) {
+			AWT("%lld can %d front %d vis %d\n", now_ms(), can, i == nwins - 1, aw_visible(w, part, 16));
 			lease_off(w);
+		}
 		if (can && !a->leased) {
 			short f[7] = { 1, c.x0, c.y0, c.x1 - c.x0, c.y1 - c.y0, mx - c.x0, my - c.y0 };
 
+			AWT("%lld lease to win %d\n", now_ms(), a->id);
 			ptr_hide_r0(c);
 			a->lease = c;
 			a->leased = 1;
@@ -21208,7 +21558,7 @@ static int app_launch(const char *path, const char *run)
 	c->in = from[0];
 	c->n = 0;
 #if !defined(MACPLUS) || defined(SE30)
-	c->late = R(0, 0, 0, 0);
+	c->late = c->late_rep = R(0, 0, 0, 0);
 #endif
 	c->opened = 0;
 	c->forced = 0;
@@ -23220,6 +23570,9 @@ int main(int argc, char **argv)
 
 	(void)argc;
 	(void)argv;
+	/* (NugTerm's a VT102: what a full-screen program -- vim, htop, nano --
+	 * is told, its shells and the rest started from here) */
+	setenv("TERM", "vt102", 1);
 #ifdef FINDER
 	for (i = 0; i < 5; i++) {	/* the disks and the Trash (dicons: not data) */
 		strcpy(dicons[i].name, dicon0[i].name);

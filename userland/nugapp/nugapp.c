@@ -66,6 +66,9 @@ static unsigned char *scr;		/* (mapped at the first lease) */
  */
 /* (the kernel's cursor, shared with it: the SDK image's copy, or the
  * project's kernel source) */
+#ifdef SE30		/* (the screen as we map it: macfb's /dev/kcursor's struct shared) */
+#define MPC_SCREEN(c)	scr
+#endif
 #if __has_include("macplus_cursor.h")
 #include "macplus_cursor.h"
 #else
@@ -701,7 +704,18 @@ static int parse(struct nug_event *e)
 				break;
 			}
 			scr = p;
-			{	/* (the Plus's kernel pointer, if it's there) */
+			{	/* (the kernel's pointer, if it's there) */
+#ifdef SE30		/* (the SE/30's: its page mapped -- the desktop owns it) */
+				int kf = open("/dev/kcursor", O_RDWR);
+
+				if (kf >= 0) {
+					void *km = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, kf, 0);
+
+					if (km != MAP_FAILED && ((struct macplus_cursor *)km)->on)
+						skc = km;	/* (the desktop's on: it's drawing) */
+					close(kf);
+				}
+#else
 				int kf = open("/dev/kcursor", O_RDONLY);
 				struct macplus_cursor *c;
 
@@ -710,6 +724,7 @@ static int parse(struct nug_event *e)
 						skc = c;
 					close(kf);
 				}
+#endif
 			}
 		}
 		dr[e->win].x = field(in, 1);

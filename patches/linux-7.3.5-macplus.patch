@@ -12712,10 +12712,10 @@ index 000000000..f5961f53a
 +#endif /* _ASM_M68K_MACPLUS_H */
 diff --git a/arch/m68k/include/asm/macplus_cursor.h b/arch/m68k/include/asm/macplus_cursor.h
 new file mode 100644
-index 000000000..e94e5f8e3
+index 000000000..b768fe244
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_cursor.h
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,316 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
@@ -12736,6 +12736,16 @@ index 000000000..e94e5f8e3
 +#define _MACPLUS_CURSOR_H
 +
 +#define MPC_ROWS	16
++
++/*
++ * The screen's first byte, as whoever draws sees it: the struct's own
++ * screen on the Plus (no MMU: one address for all). The 68030 Macs
++ * (macfb's /dev/kcursor, the struct in a page each maps) define it first:
++ * the kernel its view of the screen, a program its own.
++ */
++#ifndef MPC_SCREEN
++#define MPC_SCREEN(c)	((c)->screen)
++#endif
 +
 +struct macplus_cursor {
 +	volatile short busy;	/* the server is drawing: hands off the screen */
@@ -12836,7 +12846,7 @@ index 000000000..e94e5f8e3
 +/* the address of screen row y (16-bit multiply: the 68000's is quick) */
 +static inline unsigned char *mpc_line(struct macplus_cursor *c, int y)
 +{
-+	return c->screen + (short)y * (short)c->pitch;
++	return MPC_SCREEN(c) + (short)y * (short)c->pitch;
 +}
 +
 +/*
@@ -12901,7 +12911,7 @@ index 000000000..e94e5f8e3
 +			unsigned char mb = m >> (16 - 8 * k), vb = v >> (16 - 8 * k);
 +
 +			if (b >= 0 && b < c->pitch &&
-+			    (c->screen[yy * c->pitch + b] & mb) != (vb & mb))
++			    (MPC_SCREEN(c)[yy * c->pitch + b] & mb) != (vb & mb))
 +				return r;
 +		}
 +	}
@@ -13013,7 +13023,7 @@ index 000000000..e94e5f8e3
 +/* bring the screen up to date: shown where x, y say, or not at all */
 +static inline void mpc_update(struct macplus_cursor *c)
 +{
-+	if (!c->screen)
++	if (!MPC_SCREEN(c))
 +		return;
 +	if (c->on)
 +		mpc_place(c);
@@ -17612,10 +17622,10 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..8d021c9a3 100644
+index ef3d2304e..4255e5371 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
-@@ -33,6 +33,14 @@
+@@ -33,6 +33,18 @@
  #include <asm/setup.h>
  #include <asm/macintosh.h>
  #include <asm/io.h>
@@ -17624,13 +17634,17 @@ index ef3d2304e..8d021c9a3 100644
 +#include <linux/uaccess.h>
 +#include <linux/wait.h>
 +#include <linux/interrupt.h>
++#include <linux/miscdevice.h>
++#include <linux/input.h>
++#include <linux/slab.h>
++#include <asm/cacheflush.h>
 +#include <asm/mac_via.h>
 +#include <asm/macints.h>
 +#include <linux/font.h>
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +504,243 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +508,421 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -17788,10 +17802,187 @@ index ef3d2304e..8d021c9a3 100644
 +static ktime_t vbl_last;
 +static int vbl_hw;
 +
++/*
++ * (Nugget Linux) The pointer, drawn by the kernel as on the Plus (its
++ * asm/macplus_cursor.h -- the desktop's and the SDK's too): at each blank,
++ * unless the desktop's drawing on the screen (busy). So it moves however
++ * busy the desktop is -- waiting on an app, drawing a big window, an app
++ * starting from the disk -- where it drew the pointer itself, and stopped
++ * as it waited. /dev/kcursor: a page, mapped read-write, holds it; the
++ * first to map it owns it (the desktop) and, its file closed, the pointer
++ * goes. The mouse's moves: an input handler on the pointing devices (ADB's
++ * mouse), x and y moved at once (the desktop reads them there), the
++ * pointer drawn there at the next blank.
++ */
++static unsigned char *kcur_screen;	/* (the kernel's view of the screen: NULL, no owner) */
++#define MPC_SCREEN(c)	kcur_screen
++#include <asm/macplus_cursor.h>
++
++static struct macplus_cursor *kcur;	/* (alone in its page: the one mapped) */
++static struct file *kcur_owner;
++
++/* (the struct written by the programs through their own mapping, uncached:
++ * the kernel's cached copy of it put aside before it's read) */
++static void kcur_fresh(void)
++{
++	cache_clear(virt_to_phys(kcur), sizeof(*kcur));
++}
++
++static void kcur_vbl(void)
++{
++	struct macplus_cursor *c = kcur;
++
++	if (!c || !kcur_screen)
++		return;
++	kcur_fresh();
++	if (!c->on || c->busy)
++		return;
++	/* (over a leased window, its part there left to its app: mpc_put) */
++	if (!c->drawn || c->x - c->hotx != c->dx || c->y - c->hoty != c->dy) {
++		mpc_update(c);
++		c->kmoves++;
++	}
++}
++
++/* the Plus's acceleration (thresh, scale: the desktop's to set -- none, the
++ * ADB mouse's own as it comes) */
++static int kcur_accel(struct macplus_cursor *c, int d)
++{
++	int a = d < 0 ? -d : d;
++
++	if (a > c->thresh && c->scale > 1)
++		a = c->thresh + (a - c->thresh) * c->scale;
++	return d < 0 ? -a : a;
++}
++
++static void kcur_event(struct input_handle *h, unsigned int type, unsigned int code, int value)
++{
++	struct macplus_cursor *c = kcur;
++	unsigned long flags;
++
++	if (type != EV_REL || !c || !kcur_screen || (code != REL_X && code != REL_Y))
++		return;
++	local_irq_save(flags);		/* (the blank's handler reads them) */
++	kcur_fresh();
++	if (c->on) {
++		if (code == REL_X)
++			c->x = clamp(c->x + kcur_accel(c, value), (int)c->minx, (int)c->maxx);
++		else
++			c->y = clamp(c->y + kcur_accel(c, value), (int)c->miny, (int)c->maxy);
++	}
++	local_irq_restore(flags);
++}
++
++static int kcur_connect(struct input_handler *handler, struct input_dev *dev,
++			const struct input_device_id *id)
++{
++	struct input_handle *h = kzalloc(sizeof(*h), GFP_KERNEL);
++	int err;
++
++	if (!h)
++		return -ENOMEM;
++	h->dev = dev;
++	h->handler = handler;
++	h->name = "kcursor";
++	err = input_register_handle(h);
++	if (!err) {
++		err = input_open_device(h);
++		if (!err)
++			return 0;
++		input_unregister_handle(h);
++	}
++	kfree(h);
++	return err;
++}
++
++static void kcur_disconnect(struct input_handle *h)
++{
++	input_close_device(h);
++	input_unregister_handle(h);
++	kfree(h);
++}
++
++static const struct input_device_id kcur_ids[] = {
++	{	/* (a mouse: moves across and down) */
++		.flags = INPUT_DEVICE_ID_MATCH_EVBIT | INPUT_DEVICE_ID_MATCH_RELBIT,
++		.evbit = { BIT_MASK(EV_REL) },
++		.relbit = { BIT_MASK(REL_X) | BIT_MASK(REL_Y) },
++	},
++	{ },
++};
++
++static struct input_handler kcur_handler = {
++	.event = kcur_event,
++	.connect = kcur_connect,
++	.disconnect = kcur_disconnect,
++	.name = "kcursor",
++	.id_table = kcur_ids,
++};
++
++static int kcur_mmap(struct file *f, struct vm_area_struct *vma)
++{
++	if (!kcur || vma->vm_pgoff || vma->vm_end - vma->vm_start != PAGE_SIZE)
++		return -EINVAL;
++	if (!kcur_owner) {		/* (the first: the desktop -- the pointer its) */
++		unsigned long flags;
++
++		local_irq_save(flags);
++		memset(kcur, 0, sizeof(*kcur));
++		kcur_owner = f;
++		kcur_screen = (unsigned char __force *)fb_info.screen_base;
++		local_irq_restore(flags);
++	}
++	/* (uncached, the programs' view: the kernel's writes seen at once) */
++	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
++	return remap_pfn_range(vma, vma->vm_start, virt_to_phys(kcur) >> PAGE_SHIFT, PAGE_SIZE,
++			       vma->vm_page_prot);
++}
++
++static int kcur_release(struct inode *inode, struct file *f)
++{
++	unsigned long flags;
++
++	if (f != kcur_owner)
++		return 0;
++	local_irq_save(flags);		/* (the owner gone: the screen the console's) */
++	kcur_screen = NULL;
++	kcur_owner = NULL;
++	kcur->on = 0;
++	kcur->drawn = 0;
++	kcur->busy = 0;
++	kcur->lx0 = kcur->lx1 = 0;
++	local_irq_restore(flags);
++	return 0;
++}
++
++static const struct file_operations kcur_fops = {
++	.owner = THIS_MODULE,
++	.mmap = kcur_mmap,
++	.release = kcur_release,
++};
++
++static struct miscdevice kcur_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "kcursor",
++	.fops = &kcur_fops,
++};
++
++static void kcur_start(void)
++{
++	kcur = (struct macplus_cursor *)get_zeroed_page(GFP_KERNEL);
++	if (!kcur)
++		return;
++	if (misc_register(&kcur_dev) || input_register_handler(&kcur_handler)) {
++		free_page((unsigned long)kcur);
++		kcur = NULL;
++	}
++}
++
 +static void macfb_vbl_count(unsigned long n)
 +{
 +	macfb_vbls[0] = (macfb_vbls[0] + n) & 0x7fffffff;
 +	wake_up(&macfb_vbl_wait);
++	kcur_vbl();			/* (the pointer, where the mouse has it now) */
 +}
 +
 +static irqreturn_t macfb_vbl_irq(int irq, void *dev_id)
@@ -17827,6 +18018,7 @@ index ef3d2304e..8d021c9a3 100644
 +	macfb_vbls = (unsigned long *)get_zeroed_page(GFP_KERNEL);
 +	if (!macfb_vbls)
 +		return;
++	kcur_start();
 +	hrtimer_setup(&macfb_vbl_timer, macfb_vbl_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	hrtimer_start(&macfb_vbl_timer, ns_to_ktime(NSEC_PER_SEC / 60), HRTIMER_MODE_REL);
 +	if (macintosh_config->ident == MAC_MODEL_SE30 &&
@@ -17875,7 +18067,7 @@ index ef3d2304e..8d021c9a3 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +777,47 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +959,47 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -17923,7 +18115,7 @@ index ef3d2304e..8d021c9a3 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -871,6 +1154,20 @@ static int __init macfb_init(void)
+@@ -871,6 +1336,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -17944,7 +18136,7 @@ index ef3d2304e..8d021c9a3 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1176,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1358,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -17958,7 +18150,7 @@ index ef3d2304e..8d021c9a3 100644
  
  	return 0;
  
-@@ -896,4 +1195,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1377,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);

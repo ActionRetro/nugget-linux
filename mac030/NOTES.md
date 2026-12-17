@@ -197,3 +197,27 @@ Testing in Snow:
 - Snow's TCP serial bridge (`--serial-bridge-a tcp:N`) streams NUL bytes
   into the modem port's shell, so it's no use for commands. Use macOS's
   `nc` with `-d` to read the port.
+
+## Smoothness: the kernel draws the pointer (2026-12-17)
+
+- **The pointer, as on the Plus:** macfb has `/dev/kcursor` too. The
+  Plus's `struct macplus_cursor` (asm/macplus_cursor.h, its drawing code
+  shared) is alone in a page: the desktop maps it read-write (the first to
+  map it owns it; its file closed, the pointer goes), the SDK maps it for a
+  leased window's drawing. The kernel draws the pointer at each blank
+  (`macfb_vbl_count`: the SE/30's own interrupt, or the timer), unless the
+  desktop's drawing (busy); an input handler on the pointing devices (ADB's
+  mouse) moves x and y as the moves come, no acceleration (the desktop sets
+  thresh high). So the pointer moves while the desktop waits on an app,
+  draws a big window, or an app starts from the disk. `MPC_SCREEN(c)`: each
+  side's own view of the screen (the kernel's `screen_base`, the SDK's
+  `scr`; the Plus's `c->screen`). The page is mapped uncached for programs,
+  and the kernel clears its cached copy before reading what they wrote.
+- **A late lease answer's repaint** (an app slower than the desktop's 80 ms
+  wait) is drawn by `leases_check`, before a lease may be given again: drawn
+  from inside an app's batch, it came after a new lease and took it back,
+  over and over (Bricks stayed white in MAME).
+- **SCSI commands of 16 KB** (`max_sectors` 32, the MMU kernel's): a
+  command's data moves with interrupts off, all of it.
+- `/hd/nugui-trace` also logs the desktop's leases given and taken back,
+  and what took one back.
