@@ -134,7 +134,10 @@ static void ptr_on(void)
 		}
 		return;
 	}
-	if (!w || !dr[w].on || dr[w].noptr || p_drawn || p_dirty || p_wait || !scr)
+	/* (none while the app reads the mouse itself: a card dragged is the
+	 * pointer then -- drawn, it stayed where the drag began, put back each
+	 * time the card's drawing took it off) */
+	if (!w || !dr[w].on || dr[w].noptr || p_drawn || p_dirty || p_wait || !scr || cap_win == w)
 		return;
 	x = dr[w].x + p_x - 1;		/* (its hot spot: 1, 1) */
 	y = dr[w].y + p_y - 1;
@@ -1026,6 +1029,7 @@ void nug_capture(int win, int on)
 		if (cap_fd < 0)
 			return;
 		cap_want = win;
+		ptr_off();		/* (ours off: the app's own mouse from now) */
 		if (ptr_win == win) {	/* (read here at once, from where the desktop last
 					 * had it, the button as it was: its answer comes a
 					 * moment later -- a card dragged jumped meanwhile) */
@@ -1416,6 +1420,7 @@ static void cap_answer(int win, int on, int x, int y)
 	}
 	cap_drain();			/* (the reports before it) */
 	cap_win = win;
+	ptr_off();			/* (drawn again meanwhile: off now it's ours) */
 	cap_x = x, cap_y = y;
 	cap_b = ptr_b;			/* (the button as it is: down, a drag's -- 0 made
 					 * its next report a second press) */
