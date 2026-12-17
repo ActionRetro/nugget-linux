@@ -32,7 +32,10 @@ public:
 		int interval;		// (a timer's)
 		bool enabled;
 		int timer_id;
+		int item_id;		// (a menu item's: its id in the menu bar)
+		bool checked;
 	};
+	int menus_base;			// (the menus before the program's: back to that at its end)
 	vector<Obj *> objs;
 	lua_State *L;
 	int depth;			// (handlers running, one inside another)

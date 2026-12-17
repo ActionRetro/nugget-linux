@@ -14,6 +14,7 @@
 #include "project.h"
 #include "widgets.h"
 #include "run.h"
+#include "lua.hpp"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 #include <signal.h>
 #include <algorithm>
 #include <sys/stat.h>
+#include <ctype.h>
 
 using namespace vl;
 
@@ -646,21 +648,36 @@ static Popup *code_obj, *code_ev;
 static List *outl;
 static vector<string> outs;
 
+// the code's objects: the form, the controls, the menu items -- each's
+// name and kind (the code window's pop-ups)
+static vector<std::pair<string, int>> code_objects()
+{
+	vector<std::pair<string, int>> v = { { prj.form.name(), T_FORM } };
+	for (const Ctl &c : prj.ctls)
+		v.push_back({ c.name(), c.type });
+	for (const Menu &m : prj.menus)
+		for (const MenuItem &it : m.items)
+			if (!it.name.empty())
+				v.push_back({ it.name, T_MENUITEM });
+	return v;
+}
+
 static void code_events_fill()
 {
+	vector<std::pair<string, int>> objs = code_objects();
 	int o = code_obj->value;
-	const Ctl &c = o <= 0 ? prj.form : prj.ctls[o - 1];
+	int type = o >= 0 && o < (int)objs.size() ? objs[o].second : T_FORM;
 	vector<string> v;
-	for (const Event &e : info(c.type).events)
+	for (const Event &e : info(type).events)
 		v.push_back(e.name);
 	code_ev->set_items(v, -1);
 }
 
 static void code_objs_fill()
 {
-	vector<string> v = { prj.form.name() };
-	for (const Ctl &c : prj.ctls)
-		v.push_back(c.name());
+	vector<string> v;
+	for (auto &o : code_objects())
+		v.push_back(o.first);
 	code_obj->set_items(v, sel + 1);
 	code_events_fill();
 }
@@ -699,11 +716,13 @@ static void code_open()
 	};
 	code_obj->on_change = code_events_fill;
 	code_ev->on_change = [] {
+		vector<std::pair<string, int>> objs = code_objects();
 		int o = code_obj->value, e = code_ev->value;
-		const Ctl &c = o <= 0 ? prj.form : prj.ctls[o - 1];
-		const TypeInfo &t = info(c.type);
+		if (o < 0 || o >= (int)objs.size())
+			return;
+		const TypeInfo &t = info(objs[o].second);
 		if (e >= 0 && e < (int)t.events.size())
-			code_goto(c.name() + "_" + t.events[e].name, t.events[e].args, true);
+			code_goto(objs[o].first + "_" + t.events[e].name, t.events[e].args, true);
 	};
 	code_objs_fill();
 	outl->changed();
@@ -753,6 +772,272 @@ static void code_goto_line(int line)
 	size_t e = code_ed->text.find('\n', a);
 	code_ed->select(a, e == string::npos ? code_ed->text.size() : e);
 	codew->set_focus(code_ed);
+}
+
+// ---- the Menu Editor: the program's menus ----
+
+static string mnu_from(const string &caption)	// ("New Game" -> "mnuNewGame")
+{
+	string n = "mnu";
+	bool up = true;
+	for (char c : caption) {
+		if (isalnum((unsigned char)c)) {
+			n += up ? toupper((unsigned char)c) : c;
+			up = false;
+		} else
+			up = true;
+	}
+	return n;
+}
+
+static string unique_name(const string &base, const vector<Menu> &ms, const MenuItem *self)
+{
+	auto used = [&](const string &n) {
+		if (n == prj.form.name() || n == "Form" || prj.find(n) >= 0)
+			return true;
+		for (const Menu &m : ms)
+			for (const MenuItem &it : m.items)
+				if (&it != self && it.name == n)
+					return true;
+		return false;
+	};
+	if (!used(base))
+		return base;
+	for (int k = 2;; k++)
+		if (!used(base + std::to_string(k)))
+			return base + std::to_string(k);
+}
+
+static void menu_editor()
+{
+	if (runner.running())
+		return;
+	vector<Menu> ms = prj.menus;
+	for (Menu &m : ms)
+		for (MenuItem &it : m.items)
+			it.was = it.name;
+	struct Row { int m, i; };	// (i -1: the menu's title)
+	vector<Row> rows;
+	auto rows_make = [&] {
+		rows.clear();
+		for (int m = 0; m < (int)ms.size(); m++) {
+			rows.push_back({ m, -1 });
+			for (int i = 0; i < (int)ms[m].items.size(); i++)
+				rows.push_back({ m, i });
+		}
+	};
+	rows_make();
+	int W = 420, H = 250;
+	Window *w = new Window(W, H, "Menus");
+	w->modal = true;
+	List *l = new List(w, 10, 10, 200, H - 54);
+	l->count = [&] { return (int)rows.size(); };
+	l->cell = [&](int r, int) {
+		const Row &rw = rows[r];
+		if (rw.i < 0)
+			return ms[rw.m].title;
+		const MenuItem &it = ms[rw.m].items[rw.i];
+		if (it.name.empty())
+			return string("      ----------");
+		return "      " + it.caption + (it.key ? string("   Cmd-") + it.key : string());
+	};
+	l->bold = [&](int r) { return rows[r].i < 0; };
+	int x = 222, fw = W - x - 12;
+	new Label(w, x, 8, fw, 16, "Caption:");
+	Field *fcap = new Field(w, x, 24, fw, 20, 40);
+	new Label(w, x, 48, fw, 16, "Name:");
+	Field *fname = new Field(w, x, 64, fw, 20, 40);
+	new Label(w, x, 88, 100, 20, "Command-key:");
+	Field *fkey = new Field(w, x + 100, 88, 30, 20, 1);
+	int bw = (fw - 6) / 2;
+	Button *b_menu = new Button(w, x, 118, bw, 20, "New Menu");
+	Button *b_item = new Button(w, x + bw + 6, 118, bw, 20, "New Item");
+	Button *b_line = new Button(w, x, 144, bw, 20, "New Line");
+	Button *b_del = new Button(w, x + bw + 6, 144, bw, 20, "Delete");
+	Button *b_up = new Button(w, x, 170, bw, 20, "Move Up");
+	Button *b_down = new Button(w, x + bw + 6, 170, bw, 20, "Move Down");
+	Button *b_code = new Button(w, 10, H - 34, 100, 20, "Write Code");
+	Button *done = new Button(w, W - 14 - 74, H - 34, 74, 20, "Done", true);
+
+	auto cur = [&]() -> Row { int r = l->cur; return r >= 0 && r < (int)rows.size() ? rows[r] : Row{ -1, -1 }; };
+	auto item = [&]() -> MenuItem * { Row r = cur(); return r.m >= 0 && r.i >= 0 ? &ms[r.m].items[r.i] : nullptr; };
+	auto show = [&] {
+		Row r = cur();
+		MenuItem *it = item();
+		bool on = r.m >= 0, isitem = it && !it->name.empty();
+		fcap->enable(on && (r.i < 0 || isitem));
+		fname->enable(isitem);
+		fkey->enable(isitem);
+		fcap->set(!on ? "" : r.i < 0 ? ms[r.m].title : isitem ? it->caption : "");
+		fname->set(isitem ? it->name : "");
+		fkey->set(isitem && it->key ? string(1, it->key) : "");
+		b_item->enable(on || !ms.empty());
+		b_line->enable(on);
+		b_del->enable(on);
+		b_up->enable(on);
+		b_down->enable(on);
+		b_code->enable(isitem);
+		b_menu->enable(ms.size() < MAX_MENUS);
+	};
+	auto pick = [&](int m, int i) {
+		rows_make();
+		for (int k = 0; k < (int)rows.size(); k++)
+			if (rows[k].m == m && rows[k].i == i)
+				l->select(k);
+		l->changed();
+		show();
+	};
+	l->on_select = show;
+	fcap->on_change = [&] {
+		Row r = cur();
+		if (r.m < 0)
+			return;
+		if (r.i < 0)
+			ms[r.m].title = fcap->value();
+		else if (MenuItem *it = item()) {
+			// (its name following the words, till it's given one of its own)
+			bool auto_name = it->name == unique_name(mnu_from(it->caption), ms, it) ||
+					 it->name.compare(0, 7, "mnuItem") == 0;
+			it->caption = fcap->value();
+			if (auto_name && !it->caption.empty()) {
+				it->name = unique_name(mnu_from(it->caption), ms, it);
+				fname->set(it->name);
+			}
+		}
+		l->changed_row(l->cur);
+	};
+	fname->on_change = [&] { if (MenuItem *it = item()) it->name = fname->value(); };
+	fkey->on_change = [&] {
+		if (MenuItem *it = item()) {
+			string k = fkey->value();
+			it->key = k.empty() || !isalpha((unsigned char)k[0]) ? 0 : toupper((unsigned char)k[0]);
+			l->changed_row(l->cur);
+		}
+	};
+	b_menu->on_click = [&] {
+		if (ms.size() >= MAX_MENUS)
+			return;
+		Menu m;
+		m.title = ms.empty() ? "Game" : "Menu" + std::to_string(ms.size() + 1);
+		ms.push_back(m);
+		pick(ms.size() - 1, -1);
+		w->set_focus(fcap);
+		fcap->select_all();
+	};
+	b_item->on_click = [&] {
+		Row r = cur();
+		int m = r.m >= 0 ? r.m : (int)ms.size() - 1;
+		if (m < 0)
+			return;
+		MenuItem it;
+		it.key = 0;
+		it.caption = "New Item";
+		it.name = unique_name("mnuItem", ms, nullptr);
+		int at = r.m == m && r.i >= 0 ? r.i + 1 : (int)ms[m].items.size();
+		ms[m].items.insert(ms[m].items.begin() + at, it);
+		pick(m, at);
+		w->set_focus(fcap);
+		fcap->select_all();
+	};
+	b_line->on_click = [&] {
+		Row r = cur();
+		if (r.m < 0)
+			return;
+		MenuItem it;
+		it.key = 0;
+		int at = r.i >= 0 ? r.i + 1 : (int)ms[r.m].items.size();
+		ms[r.m].items.insert(ms[r.m].items.begin() + at, it);
+		pick(r.m, at);
+	};
+	b_del->on_click = [&] {
+		Row r = cur();
+		if (r.m < 0)
+			return;
+		if (r.i < 0) {
+			if (!ms[r.m].items.empty() && !ask_yes("Delete the menu \"" + ms[r.m].title + "\" and its items?", "Cancel", "Delete"))
+				return;
+			ms.erase(ms.begin() + r.m);
+			pick(r.m < (int)ms.size() ? r.m : (int)ms.size() - 1, -1);
+		} else {
+			ms[r.m].items.erase(ms[r.m].items.begin() + r.i);
+			int n = ms[r.m].items.size();
+			pick(r.m, n ? (r.i < n ? r.i : n - 1) : -1);
+		}
+	};
+	auto move = [&](int d) {
+		Row r = cur();
+		if (r.m < 0)
+			return;
+		if (r.i < 0) {
+			int t = r.m + d;
+			if (t < 0 || t >= (int)ms.size())
+				return;
+			std::swap(ms[r.m], ms[t]);
+			pick(t, -1);
+		} else {
+			int t = r.i + d;
+			if (t < 0 || t >= (int)ms[r.m].items.size())
+				return;
+			std::swap(ms[r.m].items[r.i], ms[r.m].items[t]);
+			pick(r.m, t);
+		}
+	};
+	b_up->on_click = [&] { move(-1); };
+	b_down->on_click = [&] { move(1); };
+	int result = -1;
+	auto valid = [&]() {
+		for (Menu &m : ms)
+			for (MenuItem &it : m.items) {
+				if (it.name.empty())
+					continue;
+				if (!valid_name(it.name)) {
+					say("\"" + it.name + "\" can't be a name: letters, digits and _, starting with a letter.");
+					return false;
+				}
+				if (it.name != unique_name(it.name, ms, &it)) {
+					say("Two things are called " + it.name + ".");
+					return false;
+				}
+			}
+		return true;
+	};
+	string code_to;
+	done->on_click = [&] { if (valid()) result = 1; };
+	b_code->on_click = [&] {
+		MenuItem *it = item();
+		if (it && valid()) {
+			code_to = it->name;
+			result = 1;
+		}
+	};
+	w->on_close = [&] { result = valid() ? 1 : -1; return result == 1; };
+	l->select(0);
+	show();
+	if (ms.empty())
+		w->set_focus(b_menu);
+	app.run_until([&] { return result >= 0 || w->closed; });
+	if (code_ed)
+		prj.code = code_ed->text;
+	for (Menu &m : ms)		// (renamed: its function too)
+		for (MenuItem &it : m.items) {
+			if (!it.was.empty() && it.was != it.name) {
+				string a = "function " + it.was + "_Click(", b2 = "function " + it.name + "_Click(";
+				size_t p = prj.code.find(a);
+				if (p != string::npos)
+					prj.code.replace(p, a.size(), b2);
+			}
+			it.was.clear();
+		}
+	prj.menus = ms;
+	changed();
+	if (code_ed) {
+		code_ed->set(prj.code);
+		code_objs_fill();
+	}
+	w->close();
+	delete w;
+	if (!code_to.empty())
+		code_goto(code_to + "_Click", "", true);
 }
 
 // ---- running ----
@@ -1087,6 +1372,18 @@ static void step_next()
 			if (o->name == n && o->w)
 				if (Field *f = dynamic_cast<Field *>(o->w))
 					f->set(v);
+	} else if (st == "key") {	// key K (the running form's KeyPress)
+		string k = arg;
+		runner.fire(prj.form.name() + "_KeyPress", [k] { lua_State *L = runner.L; lua_pushstring(L, k.c_str()); return 1; });
+	} else if (st == "lua") {	// lua CODE (run in the running program: its print to dump)
+		if (runner.L && luaL_dostring(runner.L, arg.c_str()) != LUA_OK) {
+			fprintf(stderr, "lua: %s\n", lua_tostring(runner.L, -1));
+			lua_pop(runner.L, 1);
+		}
+	} else if (st == "menueditor") {
+		menu_editor();
+	} else if (st == "menu") {	// menu NAME (a running program's menu item chosen)
+		runner.fire(arg + "_Click");
 	} else if (st == "save") save_to(arg);
 	else if (st == "make") {
 		setenv("VLUA_NAME", arg.c_str(), 1);
@@ -1179,25 +1476,30 @@ int main()
 	};
 
 	int mf = NUG_FILE;
-	app.item(mf, "New Project", 'N', new_project);
-	app.item(mf, "Open Project...", 'O', open_ask);
+	int m_new = app.item(mf, "New Project", 'N', new_project);
+	int m_open = app.item(mf, "Open Project...", 'O', open_ask);
 	app.item(mf, "-", 0, NULL);
-	app.item(mf, "Save Project", 'S', [] { save(); });
-	app.item(mf, "Save Project As...", 0, [] { save_as(); });
+	int m_save = app.item(mf, "Save Project", 'S', [] { save(); });
+	int m_saveas = app.item(mf, "Save Project As...", 0, [] { save_as(); });
 	app.item(mf, "-", 0, NULL);
 	int m_make = app.item(mf, "Make App...", 0, make_app);
 	app.item(mf, "-", 0, NULL);
 	int mv = app.menu("View");
 	app.item(mv, "Code", 'K', code_open);
 	app.item(mv, "Form", 'F', design_open);
+	app.item(mv, "-", 0, NULL);
+	int m_menus = app.item(mv, "Menu Editor...", 'E', menu_editor);
 	int mr = app.menu("Run");
 	int m_start = app.item(mr, "Start", 'R', run_start);
 	int m_stop = app.item(mr, "Stop", '.', run_stop);
-	app.on_menus = [m_make, m_start, m_stop] {
+	// (while a program runs, its Command-keys its own: the project's
+	// items off, theirs -- N, O, S, E -- free for its menus)
+	app.on_menus = [=] {
 		bool run = runner.running();
 		app.enable(m_start, !run);
 		app.enable(m_stop, run);
-		app.enable(m_make, !run);
+		for (int id : { m_make, m_new, m_open, m_save, m_saveas, m_menus })
+			app.enable(id, !run);
 	};
 	app.on_quit = [] { if (tools->on_close()) app.quit(); };
 

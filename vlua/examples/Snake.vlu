@@ -1,0 +1,101 @@
+VisualLua 1
+form Form1 Caption="Snake" Width=258 Height=214
+ctl Canvas Canvas1 Left=8 Top=8 Width=242 Height=182 Enabled=true Visible=true
+ctl Label Score Caption="Score: 0" Align="left" Bold=true Left=8 Top=194 Width=120 Height=16 Enabled=true Visible=true
+ctl Label Help Caption="W A S D to turn" Align="right" Bold=false Left=130 Top=194 Width=120 Height=16 Enabled=true Visible=true
+ctl Timer Timer1 Interval=150 Enabled=false Left=232 Top=192
+menu Title="Game"
+item mnuNewGame Caption="New Game" Key="N"
+item mnuPause Caption="Pause" Key="P"
+code
+-- Snake: W, A, S and D (or the arrows) turn. Eat the gray squares; don't
+-- run into the walls or yourself. Game > Pause (Command-P) stops it.
+
+local CELL, COLS, ROWS = 12, 20, 15
+local snake, dir, nextdir, food, score, alive, paused
+
+-- a square of the grid, black (or "gray", or "white" to clear it)
+local function cell(x, y, color)
+	local px, py = 1 + x * CELL, 1 + y * CELL
+	Canvas1.Fill(px, py, px + CELL - 2, py + CELL - 2, color)
+end
+
+local function placeFood()
+	while true do
+		food = { x = math.random(0, COLS - 1), y = math.random(0, ROWS - 1) }
+		local free = true
+		for _, s in ipairs(snake) do
+			if s.x == food.x and s.y == food.y then free = false end
+		end
+		if free then break end
+	end
+	cell(food.x, food.y, "gray")
+end
+
+function NewGame()
+	Canvas1.Cls()
+	snake = { { x = 10, y = 7 }, { x = 9, y = 7 }, { x = 8, y = 7 } }
+	for _, s in ipairs(snake) do cell(s.x, s.y) end
+	dir = { x = 1, y = 0 }
+	nextdir = dir
+	score, alive, paused = 0, true, false
+	Score.Caption = "Score: 0"
+	mnuPause.Checked = false
+	placeFood()
+	Timer1.Interval = 150
+	Timer1.Enabled = true
+end
+
+function Form1_Load()
+	math.randomseed(os.time())
+	NewGame()
+end
+
+function mnuNewGame_Click()
+	NewGame()
+end
+
+function mnuPause_Click()
+	if not alive then return end
+	paused = not paused
+	mnuPause.Checked = paused
+	Timer1.Enabled = not paused
+end
+
+local turns = { w = { 0, -1 }, s = { 0, 1 }, a = { -1, 0 }, d = { 1, 0 },
+		Up = { 0, -1 }, Down = { 0, 1 }, Left = { -1, 0 }, Right = { 1, 0 } }
+
+function Form1_KeyPress(key)
+	local t = turns[key] or turns[string.lower(key)]
+	-- (not straight back into itself)
+	if t and not (t[1] == -dir.x and t[2] == -dir.y) then
+		nextdir = { x = t[1], y = t[2] }
+	end
+end
+
+function GameOver()
+	alive = false
+	Timer1.Enabled = false
+	Beep()
+	MsgBox("Game over! Your score: " .. score .. ".\nGame > New Game to play again.")
+end
+
+function Timer1_Timer()
+	dir = nextdir
+	local nx, ny = snake[1].x + dir.x, snake[1].y + dir.y
+	if nx < 0 or ny < 0 or nx >= COLS or ny >= ROWS then return GameOver() end
+	for _, s in ipairs(snake) do
+		if s.x == nx and s.y == ny then return GameOver() end
+	end
+	table.insert(snake, 1, { x = nx, y = ny })
+	cell(nx, ny)
+	if nx == food.x and ny == food.y then
+		score = score + 1
+		Score.Caption = "Score: " .. score
+		if Timer1.Interval > 70 then Timer1.Interval = Timer1.Interval - 5 end
+		placeFood()
+	else
+		local tail = table.remove(snake)
+		cell(tail.x, tail.y, "white")
+	end
+end

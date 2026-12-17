@@ -13,7 +13,7 @@ using std::string;
 using std::vector;
 
 enum Type { T_FORM, T_LABEL, T_BUTTON, T_TEXTBOX, T_CHECKBOX, T_COMBOBOX, T_LISTBOX, T_TEXTAREA,
-	    T_TIMER, T_CANVAS, T_COUNT };
+	    T_TIMER, T_CANVAS, T_MENUITEM, T_COUNT };	// (T_MENUITEM: not in the Toolbox -- the Menu Editor's)
 
 enum Kind { K_STR, K_INT, K_BOOL, K_ITEMS, K_ALIGN };	// (K_ITEMS: "a|b|c")
 
@@ -54,13 +54,27 @@ Ctl make_ctl(int type, const string &name);	// (its defaults)
 vector<string> split_items(const string &s);	// ("a|b|c")
 string join_items(const vector<string> &v);
 
+// the program's menus, in the menu bar while it runs: a menu's items, each
+// a name (its code's Name_Click) and words, its Command-key; or a line
+struct MenuItem {
+	string name, caption;	// (name "": a line between)
+	char key;		// (a capital letter, 0 none)
+	string was;		// (the Menu Editor's: its name as it opened -- not kept)
+};
+struct Menu {
+	string title;
+	vector<MenuItem> items;
+};
+#define MAX_MENUS 3		// (the desktop's menu bar: room for three beside VisualLua's)
+
 struct Project {
 	Ctl form;
 	vector<Ctl> ctls;
+	vector<Menu> menus;
 	string code;
 	Project();
 	int find(const string &name) const;	// (-1 the form or none: see is_form)
-	bool name_used(const string &name) const;
+	bool name_used(const string &name) const;	// (the form's, the controls', the menu items')
 	string new_name(int type) const;	// (Button1, Button2...)
 	string save() const;		// (the file's text)
 	bool load(const string &text, string &err);

@@ -36,6 +36,18 @@ Rect Canvas::op_rect(const Op &o) const
 
 void Canvas::add(const Op &o)
 {
+	// (a fill hides all wholly under it: those forgotten -- a game's
+	// moves, each a fill over the last, kept the list short)
+	if (o.k == 'f') {
+		Rect f = op_rect(o);
+		size_t j = 0;
+		for (size_t i = 0; i < ops.size(); i++) {
+			Rect q = op_rect(ops[i]);
+			if (!(q.x >= f.x && q.y >= f.y && q.x1() <= f.x1() && q.y1() <= f.y1()))
+				ops[j++] = ops[i];
+		}
+		ops.resize(j);
+	}
 	if (ops.size() >= 6000)		// (the oldest forgotten: Cls starts afresh)
 		ops.erase(ops.begin(), ops.begin() + 1000);
 	ops.push_back(o);

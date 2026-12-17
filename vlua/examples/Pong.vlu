@@ -1,0 +1,95 @@
+VisualLua 1
+form Form1 Caption="Pong" Width=318 Height=222
+ctl Canvas Court Left=8 Top=8 Width=302 Height=182 Enabled=true Visible=true
+ctl Label Score Caption="You 0  Mac 0" Align="center" Bold=true Left=8 Top=198 Width=302 Height=16 Enabled=true Visible=true
+ctl Timer Timer1 Interval=50 Enabled=false Left=290 Top=196
+menu Title="Game"
+item mnuNewGame Caption="New Game" Key="N"
+code
+-- Pong: you're on the left. W and S (or the arrows) move your paddle.
+-- First to 5 wins.
+
+local W, H = 300, 180		-- (the court inside its frame)
+local PH, PW, BALL = 32, 4, 6	-- (a paddle's height and width, the ball's size)
+local you, mac, bx, by, dx, dy, pts, mpts
+
+local function box(x, y, w, h, color)
+	Court.Fill(1 + x, 1 + y, x + w, y + h, color)
+end
+
+local function drawPaddle(x, y, color)
+	box(x, y, PW, PH, color)
+end
+
+local function serve(toward)
+	bx, by = W / 2, math.random(30, H - 30)
+	dx, dy = 6 * toward, (math.random(0, 1) * 2 - 1) * 3
+end
+
+function NewGame()
+	Court.Cls()
+	Court.Fill(W / 2, 1, W / 2 + 1, H, "gray")	-- (the net)
+	you, mac = H / 2 - PH / 2, H / 2 - PH / 2
+	pts, mpts = 0, 0
+	Score.Caption = "You 0  Mac 0"
+	drawPaddle(4, you)
+	drawPaddle(W - 4 - PW, mac)
+	serve(1)
+	Timer1.Enabled = true
+end
+
+function Form1_Load()
+	math.randomseed(os.time())
+	NewGame()
+end
+
+function mnuNewGame_Click() NewGame() end
+
+local function moveYou(d)
+	local ny = math.max(0, math.min(H - PH, you + d))
+	if ny ~= you then
+		drawPaddle(4, you, "white")
+		you = ny
+		drawPaddle(4, you)
+	end
+end
+
+function Form1_KeyPress(key)
+	if key == "w" or key == "Up" then moveYou(-12) end
+	if key == "s" or key == "Down" then moveYou(12) end
+end
+
+local function point(forYou)
+	if forYou then pts = pts + 1 else mpts = mpts + 1 end
+	Score.Caption = "You " .. pts .. "  Mac " .. mpts
+	if pts == 5 or mpts == 5 then
+		Timer1.Enabled = false
+		MsgBox(pts == 5 and "You win!" or "The Mac wins.")
+		return
+	end
+	serve(forYou and 1 or -1)
+end
+
+function Timer1_Timer()
+	box(bx, by, BALL, BALL, "white")
+	-- (the Mac's paddle follows the ball, a little slower than it)
+	local target = by - PH / 2
+	local d = math.max(-4, math.min(4, target - mac))
+	if d ~= 0 then
+		drawPaddle(W - 4 - PW, mac, "white")
+		mac = math.max(0, math.min(H - PH, mac + d))
+		drawPaddle(W - 4 - PW, mac)
+	end
+	bx, by = bx + dx, by + dy
+	if by <= 0 or by >= H - BALL then dy = -dy; by = math.max(0, math.min(H - BALL, by)) end
+	-- (a paddle: back the other way, angled by where it hit)
+	if dx < 0 and bx <= 4 + PW and by + BALL >= you and by <= you + PH then
+		dx = -dx; dy = (by + BALL / 2 - (you + PH / 2)) / 4; bx = 4 + PW
+	elseif dx > 0 and bx + BALL >= W - 4 - PW and by + BALL >= mac and by <= mac + PH then
+		dx = -dx; dy = (by + BALL / 2 - (mac + PH / 2)) / 4; bx = W - 4 - PW - BALL
+	end
+	if bx < 0 then return point(false) end
+	if bx > W - BALL then return point(true) end
+	box(bx, by, BALL, BALL)
+	Court.Fill(W / 2, 1, W / 2 + 1, H, "gray")
+end

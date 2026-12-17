@@ -337,6 +337,10 @@ static int l_index(lua_State *L)
 		if (k == "Width") { lua_pushinteger(L, win ? win->w : 0); return 1; }
 		if (k == "Height") { lua_pushinteger(L, win ? win->h : 0); return 1; }
 	}
+	if (o->type == T_MENUITEM) {
+		if (k == "Checked") { lua_pushboolean(L, o->checked); return 1; }
+		if (k == "Enabled") { lua_pushboolean(L, o->enabled); return 1; }
+	}
 	if (o->type == T_TIMER) {
 		if (k == "Interval") { lua_pushinteger(L, o->interval); return 1; }
 		if (k == "Enabled") { lua_pushboolean(L, o->enabled); return 1; }
@@ -408,6 +412,11 @@ static int l_newindex(lua_State *L)
 	if (o->type == T_FORM) {
 		if (k == "Caption") { r->caption = str(); if (r->win) r->win->title(r->caption); return 0; }
 		return luaL_error(L, "the form's %s can't be changed while it runs", k.c_str());
+	}
+	if (o->type == T_MENUITEM) {
+		if (k == "Checked") { o->checked = lua_toboolean(L, 3); App::get().check(o->item_id, o->checked); return 0; }
+		if (k == "Enabled") { o->enabled = lua_toboolean(L, 3); App::get().enable(o->item_id, o->enabled); return 0; }
+		return luaL_error(L, "a menu item has no %s to set (Checked, Enabled)", k.c_str());
 	}
 	if (o->type == T_TIMER) {
 		if (k == "Interval") { o->interval = (int)luaL_checknumber(L, 3); r->timer_arm(o); return 0; }
@@ -493,7 +502,7 @@ static void hook(lua_State *L, lua_Debug *)
 		luaL_error(L, "This has run for %d seconds without stopping (a loop that never ends?)", LONG_MS / 1000);
 }
 
-Runner::Runner() : win(0), L(0), depth(0), started(0), stopping(false), failed(false), gen(0), torn(true) {}
+Runner::Runner() : win(0), menus_base(99), L(0), depth(0), started(0), stopping(false), failed(false), gen(0), torn(true) {}
 
 Runner::~Runner()
 {
@@ -601,7 +610,7 @@ bool Runner::start(const Project &p, int x, int y, string &err, int &line)
 	int W = std::max(60, p.form.geti("Width")), H = std::max(30, p.form.geti("Height"));
 	win = new Window(W, H, p.form.get("Caption"), 0, x, y);
 	auto make_obj = [&](int type, const string &name, Widget *w) {
-		Obj *o = new Obj{ this, type, name, w, 0, false, 0 };
+		Obj *o = new Obj{ this, type, name, w, 0, false, 0, 0, false };
 		objs.push_back(o);
 		*(Obj **)lua_newuserdatauv(L, sizeof(Obj *), 0) = o;
 		luaL_setmetatable(L, CTL_META);
@@ -609,6 +618,25 @@ bool Runner::start(const Project &p, int x, int y, string &err, int &line)
 		return o;
 	};
 	make_obj(T_FORM, p.form.name(), 0);
+	// (its menus, after any there are: VisualLua's own, while it runs there)
+	App &app = App::get();
+	menus_base = app.menus();
+	for (const Menu &m : p.menus) {
+		int mid = app.menu(m.title);
+		if (mid < 0)
+			break;
+		for (const MenuItem &it : m.items) {
+			if (it.name.empty()) {
+				app.item(mid, "-", 0, NULL);
+				continue;
+			}
+			string n = it.name;
+			int id = app.item(mid, it.caption.empty() ? n : it.caption, it.key, [this, n] { fire(n + "_Click"); });
+			Obj *o = make_obj(T_MENUITEM, n, 0);
+			o->item_id = id;
+			o->enabled = true;
+		}
+	}
 	if (p.form.name() != "Form")
 		make_obj(T_FORM, "Form", 0);
 	for (const Ctl &c : p.ctls) {
@@ -731,6 +759,7 @@ void Runner::teardown(int g)
 	}
 	lua_close(L);
 	L = 0;
+	a.menus_keep(menus_base);	/* (its menus gone from the bar) */
 	for (Obj *o : objs)
 		delete o;
 	objs.clear();

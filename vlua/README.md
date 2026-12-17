@@ -32,7 +32,7 @@ It runs on the 68030 Macs (the SE/30). Open it from Apps > Developer.
 
 The examples (File > Open Project..., the ones marked "Examples:") are
 small, complete programs to read and change: Hello, Clock, Sketch, To Do
-and Guess.
+and Guess, and three games: Snake, Pong and Tic-Tac-Toe.
 
 ## Designing
 
@@ -50,6 +50,25 @@ and Guess.
   double-click. The pop-up above the list picks a control by name.
 - **Names.** Each control has a Name, which is how your code reaches it.
   Rename one and its functions in the code are renamed with it.
+
+## Menus
+
+View > Menu Editor... (Command-E) gives your program menus of its own, in
+the menu bar while it runs (up to three, beside VisualLua's).
+
+- **New Menu** adds a menu; type its title in Caption.
+- **New Item** adds an item to the menu picked: its Caption is what's
+  shown, its Name what your code calls it (it follows the caption,
+  `New Game` becoming `mnuNewGame`, till you type one of your own), and
+  its Command-key a letter.
+- **New Line** puts a line between items. **Move Up** and **Move Down**
+  reorder; **Delete** deletes.
+- **Write Code** goes to the item's function: choosing it calls
+  `mnuNewGame_Click()`.
+
+In code, an item has `Checked` (a check mark by it) and `Enabled`:
+`mnuPause.Checked = true`. While your program runs inside VisualLua, its
+own File items are off, so Command-N, O, S and E are your program's.
 
 ## Code
 
@@ -89,6 +108,7 @@ Lines outside any function run once, when the program starts, before
 | TextArea | Text | Change | Clear, SetFocus |
 | Timer | Interval (milliseconds), Enabled | Timer | |
 | Canvas | | MouseDown(x, y), MouseMove(x, y), MouseUp(x, y) | Line, Box, Fill, Point, Text, Cls |
+| Menu item | Checked, Enabled | Click | |
 
 Every control except the Timer also has Left, Top, Width, Height, Enabled,
 Visible and Name. Setting Left or Width moves or sizes it while the
@@ -174,6 +194,8 @@ Testing: `VLUA_TEST="open FILE;run;click Button1;dump;quit"` runs steps a
 second apart, printing alerts instead of waiting on them. `dump` prints the
 project and what the program printed; `add TYPE X Y`, `pick NAME`,
 `set PROP VALUE`, `handler EVENT`, `type TEXT`, `text NAME WORDS`, `make
-NAME` and `save PATH` do what the designer does. Under qemu-m68k it runs
+NAME` and `save PATH` do what the designer does; `key K` presses a key on
+the running form, `menu NAME` chooses a menu item, `lua CODE` runs a line
+in the running program, and `menueditor` opens the Menu Editor. Under qemu-m68k it runs
 with a stand-in for the desktop, and the windows themselves were checked in
 MAME.

@@ -45,6 +45,8 @@ static const vector<TypeInfo> &types()
 		  { { "Timer", "" } }, "Runs code every Interval ms (not seen)" },
 		{ "Canvas", 120, 80, props({}),
 		  { { "MouseDown", "x, y" }, { "MouseMove", "x, y" }, { "MouseUp", "x, y" } }, "A picture to draw on" },
+		{ "MenuItem", 0, 0, { { "Name", K_STR }, { "Caption", K_STR } },
+		  { { "Click", "" } }, "A menu's item (Tools > Menu Editor)" },
 	};
 	return t;
 }
@@ -138,7 +140,13 @@ int Project::find(const string &name) const
 
 bool Project::name_used(const string &name) const
 {
-	return name == form.name() || name == "Form" || find(name) >= 0;
+	if (name == form.name() || name == "Form" || find(name) >= 0)
+		return true;
+	for (const Menu &m : menus)
+		for (const MenuItem &it : m.items)
+			if (it.name == name)
+				return true;
+	return false;
 }
 
 string Project::new_name(int type) const
@@ -202,6 +210,15 @@ string Project::save() const
 	s += "form " + form.name() + props_text(form) + "\n";
 	for (const Ctl &c : ctls)
 		s += string("ctl ") + info(c.type).name + " " + c.name() + props_text(c) + "\n";
+	for (const Menu &m : menus) {
+		s += "menu Title=" + quote(m.title) + "\n";
+		for (const MenuItem &it : m.items)
+			if (it.name.empty())
+				s += "line\n";
+			else
+				s += "item " + it.name + " Caption=" + quote(it.caption) +
+				     (it.key ? string(" Key=") + it.key : string()) + "\n";
+	}
 	s += "code\n" + code;
 	if (!code.empty() && code[code.size() - 1] != '\n')
 		s += "\n";
@@ -287,10 +304,28 @@ bool Project::load(const string &text, string &err)
 			err = "Line " + std::to_string(lineno) + " isn't finished (a quote left open).";
 			return false;
 		}
+		if (w.size() == 1 && w[0] == "menu") {
+			Menu m;
+			m.title = kv["Title"];
+			p.menus.push_back(m);
+			continue;
+		}
+		if (!w.empty() && (w[0] == "item" || w[0] == "line") && !p.menus.empty()) {
+			MenuItem it;
+			it.key = 0;
+			if (w[0] == "item" && w.size() == 2) {
+				it.name = w[1];
+				it.caption = kv["Caption"];
+				if (!kv["Key"].empty())
+					it.key = toupper((unsigned char)kv["Key"][0]);
+			}
+			p.menus.back().items.push_back(it);
+			continue;
+		}
 		Ctl c;
 		if (w.size() == 2 && w[0] == "form")
 			c = make_ctl(T_FORM, w[1]);
-		else if (w.size() == 3 && w[0] == "ctl" && type_named(w[1]) > 0)
+		else if (w.size() == 3 && w[0] == "ctl" && type_named(w[1]) > 0 && type_named(w[1]) != T_MENUITEM)
 			c = make_ctl(type_named(w[1]), w[2]);
 		else {
 			err = "Line " + std::to_string(lineno) + " isn't understood: " + l;
