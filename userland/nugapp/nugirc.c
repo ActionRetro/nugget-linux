@@ -42,6 +42,15 @@
 #include <arpa/inet.h>
 #include "nugapp.h"
 
+/* (the Plus: no picture kept -- its memory -- drawn again when uncovered;
+ * the 68030 Macs: the desktop keeps the window's picture, so it's never
+ * seen white and then drawn again, a resize's or a window moved off it) */
+#ifdef SE30
+#define WIN_REDRAWS	0
+#else
+#define WIN_REDRAWS	NUG_REDRAWS
+#endif
+
 #define MX	4		/* the left margin */
 #define SBW	16		/* a scroll bar's width */
 #define MAXC	128		/* cells across, the most */
@@ -1579,12 +1588,14 @@ static void list_open(void)
 		lW = fv ? fv->W : 500;
 		lH = LY0 + 18 * FH + 16;
 	}
-	lwin = nug_window(lW, lH, NUG_REDRAWS | NUG_GROW | NUG_OWN_GROW, "Find Channels");
+	lwin = nug_window(lW, lH, WIN_REDRAWS | NUG_GROW | NUG_OWN_GROW, "Find Channels");
 	if (lwin >= 0)
 		nug_min_size(lwin, 300, LY0 + 4 * FH + 16);
 	else
 		add(fv ? fv->cur : 0, "-- Too many windows: close one first.");
 	list_layout();
+	if (!WIN_REDRAWS && lwin >= 0)
+		list_draw_all();
 }
 
 static void list_close(void)
@@ -2087,9 +2098,11 @@ static int form_open(struct form *f, int W, int H, const char *title)
 {
 	f->W = W, f->H = H;
 	f->held = -1;
-	f->win = nug_window(W, H, NUG_REDRAWS, title);
+	f->win = nug_window(W, H, WIN_REDRAWS, title);
 	if (f->win < 0)
 		add(fv ? fv->cur : 0, "-- Too many windows: close one first.");
+	else if (!WIN_REDRAWS)
+		form_draw(f);
 	return f->win;
 }
 
@@ -2974,7 +2987,7 @@ static void view_open(int b, int W, int H)
 	views[i].W = W;
 	views[i].H = H;
 	views[i].cur = b;
-	views[i].win = nug_window(W, H, NUG_REDRAWS | NUG_GROW | NUG_OWN_GROW,
+	views[i].win = nug_window(W, H, WIN_REDRAWS | NUG_GROW | NUG_OWN_GROW,
 				  b ? bufs[b].name : "NugIRC");
 	if (views[i].win < 0) {
 		add(fv ? fv->cur : 0, "-- Too many windows: close one first.");
@@ -2983,6 +2996,8 @@ static void view_open(int b, int W, int H)
 	snprintf(views[i].title, sizeof(views[i].title), "%s", b ? bufs[b].name : "NugIRC");
 	nug_min_size(views[i].win, MINW, MINH);
 	layout(&views[i]);
+	if (!WIN_REDRAWS)		/* (its picture kept: no expose to draw it first) */
+		draw_all(&views[i]);
 	fv = &views[i];
 	chan_menu();
 }

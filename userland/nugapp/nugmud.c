@@ -39,6 +39,15 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "nugapp.h"
+
+/* (the Plus: no picture kept -- its memory -- drawn again when uncovered;
+ * the 68030 Macs: the desktop keeps the window's picture, so it's never
+ * seen white and then drawn again, a resize's or a window moved off it) */
+#ifdef SE30
+#define WIN_REDRAWS	0
+#else
+#define WIN_REDRAWS	NUG_REDRAWS
+#endif
 #include "font6x10.h"
 #include "font6x13.h"
 #include "font7x14.h"
@@ -2931,9 +2940,11 @@ static int form_open(struct form *f, const char *title)
 		;
 	f->focus = k < f->n ? k : 0;
 	form_tf(f);
-	f->win = nug_window(f->W, f->H, NUG_REDRAWS, title);
+	f->win = nug_window(f->W, f->H, WIN_REDRAWS, title);
 	if (f->win < 0)
 		note("-- Too many windows: close one first.");
+	else if (!WIN_REDRAWS)		/* (its picture kept: no expose to draw it first) */
+		form_draw(f);
 	return f->win;
 }
 
