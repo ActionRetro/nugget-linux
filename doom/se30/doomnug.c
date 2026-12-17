@@ -95,12 +95,25 @@ void DG_Init(void)
 }
 
 /* the grays from the palette as it is now (Doom's gamma, F11, applied
- * there), stretched: Doom's scenes are mostly dark, brightness 0.06 to
- * 0.62 holding nearly all of a frame -- that, as black to white (tried on
- * a demo's frames: as dark a level's lit, its shadows dark, not mush) */
-#define LUM_LO	15			/* (0.06 of 255) */
-#define LUM_HI	158			/* (0.62) */
+ * there: 2 to start, as the Plus's, lighter), stretched: brightness 0.10
+ * and under black, 0.63 and over white (of six tried on three of a demo's
+ * frames, dithered as here: lit, its blacks kept -- the old 0.06 to 0.62
+ * at gamma 0 dark and mush, the Plus's 0.20 to 0.70 darker still) */
+#define LUM_LO	25			/* (0.10 of 255) */
+#define LUM_HI	160			/* (0.63) */
 static unsigned char level[256];	/* brightness 0..255 -> 0..16 */
+
+/* the menus and the messages: drawn through menu_xlat (nug_xlat while they
+ * draw: build-doom-030.sh puts its use in V_DrawPatch) -- each color as one
+ * of the gray its brightness, made light: their text is red, a dark gray,
+ * lost on Doom's dark scenes; black (the letters' edges) kept black */
+unsigned char *nug_xlat;
+static unsigned char menu_xlat[256];
+
+void M_Drawer_c(void);
+void HU_Drawer_c(void);
+void M_Drawer(void) { nug_xlat = menu_xlat; M_Drawer_c(); nug_xlat = NULL; }
+void HU_Drawer(void) { nug_xlat = menu_xlat; HU_Drawer_c(); nug_xlat = NULL; }
 
 static void grays(void)
 {
@@ -112,10 +125,32 @@ static void grays(void)
 
 			level[i] = k < 0 ? 0 : k > 16 ? 16 : k;
 		}
+	int raw[256], pick[17], g;
+
 	for (i = 0; i < 256; i++) {
 		int l = colors[i].r * 77 + colors[i].g * 150 + colors[i].b * 29;	/* (0..65280) */
 
+		raw[i] = l >> 8;
 		lum[i] = level[l >> 8];
+	}
+	/* (a color of each gray: the nearest there is) */
+	for (g = 0; g <= 16; g++)
+		pick[g] = -1;
+	for (i = 0; i < 256; i++)
+		if (pick[lum[i]] < 0)
+			pick[lum[i]] = i;
+	for (g = 0; g <= 16; g++)
+		if (pick[g] < 0) {
+			int d, k = -1;
+
+			for (d = 1; k < 0 && d <= 16; d++)
+				k = g - d >= 0 && pick[g - d] >= 0 ? pick[g - d] : g + d <= 16 && pick[g + d] >= 0 ? pick[g + d] : -1;
+			pick[g] = k < 0 ? 0 : k;
+		}
+	for (i = 0; i < 256; i++) {	/* (black kept; the rest, light: red's 77 white) */
+		int t = raw[i] <= 8 ? 0 : 4 + raw[i] * 16 / 60;
+
+		menu_xlat[i] = pick[t > 16 ? 16 : t];
 	}
 }
 
@@ -699,6 +734,28 @@ static void tell(const char *l1, const char *l2)
 	}
 }
 
+/* Doom's I_Error (build-doom-030.sh puts the call in): the screen and the
+ * keyboard given back, and why it stopped said in a window of its own */
+void nug_doom_error(const char *msg)
+{
+	char a[64], b[64];
+	int n = strlen(msg), cut = n;
+
+	if (kfd >= 0)
+		ioctl(kfd, _IOW('E', 0x90, int), 0);	/* (EVIOCGRAB: the desktop's again) */
+	nug_fullscreen(0);
+	/* (two lines, the window's 360 pixels: broken at a space) */
+	if (n > 34) {
+		for (cut = 34; cut > 12 && msg[cut] != ' '; cut--)
+			;
+		if (cut <= 12)
+			cut = 34;
+	}
+	snprintf(a, sizeof(a), "DOOM stopped: %.*s", cut, msg);
+	snprintf(b, sizeof(b), "%.48s", msg + cut + (msg[cut] == ' '));
+	tell(a, b);
+}
+
 /* (a WAD this Doom can play: an IWAD with a status bar -- STBAR, or the
  * 1.1 shareware's in halves, STMBARL: oldwad.py's) */
 static int wad_ok(const char *path)
@@ -873,6 +930,11 @@ int main(int argc, char **argv)
 	if (show_fps)
 		I_AtExit(sync_print, true);
 	doomgeneric_Create(ac, av);
+	if (getenv("DOOMMENU")) {	/* (a test's: the menu open, MAME's keys not reaching Doom) */
+		extern void M_StartControlPanel(void);
+
+		M_StartControlPanel();
+	}
 	for (;;)
 		doomgeneric_Tick();
 }

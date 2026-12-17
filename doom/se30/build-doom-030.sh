@@ -29,6 +29,30 @@ sed -i 's|^fixed_t FixedMul\t(fixed_t a, fixed_t b);|#include "fixed030.h"|; /^f
 # (the frame read from Doom's own screen by doomnug.c's I_FinishUpdate, not
 # copied first)
 sed -i 's/^void I_FinishUpdate (void)/void I_FinishUpdate_c (void)/' $D/i_video.c
+# (an error's message said in a window, not only in doom.log: the desktop
+# else knows only that DOOM ended before opening one, "not enough memory")
+grep -q nug_doom_error $D/i_system.c || \
+  sed -i 's|^    // Shutdown. Here might be other errors.|    { extern void nug_doom_error(const char *); nug_doom_error(msgbuf); }\n    // Shutdown. Here might be other errors.|' $D/i_system.c
+# (W, S, A, D as the arrows, Q and E stepping aside: the keys as well as
+# the arrows -- in the moving only, so what's typed is still the letters:
+# cheats, saved games' names)
+grep -q "gamekeydown\['w'\]" $D/g_game.c || sed -i \
+  -e "s/gamekeydown\[key_up\]/(gamekeydown[key_up] || gamekeydown['w'])/g" \
+  -e "s/gamekeydown\[key_down\]/(gamekeydown[key_down] || gamekeydown['s'])/g" \
+  -e "s/gamekeydown\[key_left\]/(gamekeydown[key_left] || gamekeydown['a'])/g" \
+  -e "s/gamekeydown\[key_right\]/(gamekeydown[key_right] || gamekeydown['d'])/g" \
+  -e "s/gamekeydown\[key_strafeleft\]/(gamekeydown[key_strafeleft] || gamekeydown['q'])/g" \
+  -e "s/gamekeydown\[key_straferight\]/(gamekeydown[key_straferight] || gamekeydown['e'])/g" $D/g_game.c
+# (gamma 2 to start, as the Plus's: lighter, its grays further apart; F11
+# steps through them)
+sed -i 's/^int usegamma = 0;/int usegamma = 2;/' $D/i_video.c
+# (the menus and the messages drawn through doomnug.c's table: their red
+# text, dark gray in grays, made light -- nug_xlat, set while they draw)
+grep -q nug_xlat $D/v_video.c || sed -i \
+  -e 's|^#include "v_video.h"|#include "v_video.h"\nextern byte *nug_xlat;|' \
+  -e 's|^                \*dest = \*source++;|                *dest = nug_xlat ? nug_xlat[*source++] : *source++;|' $D/v_video.c
+sed -i 's/^void M_Drawer (void)/void M_Drawer_c (void)/' $D/m_menu.c
+sed -i 's/^void HU_Drawer(void)/void HU_Drawer_c(void)/' $D/hu_stuff.c
 # (the first shareware DOOM1.WAD, 1.1's, played too: doom/se30/oldwad.py)
 python3 /doom/se30/oldwad.py $D
 N=/userland/nugapp

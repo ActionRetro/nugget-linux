@@ -11,6 +11,9 @@ safe to run again):
   - the old demos (v1.1's: no version byte -- skill first, then episode,
     map and the four players): read so, not refused -- and their running
     not taken for "is turbo!"
+  - Nightmare (M_NMARE, its menu's picture: v1.2 on): not on the skill
+    menu when the WAD hasn't it (drawn, it stopped Doom: "W_GetNumForName:
+    M_NMARE not found!" as a new game began)
 """
 import sys
 
@@ -104,4 +107,11 @@ edit("st_lib.c", [
     ("\tV_DrawPatch(x - 8, n->y, sttminus);\n",
      "\tif (sttminus)\n"
      "\t    V_DrawPatch(x - 8, n->y, sttminus);\n"),
+])
+
+edit("m_menu.c", [
+    ("    if (gameversion < exe_ultimate)\n    {\n\tEpiDef.numitems--;\n    }\n",
+     "    if (gameversion < exe_ultimate)\n    {\n\tEpiDef.numitems--;\n    }\n"
+     "    if (W_CheckNumForName(\"M_NMARE\") < 0)\n"
+     "        NewDef.numitems--;\t/* (v1.1's: no Nightmare -- its menu's last) */\n"),
 ])
