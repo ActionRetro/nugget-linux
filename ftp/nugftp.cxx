@@ -1086,7 +1086,9 @@ int main()
 	nug_help("NugFTP", HELP);
 	sites_load();
 
-	int W = 508, H = 300, half = (W - 4) / 2;
+	// (smaller than the screen, the desktop centering it: 334 high with its
+	// title and size box didn't fit the 322 under the menu bar)
+	int W = 480, H = 256, half = (W - 4) / 2;
 	win = new Window(W, H, "NugFTP", NUG_GROW);
 	nug_min_size(win->id, 420, 240);
 	win->on_close = [] {
@@ -1118,7 +1120,7 @@ int main()
 	rpath->on_enter = [] { if (connected) remote_load(rpath->value()); };
 	lpath->anchor = A_LEFT | A_TOP;
 	rpath->anchor = A_LEFT | A_TOP;
-	int ly = 54, lh = 148;
+	int ly = 54, lh = 104;
 	lpane = make_pane(0, ly, half, lh, false);
 	rpane = make_pane(W - half, ly, half, lh, true);
 	int by = ly + lh + 4;

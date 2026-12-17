@@ -242,7 +242,8 @@ bool Imap::open1(const string &host, int port, int sec, bool verify, const strin
 	if (!cmd("LOGIN " + q(user) + " " + q(pass))) {
 		string w = err;
 		close();
-		return fail("The server refused the name and password: " + w);
+		return fail("The server refused the name and password: " + w + " (sent as " + user +
+			    ", with a password of " + std::to_string(pass.size()) + " characters)");
 	}
 	// (what it can do: MOVE, UIDPLUS)
 	if (cmd("CAPABILITY"))

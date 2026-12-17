@@ -41,11 +41,12 @@ static bool bad(struct net *n, string &err, const string &what, const string &wo
 
 static bool send1(const string &host, int port, int sec, bool verify, const string &user,
 		  const string &pass, const string &from, const std::vector<string> &rcpts,
-		  const string &msg, string &err, bool &refused)
+		  const string &msg, string &err, bool &refused, bool &auth_refused)
 {
 	char e[200];
 	string w;
 	refused = false;
+	auth_refused = false;
 	struct net *n = net_open(host.c_str(), port, sec == 1, verify, e, sizeof e);
 	if (!n) {
 		err = e;
@@ -73,8 +74,14 @@ static bool send1(const string &host, int port, int sec, bool verify, const stri
 			r = say(n, "AUTH PLAIN " + b64_encode(string(1, '\0') + user + string(1, '\0') + pass), w);
 		else if ((r = say(n, "AUTH LOGIN", w)) == 334 && (r = say(n, b64_encode(user), w)) == 334)
 			r = say(n, b64_encode(pass), w);
-		if (r != 235)
-			return bad(n, err, "The mail server refused the name and password", w);
+		if (r != 235) {
+			// (what was sent, the password only counted: a name or a
+			// password not as the person thinks shows at once)
+			bad(n, err, "The mail server refused the name and password", w);
+			auth_refused = true;
+			err += " (sent as " + user + ", with a password of " + std::to_string(pass.size()) + " characters)";
+			return false;
+		}
 	}
 	if (say(n, "MAIL FROM:<" + from + ">", w) != 250)
 		return bad(n, err, "The mail server refused the sender", w);
@@ -109,10 +116,19 @@ bool smtp_send(const string &host, int port, int sec, bool verify, const string 
 	       const string &pass, const string &from, const std::vector<string> &rcpts,
 	       const string &msg, string &err)
 {
-	bool refused;
+	bool refused, auth_refused;
+	string u = user;
 	for (int i = 0; i < 3; i++) {
-		if (send1(host, port, sec, verify, user, pass, from, rcpts, msg, err, refused))
+		if (send1(host, port, sec, verify, u, pass, from, rcpts, msg, err, refused, auth_refused)) {
+			err.clear();	// (an earlier try's, gone)
 			return true;
+		}
+		// (a user name of its own refused: the address, once -- Gmail's
+		// IMAP takes a name its SMTP won't, which wants the whole address)
+		if (auth_refused && u != from && from.find('@') != string::npos) {
+			u = from;
+			continue;
+		}
 		if (!refused)
 			return false;
 	}

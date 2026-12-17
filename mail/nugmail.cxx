@@ -900,9 +900,9 @@ static void message_window(unsigned uid)
 	string t = msgs[k].subject.empty() ? "(no subject)" : msgs[k].subject;
 	if (t.size() > 60)
 		t = t.substr(0, 57) + "...";
-	mw->w = new Window(480, 290, t, NUG_GROW);
+	mw->w = new Window(470, 250, t, NUG_GROW);
 	nug_min_size(mw->w->id, 240, 120);
-	mw->v = new TextView(mw->w, 0, 0, 480, 290);
+	mw->v = new TextView(mw->w, 0, 0, 470, 250);
 	mw->v->anchor = A_ALL;
 	mw->v->on_link = link_open;
 	mw->w->on_close = [mw] {
@@ -1163,7 +1163,7 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	Compose *c = new Compose;
 	c->reply_uid = 0;
 	c->sending = false;
-	int W = 480, H = 290, L = 64;
+	int W = 470, H = 250, L = 64;
 	c->w = new Window(W, H, "New Message", NUG_GROW);
 	nug_min_size(c->w->id, 300, 160);
 	Label *l;
@@ -1324,7 +1324,7 @@ static void connect_all();
 
 static void acct_open()
 {
-	int W = 470, H = 312, L = 118, R = W - 14, y = 12;
+	int W = 470, H = 298, L = 118, R = W - 14, y = 12;	// (on the screen whole: 322 under the menu bar)
 	Window *w = new Window(W, H, "Mail Account");
 	w->modal = true;
 	auto lab = [&](int x, int yy, int lw, const char *t) { new Label(w, x, yy, lw, 20, t, 1); };
@@ -1334,7 +1334,7 @@ static void acct_open()
 	for (int i = 0; i < NPROV; i++)
 		names.push_back(PROVIDERS[i].name);
 	prov->set_items(names, provider_index(acc.provider));
-	y += 30;
+	y += 26;
 	lab(8, y, L - 14, "Your name:");
 	Field *fname = new Field(w, L, y, R - L, 20); y += 24;
 	lab(8, y, L - 14, "Email address:");
@@ -1345,7 +1345,7 @@ static void acct_open()
 	lab(8, y, L - 14, "User name:");
 	Field *fuser = new Field(w, L, y, R - L - 150, 20);
 	new Label(w, R - 144, y, 144, 20, "(blank: the address)");
-	y += 30;
+	y += 26;
 	vector<string> secs = { "None", "TLS", "STARTTLS" };
 	lab(8, y, L - 14, "IMAP server:");
 	Field *fih = new Field(w, L, y, 150, 20);
@@ -1365,7 +1365,7 @@ static void acct_open()
 	y += 26;
 	Label *note[3];
 	for (int k = 0; k < 3; k++)
-		note[k] = new Label(w, 14, y + k * 15, W - 28, 15, "");
+		note[k] = new Label(w, 14, y + k * 14, W - 28, 14, "");
 	Button *save = new Button(w, W - 14 - 74, H - 14 - 24, 74, 20, "Save", true);
 	Button *cancel = new Button(w, save->r.x - 16 - 66, H - 14 - 24, 66, 20, "Cancel");
 	w->cancel = cancel;
@@ -1892,7 +1892,9 @@ int main()
 	nug_about(ABOUT);
 	nug_help("NugMail", HELP);
 
-	int W = 508, H = 300, bh = 20, x = 4;
+	// (smaller than the screen, the desktop centering it: 334 high with its
+	// title and size box didn't fit the 322 under the menu bar)
+	int W = 480, H = 256, bh = 20, x = 4;
 	win = new Window(W, H, "NugMail", NUG_GROW);
 	nug_min_size(win->id, 420, 200);
 	win->on_close = [] {
@@ -1928,7 +1930,7 @@ int main()
 			folder_load(folders[folder_items[v]].name);
 	};
 
-	int ty = bh + 8, lh = 106, sh = 18;
+	int ty = bh + 8, lh = 90, sh = 18;
 	list = new List(win, 0, ty, W, lh);
 	list->cols = { { 14, -1 }, { 54, -1 }, { 132, -1 }, { 0, -1 } };
 	list->count = [] { return (int)msgs.size() + (low_seq > 1 ? 1 : 0); };
