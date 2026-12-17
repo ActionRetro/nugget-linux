@@ -105,6 +105,7 @@ string b64_encode(const string &s)
 {
 	string r;
 	size_t i;
+	r.reserve(s.size() / 3 * 4 + 4);	// (an attachment's: megabytes, not grown a bit at a time)
 	for (i = 0; i + 2 < s.size(); i += 3) {
 		unsigned v = (unsigned char)s[i] << 16 | (unsigned char)s[i + 1] << 8 | (unsigned char)s[i + 2];
 		r += B64[v >> 18]; r += B64[v >> 12 & 63]; r += B64[v >> 6 & 63]; r += B64[v & 63];

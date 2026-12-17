@@ -500,6 +500,7 @@ bool Imap::remove(const string &m) { return cmd("DELETE " + q(m)); }
 
 bool Imap::append(const string &mbox, const char *flags, const string &msg)
 {
+	appended = 0;
 	if (!n)
 		return fail("Not connected.");
 	char t[16], lit[40];
@@ -519,9 +520,50 @@ bool Imap::append(const string &mbox, const char *flags, const string &msg)
 		if (!read_resp(r))
 			return false;
 		if (r.compare(0, strlen(t), t) == 0) {
-			if (r.find(" OK") == strlen(t))
+			if (r.find(" OK") == strlen(t)) {
+				// ("[APPENDUID validity uid]": UIDPLUS's, where it went)
+				size_t a = r.find("[APPENDUID ");
+				if (a != string::npos) {
+					const char *p = strchr(r.c_str() + a + 11, ' ');
+					if (p)
+						appended = strtoul(p + 1, NULL, 10);
+				}
 				return true;
+			}
 			return fail(r.substr(strlen(t) + 1));
 		}
 	}
+}
+
+bool Imap::search_msgid(const string &msgid, vector<unsigned> &uids)
+{
+	return search("HEADER Message-ID " + q(msgid), uids);
+}
+
+bool Imap::search_text(const string &text, vector<unsigned> &uids)
+{
+	// (UTF-8 said, for words not in ASCII; a server that won't: as ASCII)
+	bool ascii = true;
+	for (size_t i = 0; i < text.size(); i++)
+		if ((unsigned char)text[i] >= 0x80)
+			ascii = false;
+	if (!ascii && search("CHARSET UTF-8 TEXT " + q(text), uids))
+		return true;
+	return search("TEXT " + q(text), uids);
+}
+
+bool Imap::search(const string &criteria, vector<unsigned> &uids)
+{
+	uids.clear();
+	if (!cmd("UID SEARCH " + criteria))
+		return false;
+	for (size_t i = 0; i < untagged.size(); i++) {
+		const vector<IVal> &u = untagged[i];
+		if (u.empty() || !u[0].is("SEARCH"))
+			continue;
+		for (size_t k = 1; k < u.size(); k++)
+			if (unsigned v = strtoul(u[k].s.c_str(), NULL, 10))
+				uids.push_back(v);
+	}
+	return true;
 }

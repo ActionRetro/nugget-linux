@@ -41,7 +41,7 @@ struct Part {
 
 class Imap {
 public:
-	Imap() : n(0), tag(0), exists(0), has_move(false), has_uidplus(false) {}
+	Imap() : appended(0), n(0), tag(0), exists(0), has_move(false), has_uidplus(false) {}
 	~Imap() { close(); }
 	// security: 0 none, 1 TLS (993), 2 STARTTLS (143)
 	bool open(const std::string &host, int port, int security, bool verify,
@@ -64,6 +64,13 @@ public:
 	bool rename(const std::string &from, const std::string &to);
 	bool remove(const std::string &mbox);
 	bool append(const std::string &mbox, const char *flags, const std::string &msg);
+	unsigned appended;		// (the last append's UID: APPENDUID's, 0 not told)
+	// the selected folder's messages with that Message-ID (a draft's copies)
+	bool search_msgid(const std::string &msgid, std::vector<unsigned> &uids);
+	// the selected folder's messages with text in them (TEXT: its headers
+	// and body, as the server looks)
+	bool search_text(const std::string &text, std::vector<unsigned> &uids);
+	bool search(const std::string &criteria, std::vector<unsigned> &uids);
 
 	std::string selected;
 	unsigned exists, uidvalidity;

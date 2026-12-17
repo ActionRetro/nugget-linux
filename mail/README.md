@@ -10,6 +10,20 @@ drawn as the desktop draws its own), with Dillo's TLS. It isn't for the Plus.
   more. Unread mail is bold with a `*`, `!` marks a flagged message, and `<`
   one you've answered. Click a message to read it below the list;
   double-click it (or press D or Return) to open it in a window of its own.
+- **Find, sort, show:** type in Search (top right) and the list narrows to
+  the messages from, to or about those words; Return asks the server to
+  search the whole folder, the messages' text too. Mailbox > Show All
+  Messages, Unread Only or Flagged Only; Sort by Date, Sender or Subject
+  ("Re:" and "Fwd:" aside). Command-F goes to Search.
+- **The panes:** the list above the message, or beside it (each message in
+  two lines there: who and when, then the subject) -- Preferences' Layout.
+  Drag the divider between them to make the list taller or wider. The
+  window opens maximized (the application menu's Restore Size: smaller).
+- **Preferences** (File > Preferences..., Command-comma): Account (the
+  provider, the address, the password, the servers), Layout (the panes,
+  how often mail's checked, the beep, marking mail read when it's shown),
+  Personalization (your name, a signature for new messages and replies,
+  above or under the quoted message, and whether replies quote at all).
 - **The message view:** HTML mail is shown with its headings and bold, links,
   lists, quotes, preformatted text and rules; its styles, colors, scripts and
   pictures are removed (a picture shows its alt text). Plain text is shown
@@ -22,6 +36,11 @@ drawn as the desktop draws its own), with Dillo's TLS. It isn't for the Plus.
   (the text inline). Messages go out as UTF-8 plain text, quoted-printable
   when needed. A reply is marked as answered. A copy goes to Sent, except on
   Gmail, which keeps its own copy.
+- **Drafts:** File > Save as Draft (Command-S) keeps a message you're writing
+  in the Drafts folder (one is made if the server has none), and closing one
+  you've changed asks whether to save it. Each save replaces the copy before.
+  In Drafts, double-click a draft (or Return) to go on writing it; once it's
+  sent, the draft is taken away.
 - **Organize:**
   - Archive: Gmail's All Mail, or the server's Archive folder.
   - Delete: to Trash, or deleted for good when already in Trash.
@@ -33,13 +52,13 @@ drawn as the desktop draws its own), with Dillo's TLS. It isn't for the Plus.
   is some. Get Mail checks at once.
 - **Keys:** W and S move up and down the list, as the arrows do. D or Return
   opens the message in its own window, Space pages through the one shown, and
-  Delete moves it to Trash. The Command-keys are N (new), D (send), G (get
+  Delete moves it to Trash. The Command-keys are N (new), D (send), S (save as draft), G (get
   mail), O (open in a window), R (reply), U (unread) and L (flag). Reply,
   Forward and the rest act on the message in the front window.
 
 ## Accounts
 
-File > Account Settings... (it opens by itself the first time). Settings are
+File > Preferences... (it opens by itself the first time). Settings are
 kept in `/hd/NugPrefs/NugMail` (else `~/.nugmail`), readable by root only.
 The password is base64-encoded there: hidden from a glance, not encrypted.
 

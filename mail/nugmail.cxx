@@ -60,11 +60,12 @@ static const char *ABOUT =
 
 static const char *HELP =
 	"NugMail\n"
-	"File > Account Settings... sets up your mail. Pick a folder at the top right.\n"
-	"Click a message to read it below; double-click it (or D, or Return) to open it\n"
-	"in a window of its own. Space pages through it; links open in Dillo.\n"
-	"Keys: W and S move up and down the messages, Delete deletes. New mail is\n"
-	"looked for every five minutes, and with Get Mail (Command-G).";
+	"File > Preferences... sets up your mail, the layout and your signature.\n"
+	"Pick a folder at the top. Click a message to read it; double-click it (or\n"
+	"Return) for a window of its own. Drag the line between the list and it.\n"
+	"Search: type to narrow the list; Return searches the whole folder.\n"
+	"Mailbox: show all, unread or flagged messages; sort by date, sender, subject.\n"
+	"Save as Draft (Command-S) keeps a message in Drafts; open it there to go on.";
 
 // ---- the account ----
 
@@ -91,6 +92,20 @@ struct Account {
 };
 
 static Account acc;
+
+// the window's panes: the list of messages above the one shown (0) or beside
+// it (1), and how tall (wide, beside) the list's made -- kept with the account
+static int layout_side = 1, split_h = 90, split_w = 200;	// (beside: the default)
+static int sort_by;			// the list: 0 by date (newest first), 1 sender, 2 subject
+
+// Preferences' others: the signature, and how mail's checked and quoted
+struct Settings {
+	string sig;			// (without its "-- " line: added as it's put in)
+	bool sig_new = true, sig_reply = true, sig_above = true, quote = true;
+	int check_min = 5;		// (0: only with Get Mail)
+	bool beep = true, mark_read = true;
+};
+static Settings set_;
 
 static string prefs_path()
 {
@@ -127,6 +142,18 @@ static void prefs_load()
 		else if (k == "provider")	// (1.0's a number: 0 Gmail)
 			acc.provider = v == "0" ? "Gmail" : isdigit((unsigned char)v[0]) ? "Other" : v;
 		else if (k == "verify") acc.verify = atoi(v.c_str()) != 0;
+		else if (k == "layout") layout_side = v == "beside";
+		else if (k == "sort") sort_by = atoi(v.c_str()) % 3;
+		else if (k == "signature") set_.sig = b64_decode(v);
+		else if (k == "sig_new") set_.sig_new = atoi(v.c_str()) != 0;
+		else if (k == "sig_reply") set_.sig_reply = atoi(v.c_str()) != 0;
+		else if (k == "sig_above") set_.sig_above = atoi(v.c_str()) != 0;
+		else if (k == "quote") set_.quote = atoi(v.c_str()) != 0;
+		else if (k == "check_min") set_.check_min = atoi(v.c_str());
+		else if (k == "beep") set_.beep = atoi(v.c_str()) != 0;
+		else if (k == "mark_read") set_.mark_read = atoi(v.c_str()) != 0;
+		else if (k == "split_h") split_h = atoi(v.c_str());
+		else if (k == "split_w") split_w = atoi(v.c_str());
 	}
 	fclose(f);
 }
@@ -145,6 +172,11 @@ static bool prefs_save()
 		acc.name.c_str(), acc.email.c_str(), acc.user.c_str(), b64_encode(acc.pass).c_str(),
 		acc.imap_host.c_str(), acc.imap_port, acc.imap_sec, acc.smtp_host.c_str(),
 		acc.smtp_port, acc.smtp_sec, acc.provider.c_str(), acc.verify ? 1 : 0);
+	fprintf(f, "layout=%s\nsplit_h=%d\nsplit_w=%d\nsort=%d\n", layout_side ? "beside" : "above", split_h,
+		split_w, sort_by);
+	fprintf(f, "signature=%s\nsig_new=%d\nsig_reply=%d\nsig_above=%d\nquote=%d\ncheck_min=%d\nbeep=%d\n"
+		   "mark_read=%d\n", b64_encode(set_.sig).c_str(), set_.sig_new, set_.sig_reply, set_.sig_above,
+		set_.quote, set_.check_min, set_.beep, set_.mark_read);
 	fclose(f);
 	return true;
 }
@@ -279,7 +311,7 @@ static List *list;
 static TextView *view;
 static Label *statusbar;
 static Popup *folder_ch;
-static Button *b_reply, *b_replyall, *b_archive, *b_delete;
+static Button *b_reply, *b_archive, *b_delete;
 
 static vector<Folder> folders;
 static vector<int> folder_items;	// (the pop-up's items: their folders)
@@ -388,6 +420,31 @@ static int msg_index(unsigned uid)
 	return -1;
 }
 
+// ---- what the list shows: msgs sorted and picked out (vis: its rows,
+// msgs' indices) -- by date, sender or subject; all, unread or flagged
+// ones; those with the words looked for (in who, to whom, the subject, or
+// the server's search of their text) ----
+
+static vector<int> vis;
+static int show_only;			// 0 all, 1 unread, 2 flagged
+static string find_text;		// (lowered; "" none)
+static vector<unsigned> found;		// (the server's search for find_text: UIDs)
+static Field *search_f;			// (the toolbar's: Search)
+static int find_t;			// (its timer: the list a moment after a key)
+
+static MsgInfo *msg_at(int row)
+{
+	return row >= 0 && row < (int)vis.size() ? &msgs[vis[row]] : NULL;
+}
+
+static int row_of_index(int i)
+{
+	for (size_t r = 0; r < vis.size(); r++)
+		if (vis[r] == i)
+			return (int)r;
+	return -1;
+}
+
 // the message the menus act on: the front window's own, else the list's
 static MsgInfo *selected_msg()
 {
@@ -399,19 +456,16 @@ static MsgInfo *selected_msg()
 			int k = msg_index(msgwins[i]->uid);
 			return k < 0 ? NULL : &msgs[k];
 		}
-	int v = list->cur;
-	if (v < 0 || v >= (int)msgs.size() || !list->picked(v))
-		return NULL;
-	return &msgs[v];
+	return list->picked(list->cur) ? msg_at(list->cur) : NULL;
 }
 
 // ---- the list of messages ----
 
 static string list_cell(int r, int c)
 {
-	if (r >= (int)msgs.size())
+	if (r >= (int)vis.size())
 		return c == 3 ? "(older messages: click to get them)" : "";
-	const MsgInfo &m = msgs[r];
+	const MsgInfo &m = msgs[vis[r]];
 	switch (c) {
 	case 0: return m.flagged ? "!" : m.answered ? "<" : m.seen ? "" : "\xe2\x80\xa2";
 	case 1: return short_date(m.when);
@@ -425,20 +479,81 @@ static string list_cell(int r, int c)
 	}
 }
 
+static string who_of(const MsgInfo &m)
+{
+	vector<Addr> a = parse_addrs(is_sent_like() ? m.to : m.from);
+	return a.empty() ? "" : lower(addr_show(a[0]));
+}
+
+// a subject as it's sorted: "Re:", "Fwd:" and the like off its front
+static string subject_key(const string &s)
+{
+	string l = lower(s);
+	for (bool again = true; again;) {
+		again = false;
+		size_t i = 0;
+		while (i < l.size() && l[i] == ' ')
+			i++;
+		static const char *pre[] = { "re:", "fwd:", "fw:", "aw:", "sv:", 0 };
+		for (int k = 0; pre[k]; k++)
+			if (!l.compare(i, strlen(pre[k]), pre[k])) {
+				l = l.substr(i + strlen(pre[k]));
+				again = true;
+			}
+	}
+	size_t i = 0;
+	while (i < l.size() && l[i] == ' ')
+		i++;
+	return l.substr(i);
+}
+
+static bool msg_shown(const MsgInfo &m)
+{
+	if (show_only == 1 && m.seen)
+		return false;
+	if (show_only == 2 && !m.flagged)
+		return false;
+	if (find_text.empty())
+		return true;
+	if (std::find(found.begin(), found.end(), m.uid) != found.end())
+		return true;
+	return lower(m.subject).find(find_text) != string::npos ||
+	       lower(header_decode(m.from)).find(find_text) != string::npos ||
+	       lower(header_decode(m.to)).find(find_text) != string::npos;
+}
+
+static void vis_make()
+{
+	vis.clear();
+	for (size_t i = 0; i < msgs.size(); i++)
+		if (msg_shown(msgs[i]))
+			vis.push_back((int)i);
+	if (sort_by == 1 || sort_by == 2) {
+		vector<string> key(msgs.size());
+		for (size_t k = 0; k < vis.size(); k++)
+			key[vis[k]] = sort_by == 1 ? who_of(msgs[vis[k]]) : subject_key(msgs[vis[k]].subject);
+		// (the same: newest first, as msgs is)
+		std::stable_sort(vis.begin(), vis.end(), [&key](int a, int b) { return key[a] < key[b]; });
+	}
+}
+
 static void list_fill()
 {
+	vis_make();
 	list->sel.clear();
 	list->cur = -1;
 	list->changed();
-	int k = msg_index(shown_uid);
+	int k = row_of_index(msg_index(shown_uid));
 	if (k >= 0)
 		list->select(k);
 }
 
+// msgs[i] changed: its row drawn again (if it's shown)
 static void list_row(int i)
 {
-	if (i >= 0 && i < (int)msgs.size())
-		list->changed_row(i);
+	int r = row_of_index(i);
+	if (r >= 0)
+		list->changed_row(r);
 }
 
 static void title_set()
@@ -528,6 +643,10 @@ static void folder_load(const string &name)
 	msgs.clear();
 	cache.clear();
 	low_seq = 0;
+	find_text.clear();		// (a new folder: everything in it)
+	found.clear();
+	if (search_f)
+		search_f->set("");
 	shown_uid = 0;
 	list->top = 0;
 	list_fill();
@@ -653,7 +772,7 @@ static void mail_get(bool quiet)
 				else
 					snprintf(b, sizeof b, "No new mail.");
 				status(quiet && !n ? "" : b);
-				if (n && quiet)
+				if (n && quiet && set_.beep)
 					nug_beep();
 			}
 		}
@@ -662,11 +781,23 @@ static void mail_get(bool quiet)
 	});
 }
 
+// every check_min minutes (Preferences' Layout): new mail looked for
+static int check_t;
 static void check_timer()
 {
+	check_t = 0;
+	if (set_.check_min <= 0)
+		return;
 	if (!pending && !cur.empty() && !acc.email.empty())
 		mail_get(true);
-	App::get().after(300000, check_timer);
+	check_t = App::get().after(set_.check_min * 60000, check_timer);
+}
+
+static void check_again()	// (the interval changed: from now)
+{
+	if (check_t)
+		App::get().cancel(check_t);
+	check_t = set_.check_min > 0 ? App::get().after(set_.check_min * 60000, check_timer) : 0;
 }
 
 // ---- a message shown ----
@@ -849,7 +980,7 @@ static void message_show(unsigned uid)
 	string name = cur;
 	Shown *s = new Shown;
 	string *err = new string;
-	bool mark = !m.seen;
+	bool mark = !m.seen && set_.mark_read;
 	submit([name, uid, m, s, err, mark] {
 		bool ok = with(name, [&] {
 			*s = Shown();
@@ -867,7 +998,7 @@ static void message_show(unsigned uid)
 					cache.clear();
 				cache[uid] = *s;
 				int k = msg_index(uid);
-				if (k >= 0 && !msgs[k].seen) {
+				if (k >= 0 && !msgs[k].seen && set_.mark_read) {
 					msgs[k].seen = true;
 					list_row(k);
 				}
@@ -924,7 +1055,8 @@ static void message_window(unsigned uid)
 		ps[0].spans.push_back(Span{ "Getting the message...", 0, "" });
 		mw->v->set(ps);
 		if (shown_uid != uid) {
-			list->select(k);
+			if (row_of_index(k) >= 0)
+				list->select(row_of_index(k));
 			message_show(uid);
 		}
 	}
@@ -937,6 +1069,7 @@ static void msg_remove_shown(unsigned uid)
 	int i = msg_index(uid);
 	if (i < 0)
 		return;
+	int row = row_of_index(i);
 	msgs.erase(msgs.begin() + i);
 	cache.erase(uid);
 	for (size_t k = 0; k < msgwins.size(); k++)
@@ -949,10 +1082,10 @@ static void msg_remove_shown(unsigned uid)
 	// (the next one shown: as Mail does)
 	shown_uid = 0;
 	list_fill();
-	if (!msgs.empty()) {
-		int k = i < (int)msgs.size() ? i : (int)msgs.size() - 1;
+	if (!vis.empty() && row >= 0) {
+		int k = row < (int)vis.size() ? row : (int)vis.size() - 1;
 		list->select(k);
-		message_show(msgs[k].uid);
+		message_show(msg_at(k)->uid);
 	} else
 		view_blank();
 	buttons_update();
@@ -1045,11 +1178,30 @@ struct Compose {
 	string inreplyto, refs, folder;
 	unsigned reply_uid;
 	bool sending;
+	// its draft: in the Drafts folder (draft_folder), by its Message-ID
+	// (the same each time it's saved: the copy before taken away), and a
+	// draft opened that had none, by its UID
+	string draft_mid, draft_folder;
+	unsigned draft_uid;
+	bool saving;
+	string saved;		// (what it was when last saved, or opened: compose_state's)
+	// files sent with it: where each is, its name, its size
+	struct Att { string path, name; long long size; };
+	vector<Att> atts;
+	Popup *att_p;		// ("2 attached": each, picked, asked to take it off)
 };
 static vector<Compose *> composes;
 
 static void compose_close(Compose *c)
 {
+	// (attachments copied out to /tmp for it -- a draft's, a forward's: away)
+	for (size_t i = 0; i < c->atts.size(); i++) {
+		const string &p = c->atts[i].path;
+		if (!p.compare(0, 13, "/tmp/nugmail-")) {
+			unlink(p.c_str());
+			rmdir(p.substr(0, p.rfind('/')).c_str());
+		}
+	}
 	for (size_t i = 0; i < composes.size(); i++)
 		if (composes[i] == c)
 			composes.erase(composes.begin() + i);
@@ -1067,6 +1219,307 @@ static string message_id()
 	char b[80];
 	snprintf(b, sizeof b, "<%lx.%x.%d@", (long)time(NULL), (unsigned)random(), getpid());
 	return b + dom + ">";
+}
+
+// the message as it goes: its headers (From, To, Cc, the Subject; Message-ID
+// mid) and its text
+// a file's type, as its name says (what a mail program shows it as)
+static string mime_type(const string &name)
+{
+	static const char *t[][2] = {
+		{ "txt", "text/plain" }, { "c", "text/plain" }, { "h", "text/plain" }, { "md", "text/plain" },
+		{ "sh", "text/plain" }, { "lua", "text/plain" }, { "vlu", "text/plain" }, { "csv", "text/csv" },
+		{ "html", "text/html" }, { "htm", "text/html" }, { "jpg", "image/jpeg" }, { "jpeg", "image/jpeg" },
+		{ "png", "image/png" }, { "gif", "image/gif" }, { "bmp", "image/bmp" }, { "pdf", "application/pdf" },
+		{ "zip", "application/zip" }, { "gz", "application/gzip" }, { "tar", "application/x-tar" },
+		{ "wav", "audio/wav" }, { "mp3", "audio/mpeg" }, { "eml", "message/rfc822" }, { 0, 0 } };
+	size_t d = name.rfind('.');
+	string e = d == string::npos ? "" : lower(name.substr(d + 1));
+	for (int k = 0; t[k][0]; k++)
+		if (e == t[k][0])
+			return t[k][1];
+	return "application/octet-stream";
+}
+
+// a parameter's value, quoted (a name not in ASCII: RFC 2047's, as mail does)
+static string qparam(const string &v)
+{
+	string e = header_encode(v), r = "\"";
+	for (size_t i = 0; i < e.size(); i++) {
+		if (e[i] == '"' || e[i] == '\\')
+			r += '\\';
+		r += e[i];
+	}
+	return r + "\"";
+}
+
+// the message as it goes: its headers (From, To, Cc, the Subject; Message-ID
+// mid), its text, and its attachments (multipart/mixed, each in base64)
+static bool compose_build(Compose *c, const string &mid, string &m, string &err)
+{
+	string body = c->ed->text;
+	string from = acc.name.empty() ? acc.email
+		     : header_encode(acc.name) == acc.name ? "\"" + acc.name + "\" <" + acc.email + ">"
+							       : header_encode(acc.name) + " <" + acc.email + ">";
+	m = "Date: " + rfc_date(time(NULL)) + "\r\nFrom: " + from + "\r\n";
+	if (!c->to->value().empty())
+		m += "To: " + c->to->value() + "\r\n";
+	if (!c->cc->value().empty())
+		m += "Cc: " + c->cc->value() + "\r\n";
+	m += "Subject: " + header_encode(c->subj->value()) + "\r\n";
+	m += "Message-ID: " + mid + "\r\n";
+	if (!c->inreplyto.empty())
+		m += "In-Reply-To: " + c->inreplyto + "\r\nReferences: " +
+		     (c->refs.empty() ? "" : c->refs + "\r\n ") + c->inreplyto + "\r\n";
+	m += "MIME-Version: 1.0\r\nUser-Agent: NugMail/" VERSION " (Nugget Linux)\r\n";
+	string bound;
+	if (!c->atts.empty()) {
+		char b[64];
+		snprintf(b, sizeof b, "=_NugMail_%lx_%x", (long)time(NULL), (unsigned)random());
+		bound = b;
+		m += "Content-Type: multipart/mixed; boundary=\"" + bound + "\"\r\n\r\n"
+		     "This is a message in parts (MIME).\r\n\r\n--" + bound + "\r\n";
+	}
+	m += "Content-Type: text/plain; charset=utf-8\r\n";
+	if (needs_qp(body))
+		m += "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + qp_encode(body);
+	else {
+		m += "Content-Transfer-Encoding: 7bit\r\n\r\n";
+		for (size_t i = 0; i < body.size(); i++) {
+			if (body[i] == '\n')
+				m += '\r';
+			if (body[i] != '\r')
+				m += body[i];
+		}
+	}
+	if (m.size() < 2 || m.compare(m.size() - 2, 2, "\r\n"))
+		m += "\r\n";
+	for (size_t i = 0; i < c->atts.size(); i++) {
+		const Compose::Att &a = c->atts[i];
+		FILE *f = fopen(a.path.c_str(), "rb");
+		if (!f) {
+			err = "Couldn't read the attachment " + a.path + ".";
+			return false;
+		}
+		string data;
+		char buf[8192];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof buf, f)) > 0)
+			data.append(buf, n);
+		fclose(f);
+		string t = mime_type(a.name), e = b64_encode(data);
+		data.clear();
+		m += "--" + bound + "\r\nContent-Type: " + t + "; name=" + qparam(a.name) +
+		     "\r\nContent-Disposition: attachment; filename=" + qparam(a.name) +
+		     "\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+		m.reserve(m.size() + e.size() + e.size() / 76 * 2 + 4);
+		for (size_t k = 0; k < e.size(); k += 76)
+			m += e.substr(k, 76) + "\r\n";
+	}
+	if (!c->atts.empty())
+		m += "--" + bound + "--\r\n";
+	return true;
+}
+
+// ---- drafts: a message being written, kept in the Drafts folder ----
+
+static string compose_state(Compose *c)
+{
+	string s = c->to->value() + "\n" + c->cc->value() + "\n" + c->subj->value() + "\n" + c->ed->text;
+	for (size_t i = 0; i < c->atts.size(); i++)
+		s += "\n\x01" + c->atts[i].path;
+	return s;
+}
+
+// (the worker's) a draft's older copies taken away from folder dname: those
+// with Message-ID mid, and old_uid (one opened that had none) -- not keep
+static void draft_drop(const string &dname, const string &mid, unsigned old_uid, unsigned keep,
+		       vector<unsigned> &gone)
+{
+	vector<unsigned> u;
+	if (!mid.empty())
+		with(dname, [&] { return imap.search_msgid(mid, u); });
+	if (old_uid && std::find(u.begin(), u.end(), old_uid) == u.end())
+		u.push_back(old_uid);
+	for (size_t i = 0; i < u.size(); i++)
+		if (u[i] != keep && with(dname, [&] { return imap.store(u[i], true, "\\Deleted") &&
+								imap.expunge_uid(u[i]); }))
+			gone.push_back(u[i]);
+}
+
+// (here, after) the drafts gone, out of the list if it's the Drafts folder's
+static void drafts_gone(const string &dname, const vector<unsigned> &gone)
+{
+	if (dname != cur)
+		return;
+	for (size_t i = 0; i < gone.size(); i++)
+		if (msg_index(gone[i]) >= 0)
+			msg_remove_shown(gone[i]);
+}
+
+static Compose *compose_open(const string &to, const string &cc, const string &subj, const string &body);
+
+// saved in the Drafts folder (made, "Drafts", if there's none), the copy
+// before taken away; then(), once it's saved
+static void draft_save(Compose *c, std::function<void()> then = nullptr)
+{
+	if (c->sending || c->saving)
+		return;
+	const Folder *df = folder_by_special("\\Drafts");
+	string dname = df ? df->name : "Drafts";
+	bool make = !df;
+	if (c->draft_mid.empty())
+		c->draft_mid = message_id();
+	string m, berr, mid = c->draft_mid, state = compose_state(c);
+	if (!compose_build(c, mid, m, berr)) {
+		alert(berr);
+		return;
+	}
+	unsigned old_uid = c->draft_folder == dname ? c->draft_uid : 0;
+	c->saving = true;
+	status("Saving the draft...");
+	string *err = new string;
+	vector<unsigned> *gone = new vector<unsigned>;
+	unsigned *nu = new unsigned(0);
+	submit([dname, make, m, mid, old_uid, err, gone, nu] {
+		wstatus("Saving the draft...");
+		if (make)
+			with("", [&] { imap.create(dname); return true; });	// (there already: no matter)
+		if (!with("", [&] { return imap.append(dname, "\\Draft \\Seen", m); })) {
+			*err = imap.err;
+			return;
+		}
+		*nu = imap.appended;
+		if (!*nu) {		// (no UIDPLUS: the newest with its Message-ID is it)
+			vector<unsigned> u;
+			if (with(dname, [&] { return imap.search_msgid(mid, u); }) && !u.empty())
+				*nu = *std::max_element(u.begin(), u.end());
+		}
+		if (*nu)
+			draft_drop(dname, mid, old_uid, *nu, *gone);
+	}, [c, dname, make, state, err, gone, nu, then] {
+		c->saving = false;
+		if (!err->empty())
+			say_failed("Couldn't save the draft", *err);
+		else {
+			c->saved = state;
+			c->draft_folder = dname;
+			c->draft_uid = *nu;
+			status("Draft saved.");
+			drafts_gone(dname, *gone);
+			if (make)
+				folders_load(nullptr);
+			else if (dname == cur)
+				mail_get(true);		// (the new copy, in the list)
+			if (then)
+				then();
+		}
+		delete err;
+		delete gone;
+		delete nu;
+	});
+}
+
+// (the worker's) a message's attachments copied out, each to a file in a
+// folder of its own in /tmp -- a draft opened again, or a forward: theirs
+// attached again (taken away as its window closes: compose_close)
+static bool atts_fetch(const string &folder, unsigned uid, const vector<Part> &parts,
+		       vector<Compose::Att> &out, string &err)
+{
+	if (parts.empty())
+		return true;
+	char d[80];
+	snprintf(d, sizeof d, "/tmp/nugmail-%u-%lx-%x", uid, (long)time(NULL), (unsigned)random());
+	mkdir(d, 0700);
+	for (size_t i = 0; i < parts.size(); i++) {
+		const Part &p = parts[i];
+		string raw;
+		if (!with(folder, [&] { return imap.body_part(uid, p.id, raw); })) {
+			err = imap.err;
+			return false;
+		}
+		string data = cte_decode(raw, p.enc);
+		raw.clear();
+		string nm = p.name.empty() ? "attachment-" + std::to_string(i + 1) : p.name;
+		for (size_t k = 0; k < nm.size(); k++)
+			if (nm[k] == '/')
+				nm[k] = '-';
+		string path = string(d) + "/" + nm;
+		FILE *f = fopen(path.c_str(), "wb");
+		bool ok = f && fwrite(data.data(), 1, data.size(), f) == data.size();
+		if (f && fclose(f) != 0)
+			ok = false;
+		if (!ok) {
+			err = "Couldn't keep " + nm + " in /tmp (the RAM short?).";
+			return false;
+		}
+		out.push_back(Compose::Att{ path, nm, (long long)data.size() });
+	}
+	return true;
+}
+
+static void atts_show(Compose *c);
+
+// a draft opened to go on with: in a message window, as it was
+static void draft_open(unsigned uid)
+{
+	int k = msg_index(uid);
+	if (k < 0)
+		return;
+	for (size_t i = 0; i < composes.size(); i++)
+		if (composes[i]->draft_uid == uid && composes[i]->draft_folder == cur)
+			return;		// (open already)
+	MsgInfo m = msgs[k];
+	string folder = cur;
+	auto open = [m, folder, uid](string text, const vector<Compose::Att> &atts) {
+		while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+			text.pop_back();
+		Compose *c = compose_open(addrs_show(m.to), addrs_show(m.cc), m.subject, text);
+		c->draft_uid = uid;
+		c->draft_folder = folder;
+		c->draft_mid = m.msgid;
+		c->inreplyto = m.inreplyto;
+		c->refs = m.refs;
+		c->atts = atts;
+		atts_show(c);
+		c->saved = compose_state(c);
+		c->w->set_focus(c->ed);
+	};
+	std::map<unsigned, Shown>::iterator ci = cache.find(uid);
+	if (ci != cache.end() && ci->second.atts.empty()) {
+		open(ci->second.text, vector<Compose::Att>());
+		return;
+	}
+	status("Opening the draft...");
+	bool have = ci != cache.end();
+	Shown *sh = new Shown;
+	if (have)
+		*sh = ci->second;
+	string *err = new string;
+	vector<Compose::Att> *av = new vector<Compose::Att>;
+	submit([folder, uid, m, sh, err, have, av] {
+		if (!have && !with(folder, [&] { *sh = Shown(); return message_fetch(uid, m, *sh); })) {
+			*err = imap.err;
+			return;
+		}
+		atts_fetch(folder, uid, sh->atts, *av, *err);	// (its attachments, again)
+	}, [sh, err, open, av] {
+		if (!err->empty())
+			say_failed("Couldn't open the draft", *err);
+		else {
+			status("");
+			open(sh->text, *av);
+		}
+		delete sh;
+		delete err;
+		delete av;
+	});
+}
+
+static bool in_drafts()
+{
+	const Folder *f = folder_named(cur);
+	return f && f == folder_by_special("\\Drafts");
 }
 
 static void compose_send(Compose *c)
@@ -1089,35 +1542,11 @@ static void compose_send(Compose *c)
 			alert("\"" + rcpts[i] + "\" isn't an email address.");
 			return;
 		}
-	string body = c->ed->text;
-	string from = acc.name.empty() ? acc.email
-		     : header_encode(acc.name) == acc.name ? "\"" + acc.name + "\" <" + acc.email + ">"
-							       : header_encode(acc.name) + " <" + acc.email + ">";
-	string m = "Date: " + rfc_date(time(NULL)) + "\r\nFrom: " + from + "\r\n";
-	if (!c->to->value().empty())
-		m += "To: " + c->to->value() + "\r\n";
-	if (!c->cc->value().empty())
-		m += "Cc: " + c->cc->value() + "\r\n";
-	m += "Subject: " + header_encode(c->subj->value()) + "\r\n";
-	m += "Message-ID: " + message_id() + "\r\n";
-	if (!c->inreplyto.empty())
-		m += "In-Reply-To: " + c->inreplyto + "\r\nReferences: " +
-		     (c->refs.empty() ? "" : c->refs + "\r\n ") + c->inreplyto + "\r\n";
-	m += "MIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n";
-	m += "User-Agent: NugMail/" VERSION " (Nugget Linux)\r\n";
-	if (needs_qp(body))
-		m += "Content-Transfer-Encoding: quoted-printable\r\n\r\n" + qp_encode(body);
-	else {
-		m += "Content-Transfer-Encoding: 7bit\r\n\r\n";
-		for (size_t i = 0; i < body.size(); i++) {
-			if (body[i] == '\n')
-				m += '\r';
-			if (body[i] != '\r')
-				m += body[i];
-		}
+	string m, berr;
+	if (!compose_build(c, message_id(), m, berr)) {
+		alert(berr);
+		return;
 	}
-	if (m.size() < 2 || m.compare(m.size() - 2, 2, "\r\n"))
-		m += "\r\n";
 	c->sending = true;
 	c->send_b->enable(false);
 	c->w->title("Sending...");
@@ -1128,7 +1557,10 @@ static void compose_send(Compose *c)
 	string rfolder = c->folder;
 	string *err = new string;
 	Account a = acc;
-	submit([a, rcpts, m, sent_name, ruid, rfolder, err] {
+	string dname = c->draft_folder, dmid = c->draft_mid;
+	unsigned duid = c->draft_uid;
+	vector<unsigned> *gone = new vector<unsigned>;
+	submit([a, rcpts, m, sent_name, ruid, rfolder, err, dname, dmid, duid, gone] {
 		wstatus("Sending to " + a.smtp_host + "...");
 		if (!smtp_send(a.smtp_host, a.smtp_port, a.smtp_sec, a.verify, a.user.empty() ? a.email : a.user,
 			       a.login_pass(), a.email, rcpts, m, *err))
@@ -1137,7 +1569,9 @@ static void compose_send(Compose *c)
 			with("", [&] { return imap.append(sent_name, "\\Seen", m); });
 		if (ruid && !rfolder.empty())
 			with(rfolder, [&] { return imap.store(ruid, true, "\\Answered"); });
-	}, [c, err, ruid, rfolder] {
+		if (!dname.empty())	// (sent: its draft's done with)
+			draft_drop(dname, dmid, duid, 0, *gone);
+	}, [c, err, ruid, rfolder, dname, gone] {
 		if (!err->empty()) {
 			c->sending = false;
 			c->send_b->enable(true);
@@ -1146,6 +1580,7 @@ static void compose_send(Compose *c)
 		} else {
 			status("Sent.");
 			compose_close(c);
+			drafts_gone(dname, *gone);
 			if (rfolder == cur) {
 				int k = msg_index(ruid);
 				if (k >= 0) {
@@ -1155,7 +1590,51 @@ static void compose_send(Compose *c)
 			}
 		}
 		delete err;
+		delete gone;
 	});
+}
+
+static string size_show(unsigned n);
+
+// the pop-up: "None attached", or "2 attached (1.2 MB)" and each, to take off
+static void atts_show(Compose *c)
+{
+	vector<string> items;
+	long long tot = 0;
+	for (size_t i = 0; i < c->atts.size(); i++)
+		tot += c->atts[i].size;
+	if (c->atts.empty())
+		items.push_back("No attachments");
+	else
+		items.push_back(std::to_string(c->atts.size()) + (c->atts.size() == 1 ? " attachment (" : " attachments (") +
+				size_show(tot) + ")");
+	for (size_t i = 0; i < c->atts.size(); i++)
+		items.push_back(c->atts[i].name + " (" + size_show(c->atts[i].size) + ")");
+	c->att_p->set_items(items, 0);
+	c->att_p->enable(!c->atts.empty());
+}
+
+// a file attached: picked from the disks
+static void compose_attach(Compose *c)
+{
+	static string last;		// (the folder last picked from)
+	string path = last;
+	if (!choose_file("Attach a file to this message:", path, "Attach"))
+		return;
+	last = path;
+	struct stat st;
+	if (stat(path.c_str(), &st) != 0)
+		return;
+	long long tot = st.st_size;
+	for (size_t i = 0; i < c->atts.size(); i++)
+		tot += c->atts[i].size;
+	// (as it goes: base64, a third bigger; most servers take 25 MB at most)
+	if (tot * 4 / 3 > 25LL * 1024 * 1024 &&
+	    !ask("That's " + size_show(tot) + " attached: more than most mail servers take (25 MB, "
+		 "a third more as it's sent). Attach it anyway?", "Cancel", "Attach"))
+		return;
+	c->atts.push_back(Compose::Att{ path, path.substr(path.rfind('/') + 1), (long long)st.st_size });
+	atts_show(c);
 }
 
 static Compose *compose_open(const string &to, const string &cc, const string &subj, const string &body)
@@ -1163,6 +1642,8 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	Compose *c = new Compose;
 	c->reply_uid = 0;
 	c->sending = false;
+	c->draft_uid = 0;
+	c->saving = false;
 	int W = 470, H = 250, L = 64;
 	c->w = new Window(W, H, "New Message", NUG_GROW);
 	nug_min_size(c->w->id, 300, 160);
@@ -1175,7 +1656,20 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	l = new Label(c->w, 4, 54, L - 10, 20, "Subject:", 1);
 	(void)l;
 	c->subj = new Field(c->w, L, 54, W - L - 8, 20, 1024);
-	c->ed = new TextEdit(c->w, 0, 80, W, H - 80);
+	// (its attachments: Attach..., and what's attached -- one picked, taken off)
+	Button *attach = new Button(c->w, L, 78, Button::width_for("Attach..."), 20, "Attach...");
+	c->att_p = new Popup(c->w, attach->r.x1() + 8, 78, W - attach->r.x1() - 16, 20);
+	c->att_p->every = true;
+	c->att_p->anchor = A_LEFT | A_RIGHT | A_TOP;
+	c->ed = new TextEdit(c->w, 0, 104, W, H - 104);
+	attach->on_click = [c] { compose_attach(c); };
+	c->att_p->on_change = [c] {
+		int k = c->att_p->value - 1;	// (the first item: how many)
+		if (k >= 0 && k < (int)c->atts.size() &&
+		    ask("Take \"" + c->atts[k].name + "\" off this message?", "Cancel", "Take Off"))
+			c->atts.erase(c->atts.begin() + k);
+		atts_show(c);
+	};
 	c->to->anchor = c->cc->anchor = c->subj->anchor = A_LEFT | A_RIGHT | A_TOP;
 	c->send_b->anchor = A_RIGHT | A_TOP;
 	c->ed->anchor = A_ALL;
@@ -1185,13 +1679,23 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	c->subj->on_enter = [c] { c->w->set_focus(c->ed); };
 	c->send_b->on_click = [c] { compose_send(c); };
 	c->w->on_close = [c] {
-		if (c->sending) {
-			alert("The message is being sent.");
+		if (c->sending || c->saving) {
+			alert(c->sending ? "The message is being sent." : "The draft is being saved.");
 			return false;
 		}
-		if ((!c->ed->text.empty() || !c->subj->value().empty()) && !getenv("NUGMAIL_TEST") &&
-		    !ask("Close this message without sending it?", "Cancel", "Close"))
-			return false;
+		// (changed since it was opened or saved: kept as a draft, or not)
+		string now = compose_state(c);
+		if (now != c->saved && (!c->ed->text.empty() || !c->subj->value().empty() ||
+					!c->to->value().empty()) && !getenv("NUGMAIL_TEST")) {
+			int k = choose("Save this message as a draft before closing it?", "Don't Save", "Cancel",
+				       "Save");
+			if (k == 0)
+				return false;
+			if (k == 1) {
+				draft_save(c, [c] { compose_close(c); });
+				return false;
+			}
+		}
 		compose_close(c);
 		return false;	// (closed already)
 	};
@@ -1199,9 +1703,36 @@ static Compose *compose_open(const string &to, const string &cc, const string &s
 	c->cc->set(cc);
 	c->subj->set(subj);
 	c->ed->set(body);
+	atts_show(c);
+	c->saved = compose_state(c);
 	c->w->set_focus(to.empty() ? (Widget *)c->to : (Widget *)c->ed);
 	composes.push_back(c);
 	return c;
+}
+
+// the signature, as it's put in a message ("-- " above it, as mail's had
+// it), or nothing: kind 0 a new message's, 1 a reply's or a forward's
+static string sig_text(int kind)
+{
+	if (set_.sig.empty() || !(kind ? set_.sig_reply : set_.sig_new))
+		return "";
+	return "\n\n-- \n" + set_.sig + "\n";
+}
+
+// a reply's (a forward's) text: the signature above what's quoted or under
+static string with_sig(const string &quoted_text)
+{
+	string sg = sig_text(1);
+	if (sg.empty())
+		return quoted_text;
+	if (set_.sig_above || quoted_text.empty())
+		return sg + quoted_text;
+	return quoted_text + sg.substr(1);
+}
+
+static Compose *compose_new(const string &to = "", const string &subj = "")
+{
+	return compose_open(to, "", subj, sig_text(0));
 }
 
 static string re(const string &s, const char *pre)
@@ -1248,7 +1779,31 @@ static void reply(bool all, bool fwd)
 		string b = "\n\n---------- Forwarded message ----------\nFrom: " + header_decode(m.from) +
 			   "\nDate: " + m.date + "\nSubject: " + m.subject + "\nTo: " + header_decode(m.to) +
 			   "\n\n" + trim(text) + "\n";
-		compose_open("", "", re(m.subject, "Fwd: "), b);
+		string subj = re(m.subject, "Fwd: ");
+		if (c == cache.end() || c->second.atts.empty()) {
+			compose_open("", "", subj, with_sig(b));
+			return;
+		}
+		// (its attachments forwarded too: fetched, attached)
+		vector<Part> parts = c->second.atts;
+		string folder = cur;
+		unsigned uid = m.uid;
+		vector<Compose::Att> *av = new vector<Compose::Att>;
+		string *err = new string;
+		status("Getting the attachments to forward...");
+		submit([folder, uid, parts, av, err] {
+			atts_fetch(folder, uid, parts, *av, *err);
+		}, [b, subj, av, err] {
+			if (!err->empty())
+				say_failed("Couldn't get the attachments to forward", *err);
+			status("");
+			Compose *k = compose_open("", "", subj, with_sig(b));
+			k->atts = *av;
+			atts_show(k);
+			k->saved = compose_state(k);
+			delete av;
+			delete err;
+		});
 		return;
 	}
 	vector<Addr> to = parse_addrs(!m.replyto.empty() ? m.replyto : m.from);
@@ -1266,7 +1821,7 @@ static void reply(bool all, bool fwd)
 			ccs += (ccs.empty() ? "" : ", ") + more[i].mbox;
 		}
 	}
-	Compose *k = compose_open(tos, ccs, re(m.subject, "Re: "), quoted(text, m));
+	Compose *k = compose_open(tos, ccs, re(m.subject, "Re: "), with_sig(set_.quote ? quoted(text, m) : ""));
 	k->inreplyto = m.msgid;
 	k->refs = m.refs;
 	k->reply_uid = m.uid;
@@ -1322,56 +1877,115 @@ static int provider_index(const string &n)
 
 static void connect_all();
 
-static void acct_open()
+static void layout_set(int side);
+
+// Preferences: three tabs -- Account (the servers), Layout (the panes, how
+// often mail's looked for), Personalization (your name, the signature, how
+// replies are made). tab: the one shown first.
+static void prefs_open(int tab)
 {
-	int W = 470, H = 298, L = 118, R = W - 14, y = 12;	// (on the screen whole: 322 under the menu bar)
-	Window *w = new Window(W, H, "Mail Account");
+	int W = 470, H = 300, L = 118, R = W - 22, y0 = 40;	// (on the screen whole: under the menu bar)
+	Window *w = new Window(W, H, "NugMail Preferences");
 	w->modal = true;
-	auto lab = [&](int x, int yy, int lw, const char *t) { new Label(w, x, yy, lw, 20, t, 1); };
-	lab(8, y, L - 14, "Mail:");
+	Tabs *tabs = new Tabs(w, 8, 8, W - 16, H - 8 - 42, { "Account", "Layout", "Personalization" });
+	auto lab = [&](int pg, int x, int yy, int lw, const char *t) {
+		tabs->add(pg, new Label(w, x, yy, lw, 20, t, 1));
+	};
+	// ---- Account ----
+	int y = y0;
+	lab(0, 14, y, L - 20, "Mail:");
 	Popup *prov = new Popup(w, L, y, 160, 20);
+	tabs->add(0, prov);
 	vector<string> names;
 	for (int i = 0; i < NPROV; i++)
 		names.push_back(PROVIDERS[i].name);
 	prov->set_items(names, provider_index(acc.provider));
-	y += 26;
-	lab(8, y, L - 14, "Your name:");
-	Field *fname = new Field(w, L, y, R - L, 20); y += 24;
-	lab(8, y, L - 14, "Email address:");
-	Field *femail = new Field(w, L, y, R - L, 20); y += 24;
-	lab(8, y, L - 14, "Password:");
-	Field *fpass = new Field(w, L, y, R - L, 20); y += 24;
+	y += 25;
+	lab(0, 14, y, L - 20, "Email address:");
+	Field *femail = new Field(w, L, y, R - L, 20); tabs->add(0, femail); y += 23;
+	lab(0, 14, y, L - 20, "Password:");
+	Field *fpass = new Field(w, L, y, R - L, 20); tabs->add(0, fpass); y += 23;
 	fpass->secret = true;
-	lab(8, y, L - 14, "User name:");
-	Field *fuser = new Field(w, L, y, R - L - 150, 20);
-	new Label(w, R - 144, y, 144, 20, "(blank: the address)");
-	y += 26;
+	lab(0, 14, y, L - 20, "User name:");
+	Field *fuser = new Field(w, L, y, R - L - 150, 20); tabs->add(0, fuser);
+	tabs->add(0, new Label(w, R - 144, y, 144, 20, "(blank: the address)"));
+	y += 25;
 	vector<string> secs = { "None", "TLS", "STARTTLS" };
-	lab(8, y, L - 14, "IMAP server:");
-	Field *fih = new Field(w, L, y, 150, 20);
-	lab(L + 152, y, 40, "Port:");
-	Field *fip = new Field(w, L + 196, y, 50, 20, 6);
-	Popup *fis = new Popup(w, R - 96, y, 96, 20);
+	lab(0, 14, y, L - 20, "IMAP server:");
+	Field *fih = new Field(w, L, y, 150, 20); tabs->add(0, fih);
+	lab(0, L + 152, y, 40, "Port:");
+	Field *fip = new Field(w, L + 196, y, 50, 20, 6); tabs->add(0, fip);
+	Popup *fis = new Popup(w, R - 96, y, 96, 20); tabs->add(0, fis);
 	fis->set_items(secs, acc.imap_sec);
-	y += 24;
-	lab(8, y, L - 14, "SMTP server:");
-	Field *fsh = new Field(w, L, y, 150, 20);
-	lab(L + 152, y, 40, "Port:");
-	Field *fsp = new Field(w, L + 196, y, 50, 20, 6);
-	Popup *fss = new Popup(w, R - 96, y, 96, 20);
+	y += 23;
+	lab(0, 14, y, L - 20, "SMTP server:");
+	Field *fsh = new Field(w, L, y, 150, 20); tabs->add(0, fsh);
+	lab(0, L + 152, y, 40, "Port:");
+	Field *fsp = new Field(w, L + 196, y, 50, 20, 6); tabs->add(0, fsp);
+	Popup *fss = new Popup(w, R - 96, y, 96, 20); tabs->add(0, fss);
 	fss->set_items(secs, acc.smtp_sec);
-	y += 28;
-	Check *fv = new Check(w, L - 4, y, R - L, 20, "Check the servers' certificates", acc.verify);
 	y += 26;
+	Check *fv = new Check(w, L - 4, y, R - L, 20, "Check the servers' certificates", acc.verify);
+	tabs->add(0, fv);
+	y += 24;
 	Label *note[3];
 	for (int k = 0; k < 3; k++)
-		note[k] = new Label(w, 14, y + k * 14, W - 28, 14, "");
-	Button *save = new Button(w, W - 14 - 74, H - 14 - 24, 74, 20, "Save", true);
-	Button *cancel = new Button(w, save->r.x - 16 - 66, H - 14 - 24, 66, 20, "Cancel");
+		tabs->add(0, note[k] = new Label(w, 20, y + k * 14, W - 40, 14, ""));
+
+	// ---- Layout ----
+	y = y0;
+	lab(1, 14, y, L + 26 - 14 - 6, "Message list:");
+	Popup *flay = new Popup(w, L + 26, y, 190, 20); tabs->add(1, flay);
+	flay->set_items({ "Above the message", "Beside the message" }, layout_side);
+	y += 28;
+	lab(1, 14, y, L + 26 - 14 - 6, "Check for mail:");
+	Popup *fchk = new Popup(w, L + 26, y, 190, 20); tabs->add(1, fchk);
+	static const int mins[] = { 1, 5, 15, 30, 60, 0 };
+	int ci = 1;
+	for (int k = 0; k < 6; k++)
+		if (mins[k] == set_.check_min)
+			ci = k;
+	fchk->set_items({ "Every minute", "Every 5 minutes", "Every 15 minutes", "Every 30 minutes",
+			  "Every hour", "Only with Get Mail" }, ci);
+	y += 30;
+	Check *fbeep = new Check(w, L + 22, y, R - L - 22, 20, "Beep when new mail comes", set_.beep);
+	tabs->add(1, fbeep);
+	y += 24;
+	Check *fread = new Check(w, L + 22, y, R - L - 22, 20, "Mark a message read when it's shown",
+				 set_.mark_read);
+	tabs->add(1, fread);
+	y += 30;
+	tabs->add(1, new Label(w, 20, y, W - 40, 14, "Drag the line between the list and the message"));
+	tabs->add(1, new Label(w, 20, y + 14, W - 40, 14, "to make either one bigger."));
+
+	// ---- Personalization ----
+	y = y0;
+	lab(2, 14, y, L - 20, "Your name:");
+	Field *fname = new Field(w, L, y, R - L, 20); tabs->add(2, fname);
+	y += 26;
+	lab(2, 14, y, L - 20, "Signature:");
+	TextEdit *fsig = new TextEdit(w, L, y, R - L, 66);
+	tabs->add(2, fsig);
+	fsig->set(set_.sig);
+	y += 72;
+	Check *fsn = new Check(w, L - 4, y, R - L, 20, "Add it to new messages", set_.sig_new);
+	tabs->add(2, fsn);
+	y += 21;
+	Check *fsr = new Check(w, L - 4, y, R - L, 20, "Add it to replies and forwards", set_.sig_reply);
+	tabs->add(2, fsr);
+	y += 21;
+	Check *fsa = new Check(w, L - 4, y, R - L, 20, "Put it above the quoted message", set_.sig_above);
+	tabs->add(2, fsa);
+	y += 25;
+	Check *fq = new Check(w, L - 4, y, R - L, 20, "Quote the message in replies", set_.quote);
+	tabs->add(2, fq);
+
+	Button *save = new Button(w, W - 14 - 74, H - 14 - 20, 74, 20, "Save", true);
+	Button *cancel = new Button(w, save->r.x - 16 - 66, H - 14 - 20, 66, 20, "Cancel");
 	w->cancel = cancel;
 
 	auto note_set = [=](int p) {
-		vector<string> ls = wrap_text(PROVIDERS[p].note, W - 28);
+		vector<string> ls = wrap_text(PROVIDERS[p].note, W - 40);
 		for (int k = 0; k < 3; k++)
 			note[k]->set(k < (int)ls.size() ? ls[k] : "");
 	};
@@ -1403,12 +2017,15 @@ static void acct_open()
 		preset(provider_index(acc.provider));
 	else
 		note_set(provider_index(acc.provider));
-	w->set_focus(acc.email.empty() ? fname : fpass);
+	tabs->set(tab);
+	if (tab == 0)
+		w->set_focus(acc.email.empty() ? femail : fpass);
 
 	int result = -1;
 	save->on_click = [&] {
 		if (femail->value().find('@') == string::npos || trim(fih->value()).empty() ||
 		    trim(fsh->value()).empty()) {
+			tabs->set(0);
 			alert("Fill in your email address and the servers.");
 			return;
 		}
@@ -1417,7 +2034,10 @@ static void acct_open()
 	cancel->on_click = [&] { result = 0; };
 	w->on_close = [&] { result = 0; return true; };
 	App::get().run_until([&] { return result >= 0 || w->closed; });
+	bool reconnect = false;
+	int side = layout_side;
 	if (result == 1) {
+		Account was = acc;
 		acc.provider = PROVIDERS[prov->value >= 0 ? prov->value : NPROV - 1].name;
 		acc.name = fname->value();
 		acc.email = trim(femail->value());
@@ -1430,13 +2050,37 @@ static void acct_open()
 		acc.smtp_port = atoi(fsp->value().c_str());
 		acc.smtp_sec = fss->value < 0 ? 1 : fss->value;
 		acc.verify = fv->on;
+		// (only the servers, who you are to them: connected again)
+		reconnect = was.email != acc.email || was.user != acc.user || was.pass != acc.pass ||
+			    was.imap_host != acc.imap_host || was.imap_port != acc.imap_port ||
+			    was.imap_sec != acc.imap_sec || was.smtp_host != acc.smtp_host ||
+			    was.smtp_port != acc.smtp_port || was.smtp_sec != acc.smtp_sec ||
+			    was.verify != acc.verify || cur.empty();
+		side = flay->value == 1;
+		int m = mins[fchk->value >= 0 ? fchk->value : 1];
+		bool chk = m != set_.check_min;
+		set_.check_min = m;
+		set_.beep = fbeep->on;
+		set_.mark_read = fread->on;
+		set_.sig = fsig->text;
+		while (!set_.sig.empty() && (set_.sig.back() == '\n' || set_.sig.back() == ' '))
+			set_.sig.pop_back();
+		set_.sig_new = fsn->on;
+		set_.sig_reply = fsr->on;
+		set_.sig_above = fsa->on;
+		set_.quote = fq->on;
+		if (chk)
+			check_again();
 	}
 	w->close();
 	delete w;
 	if (result == 1) {
-		if (!prefs_save())
+		if (side != layout_side)
+			layout_set(side);	// (saves them all)
+		else if (!prefs_save())
 			alert("Couldn't save the settings in " + prefs_path() + ".");
-		connect_all();
+		if (reconnect)
+			connect_all();
 	}
 }
 
@@ -1537,7 +2181,7 @@ static void link_open(const string &u)
 			a.erase(qm);
 			subj = qp_decode(param(";" + qs, "subject"));	// (roughly: %xx left)
 		}
-		compose_open(a, "", subj, "");
+		compose_new(a, subj);
 	} else if (!strncasecmp(u.c_str(), "http:", 5) || !strncasecmp(u.c_str(), "https:", 6))
 		dillo_open(u);
 	else
@@ -1668,13 +2312,12 @@ static void move_ask()
 // ---- the window: its buttons, its menus ----
 
 static int m_reply, m_replyall, m_fwd, m_archive, m_move, m_delete, m_unread, m_flag, m_dillo, m_send,
-	m_window;
+	m_window, m_draft, m_show[3], m_sort[3];
 
 static void buttons_update()
 {
 	MsgInfo *m = selected_msg();
 	b_reply->enable(m);
-	b_replyall->enable(m);
 	b_delete->enable(m);
 	const Folder *ar = archive_folder();
 	b_archive->enable(m && ar && ar->name != cur);
@@ -1700,6 +2343,7 @@ static void menus_now()
 	a.enable(m_archive, m && ar && ar->name != cur);
 	a.check(m_flag, m && m->flagged);
 	a.enable(m_send, front_compose() != NULL);
+	a.enable(m_draft, front_compose() != NULL);
 	buttons_update();
 }
 
@@ -1708,16 +2352,213 @@ static void list_picked()
 	int v = list->cur;
 	if (v < 0 || !list->picked(v))
 		return;
-	if (v == (int)msgs.size() && low_seq > 1) {
+	if (v == (int)vis.size() && low_seq > 1) {
 		list->sel.assign(list->sel.size(), 0);
 		list->changed_row(v);
 		list->cur = -1;
 		older_load();
 		return;
 	}
-	if (v < (int)msgs.size() && msgs[v].uid != shown_uid)
-		message_show(msgs[v].uid);
+	if (msg_at(v) && msg_at(v)->uid != shown_uid)
+		message_show(msg_at(v)->uid);
 	buttons_update();
+}
+
+// ---- the panes: the list above the message shown, or beside it ----
+
+static Splitter *split;
+#define SPLIT_W 5
+#define TOP_Y 28		// (under the buttons)
+#define STATUS_H 18
+
+// the list's columns: beside, a row of two lines -- who and when, the
+// subject under them -- as the list's narrow
+static void list_cols()
+{
+	if (!layout_side) {
+		list->cols = { { 14, -1 }, { 54, -1 }, { 132, -1 }, { 0, -1 } };
+		list->row_h = font_h() + 1;
+	} else {
+		int who = list->r.w - 16 - 8 - 14 - 64;
+		list->cols = { { 14, -1, 0 }, { who, -1, 0 }, { 64, 1, 0 }, { 14, -1, 1 }, { 0, -1, 1 } };
+		list->row_h = 2 * (font_h() + 1) + 5;
+	}
+}
+
+static string list_cell_shown(int r, int c)
+{
+	static const int beside[5] = { 0, 2, 1, -1, 3 };	// (list_cell's columns)
+	if (!layout_side)
+		return list_cell(r, c);
+	return c < 5 && beside[c] >= 0 ? list_cell(r, beside[c]) : "";
+}
+
+static void pane_set(Widget *x, const Rect &r)
+{
+	if (x->r.x == r.x && x->r.y == r.y && x->r.w == r.w && x->r.h == r.h)
+		return;
+	x->r = r;
+	x->moved();
+}
+
+static void layout()
+{
+	int W = win->w, bot = win->h - STATUS_H, ty = TOP_Y;
+	if (!layout_side) {
+		int lo = ty + 3 * (font_h() + 1) + 2, hi = bot - SPLIT_W - 60;
+		int y = std::max(lo, std::min(hi, ty + split_h));
+		pane_set(list, Rect(0, ty, W, y - ty));
+		pane_set(split, Rect(0, y, W, SPLIT_W));
+		pane_set(view, Rect(0, y + SPLIT_W, W, bot - y - SPLIT_W));
+		split->lo = lo, split->hi = hi;
+	} else {
+		int lo = 150, hi = W - SPLIT_W - 170;
+		int x = std::max(lo, std::min(hi, split_w));
+		pane_set(list, Rect(0, ty, x, bot - ty));
+		pane_set(split, Rect(x, ty, SPLIT_W, bot - ty));
+		pane_set(view, Rect(x + SPLIT_W, ty, W - x - SPLIT_W, bot - ty));
+		split->lo = lo, split->hi = hi;
+	}
+	list_cols();
+	list->moved();		// (its rows' height, maybe: how many shown)
+	list->make_visible(list->cur);
+}
+
+static void layout_again()
+{
+	layout();
+	win->dirty(Rect(0, TOP_Y, win->w, win->h - STATUS_H - TOP_Y));
+}
+
+static void layout_set(int side)
+{
+	if (side == layout_side)
+		return;
+	layout_side = side;
+	layout_again();
+	prefs_save();
+}
+
+// ---- searching, sorting, showing some ----
+
+static void list_menus()
+{
+	App &a = App::get();
+	for (int k = 0; k < 3; k++) {
+		a.check(m_show[k], show_only == k);
+		a.check(m_sort[k], sort_by == k);
+	}
+}
+
+static void found_status()
+{
+	if (find_text.empty() && !show_only) {
+		status("");
+		return;
+	}
+	char b[64];
+	snprintf(b, sizeof b, "%u shown of %u.", (unsigned)vis.size(), (unsigned)msgs.size());
+	status(b);
+}
+
+// the list again, kept on the message shown
+static void list_again()
+{
+	list->top = 0;
+	list_fill();
+	int r = row_of_index(msg_index(shown_uid));
+	if (r >= 0)
+		list->make_visible(r);
+	found_status();
+	buttons_update();
+}
+
+static void show_set(int k)
+{
+	show_only = k;
+	list_menus();
+	list_again();
+}
+
+static void sort_set(int k)
+{
+	sort_by = k;
+	list_menus();
+	list_again();
+	prefs_save();		// (kept: as it was last)
+}
+
+// the words in Search, as they're typed: the messages listed already, by
+// who, to whom and the subject
+static void find_now()
+{
+	find_t = 0;
+	string t = lower(trim(search_f->value()));
+	if (t == find_text)
+		return;
+	find_text = t;
+	found.clear();
+	list_again();
+}
+
+// Return in Search: the server looks through the whole folder, the
+// messages' text too; those not listed yet fetched (the newest PAGE)
+static void find_server()
+{
+	if (find_t) {
+		App::get().cancel(find_t);
+		find_t = 0;
+	}
+	find_now();
+	if (find_text.empty() || cur.empty() || acc.email.empty())
+		return;
+	string name = cur, t = trim(search_f->value());
+	vector<unsigned> have;
+	for (size_t i = 0; i < msgs.size(); i++)
+		have.push_back(msgs[i].uid);
+	vector<unsigned> *u = new vector<unsigned>;
+	vector<MsgInfo> *more = new vector<MsgInfo>;
+	string *err = new string;
+	status("Searching for \"" + t + "\"...");
+	submit([name, t, have, u, more, err] {
+		wstatus("Searching...");
+		if (!with(name, [&] { return imap.search_text(t, *u); })) {
+			*err = imap.err;
+			return;
+		}
+		vector<unsigned> need;
+		for (size_t i = 0; i < u->size(); i++)
+			if (std::find(have.begin(), have.end(), (*u)[i]) == have.end())
+				need.push_back((*u)[i]);
+		std::sort(need.rbegin(), need.rend());
+		if (need.size() > PAGE)
+			need.resize(PAGE);
+		if (need.empty())
+			return;
+		string set;
+		for (size_t i = 0; i < need.size(); i++)
+			set += (i ? "," : "") + std::to_string(need[i]);
+		if (!with(name, [&] { more->clear(); return imap.headers(set, true, *more); }))
+			*err = imap.err;
+	}, [name, t, u, more, err] {
+		if (name == cur && lower(t) == find_text) {
+			if (!err->empty())
+				say_failed("Couldn't search", *err);
+			else {
+				found = *u;
+				for (size_t i = 0; i < more->size(); i++)
+					if (msg_index((*more)[i].uid) < 0)
+						msgs.push_back((*more)[i]);
+				sort_msgs();
+				list_again();
+				if (vis.empty())
+					status("Nothing found.");
+			}
+		}
+		delete u;
+		delete more;
+		delete err;
+	});
 }
 
 // (a test's steps, NUGMAIL_TEST="show 1;reply;send;..." -- each when the
@@ -1810,7 +2651,8 @@ static void step_next()
 	else if (st == "reply") reply(false, false);
 	else if (st == "replyall") reply(true, false);
 	else if (st == "forward") reply(false, true);
-	else if (st == "account") acct_open();
+	else if (st == "account") prefs_open(0);
+	else if (st == "prefs") prefs_open(atoi(arg.c_str()));
 	else if (st == "moveask") move_ask();
 	else if (st == "new") {
 		compose_open("test@nugget.local", "", "Hello from NugMail \xc3\xa9", "Caf\xc3\xa9 body.\n.leading dot\n");
@@ -1838,6 +2680,64 @@ static void step_next()
 	} else if (st == "send") {
 		if (!composes.empty())
 			compose_send(composes.back());
+	} else if (st == "find") {	// (Search typed: the list narrowed)
+		search_f->set(arg);
+		find_now();
+		fprintf(stderr, "find [%s]: %u shown\n", arg.c_str(), (unsigned)vis.size());
+	} else if (st == "findall") {	// (and Return: the server's search)
+		search_f->set(arg);
+		find_server();
+	} else if (st == "attach") {	// (a file attached to the last message: no dialog)
+		if (!composes.empty()) {
+			Compose *c = composes.back();
+			struct stat sb;
+			if (stat(arg.c_str(), &sb) == 0) {
+				c->atts.push_back(Compose::Att{ arg, arg.substr(arg.rfind('/') + 1), (long long)sb.st_size });
+				atts_show(c);
+			}
+			for (size_t i = 0; i < c->atts.size(); i++)
+				fprintf(stderr, "att %s %s %lld\n", c->atts[i].name.c_str(), c->atts[i].path.c_str(),
+					c->atts[i].size);
+		}
+	} else if (st == "geom") {
+		fprintf(stderr, "geom list %d,%d %dx%d split %d,%d %dx%d view %d,%d %dx%d win %dx%d\n",
+			list->r.x, list->r.y, list->r.w, list->r.h, split->r.x, split->r.y, split->r.w, split->r.h,
+			view->r.x, view->r.y, view->r.w, view->r.h, win->w, win->h);
+	} else if (st == "rows") {
+		for (size_t r = 0; r < vis.size(); r++)
+			fprintf(stderr, "  row %u: %s | %s\n", (unsigned)r, list_cell(r, 2).c_str(), list_cell(r, 3).c_str());
+	} else if (st == "sort")
+		sort_set(atoi(arg.c_str()));
+	else if (st == "showonly")
+		show_set(atoi(arg.c_str()));
+	else if (st == "draft") {	// (the last message saved as a draft)
+		if (!composes.empty())
+			draft_save(composes.back());
+	} else if (st == "drafts") {	// (the Drafts folder shown)
+		const Folder *f = folder_by_special("\\Drafts");
+		if (f)
+			folder_load(f->name);
+	} else if (st == "opendraft") {
+		int k = atoi(arg.c_str()) - 1;
+		if (msg_at(k))
+			draft_open(msg_at(k)->uid);
+	} else if (st == "compose") {	// (the last message's fields)
+		if (!composes.empty()) {
+			Compose *c = composes.back();
+			fprintf(stderr, "compose to=[%s] cc=[%s] subj=[%s] mid=%s uid=%u\n---\n%s\n---\n",
+				c->to->value().c_str(), c->cc->value().c_str(), c->subj->value().c_str(),
+				c->draft_mid.c_str(), c->draft_uid, c->ed->text.c_str());
+		}
+	} else if (st == "closecompose") {
+		if (!composes.empty())
+			compose_close(composes.back());
+	} else if (st == "beside" || st == "above")
+		layout_set(st == "beside");
+	else if (st == "split") {
+		split->on_moved(atoi(arg.c_str()));
+		fprintf(stderr, "list %d,%d %dx%d view %d,%d %dx%d split %d,%d %dx%d\n", list->r.x, list->r.y,
+			list->r.w, list->r.h, view->r.x, view->r.y, view->r.w, view->r.h, split->r.x, split->r.y,
+			split->r.w, split->r.h);
 	} else if (st == "archive") archive_msg();
 	else if (st == "delete") delete_msg();
 	else if (st == "flag") { MsgInfo *m = selected_msg(); if (m) flag_set("\\Flagged", !m->flagged); }
@@ -1895,8 +2795,8 @@ int main()
 	// (smaller than the screen, the desktop centering it: 334 high with its
 	// title and size box didn't fit the 322 under the menu bar)
 	int W = 480, H = 256, bh = 20, x = 4;
-	win = new Window(W, H, "NugMail", NUG_GROW);
-	nug_min_size(win->id, 420, 200);
+	win = new Window(W, H, "NugMail", NUG_GROW | NUG_MAXIMIZED);	// (maximized: Restore Size, this size)
+	nug_min_size(win->id, 440, 200);
 	win->on_close = [] {
 		for (size_t i = 0; i < composes.size(); i++)
 			if (composes[i]->sending) {
@@ -1908,9 +2808,9 @@ int main()
 	};
 	struct { const char *l; std::function<void()> f; Button **keep; } bs[] = {
 		{ "Get Mail", [] { mail_get(false); }, NULL },
-		{ "New", [] { compose_open("", "", "", ""); }, NULL },
+		{ "New", [] { compose_new(); }, NULL },
 		{ "Reply", [] { reply(false, false); }, &b_reply },
-		{ "Reply All", [] { reply(true, false); }, &b_replyall },
+		// (Reply All: the Message menu's -- the room here the folders' and Search's)
 		{ "Archive", archive_msg, &b_archive },
 		{ "Delete", delete_msg, &b_delete },
 	};
@@ -1922,7 +2822,17 @@ int main()
 			*b.keep = k;
 		x += bw + 4;
 	}
-	folder_ch = new Popup(win, x + 2, 4, W - x - 6, bh);
+	int sw = std::min(130, (W - x - 12) / 2);	// (Search, at the right: half what's left, at most)
+	folder_ch = new Popup(win, x + 2, 4, W - x - 6 - sw - 6, bh);
+	search_f = new Field(win, W - 6 - sw, 4, sw, bh, 120);
+	search_f->hint = "Search";
+	search_f->anchor = A_RIGHT | A_TOP;
+	search_f->on_change = [] {	// (as it's typed: a moment after the last key)
+		if (find_t)
+			App::get().cancel(find_t);
+		find_t = App::get().after(300, find_now);
+	};
+	search_f->on_enter = find_server;
 	folder_ch->anchor = A_LEFT | A_RIGHT | A_TOP;
 	folder_ch->on_change = [] {
 		int v = folder_ch->value;
@@ -1933,13 +2843,15 @@ int main()
 	int ty = bh + 8, lh = 90, sh = 18;
 	list = new List(win, 0, ty, W, lh);
 	list->cols = { { 14, -1 }, { 54, -1 }, { 132, -1 }, { 0, -1 } };
-	list->count = [] { return (int)msgs.size() + (low_seq > 1 ? 1 : 0); };
-	list->cell = list_cell;
-	list->bold = [](int r) { return r < (int)msgs.size() && !msgs[r].seen; };
+	list->count = [] { return (int)vis.size() + (low_seq > 1 ? 1 : 0); };
+	list->cell = list_cell_shown;
+	list->bold = [](int r) { return msg_at(r) && !msg_at(r)->seen; };
 	list->on_select = list_picked;
 	list->on_open = [](int r) {
-		if (r < (int)msgs.size())
-			message_window(msgs[r].uid);
+		if (msg_at(r) && in_drafts())
+			draft_open(msg_at(r)->uid);	// (to go on writing)
+		else if (msg_at(r))
+			message_window(msg_at(r)->uid);
 		else
 			list_picked();
 	};
@@ -1952,22 +2864,39 @@ int main()
 			return view->key(k);
 		return false;
 	};
-	list->anchor = A_LEFT | A_RIGHT | A_TOP;
-	view = new TextView(win, 0, ty + lh + 2, W, H - ty - lh - 2 - sh);
-	view->anchor = A_ALL;
+	list->anchor = 0;		// (layout's: the panes, on_size)
+	split = new Splitter(win, 0, ty + lh, W, SPLIT_W);
+	split->anchor = 0;
+	split->on_moved = [](int pos) {
+		if (layout_side)
+			split_w = pos;
+		else
+			split_h = pos - TOP_Y;
+		layout_again();
+		prefs_save();
+	};
+	view = new TextView(win, 0, ty + lh + SPLIT_W, W, H - ty - lh - SPLIT_W - sh);
+	view->anchor = 0;
+	win->on_size = [](int, int) { layout(); };
 	view->on_link = link_open;
 	statusbar = new Label(win, 4, H - sh, W - 8, sh, "");
 	statusbar->anchor = A_LEFT | A_RIGHT | A_BOTTOM;
 
 	int mf = NUG_FILE;
-	app.item(mf, "New Message", 'N', [] { compose_open("", "", "", ""); });
+	app.item(mf, "New Message", 'N', [] { compose_new(); });
 	m_send = app.item(mf, "Send Message", 'D', [] { Compose *k = front_compose(); if (k) compose_send(k); });
+	m_draft = app.item(mf, "Save as Draft", 'S', [] { Compose *k = front_compose(); if (k) draft_save(k); });
 	app.item(mf, "Get Mail", 'G', [] { mail_get(false); });
 	app.item(mf, "-", 0, NULL);
-	app.item(mf, "Account Settings...", 0, acct_open);
-	app.item(mf, "-", 0, NULL);
+	app.item(mf, "Preferences...", ',', [] { prefs_open(0); });
 	int mm = app.menu("Message");
-	m_window = app.item(mm, "Open in a Window", 'O', [] { MsgInfo *m = selected_msg(); if (m) message_window(m->uid); });
+	m_window = app.item(mm, "Open in a Window", 'O', [] {
+		MsgInfo *m = selected_msg();
+		if (m && in_drafts())
+			draft_open(m->uid);
+		else if (m)
+			message_window(m->uid);
+	});
 	m_dillo = app.item(mm, "Open in Dillo", 0, open_in_dillo);
 	app.item(mm, "-", 0, NULL);
 	m_reply = app.item(mm, "Reply", 'R', [] { reply(false, false); });
@@ -1980,7 +2909,19 @@ int main()
 	app.item(mm, "-", 0, NULL);
 	m_unread = app.item(mm, "Mark as Unread", 'U', [] { MsgInfo *m = selected_msg(); if (m) flag_set("\\Seen", !m->seen); });
 	m_flag = app.item(mm, "Flag", 'L', [] { MsgInfo *m = selected_msg(); if (m) flag_set("\\Flagged", !m->flagged); });
+	// (Mailbox: what's listed, and the folders -- no View menu: the panes
+	// are Preferences', and the menu bar has room for four menus)
 	int mb = app.menu("Mailbox");
+	app.item(mb, "Search", 'F', [] { win->set_focus(search_f); });
+	app.item(mb, "-", 0, NULL);
+	m_show[0] = app.item(mb, "Show All Messages", 0, [] { show_set(0); });
+	m_show[1] = app.item(mb, "Show Unread Only", 0, [] { show_set(1); });
+	m_show[2] = app.item(mb, "Show Flagged Only", 0, [] { show_set(2); });
+	app.item(mb, "-", 0, NULL);
+	m_sort[0] = app.item(mb, "Sort by Date", 0, [] { sort_set(0); });
+	m_sort[1] = app.item(mb, "Sort by Sender", 0, [] { sort_set(1); });
+	m_sort[2] = app.item(mb, "Sort by Subject", 0, [] { sort_set(2); });
+	app.item(mb, "-", 0, NULL);
 	app.item(mb, "New Folder...", 0, folder_new);
 	app.item(mb, "Rename Folder...", 0, folder_rename);
 	app.item(mb, "Delete Folder...", 0, folder_delete);
@@ -1997,18 +2938,20 @@ int main()
 	buttons_update();
 
 	prefs_load();
+	layout();
+	list_menus();
 	if (acc.email.empty() || acc.imap_host.empty()) {
 		vector<Para> ps(2);
 		ps[0].spans.push_back(Span{ "Welcome to NugMail", S_BOLD, "" });
 		ps[1].space = 6;
-		ps[1].spans.push_back(Span{ "Set up your mail account (File > Account Settings...): Gmail, iCloud, "
+		ps[1].spans.push_back(Span{ "Set up your mail account (File > Preferences...): Gmail, iCloud, "
 					    "Yahoo, AOL, Fastmail, Zoho, GMX, mail.com, or any IMAP server.", 0, "" });
 		view->set(ps);
 		if (!getenv("NUGMAIL_TEST"))
-			app.after(300, acct_open);
+			app.after(300, [] { prefs_open(0); });
 	} else
 		connect_all();
-	app.after(300000, check_timer);
+	check_again();
 	if (const char *t = getenv("NUGMAIL_TEST")) {
 		string all = t;
 		size_t i = 0;
