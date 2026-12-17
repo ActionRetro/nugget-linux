@@ -1,0 +1,66 @@
+VisualLua 1
+form Form1 Caption="Headlines" Width=320 Height=230
+ctl ListBox News Items="" ListIndex=0 Left=8 Top=8 Width=304 Height=150 Enabled=true Visible=true
+ctl Label Detail Caption="" Align="left" Bold=false Left=8 Top=164 Width=304 Height=16 Enabled=true Visible=true
+ctl Label Link Caption="" Align="left" Bold=false Left=8 Top=182 Width=304 Height=16 Enabled=true Visible=true
+ctl Button Refresh Caption="Refresh" Default=false Left=232 Top=204 Width=80 Height=20 Enabled=true Visible=true
+ctl Label Status Caption="Getting the news..." Align="left" Bold=false Left=8 Top=206 Width=216 Height=16 Enabled=true Visible=true
+ctl Web Feed Left=200 Top=200
+ctl Timer Every Interval=900000 Enabled=true Left=172 Top=200
+code
+-- Headlines: Hacker News's front page, from its RSS feed (hnrss.org),
+-- every 15 minutes. A widget: leave it open in a corner. RSS is XML; the
+-- titles and links are found with Lua's own patterns (string.gmatch).
+
+local stories = {}
+
+local function unescape(s)
+	s = s:gsub("<!%[CDATA%[(.-)%]%]>", "%1")
+	s = s:gsub("&lt;", "<"):gsub("&gt;", ">"):gsub("&quot;", '"'):gsub("&#39;", "'"):gsub("&amp;", "&")
+	return s
+end
+
+function Form1_Load()
+	Feed.Get("https://hnrss.org/frontpage")
+end
+
+function Refresh_Click()
+	Status.Caption = "Getting the news..."
+	Feed.Get("https://hnrss.org/frontpage")
+end
+
+function Every_Timer()
+	Refresh_Click()
+end
+
+function Feed_Done(text, status)
+	if status ~= 200 then
+		Status.Caption = "The feed didn't answer (" .. status .. ")."
+		return
+	end
+	stories = {}
+	local titles = {}
+	for item in text:gmatch("<item>(.-)</item>") do
+		local title = unescape(item:match("<title>(.-)</title>") or "")
+		local link = item:match("<link>(.-)</link>") or ""
+		local comments = item:match("<comments>(.-)</comments>") or ""
+		local points = (item:match("Points: (%d+)") or "?")
+		local talk = (item:match("# Comments: (%d+)") or "?")
+		table.insert(stories, { title = title, link = link, points = points, talk = talk })
+		table.insert(titles, title)
+	end
+	News.Items = titles
+	Status.Caption = #stories .. " stories, " .. os.date("%I:%M %p"):gsub("^0", "") .. "."
+end
+
+function Feed_Error(message)
+	Status.Caption = "No news: " .. message
+end
+
+function News_Click()
+	local s = stories[News.ListIndex]
+	if s then
+		Detail.Caption = s.points .. " points, " .. s.talk .. " comments"
+		Link.Caption = s.link
+	end
+end

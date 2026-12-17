@@ -33,7 +33,11 @@ It runs on the 68030 Macs (the SE/30). Open it from Apps > Developer.
 The examples (File > Open Project..., the ones marked "Examples:") are
 small, complete programs to read and change: Hello, Clock, Sketch, To Do
 and Guess; Weather, which asks a weather API on the internet (a Web
-control, and JsonDecode); and three games: Snake, Pong and Tic-Tac-Toe.
+control, and JsonDecode); three widgets to leave open in a corner, each
+refreshing itself with a Timer -- Headlines (Hacker News's front page, its
+RSS read with Lua's patterns), Exchange Rates and Word of the Day (two Web
+controls, one after the other); and three games: Snake, Pong and
+Tic-Tac-Toe.
 
 ## Designing
 

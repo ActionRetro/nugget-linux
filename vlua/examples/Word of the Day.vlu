@@ -1,0 +1,73 @@
+VisualLua 1
+form Form1 Caption="Word of the Day" Width=280 Height=170
+ctl Label Word Caption="..." Align="center" Bold=true Left=8 Top=10 Width=264 Height=16 Enabled=true Visible=true
+ctl Label Kind Caption="" Align="center" Bold=false Left=8 Top=30 Width=264 Height=16 Enabled=true Visible=true
+ctl TextArea Meaning Text="" Left=8 Top=50 Width=264 Height=86 Enabled=true Visible=true
+ctl Button Another Caption="Another" Default=true Left=192 Top=142 Width=80 Height=20 Enabled=true Visible=true
+ctl Label Status Caption="" Align="left" Bold=false Left=8 Top=144 Width=180 Height=16 Enabled=true Visible=true
+ctl Web Pick Left=240 Top=4
+ctl Web Dictionary Left=8 Top=4
+ctl Timer Daily Interval=86400000 Enabled=true Left=124 Top=4
+code
+-- Word of the Day: a word picked at random (random-word-api.herokuapp.com),
+-- then what it means (dictionaryapi.dev) -- two Web controls, the second
+-- asked once the first has answered. Words with no entry are passed over.
+
+local tries = 0
+
+local function pick()
+	tries = tries + 1
+	if tries > 5 then
+		Status.Caption = "No word found: try Another."
+		return
+	end
+	Status.Caption = "Picking a word..."
+	Pick.Get("https://random-word-api.herokuapp.com/word")
+end
+
+function Form1_Load()
+	tries = 0
+	pick()
+end
+
+function Another_Click()
+	Form1_Load()
+end
+
+function Daily_Timer()
+	Form1_Load()
+end
+
+function Pick_Done(text, status)
+	local w = JsonDecode(text)
+	if status ~= 200 or not w or not w[1] then
+		Status.Caption = "No word (" .. status .. ")."
+		return
+	end
+	Word.Caption = w[1]
+	Status.Caption = "Looking it up..."
+	Dictionary.Get("https://api.dictionaryapi.dev/api/v2/entries/en/" .. UrlEncode(w[1]))
+end
+
+function Dictionary_Done(text, status)
+	local d = JsonDecode(text)
+	if status ~= 200 or not d or not d[1] then
+		pick()			-- (not in the dictionary: another)
+		return
+	end
+	local m = d[1].meanings and d[1].meanings[1]
+	Kind.Caption = m and m.partOfSpeech or ""
+	local lines = {}
+	for i, def in ipairs(m and m.definitions or {}) do
+		if i > 3 then break end
+		table.insert(lines, i .. ". " .. def.definition)
+	end
+	Meaning.Text = table.concat(lines, "\n\n")
+	Status.Caption = os.date("%A")
+end
+
+function Pick_Error(message)
+	Status.Caption = "No word: " .. message
+end
+
+Dictionary_Error = Pick_Error
