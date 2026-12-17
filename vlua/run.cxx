@@ -1,5 +1,6 @@
 // run.cxx: a VisualLua program running (run.h)
 #include "run.h"
+#include "web.h"
 #include "lua.hpp"
 #include <stdio.h>
 #include <stdlib.h>
@@ -285,6 +286,93 @@ static int m_setfocus(lua_State *L)
 	return 0;
 }
 
+// ---- the Web control: Get, Post, Cancel; Done (text, status) or Error ----
+
+// (a request's headers, as the program's table has them: { Accept = "..." })
+static vector<string> headers_from(lua_State *L, int i)
+{
+	vector<string> h;
+	if (!lua_istable(L, i))
+		return h;
+	lua_pushnil(L);
+	while (lua_next(L, i)) {
+		if (lua_type(L, -2) == LUA_TSTRING) {
+			string v = luaL_tolstring(L, -1, NULL);
+			lua_pop(L, 1);
+			h.push_back(string(lua_tostring(L, -2)) + ": " + v);
+		}
+		lua_pop(L, 1);
+	}
+	return h;
+}
+
+static void web_go(lua_State *L, Runner::Obj *o, const string &method, const string &url, const string &body,
+		   const vector<string> &h)
+{
+	Runner *r = o->run;
+	if (o->req)		// (one at a time: the one before forgotten)
+		web_forget(o->req);
+	o->url = url;
+	int g = r->gen;
+	string n = o->name;
+	o->req = web_request(method, url, body, h, [r, o, g, n](const WebAnswer &a) {
+		if (r->gen != g || !r->L || r->stopping)
+			return;
+		o->req = 0;
+		if (!a.err.empty()) {
+			o->status = 0;
+			o->text.clear();
+			string m = a.err;
+			if (!r->fire(n + "_Error", [r, m] { lua_pushstring(r->L, m.c_str()); return 1; }))
+				r->fail(n + ": " + m + " (no " + n + "_Error to say so)");
+			return;
+		}
+		o->status = a.status;
+		o->text = a.text;
+		o->url = a.url;
+		r->fire(n + "_Done", [r, o] {
+			lua_pushlstring(r->L, o->text.data(), o->text.size());
+			lua_pushinteger(r->L, o->status);
+			return 2;
+		});
+	});
+	if (!o->req)
+		luaL_error(L, "%s: couldn't start the request", o->name.c_str());
+}
+
+static int m_get(lua_State *L)
+{
+	Runner::Obj *o = method_obj(L);
+	int a = args_from(L);
+	string url = luaL_checkstring(L, a);
+	web_go(L, o, "GET", url, "", headers_from(L, a + 1));
+	return 0;
+}
+
+static int m_post(lua_State *L)
+{
+	Runner::Obj *o = method_obj(L);
+	int a = args_from(L);
+	string url = luaL_checkstring(L, a);
+	size_t n;
+	const char *b = luaL_optlstring(L, a + 1, "", &n);
+	vector<string> h = headers_from(L, a + 3);
+	if (lua_isstring(L, a + 2))
+		h.push_back(string("Content-Type: ") + lua_tostring(L, a + 2));
+	web_go(L, o, "POST", url, string(b, n), h);
+	return 0;
+}
+
+static int m_cancel(lua_State *L)
+{
+	Runner::Obj *o = method_obj(L);
+	if (o->req) {
+		web_forget(o->req);
+		o->req = 0;
+	}
+	return 0;
+}
+
 static bool push_method(lua_State *L, Runner::Obj *o, const string &k)
 {
 	lua_CFunction f = 0;
@@ -299,6 +387,9 @@ static bool push_method(lua_State *L, Runner::Obj *o, const string &k)
 	else if (o->type == T_CANVAS && k == "Point") f = m_point;
 	else if (o->type == T_CANVAS && k == "Text") f = m_text;
 	else if (k == "SetFocus" && o->w) f = m_setfocus;
+	else if (o->type == T_WEB && k == "Get") f = m_get;
+	else if (o->type == T_WEB && k == "Post") f = m_post;
+	else if (o->type == T_WEB && k == "Cancel") f = m_cancel;
 	if (!f)
 		return false;
 	lua_pushlightuserdata(L, o);
@@ -344,6 +435,12 @@ static int l_index(lua_State *L)
 	if (o->type == T_TIMER) {
 		if (k == "Interval") { lua_pushinteger(L, o->interval); return 1; }
 		if (k == "Enabled") { lua_pushboolean(L, o->enabled); return 1; }
+	}
+	if (o->type == T_WEB) {
+		if (k == "Busy") { lua_pushboolean(L, o->req != 0); return 1; }
+		if (k == "Status") { lua_pushinteger(L, o->status); return 1; }
+		if (k == "Text") { lua_pushlstring(L, o->text.data(), o->text.size()); return 1; }
+		if (k == "URL") { lua_pushstring(L, o->url.c_str()); return 1; }
 	}
 	if (w) {
 		if (k == "Left") { lua_pushinteger(L, w->r.x); return 1; }
@@ -423,6 +520,8 @@ static int l_newindex(lua_State *L)
 		if (k == "Enabled") { o->enabled = lua_toboolean(L, 3); r->timer_arm(o); return 0; }
 		return luaL_error(L, "a timer has no %s to set", k.c_str());
 	}
+	if (o->type == T_WEB)
+		return luaL_error(L, "%s's %s can't be set (Get or Post a web address)", o->name.c_str(), k.c_str());
 	Rect g = w->r;
 	if (k == "Left") { g.x = num(L, 3); move_widget(w, g); return 0; }
 	if (k == "Top") { g.y = num(L, 3); move_widget(w, g); return 0; }
@@ -578,6 +677,7 @@ bool Runner::start(const Project &p, int x, int y, string &err, int &line)
 	lua_register(L, "InputBox", l_inputbox);
 	lua_register(L, "Beep", l_beep);
 	lua_register(L, "End", l_end);
+	web_open_lib(L);		// (JsonDecode, JsonEncode, UrlEncode)
 	luaL_newmetatable(L, CTL_META);
 	lua_pushcfunction(L, l_index);
 	lua_setfield(L, -2, "__index");
@@ -748,9 +848,12 @@ void Runner::teardown(int g)
 	}
 	torn = true;
 	App &a = App::get();
-	for (Obj *o : objs)
+	for (Obj *o : objs) {
 		if (o->timer_id)
 			a.cancel(o->timer_id);
+		if (o->req)		// (a request still out: its answer dropped)
+			web_forget(o->req);
+	}
 	if (win) {
 		win->close();
 		Window *w = win;

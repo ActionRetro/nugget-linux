@@ -2,7 +2,8 @@
 # make-vlua.sh: VisualLua for the 68030 Macs (the SE/30), built in the
 # macplus-build container -- Lua 5.4 from ./fetch.sh (never committed), its
 # library made once into build/liblua.a; then the app, build/VisualLua (the
-# NUGAPP1 trailer), on nugui and the SDK. ../mac030/make-mac030.sh puts it
+# NUGAPP1 trailer), on nugui and the SDK; the Web control's HTTPS on
+# NugMail's net.c and Dillo's Mbed TLS (../dillo/make-dillo.sh first). ../mac030/make-mac030.sh puts it
 # in the root as /apps/VisualLua, its examples in Nugget HD's VisualLua.
 set -e
 cd "$(dirname "$0")"
@@ -20,13 +21,16 @@ if [ ! -f $O/liblua.a ]; then
   done
   m68k-linux-gnu-ar rcs $O/liblua.a $O/lua/*.o
 fi
-CXX="m68k-linux-gnu-g++ $F -fno-exceptions -I$N -I$G -I$S"
-for f in vlua project widgets run; do $CXX -c $V/$f.cxx -o $O/$f.o; done
+R=/p/dillo/build/sysroot; M=/p/mail	# (the Web control: NugMail'"'"'s net.c, Dillo'"'"'s Mbed TLS)
+CXX="m68k-linux-gnu-g++ $F -fno-exceptions -I$N -I$G -I$S -I$M"
+for f in vlua project widgets run web; do $CXX -c $V/$f.cxx -o $O/$f.o; done
+m68k-linux-gnu-gcc $F -I$R/include -c $M/net.c -o $O/net.o
 $CXX -c $G/nugui.cxx -o $O/nugui.o
 $CXX -c $G/nugui_text.cxx -o $O/nugui_text.o
 m68k-linux-gnu-gcc $F -I$N -c $N/nugapp.c -o $O/nugapp.o
-m68k-linux-gnu-g++ -m68030 -o $O/vlua.elf $O/vlua.o $O/project.o $O/widgets.o $O/run.o \
-  $O/nugui.o $O/nugui_text.o $O/nugapp.o $O/liblua.a -lpthread -lm -static-libstdc++ -static-libgcc
+m68k-linux-gnu-g++ -m68030 -o $O/vlua.elf $O/vlua.o $O/project.o $O/widgets.o $O/run.o $O/web.o $O/net.o \
+  $O/nugui.o $O/nugui_text.o $O/nugapp.o $O/liblua.a -L$R/lib -lmbedtls -lmbedx509 -lmbedcrypto \
+  -lpthread -lm -static-libstdc++ -static-libgcc
 cp $O/vlua.elf $O/VisualLua
 m68k-linux-gnu-strip $O/VisualLua
 printf "NUGAPP1\n" >> $O/VisualLua

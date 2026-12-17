@@ -13,7 +13,10 @@ using std::string;
 using std::vector;
 
 enum Type { T_FORM, T_LABEL, T_BUTTON, T_TEXTBOX, T_CHECKBOX, T_COMBOBOX, T_LISTBOX, T_TEXTAREA,
-	    T_TIMER, T_CANVAS, T_MENUITEM, T_COUNT };	// (T_MENUITEM: not in the Toolbox -- the Menu Editor's)
+	    T_TIMER, T_CANVAS, T_WEB, T_MENUITEM, T_COUNT };	// (T_MENUITEM: not in the Toolbox -- the Menu Editor's)
+
+// (not seen as it runs: a Timer, a Web -- an icon in the designer, 24 square)
+inline bool unseen(int type) { return type == T_TIMER || type == T_WEB; }
 
 enum Kind { K_STR, K_INT, K_BOOL, K_ITEMS, K_ALIGN };	// (K_ITEMS: "a|b|c")
 

@@ -34,6 +34,9 @@ public:
 		int timer_id;
 		int item_id;		// (a menu item's: its id in the menu bar)
 		bool checked;
+		// (a Web's: its request going -- 0 none -- and its last answer)
+		int req = 0, status = 0;
+		string text, url;
 	};
 	int menus_base;			// (the menus before the program's: back to that at its end)
 	vector<Obj *> objs;

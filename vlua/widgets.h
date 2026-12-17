@@ -50,7 +50,8 @@ private:
 
 class TimerIcon : public Widget {
 public:
-	TimerIcon(Window *w, int x, int y) : Widget(w, x, y, 24, 24) {}
+	TimerIcon(Window *w, int x, int y, const unsigned short *pic = 0) : Widget(w, x, y, 24, 24), pic(pic) {}
+	const unsigned short *pic;	// (16 x 16; 0 the timer's stopwatch)
 	void draw(const Rect &part) override;
 };
 

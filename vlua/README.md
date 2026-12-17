@@ -32,7 +32,8 @@ It runs on the 68030 Macs (the SE/30). Open it from Apps > Developer.
 
 The examples (File > Open Project..., the ones marked "Examples:") are
 small, complete programs to read and change: Hello, Clock, Sketch, To Do
-and Guess, and three games: Snake, Pong and Tic-Tac-Toe.
+and Guess; Weather, which asks a weather API on the internet (a Web
+control, and JsonDecode); and three games: Snake, Pong and Tic-Tac-Toe.
 
 ## Designing
 
@@ -108,9 +109,10 @@ Lines outside any function run once, when the program starts, before
 | TextArea | Text | Change | Clear, SetFocus |
 | Timer | Interval (milliseconds), Enabled | Timer | |
 | Canvas | | MouseDown(x, y), MouseMove(x, y), MouseUp(x, y) | Line, Box, Fill, Point, Text, Cls |
+| Web | Busy, Status, Text, URL (all read) | Done(text, status), Error(message) | Get, Post, Cancel |
 | Menu item | Checked, Enabled | Click | |
 
-Every control except the Timer also has Left, Top, Width, Height, Enabled,
+Every control except the Timer and the Web also has Left, Top, Width, Height, Enabled,
 Visible and Name. Setting Left or Width moves or sizes it while the
 program runs.
 
@@ -125,6 +127,22 @@ program runs.
 - **A Timer** isn't seen while the program runs. Every Interval
   milliseconds it calls its Timer event (`Timer1_Timer()`) while it's
   Enabled; set Enabled to false to stop it.
+- **A Web** isn't seen while the program runs either: it talks to the
+  internet. `Web1.Get(url)` asks for a web address (`http://` or
+  `https://`) and returns at once; when the answer comes, `Web1_Done(text,
+  status)` gets it, `status` the server's number (200 is good, 404 not
+  found). If the internet can't be reached at all, `Web1_Error(message)`
+  says why. While it waits the program goes on, and `Web1.Busy` is true.
+  - `Post(url, body [, contentType [, headers]])` sends something
+    (`contentType` is `"application/json"`, say; a form's, else).
+  - `Get(url, headers)` and Post's `headers` are a table of a request's
+    headers: `{ Authorization = "Bearer " .. key }`.
+  - One request at a time per Web control: a new `Get` forgets the one
+    before, and so does `Cancel()`. For two at once, use two Web controls.
+  - The answer's kept in `Text` and `Status`; `URL` is where it came from.
+    An answer bigger than 4 MB is cut off.
+  - HTTPS is checked as a browser checks it. On a 16 MHz Mac its
+    handshake takes a few seconds; the window answers meanwhile.
 - **A Canvas** is a picture. Its coordinates start at 0, 0 at its top left.
   It keeps everything drawn on it, so there's nothing to draw again later:
   - `Line(x1, y1, x2, y2)`, `Box(x1, y1, x2, y2)` (an outline),
@@ -144,6 +162,9 @@ program runs.
 | `Beep()` | the beep |
 | `print(...)` | writes a line under the code (for finding problems) |
 | `End()` | stops the program |
+| `JsonDecode(text)` | an API's JSON as Lua: objects and lists are tables (lists count from 1), `null` is nil; on a mistake, nil and what's wrong |
+| `JsonEncode(value)` | a Lua value (a table, a string, a number) as JSON text, to Post |
+| `UrlEncode(text)` | words fit to go in a web address: `"New York"` is `"New%20York"` |
 
 All of Lua 5.4's own library is there too: `string`, `table`, `math`
 (`math.random`), `os` (`os.date`, `os.time`), and `io` for files

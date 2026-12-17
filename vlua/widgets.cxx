@@ -163,7 +163,7 @@ void TimerIcon::draw(const Rect &)
 		0x41F2, 0x4002, 0x4002, 0x2004, 0x2004, 0x1818, 0x07E0, 0x0000 };
 	Widget::fill(r.x, r.y, r.x1(), r.y1(), NUG_WHITE);
 	frame(r.x, r.y, r.x1(), r.y1());
-	bits(r.x + 4, r.y + 4, 16, 16, sw);
+	bits(r.x + 4, r.y + 4, 16, 16, pic ? pic : sw);
 }
 
 // ---- made from a project's control ----
@@ -188,6 +188,15 @@ Widget *make_widget(Window *w, const Ctl &c, bool design)
 			return 0;
 		k = new TimerIcon(w, x, y);
 		break;
+	case T_WEB: {		// (a globe)
+		static const unsigned short globe[16] = {
+			0x07E0, 0x1998, 0x2244, 0x4422, 0x4422, 0xFFFF, 0x8421, 0x8421,
+			0x8421, 0x8421, 0xFFFF, 0x4422, 0x4422, 0x2244, 0x1998, 0x07E0 };
+		if (!design)
+			return 0;
+		k = new TimerIcon(w, x, y, globe);
+		break;
+	}
 	default: return 0;
 	}
 	apply(k, c, design);
@@ -197,7 +206,7 @@ Widget *make_widget(Window *w, const Ctl &c, bool design)
 void apply(Widget *k, const Ctl &c, bool design)
 {
 	Rect r(c.geti("Left"), c.geti("Top"), c.geti("Width"), c.geti("Height"));
-	if (c.type == T_TIMER)
+	if (unseen(c.type))
 		r = Rect(r.x, r.y, 24, 24);
 	if (r.x != k->r.x || r.y != k->r.y || r.w != k->r.w || r.h != k->r.h)
 		move_widget(k, r);
@@ -251,7 +260,7 @@ void apply(Widget *k, const Ctl &c, bool design)
 		((Canvas *)k)->label = design ? c.name() : "";
 		break;
 	}
-	if (c.type != T_TIMER) {
+	if (!unseen(c.type)) {
 		enable_widget(k, design || c.getb("Enabled"));
 		show_widget(k, design || c.getb("Visible"));
 	}

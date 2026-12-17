@@ -45,6 +45,8 @@ static const vector<TypeInfo> &types()
 		  { { "Timer", "" } }, "Runs code every Interval ms (not seen)" },
 		{ "Canvas", 120, 80, props({}),
 		  { { "MouseDown", "x, y" }, { "MouseMove", "x, y" }, { "MouseUp", "x, y" } }, "A picture to draw on" },
+		{ "Web", 24, 24, { { "Name", K_STR }, { "Left", K_INT }, { "Top", K_INT } },
+		  { { "Done", "text, status" }, { "Error", "message" } }, "Gets web pages, APIs' answers (not seen)" },
 		{ "MenuItem", 0, 0, { { "Name", K_STR }, { "Caption", K_STR } },
 		  { { "Click", "" } }, "A menu's item (Tools > Menu Editor)" },
 	};

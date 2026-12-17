@@ -48,8 +48,9 @@ static const char *HELP =
 	"In code, a control is its name: Label1.Caption = \"Hi\", TextBox1.Text, ListBox1.AddItem(\"x\").\n"
 	"MsgBox(text), Ask(text) gives true or false, InputBox(prompt) the words typed. End() stops.\n"
 	"A Timer calls its Timer1_Timer() every Interval milliseconds. A Canvas draws: Line, Box,\n"
-	"Fill, Point, Text, Cls. print() writes below the code. The keys: Delete deletes what's\n"
-	"picked, the arrows (or W, A, S, D) move it, Tab picks the next.";
+	"Fill, Point, Text, Cls. A Web gets from the internet: Web1.Get(url), then Web1_Done(text,\n"
+	"status) has the answer; JsonDecode(text) makes an API's JSON Lua tables. print() writes\n"
+	"below the code. The keys: Delete deletes what's picked, the arrows (or W, A, S, D) move it.";
 
 static App &app = App::get();
 static Project prj;
@@ -106,7 +107,7 @@ static Ctl &cur_ctl() { return sel >= 0 && sel < (int)prj.ctls.size() ? prj.ctls
 
 static Rect ctl_rect(const Ctl &c)
 {
-	if (c.type == T_TIMER)
+	if (unseen(c.type))
 		return Rect(c.geti("Left"), c.geti("Top"), 24, 24);
 	return Rect(c.geti("Left"), c.geti("Top"), c.geti("Width"), c.geti("Height"));
 }
@@ -169,6 +170,11 @@ static const char *IC_TIMER[16] = {
 	"..#....##....#..", "..#....##....#..", ".#.....##.....#.", ".#.....##.....#.",
 	".#.....######.#.", ".#............#.", ".#............#.", "..#..........#..",
 	"..#..........#..", "...##......##...", ".....######.....", "................" };
+static const char *IC_WEB[16] = {
+	".....######.....", "...##..##..##...", "..#...#..#...#..", ".#...#....#...#.",
+	".#...#....#...#.", "################", "#....#....#....#", "#....#....#....#",
+	"#....#....#....#", "#....#....#....#", "################", ".#...#....#...#.",
+	".#...#....#...#.", "..#...#..#...#..", "...##..##..##...", ".....######....." };
 static const char *IC_CANVAS[16] = {
 	"################", "#..............#", "#..............#", "#.........###..#",
 	"#........#...#.#", "#........#...#.#", "#.........###..#", "#..............#",
@@ -259,7 +265,7 @@ void DesignLayer::draw(const Rect &)
 		Rect c = ctl_rect(prj.ctls[sel]);
 		int px[9], py[9];
 		handle_pts(c, px, py);
-		bool timer = prj.ctls[sel].type == T_TIMER;
+		bool timer = unseen(prj.ctls[sel].type);
 		for (int k = 0; k < 9; k++)
 			if (k != 4 && (!timer || k == 0 || k == 2 || k == 6 || k == 8))
 				fill(px[k], py[k], px[k] + 5, py[k] + 5, NUG_BLACK);
@@ -302,7 +308,7 @@ bool DesignLayer::down(int x, int y, int clicks)
 		Rect c = ctl_rect(prj.ctls[sel]);
 		int px[9], py[9];
 		handle_pts(c, px, py);
-		bool timer = prj.ctls[sel].type == T_TIMER;
+		bool timer = unseen(prj.ctls[sel].type);
 		for (int k = 0; k < 9 && !timer; k++)
 			if (k != 4 && x >= px[k] - 1 && x < px[k] + 6 && y >= py[k] - 1 && y < py[k] + 6) {
 				mode = 2;
@@ -376,7 +382,7 @@ void DesignLayer::up(int, int)
 		Ctl c = make_ctl(tool, prj.new_name(tool));
 		c.seti("Left", band.x);
 		c.seti("Top", band.y);
-		if (band.w >= 8 && band.h >= 8 && tool != T_TIMER) {	// (else: a click, its own size)
+		if (band.w >= 8 && band.h >= 8 && !unseen(tool)) {	// (else: a click, its own size)
 			c.seti("Width", band.w);
 			c.seti("Height", band.h);
 		}
@@ -1452,9 +1458,9 @@ int main()
 	struct { int type; const char **pic; } tb[] = {
 		{ 0, IC_POINTER }, { T_LABEL, IC_LABEL }, { T_BUTTON, IC_BUTTON }, { T_TEXTBOX, IC_TEXTBOX },
 		{ T_CHECKBOX, IC_CHECK }, { T_COMBOBOX, IC_COMBO }, { T_LISTBOX, IC_LIST }, { T_TEXTAREA, IC_AREA },
-		{ T_TIMER, IC_TIMER }, { T_CANVAS, IC_CANVAS } };
-	for (int i = 0; i < 10; i++) {
-		ToolButton *b = new ToolButton(tools, 16 + (i % 5) * 28, 4 + (i / 5) * 24, tb[i].type, tb[i].pic);
+		{ T_TIMER, IC_TIMER }, { T_CANVAS, IC_CANVAS }, { T_WEB, IC_WEB } };
+	for (int i = 0; i < 11; i++) {		// (six a row: the pointer and ten)
+		ToolButton *b = new ToolButton(tools, 2 + (i % 6) * 28, 4 + (i / 6) * 24, tb[i].type, tb[i].pic);
 		int t = tb[i].type;
 		b->on_click = [t] { tool_set(t); };
 		tbuttons.push_back(b);
