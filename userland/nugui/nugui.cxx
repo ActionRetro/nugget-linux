@@ -1327,8 +1327,20 @@ int App::item(int m, const string &label, char key, std::function<void()> f)
 	int id = label == "-" ? 0 : next_id_++;
 	nug_item(m, label.c_str(), id, key);
 	if (id)
-		items_.push_back(Item{ id, f });
+		items_.push_back(Item{ id, m, f });
 	return id;
+}
+
+int App::menus() const { return nug_menus(); }
+
+void App::menus_keep(int n)
+{
+	for (size_t i = 0; i < items_.size();)
+		if (items_[i].menu >= n)
+			items_.erase(items_.begin() + i);
+		else
+			i++;
+	nug_menus_keep(n);
 }
 
 void App::enable(int id, bool on) { nug_item_enable(id, on); }
@@ -1381,14 +1393,28 @@ void App::edit_menu()
 		nug_item_enable(ids[i], w && w->focus && w->focus->can_edit(ids[i]));
 }
 
+// (the desktop's events logged: NUGUI_TRACE to stderr, or, on a machine
+// with no terminal to see it, /hd/nugui-trace there to /hd/nugui-trace.log)
+static FILE *trace_file()
+{
+	static int made;
+	static FILE *f;
+	if (!made) {
+		made = 1;
+		if (getenv("NUGUI_TRACE"))
+			f = stderr;
+		else if (access("/hd/nugui-trace", F_OK) == 0 && (f = fopen("/hd/nugui-trace.log", "a")))
+			setvbuf(f, NULL, _IOLBF, 0);
+	}
+	return f;
+}
+
 void App::dispatch(const struct nug_event &e)
 {
-	static int trace = -1;
-	if (trace < 0)
-		trace = getenv("NUGUI_TRACE") != NULL;
-	if (trace)
-		fprintf(stderr, "nugui: event %d win %d %d,%d n %d\n", e.type, e.win, e.x, e.y, e.n);
 	Window *w = win_of(e.win);
+	if (FILE *tf = trace_file())
+		fprintf(tf, "nugui: event %d win %d %d,%d clicks %d n %d (grab %s)\n", e.type, e.win, e.x, e.y,
+			e.clicks, e.n, w && w->grab ? "yes" : "no");
 	if (e.type == NUG_MENU) {
 		if (e.x == NUG_MQUIT) {
 			if (on_quit)

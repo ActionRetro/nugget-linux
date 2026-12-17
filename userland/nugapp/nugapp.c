@@ -238,8 +238,13 @@ static void put_out(const void *p, int len)
 
 /* ---- menus (the bar's while we're in front: nugproto.h's NP_MENUS) ---- */
 
+#ifdef SE30	/* (room: VisualLua's own menus and its program's) */
+#define NM_MENUS	10
+#define NM_ITEMS	96
+#else
 #define NM_MENUS	6
 #define NM_ITEMS	40
+#endif
 static char nm_title[NM_MENUS][16];
 static int nm_menus;
 static struct nm_item {
@@ -358,6 +363,31 @@ void nug_menu_clear(int menu)
 	nm_dirty = 1;
 }
 
+int nug_menus(void) { return nm_menus; }
+
+void nug_menus_keep(int n)
+{
+	int i, j;
+
+	if (n < 2)
+		n = 2;
+	if (n >= nm_menus)
+		return;
+	for (i = j = 0; i < nm_n; i++)
+		if (nm_items[i].menu < n || nm_items[i].menu == help_menu)
+			nm_items[j++] = nm_items[i];
+	nm_n = j;
+	if (help_menu >= n) {		/* (Help kept: in the first place free) */
+		memcpy(nm_title[n], nm_title[help_menu], sizeof(nm_title[0]));
+		for (i = 0; i < nm_n; i++)
+			if (nm_items[i].menu == help_menu)
+				nm_items[i].menu = n;
+		help_menu = n++;
+	}
+	nm_menus = n;
+	nm_dirty = 1;
+}
+
 void nug_item_enable(int id, int on) { nm_flag(id, NPM_ON, on); }
 void nug_item_check(int id, int on) { nm_flag(id, NPM_CHECK, on); }
 
@@ -380,7 +410,7 @@ static void nm_defaults(void)
  * below its standard ones) */
 static void nm_send(void)
 {
-	static unsigned char b[1024];
+	static unsigned char b[NM_ITEMS * 26 + NM_MENUS * 18];
 	int m, pass, i, n = 0, k;
 
 	for (k = 0; k < nm_menus; k++) {

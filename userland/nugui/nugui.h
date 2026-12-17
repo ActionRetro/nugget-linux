@@ -392,6 +392,8 @@ public:
 	int item(int menu, const string &label, char key, std::function<void()> f);
 	void enable(int id, bool on);
 	void check(int id, bool on);
+	int menus() const;		// (how many there are: a mark to go back to)
+	void menus_keep(int n);		// (the first n kept: those after gone, items and all)
 	void watch(int fd, std::function<void()> readable);	// (a worker's pipe)
 	void unwatch(int fd);
 	int after(int ms, std::function<void()> f);		// a timer: its id
@@ -408,7 +410,7 @@ private:
 	App();
 	void dispatch(const struct nug_event &e);
 	void wait_once();
-	struct Item { int id; std::function<void()> f; };
+	struct Item { int id, menu; std::function<void()> f; };
 	vector<Item> items_;
 	int next_id_;
 	struct Fd { int fd; std::function<void()> f; };
