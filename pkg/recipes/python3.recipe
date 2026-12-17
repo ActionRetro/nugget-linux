@@ -10,3 +10,4 @@ Depends: ca-certificates
 Exclude: usr/lib/python3.14/test usr/lib/python3.14/idlelib usr/lib/python3.14/tkinter
  usr/lib/python3.14/turtledemo
 Links: usr/bin/python:python3
+Files: launch/Python:apps/Python

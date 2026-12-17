@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Accessories
+# (the Apps menu's: Vim in NugTerm -- the desktop's mark below)
+exec /usr/bin/vim "$@"
+#NUGTRM

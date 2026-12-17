@@ -24,6 +24,7 @@ A recipe, "Key: value" lines (a value going on in indented lines):
   Skip: Debian packages not taken (a Debian system's own: dpkg, perl...)
   Exclude: paths left out (a path, or a path's start: usr/share/doc)
   Files: SRC:DEST pairs -- SRC from pkg/files, or build/... from pkg/build
+         (%20 a space in either)
   Links: DEST:TARGET pairs -- symbolic links, what Debian's install scripts
          make (update-alternatives: vim's /usr/bin/vim, mawk's awk), which
          nugpkg doesn't run
@@ -240,8 +241,9 @@ def build(recipe, outdir, pk, prov):
                 isize += ti.size if ti.isfile() else 0
                 add_member(out, ti, data, seen)
         for pair in r.get("Files", "").split():
-            src, dest = pair.split(":")
-            sp = os.path.join(HERE, src) if src.startswith("build/") else os.path.join(HERE, "files", src)
+            src, dest = pair.replace("%20", " ").split(":")	# (%20: a space, "Midnight Commander")
+            sp = (os.path.join(HERE, src) if src.startswith(("build/", "nugpy/"))
+                  else os.path.join(HERE, "files", src))
             if os.path.isdir(sp):
                 for root, dirs, files in os.walk(sp):
                     for fn in sorted(files):

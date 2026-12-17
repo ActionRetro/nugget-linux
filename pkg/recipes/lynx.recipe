@@ -6,3 +6,4 @@ Description: Lynx, the text web browser (lynx URL)
  follow one, q to quit.
 Debian: lynx
 Depends: terminfo, ca-certificates
+Files: launch/Lynx:apps/Lynx

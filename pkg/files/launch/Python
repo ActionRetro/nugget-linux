@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Developer
+# (the Apps menu's: Python in NugTerm -- the desktop's mark below)
+exec /usr/bin/python3 "$@"
+#NUGTRM

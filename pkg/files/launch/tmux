@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Utilities
+# (the Apps menu's: tmux in NugTerm -- the desktop's mark below)
+exec /bin/tmux "$@"
+#NUGTRM

@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Accessories
+# (the Apps menu's: nano in NugTerm -- the desktop's mark below)
+exec /usr/bin/nano "$@"
+#NUGTRM

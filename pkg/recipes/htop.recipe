@@ -6,3 +6,4 @@ Description: htop, what's running and how busy the machine is (htop)
  to quit.
 Debian: htop
 Depends: terminfo
+Files: launch/htop:apps/htop

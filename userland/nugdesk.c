@@ -2827,12 +2827,20 @@ static int npf;
 static const char *const pf_dirs[2] = { "Applications", "Games" };
 #endif
 #ifdef MMUMAC
-#define NSDK_MAX	40		/* (the NeXT, the SE/30: all the apps, from /apps) */
+#define NSDK_MAX	64		/* (the NeXT, the SE/30: all the apps, from /apps --
+					 * and the terminal programs packages add) */
 #else
 #define NSDK_MAX	8
 #endif
 static char sdk_names[NSDK_MAX][32];
 static int nsdk;
+#ifdef MMUMAC
+/* a terminal program's launcher in /apps (a package's: htop, vim): a script
+ * ending "#NUGTRM", its "# NugTerm: CATEGORY" line its menu; opened in
+ * NugTerm, which closes when it quits */
+#define NT_TRAILER	"#NUGTRM\n"
+static signed char sdk_term[NSDK_MAX];	/* (-1 an app; else 1 + its category, or 0 none) */
+#endif
 
 struct mitem {
 	char label[32];
@@ -3075,7 +3083,12 @@ static int app_list(struct appent *l, int max)
 	sdk_scan();
 	for (i = 0; i < nsdk && n < max; i++) {
 		l[n].name = sdk_names[i], l[n].action = A_SDK, l[n].arg = i;
-		l[n].cat = app_cat(sdk_names[i]), n++;
+		l[n].cat = app_cat(sdk_names[i]);
+#ifdef MMUMAC
+		if (sdk_term[i] > 0)		/* (a terminal program's: its launcher says) */
+			l[n].cat = sdk_term[i] - 1;
+#endif
+		n++;
 	}
 #ifdef APPDISK
 	for (i = 0; i < npf && n < max; i++)
@@ -21658,6 +21671,32 @@ static void force_quit(void)
 /* the apps of their own in /apps (the Apps menu's, after the built-in ones) */
 #define NSDK	NSDK_MAX
 
+#ifdef MMUMAC
+/* a terminal program's launcher? -1 not; else 1 + its category (cat_names),
+ * or 0: none named (the Apps menu's own) */
+static int term_launcher(const char *path)
+{
+	char b[256];
+	int fd = open(path, O_RDONLY), n, i, k = -1;
+	char *c;
+
+	if (fd < 0)
+		return -1;
+	if (lseek(fd, -8, SEEK_END) >= 0 && read(fd, b, 8) == 8 && !memcmp(b, NT_TRAILER, 8)) {
+		k = 0;
+		lseek(fd, 0, SEEK_SET);
+		n = read(fd, b, sizeof(b) - 1);
+		b[n > 0 ? n : 0] = 0;
+		if ((c = strstr(b, "# NugTerm: ")))
+			for (c += 11, i = 0; i < NCAT; i++)
+				if (!strncasecmp(c, cat_names[i], strlen(cat_names[i])))
+					k = 1 + i;
+	}
+	close(fd);
+	return k;
+}
+#endif
+
 static void sdk_scan(void)
 {
 	DIR *d = opendir("/apps");
@@ -21673,8 +21712,16 @@ static void sdk_scan(void)
 			continue;
 		strcpy(p, "/apps/");
 		strcat(p, de->d_name);
-		if (lstat(p, &st) < 0 || !S_ISREG(st.st_mode) || !is_app_file(p))
+		if (lstat(p, &st) < 0 || !S_ISREG(st.st_mode))
 			continue;
+#ifdef MMUMAC
+		sdk_term[nsdk] = -1;
+		if (!is_app_file(p) && (sdk_term[nsdk] = term_launcher(p)) < 0)
+			continue;
+#else
+		if (!is_app_file(p))
+			continue;
+#endif
 		strcpy(sdk_names[nsdk++], de->d_name);
 	}
 	closedir(d);
@@ -21688,6 +21735,16 @@ static void sdk_run(int i)
 		return;
 	strcpy(p, "/apps/");
 	strcat(p, sdk_names[i]);
+#ifdef MMUMAC
+	if (sdk_term[i] >= 0) {		/* (a terminal program's: in NugTerm) */
+		char cmd[100];
+
+		cmd[0] = 0;
+		cat(cmd, sizeof(cmd), "exec '", p, "'", (char *)0);
+		new_terminal_cmd(cmd, sdk_names[i]);
+		return;
+	}
+#endif
 #ifdef APPDISK
 	app_launch_wait(p);
 #else

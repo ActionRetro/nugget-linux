@@ -7,4 +7,4 @@ Description: Vim, the editor (vim, vimdiff, view)
 Debian: vim
 Depends: terminfo
 Links: usr/bin/vim:vim.basic usr/bin/vimdiff:vim.basic usr/bin/view:vim.basic usr/bin/rvim:vim.basic
-Files: vimrc.local:etc/vim/vimrc.local
+Files: vimrc.local:etc/vim/vimrc.local launch/Vim:apps/Vim

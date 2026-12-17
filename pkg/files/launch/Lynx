@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Internet
+# (the Apps menu's: Lynx in NugTerm -- the desktop's mark below)
+exec /usr/bin/lynx "${1:-http://frogfind.com/}"
+#NUGTRM

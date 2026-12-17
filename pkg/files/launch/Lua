@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Developer
+# (the Apps menu's: Lua in NugTerm -- the desktop's mark below)
+exec /usr/bin/lua "$@"
+#NUGTRM

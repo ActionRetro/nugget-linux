@@ -5,3 +5,4 @@ Description: GNU nano, the small editor (nano)
  Its commands shown along the bottom: Control-O saves, Control-X quits.
 Debian: nano
 Depends: terminfo
+Files: launch/nano:apps/nano

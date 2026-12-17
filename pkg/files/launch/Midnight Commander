@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: Utilities
+# (the Apps menu's: Midnight Commander in NugTerm -- the desktop's mark below)
+exec /usr/bin/mc "$@"
+#NUGTRM

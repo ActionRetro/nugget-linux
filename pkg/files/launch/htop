@@ -1,0 +1,5 @@
+#!/bin/sh
+# NugTerm: System
+# (the Apps menu's: htop in NugTerm -- the desktop's mark below)
+exec /usr/bin/htop "$@"
+#NUGTRM
