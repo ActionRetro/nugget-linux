@@ -32,6 +32,7 @@ static const char *HELP =
 	"Update List fetches what there is (from the Internet: the DaynaPORT, connected).\n"
 	"Pick a package to read about it; Install or Remove it. Installed ones are\n"
 	"marked. A download can take a while: its progress is shown at the bottom.\n"
+	"Install from File... installs a .nugpkg file from a disk (or double-click one).\n"
 	"In a terminal, nugpkg does the same: nugpkg list, nugpkg install NAME.";
 
 struct Row {
@@ -42,7 +43,7 @@ static vector<Row> rows;
 static Window *win;
 static List *list;
 static TextView *desc;
-static Button *b_update, *b_act;
+static Button *b_update, *b_act, *b_file;
 static Label *status;
 
 // ---- nugpkg, run: its output read as it comes ----
@@ -60,6 +61,7 @@ static void busy_show()
 {
 	bool busy = job_pid != 0;
 	b_update->enable(!busy);
+	b_file->enable(!busy);
 	int r = list->cur;
 	bool row = r >= 0 && r < (int)rows.size() && list->picked(r);
 	string t = busy && job_can_cancel ? "Cancel" : row && !rows[r].inst.empty() ? "Remove" : "Install";
@@ -335,6 +337,25 @@ static void install_file(const string &path)
 	}, false, true);
 }
 
+// a package file picked from the disks (a floppy's, the BlueSCSI's card,
+// one NugFTP fetched): installed from there
+static void install_pick()
+{
+	if (job_pid)
+		return;
+	static string last;
+	struct stat st;
+	string path = !last.empty() ? last : stat("/hd/Packages", &st) == 0 ? "/hd/Packages" : "/hd";
+	if (!choose_file("Install a package (a .nugpkg file):", path, "Install"))
+		return;
+	last = path;
+	if (path.size() < 7 || path.compare(path.size() - 7, 7, ".nugpkg")) {
+		alert("\"" + path.substr(path.rfind('/') + 1) + "\" isn't a package: a package's name ends in .nugpkg.");
+		return;
+	}
+	install_file(path);
+}
+
 static void update()
 {
 	job({ "update" }, "Fetching the list", [](int rc, const string &out) {
@@ -364,6 +385,9 @@ int main(int argc, char **argv)
 	};
 	b_update = new Button(win, 6, 6, Button::width_for("Update List"), 20, "Update List");
 	b_update->on_click = update;
+	b_file = new Button(win, b_update->r.x1() + 8, 6, Button::width_for("Install from File..."), 20,
+			    "Install from File...");
+	b_file->on_click = install_pick;
 	list = new List(win, 0, 32, W, 100);
 	list->cols = { { 14, -1 }, { 170, -1 }, { 110, -1 }, { 0, 1 } };
 	list->count = [] { return (int)rows.size(); };
@@ -390,6 +414,7 @@ int main(int argc, char **argv)
 	int m = app.menu("Packages");
 	app.item(m, "Update List", 'U', update);
 	app.item(m, "Install or Remove", 'I', act);
+	app.item(m, "Install from File...", 'O', install_pick);
 	list->take_focus();
 	if (access(NUGPKG, X_OK) != 0)
 		status->set("No nugpkg here (" NUGPKG ").");

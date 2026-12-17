@@ -23,7 +23,7 @@ floppy, the BlueSCSI's card, a folder made by NugFTP): nothing downloaded.
 
 A package file on a disk (`NAME_VERSION.nugpkg`, shown as a taped box)
 opens in Packages when it's double-clicked, which asks to install it from
-there. While a package downloads or installs, Packages' Install button is
+there; or Packages' Install from File... (Command-O) picks one. While a package downloads or installs, Packages' Install button is
 Cancel: a download stops at once and its file is deleted; an unpacking
 finishes and is then taken away again -- the package installed whole or not
 at all (`nugpkg` does the same on SIGTERM).
