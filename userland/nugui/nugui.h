@@ -147,6 +147,7 @@ public:
 	vector<string> items;
 	int value;			// (-1: none)
 	std::function<void()> on_change;
+	bool every = false;		// (on_change for every choice, the same one too: a "go to")
 	void set_items(const vector<string> &v, int sel = 0);
 	void set(int v);
 	string text() const { return value >= 0 && value < (int)items.size() ? items[value] : ""; }
@@ -319,6 +320,7 @@ public:
 	bool can_undo() const { return !undo_.empty(); }
 	void undo();
 	void select(int a, int b);	// (bytes a to b picked, the caret at b, shown)
+	void show_top(int pos);		// (the row with byte pos at the top: a function's start)
 	void replace_range(int a, int b, const string &with);	// (as typed: Undo takes it back)
 	int caret, anchor;
 	Scroll *sb;

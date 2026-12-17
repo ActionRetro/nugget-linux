@@ -486,7 +486,7 @@ void Popup::up(int, int)
 	win->overlay = 0;
 	win->dirty(was);		// (what's under it, drawn again)
 	redraw();
-	if (hot >= 0 && hot != value) {
+	if (hot >= 0 && (hot != value || every)) {
 		value = hot;
 		if (on_change)
 			on_change();

@@ -385,6 +385,12 @@ void TextEdit::select(int a, int b)
 	refresh();
 }
 
+void TextEdit::show_top(int pos)
+{
+	int n = text.size();
+	scroll_to(row_of(pos < 0 ? 0 : pos > n ? n : pos));
+}
+
 void TextEdit::replace_range(int a, int b, const string &with)
 {
 	int n = text.size();
