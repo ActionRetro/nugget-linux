@@ -1,0 +1,7 @@
+# mc: Midnight Commander
+Package: mc
+Version: 4.8.33-1
+Description: Midnight Commander, a file manager in two panes (mc)
+ Copy, move, look at and edit files with the function keys (F10 quits).
+Debian: mc
+Depends: terminfo

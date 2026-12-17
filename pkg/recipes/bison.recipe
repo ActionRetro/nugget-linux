@@ -1,0 +1,5 @@
+Package: bison
+Version: 3.8.2-1
+Description: GNU Bison, parsers made from grammars (yacc too)
+Debian: bison
+Depends: m4

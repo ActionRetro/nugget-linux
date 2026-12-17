@@ -1,0 +1,7 @@
+# nano: the small editor
+Package: nano
+Version: 9.3-1
+Description: GNU nano, the small editor (nano)
+ Its commands shown along the bottom: Control-O saves, Control-X quits.
+Debian: nano
+Depends: terminfo

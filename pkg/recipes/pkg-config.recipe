@@ -1,0 +1,5 @@
+Package: pkg-config
+Version: 2.5.1-1
+Description: pkg-config, how to build with a library (pkgconf)
+ What a configure script asks for: its compiler and linker options.
+Debian: pkg-config

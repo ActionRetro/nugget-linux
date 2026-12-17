@@ -1,0 +1,12 @@
+" Nugget Linux: a light start. Vim's defaults.vim (syntax highlighting,
+" filetype detection) reads thousands of lines of Vim script as it starts:
+" minutes at 16 MHz. Its handiest settings, without that; :syntax on and
+" :filetype plugin indent on still turn them on.
+let g:skip_defaults_vim = 1
+set nocompatible
+set backspace=indent,eol,start
+set ruler showcmd incsearch
+set history=200
+set wildmenu
+set scrolloff=3
+set ttimeout ttimeoutlen=100

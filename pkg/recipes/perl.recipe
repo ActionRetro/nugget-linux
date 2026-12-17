@@ -1,0 +1,6 @@
+# perl: the language -- git's, autoconf's and automake's (they need it)
+Package: perl
+Version: 5.44.0-1
+Description: Perl 5, the language (perl, and its modules)
+ Debian's, whole: scripts, and what git, autoconf and automake need.
+Debian: perl perl-base perl-modules-5.44

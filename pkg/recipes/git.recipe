@@ -1,0 +1,9 @@
+# git: the version control system
+Package: git
+Version: 2.55.0-1
+Description: Git, version control (git)
+ Debian's: clone, commit, push and pull over HTTPS or ssh (with
+ openssh-client). Needs perl (installed with it).
+Debian: git
+Depends: perl, ca-certificates
+Skip: git-man

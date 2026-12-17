@@ -1,0 +1,8 @@
+# lynx: the web in a terminal
+Package: lynx
+Version: 2.9.3-1
+Description: Lynx, the text web browser (lynx URL)
+ The web as text in NugTerm: arrows to move between links, Return to
+ follow one, q to quit.
+Debian: lynx
+Depends: terminfo, ca-certificates

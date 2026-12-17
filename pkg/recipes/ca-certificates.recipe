@@ -1,0 +1,11 @@
+# ca-certificates: the certificates HTTPS is checked against (curl, wget,
+# git, Python, lynx), bundled as Debian's install script would
+Package: ca-certificates
+Version: 20261130-1
+Description: The certificate authorities HTTPS is checked against
+ Mozilla's list, as Debian has it: for curl, wget, git, Python and the rest
+ (the desktop's own apps carry theirs). Installed with them.
+Debian: ca-certificates
+Skip: openssl
+CABundle: etc/ssl/certs/ca-certificates.crt
+Links: usr/lib/ssl/cert.pem:/etc/ssl/certs/ca-certificates.crt usr/lib/ssl/certs:/etc/ssl/certs

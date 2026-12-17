@@ -1,0 +1,8 @@
+# htop: what's running
+Package: htop
+Version: 3.4.1-1
+Description: htop, what's running and how busy the machine is (htop)
+ The processes, the CPU and memory, in NugTerm; F9 to stop one, F10 (or q)
+ to quit.
+Debian: htop
+Depends: terminfo

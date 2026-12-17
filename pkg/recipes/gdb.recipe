@@ -1,0 +1,7 @@
+Package: gdb
+Version: 18.1-1
+Description: GDB, the debugger (gdb PROGRAM)
+ Stopping, stepping and looking inside a program built with -g. Needs
+ python3 (installed with it).
+Debian: gdb
+Depends: python3

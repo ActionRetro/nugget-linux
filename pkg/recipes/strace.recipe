@@ -1,0 +1,5 @@
+Package: strace
+Version: 7.3-1
+Description: strace, the system calls a program makes (strace PROGRAM)
+ For finding out why something doesn't work.
+Debian: strace

@@ -1,0 +1,7 @@
+Package: cmake
+Version: 4.3.0-1
+Description: CMake, and ninja: builds made from CMakeLists.txt
+ Many projects build with it now: cmake -B build, then cmake --build build.
+ Large (about 70 MB).
+Debian: cmake ninja-build
+Depends: build-essential

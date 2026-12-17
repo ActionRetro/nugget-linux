@@ -1,0 +1,5 @@
+Package: file
+Version: 5.47-1
+Description: file, what kind of file one is (file NAME)
+ By what's in it, not its name: a program, a picture, text, an archive.
+Debian: file

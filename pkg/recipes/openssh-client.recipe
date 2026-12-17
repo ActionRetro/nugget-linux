@@ -1,0 +1,6 @@
+Package: openssh-client
+Version: 10.6-1
+Description: ssh, scp and sftp: another machine's shell, files to and from it
+ OpenSSH's: ssh user@host, scp FILE user@host:, ssh-keygen for a key. Its
+ first handshake with a host takes a while at 16 MHz.
+Debian: openssh-client

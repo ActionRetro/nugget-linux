@@ -8,6 +8,8 @@ time), checked against its Packages index's SHA-256, and our own files.
                                   into OUTDIR, with OUTDIR/INDEX
   make-pkgs.py --base OUT.tar     the base image's C library (glibc, libgcc)
                                   from the same snapshot: mac030/make-mac030.sh's
+  make-pkgs.py --zlib OUTDIR      zlib, static (libz.a, zlib.h): nugpkg's own
+                                  gunzip -- twice BusyBox's speed on a 68030
 
 A package (NAME_VERSION.nugpkg) is a gzip'd tar of its files, their paths
 from / (usr/bin/gcc), owned by root, with its manifest in it at
@@ -22,7 +24,17 @@ A recipe, "Key: value" lines (a value going on in indented lines):
   Skip: Debian packages not taken (a Debian system's own: dpkg, perl...)
   Exclude: paths left out (a path, or a path's start: usr/share/doc)
   Files: SRC:DEST pairs -- SRC from pkg/files, or build/... from pkg/build
-  Depends: other nugpkg packages
+  Links: DEST:TARGET pairs -- symbolic links, what Debian's install scripts
+         make (update-alternatives: vim's /usr/bin/vim, mawk's awk), which
+         nugpkg doesn't run
+  Depends: other nugpkg packages -- their Debian packages not in this one
+  CABundle: DEST -- the certificates' bundle (ca-certificates's .crt files,
+         one after another), as Debian's update-ca-certificates makes it
+
+A package's first member is its file list (var/lib/nugpkg/info/NAME.list,
+as tar -t says them): nugpkg reads it from the package's start and stops,
+not the whole package gunzipped first just to list it. Debian packages two
+recipes both need (a library) are in both: nugpkg shares their files.
 """
 import gzip, hashlib, io, json, lzma, os, re, sys, tarfile, time, urllib.request
 
@@ -32,6 +44,16 @@ ARCHIVE = "https://snapshot.debian.org/archive/debian-ports/%s/" % SNAPSHOT
 CACHE = os.path.join(HERE, "build", "cache")
 # what the base image has: its C library, from this snapshot too
 BASE = ["libc6", "libgcc-s2", "gcc-16-base"]
+# (every recipe's) a Debian system's own, not taken -- unless a recipe names
+# one itself (build-essential's diffutils, perl's perl-base) -- and
+# what's left out of every package
+SKIP = set("dpkg debconf perl-base tar coreutils bash dash debianutils base-files libc-bin gzip sed "
+           "grep findutils diffutils install-info sensible-utils init-system-helpers usrmerge "
+           "libdebconfclient0 adduser passwd login util-linux mount systemd systemd-sysv "
+           "libsystemd0 libudev1 lsb-base readline-common".split())
+EXCLUDE = ("usr/share/doc usr/share/man usr/share/info usr/share/locale usr/share/lintian usr/share/bug "
+           "usr/share/doc-base usr/share/menu usr/share/applications usr/share/icons usr/share/pixmaps "
+           "usr/share/bash-completion usr/share/zsh usr/share/fish").split()
 
 
 def fetch(url, path, sha256=None):
@@ -172,16 +194,41 @@ def add_member(out, ti, data, seen):
     out.addfile(ti, io.BytesIO(data) if data is not None else None)
 
 
+def deps_debs(names, pk, prov, seen=None):
+    """the Debian packages nugpkg packages (and theirs) have: not in one
+    that Depends on them"""
+    seen = set() if seen is None else seen
+    out = set()
+    for n in names:
+        if n in seen:
+            continue
+        seen.add(n)
+        r = read_recipe(os.path.join(HERE, "recipes", n + ".recipe"))
+        if r.get("Debian"):
+            rt = r["Debian"].split()
+            out |= set(closure(pk, prov, rt, (SKIP - set(rt)) | set(r.get("Skip", "").split())))
+        out |= deps_debs(r.get("Depends", "").replace(",", " ").split(), pk, prov, seen)
+    return out
+
+
 def build(recipe, outdir, pk, prov):
     r = read_recipe(recipe)
     name, ver = r["Package"], r["Version"]
-    skip = set(r.get("Skip", "").split())
-    excl = [e.strip("/") for e in r.get("Exclude", "").split()]
+    roots = r.get("Debian", "").split()
+    skip = (SKIP - set(roots)) | set(r.get("Skip", "").split())
+    skip |= deps_debs(r.get("Depends", "").replace(",", " ").split(), pk, prov)
+    excl = EXCLUDE + [e.strip("/") for e in r.get("Exclude", "").split()]
     debs = closure(pk, prov, r.get("Debian", "").split(), skip) if r.get("Debian") else []
     out_path = os.path.join(outdir, "%s_%s.nugpkg" % (name, ver))
     raw = io.BytesIO()
     seen, isize = set(), 0
-    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as out:
+    members = []          # (its members, gathered: the list of them first)
+
+    class Gather:
+        def addfile(self, ti, f=None):
+            members.append((ti, f.read() if f is not None else None))
+    out = Gather()
+    if True:
         for d in debs:
             t = deb_data(deb(pk, d))
             for ti in t.getmembers():
@@ -211,10 +258,33 @@ def build(recipe, outdir, pk, prov):
                 ti.size, ti.mode, ti.mtime = len(data), 0o755 if os.access(sp, os.X_OK) else 0o644, int(time.time())
                 isize += ti.size
                 add_member(out, ti, data, seen)
+        if r.get("CABundle"):
+            pem = b"".join(d for ti, d in members
+                           if ti.name.startswith("usr/share/ca-certificates/") and ti.name.endswith(".crt"))
+            ti = tarfile.TarInfo(r["CABundle"])
+            ti.size, ti.mode, ti.mtime = len(pem), 0o644, int(time.time())
+            add_member(out, ti, pem, seen)
+        for pair in r.get("Links", "").split():
+            dest, target = pair.split(":")
+            ti = tarfile.TarInfo(dest)
+            ti.type, ti.linkname, ti.mode, ti.mtime = tarfile.SYMTYPE, target, 0o777, int(time.time())
+            add_member(out, ti, None, seen)
         man = manifest(r, isize, debs, pk)
         ti = tarfile.TarInfo("var/lib/nugpkg/info/%s.manifest" % name)
         ti.size, ti.mode, ti.mtime = len(man), 0o644, int(time.time())
         add_member(out, ti, man, seen)
+    # the file list first, as tar -t says them (folders with a /), itself too
+    lp = "var/lib/nugpkg/info/%s.list" % name
+    names = [lp] + [ti.name + ("/" if ti.isdir() else "") for ti, _ in members]
+    lst = ("\n".join(names) + "\n").encode()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as t:
+        ti = tarfile.TarInfo(lp)
+        ti.size, ti.mode, ti.mtime = len(lst), 0o644, int(time.time())
+        ti.uid = ti.gid = 0
+        ti.uname = ti.gname = "root"
+        t.addfile(ti, io.BytesIO(lst))
+        for ti, data in members:
+            t.addfile(ti, io.BytesIO(data) if data is not None else None)
     gz = gzip.compress(raw.getvalue(), 6)
     os.makedirs(outdir, exist_ok=True)
     open(out_path, "wb").write(gz)
@@ -238,6 +308,17 @@ def manifest(r, isize, debs, pk):
 def main():
     args = sys.argv[1:]
     pk, prov = packages()
+    if args and args[0] == "--zlib":
+        out = args[1]
+        os.makedirs(os.path.join(out, "include"), exist_ok=True)
+        t = deb_data(deb(pk, "zlib1g-dev"))
+        for ti in t.getmembers():
+            p = norm(ti.name)
+            if ti.isfile() and (p.endswith("/libz.a") or p in ("usr/include/zlib.h", "usr/include/zconf.h")):
+                d = os.path.join(out, "include" if p.endswith(".h") else "", os.path.basename(p))
+                open(d, "wb").write(t.extractfile(ti).read())
+        print("%s: zlib %s" % (out, pk["zlib1g-dev"]["Version"]))
+        return
     if args and args[0] == "--base":
         out = args[1]
         seen = set()

@@ -1,0 +1,5 @@
+Package: sqlite3
+Version: 3.55.0-1
+Description: SQLite, a database in a file (sqlite3 FILE.db)
+ SQL typed in, or a script's: no server.
+Debian: sqlite3

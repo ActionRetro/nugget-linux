@@ -1,0 +1,5 @@
+Package: rsync
+Version: 3.5.2-1
+Description: rsync, folders copied and kept alike, here or over ssh
+ Only what's changed is sent (with openssh-client, to another machine).
+Debian: rsync

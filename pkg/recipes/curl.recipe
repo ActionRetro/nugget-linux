@@ -1,0 +1,7 @@
+Package: curl
+Version: 8.21.0-1
+Description: curl, web addresses fetched or sent to (curl URL)
+ HTTP, HTTPS, FTP and more from a terminal: curl -O to save a file, -I its
+ headers, an API's answer to read.
+Debian: curl
+Depends: ca-certificates

@@ -1,0 +1,7 @@
+Package: wget
+Version: 1.25.0-1
+Description: GNU wget, files fetched from the web (wget URL)
+ In place of BusyBox's (put back if it's removed): HTTPS checked, a broken
+ download carried on (-c), a site mirrored (-m).
+Debian: wget
+Depends: ca-certificates

@@ -1,0 +1,8 @@
+# tmux: terminals in a terminal
+Package: tmux
+Version: 3.8-1
+Description: tmux, several terminals in one, kept when it's closed (tmux)
+ Control-B then c a new one, n the next, d to leave it running.
+Debian: tmux libsystemd0
+Depends: terminfo
+Files: tmux:bin/tmux

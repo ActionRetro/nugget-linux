@@ -1,0 +1,5 @@
+Package: zip
+Version: 3.0-1
+Description: zip and unzip, .zip files made and opened
+ Info-ZIP's: zip -r FILE.zip FOLDER, unzip FILE.zip.
+Debian: zip unzip

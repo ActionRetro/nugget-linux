@@ -39,8 +39,39 @@ another.
 
 | | |
 |---|---|
-| `build-essential` | Debian's gcc and g++, make, binutils and the C library's headers: building programs on the machine itself, `./configure && make` as on any Linux. `nugcc -o App app.c` builds a desktop app (the SDK and nugui are in `/usr/include/nug`). About 125 MB installed, a 44 MB download. |
-| `lua` | Lua 5.4's interpreter, `lua` in a terminal: the language VisualLua's programs are in. |
+| **Building** | |
+| `build-essential` | Debian's gcc and g++, make, binutils and the C library's headers, with awk, diff and patch: `./configure && make` as on any Linux. `nugcc -o App app.c` builds a desktop app (the SDK and nugui are in `/usr/include/nug`). About 125 MB installed, a 44 MB download. |
+| `autoconf`, `automake`, `libtool`, `m4` | the GNU build tools, for building from a project's own sources |
+| `pkg-config`, `bison`, `flex` | a library's build options; parsers and scanners |
+| `cmake` | CMake and ninja (about 64 MB installed) |
+| `gdb`, `strace` | the debugger; a program's system calls |
+| **Languages** | |
+| `python3` | Python 3.14 and its standard library (its tests, IDLE and tkinter left out) |
+| `perl` | Perl 5 (git, autoconf and automake need it) |
+| `lua` | Lua 5.4's interpreter: the language VisualLua's programs are in |
+| **Editors** | |
+| `vim` | Vim, with its help. A light start (`/etc/vim/vimrc.local`): `:syntax on` for highlighting |
+| `nano` | GNU nano, the small editor |
+| **The network** | |
+| `git` | Git, over HTTPS or ssh |
+| `curl`, `wget` | the web from a terminal |
+| `openssh-client` | ssh, scp, sftp |
+| `rsync` | folders copied and kept alike |
+| `lynx` | the web as text |
+| **Tools** | |
+| `htop` | what's running |
+| `tmux` | several terminals in one |
+| `mc` | Midnight Commander, a file manager in two panes |
+| `less` | GNU less, in place of BusyBox's |
+| `zip` | zip and unzip |
+| `file`, `tree`, `bc`, `jq`, `sqlite3` | a file's kind; a folder as a tree; a calculator; JSON; a database in a file |
+| **Underneath** | |
+| `terminfo`, `ca-certificates` | the terminals' descriptions (NugTerm is a VT102), and the certificates HTTPS is checked against: installed with what needs them |
+
+Packages that need the same Debian library both have it, and share it:
+removing one leaves the library for the other. NugTerm is a VT102 (`TERM`
+is `vt102`): no colors -- bold and reverse instead -- and line drawing as
+`+`, `-` and `|`.
 
 ## The C library
 

@@ -1,0 +1,5 @@
+Package: libtool
+Version: 2.6.2-1
+Description: GNU libtool, libraries built the portable way (libtoolize)
+Debian: libtool libtool-bin
+Depends: build-essential, automake

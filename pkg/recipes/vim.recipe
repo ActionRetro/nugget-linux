@@ -1,0 +1,10 @@
+# vim: the editor
+Package: vim
+Version: 9.2-1
+Description: Vim, the editor (vim, vimdiff, view)
+ Debian's, its help and syntax files with it (:help). NugTerm's a VT102:
+ no colors, bold and reverse instead.
+Debian: vim
+Depends: terminfo
+Links: usr/bin/vim:vim.basic usr/bin/vimdiff:vim.basic usr/bin/view:vim.basic usr/bin/rvim:vim.basic
+Files: vimrc.local:etc/vim/vimrc.local

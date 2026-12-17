@@ -1,0 +1,5 @@
+Package: bc
+Version: 1.07.1-1
+Description: bc, a calculator to any precision (bc -l)
+ Arithmetic typed in, or in a script: scale=50 for 50 digits.
+Debian: bc

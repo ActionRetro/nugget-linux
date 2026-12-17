@@ -1,0 +1,5 @@
+Package: jq
+Version: 1.7.1-1
+Description: jq, JSON taken apart and put together in a terminal
+ An API's answer read: curl -s URL | jq '.name'.
+Debian: jq

@@ -178,6 +178,8 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e LOCALPKGS=${LOCALPKGS:-} -v
   # Nugget HD'"'"'s Packages, to install from the disk -- double-click one
   if [ -n "$LOCALPKGS" ] && ls /pkg/repo/*.nugpkg >/dev/null 2>&1; then
     mkdir -p $H/Packages && cp /pkg/repo/*.nugpkg /pkg/repo/INDEX $H/Packages/
+    # (a source too, before the web: Update List, from the disk)
+    { echo /hd/Packages; cat $R/etc/nugpkg/sources; } > /tmp/sources && mv /tmp/sources $R/etc/nugpkg/sources
   fi
   ls $A | tr "\n" " "; echo
   # the root, for the disk'"'"'s ext2 partition (mke2fs, on the host, from

@@ -1,0 +1,8 @@
+# terminfo: the terminals' descriptions full-screen programs read (NugTerm's
+# vt102 among them)
+Package: terminfo
+Version: 6.6-1
+Description: Terminal descriptions (terminfo), for full-screen programs
+ What vim, nano, htop, tmux, less and the rest read to draw on NugTerm (a
+ VT102). Installed with them; by itself it does nothing.
+Debian: ncurses-base

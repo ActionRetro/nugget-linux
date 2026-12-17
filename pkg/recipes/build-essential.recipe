@@ -1,16 +1,18 @@
 # build-essential: Debian's C and C++ compilers for the 68030 Macs, and the
 # desktop's SDK, to build programs on the machine itself
 Package: build-essential
-Version: 16.2-1
+Version: 16.2-2
 Description: The C and C++ compilers (gcc, g++), make, binutils and the headers
  Debian's own, for building programs on the machine itself: ./configure and
  make as on any Linux. nugcc builds an app for the desktop (the SDK and nugui
- in /usr/include/nug). About 125 MB installed; compiling is slow at 16 MHz.
-Debian: gcc g++ make binutils libc6-dev
+ in /usr/include/nug). With awk, diff and patch, which configure scripts
+ need. About 125 MB installed; compiling is slow at 16 MHz.
+Debian: gcc g++ make binutils libc6-dev mawk diffutils patch
 Skip: dpkg debconf perl-base tar coreutils bash dash debianutils base-files libc-bin gzip sed grep
- findutils diffutils install-info sensible-utils libpam0g libselinux1 libaudit1 libcap-ng0
+ findutils install-info sensible-utils libpam0g libselinux1 libaudit1 libcap-ng0
  libsemanage2 init-system-helpers usrmerge libdebconfclient0 libacl1 libattr1 libmd0 libpcre2-8-0
 Exclude: usr/share/doc usr/share/man usr/share/info usr/share/locale usr/share/lintian usr/share/bug
  usr/libexec/gcc/m68k-linux-gnu/16/lto1 usr/bin/m68k-linux-gnu-lto-dump-16
  usr/lib/m68k-linux-gnu/gconv
 Files: nugcc:usr/bin/nugcc build/sdk/include:usr/include/nug build/sdk/lib:usr/lib/nug
+Links: usr/bin/awk:mawk

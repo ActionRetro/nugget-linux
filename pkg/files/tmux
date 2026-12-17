@@ -1,0 +1,3 @@
+#!/bin/sh
+# tmux, its UTF-8 own (the system's ASCII: NugTerm's): -u
+exec /usr/bin/tmux -u "$@"

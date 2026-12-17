@@ -1,0 +1,7 @@
+Package: autoconf
+Version: 2.73-1
+Description: Autoconf, configure scripts made (autoconf, autoreconf)
+ For building from a project's own sources, not a release's. Needs perl and
+ m4 (installed with it).
+Debian: autoconf
+Depends: perl, m4

@@ -47,6 +47,7 @@ static TextView *desc;
 static Button *b_update, *b_act, *b_file;
 static Label *status;
 static Progress *bar;		// (an install's: the download, then the unpacking)
+static bool checked;		// (a package without its list up front: checked first, the bar's half)
 
 // ---- nugpkg, run: its output read as it comes ----
 
@@ -118,6 +119,7 @@ static void job_line(const string &l)
 		string name = job_label.substr(job_label.find(' ') + 1);
 		if (!job_quiet && total > 0)
 			status->set("Checking " + name + ": " + std::to_string((int)(done * 100 / total)) + "%");
+		checked = true;
 		if (bar->shown && total > 0)
 			bar->set(0.5 * done / total);
 	} else if (!l.compare(0, 8, "@unpack ")) {	// (the files unpacked: its second)
@@ -127,7 +129,7 @@ static void job_line(const string &l)
 		if (!job_quiet)
 			status->set("Installing " + name + ": " + std::to_string(k) + " of " + std::to_string(total) + " files");
 		if (bar->shown && total > 0)
-			bar->set(0.5 + 0.5 * k / total);
+			bar->set(checked ? 0.5 + 0.5 * k / total : (double)k / total);
 	} else if (!l.compare(0, 8, "@status ")) {
 		if (!job_quiet)
 			status->set(l.substr(8));
@@ -183,6 +185,7 @@ static void job(const vector<string> &args, const string &label, std::function<v
 	job_can_cancel = can_cancel;
 	job_cancelled = false;
 	bar_show(can_cancel);		// (an install's progress)
+	checked = false;
 	int p[2];
 	if (pipe(p) < 0)
 		return;

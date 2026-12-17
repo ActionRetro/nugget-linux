@@ -1,0 +1,12 @@
+# python3: Python 3, the language
+Package: python3
+Version: 3.14.8-1
+Description: Python 3, the language (python3, and its standard library)
+ Debian's Python 3.14: scripts, and Python typed in to try (python3). Its
+ tests and IDLE left out. Slow to start at 16 MHz; each module's compiled
+ once, the first time it's imported.
+Debian: python3
+Depends: ca-certificates
+Exclude: usr/lib/python3.14/test usr/lib/python3.14/idlelib usr/lib/python3.14/tkinter
+ usr/lib/python3.14/turtledemo
+Links: usr/bin/python:python3

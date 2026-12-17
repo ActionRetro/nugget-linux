@@ -1,0 +1,8 @@
+# less: the pager
+Package: less
+Version: 668-1
+Description: less, the pager: a long file or output a screen at a time
+ GNU less in place of BusyBox's (put back if it's removed): searching,
+ going back, and git's pager.
+Debian: less
+Depends: terminfo

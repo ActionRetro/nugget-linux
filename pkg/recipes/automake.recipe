@@ -1,0 +1,5 @@
+Package: automake
+Version: 1.19-1
+Description: Automake, Makefile.in made from Makefile.am (automake, aclocal)
+Debian: automake
+Depends: autoconf, perl

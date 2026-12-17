@@ -36,6 +36,7 @@
 #include <sys/wait.h>
 #include "net.h"
 #include "pkgdb.h"
+#include <zlib.h>
 #include <functional>
 #include "mbedtls/sha256.h"
 
@@ -97,8 +98,10 @@ static void on_cancel(int) { cancelled = 1; }
 // (feed: a file given the command as its input, by a process of our own --
 // "@check DONE TOTAL" as it goes, its bytes: tar's listing of a package,
 // minutes of gunzip on a 68030, seen moving)
+// (gunzip: the feed gunzipped here, by zlib -- twice BusyBox's gunzip on a
+// 68030 -- and the command given it plain; check: "@check" said as it goes)
 static int run(const vector<string> &argv, string *out, std::function<void(long)> lines_so_far = nullptr,
-	       const string *feed = nullptr)
+	       const string *feed = nullptr, bool gunzip = false, bool check = true)
 {
 	int pfd[2], ifd[2] = { -1, -1 };
 	pid_t feeder = -1;
@@ -114,16 +117,19 @@ static int run(const vector<string> &argv, string *out, std::function<void(long)
 				close(pfd[0]), close(pfd[1]);
 			signal(SIGPIPE, SIG_IGN);
 			signal(SIGTERM, SIG_DFL);	// (Cancel's, through nugpkg: stopped)
-			FILE *f = fopen(feed->c_str(), "rb");
+			FILE *f = gunzip ? NULL : fopen(feed->c_str(), "rb");
+			gzFile g = gunzip ? gzopen(feed->c_str(), "rb") : NULL;
 			struct stat st;
-			long long total = f && fstat(fileno(f), &st) == 0 ? st.st_size : 0, done = 0, shown = -1;
+			long long total = stat(feed->c_str(), &st) == 0 ? st.st_size : 0, done = 0, shown = -1;
 			static char b[65536];
-			size_t n;
-			while (f && (n = fread(b, 1, sizeof b, f)) > 0) {
+			long n;
+			if (g)
+				gzbuffer(g, 65536);
+			while ((f && (n = fread(b, 1, sizeof b, f)) > 0) || (g && (n = gzread(g, b, sizeof b)) > 0)) {
 				if (write(ifd[1], b, n) != (ssize_t)n)
 					break;
-				done += n;
-				if (machine && total > 0 && done * 50 / total != shown) {
+				done = g ? gzoffset(g) : done + n;	// (the package's bytes read so far)
+				if (check && machine && total > 0 && done * 50 / total != shown) {
 					shown = done * 50 / total;
 					fprintf(stderr, "@check %lld %lld\n", done, total);
 				}
@@ -603,12 +609,42 @@ static int install_name(const string &name, std::vector<string> &stack)
 	return r;
 }
 
+// a package's file list, its first member (var/lib/nugpkg/info/NAME.list,
+// make-pkgs.py's): read from gzip's start and gzip stopped -- a few KB, not
+// the whole package gunzipped to list it (build-essential's 45 MB: minutes
+// at 16 MHz). False: an older package, without one.
+static bool read_list(const string &file, string &list)
+{
+	gzFile g = gzopen(file.c_str(), "rb");
+	if (!g)
+		return false;
+	char h[512];
+	bool ok = false;
+	if (gzread(g, h, 512) == 512) {
+		string name(h, strnlen(h, 100));
+		const string pre = "var/lib/nugpkg/info/";
+		long long size = strtoll(string(h + 124, 12).c_str(), NULL, 8);
+		if (!name.compare(0, pre.size(), pre) && name.size() > 5 &&
+		    !name.compare(name.size() - 5, 5, ".list") && size > 0 && size < (8 << 20)) {
+			list.assign(size, 0);
+			ok = gzread(g, &list[0], size) == size;
+		}
+	}
+	gzclose(g);
+	return ok;
+}
+
 static int install_file(const string &file, const string &want_name)
 {
-	// its contents, its manifest's name
+	// its contents, its manifest's name: its list, at its start (else tar's)
 	string list;
-	if (run({ "tar", "-tzf", "-" }, &list, nullptr, &file) != 0 || cancelled)
+	if (machine)
+		fprintf(stderr, "@status Reading what's in it...\n");
+	if (!read_list(file, list) &&
+	    (run({ "tar", "-tf", "-" }, &list, nullptr, &file, true) != 0 || cancelled))
 		die(cancelled ? "Cancelled." : file + ": not a package (tar couldn't read it)");
+	if (cancelled)
+		die("Cancelled.");
 	vector<string> paths, dirs;
 	string name = want_name;
 	for (string l : lines(list)) {
@@ -630,17 +666,16 @@ static int install_file(const string &file, const string &want_name)
 		die(file + ": not a package (no manifest in it)");
 	if (installed(name))
 		die(name + " is installed already (nugpkg remove " + name + " first)");
-	// (another package's files: not taken over)
+	// (another package's files -- a library they both have, Debian's same
+	// one, all from the same snapshot -- shared: kept as long as either is
+	// installed; not this package's to put aside)
 	std::map<string, string> own = owners_of(name);
-	for (const string &p : paths)
-		if (own.count("/" + p))
-			die(name + " would replace /" + p + ", " + own["/" + p] + "'s");
 	// (what's there already, not a package's: kept, put back at its removal)
 	string kept = string(KEPT) + "/" + name, replaced;
 	for (const string &p : paths) {
 		string a = "/" + p;
 		struct stat st;
-		if (lstat(a.c_str(), &st) != 0 || S_ISDIR(st.st_mode))
+		if (own.count(a) || lstat(a.c_str(), &st) != 0 || S_ISDIR(st.st_mode))
 			continue;
 		string to = kept + a;
 		mkdirs(to.substr(0, to.rfind('/')));
@@ -663,7 +698,7 @@ static int install_file(const string &file, const string &want_name)
 			fprintf(stderr, "@unpack %ld %ld\n", k < total ? k : total, total);
 		}
 	};
-	if (run({ "tar", "-xvzf", file, "-C", "/" }, &vout, unpacked) != 0 || cancelled) {
+	if (run({ "tar", "-xvf", "-", "-C", "/" }, &vout, unpacked, &file, true, false) != 0 || cancelled) {
 		// (back as it was: what's unpacked gone, what was kept put back)
 		for (const string &p : paths)
 			unlink(("/" + p).c_str());
@@ -709,16 +744,29 @@ static int cmd_remove(const string &name)
 	}
 	string t;
 	read_file(string(INFO) + "/" + name + ".files", t);
+	std::map<string, string> own = owners_of(name);	// (files shared: left for the others)
 	int n = 0;
 	for (const string &f : lines(t))
-		if (!f.empty() && f.find("/var/lib/nugpkg/info/") != 0 && unlink(f.c_str()) == 0)
+		if (!f.empty() && f.find("/var/lib/nugpkg/info/") != 0 && !own.count(f) && unlink(f.c_str()) == 0)
 			n++;
-	// (what it replaced: back)
+	// (what it replaced: back -- or, still another's, that one's to put back)
 	string kept = string(KEPT) + "/" + name, r;
 	read_file(string(INFO) + "/" + name + ".replaced", r);
-	for (const string &a : lines(r))
-		if (!a.empty())
-			rename((kept + a).c_str(), a.c_str());
+	for (const string &a : lines(r)) {
+		if (a.empty())
+			continue;
+		if (own.count(a)) {
+			const string &o = own[a];
+			string to = string(KEPT) + "/" + o + a, orep;
+			mkdirs(to.substr(0, to.rfind('/')));
+			if (rename((kept + a).c_str(), to.c_str()) == 0) {
+				read_file(string(INFO) + "/" + o + ".replaced", orep);
+				write_file(string(INFO) + "/" + o + ".replaced", orep + a + "\n");
+			}
+			continue;
+		}
+		rename((kept + a).c_str(), a.c_str());
+	}
 	run({ "rm", "-rf", kept }, NULL);
 	// (its directories, deepest first, if they're empty now)
 	string d;
@@ -728,7 +776,7 @@ static int cmd_remove(const string &name)
 	for (const string &x : ds)
 		if (!x.empty())
 			rmdir(x.c_str());
-	for (const char *ext : { ".files", ".dirs", ".replaced", ".manifest" })
+	for (const char *ext : { ".files", ".dirs", ".replaced", ".manifest", ".list" })
 		unlink((string(INFO) + "/" + name + ext).c_str());
 	printf("%s removed (%d files).\n", name.c_str(), n);
 	return 0;
