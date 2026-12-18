@@ -576,6 +576,17 @@ void GrGetNextEventTimeout(GR_EVENT *ev, GR_TIMEOUT ms)
 			*ev = q[qh++ % NQ];
 			return;
 		}
+		/* (what the SDK's read already -- while drawing, to see if the
+		 * window's lease is still ours -- the pipe empty, select won't
+		 * say: FrogSurf's scroll bar held went on scrolling, its let go
+		 * read that way, till the mouse moved) */
+		if (nug_queued()) {
+			struct nug_event ne;
+
+			while (nug_queued() && nug_event(&ne, 0) > 0)
+				take(&ne);
+			continue;
+		}
 		nug_wait_ready();	/* (the pointer back, if it was taken off to draw) */
 		FD_ZERO(&rd);
 		FD_SET(nug_fd(), &rd);
@@ -631,6 +642,8 @@ int GrQueueLength(void)
 
 	if (qh != qt)
 		return qt - qh;
+	if (nug_queued())		/* (read already: see GrGetNextEventTimeout) */
+		return 1;
 	FD_ZERO(&rd);
 	FD_SET(nug_fd(), &rd);
 	return select(nug_fd() + 1, &rd, NULL, NULL, &tv) > 0;

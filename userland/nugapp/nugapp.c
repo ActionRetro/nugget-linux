@@ -173,6 +173,24 @@ static void ptr_on(void)
 	p_drawn = 1;
 }
 
+/*
+ * The kernel's pointer, taken off for a drawing of ours, put back as soon
+ * as it's done -- not left for the next blank after we next wait: a page
+ * loading, drawn a piece at a time between its reads, the pointer was off
+ * for most of it and blinked. Only when no one else is drawing on the
+ * screen (busy ours alone: the desktop's drawing waits for its blank).
+ */
+static int skc_erased;
+
+static void skc_back(void)
+{
+#ifdef SE30	/* (the Plus's not tried: there, the next blank, as before) */
+	if (skc && skc_erased && skc_held && skc->busy == 1 && skc->on)
+		mpc_update(skc);
+#endif
+	skc_erased = 0;
+}
+
 /* about to draw x0..x1, y0..y1 (the screen's) ourselves: the pointer off it */
 static void ptr_guard(int x0, int y0, int x1, int y1)
 {
@@ -182,8 +200,10 @@ static void ptr_guard(int x0, int y0, int x1, int y1)
 			skc_held = 1;
 		}
 		if (skc->drawn && x0 < skc->dx + 24 && x1 > skc->dx && y0 < skc->dy + skc->h &&
-		    y1 > skc->dy)
+		    y1 > skc->dy) {
 			mpc_erase(skc);
+			skc_erased = 1;
+		}
 		return;
 	}
 	if (p_drawn && x0 < 8 * p_bx + 24 && x1 > 8 * p_bx && y0 < p_sy + 16 && y1 > p_sy)
@@ -2123,6 +2143,7 @@ static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned cha
 			}
 		}
 	}
+	skc_back();			/* (the pointer back at once, if it was taken off) */
 }
 
 void nug_fill(int win, int x0, int y0, int x1, int y1, int pat)
@@ -2242,7 +2263,15 @@ void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, i
 	nug_bits_stride(win, x, y, w, h, bits, (w + 15) / 16, how);
 }
 
+static void bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how);
+
 void nug_bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how)
+{
+	bits_stride(win, x, y, w, h, bits, stride, how);
+	skc_back();			/* (the pointer back at once, if it was taken off) */
+}
+
+static void bits_stride(int win, int x, int y, int w, int h, const unsigned short *bits, int stride, int how)
 {
 	int words = (w + 15) / 16, rows, r;
 

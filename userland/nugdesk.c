@@ -20277,6 +20277,18 @@ static struct win *aw_find(struct appc *c, int id)
 
 static int fld(const u8 *m, int i) { return (short)(m[4 + 2 * i] << 8 | m[5 + 2 * i]); }
 
+/* an app's window's x as it asked, on a byte (aw_draw copies its picture
+ * bytes whole: VisualLua's Toolbox at 337 was drawn at 336, over its left
+ * edge, and what was drawn again beside it a pixel off -- until a drag put
+ * it on one), on the screen */
+static int asked_x(struct win *w, int x)
+{
+	int hi = (SW - w->w - 1) & ~7;
+
+	x = (x + 4) & ~7;
+	return hi < 8 ? max(0, hi) : max(8, min(x, hi));
+}
+
 static void aw_open(struct appc *c, int id, const u8 *m, int len)
 {
 	struct win *w;
@@ -20330,7 +20342,7 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 		return;
 	}
 	if (c->place_id == id) {	/* (where the app asked: on the screen) */
-		w->x = max(1, min(c->place_x, SW - w->w - 1));
+		w->x = asked_x(w, c->place_x);
 		w->y = max(MBH + TOP, min(c->place_y, SH - w->h - grow_h(w) - 1));
 		c->place_id = 0;
 	} else
@@ -20928,6 +20940,13 @@ static struct rect batch_rows(struct appc *c, int p)
 		w = aw_find(c, m[3]);
 		if (!w || w->tile || ((struct awin *)w->data)->pic)
 			return none;
+		/* (a window its app draws on itself, leased: drawn as it comes --
+		 * its fills are on the screen already, only text comes here, no
+		 * flash to hide; banded, the band's rows were the desktop's drawing
+		 * there, its lease taken back for it, FrogSurf's whole window drawn
+		 * again for its bar's text, over and over) */
+		if (((struct awin *)w->data)->leased)
+			return none;
 		if (op == NP_FILL || op == NP_FRAME)
 			r = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
 		else if (op == NP_BITS)
@@ -21110,9 +21129,8 @@ again:
 				c->place_x = fld(m, 0);
 				c->place_y = fld(m, 1);
 			} else if (!w->tile) {
-				int x = min(fld(m, 0), SW - w->w - 1), y = min(fld(m, 1), SH - w->h - grow_h(w) - 1);
+				int x = asked_x(w, fld(m, 0)), y = min(fld(m, 1), SH - w->h - grow_h(w) - 1);
 
-				x = max(x, 1);
 				y = max(y, MBH + TOP);
 				if (x != w->x || y != w->y) {
 					struct rect was = w_outer(w);
