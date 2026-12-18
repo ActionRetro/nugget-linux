@@ -51,6 +51,11 @@ sed -i 's/^int usegamma = 0;/int usegamma = 2;/' $D/i_video.c
 grep -q nug_xlat $D/v_video.c || sed -i \
   -e 's|^#include "v_video.h"|#include "v_video.h"\nextern byte *nug_xlat;|' \
   -e 's|^                \*dest = \*source++;|                *dest = nug_xlat ? nug_xlat[*source++] : *source++;|' $D/v_video.c
+# (and the rows they drew on, said: doomnug.c dithers those whole, not by
+# Low detail's pairs)
+grep -q nug_overlay $D/v_video.c || sed -i \
+  -e 's|^extern byte \*nug_xlat;|extern byte *nug_xlat;\nextern void nug_overlay(int, int);|' \
+  -e 's|^    V_MarkRect(x, y, SHORT(patch->width), SHORT(patch->height));|&\n    if (nug_xlat) nug_overlay(y, SHORT(patch->height));|' $D/v_video.c
 sed -i 's/^void M_Drawer (void)/void M_Drawer_c (void)/' $D/m_menu.c
 sed -i 's/^void HU_Drawer(void)/void HU_Drawer_c(void)/' $D/hu_stuff.c
 # (the first shareware DOOM1.WAD, 1.1's, played too: doom/se30/oldwad.py)
@@ -71,6 +76,7 @@ m68k-linux-gnu-gcc $F -Wall -c /doom/se30/doomnug.c -o $O/doomnug.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/ditherasm.S -o $O/ditherasm.o
 m68k-linux-gnu-gcc $F -Wall -c /doom/se30/drawlow.c -o $O/drawlow.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/drawasm.S -o $O/drawasm.o
+m68k-linux-gnu-gcc -m68030 -c /doom/se30/mixasm.S -o $O/mixasm.o
 m68k-linux-gnu-gcc $F -c $N/nugapp.c -o $O/nugapp.o
 m68k-linux-gnu-gcc -m68030 -o "$OUT" $O/*.o -lm
 [ -d /mac030/out ] && cp "$OUT" /mac030/out/DOOM.elf	# (its symbols: for profiling)

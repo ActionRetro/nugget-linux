@@ -14727,10 +14727,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..96348e3d8
+index 000000000..b0ca0275f
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,405 @@
+@@ -0,0 +1,428 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14890,6 +14890,29 @@ index 000000000..96348e3d8
 +{
 +	int i, p = PCM_HAVE;
 +
++	/* (no note playing or to play: the samples as they are, straight from
++	 * their buffer into the FIFO -- no silence made, added to and clamped
++	 * for each of them, a game's sound 8% of the 68030 in the kernel) */
++	if (!have && qh == qt && p && volume) {
++		volatile u8 *f = asc + ASC_FIFO_A;
++		int k = p < n ? p : n;
++
++		quiet = 0;
++		n -= k;
++		while (k > 0) {
++			int run = PCM_LEN - pq_h < (unsigned int)k ? PCM_LEN - pq_h : k;
++			const u8 *s = pcm + pq_h;
++
++			k -= run;
++			pq_h = (pq_h + run) & (PCM_LEN - 1);
++			while (run--)
++				*f = *s++;
++		}
++		while (n-- > 0)
++			*f = 0x80;
++		wake_up_interruptible(&pcm_wait);
++		return;
++	}
 +	notes(mix, n);
 +	if (p) {
 +		int k = p < n ? p : n;

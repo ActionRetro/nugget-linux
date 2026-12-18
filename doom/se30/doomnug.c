@@ -74,6 +74,8 @@ static unsigned char *page[2];
 static int show_fps;
 static int loading;		/* (the loading screen up: till the first frame) */
 static unsigned short ysrc[SH];		/* an output row's source row */
+static unsigned short yfirst[200];	/* a Doom row's first output row */
+static unsigned char ytwo[200];		/* (and whether it makes two) */
 static unsigned char lum[256];		/* a palette color's gray, 0 (black) to 16 */
 static const unsigned char bayer[4][4] = {
 	{ 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 }
@@ -88,6 +90,10 @@ void DG_Init(void)
 
 	for (y = 0; y < SH; y++)
 		ysrc[y] = y * 200 / SH;
+	for (y = SH - 1; y >= 0; y--) {
+		ytwo[ysrc[y]] = y + 1 < SH && ysrc[y + 1] == ysrc[y];
+		yfirst[ysrc[y]] = y;
+	}
 	for (y = 0; y < 4; y++)
 		for (g = 0; g <= 16; g++)
 			for (x = 0; x < 4; x++)
@@ -95,12 +101,13 @@ void DG_Init(void)
 }
 
 /* the grays from the palette as it is now (Doom's gamma, F11, applied
- * there: 2 to start, as the Plus's, lighter), stretched: brightness 0.10
- * and under black, 0.63 and over white (of six tried on three of a demo's
- * frames, dithered as here: lit, its blacks kept -- the old 0.06 to 0.62
- * at gamma 0 dark and mush, the Plus's 0.20 to 0.70 darker still) */
-#define LUM_LO	25			/* (0.10 of 255) */
-#define LUM_HI	160			/* (0.63) */
+ * there: 2 to start, as the Plus's, lighter), stretched: brightness 0.12
+ * and under black, 0.69 and over white -- a step darker in the middle than
+ * the 0.10 to 0.63 first picked (of six tried on three of a demo's frames,
+ * dithered as here; on the SE/30's own screen, too light). The old 0.06 to
+ * 0.62 at gamma 0 dark and mush, the Plus's 0.20 to 0.70 darker still */
+#define LUM_LO	30			/* (0.12 of 255) */
+#define LUM_HI	176			/* (0.69) */
 static unsigned char level[256];	/* brightness 0..255 -> 0..16 */
 
 /* the menus and the messages: drawn through menu_xlat (nug_xlat while they
@@ -117,8 +124,16 @@ void HU_Drawer(void) { nug_xlat = menu_xlat; HU_Drawer_c(); nug_xlat = NULL; }
 
 static void grays(void)
 {
+	static struct color was[256];
+	static int made;
 	int i;
 
+	/* (the palette as it was: nothing to do -- each frame, 256 colors'
+	 * brightness worked out again for the same answers) */
+	if (made && !memcmp(was, colors, sizeof(was)))
+		return;
+	memcpy(was, colors, sizeof(was));
+	made = 1;
 	if (!level[255])
 		for (i = 0; i < 256; i++) {
 			int k = (i - LUM_LO) * 17 / (LUM_HI - LUM_LO + 1);
@@ -160,12 +175,17 @@ static void grays(void)
  * columns line up with every byte. So a byte is five lookups, OR'd: for
  * each of the 5 places, each color, the bits it makes black there in each
  * of the dither's 4 rows -- a long, row 0 its first byte (made again when
- * the palette's grays change). A Doom row is looked up once (dither_src:
- * 64 longs, a screen byte's 4 rows each), and each of the 1 or 2 screen
- * rows made from it picks its row's bytes from them (dither_out).
+ * the palette's grays change). A Doom row is looked up once, each byte's
+ * long rotated to give its 1 or 2 screen rows' bytes (dither_rows) -- in
+ * Low detail's view, by its pixels' pairs, 6 lookups for 2 bytes, not 10
+ * (dither_pairs).
  */
 static unsigned char slot5[4][5][256];
 static unsigned long slot4[5][256];
+/* (Low detail's: its columns drawn in pairs, so a byte's pixels too -- 2
+ * screen bytes from 5 pairs: positions 0+1 and 2+3 of the first, 1+2 and
+ * 3+4 of the second, then the pair across them, 2 longs a color) */
+static unsigned long pairt[4 * 256 + 2 * 256];
 static unsigned char lum_was[256];
 static int slots_made;
 
@@ -188,12 +208,35 @@ static void make_slots(void)
 		for (c = 0; c < 256; c++)
 			slot4[k][c] = (unsigned long)slot5[0][k][c] << 24 | slot5[1][k][c] << 16 |
 				      slot5[2][k][c] << 8 | slot5[3][k][c];
+	for (c = 0; c < 256; c++) {
+		pairt[c] = slot4[0][c] | slot4[1][c];
+		pairt[256 + c] = slot4[2][c] | slot4[3][c];
+		pairt[512 + c] = slot4[1][c] | slot4[2][c];
+		pairt[768 + c] = slot4[3][c] | slot4[4][c];
+		pairt[1024 + 2 * c] = slot4[4][c];
+		pairt[1024 + 2 * c + 1] = slot4[0][c];
+	}
 	memcpy(lum_was, lum, 256);
 	slots_made = 1;
 }
 
-void dither_src(const unsigned char *src, unsigned long *g, const unsigned long *slots, int bytes);
-void dither_out(const unsigned char *g, unsigned char *dst, int bytes);
+void dither_rows(const unsigned char *src, unsigned char *dst, int rot, int two,
+		 const unsigned long *slots, int bytes);
+void dither_pairs(const unsigned char *src, unsigned char *dst, int rot, int two,
+		  const unsigned long *pt, int bytes);
+
+/* the rows the menus and messages drew on this frame (V_DrawPatch's, through
+ * nug_xlat: build-doom-030.sh puts the call there) -- their letters not in
+ * pairs, dithered whole */
+static unsigned char overlay[200];
+extern int detailshift, scaledviewwidth;
+
+void nug_overlay(int y, int h)
+{
+	for (; h > 0; y++, h--)
+		if (y >= 0 && y < 200)
+			overlay[y] = 1;
+}
 
 /*
  * The frame: the rows whose Doom row (and grays) changed since the last,
@@ -218,8 +261,7 @@ void DG_DrawFrame(void)
 	static int view_stale;		/* (was's view rows not kept up: the view's rows, + 1) */
 	const unsigned char *src = I_VideoBuffer;
 	unsigned char *p = page[0];
-	static unsigned long g[SW / 8];	/* (a Doom row's screen bytes, their 4 rows) */
-	int y, all = 0, v0 = 0, v1 = 0, g_row;
+	int y, all = 0, v0 = 0, v1 = 0, pairs;
 	uint32_t ta = show_fps ? DG_GetTicksMs() : 0, tb, tc;
 
 	if (!p)
@@ -248,14 +290,23 @@ void DG_DrawFrame(void)
 		if (row_new[y])
 			memcpy(was + y * 320, src + y * 320, 320);
 	}
-	for (y = 0, g_row = -1; y < SH; y++)
-		if (row_new[ysrc[y]]) {
-			if (g_row != ysrc[y]) {
-				g_row = ysrc[y];
-				dither_src(src + g_row * 320, g, slot4[0], SW / 8);
-			}
-			dither_out((const unsigned char *)g + (y & 3), p + y * (SW / 8), SW / 8);
+	/* (each Doom row straight onto its 1 or 2 rows of the screen; the view's
+	 * in Low detail by its pairs -- not where a menu or a message drew, nor
+	 * the automap's lines, the pause's word, a smaller view's border) */
+	pairs = gamestate == GS_LEVEL && detailshift && !automapactive && !paused &&
+		scaledviewwidth == 320;
+	for (y = 0; y < 200; y++)
+		if (row_new[y]) {
+			int o = yfirst[y];
+
+			if (pairs && y >= v0 && y < v1 && !overlay[y])
+				dither_pairs(src + y * 320, p + o * (SW / 8), 8 * ((o & 3) + 1), ytwo[y],
+					     pairt, SW / 8);
+			else
+				dither_rows(src + y * 320, p + o * (SW / 8), 8 * ((o & 3) + 1), ytwo[y],
+					    slot4[0], SW / 8);
 		}
+	memset(overlay, 0, sizeof(overlay));
 	tb = show_fps ? DG_GetTicksMs() : 0;
 	if (show_fps && gamestate == GS_LEVEL) {	/* (a test's, DOOMSTOP=N: Nth frame in a level) */
 		static int nf, stop = -1;
@@ -391,7 +442,9 @@ int DG_GetKey(int *pressed, unsigned char *key)
 
 #define RATE	NUG_PCM_RATE
 #define NCH	8
-#define AHEAD	(RATE * 2 / 5)		/* what's kept written ahead: 0.4 s */
+#define AHEAD	RATE			/* what's kept written ahead: 1 s (frames
+					 * come half a second apart and more: 0.4
+					 * s ran out between them, a sound broken) */
 #define LEAD	(RATE / 20)		/* (a new sound after what's in the chip) */
 
 struct chan {
@@ -402,36 +455,52 @@ struct chan {
 	int vol;			/* 0..127 */
 	sfxinfo_t *sfx;
 	int vt_vol;			/* (the volume vt was made for: 0 at first, all 0) */
-	short vt[256];			/* a sample at vol: (s - 128) * vol */
+	int vt[256];			/* a sample at vol: (s - 128) * vol */
 };
 static struct chan ch[NCH];
 static int pcm = -1;
 static long long t0_ms, written;	/* when output sample 0 was; how far it's written */
-static unsigned char mixbuf[AHEAD + LEAD];
+static unsigned short mixbuf[(AHEAD + LEAD) / 2 + 2];	/* (pairs: words) */
+static unsigned short clampw[2048];	/* (mixasm.S's mix_out2: acc >> 7, from
+					 * -1024, clamped, its byte doubled) */
+
+void mix_add(int *acc, int count, const unsigned char *d, unsigned pos,
+	     unsigned step, const int *vt);
+void mix_out2(const int *acc, unsigned short *out, int count,
+	      const unsigned short *clamp);
 
 static long long now_sample(void)
 {
 	return (long long)(DG_GetTicksMs() - t0_ms) * RATE / 1000;
 }
 
-/* output samples from..to mixed, written */
+/* output samples from..to mixed, written -- mixed at half the rate (Doom's
+ * sounds are 11,025 a second: nothing lost), each written twice: half the
+ * mixing, a fifth of the 68030 while a fight's sounds come and go */
 static void mix_out(long long from, long long to)
 {
-	static int acc[AHEAD + LEAD];
-	int n = to - from, i, c;
+	static int acc[(AHEAD + LEAD) / 2 + 2];
+	int n = to - from, c, nh;
+	long long hf;
 
 	if (n <= 0)
 		return;
 	if (n > AHEAD + LEAD)
 		n = AHEAD + LEAD;
-	memset(acc, 0, n * sizeof(int));
+	if (!clampw[2047])
+		for (c = 0; c < 2048; c++) {
+			int v = 128 + c - 1024;
+
+			v = v < 0 ? 0 : v > 255 ? 255 : v;
+			clampw[c] = v << 8 | v;
+		}
+	hf = from >> 1;			/* (the half samples from..to covers) */
+	nh = (int)(((from + n + 1) >> 1) - hf);
+	memset(acc, 0, nh * sizeof(int));
 	for (c = 0; c < NCH; c++) {
 		struct chan *h = &ch[c];
-		long long i0, i1;
-		unsigned pos, end;
-		const short *vt = h->vt;
-		const unsigned char *d = h->d;
-		unsigned step = h->step;
+		long long k0, k1;
+		unsigned end;
 
 		if (!h->d || !h->step)
 			continue;
@@ -442,27 +511,27 @@ static void mix_out(long long from, long long to)
 				h->vt[k] = (k - 128) * h->vol;
 			h->vt_vol = h->vol;
 		}
-		/* (its samples from i0 to i1 of these: where it starts, where
-		 * it's played out) */
+		/* (its half samples from k0 to k1 of these: where it starts,
+		 * where it's played out) */
 		end = (unsigned)(((unsigned long long)h->len << 16) / h->step);
-		i0 = h->at - from;
-		i1 = h->at + end - from;
-		if (i0 < 0)
-			i0 = 0;
-		if (i1 > n)
-			i1 = n;
-		pos = (unsigned)(from + i0 - h->at) * h->step;	/* (16.16) */
-		for (i = i0; i < i1; i++, pos += step)
-			acc[i] += vt[d[pos >> 16]];
+		k0 = ((h->at + 1) >> 1) - hf;
+		k1 = ((h->at + end + 1) >> 1) - hf;
+		if (k0 < 0)
+			k0 = 0;
+		if (k1 > nh)
+			k1 = nh;
+		if (k0 >= k1)
+			continue;
+		mix_add(acc + k0, (int)(k1 - k0), h->d,
+			(unsigned)(2 * (hf + k0) - h->at) * h->step,	/* (16.16) */
+			2 * h->step, h->vt);
 	}
-	for (i = 0; i < n; i++) {
-		int v = 128 + (acc[i] >> 7);
-
-		mixbuf[i] = v < 0 ? 0 : v > 255 ? 255 : v;
-	}
+	/* (each half sample clamped once, written twice: the pairs from
+	 * output sample 2 hf, from's the second of its pair if it's odd) */
+	mix_out2(acc, mixbuf, nh, clampw);
 	{
 		static int told;
-		int w = write(pcm, mixbuf, n);
+		int w = write(pcm, (unsigned char *)mixbuf + (from & 1), n);
 
 		if (show_fps && told < 5)	/* (a test's) */
 			told++, printf("sound: %d samples written: %d\n", n, w);
