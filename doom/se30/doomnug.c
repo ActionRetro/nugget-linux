@@ -13,8 +13,9 @@
  *    use, comma and period step sideways, Escape the menu
  *  - the sound: its effects (8-bit, 11,025 a second) mixed here, eight at
  *    once, at the sound chip's 22,257, written a little ahead to /dev/pcm
- *    (nugsound.c); a new one drops what's written and mixes again from
- *    now, so it's heard at once. No music yet.
+ *    (nugsound.c) by a thread of their own, some 45 ms ahead, so a new one's
+ *    heard at once. The music: nugmus.c's synthesizer, its
+ *    MUS lumps played as plain waves, mixed in.
  *  - the WADs: in Nugget HD's Games/WADs (DOOM1.WAD, DOOM.WAD, DOOM2.WAD,
  *    or Freedoom's); saved games and settings in /root.
  */
@@ -29,6 +30,7 @@
 #include <strings.h>
 #include <sys/ioctl.h>
 #include <sys/sysinfo.h>
+#include <pthread.h>
 
 #include "doomgeneric.h"
 #include "doomkeys.h"
@@ -38,6 +40,7 @@
 #include "i_sound.h"
 #include "w_wad.h"
 #include "z_zone.h"
+#include "nugmus.h"
 #include "nugapp.h"
 #include "p_local.h"
 #include "doomstat.h"
@@ -489,14 +492,22 @@ int DG_GetKey(int *pressed, unsigned char *key)
 	return 1;
 }
 
-/* ---- the sound: effects mixed here into /dev/pcm ---- */
+/* ---- the sound: effects and music mixed here, into /dev/pcm ---- */
 
+/*
+ * A thread of its own mixes it: woken each tick (20 ms at the 68030 Macs'
+ * 50 Hz), it tops what's queued up to some 45 ms, each sample mixed once
+ * -- the effects as they are then, the music (nugmus.c) rendered straight
+ * in. Doom's frames come half a second apart and more: mixed in them, a
+ * second or two had to be written ahead, thrown away and mixed again at
+ * each new sound (or each new one added into it in the kernel), and a slow
+ * frame still ran it out -- a gap.
+ */
 #define RATE	NUG_PCM_RATE
 #define NCH	8
-#define AHEAD	RATE			/* what's kept written ahead: 1 s (frames
-					 * come half a second apart and more: 0.4
-					 * s ran out between them, a sound broken) */
-#define LEAD	(RATE / 20)		/* (a new sound after what's in the chip) */
+#define KEEP	(RATE * 45 / 1000)	/* (what's kept queued, at least) */
+#define TICKS	(RATE / 50)		/* (a tick's: what's topped up past it) */
+#define BLK	((RATE / 8) & ~3)	/* (the most mixed at once: a late wake catching up) */
 
 struct chan {
 	const unsigned char *d;		/* its samples (unsigned, 0x80 silence) */
@@ -510,20 +521,23 @@ struct chan {
 };
 static struct chan ch[NCH];
 static int pcm = -1;
-static long long t0_ms, written;	/* when output sample 0 was; how far it's written */
-static unsigned short mixbuf[(AHEAD + LEAD) / 2 + 2];	/* (pairs: words) */
+static long long written;		/* (the thread's: output samples so far) */
+static int m_on;			/* (a song playing) */
+static pthread_mutex_t snd_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t snd_thread;
+static volatile int snd_run;
+static unsigned short mixbuf[BLK / 2 + 2];	/* (pairs: words) */
 static unsigned short clampw[2048];	/* (mixasm.S's mix_out2: acc >> 7, from
 					 * -1024, clamped, its byte doubled) */
+static short mbuf[BLK / 4 + 2];		/* (the music's, a block) */
+
+#define PCM_HAVE	_IO('S', 2)	/* (nugsound.c: what's queued) */
 
 void mix_add(int *acc, int count, const unsigned char *d, unsigned pos,
 	     unsigned step, const int *vt);
 void mix_out2(const int *acc, unsigned short *out, int count,
 	      const unsigned short *clamp);
-
-static long long now_sample(void)
-{
-	return (long long)(DG_GetTicksMs() - t0_ms) * RATE / 1000;
-}
+void mus_add(int *acc, const short *m, int count);
 
 /* (a channel's samples at its volume: no multiply a sample) */
 static void chan_vt(struct chan *h)
@@ -537,28 +551,29 @@ static void chan_vt(struct chan *h)
 	}
 }
 
-/* output samples from..to mixed, written -- mixed at half the rate (Doom's
- * sounds are 11,025 a second: nothing lost), each written twice: half the
- * mixing, a fifth of the 68030 while a fight's sounds come and go */
-static void mix_out(long long from, long long to)
+/* the channels done playing, freed */
+static void chans_done(long long now)
 {
-	static int acc[(AHEAD + LEAD) / 2 + 2];
-	int n = to - from, c, nh;
-	long long hf;
+	int c;
 
-	if (n <= 0)
-		return;
-	if (n > AHEAD + LEAD)
-		n = AHEAD + LEAD;
-	if (!clampw[2047])
-		for (c = 0; c < 2048; c++) {
-			int v = 128 + c - 1024;
+	for (c = 0; c < NCH; c++)
+		if (ch[c].d && now - ch[c].at >= 0 &&
+		    (((unsigned long long)(now - ch[c].at) * ch[c].step) >> 16) >= ch[c].len)
+			ch[c].d = NULL;
+}
 
-			v = v < 0 ? 0 : v > 255 ? 255 : v;
-			clampw[c] = v << 8 | v;
-		}
-	hf = from >> 1;			/* (the half samples from..to covers) */
-	nh = (int)(((from + n + 1) >> 1) - hf);
+/*
+ * n output samples (a multiple of 4) mixed from what's written, written:
+ * the effects at half the rate (Doom's are 11,025 a second: nothing lost),
+ * the music at a quarter, each half sample clamped once and written twice
+ * (mixasm.S). Locked: the channels, the music, as they are.
+ */
+static void mix_block(int n)
+{
+	static int acc[BLK / 2 + 2];
+	long long hf = written >> 1;
+	int nh = n / 2, c, w;
+
 	memset(acc, 0, nh * sizeof(int));
 	for (c = 0; c < NCH; c++) {
 		struct chan *h = &ch[c];
@@ -583,30 +598,58 @@ static void mix_out(long long from, long long to)
 			(unsigned)(2 * (hf + k0) - h->at) * h->step,	/* (16.16) */
 			2 * h->step, h->vt);
 	}
-	/* (each half sample clamped once, written twice: the pairs from
-	 * output sample 2 hf, from's the second of its pair if it's odd) */
-	mix_out2(acc, mixbuf, nh, clampw);
-	{
-		static int told;
-		int w = write(pcm, (unsigned char *)mixbuf + (from & 1), n);
-
-		if (show_fps && told < 5)	/* (a test's) */
-			told++, printf("sound: %d samples written: %d\n", n, w);
-		/* (what it took: the queue's end where this says, a write cut
-		 * short by a full queue not counted as played) */
-		written = from + (w > 0 ? w : 0);
+	if (m_on && nmus_audible()) {	/* (each of its samples into two half ones) */
+		nmus_render(mbuf, n / 4);
+		mus_add(acc, mbuf, n / 4);
 	}
+	mix_out2(acc, mixbuf, nh, clampw);
+	w = write(pcm, mixbuf, n);
+	written += n;			/* (a short write's rest lost, not mixed again) */
+	if (show_fps && w != n) {	/* (a test's) */
+		static int told;
+
+		if (told++ < 5)
+			printf("sound: %d of %d written\n", w, n);
+	}
+	chans_done(written);
 }
 
-/* the channels done playing, freed */
-static void chans_done(long long now)
+/* (anything to play: an effect, the music) */
+static int snd_busy(void)
 {
 	int c;
 
+	if (m_on && nmus_audible())
+		return 1;
 	for (c = 0; c < NCH; c++)
-		if (ch[c].d && now - ch[c].at >= 0 &&
-		    (((unsigned long long)(now - ch[c].at) * ch[c].step) >> 16) >= ch[c].len)
-			ch[c].d = NULL;
+		if (ch[c].d)
+			return 1;
+	return 0;
+}
+
+static void *snd_loop(void *arg)
+{
+	(void)arg;
+	/* (ahead of Doom's own work when it wakes -- as root; else as it is) */
+	(void)!nice(-10);
+	while (snd_run) {
+		int have;
+
+		pthread_mutex_lock(&snd_lock);
+		have = snd_busy() ? ioctl(pcm, PCM_HAVE) : KEEP;
+		if (have < 0)
+			have = 0;
+		if (have < KEEP) {
+			int n = (KEEP + TICKS - have) & ~3;
+
+			if (!have)	/* (ran out, or a new start: from now) */
+				n = (KEEP + TICKS) & ~3;
+			mix_block(n > BLK ? BLK : n);
+		}
+		pthread_mutex_unlock(&snd_lock);
+		usleep(10000);		/* (to the next tick) */
+	}
+	return NULL;
 }
 
 static snddevice_t snd_devices[] = { SNDDEVICE_SB, SNDDEVICE_PAS, SNDDEVICE_GUS,
@@ -614,16 +657,36 @@ static snddevice_t snd_devices[] = { SNDDEVICE_SB, SNDDEVICE_PAS, SNDDEVICE_GUS,
 
 static boolean snd_init(boolean use_sfx_prefix)
 {
+	int c;
+
 	(void)use_sfx_prefix;
 	pcm = open("/dev/pcm", O_WRONLY | O_NONBLOCK);
 	printf("sound: /dev/pcm %s\n", pcm >= 0 ? "open" : "not there");
-	t0_ms = DG_GetTicksMs();
+	if (pcm < 0)
+		return false;
+	for (c = 0; c < 2048; c++) {
+		int v = 128 + c - 1024;
+
+		v = v < 0 ? 0 : v > 255 ? 255 : v;
+		clampw[c] = v << 8 | v;
+	}
 	written = 0;
-	return pcm >= 0;
+	snd_run = 1;
+	if (pthread_create(&snd_thread, NULL, snd_loop, NULL)) {
+		snd_run = 0;
+		close(pcm);
+		pcm = -1;
+		return false;
+	}
+	return true;
 }
 
 static void snd_shutdown(void)
 {
+	if (snd_run) {
+		snd_run = 0;
+		pthread_join(snd_thread, NULL);
+	}
 	if (pcm >= 0) {
 		ioctl(pcm, _IO('S', 1));
 		close(pcm);
@@ -641,43 +704,25 @@ static int snd_lump(sfxinfo_t *s)
 	return W_GetNumForName(name);
 }
 
-/* (written ahead while something plays: nothing else -- the driver's
- * silence when there's nothing) */
 static void snd_update(void)
 {
-	long long now = now_sample(), end = 0;
-	int c;
-
-	if (pcm < 0)
-		return;
-	chans_done(now);
-	for (c = 0; c < NCH; c++)	/* (where the last one playing ends) */
-		if (ch[c].d && ch[c].step) {
-			long long e = ch[c].at + (((unsigned long long)ch[c].len << 16) / ch[c].step);
-
-			if (e > end)
-				end = e;
-		}
-	if (written < now)		/* (behind: from now) */
-		written = now;
-	if (end > now + AHEAD)
-		end = now + AHEAD;
-	if (written < end)
-		mix_out(written, end);
+	/* (the thread's) */
 }
 
 static void snd_params(int c, int vol, int sep)
 {
 	(void)sep;
-	if (c >= 0 && c < NCH)
+	if (c >= 0 && c < NCH) {
+		pthread_mutex_lock(&snd_lock);
 		ch[c].vol = vol;
+		pthread_mutex_unlock(&snd_lock);
+	}
 }
 
 static int snd_start(sfxinfo_t *s, int c, int vol, int sep)
 {
 	const unsigned char *d;
 	unsigned rate, len;
-	long long now;
 
 	if (pcm < 0 || c < 0 || c >= NCH)
 		return -1;
@@ -694,34 +739,31 @@ static int snd_start(sfxinfo_t *s, int c, int vol, int sep)
 		d += 16;
 		len -= 32;
 	}
-	now = now_sample();
 	if (show_fps) {			/* (a test's) */
 		static int told;
 
 		if (told++ < 5)
 			printf("sound: %s on %d, %u at %u Hz\n", s->name, c, len, rate);
 	}
+	(void)sep;
+	pthread_mutex_lock(&snd_lock);
 	ch[c].d = d + 8;
 	ch[c].len = len;
 	ch[c].step = (rate << 16) / RATE;
-	ch[c].at = now + LEAD;
+	ch[c].at = written;		/* (the next mixed: after what's queued, ~50 ms) */
 	ch[c].vol = vol;
 	ch[c].sfx = s;
-	(void)sep;
-	/* what's written ahead dropped, all mixed again from now: heard at once
-	 * (a sound added into what's queued alone, a stopped one taken out --
-	 * PCM_ADD, tried -- cost as much: a pass over each sound's length for
-	 * the one and the other, in Doom and in the kernel, each start) */
-	ioctl(pcm, _IO('S', 1));
-	written = now + LEAD;
-	snd_update();
+	pthread_mutex_unlock(&snd_lock);
 	return c;
 }
 
 static void snd_stop(int c)
 {
-	if (c >= 0 && c < NCH)
+	if (c >= 0 && c < NCH) {
+		pthread_mutex_lock(&snd_lock);
 		ch[c].d = NULL;
+		pthread_mutex_unlock(&snd_lock);
+	}
 }
 
 static boolean snd_playing(int c)
@@ -740,19 +782,84 @@ sound_module_t DG_sound_module = {
 	snd_start, snd_stop, snd_playing, snd_cache,
 };
 
-/* (no music yet: its module, doing nothing) */
+/* ---- the music: its module (nugmus.c plays it, the sound's thread mixes it) ---- */
+
+struct song {
+	const void *d;
+	int len;
+};
+
 static boolean mus_init(void) { return true; }
-static void mus_none(void) { }
-static void mus_vol(int v) { (void)v; }
-static void *mus_reg(void *d, int n) { (void)d, (void)n; return (void *)1; }
-static void mus_unreg(void *h) { (void)h; }
-static void mus_play(void *h, boolean l) { (void)h, (void)l; }
-static boolean mus_playing(void) { return false; }
+
+static void mus_shutdown(void)
+{
+	pthread_mutex_lock(&snd_lock);
+	nmus_stop();
+	m_on = 0;
+	pthread_mutex_unlock(&snd_lock);
+}
+
+/* (Doom says 0..127, its default 64 -- 8 of the menu's 15: that the music's
+ * full; 0 none made at all) */
+static void mus_vol(int v)
+{
+	pthread_mutex_lock(&snd_lock);
+	nmus_volume(v * 2);
+	pthread_mutex_unlock(&snd_lock);
+}
+
+static void mus_pause(void)
+{
+	pthread_mutex_lock(&snd_lock);
+	nmus_pause(1);
+	pthread_mutex_unlock(&snd_lock);
+}
+
+static void mus_resume(void)
+{
+	pthread_mutex_lock(&snd_lock);
+	nmus_pause(0);
+	pthread_mutex_unlock(&snd_lock);
+}
+
+static void *mus_reg(void *d, int n)
+{
+	struct song *g = malloc(sizeof(*g));
+
+	if (g)
+		g->d = d, g->len = n;
+	return g;
+}
+
+static void mus_unreg(void *h) { free(h); }
+
+static void mus_play(void *h, boolean l)
+{
+	struct song *g = h;
+
+	if (!g || pcm < 0)
+		return;
+	pthread_mutex_lock(&snd_lock);
+	m_on = nmus_play(g->d, g->len, l) == 0;
+	pthread_mutex_unlock(&snd_lock);
+}
+
+/* (before Doom frees the song: the thread's done with it) */
+static void mus_stop(void)
+{
+	pthread_mutex_lock(&snd_lock);
+	nmus_stop();
+	m_on = 0;
+	pthread_mutex_unlock(&snd_lock);
+}
+
+static boolean mus_playing(void) { return nmus_playing(); }
+static void mus_poll(void) { }
 
 music_module_t DG_music_module = {
 	snd_devices, sizeof(snd_devices) / sizeof(snd_devices[0]),
-	mus_init, mus_none, mus_vol, mus_none, mus_none, mus_reg, mus_unreg,
-	mus_play, mus_none, mus_playing, mus_none,
+	mus_init, mus_shutdown, mus_vol, mus_pause, mus_resume, mus_reg, mus_unreg,
+	mus_play, mus_stop, mus_playing, mus_poll,
 };
 
 int use_libsamplerate = 0;

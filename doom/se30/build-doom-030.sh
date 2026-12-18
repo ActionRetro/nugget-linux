@@ -77,6 +77,7 @@ F="-O2 -m68030 -fomit-frame-pointer -DSE30 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURC
   -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -I/doom/se30 -I$D -I$N"
 printf '%s\n' $SRC | xargs -P "$(nproc)" -I{} m68k-linux-gnu-gcc $F -w -c $D/{}.c -o $O/{}.o
 m68k-linux-gnu-gcc $F -Wall -c /doom/se30/doomnug.c -o $O/doomnug.o
+m68k-linux-gnu-gcc $F -Wall -c /doom/se30/nugmus.c -o $O/nugmus.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/ditherasm.S -o $O/ditherasm.o
 m68k-linux-gnu-gcc $F -Wall -c /doom/se30/drawlow.c -o $O/drawlow.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/drawasm.S -o $O/drawasm.o

@@ -14731,10 +14731,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..01d1ab468
+index 000000000..0e5eb2644
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,473 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14753,7 +14753,8 @@ index 000000000..01d1ab468
 + * And /dev/pcm, the SE/30's own: sampled sound, 8-bit unsigned (0x80
 + * silence), mono, at the chip's 22,257 a second, written as it's to be
 + * played -- a buffer of some 1.5 s, the write waiting while it's full (not
-+ * with O_NONBLOCK) -- mixed with the notes. ioctl PCM_DROP empties it (a
++ * with O_NONBLOCK) -- mixed with the notes. ioctl PCM_HAVE says what's
++ * queued (DOOM's mixer keeps it some 45 ms ahead); PCM_DROP empties it (a
 + * game's new sound in place of the last), fsync waits till it's played.
 + */
 +#include <linux/init.h>
@@ -14783,6 +14784,7 @@ index 000000000..01d1ab468
 +#define QLEN		64
 +#define PCM_LEN		32768		/* (a power of 2) */
 +#define PCM_DROP	_IO('S', 1)
++#define PCM_HAVE	_IO('S', 2)	/* (what's queued, returned) */
 +
 +struct macplus_note {
 +	u16 hz, hz2;		/* from, to (0: a rest; hz2 0: as hz) */
@@ -14816,7 +14818,7 @@ index 000000000..01d1ab468
 +static DECLARE_WAIT_QUEUE_HEAD(pcm_wait);
 +static u8 mix[FIRST];
 +
-+#define PCM_HAVE	((pq_t - pq_h) & (PCM_LEN - 1))
++#define PCM_QUEUED	((pq_t - pq_h) & (PCM_LEN - 1))
 +
 +static u32 step_of(unsigned int hz)
 +{
@@ -14892,7 +14894,7 @@ index 000000000..01d1ab468
 +/* n samples into FIFO A: the notes', the samples' added in */
 +static void fill(int n)
 +{
-+	int i, p = PCM_HAVE;
++	int i, p = PCM_QUEUED;
 +
 +	/* (no note playing or to play: the samples as they are, straight from
 +	 * their buffer into the FIFO -- no silence made, added to and clamped
@@ -14971,7 +14973,9 @@ index 000000000..01d1ab468
 + * took it for empty and put in 1,000 more -- the sound garbled, an echo.)
 + */
 +#define FIFO_LEN	1024
-+#define RATE_LOW	22000
++#define RATE_LOW	22200			/* (22,000 drifted: 250 too few a second,
++					 * its FIFO near empty, gaps -- and the chip
++					 * stopped meanwhile, behind the app's clock) */
 +static int ub;
 +static ktime_t fill_t;
 +
@@ -15023,7 +15027,7 @@ index 000000000..01d1ab468
 +	k = FIFO_LEN - 128 - ub;	/* (not right up: its estimate's a few off) */
 +	if (k >= 64)
 +		fifo_put(k > FIRST ? FIRST : k);
-+	if (quiet > 3 && !have && qh == qt && !PCM_HAVE) {	/* (played out: off) */
++	if (quiet > 3 && !have && qh == qt && !PCM_QUEUED) {	/* (played out: off) */
 +		asc[ASC_MODE] = 0;
 +		on = 0;
 +		spin_unlock_irqrestore(&lock, flags);
@@ -15076,13 +15080,13 @@ index 000000000..01d1ab468
 +		unsigned int room, t, k;
 +
 +		spin_lock_irqsave(&lock, flags);
-+		room = PCM_LEN - 1 - PCM_HAVE;
++		room = PCM_LEN - 1 - PCM_QUEUED;
 +		t = pq_t;
 +		spin_unlock_irqrestore(&lock, flags);
 +		if (!room) {
 +			if (f->f_flags & O_NONBLOCK)
 +				return done ? done : -EAGAIN;
-+			if (wait_event_interruptible(pcm_wait, PCM_HAVE < PCM_LEN - 1))
++			if (wait_event_interruptible(pcm_wait, PCM_QUEUED < PCM_LEN - 1))
 +				return done ? done : -ERESTARTSYS;
 +			continue;
 +		}
@@ -15104,6 +15108,8 @@ index 000000000..01d1ab468
 +{
 +	unsigned long flags;
 +
++	if (c == PCM_HAVE)		/* (what's queued: an app keeping a little ahead) */
++		return PCM_QUEUED;
 +	if (c != PCM_DROP)
 +		return -ENOTTY;
 +	spin_lock_irqsave(&lock, flags);
@@ -15115,7 +15121,7 @@ index 000000000..01d1ab468
 +
 +static int pcm_fsync(struct file *f, loff_t a, loff_t b, int datasync)
 +{
-+	return wait_event_interruptible(pcm_wait, !PCM_HAVE) ? -ERESTARTSYS : 0;
++	return wait_event_interruptible(pcm_wait, !PCM_QUEUED) ? -ERESTARTSYS : 0;
 +}
 +
 +static const struct file_operations pcm_fops = {

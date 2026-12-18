@@ -44,8 +44,8 @@ mix_add:
 	addl	%d4,%a1@+
 	addl	%d3,%d1
 	addxw	%d0,%d1
-	dbra	%d5,1b		/* (count under 65536: a second at half
-				 * the rate, 11,700 at most) */
+	dbra	%d5,1b		/* (count under 65536: a block, an
+				 * eighth of a second at half the rate) */
 9:	moveml	%sp@+,%d2-%d5/%a2
 	rts
 
@@ -65,3 +65,54 @@ mix_out2:
 	dbra	%d1,1b
 9:	movel	%sp@+,%a2
 	rts
+
+/*
+ * unsigned mus_wave(short *o, int count, const short *tab, unsigned p,
+ *		     unsigned sf, int si, int mask)
+ * count of a music voice's samples added into o: tab[index], the index
+ * stepping by si and its fraction by sf (in sf's high word) -- p kept
+ * swapped, the index in its low word, masked to the table each time
+ * (255, or the noise's 4,095), the fraction in its high: add.l steps the
+ * fraction, its carry in X, and addx.w the index (col_low's way). Returns
+ * where it's got to (nugmus.c's render_block: C took ~48 cycles a sample).
+ */
+	.globl	mus_wave
+mus_wave:
+	moveml	%d2-%d5,%sp@-
+	movel	%sp@(20),%a1		/* o */
+	movel	%sp@(24),%d4		/* count */
+	movel	%sp@(28),%a0		/* tab */
+	movel	%sp@(32),%d1		/* p */
+	movel	%sp@(36),%d3		/* sf */
+	movel	%sp@(40),%d0		/* si */
+	movel	%sp@(44),%d5		/* mask */
+	subql	#1,%d4
+	bmi	9f
+1:	andw	%d5,%d1
+	movew	%a0@(0,%d1:w:2),%d2
+	addw	%d2,%a1@+
+	addl	%d3,%d1
+	addxw	%d0,%d1
+	dbra	%d4,1b
+9:	movel	%d1,%d0
+	moveml	%sp@+,%d2-%d5
+	rts
+
+/*
+ * void mus_add(int *acc, const short *m, int count)
+ * count of the music's quarter-rate samples added into acc, each into two
+ * half samples (doomnug.c's mix_out).
+ */
+	.globl	mus_add
+mus_add:
+	movel	%sp@(4),%a1		/* acc */
+	movel	%sp@(8),%a0		/* m */
+	movel	%sp@(12),%d1		/* count */
+	subql	#1,%d1
+	bmi	9f
+1:	movew	%a0@+,%d0
+	extl	%d0
+	addl	%d0,%a1@+
+	addl	%d0,%a1@+
+	dbra	%d1,1b
+9:	rts
