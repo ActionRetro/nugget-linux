@@ -29,6 +29,10 @@ sed -i 's|^fixed_t FixedMul\t(fixed_t a, fixed_t b);|#include "fixed030.h"|; /^f
 # (the frame read from Doom's own screen by doomnug.c's I_FinishUpdate, not
 # copied first)
 sed -i 's/^void I_FinishUpdate (void)/void I_FinishUpdate_c (void)/' $D/i_video.c
+# (the monster sight checks: P_DivlineSide inlined in its callers -- a call
+# each a line of each subsector along the line of sight, about a third of
+# its time the call; the arithmetic as it was, so the game's the same)
+sed -i 's/^P_DivlineSide$/__attribute__((always_inline)) static inline P_DivlineSide/' $D/p_sight.c
 # (an error's message said in a window, not only in doom.log: the desktop
 # else knows only that DOOM ended before opening one, "not enough memory")
 grep -q nug_doom_error $D/i_system.c || \

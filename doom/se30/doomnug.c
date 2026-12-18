@@ -76,7 +76,7 @@ static int loading;		/* (the loading screen up: till the first frame) */
 static unsigned short ysrc[SH];		/* an output row's source row */
 static unsigned short yfirst[200];	/* a Doom row's first output row */
 static unsigned char ytwo[200];		/* (and whether it makes two) */
-static unsigned char lum[256];		/* a palette color's gray, 0 (black) to 16 */
+static unsigned char lum[256] __attribute__((aligned(16)));		/* a palette color's gray, 0 (black) to 16 */
 static const unsigned char bayer[4][4] = {
 	{ 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 }
 };
@@ -124,7 +124,7 @@ void HU_Drawer(void) { nug_xlat = menu_xlat; HU_Drawer_c(); nug_xlat = NULL; }
 
 static void grays(void)
 {
-	static struct color was[256];
+	static struct color was[256] __attribute__((aligned(16)));
 	static int made;
 	int i;
 
@@ -180,7 +180,6 @@ static void grays(void)
  * Low detail's view, by its pixels' pairs, 5 lookups for 2 bytes, not 10,
  * from tables of each row's phase, nothing rotated (dither_pairs).
  */
-static unsigned char slot5[4][5][256];
 static unsigned long slot4[5][256];
 /* (Low detail's: its columns drawn in pairs, so a byte's pixels too -- 2
  * screen bytes from 5 pairs: positions 0+1 and 2+3 of the first, the pair
@@ -188,50 +187,83 @@ static unsigned long slot4[5][256];
  * a row's phase: a long a color, the 2 bytes in that row and in the next --
  * no rotating, a word stored each) */
 static unsigned long pairt[4][5 * 256];
-static unsigned char lum_was[256];
+static unsigned char lum_was[256] __attribute__((aligned(16)));
 static int slots_made;
 
-static void make_slots(void)
+/*
+ * The tables depend only on a color's gray (17 of them): made for each
+ * gray once, then each color's copied from its gray's as the palette
+ * changes -- a damage or pickup flash changes it each tic as it fades, and
+ * made bit by bit for 256 colors each time they were 2.5% of real play.
+ */
+static unsigned long g_slot4[5][17], g_pair[4][5][17];
+
+static void make_grays(void)
 {
 	static const unsigned char first[5] = { 0, 2, 4, 5, 7 }, count[5] = { 2, 2, 1, 2, 1 };
-	int ph, k, c, j;
+	/* (the pairs' tables: their places in the first byte, then the second) */
+	static const signed char pk[5][4] = {
+		{ 0, 1, -1, -1 }, { 2, 3, -1, -1 }, { 4, -1, 0, -1 },
+		{ -1, -1, 1, 2 }, { -1, -1, 3, 4 } };
+	unsigned char s5[4][5][17];
+	int ph, k, g, j, q;
 
 	for (ph = 0; ph < 4; ph++)
 		for (k = 0; k < 5; k++)
-			for (c = 0; c < 256; c++) {
+			for (g = 0; g <= 16; g++) {
 				unsigned v = 0;
 
 				for (j = first[k]; j < first[k] + count[k]; j++)
-					if (black[ph][lum[c]][j & 3])
+					if (black[ph][g][j & 3])
 						v |= 0x80 >> j;
-				slot5[ph][k][c] = v;
+				s5[ph][k][g] = v;
 			}
 	for (k = 0; k < 5; k++)
-		for (c = 0; c < 256; c++)
-			slot4[k][c] = (unsigned long)slot5[0][k][c] << 24 | slot5[1][k][c] << 16 |
-				      slot5[2][k][c] << 8 | slot5[3][k][c];
-	for (ph = 0; ph < 4; ph++) {	/* (the pairs' tables: their places in the
-					 * first byte, then in the second) */
-		static const signed char pk[5][4] = {
-			{ 0, 1, -1, -1 }, { 2, 3, -1, -1 }, { 4, -1, 0, -1 },
-			{ -1, -1, 1, 2 }, { -1, -1, 3, 4 } };
-		int nx = (ph + 1) & 3, q;
+		for (g = 0; g <= 16; g++)
+			g_slot4[k][g] = (unsigned long)s5[0][k][g] << 24 | s5[1][k][g] << 16 |
+					s5[2][k][g] << 8 | s5[3][k][g];
+	for (ph = 0; ph < 4; ph++) {
+		int nx = (ph + 1) & 3;
 
 		for (q = 0; q < 5; q++)
-			for (c = 0; c < 256; c++) {
+			for (g = 0; g <= 16; g++) {
 				unsigned b1 = 0, b2 = 0, n1 = 0, n2 = 0;
 
 				for (j = 0; j < 2; j++) {
 					if (pk[q][j] >= 0)
-						b1 |= slot5[ph][pk[q][j]][c],
-						n1 |= slot5[nx][pk[q][j]][c];
+						b1 |= s5[ph][pk[q][j]][g], n1 |= s5[nx][pk[q][j]][g];
 					if (pk[q][2 + j] >= 0)
-						b2 |= slot5[ph][pk[q][2 + j]][c],
-						n2 |= slot5[nx][pk[q][2 + j]][c];
+						b2 |= s5[ph][pk[q][2 + j]][g], n2 |= s5[nx][pk[q][2 + j]][g];
 				}
-				pairt[ph][q * 256 + c] = (unsigned long)b1 << 24 | b2 << 16 | n1 << 8 | n2;
+				g_pair[ph][q][g] = (unsigned long)b1 << 24 | b2 << 16 | n1 << 8 | n2;
 			}
 	}
+}
+
+static void make_slots(void)
+{
+	static int grays_made;
+	int ph, k, q, c;
+
+	if (!grays_made) {
+		make_grays();
+		grays_made = 1;
+	}
+	for (k = 0; k < 5; k++) {
+		const unsigned long *g = g_slot4[k];
+		unsigned long *t = slot4[k];
+
+		for (c = 0; c < 256; c++)
+			t[c] = g[lum[c]];
+	}
+	for (ph = 0; ph < 4; ph++)
+		for (q = 0; q < 5; q++) {
+			const unsigned long *g = g_pair[ph][q];
+			unsigned long *t = pairt[ph] + q * 256;
+
+			for (c = 0; c < 256; c++)
+				t[c] = g[lum[c]];
+		}
 	memcpy(lum_was, lum, 256);
 	slots_made = 1;
 }
@@ -272,7 +304,10 @@ static void sync_print(void);
 
 void DG_DrawFrame(void)
 {
-	static unsigned char was[320 * 200];
+	/* (on a long, as Doom's screen is: memcmp a byte at a time
+	 * otherwise -- a buffer added elsewhere put this on an odd
+	 * address, the frame's compares two and a half times as long) */
+	static unsigned char was[320 * 200] __attribute__((aligned(16)));
 	static unsigned char row_new[200];
 	static int view_stale;		/* (was's view rows not kept up: the view's rows, + 1) */
 	const unsigned char *src = I_VideoBuffer;
@@ -490,6 +525,18 @@ static long long now_sample(void)
 	return (long long)(DG_GetTicksMs() - t0_ms) * RATE / 1000;
 }
 
+/* (a channel's samples at its volume: no multiply a sample) */
+static void chan_vt(struct chan *h)
+{
+	if (h->vt_vol != h->vol) {
+		int k;
+
+		for (k = 0; k < 256; k++)
+			h->vt[k] = (k - 128) * h->vol;
+		h->vt_vol = h->vol;
+	}
+}
+
 /* output samples from..to mixed, written -- mixed at half the rate (Doom's
  * sounds are 11,025 a second: nothing lost), each written twice: half the
  * mixing, a fifth of the 68030 while a fight's sounds come and go */
@@ -520,13 +567,7 @@ static void mix_out(long long from, long long to)
 
 		if (!h->d || !h->step)
 			continue;
-		if (h->vt_vol != h->vol) {	/* (no multiply a sample) */
-			int k;
-
-			for (k = 0; k < 256; k++)
-				h->vt[k] = (k - 128) * h->vol;
-			h->vt_vol = h->vol;
-		}
+		chan_vt(h);
 		/* (its half samples from k0 to k1 of these: where it starts,
 		 * where it's played out) */
 		end = (unsigned)(((unsigned long long)h->len << 16) / h->step);
@@ -551,8 +592,10 @@ static void mix_out(long long from, long long to)
 
 		if (show_fps && told < 5)	/* (a test's) */
 			told++, printf("sound: %d samples written: %d\n", n, w);
+		/* (what it took: the queue's end where this says, a write cut
+		 * short by a full queue not counted as played) */
+		written = from + (w > 0 ? w : 0);
 	}
-	written = from + n;
 }
 
 /* the channels done playing, freed */
@@ -665,7 +708,10 @@ static int snd_start(sfxinfo_t *s, int c, int vol, int sep)
 	ch[c].vol = vol;
 	ch[c].sfx = s;
 	(void)sep;
-	/* what's written ahead dropped, all mixed again from now: heard at once */
+	/* what's written ahead dropped, all mixed again from now: heard at once
+	 * (a sound added into what's queued alone, a stopped one taken out --
+	 * PCM_ADD, tried -- cost as much: a pass over each sound's length for
+	 * the one and the other, in Doom and in the kernel, each start) */
 	ioctl(pcm, _IO('S', 1));
 	written = now + LEAD;
 	snd_update();
