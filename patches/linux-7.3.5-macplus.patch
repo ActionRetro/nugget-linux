@@ -11490,7 +11490,7 @@ index 7762af9f6..6dd34a275 100644
  obj-$(CONFIG_VIRT)		+= virt/
 +obj-$(CONFIG_NEXT)		+= next/
 diff --git a/arch/m68k/Kconfig b/arch/m68k/Kconfig
-index 11835eb59..6bb5c1c6d 100644
+index 11835eb59..21a0cafe2 100644
 --- a/arch/m68k/Kconfig
 +++ b/arch/m68k/Kconfig
 @@ -20,10 +20,10 @@ config M68K
@@ -11508,7 +11508,7 @@ index 11835eb59..6bb5c1c6d 100644
  	select GENERIC_PCI_IOMAP if PCI
  	select HAS_IOPORT if PCI || ISA || ATARI_ROM_ISA
  	select HAVE_ARCH_LIBGCC_H
-@@ -74,6 +74,11 @@ config NO_IOPORT_MAP
+@@ -74,6 +74,15 @@ config NO_IOPORT_MAP
  config HZ
  	int
  	default 1000 if CLEOPATRA
@@ -11517,6 +11517,10 @@ index 11835eb59..6bb5c1c6d 100644
 +	default 25 if MACPLUS || LISA
 +	# NeXT: 300, its screen's 60 blanks a second each fifth tick (nextfb)
 +	default 300 if NEXT
++	# the 68030 Macs (the SE/30): each tick ~8k cycles of the 16 MHz 68030
++	# (timekeeping, PELT, their 64-bit shifts in software) -- 5% of it at
++	# 100; at 50, half. Apps pace by the screen's blanks, not by sleeps
++	default 50 if MAC
  	default 100
  
  config PGTABLE_LEVELS
@@ -14727,10 +14731,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..b0ca0275f
+index 000000000..01d1ab468
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,428 @@
+@@ -0,0 +1,467 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14740,10 +14744,11 @@ index 000000000..b0ca0275f
 + * /proc/macplus_beep.
 + *
 + * The ASC in FIFO mode: 8-bit samples (0x80 silence) at 22,257 a second,
-+ * FIFO A's 1024 (mono: both sides). No interrupt: a timer every 10 ms
-+ * reads its status (reading clears it), and when FIFO A is half empty (or
-+ * empty) puts in another 512 -- some 23 ms, so a late tick's no gap. When
-+ * nothing's left to play, a little silence, then the chip off.
++ * FIFO A's 1024 (mono: both sides). No interrupt: a timer each tick (10
++ * ms asked: 20 at the 68030 Macs' 50 Hz) reads its status (reading clears
++ * it) and tops FIFO A up to 7/8 from what it may hold (fifo_played) -- 40
++ * ms of sound, so a late tick's no gap. When nothing's left to play, a
++ * little silence, then the chip off.
 + *
 + * And /dev/pcm, the SE/30's own: sampled sound, 8-bit unsigned (0x80
 + * silence), mono, at the chip's 22,257 a second, written as it's to be
@@ -14774,7 +14779,6 @@ index 000000000..b0ca0275f
 +#define ASC_CLOCK	0x807		/* 0: 22,257 Hz */
 +
 +#define RATE		22257
-+#define BLOCK		512
 +#define FIRST		1000		/* (at the start: nearly all of it) */
 +#define QLEN		64
 +#define PCM_LEN		32768		/* (a power of 2) */
@@ -14905,11 +14909,21 @@ index 000000000..b0ca0275f
 +
 +			k -= run;
 +			pq_h = (pq_h + run) & (PCM_LEN - 1);
-+			while (run--)
-+				*f = *s++;
++			/* (move.b and dbra: gcc's loop was five instructions a
++			 * sample, the volatile store's compare and two branches) */
++			if (run > 0) {
++				int c = run - 1;
++
++				__asm__ __volatile__("1: moveb %0@+,%2@\n\tdbra %1,1b"
++						     : "+a"(s), "+d"(c) : "a"(f) : "memory");
++			}
 +		}
-+		while (n-- > 0)
-+			*f = 0x80;
++		if (n > 0) {
++			int c = n - 1;
++
++			__asm__ __volatile__("1: moveb #0x80,%1@\n\tdbra %0,1b"
++					     : "+d"(c) : "a"(f) : "memory");
++		}
 +		wake_up_interruptible(&pcm_wait);
 +		return;
 +	}
@@ -14947,14 +14961,43 @@ index 000000000..b0ca0275f
 +	(void)asc[ASC_STATUS];
 +}
 +
-+static int stalled;			/* (ticks the FIFO's asked for nothing) */
++/*
++ * How much FIFO A may hold, at most: what went in, less what the chip has
++ * played since (at a rate a little under its 22,257: never less than it
++ * holds) -- and at most half once it's said it's half empty. Each tick
++ * tops it up to 7/8 full from that. (A tick 20 ms apart at 50 Hz, and
++ * 512 put in only when it said half empty, left 3 ms to spare: a late tick
++ * a gap. And its "empty" bit is "full" too: filled right up, the next tick
++ * took it for empty and put in 1,000 more -- the sound garbled, an echo.)
++ */
++#define FIFO_LEN	1024
++#define RATE_LOW	22000
++static int ub;
++static ktime_t fill_t;
++
++static void fifo_played(void)
++{
++	ktime_t now = ktime_get();
++	s64 us = ktime_us_delta(now, fill_t);
++	int used = us > 100000 ? FIFO_LEN : (int)div_s64(us * RATE_LOW, 1000000);
++
++	fill_t = now;
++	ub = ub > used ? ub - used : 0;
++}
++
++static void fifo_put(int n)
++{
++	fill(n);
++	ub += n;
++}
 +
 +static void chip_on(void)
 +{
 +	chip_set();
 +	quiet = 0;
-+	stalled = 0;
-+	fill(FIRST);
++	ub = 0;
++	fill_t = ktime_get();
++	fifo_put(FIRST);
 +	on = 1;
 +	hrtimer_start(&timer, ms_to_ktime(10), HRTIMER_MODE_REL);
 +}
@@ -14963,23 +15006,23 @@ index 000000000..b0ca0275f
 +{
 +	unsigned long flags;
 +	u8 s;
++	int k;
 +
 +	spin_lock_irqsave(&lock, flags);
 +	s = asc[ASC_STATUS];
-+	if (s & 2) {			/* (empty: a tick missed) */
-+		fill(FIRST);
-+		stalled = 0;
-+	} else if (s & 1) {
-+		fill(BLOCK);
-+		stalled = 0;
-+	} else if (++stalled > 10) {
-+		/* (asked for nothing for 100 ms -- its FIFO drains in some
-+		 * 45: set otherwise meanwhile (the console's beep: the ASC's
-+		 * wavetable), so set again; else /dev/pcm stayed full) */
++	fifo_played();
++	if (asc[ASC_MODE] != 1) {
++		/* (set otherwise meanwhile -- the console's beep, the ASC's
++		 * wavetable: set again, else /dev/pcm stayed full) */
 +		chip_set();
-+		fill(FIRST);
-+		stalled = 0;
-+	}
++		ub = 0;
++	} else if (s & 2)		/* (empty -- or full: which, by what it may hold) */
++		ub = ub < FIFO_LEN / 2 ? 0 : FIFO_LEN;
++	else if ((s & 1) && ub > FIFO_LEN / 2)
++		ub = FIFO_LEN / 2;
++	k = FIFO_LEN - 128 - ub;	/* (not right up: its estimate's a few off) */
++	if (k >= 64)
++		fifo_put(k > FIRST ? FIRST : k);
 +	if (quiet > 3 && !have && qh == qt && !PCM_HAVE) {	/* (played out: off) */
 +		asc[ASC_MODE] = 0;
 +		on = 0;

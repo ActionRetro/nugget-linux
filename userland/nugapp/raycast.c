@@ -965,11 +965,13 @@ static const char *msg;			/* (a line in the status, for a while) */
 static char note[40];			/* (what you picked up: over msg, till note_t) */
 static long note_t;
 
+/* (an effect in place of the one playing, not after it: queued, shots fired
+ * quickly bunched up and played late, one after another) */
 static void sfx(int hz, int hz2, int ms)
 {
-	struct nug_note n = { hz, hz2, ms, 200, NUG_FADE };
+	struct nug_note n[2] = { { 0xffff, 0, 0, 0, 0 }, { hz, hz2, ms, 200, NUG_FADE } };
 
-	nug_notes(&n, 1);
+	nug_notes(n, 2);
 }
 
 /* ---- the levels after the first three: made, each the same every time
