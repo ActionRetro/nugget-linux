@@ -177,15 +177,17 @@ static void grays(void)
  * of the dither's 4 rows -- a long, row 0 its first byte (made again when
  * the palette's grays change). A Doom row is looked up once, each byte's
  * long rotated to give its 1 or 2 screen rows' bytes (dither_rows) -- in
- * Low detail's view, by its pixels' pairs, 6 lookups for 2 bytes, not 10
- * (dither_pairs).
+ * Low detail's view, by its pixels' pairs, 5 lookups for 2 bytes, not 10,
+ * from tables of each row's phase, nothing rotated (dither_pairs).
  */
 static unsigned char slot5[4][5][256];
 static unsigned long slot4[5][256];
 /* (Low detail's: its columns drawn in pairs, so a byte's pixels too -- 2
- * screen bytes from 5 pairs: positions 0+1 and 2+3 of the first, 1+2 and
- * 3+4 of the second, then the pair across them, 2 longs a color) */
-static unsigned long pairt[4 * 256 + 2 * 256];
+ * screen bytes from 5 pairs: positions 0+1 and 2+3 of the first, the pair
+ * across them, 1+2 and 3+4 of the second. For each of the dither's 4 rows,
+ * a row's phase: a long a color, the 2 bytes in that row and in the next --
+ * no rotating, a word stored each) */
+static unsigned long pairt[4][5 * 256];
 static unsigned char lum_was[256];
 static int slots_made;
 
@@ -208,13 +210,27 @@ static void make_slots(void)
 		for (c = 0; c < 256; c++)
 			slot4[k][c] = (unsigned long)slot5[0][k][c] << 24 | slot5[1][k][c] << 16 |
 				      slot5[2][k][c] << 8 | slot5[3][k][c];
-	for (c = 0; c < 256; c++) {
-		pairt[c] = slot4[0][c] | slot4[1][c];
-		pairt[256 + c] = slot4[2][c] | slot4[3][c];
-		pairt[512 + c] = slot4[1][c] | slot4[2][c];
-		pairt[768 + c] = slot4[3][c] | slot4[4][c];
-		pairt[1024 + 2 * c] = slot4[4][c];
-		pairt[1024 + 2 * c + 1] = slot4[0][c];
+	for (ph = 0; ph < 4; ph++) {	/* (the pairs' tables: their places in the
+					 * first byte, then in the second) */
+		static const signed char pk[5][4] = {
+			{ 0, 1, -1, -1 }, { 2, 3, -1, -1 }, { 4, -1, 0, -1 },
+			{ -1, -1, 1, 2 }, { -1, -1, 3, 4 } };
+		int nx = (ph + 1) & 3, q;
+
+		for (q = 0; q < 5; q++)
+			for (c = 0; c < 256; c++) {
+				unsigned b1 = 0, b2 = 0, n1 = 0, n2 = 0;
+
+				for (j = 0; j < 2; j++) {
+					if (pk[q][j] >= 0)
+						b1 |= slot5[ph][pk[q][j]][c],
+						n1 |= slot5[nx][pk[q][j]][c];
+					if (pk[q][2 + j] >= 0)
+						b2 |= slot5[ph][pk[q][2 + j]][c],
+						n2 |= slot5[nx][pk[q][2 + j]][c];
+				}
+				pairt[ph][q * 256 + c] = (unsigned long)b1 << 24 | b2 << 16 | n1 << 8 | n2;
+			}
 	}
 	memcpy(lum_was, lum, 256);
 	slots_made = 1;
@@ -222,7 +238,7 @@ static void make_slots(void)
 
 void dither_rows(const unsigned char *src, unsigned char *dst, int rot, int two,
 		 const unsigned long *slots, int bytes);
-void dither_pairs(const unsigned char *src, unsigned char *dst, int rot, int two,
+void dither_pairs(const unsigned char *src, unsigned char *dst, int two,
 		  const unsigned long *pt, int bytes);
 
 /* the rows the menus and messages drew on this frame (V_DrawPatch's, through
@@ -300,8 +316,8 @@ void DG_DrawFrame(void)
 			int o = yfirst[y];
 
 			if (pairs && y >= v0 && y < v1 && !overlay[y])
-				dither_pairs(src + y * 320, p + o * (SW / 8), 8 * ((o & 3) + 1), ytwo[y],
-					     pairt, SW / 8);
+				dither_pairs(src + y * 320, p + o * (SW / 8), ytwo[y],
+					     pairt[o & 3], SW / 8);
 			else
 				dither_rows(src + y * 320, p + o * (SW / 8), 8 * ((o & 3) + 1), ytwo[y],
 					    slot4[0], SW / 8);
