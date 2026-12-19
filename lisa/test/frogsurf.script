@@ -6,7 +6,7 @@ wait 8000
 move 75 85
 dbl
 wait 10000
-move 148 103
+move 165 88
 dbl
 wait 90000
 move 500 363

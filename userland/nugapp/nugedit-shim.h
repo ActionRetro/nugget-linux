@@ -393,7 +393,7 @@ static struct win *modal_w(void)
 /* ---- menus, in the window: below their title, tracked while held ---- */
 
 #define MAXI	16
-static struct mitem { char label[24]; int id, en; char key; } mitems[MAXI];
+static struct mitem { char label[24]; int id, en; char key, check; } mitems[MAXI];
 static int menu_n;
 static struct { struct win *w; int t, x, y, mw, mh, hot, sticky; } om = { NULL };
 #define MI_H	16
@@ -406,6 +406,7 @@ static void add_mitem(const char *label, int action, int id, int en)
 	mitems[menu_n].id = id;
 	mitems[menu_n].en = en && label[0];
 	mitems[menu_n].key = 0;
+	mitems[menu_n].check = 0;
 	menu_n++;
 }
 
@@ -423,6 +424,11 @@ static void menu_draw_item(int i)
 		fill(om.x + 1, y + MI_H / 2, om.x + om.mw - 1, y + MI_H / 2 + 1, DIM);
 	else {
 		text(om.x + 12, y + (MI_H - font_h) / 2, m->label, inv ? WHITE : BLACK);
+		if (m->check) {	/* a check mark (the desktop's) */
+			static const u16 tick[7] = { 0x0200, 0x0600, 0x0c00, 0x9800, 0xf000, 0x6000, 0x2000 };
+
+			blit(om.x + 3, y + (MI_H - 7) / 2, 7, 7, tick, inv ? P_CLR : P_SET);
+		}
 		if (m->key) {	/* its Command key: "Cmd-X" (the Lisa's Apple key) */
 			char k[8] = "Cmd-X";
 

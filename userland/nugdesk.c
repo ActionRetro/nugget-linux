@@ -12683,6 +12683,33 @@ static void floppysaver(void)
  * the ones that differ from what's shown are drawn again; a scroll moves
  * the rows that stay.
  */
+/* rounded buttons (NugEdit's alerts and file dialog, Force Quit) */
+static void rrect(int x, int y, int w, int h)
+{
+	fill(x + 2, y, x + w - 2, y + 1, BLACK);
+	fill(x + 2, y + h - 1, x + w - 2, y + h, BLACK);
+	fill(x, y + 2, x + 1, y + h - 2, BLACK);
+	fill(x + w - 1, y + 2, x + w, y + h - 2, BLACK);
+	fill(x + 1, y + 1, x + 2, y + 2, BLACK);
+	fill(x + w - 2, y + 1, x + w - 1, y + 2, BLACK);
+	fill(x + 1, y + h - 2, x + 2, y + h - 1, BLACK);
+	fill(x + w - 2, y + h - 2, x + w - 1, y + h - 1, BLACK);
+}
+
+/* a button: rounded, the default ringed; down: inverted; grayed (en 0) */
+static void rbutton(int x, int y, int w, int h, const char *t, int def, int down, int en)
+{
+	fill(x + 1, y + 1, x + w - 1, y + h - 1, down ? BLACK : WHITE);
+	rrect(x, y, w, h);
+	if (def) {
+		rrect(x - 3, y - 3, w + 6, h + 6);
+		rrect(x - 4, y - 4, w + 8, h + 8);
+	}
+	text(x + (w - str_w(t)) / 2, y + (h - font_h) / 2, t, down ? WHITE : BLACK);
+	if (!en)
+		fill(x + 1, y + 1, x + w - 1, y + h - 1, DIM);
+}
+
 #ifdef EDITOR
 #define NE_MAXR	27		/* rows and columns at most (the screen's) */
 #define NE_MAXC	86
@@ -13908,32 +13935,6 @@ struct nalert {
 	struct { int x, y, w; const char *t; } b[3];
 	void (*k)(int choice, int ctx);
 };
-
-static void rrect(int x, int y, int w, int h)
-{
-	fill(x + 2, y, x + w - 2, y + 1, BLACK);
-	fill(x + 2, y + h - 1, x + w - 2, y + h, BLACK);
-	fill(x, y + 2, x + 1, y + h - 2, BLACK);
-	fill(x + w - 1, y + 2, x + w, y + h - 2, BLACK);
-	fill(x + 1, y + 1, x + 2, y + 2, BLACK);
-	fill(x + w - 2, y + 1, x + w - 1, y + 2, BLACK);
-	fill(x + 1, y + h - 2, x + 2, y + h - 1, BLACK);
-	fill(x + w - 2, y + h - 2, x + w - 1, y + h - 1, BLACK);
-}
-
-/* a button: rounded, the default ringed; down: inverted; grayed (en 0) */
-static void rbutton(int x, int y, int w, int h, const char *t, int def, int down, int en)
-{
-	fill(x + 1, y + 1, x + w - 1, y + h - 1, down ? BLACK : WHITE);
-	rrect(x, y, w, h);
-	if (def) {
-		rrect(x - 3, y - 3, w + 6, h + 6);
-		rrect(x - 4, y - 4, w + 8, h + 8);
-	}
-	text(x + (w - str_w(t)) / 2, y + (h - font_h) / 2, t, down ? WHITE : BLACK);
-	if (!en)
-		fill(x + 1, y + 1, x + w - 1, y + h - 1, DIM);
-}
 
 static void na_draw(struct win *w, struct rect r)
 {
@@ -21167,7 +21168,7 @@ again:
 				arg[0] = 0;
 				if (t) {
 					*t = 0;
-					snprintf(arg, sizeof(arg), "%s", t + 1);
+					SET(arg, t + 1);
 				}
 				if (is_app_file(name)) {
 					app_arg = arg[0] ? arg : NULL;
@@ -21671,7 +21672,8 @@ static pid_t term_front(struct term *t, char *name, int size)
 
 	if (pg <= 0)
 		return 0;
-	snprintf(p, sizeof(p), "/proc/%d/comm", (int)pg);
+	*put_num(put_str(p, "/proc/"), pg, 0) = 0;
+	ADD(p, "/comm");
 	if ((fd = open(p, O_RDONLY)) < 0)
 		return 0;
 	n = read(fd, b, sizeof(b) - 1);
@@ -21684,7 +21686,8 @@ static pid_t term_front(struct term *t, char *name, int size)
 	if (!strcmp(b, "sh") || !strcmp(b, "ash") || !strcmp(b, "bash") || !strcmp(b, "dash") ||
 	    !strcmp(b, "login") || !strcmp(b, "busybox"))
 		return 0;
-	snprintf(name, size, "%s", b);
+	name[0] = 0;
+	cat(name, size, b, (char *)0);
 	return pg;
 }
 
@@ -21698,7 +21701,7 @@ static int fq_read(struct fq_ent *e)
 		if (appcs[i].pid > 0 && !appcs[i].forced) {
 			e[n].pid = appcs[i].pid;
 			e[n].term = 0;
-			snprintf(e[n].name, sizeof(e[n].name), "%s", appcs[i].name);
+			SET(e[n].name, appcs[i].name);
 			n++;
 		}
 	for (i = 0; i < nwins && n < FQ_MAX; i++)
@@ -21710,8 +21713,8 @@ static int fq_read(struct fq_ent *e)
 				e[n].pid = pg;
 				e[n].term = 1;
 				/* (a launcher's window has its name: "htop (in htop)" not said) */
-				snprintf(e[n].name, sizeof(e[n].name), "%s (in %s)", nm,
-					 strncasecmp(nm, wins[i]->title, strlen(nm)) ? wins[i]->title : "NugTerm");
+				SET(e[n].name, nm, " (in ",
+				    strncasecmp(nm, wins[i]->title, strlen(nm)) ? wins[i]->title : "NugTerm", ")");
 				n++;
 			}
 		}

@@ -2622,3 +2622,21 @@ SLIP (slip/ gateway in Docker on 5555, a relay joining the two ports).
   attach Ethernet, then reset the machine: the probe is at boot only). Its
   NAT gateway is 10.0.0.1 on 10.0.0.0/8, no DNS: `eth-up 10.0.0.2 10.0.0.1
   1.1.1.1 255.0.0.0`; example.com fetched with wget.
+
+### Back from the SE/30's two weeks (2026-12-18)
+
+The shared desktop no longer built for the Plus or the Lisa (Force Quit's
+buttons, rbutton, were in NugEdit's EDITOR part; the Lisa's NugEdit shim had
+no check marks). Built, the Lisa's ProFile window wouldn't open: nugdesk's
+two allocations failed and swap killed pfs. Bisected (userland at each
+commit, test/frogsurf.sh, a kill or failed allocation in the kernel's
+messages): no one commit -- the romfs grew 518 -> 530 KB over the SE/30's
+work, and nugdesk runs in place from it, so every KB was RAM. 12 KB of it was
+uClibc's stdio, brought in by five snprintf()s (Force Quit's list, the
+terminal launchers): vfprintf with its floats and strerror's table. Now
+cat()/put_num(): the romfs 512 KB, the ProFile and Applications open as on
+Dec 13. **Never stdio in nugdesk.c** (check: `nm` on build/nugdesk.gdb for
+vfprintf). FrogSurf from the ProFile still sits at "Opening FrogSurf..."
+with those windows open, as it did with Dec 13's desktop (the RAM disk copy's
+run of memory, above). test/frogsurf.script double-clicks FrogSurf's icon
+where it is now.
