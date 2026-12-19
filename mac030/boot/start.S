@@ -66,6 +66,7 @@ go_linux:
 	movec	%d0,%cacr
 	moveq	#0,%d0
 	movec	%d0,%cacr
+gl_copy:
 	movea.l	#KERNEL_ADDR,%a1
 	movea.l	(%a2),%a0		| the first part
 	move.l	4(%a2),%d1
@@ -95,6 +96,27 @@ go_linux:
 	bne.s	7b
 	movea.l	28(%a2),%a3
 	jmp	(%a3)
+
+| the same on a 68040: its dirty lines pushed out (its data cache copies
+| back), the caches off and emptied, then the MMU (TC) and its four
+| transparent windows off, the ATC flushed -- then the copy as above.
+	.globl	go_linux40
+go_linux40:
+	move.w	#0x2700,%sr
+	movea.l	4(%sp),%a2
+	.chip	68040
+	cpusha	%bc
+	moveq	#0,%d0
+	movec	%d0,%cacr
+	cinva	%bc
+	movec	%d0,%tc
+	movec	%d0,%itt0
+	movec	%d0,%itt1
+	movec	%d0,%dtt0
+	movec	%d0,%dtt1
+	pflusha
+	.chip	68030
+	bra	gl_copy
 
 	.even
 zero_l:	.long	0

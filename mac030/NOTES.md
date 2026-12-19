@@ -221,3 +221,14 @@ Testing in Snow:
   command's data moves with interrupts off, all of it.
 - `/hd/nugui-trace` also logs the desktop's leases given and taken back,
   and what took one back.
+
+## The 68040: the Color Classic's LC 575 board (2026-12-18)
+
+The user's Color Classic "Mystic": an LC/Performa 575 board (Gestalt 92, MAC_MODEL_P575), a full 68040 at 43 MHz, 36 MB, a VGA mod; a 601 PowerPC card too (later). One image for both: the kernel is built for the 68030 and the 68040 (mac030_defconfig: CONFIG_M68040, CONFIG_SCSI_MAC_ESP for its 53C96), 3,276 KB.
+
+- **Stage 2** checks CPUFlag (0x12F) before any `pmove`, an F-line trap on the 040. On a 68040: the MMU read with `movec` (TC, DTT0), addresses found with `ptestr` and MMUSR (T: a transparent window's, R: resident), physical reads and writes through DTT0 (cache inhibited); the data cache pushed (`cpusha`) before the ROM's tables are read; the bootinfo says 68040 CPU, FPU (Gestalt 'fpu ' 3) and MMU; `go_linux40` pushes the caches, turns them off, then TC, ITT0/1 and DTT0/1 off, `pflusha`.
+- **The boot blocks** push the 040's caches before jumping to stage 2 (just read, copyback).
+- **DAFB's blank interrupt** (the MEMCjr Macs: LC/Performa 475, 575, Quadra 605 -- Gestalt 89, 90, 92, 94, 95) is on slot F's line (VIA2 port A bit 6), held till it's cleared at the chip (Swatch: base 0xF9800000 + 0x100; +0x104 enables, +0x114 clears). The ROM leaves it on; Linux has no driver for it, and its slot dispatch looped there for good. Stage 2 turns it off and clears it.
+- **The screen** is DAFB's 640 x 480 at 8 bits, 1,024 bytes a row (MAME). NugDesk draws as the SE/30's 512 x 342 at 1 bit, so it exits on any other screen with a message, leaving the shell. To do: a 1-bit mode from the ROM's driver, and NugDesk sized at its start.
+- **MAME `maclc575`:** `-ramsize 32M` (36M isn't one of its sizes: it gives 4 MB without a word, and the boot blocks stop at MIN_MEMTOP). Its turboscsi register takes no byte reads (a fatal error): `mac_esp.nopdma=1`, on the NOFPU build's command line. Its 68040 MMU refaults a user program's instruction fetch for ever (init at 0x80000314, an access error, fmt 7, the page mapped and the ATC entry flushed each time): MAME's. The same kernel and disk boot to the shell in QEMU's `q800` (`qemu-system-m68k -M q800 -m 32M -kernel vmlinux -append "console=ttyS0 root=/dev/sda4 rootwait rw" -drive file=HD.hda,format=raw`), CPU, MMU and FPU 68040.
+- **VERBOSE=1 make-mac030.sh:** the kernel's messages (no `quiet loglevel=1`). MAME's serial: `-modem null_modem -bitb FILE`.

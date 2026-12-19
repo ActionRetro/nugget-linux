@@ -11818,11 +11818,12 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..e07512186
+index 000000000..2281e8a52
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,100 @@
-+# Nugget Linux for the 68030 Macs (the SE/30, the Macintosh TV): mac030/
+@@ -0,0 +1,103 @@
++# Nugget Linux for the 68030 and 68040 Macs (the SE/30, the Macintosh TV, the
++# Color Classic's LC 575 board): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
 +CONFIG_SYSVIPC=y
 +# CONFIG_BLK_DEV_INITRD is not set
@@ -11831,7 +11832,7 @@ index 000000000..e07512186
 +CONFIG_MAC=y
 +CONFIG_M68030=y
 +# CONFIG_M68020 is not set
-+# CONFIG_M68040 is not set
++CONFIG_M68040=y
 +# CONFIG_M68060 is not set
 +CONFIG_M68KFPU_EMU=y
 +# CONFIG_M68KFPU_EMU_ONLY is not set
@@ -11892,6 +11893,8 @@ index 000000000..e07512186
 +CONFIG_SCSI=y
 +CONFIG_BLK_DEV_SD=y
 +CONFIG_MAC_SCSI=y
++# the 68040 Macs' 53C96 (the LC/Performa 575's, the Quadras')
++CONFIG_SCSI_MAC_ESP=y
 +CONFIG_PARTITION_ADVANCED=y
 +CONFIG_MAC_PARTITION=y
 +# CONFIG_MSDOS_PARTITION is not set
@@ -16595,6 +16598,31 @@ index d402d4bff..1c0c66a98 100644
  	unsigned long io_port;			/* Device IO port */
  	unsigned long base;			/* Device base address */
  	struct list_head unissued;		/* Waiting to be issued */
+diff --git a/drivers/scsi/mac_esp.c b/drivers/scsi/mac_esp.c
+index a0ceaa242..a1268e102 100644
+--- a/drivers/scsi/mac_esp.c
++++ b/drivers/scsi/mac_esp.c
+@@ -194,6 +194,10 @@ static inline int mac_esp_wait_for_dreq(struct esp *esp)
+ 	     : "+a" (addr), "+r" (count32), "+r" (count2) \
+ 	     : "g" (count1), "a" (mep->pdma_io))
+ 
++/* mac_esp.nopdma=1: PIO, not pseudo-DMA (an emulator's test: Nugget Linux) */
++static bool nopdma;
++module_param(nopdma, bool, 0444);
++
+ static void mac_esp_send_pdma_cmd(struct esp *esp, u32 addr, u32 esp_count,
+ 				  u32 dma_count, int write, u8 cmd)
+ {
+@@ -355,6 +359,9 @@ static int esp_mac_probe(struct platform_device *dev)
+ 		mep->pdma_regs = NULL;
+ 		break;
+ 	}
++	if (nopdma)		/* (MAME's LC 575: its byte reads of the PDMA
++				 * register a fatal error in the emulator) */
++		mep->pdma_io = NULL;
+ 	esp->fifo_reg = esp->regs + ESP_FDATA * 16;
+ 
+ 	esp->ops = &mac_esp_ops;
 diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
 index a86bd839d..34ec02873 100644
 --- a/drivers/scsi/mac_scsi.c

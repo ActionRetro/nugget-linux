@@ -22,6 +22,7 @@ typedef unsigned int u32;
 
 extern u8 s2_hdr[];
 void go_linux(const u32 *g);
+void go_linux40(const u32 *g);
 
 static u32 hdr32(int off) { return *(u32 *)(s2_hdr + off); }
 static u16 hdr16(int off) { return *(u16 *)(s2_hdr + off); }
@@ -323,6 +324,39 @@ static u32 read_tc(void)
 static u32 tc, crp[2], tt[2];
 
 /*
+ * A 68040 (CPUFlag 4: the LC/Performa 575's, a Quadra's): its MMU's own
+ * registers (movec; pmove is an F-line trap there), its PTESTR doing the
+ * walk (MMUSR: the page's physical address, R resident, T a transparent
+ * window's), DTT0 the window for a physical read. Its data cache copies
+ * back: pushed (cpusha) before the ROM's tables are read past it.
+ */
+static int c040;
+static u32 tc40, dtt40;
+
+static u32 ptest40(u32 la)
+{
+	u32 sr;
+
+	__asm__ volatile(".chip 68040\n\tmoveq #5,%%d1\n\tmovec %%d1,%%dfc\n\tptestr (%1)\n\t"
+			 "movec %%mmusr,%0\n\t.chip 68030" : "=d"(sr) : "a"(la) : "d1");
+	return sr;
+}
+
+static u32 phys_of40(u32 la)
+{
+	u32 sr, page = tc40 & 0x4000 ? 0x1FFF : 0xFFF;	/* (P: 8 KB pages) */
+
+	if (!(tc40 & 0x8000))
+		return la;
+	sr = ptest40(la);
+	if (sr & 2)			/* (T: a transparent window's, as is) */
+		return la;
+	if (!(sr & 1))			/* (R: not resident) */
+		return 0xFFFFFFFF;
+	return (sr & ~page) | (la & page);
+}
+
+/*
  * A long at physical pa, through a transparent translation window (TT0,
  * its 16 MB, all function codes, cache inhibited) for the one read: the
  * ROM's tables are physical addresses, and with BMOW's ROM and 128 MB
@@ -333,6 +367,14 @@ static u32 phys_read(u32 pa)
 {
 	u32 v, win = (pa & 0xFF000000) | 0x8507, old = tt[0];
 
+	if (c040) {	/* (DTT0: E, any FC, cache inhibited, serialized) */
+		win = (pa & 0xFF000000) | 0xC040;
+		__asm__ volatile(".chip 68040\n\tmovec %2,%%dtt0\n\tmove.l (%1),%0\n\t"
+				 "movec %3,%%dtt0\n\t.chip 68030"
+				 : "=&d"(v) : "a"(pa), "d"(win), "d"(dtt40) : "memory");
+		return v;
+	}
+
 	__asm__ volatile("pmove %2,%%tt0\n\tmove.l (%1),%0\n\tpmove %3,%%tt0"
 			 : "=&d"(v) : "a"(pa), "m"(win), "m"(old) : "memory");
 	return v;
@@ -341,6 +383,14 @@ static u32 phys_read(u32 pa)
 static void phys_write(u32 pa, u32 v)
 {
 	u32 win = (pa & 0xFF000000) | 0x8507, old = tt[0];
+
+	if (c040) {
+		win = (pa & 0xFF000000) | 0xC040;
+		__asm__ volatile(".chip 68040\n\tmovec %2,%%dtt0\n\tmove.l %0,(%1)\n\t"
+				 "movec %3,%%dtt0\n\t.chip 68030"
+				 : : "d"(v), "a"(pa), "d"(win), "d"(dtt40) : "memory");
+		return;
+	}
 
 	__asm__ volatile("pmove %2,%%tt0\n\tmove.l %0,(%1)\n\tpmove %3,%%tt0"
 			 : : "d"(v), "a"(pa), "m"(win), "m"(old) : "memory");
@@ -391,6 +441,8 @@ static u32 phys_of(u32 la)
 	u32 rest, table, d, a, mask;
 	int is, left, lvl, ti, dt, i;
 
+	if (c040)
+		return phys_of40(la);
 	if (!(tc & 0x80000000))
 		return la;
 	for (i = 0; i < 2; i++)		/* (E, and the top byte under its mask) */
@@ -478,10 +530,14 @@ void main(void)
 	 * and loglevel=1: no message but an emergency on the screen -- the
 	 * first word there ends the loading screen, the console seen till the
 	 * desktop's up. dmesg has them all) */
-	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1 quiet loglevel=1";
+	const char *cl = "console=ttyS0,9600 console=tty0 root=/dev/sda4 rootwait rw scsi_mod.max_luns=1"
+#ifndef VERBOSE		/* (VERBOSE=1 make-mac030.sh: the messages shown) */
+		" quiet loglevel=1"
+#endif
+		;
 #ifdef NOFPU	/* (MAME's test build: its 5380's pseudo-DMA crashed mac_scsi --
 		 * a jump to 0 in macscsi_pread; the real SE/30's is fine) */
-	const char *cl0 = " mac_scsi.setup_use_pdma=0";
+	const char *cl0 = " mac_scsi.setup_use_pdma=0 mac_esp.nopdma=1";	/* (and the LC 575's ESP: MAME's PDMA register takes no byte reads) */
 #else
 	const char *cl0 = "";
 #endif
@@ -490,11 +546,17 @@ void main(void)
 						 * strip under the SE/30's 21 rows) */
 
 	screen_find();
-	tc = read_tc();
-	__asm__ volatile("pmove %%crp,%0" : "=m"(crp));
-	__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
-	__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
+	c040 = LM8(0x12F) >= 4;			/* CPUFlag: 4 the 68040 */
 	ints_off();
+	if (c040)
+		__asm__ volatile(".chip 68040\n\tcpusha %%dc\n\tmovec %%tc,%0\n\t"
+				 "movec %%dtt0,%1\n\t.chip 68030" : "=d"(tc40), "=d"(dtt40));
+	else {
+		tc = read_tc();
+		__asm__ volatile("pmove %%crp,%0" : "=m"(crp));
+		__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
+		__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
+	}
 	{		/* (the screen white: the ROM's gray and its happy Mac gone) */
 		int y, x, nb = scr_w * scr_depth / 8;
 		u8 k = scr_depth <= 8 ? 0x00 : 0xFF;
@@ -510,7 +572,9 @@ void main(void)
 		mach = gestalt(0x6D616368, &err);	/* 'mach' */
 		proc = gestalt(0x70726F63, &e2);	/* 'proc' */
 		fpu = gestalt(0x66707520, &e3);		/* 'fpu ': 1 68881, 2 68882 */
-		if (e3 || fpu > 2)
+		if (c040)		/* (3: the 68040's own -- FPU_68040) */
+			fpu = !e3 && fpu == 3 ? 4 : 0;
+		else if (e3 || fpu > 2)
 			fpu = 0;
 	} else {		/* (BoxFlag + 6: the old ones' Gestalt; CPUFlag + 1) */
 		mach = LM8(0xCB1) + 6;
@@ -583,9 +647,9 @@ void main(void)
 
 	/* the bootinfo */
 	bi_u32(1, 3);				/* BI_MACHTYPE: MACH_MAC */
-	bi_u32(2, 2);				/* BI_CPUTYPE: CPU_68030 */
+	bi_u32(2, c040 ? 4 : 2);		/* BI_CPUTYPE: CPU_68030 2, CPU_68040 4 */
 	bi_u32(3, fpu);				/* BI_FPUTYPE: FPU_68881 1, 68882 2 */
-	bi_u32(4, 2);				/* BI_MMUTYPE: MMU_68030 */
+	bi_u32(4, c040 ? 4 : 2);		/* BI_MMUTYPE: MMU_68030 2, MMU_68040 4 */
 	/* the memory as it is with the MMU off: each run of pages that are
 	 * physically one after another, from logical 0 to MemTop (the 030
 	 * Macs' banks: one run each) */
@@ -595,7 +659,7 @@ void main(void)
 
 		/* (24-bit mode, IS 8: the logical space 16 MB, then round again --
 		 * MemTop 32 MB in MAME made the same 8 MB twice) */
-		if ((tc & 0x80000000) && ((tc >> 16) & 15) && top > (1u << (32 - ((tc >> 16) & 15))))
+		if (!c040 && (tc & 0x80000000) && ((tc >> 16) & 15) && top > (1u << (32 - ((tc >> 16) & 15))))
 			top = 1u << (32 - ((tc >> 16) & 15));
 		for (la = 0; la <= top && n < 8; la += 0x8000) {
 			pa = la < top ? phys_of(la) : 0xFFFFFFFF;
@@ -623,7 +687,7 @@ void main(void)
 		 * it, a megabyte at a time, up to MemTop: each found by a
 		 * pattern written and read back that isn't seen at the bottom
 		 * too, then put back) */
-		if (n == 1 && seen[0][0] == 0 && memtop > seen[0][1]) {
+		if (!c040 && n == 1 && seen[0][0] == 0 && memtop > seen[0][1]) {
 			u32 got_ = ram_run(0, memtop);	/* (from 0: the tags check
 							 * the mapped part too) */
 
@@ -709,6 +773,18 @@ void main(void)
 		    !identity(s2_base, (u32)_end))
 			halt("the ROM's MMU moves where the kernel goes.");
 	}
-	go_linux(g);
+	/* (the MEMCjr Macs -- the LC/Performa 475 and 575, the Quadra 605:
+	 * their DAFB's blank interrupt, the ROM's, off and cleared: on slot
+	 * F's line, held till it's cleared at the chip, with no driver of
+	 * Linux's for it -- its slot dispatch looped there for good. macfb
+	 * takes it on.) */
+	if (c040 && (mach == 89 || mach == 90 || mach == 92 || mach == 94 || mach == 95)) {
+		phys_write(0xF9800104, 0);	/* (Swatch: interrupts enabled, none) */
+		phys_write(0xF9800114, 0);	/* (the blank's cleared) */
+	}
+	if (c040)
+		go_linux40(g);
+	else
+		go_linux(g);
 	}
 }

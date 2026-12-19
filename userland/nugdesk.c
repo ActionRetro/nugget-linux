@@ -23942,6 +23942,26 @@ int main(int argc, char **argv)
 		say("nugdesk: can't map the screen\n");
 		return 1;
 	}
+#ifdef SE30
+	{	/* (drawn as the SE/30's screen: another -- the LC 575's 640 x 480
+		 * at 8 bits -- would be garbled; a shell instead, for now) */
+		struct fb_var_screeninfo var;
+
+		if (!ioctl(fbfd, FBIOGET_VSCREENINFO, &var) &&
+		    (var.xres != SW || var.yres != SH || var.bits_per_pixel != 1)) {
+			char m[120] = "nugdesk: this screen is ";
+
+			*put_num(m + strlen(m), var.xres, 0) = 0;
+			ADD(m, " x ");
+			*put_num(m + strlen(m), var.yres, 0) = 0;
+			ADD(m, " at ");
+			*put_num(m + strlen(m), var.bits_per_pixel, 0) = 0;
+			ADD(m, " bits; the desktop needs 512 x 342 at 1 bit (for now)\n");
+			say(m);
+			return 1;
+		}
+	}
+#endif
 #ifdef NEXT
 	{
 		struct fb_var_screeninfo var;

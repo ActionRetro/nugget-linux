@@ -1,5 +1,6 @@
 #!/bin/bash
-# (NOFPU=1: stage 2 tells Linux there's no FPU, whatever the Mac has --
+# (VERBOSE=1: the kernel's messages on the screen and serial, not quiet;
+# NOFPU=1: stage 2 tells Linux there's no FPU, whatever the Mac has --
 # for MAME's SE/30, whose 68882 breaks Linux's FPU state)
 # (LOCALPKGS=1: a test image -- pkg/build/repo's packages in Nugget HD's Packages)
 # make-mac030.sh: Nugget Linux for the 68030 Macs (the SE/30, the Macintosh
@@ -20,7 +21,7 @@ mkdir -p out
 # (the C library: Debian's, from the snapshot nugpkg's packages come from --
 # pkg/make-pkgs.py, fetched once into pkg/build/cache)
 python3 "$M/../pkg/make-pkgs.py" --base "$M/out/base-glibc.tar"
-docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e LOCALPKGS=${LOCALPKGS:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
+docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOCALPKGS=${LOCALPKGS:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
   -v "$M/../dillo/build":/dillo:ro \
   -v "$M/../mail/build":/mail:ro \
@@ -226,13 +227,13 @@ PY
   cp /floppy/icon.h icon.h	# (the penguin: the Plus'"'"'s loader'"'"'s)
   ${C}gcc -m68030 -c -o /tmp/bb.o bb.S
   ${C}ld -Ttext=0 --oformat binary -o /mac030/out/bb.bin /tmp/bb.o
-  ${C}gcc -m68030 -msoft-float -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static ${NOFPU:+-DNOFPU} \
+  ${C}gcc -m68030 -msoft-float -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static ${NOFPU:+-DNOFPU} ${VERBOSE:+-DVERBOSE} \
     -mpcrel -fno-reorder-functions -fno-asynchronous-unwind-tables -Wl,-N -Wl,--build-id=none -Wl,-Ttext=0 \
     -Wl,-e,_start -o /tmp/stage2.elf start.S stage2.c -lgcc
   ${C}objcopy -O binary -R ".note*" -R .comment /tmp/stage2.elf /mac030/out/stage2.bin
   # (position independent -- bb.S puts it under the ROM'"'"'s stack: linked
   # elsewhere too, the same bytes, or it isn'"'"'t)
-  ${C}gcc -m68030 -msoft-float -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static ${NOFPU:+-DNOFPU} \
+  ${C}gcc -m68030 -msoft-float -Os -ffreestanding -fno-builtin -nostdlib -nostartfiles -static ${NOFPU:+-DNOFPU} ${VERBOSE:+-DVERBOSE} \
     -mpcrel -fno-reorder-functions -fno-asynchronous-unwind-tables -Wl,-N -Wl,--build-id=none -Wl,-Ttext=0x123400 \
     -Wl,-e,_start -o /tmp/stage2b.elf start.S stage2.c -lgcc
   ${C}objcopy -O binary -R ".note*" -R .comment /tmp/stage2b.elf /tmp/stage2b.bin
