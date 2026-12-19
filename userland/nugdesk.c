@@ -132,6 +132,19 @@ typedef unsigned short GR_BITMAP;
 #define STRIDE	140
 #define MACHINE	"NeXT"
 static int nx_color;		/* (the Color's screen: else 4 grays) */
+#elif defined(SE30)
+/*
+ * The 68030 and 68040 Macs: the screen's size as it is (the SE/30's 512 x
+ * 342, the LC 575's 640 x 480 -- its rows 1,024 bytes apart, DAFB's), from
+ * the framebuffer at the start (screen_size); 1 bit a pixel, as everywhere.
+ */
+static int scr_sw = 512, scr_sh = 342, scr_stride = 64;
+#define SW	scr_sw
+#define SH	scr_sh
+#define STRIDE	scr_stride
+#define SW_MAX	1024		/* (what it's ready for, at most) */
+#define SH_MAX	768
+#define MACHINE	"Macintosh"
 #else
 #define SW	512
 #define SH	342
@@ -286,7 +299,7 @@ static pixb *fb;
 static pixb *scr_fb;			/* (the screen's: fb may be a window's picture) */
 /* what's drawn on: the screen, or an app's window's picture (fb pointed
  * at it; apps of their own) */
-static int stride = STRIDE, surf_w = SW;
+static int stride, surf_w;		/* (STRIDE, SW at the start: main) */
 
 /* (no stdio: uClibc's printf and time zones are a good part of a program
  * here, and every KB of the root is RAM) */
@@ -547,7 +560,7 @@ struct rect {
 	int x0, y0, x1, y1;		/* x1, y1 past the edge */
 };
 
-static struct rect clip = { 0, 0, SW, SH };
+static struct rect clip;		/* (the screen's at the start: main) */
 
 enum { WHITE, BLACK, GRAY, INVERT, DIM, DESK, PAT };	/* DIM: half the pixels white;
 						 * DESK the desktop's pattern; PAT fill_pat's */
@@ -590,8 +603,20 @@ static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
  * menu bar its top rows. NULL: the pattern.
  */
 #define WALLPICS 1
-#define PIC_BYTES	(STRIDE * SH)
+/* (a picture as kept, read and made by mkwallpapers.py: the Plus's screen,
+ * 512 x 342 -- on a bigger one, the desktop's a copy of it the screen's
+ * size, the picture in the middle, the pattern around it: DESK_*) */
+#ifdef SE30
+#define PIC_STRIDE	64
+#define PIC_H		342
+#else
+#define PIC_STRIDE	STRIDE
+#define PIC_H		SH
+#endif
+#define PIC_BYTES	(PIC_STRIDE * PIC_H)
 #define PIC_NAME(p)	((char *)(p) + PIC_BYTES)	/* (its name after it: 32 bytes) */
+#define DESK_BYTES	((long)STRIDE * SH)
+#define DESK_NAME(p)	((char *)(p) + DESK_BYTES)
 #define TH_W	170		/* the Wallpaper window's preview: a third its size */
 #define TH_H	114
 #define TH_WW	11		/* (its rows' words) */
@@ -605,7 +630,7 @@ static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 #define TH_BYTES	(4 + TH_H * TH_WW * 2)
 #define RAW_AT(size)	((size) - TH_BYTES - 4 - PIC_BYTES)
 static u8 *desk_pic;
-#define desk_pic_name	(desk_pic ? PIC_NAME(desk_pic) : "")
+#define desk_pic_name	(desk_pic ? DESK_NAME(desk_pic) : "")
 
 /*
  * The pictures' words, in one string, each after the last's NUL: a string's
@@ -1777,7 +1802,7 @@ static const struct pshape {
 };
 static const struct pshape *pshape = &pshapes[0];
 
-static int mx = SW / 2, my = SH / 2;
+static int mx, my;			/* (the screen's middle at the start: main) */
 
 #ifdef MACPLUS
 /*
@@ -1945,7 +1970,7 @@ static void ptr_hide_r0(struct rect r)
 	if (!ptr_on || r_empty(r_and(r, R(under_x, under_y, under_x + 24, under_y + 16))))
 		return;
 	for (row = 0; row < 16 && under_y + row < SH; row++)
-		for (b = 0; b < 3 && (under_x >> 3) + b < STRIDE; b++)
+		for (b = 0; b < 3 && (under_x >> 3) + b < SW / 8; b++)	/* (the bytes seen: DAFB's rows are longer) */
 			if (under_y + row >= 0 && (under_x >> 3) + b >= 0) {
 				u8 *p = &PFB[(under_y + row) * STRIDE + (under_x >> 3) + b], m = under_m[row][b];
 
@@ -2038,7 +2063,7 @@ static void ptr_show(void)
 				for (b = 0; b < 3; b++) {
 					int bx = (ox >> 3) + b;
 
-					if (bx >= 0 && bx < STRIDE && under_m[r][b]) {
+					if (bx >= 0 && bx < SW / 8 && under_m[r][b]) {
 						u8 *p = PFB + row * STRIDE + bx;
 
 						*p = (*p & ~under_m[r][b]) | (under[r][b] & under_m[r][b]);
@@ -6397,12 +6422,22 @@ static void about(void)
 	p = put_str(a->lines[3], "Computer: ");
 	p = put_str(p, mac_model());
 #ifdef SE30
-	put_str(p, ", Motorola 68030");
+	{	/* (the 68030's or the 68040's: /proc/cpuinfo's "CPU:" line) */
+		const char *c = strstr(slurp("/proc/cpuinfo"), "CPU:");
+
+		put_str(p, c && strstr(c, "68040") && strstr(c, "68040") < strchr(c, '\n') ?
+			", Motorola 68040" : ", Motorola 68030");
+	}
 	ram = total;
+	p = put_str(a->lines[4], "Screen: ");
+	p = put_num(p, SW, 0);
+	p = put_str(p, " x ");
+	p = put_num(p, SH, 0);
+	put_str(p, ", black and white");
 #else
 	put_str(p, ", Motorola 68000 at 7.83 MHz");
-#endif
 	strcpy(a->lines[4], "Screen: 512 x 342, black and white");
+#endif
 #endif
 #else
 	ram = 2048;
@@ -6431,7 +6466,12 @@ static void about(void)
 #ifdef NEXT
 	put_str(p, ", BusyBox");
 #elif defined(SE30)
-	put_str(p, " with the 68030's MMU, BusyBox");
+	{	/* (the 68030's or the 68040's) */
+		const char *c = strstr(slurp("/proc/cpuinfo"), "MMU:");
+
+		put_str(p, c && strstr(c, "68040") && strstr(c, "68040") < strchr(c, '\n') ?
+			" with the 68040's MMU, BusyBox" : " with the 68030's MMU, BusyBox");
+	}
 #else
 	put_str(p, " without an MMU, BusyBox");
 #endif
@@ -15700,13 +15740,34 @@ static void set_desk_pattern(const u8 *p)
  * name's 32 bytes: the desktop's from now on), called name */
 static void set_desk_picture(u8 *pic, const char *name)
 {
-	if (desk_pic != pic)
+	if (desk_pic != pic) {
+		if (name != PIC_NAME(pic)) {
+			strncpy(PIC_NAME(pic), name, 31);
+			PIC_NAME(pic)[31] = 0;
+		}
+		if (DESK_BYTES != PIC_BYTES) {	/* (a bigger screen: the picture in its middle) */
+			u8 *d = malloc(DESK_BYTES + 32);
+			int y, ox = (SW / 8 - PIC_STRIDE) / 2, oy = (SH - PIC_H) / 2;
+
+			if (!d) {
+				free(pic);
+				return;
+			}
+			for (y = 0; y < SH; y++)
+				if (y >= oy && y < oy + PIC_H) {
+					memset(d + (long)y * STRIDE, desk_pat[y & 7], ox);
+					memcpy(d + (long)y * STRIDE + ox, pic + (y - oy) * PIC_STRIDE, PIC_STRIDE);
+					memset(d + (long)y * STRIDE + ox + PIC_STRIDE, desk_pat[y & 7],
+					       STRIDE - ox - PIC_STRIDE);
+				} else
+					memset(d + (long)y * STRIDE, desk_pat[y & 7], STRIDE);
+			memcpy(DESK_NAME(d), PIC_NAME(pic), 32);
+			free(pic);
+			pic = d;
+		}
 		free(desk_pic);
-	desk_pic = pic;
-	if (name != PIC_NAME(pic)) {
-		strncpy(PIC_NAME(pic), name, 31);
-		PIC_NAME(pic)[31] = 0;
 	}
+	desk_pic = pic;
 	desk_only = 1;
 	repaint(R(0, MBH, SW, SH));
 	desk_only = 0;
@@ -15725,7 +15786,7 @@ static int pntg_bits(const u8 *b, long n, u8 *pic)
 	u8 row[72 + 128];
 	int y;
 
-	for (y = 0; y < SH; y++) {
+	for (y = 0; y < PIC_H; y++) {
 		int k = 0;
 
 		while (k < 72 && q < e) {
@@ -15745,9 +15806,9 @@ static int pntg_bits(const u8 *b, long n, u8 *pic)
 		}
 		if (k < 72)
 			break;
-		memcpy(pic + y * STRIDE, row, STRIDE);
+		memcpy(pic + y * PIC_STRIDE, row, PIC_STRIDE);
 	}
-	return y == SH;
+	return y == PIC_H;
 }
 
 static int pntg_read(const char *f, u8 *pic)
@@ -17569,7 +17630,7 @@ static void wp_thumb(struct wallp *p)
 
 	memset(p->thumb, 0, sizeof(p->thumb));
 	for (y = 0; y < TH_H; y++) {
-		const u8 *r0 = p->img + 3 * y * STRIDE, *r1 = r0 + STRIDE, *r2 = r1 + STRIDE;
+		const u8 *r0 = p->img + 3 * y * PIC_STRIDE, *r1 = r0 + PIC_STRIDE, *r2 = r1 + PIC_STRIDE;
 		const u8 *bz = bayer + 4 * (y & 3);	/* (+ 1: 18 more, the test's) */
 
 		for (g = 0; 8 * g < TH_W; g++) {
@@ -19758,7 +19819,7 @@ static void maximize(struct win *w)
  * beside it) to move the split, each side's windows made wider or narrower
  * with it.
  */
-static int split_x = SW / 2, bar_shown = -1;	/* (bar_shown: its x drawn, -1 none) */
+static int split_x, bar_shown = -1;	/* (split_x SW / 2 at the start: main; bar_shown: its x drawn, -1 none) */
 static int bar_drag, bar_dx, bar_nx;		/* (dragged: its outline at bar_nx) */
 
 #define BAR_GAP		3			/* (the left frame to the right content) */
@@ -23943,25 +24004,37 @@ int main(int argc, char **argv)
 		return 1;
 	}
 #ifdef SE30
-	{	/* (drawn as the SE/30's screen: another -- the LC 575's 640 x 480
-		 * at 8 bits -- would be garbled; a shell instead, for now) */
+	{	/* (the screen's size as it is: the SE/30's 512 x 342, the LC
+		 * 575's 640 x 480 -- 1 bit a pixel, stage 2 sees to that where
+		 * it can; another depth, a shell instead) */
 		struct fb_var_screeninfo var;
 
-		if (!ioctl(fbfd, FBIOGET_VSCREENINFO, &var) &&
-		    (var.xres != SW || var.yres != SH || var.bits_per_pixel != 1)) {
-			char m[120] = "nugdesk: this screen is ";
+		if (!ioctl(fbfd, FBIOGET_VSCREENINFO, &var)) {
+			if (var.bits_per_pixel != 1 || var.xres > SW_MAX || var.yres > SH_MAX ||
+			    var.xres < 512 || var.yres < 342) {
+				char m[120] = "nugdesk: this screen is ";
 
-			*put_num(m + strlen(m), var.xres, 0) = 0;
-			ADD(m, " x ");
-			*put_num(m + strlen(m), var.yres, 0) = 0;
-			ADD(m, " at ");
-			*put_num(m + strlen(m), var.bits_per_pixel, 0) = 0;
-			ADD(m, " bits; the desktop needs 512 x 342 at 1 bit (for now)\n");
-			say(m);
-			return 1;
+				*put_num(m + strlen(m), var.xres, 0) = 0;
+				ADD(m, " x ");
+				*put_num(m + strlen(m), var.yres, 0) = 0;
+				ADD(m, " at ");
+				*put_num(m + strlen(m), var.bits_per_pixel, 0) = 0;
+				ADD(m, " bits; the desktop needs 1 bit, 512 x 342 to 1024 x 768\n");
+				say(m);
+				return 1;
+			}
+			scr_sw = var.xres & ~7;
+			scr_sh = var.yres;
+			scr_stride = fix.line_length;
 		}
 	}
 #endif
+	stride = STRIDE;		/* (what's drawn on: the screen, to start) */
+	surf_w = SW;
+	clip = R(0, 0, SW, SH);
+	mx = SW / 2;
+	my = SH / 2;
+	split_x = SW / 2;
 #ifdef NEXT
 	{
 		struct fb_var_screeninfo var;

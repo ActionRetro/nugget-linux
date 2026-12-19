@@ -496,6 +496,117 @@ static u32 read_cacr(void)
 	return v;
 }
 
+/* _SlotManager (selector sel) or _Control, A0 a parameter block; D0 back
+ * (each trap word in its own asm: no code written to run -- the 040's
+ * instruction cache) */
+static short rom_pb(u16 trap, void *pb, u32 sel)
+{
+	register void *a0 __asm__("a0") = pb;
+	register u32 d0 __asm__("d0") = sel;
+
+	ints_on();
+	if (trap == 0xA06E)
+		__asm__ volatile(".short 0xA06E" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+	else
+		__asm__ volatile(".short 0xA004" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+	ints_off();
+	return (short)d0;
+}
+
+/*
+ * The screen in 1 bit (the DAFB Macs: the LC/Performa 475 and 575, the
+ * Quadra 605 -- 640 x 480 at 8 bits as the ROM leaves it), as Mac OS does
+ * it: the mode's parameters from the video's declaration ROM (the Slot
+ * Manager: the driver's slot and sResource from its DCE, the sResource's
+ * entry 0x80 -- the first mode, 1 bit -- and its mVidParams, a VPBlock:
+ * rows' length at 4, bounds at 6, pixel size at 32 -- DAFB's rows 1,024
+ * bytes apart at any depth), then the driver's cscSetMode
+ * (_Control 2) to 0x80, its page's address as it answers, and the colors
+ * 0 white, 1 black (cscSetEntries, 3). (QuickDraw's SetDepth answered
+ * nonsense this early; DAFB's own stride register read back 0 in MAME.)
+ * Left as it was if any of that fails: depth_err says where.
+ */
+static short depth_err = 1;		/* (0 done; else the step that failed) */
+static u32 depth_vp;			/* (VERBOSE: the VPBlock, shown) */
+
+static void screen_1bit(void)
+{
+	u32 gd = LM32(0x8A4), dce, vp;
+	short ref;
+	u8 sp[56] __attribute__((aligned(2)));
+	u8 cp[50] __attribute__((aligned(2)));
+	int i, rb, w, h;
+	struct {
+		u16 mode;
+		u32 data;
+		u16 page;
+		u32 base;
+	} __attribute__((packed, aligned(2))) pi = { 0x80, 0, 0, 0 };
+	static u16 ct[2][4] __attribute__((aligned(2))) = { { 0, 0xFFFF, 0xFFFF, 0xFFFF }, { 1, 0, 0, 0 } };
+	struct {
+		u32 table;
+		u16 start, count;
+	} __attribute__((packed, aligned(2))) se = { 0, 0, 1 };	/* (count: entries - 1) */
+
+	if (scr_depth == 1 || !gd || !LM32(gd))
+		return;
+	ref = LM16(LM32(gd));				/* gdRefNum */
+	depth_err = 2;
+	dce = LM32(0x11C) + 4 * (-ref - 1);		/* (UTableBase: its DCtlHandle) */
+	dce = LM32(dce) ? LM32(LM32(dce)) : 0;
+	if (!dce)
+		return;
+	for (i = 0; i < 56; i++)
+		sp[i] = 0;
+	sp[49] = LM8(dce + 40);				/* spSlot: dCtlSlot */
+	sp[50] = LM8(dce + 41);				/* spID: dCtlSlotId */
+	sp[51] = LM8(dce + 50);				/* spExtDev: dCtlExtDev */
+	depth_err = 3;
+	if (rom_pb(0xA06E, sp, 0x16))			/* sRsrcInfo: its spsPointer */
+		return;
+	sp[50] = 0x80;					/* (the first mode) */
+	depth_err = 4;
+	if (rom_pb(0xA06E, sp, 6))			/* sFindStruct */
+		return;
+	sp[50] = 1;					/* mVidParams */
+	depth_err = 5;
+	if (rom_pb(0xA06E, sp, 5))			/* sGetBlock: spResult, a copy */
+		return;
+	vp = *(u32 *)sp;
+	depth_vp = vp;
+	depth_err = 6;
+	if (!vp)
+		return;
+	if (LM16(vp + 32) != 1 && LM16(vp + 36) == 1)	/* (its length first, if it's kept) */
+		vp += 4;
+	rb = LM16(vp + 4) & 0x3FFF;			/* vpRowBytes */
+	h = (short)LM16(vp + 10) - (short)LM16(vp + 6);	/* vpBounds */
+	w = (short)LM16(vp + 12) - (short)LM16(vp + 8);
+	depth_err = 7;
+	if (LM16(vp + 32) != 1 || rb < w / 8 || w < 320 || h < 200)	/* vpPixelSize */
+		return;
+	for (i = 0; i < 50; i++)
+		cp[i] = 0;
+	*(u16 *)(cp + 24) = ref;			/* ioCRefNum */
+	*(u16 *)(cp + 26) = 2;				/* csCode: cscSetMode */
+	*(u32 *)(cp + 28) = (u32)&pi;			/* csParam: its VDPageInfo */
+	depth_err = 8;
+	if (rom_pb(0xA004, cp, 0) || !pi.base)		/* _Control */
+		return;
+	se.table = (u32)ct;
+	*(u16 *)(cp + 26) = 3;				/* cscSetEntries */
+	*(u32 *)(cp + 28) = (u32)&se;
+	rom_pb(0xA004, cp, 0);
+	scr = (u8 *)pi.base;
+	scr_row = rb;
+	scr_w = w;
+	scr_h = h;
+	scr_depth = 1;
+	*(u32 *)0x824 = (u32)scr;			/* (ScrnBase, ScreenRow: as it is now) */
+	*(u16 *)0x106 = rb;
+	depth_err = 0;
+}
+
 /* ---- the bootinfo (asm/bootinfo.h, bootinfo-mac.h) ---- */
 
 static u8 bi[1024] __attribute__((aligned(4)));
@@ -556,6 +667,13 @@ void main(void)
 		__asm__ volatile("pmove %%crp,%0" : "=m"(crp));
 		__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
 		__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
+	}
+	if (c040 && has_gestalt()) {	/* (the DAFB Macs: their screen in 1 bit) */
+		int e;
+		u32 m = gestalt(0x6D616368, &e);	/* 'mach' */
+
+		if (!e && (m == 89 || m == 90 || m == 92 || m == 94 || m == 95))
+			screen_1bit();
 	}
 	{		/* (the screen white: the ROM's gray and its happy Mac gone) */
 		int y, x, nb = scr_w * scr_depth / 8;
@@ -733,6 +851,27 @@ void main(void)
 			for (sh = 28; sh >= 0 && n < sizeof(line) - 1; sh -= 4)
 				line[n++] = "0123456789abcdef"[(rb >> sh) & 15];
 		}
+#ifdef VERBOSE
+		{		/* (nugget.setdepth=: SetDepth's answer, in hex) */
+			const char *t = " nugget.setdepth=";
+			int sh;
+
+			for (k = 0; t[k] && n < sizeof(line) - 1; k++)
+				line[n++] = t[k];
+			for (sh = 12; sh >= 0 && n < sizeof(line) - 1; sh -= 4)
+				line[n++] = "0123456789abcdef"[(depth_err >> sh) & 15];
+		}
+		if (depth_vp) {	/* (its first 40 bytes) */
+			const char *t = " nugget.vp=";
+			int sh, j;
+
+			for (k = 0; t[k] && n < sizeof(line) - 1; k++)
+				line[n++] = t[k];
+			for (j = 0; j < 40; j += 2)
+				for (sh = 12; sh >= 0 && n < sizeof(line) - 1; sh -= 4)
+					line[n++] = "0123456789abcdef"[(LM16(depth_vp + j) >> sh) & 15];
+		}
+#endif
 		line[n] = 0;
 		bi_rec(7, line, n + 1);		/* BI_COMMAND_LINE */
 	}
