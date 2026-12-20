@@ -25,9 +25,9 @@ using namespace nui;
 
 static const char *ABOUT =
 	"Packages 1.0\n"
-	"Software to add to Nugget Linux, and to take\n"
-	"away again: the compilers (build-essential)\n"
-	"and more. nugpkg's window: the same packages\n"
+	"Adds software to Nugget Linux, such as the C\n"
+	"compiler and its tools (build-essential), and\n"
+	"removes it again. It installs the same packages\n"
 	"as the nugpkg command in a terminal.";
 
 static const char *HELP =

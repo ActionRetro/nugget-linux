@@ -44,6 +44,46 @@ static int sdk(GR_DRAW_ID d)
 static unsigned char *ob;		/* (rows of obw bytes; its top left the
 					 * window's ox, oy -- ox on a byte) */
 static int ob_size, ow_id, ox, oy, ow, oh, obw, odepth;
+/*
+ * (the color Macs: nug_colors 256) the picture a byte a pixel too, ob8 --
+ * fills, letters and bitmaps in the color they're asked in, its nearest of
+ * the palette's (nugpal8.h's: black and white as they are, the rest the
+ * cube's) -- and that's what's put there, nug_pix8
+ */
+static unsigned char *ob8;
+static int ob8_size, c8 = -1;
+
+static unsigned char col8(GR_COLOR c)
+{
+	int r = c & 0xff, g = c >> 8 & 0xff, b = c >> 16 & 0xff;
+
+	if (r == g && g == b && (r == 0 || r == 255))
+		return r ? PAL8_WHITE : PAL8_BLACK;
+	return PAL8_CUBE((r * 5 + 127) / 255, (g * 5 + 127) / 255, (b * 5 + 127) / 255);
+}
+
+static int white(GR_COLOR c);
+
+/* (ob8's) a rectangle in color k, or inverted */
+static void ob8_fill(int x, int y, int w, int h, int k, int inv)
+{
+	int x1 = x + w, y1 = y + h, r, c;
+
+	x -= ox, x1 -= ox, y -= oy, y1 -= oy;
+	if (x < 0) x = 0;
+	if (y < 0) y = 0;
+	if (x1 > ow) x1 = ow;
+	if (y1 > oh) y1 = oh;
+	for (r = y; r < y1; r++) {
+		unsigned char *p = ob8 + r * ow;
+
+		if (inv)
+			for (c = x; c < x1; c++)
+				p[c] ^= 0xff;
+		else if (x < x1)
+			memset(p + x, k, x1 - x);
+	}
+}
 
 void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h)
 {
@@ -60,6 +100,15 @@ void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h)
 	}
 	ow_id = ob && sdk(wid) && w > 0 && h > 0 && !(x & 7) ? wid : 0;	/* (on a byte, or
 										 * drawn as ever) */
+	if (c8 < 0)
+		c8 = nug_colors() == 256;
+	if (c8 && ow_id && w * h > ob8_size) {
+		free(ob8);
+		ob8 = malloc(w * h);
+		ob8_size = ob8 ? w * h : 0;
+	}
+	if (c8 && !ob8)
+		ow_id = 0;
 	ox = x, oy = y, ow = w, oh = h;
 }
 
@@ -71,6 +120,11 @@ void nugnx_off_end(void)
 		return;
 	if (!ow_id)
 		return;
+	if (c8) {			/* (in color: the bytes) */
+		nug_pix8(k, ox, oy, ow, oh, ob8, ow);
+		ow_id = 0;
+		return;
+	}
 	/* (whole bytes: the SDK's quick copy, a row's bytes at once -- else a
 	 * word at a time, shifted, slow enough to be watched; the few columns
 	 * after them on their own) */
@@ -121,6 +175,31 @@ static void ob_text(int x, int y, const unsigned char *s, int n, int white, int 
 {
 	int i, r;
 
+	if (c8) {			/* (in color: the letters fg's, the cells' white or black) */
+		unsigned char k = col8(fg);
+
+		if (opaque)
+			ob8_fill(x, y, n * 6, OFH, white ? PAL8_BLACK : PAL8_WHITE, 0);
+		x -= ox, y -= oy;
+		for (i = 0; i < n; i++, x += 6) {
+			unsigned c = s[i];
+			const unsigned char *g;
+
+			if (x < 0 || x + 6 > ow)
+				continue;
+			g = font6x13 + OFH * (c < 32 || c > 126 ? 0 : c - 32);
+			for (r = 0; r < OFH; r++) {
+				int yy = y + r, b;
+
+				if (yy < 0 || yy >= oh || !g[r])
+					continue;
+				for (b = 0; b < 8; b++)
+					if (g[r] & (0x80 >> b) && x + b < ow)
+						ob8[yy * ow + x + b] = k;
+			}
+		}
+		return;
+	}
 	if (opaque)
 		ob_fill(x, y, n * 6, OFH, white ? 1 : 0);
 	x -= ox, y -= oy;
@@ -168,6 +247,19 @@ static void ob_bitmap(int x, int y, int w, int h, const GR_BITMAP *bits, int how
 			if (xx < 0 || xx >= ow)
 				continue;
 			on = (bits[r * words + (c >> 4)] >> (15 - (c & 15))) & 1;
+			if (c8) {	/* (in color: fg's for its ones, as how says) */
+				unsigned char *q = ob8 + (y + r) * ow + xx;
+
+				if (how == NUG_COPY)
+					*q = (on ^ inv) ? (inv ? PAL8_BLACK : col8(fg)) : PAL8_WHITE;
+				else if (on && how == NUG_OR)
+					*q = col8(fg);
+				else if (on && how == NUG_CLEAR)
+					*q = PAL8_WHITE;
+				else if (on && how == NUG_XOR)
+					*q ^= 0xff;
+				continue;
+			}
 			p = ob + (y + r) * obw + (xx >> 3);
 			m = 0x80 >> (xx & 7);
 			if (how == NUG_COPY)
@@ -325,7 +417,9 @@ void GrFillRect(GR_DRAW_ID d, GR_GC_ID gc, GR_COORD x, GR_COORD y, GR_SIZE w, GR
 	(void)gc;
 #ifdef NUGNX_OFFSCREEN
 	if (OFF(d)) {
-		if (w > 0 && h > 0)
+		if (w > 0 && h > 0 && c8)
+			ob8_fill(x, y, w, h, col8(fg), xor_mode);
+		else if (w > 0 && h > 0)
 			ob_fill(x, y, w, h, xor_mode ? 2 : white(fg) ? 0 : 1);
 		return;
 	}

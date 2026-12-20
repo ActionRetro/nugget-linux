@@ -133,6 +133,31 @@ static const unsigned char pats[ROWS][8] = {
 	{ 0xff, 0x80, 0x80, 0x80, 0xff, 0x08, 0x08, 0x08 },
 };
 
+/*
+ * In color (the color Macs: nug_colors), as the arcades had it: the field
+ * dark blue, each row's bricks a color of the rainbow, raised -- a light
+ * edge at the top and left, a dark one at the bottom and right -- the
+ * ball white, the paddle a pale blue.
+ */
+static int color;
+static const unsigned char row_rgb[ROWS][3] = {
+	{ 5, 0, 0 }, { 5, 2, 0 }, { 5, 5, 0 }, { 0, 4, 0 }, { 0, 2, 5 }, { 3, 0, 4 },
+};
+#define BG	PAL8_CUBE(0, 0, 1)
+#define C_PADDLE	PAL8_CUBE(3, 4, 5)
+#define C_BALL	PAL8_WHITE
+
+/* the field's color there (white, or color's blue) */
+static void clear(int x0, int y0, int x1, int y1)
+{
+	if (color)
+		nug_fill_c(win, x0, y0, x1, y1, BG);
+	else
+		nug_fill(win, x0, y0, x1, y1, NUG_WHITE);
+}
+
+static int lit(int v, int d) { v += d; return v < 0 ? 0 : v > 5 ? 5 : v; }
+
 static void brick_box(int r, int c, int *x0, int *y0)
 {
 	*x0 = fx + gapb + c * (bw + gapb);
@@ -145,7 +170,19 @@ static void draw_brick(int r, int c)
 
 	brick_box(r, c, &x0, &y0);
 	if (!brick[r][c]) {
-		nug_fill(win, x0, y0, x0 + bw, y0 + bh, NUG_WHITE);
+		clear(x0, y0, x0 + bw, y0 + bh);
+		return;
+	}
+	if (color) {
+		const unsigned char *k = row_rgb[r];
+		int hi = PAL8_CUBE(lit(k[0], 1), lit(k[1], 2), lit(k[2], 2));
+		int lo = PAL8_CUBE(k[0] / 2, k[1] / 2, k[2] / 2);
+
+		nug_fill_c(win, x0, y0, x0 + bw, y0 + bh, PAL8_CUBE(k[0], k[1], k[2]));
+		nug_fill_c(win, x0, y0, x0 + bw, y0 + 1, hi);
+		nug_fill_c(win, x0, y0, x0 + 1, y0 + bh, hi);
+		nug_fill_c(win, x0, y0 + bh - 1, x0 + bw, y0 + bh, lo);
+		nug_fill_c(win, x0 + bw - 1, y0 + 1, x0 + bw, y0 + bh, lo);
 		return;
 	}
 	nug_fill_pat(win, x0, y0, x0 + bw, y0 + bh, pats[r]);
@@ -220,22 +257,25 @@ static void draw_status(void)
  * was gone from the screen a moment each step, and at ~90 steps a second
  * the ball flickered.
  */
-static void move_rect(int ox, int oy, int nx, int ny, int w, int h)
+static void move_rect(int ox, int oy, int nx, int ny, int w, int h, int c8)
 {
 	int y0 = oy > ny ? oy : ny, y1 = oy + h < ny + h ? oy + h : ny + h;
 
-	nug_fill(win, nx, ny, nx + w, ny + h, NUG_BLACK);
+	if (color)
+		nug_fill_c(win, nx, ny, nx + w, ny + h, c8);
+	else
+		nug_fill(win, nx, ny, nx + w, ny + h, NUG_BLACK);
 	if (ox < 0)
 		return;
 	if (oy < ny)			/* (above it) */
-		nug_fill(win, ox, oy, ox + w, oy + h < ny ? oy + h : ny, NUG_WHITE);
+		clear(ox, oy, ox + w, oy + h < ny ? oy + h : ny);
 	if (oy + h > ny + h)		/* (below it) */
-		nug_fill(win, ox, oy > ny + h ? oy : ny + h, ox + w, oy + h, NUG_WHITE);
+		clear(ox, oy > ny + h ? oy : ny + h, ox + w, oy + h);
 	if (y0 < y1) {			/* (beside it, in the rows they share) */
 		if (ox < nx)
-			nug_fill(win, ox, y0, ox + w < nx ? ox + w : nx, y1, NUG_WHITE);
+			clear(ox, y0, ox + w < nx ? ox + w : nx, y1);
 		if (ox + w > nx + w)
-			nug_fill(win, ox > nx + w ? ox : nx + w, y0, ox + w, y1, NUG_WHITE);
+			clear(ox > nx + w ? ox : nx + w, y0, ox + w, y1);
 	}
 }
 
@@ -245,7 +285,7 @@ static void draw_paddle(void)
 
 	if (drawn_px == x)
 		return;
-	move_rect(drawn_px, py, x, py, pw, ph);
+	move_rect(drawn_px, py, x, py, pw, ph, C_PADDLE);
 	drawn_px = x;
 }
 
@@ -255,7 +295,7 @@ static void draw_ball(void)
 
 	if (drawn_bx == x && drawn_by == y)
 		return;
-	move_rect(drawn_bx, drawn_by, x, y, ballw, ballh);
+	move_rect(drawn_bx, drawn_by, x, y, ballw, ballh, C_BALL);
 	drawn_bx = x, drawn_by = y;
 }
 
@@ -265,6 +305,8 @@ static void draw_all(void)
 
 	nug_fill(win, 0, 0, ww, wh, NUG_WHITE);
 	nug_frame(win, fx - 1, fy - 1, fx + fw + 1, fy + fhh + 1);
+	if (color)
+		clear(fx, fy, fx + fw, fy + fhh);
 	shown_l[0] = shown_r[0] = 1;	/* (both halves drawn again) */
 	draw_status();
 	for (r = 0; r < ROWS; r++)
@@ -423,8 +465,7 @@ static void hit_brick(int r, int c)
 		/* (the ball off first: its erasing, after, would leave a hole
 		 * in the new wall) */
 		if (drawn_bx >= 0)
-			nug_fill(win, drawn_bx, drawn_by, drawn_bx + ballw, drawn_by + ballh,
-				 NUG_WHITE);
+			clear(drawn_bx, drawn_by, drawn_bx + ballw, drawn_by + ballh);
 		drawn_bx = -1;
 		for (r = 0; r < ROWS; r++)
 			for (c = 0; c < COLS; c++)
@@ -550,6 +591,7 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+	color = nug_colors() == 256;
 	clock_open();
 	kfd = nug_keyboard();	/* (Z and /) */
 	/* (the application menu's About) */

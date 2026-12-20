@@ -14818,10 +14818,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..0ecc7adcd
+index 000000000..bb6a5bff4
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,526 @@
+@@ -0,0 +1,577 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14898,6 +14898,9 @@ index 000000000..0ecc7adcd
 +
 +static volatile u8 *asc;
 +static int easc;			/* (the 040 Macs' EASC: both FIFOs) */
++static int dup = 1;			/* (FIFO entries a sample: 2 where the EASC plays
++					 * 44,100 a second whatever its converter says --
++					 * measured, easc_rate) */
 +static int beep_at_start;
 +module_param_named(beep, beep_at_start, int, 0);
 +static DEFINE_SPINLOCK(lock);
@@ -15019,11 +15022,14 @@ index 000000000..0ecc7adcd
 +			pq_h = (pq_h + run) & (PCM_LEN - 1);
 +			/* (move.b and dbra: gcc's loop was five instructions a
 +			 * sample, the volatile store's compare and two branches) */
-+			if (run > 0 && easc) {	/* (each in B too) */
-+				int c = run - 1;
++			if (run > 0 && easc) {	/* (each in B too, dup times) */
++				int c, d;
 +
-+				__asm__ __volatile__("1: moveb %0@,%2@\n\tmoveb %0@+,%2@(0x400)\n\tdbra %1,1b"
-+						     : "+a"(s), "+d"(c) : "a"(f) : "memory");
++				for (c = 0; c < run; c++)
++					for (d = 0; d < dup; d++) {
++						f[0] = s[c];
++						f[0x400] = s[c];
++					}
 +			} else if (run > 0) {
 +				int c = run - 1;
 +
@@ -15035,8 +15041,10 @@ index 000000000..0ecc7adcd
 +			int c = n - 1;
 +
 +			if (easc)
-+				__asm__ __volatile__("1: moveb #0x80,%1@\n\tmoveb #0x80,%1@(0x400)\n\tdbra %0,1b"
-+						     : "+d"(c) : "a"(f) : "memory");
++				for (c = 0; c < n * dup; c++) {
++					f[0] = 0x80;
++					f[0x400] = 0x80;
++				}
 +			else
 +				__asm__ __volatile__("1: moveb #0x80,%1@\n\tdbra %0,1b"
 +						     : "+d"(c) : "a"(f) : "memory");
@@ -15062,9 +15070,9 @@ index 000000000..0ecc7adcd
 +		wake_up_interruptible(&pcm_wait);
 +	}
 +	if (easc)
-+		for (i = 0; i < n; i++) {
-+			asc[ASC_FIFO_A] = mix[i];
-+			asc[EASC_FIFO_B] = mix[i];
++		for (i = 0; i < n * dup; i++) {
++			asc[ASC_FIFO_A] = mix[i / dup];
++			asc[EASC_FIFO_B] = mix[i / dup];
 +		}
 +	else
 +		for (i = 0; i < n; i++)
@@ -15114,15 +15122,17 @@ index 000000000..0ecc7adcd
 +{
 +	ktime_t now = ktime_get();
 +	s64 us = ktime_us_delta(now, fill_t);
-+	int used = us > 100000 ? FIFO_LEN : (int)div_s64(us * RATE_LOW, 1000000);
++	int used = us > 100000 ? FIFO_LEN : (int)div_s64(us * RATE_LOW * dup, 1000000);
 +
 +	fill_t = now;
 +	ub = ub > used ? ub - used : 0;
 +}
 +
++/* n of the FIFO's entries (n / dup samples) */
 +static void fifo_put(int n)
 +{
-+	fill(n);
++	n -= n % dup;
++	fill(n / dup);
 +	ub += n;
 +}
 +
@@ -15323,6 +15333,42 @@ index 000000000..0ecc7adcd
 +	.proc_write = beep_write,
 +};
 +
++/*
++ * (the EASC) how fast it plays, measured: FIFO A filled, the time till it
++ * says half empty -- MAME's EASC takes our 22,257 through its converter;
++ * a real one that plays its 44,100 regardless (the LC 575's: DOOM's music
++ * twice as fast, its FIFO run dry between ticks, the sound broken up) gets
++ * each sample twice. A second's work at most, once.
++ */
++static int __init easc_rate(void)
++{
++	ktime_t t0;
++	s64 us;
++	int i, hz;
++
++	chip_set();
++	for (i = 0; i < FIFO_LEN; i++) {
++		asc[ASC_FIFO_A] = 0x80;
++		asc[EASC_FIFO_B] = 0x80;
++	}
++	t0 = ktime_get();		/* (its half-empty bit off first: filled) */
++	do
++		us = ktime_us_delta(ktime_get(), t0);
++	while ((asc[ASC_STATUS] & 1) && us < 5000);
++	if (asc[ASC_STATUS] & 1) {	/* (never off: not to be measured -- as it was) */
++		asc[ASC_MODE] = 0;
++		return 0;
++	}
++	do
++		us = ktime_us_delta(ktime_get(), t0);
++	while (!(asc[ASC_STATUS] & 1) && us < 200000);
++	asc[ASC_MODE] = 0;
++	hz = us > 0 && us < 200000 ? (int)div_s64((s64)(FIFO_LEN / 2) * 1000000, us) : 0;
++	if (hz > 33000)
++		dup = 2;
++	return hz;
++}
++
 +static int __init nugsound_init(void)
 +{
 +	if (!MACH_IS_MAC || macintosh_config->ident == MAC_MODEL_IIFX)
@@ -15343,6 +15389,11 @@ index 000000000..0ecc7adcd
 +	proc_create("macplus_volume", 0644, NULL, &vol_ops);
 +	proc_create("macplus_beep", 0200, NULL, &beep_ops);
 +	pr_info("nugsound: the %s, version %02x\n", easc ? "EASC" : "Apple Sound Chip", asc[0x800]);
++	if (easc) {
++		int hz = easc_rate();
++
++		pr_info("nugsound: it plays %d a second: each sample %s\n", hz, dup == 2 ? "twice" : "once");
++	}
 +	if (beep_at_start)
 +		beep_write(NULL, NULL, 1, NULL);
 +	return 0;
@@ -16143,6 +16194,22 @@ index 6155da580..3e7d9aca5 100644
  		       id, data[0], data[1], data[2], data[3]);
  		return;
  	}
+diff --git a/drivers/macintosh/via-cuda.c b/drivers/macintosh/via-cuda.c
+index f8dd1e831..4b619298a 100644
+--- a/drivers/macintosh/via-cuda.c
++++ b/drivers/macintosh/via-cuda.c
+@@ -750,6 +750,11 @@ cuda_input(unsigned char *buf, int nb)
+ 	}
+ #endif /* CONFIG_XMON */
+ #ifdef CONFIG_ADB
++	/* (Nugget Linux) anything but the keyboard and the mouse, said: the
++	 * Color Classic's front buttons, found by pressing them -- dmesg */
++	if (nb >= 3 && (buf[2] >> 4) != 2 && (buf[2] >> 4) != 3)
++	    print_hex_dump(KERN_INFO, "cuda adb: ", DUMP_PREFIX_NONE, 32, 1,
++	                   buf, nb, false);
+ 	adb_input(buf+2, nb-2, buf[1] & 0x40);
+ #endif /* CONFIG_ADB */
+ 	break;
 diff --git a/drivers/mtd/Makefile b/drivers/mtd/Makefile
 index 7b6dd53e8..7a935a03e 100644
 --- a/drivers/mtd/Makefile
@@ -17859,7 +17926,7 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..0477efc20 100644
+index ef3d2304e..047599b57 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
 @@ -33,6 +33,18 @@
@@ -18311,7 +18378,7 @@ index ef3d2304e..0477efc20 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +966,47 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +966,72 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -18322,7 +18389,8 @@ index ef3d2304e..0477efc20 100644
 + * stays -- "quiet", FRAMEBUFFER_CONSOLE_DEFERRED_TAKEOVER: the console takes
 + * the screen at the first text a program writes -- and what the kernel's
 + * doing goes on its line, the bar filling in eighths. 1-bit screens (the
-+ * SE/30's) alone; the 6x11 font, each letter in 8 pixels.
++ * SE/30's) and 8-bit ones (the LC 575's, in the desktop's palette); the
++ * 6x11 font, each letter in 8 pixels.
 + */
 +#define ST_BAR_Y	220
 +#define ST_BAR_H	10
@@ -18336,8 +18404,32 @@ index ef3d2304e..0477efc20 100644
 +	unsigned int stride = macfb_fix.line_length, xb, yo, y, x;
 +	int n = (ST_BAR_X1 - ST_BAR_X0) * eighths / 8, len = strlen(msg), i;
 +
-+	if (!base || macfb_console_drew || macfb_defined.bits_per_pixel != 1 || macfb_defined.xres < 512 ||
-+	    macfb_defined.yres < 342)
++	if (!base || macfb_console_drew || macfb_defined.xres < 512 || macfb_defined.yres < 342)
++		return;
++	if (macfb_defined.bits_per_pixel == 8) {	/* (the color Macs': a byte a pixel,
++						 * the desktop's palette -- 0 black, 255 white --
++						 * stage 2's already) */
++		unsigned int px0 = (macfb_defined.xres - 512) / 2;
++
++		yo = (macfb_defined.yres - 342) / 2;
++		base += yo * stride + px0;
++		for (y = ST_BAR_Y; y < ST_BAR_Y + ST_BAR_H; y++)
++			for (x = ST_BAR_X0 * 8; x < ST_BAR_X1 * 8; x++)
++				writeb(x < (ST_BAR_X0 + n) * 8 ? 0 : 255, base + y * stride + x);
++		for (y = ST_MSG_Y - 2; y < ST_MSG_Y + 13; y++)
++			for (x = 0; x < 512; x++)
++				writeb(255, base + y * stride + x);
++		for (i = 0, xb = (64 - len) / 2; i < len; i++, xb++) {
++			const u8 *g = (const u8 *)font_vga_6x11.data + 11 * (u8)msg[i];
++
++			for (y = 0; y < 11; y++)
++				for (x = 0; x < 8; x++)
++					writeb((g[y] >> 1) & (0x80 >> x) ? 0 : 255,
++					       base + (ST_MSG_Y + y) * stride + xb * 8 + x);
++		}
++		return;
++	}
++	if (macfb_defined.bits_per_pixel != 1)
 +		return;
 +	xb = (macfb_defined.xres - 512) / 16;
 +	yo = (macfb_defined.yres - 342) / 2;
@@ -18359,7 +18451,7 @@ index ef3d2304e..0477efc20 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -871,6 +1343,20 @@ static int __init macfb_init(void)
+@@ -871,6 +1368,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -18380,7 +18472,7 @@ index ef3d2304e..0477efc20 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1365,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1390,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -18394,7 +18486,7 @@ index ef3d2304e..0477efc20 100644
  
  	return 0;
  
-@@ -896,4 +1384,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1409,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);

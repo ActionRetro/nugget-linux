@@ -39,6 +39,30 @@ static int chain, quit_now, redraw, demo;
 #define SIZES	4			/* full, 3/4, 1/2, 1/4 */
 static unsigned short gem_bits[SIZES][KINDS][24][2];	/* [size][kind][row][2 words] */
 static unsigned short gem_mask[SIZES][KINDS][24][2];
+/*
+ * In color (the color Macs: nug_colors): each kind a gem of its own color,
+ * cut -- lit toward the top left, a light bevel at its top and left edges,
+ * a dark one at its bottom and right, a highlight -- on a dark slate board,
+ * white frames. gem8: each size and kind's pixels (inside the mask), a
+ * byte each; pic8, the board's picture alongside pic (allocated, color
+ * only: the Plus's data kept as it was).
+ */
+static int color;
+static unsigned char (*gem8)[KINDS][24][24];
+static unsigned char *pic8;
+#define BG8	PAL8_CUBE(1, 1, 1)
+#define FRAME8	PAL8_WHITE
+static const unsigned char kind_rgb[KINDS][3] = {	/* (0-255) */
+	{ 235, 40, 40 }, { 60, 120, 255 }, { 40, 200, 70 }, { 250, 220, 40 },
+	{ 190, 70, 240 }, { 255, 140, 30 }, { 60, 220, 230 },
+};
+
+static int cube_of(int v, int dth)	/* (0-255, ordered: dth 0-3 of 4) */
+{
+	int q = (v * 20 + (2 * dth + 1) * 128) / 1020;	/* (v * 5 / 255 + (dth + 1/2) / 4, down) */
+
+	return q < 0 ? 0 : q > 5 ? 5 : q;
+}
 
 #define BTN_H	20
 #define NEW_Y	8
@@ -100,6 +124,28 @@ static void make_gems(void)
 						on = edge || !in[y - 2][x] || !in[y + 2][x] || !in[y][x - 2] || !in[y][x + 2];
 					if (on)
 						gem_bits[s][k][r + oy][gx >> 4] |= 0x8000 >> (gx & 15);
+					if (gem8) {
+						int ul = !in[y - 1][x] || !in[y][x - 1];	/* (a top or left edge) */
+						int lr = !in[y + 1][x] || !in[y][x + 1];
+						int t = 255 - (r * 128 / (sh ? sh : 1) + c * 128 / (sw ? sw : 1));
+						static const int bay[2][2] = { { 0, 2 }, { 3, 1 } };
+						int ch_, q[3], l = 140 + t * 115 / 255;
+
+						if (ul)
+							l = 300;
+						else if (lr)
+							l = 70;
+						else if (r < sh / 3 && c < sw / 3 && r + c < (sw + sh) / 6)
+							l = 330;	/* (the highlight) */
+						for (ch_ = 0; ch_ < 3; ch_++) {
+							int v = kind_rgb[k][ch_] * l / 255;
+
+							if (l > 255)	/* (lighter: toward white) */
+								v = kind_rgb[k][ch_] + (255 - kind_rgb[k][ch_]) * (l - 255) / 100;
+							q[ch_] = cube_of(v > 255 ? 255 : v, bay[r & 1][c & 1]);
+						}
+						gem8[s][k][r + oy][gx] = PAL8_CUBE(q[0], q[1], q[2]);
+					}
 				}
 		}
 	}
@@ -200,6 +246,7 @@ static void text(int x, int y, const char *s, int color)
 #define BWW	16			/* its row: 16 words (256 pixels) */
 static unsigned short *pic;		/* (BWW * N * 30, allocated: see cg) */
 #define PICSZ	(BWW * N * 30 * 2)
+#define PIC8SZ	(BWW * 16 * N * 30)	/* (color's: a byte a pixel) */
 static int X0 = -1;
 
 /* x0, y0 to x1, y1 (past) of the picture: 0 white, 1 black, 2 inverted */
@@ -217,6 +264,17 @@ static void pic_fill(int x0, int y0, int x1, int y1, int how)
 		y1 = N * ch;
 	if (x0 >= x1 || y0 >= y1)
 		return;
+	if (pic8)			/* (color's, alongside) */
+		for (y = y0; y < y1; y++) {
+			unsigned char *d = pic8 + (long)y * BWW * 16;
+			int x;
+
+			if (how == 2)
+				for (x = x0; x < x1; x++)
+					d[x] ^= 0xff;
+			else
+				memset(d + x0, how ? FRAME8 : BG8, x1 - x0);
+		}
 	w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
 	for (w = w0; w <= w1; w++) {
 		unsigned short m = 0xffff, *d = pic + (long)y0 * BWW + w;
@@ -253,6 +311,16 @@ static void put_gem(int s, int k, int gx, int gy, int y0, int y1)
 
 	if (y1 > N * ch)
 		y1 = N * ch;
+	if (pic8)
+		for (r = 0; r < gh; r++) {
+			int c;
+
+			if (gy + r < y0 || gy + r >= y1)
+				continue;
+			for (c = 0; c < gw; c++)
+				if (m[r][c >> 4] & (0x8000 >> (c & 15)) && gx + c >= 0 && gx + c < BWW * 16)
+					pic8[(long)(gy + r) * BWW * 16 + gx + c] = gem8[s][k][r][c];
+		}
 	for (r = 0; r < gh; r++, d += BWW) {
 		unsigned long v, mm;
 
@@ -307,6 +375,15 @@ static void col_gem(int c, int k, int gy, int y0, int y1)
 		r = y0 - gy;
 	if (gy + n > y1)
 		n = y1 - gy;
+	if (pic8) {
+		int x0 = bx + c * cw - X0 + (cw - gw) / 2, rr, cc;
+		const unsigned short (*mk)[2] = gem_mask[0][k];
+
+		for (rr = r; rr < n; rr++)
+			for (cc = 0; cc < gw; cc++)
+				if (mk[rr][cc >> 4] & (0x8000 >> (cc & 15)))
+					pic8[(long)(gy + rr) * BWW * 16 + x0 + cc] = gem8[0][k][rr][cc];
+	}
 	for (d += r * BWW; r < n; r++, d += BWW) {
 		d[0] = (d[0] & ~m[r][0]) | b[r][0];
 		d[1] = (d[1] & ~m[r][1]) | b[r][1];
@@ -334,6 +411,8 @@ static void pic_all(void)
 	int r, c;
 
 	memset(pic, 0, PICSZ);
+	if (pic8)
+		memset(pic8, BG8, PIC8SZ);
 	pic_fill(bx - 2 - X0, 0, bx - 1 - X0, N * ch, 1);
 	pic_fill(bx + N * cw + 1 - X0, 0, bx + N * cw + 2 - X0, N * ch, 1);
 	for (r = 0; r < N; r++)
@@ -376,6 +455,12 @@ static void push(int x0, int y0, int x1, int y1)
 	n = w1 - w0;
 	if (n <= 0 || y0 >= y1)
 		return;
+	if (pic8) {			/* (its pixels from x0 to x1, a byte each) */
+		int px0 = w0 * 16, px1 = w1 * 16;
+
+		nug_pix8(win, X0 + px0, by + y0, px1 - px0, y1 - y0, pic8 + (long)y0 * BWW * 16 + px0, BWW * 16);
+		return;
+	}
 	src = pic + (long)y0 * BWW + w0;	/* (its rows as they are: BWW words apart) */
 	nug_bits_stride(win, X0 + w0 * 16, by + y0, n * 16, y1 - y0, src, BWW, NUG_COPY);
 }
@@ -921,6 +1006,12 @@ int main(void)
 	wh = by + N * ch + 10;
 	if (wh < STAT_Y + 6 * (fh + 3))
 		wh = STAT_Y + 6 * (fh + 3);
+	color = nug_colors() == 256;
+	if (color && (!(gem8 = calloc(SIZES, sizeof(*gem8))) || !(pic8 = malloc(PIC8SZ)))) {
+		free(gem8);
+		gem8 = NULL;
+		color = 0;	/* (no room: in black and white) */
+	}
 	make_gems();
 	cg = malloc(N * sizeof(*cg));
 	cm = malloc(N * sizeof(*cm));

@@ -12,10 +12,12 @@
 #ifndef NUGPAL8_H
 #define NUGPAL8_H
 
+#ifndef PAL8_CUBE		/* (nugapp.h has them too) */
 #define PAL8_BLACK	0
 #define PAL8_WHITE	255
 #define PAL8_GRAY	236	/* (0x88: the Mac's 50% gray) */
 #define PAL8_CUBE(r, g, b)	(20 + 36 * (r) + 6 * (g) + (b))	/* (each 0-5) */
+#endif
 
 static void pal8(int i, int *r, int *g, int *b)
 {

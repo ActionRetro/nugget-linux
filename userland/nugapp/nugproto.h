@@ -77,6 +77,10 @@ enum {
 	NP_MOVES,	/* on: NE_MOVE as the pointer moves (NPF_MOVES), from
 			 * now -- or not (a pop-up's list open: its choices lit
 			 * as the pointer goes over them) */
+	NP_PIX8,	/* x y w h, h rows of w bytes: a picture in the color
+			 * Macs' colors (nugpal8.h's) -- on a 1-bit screen,
+			 * black or white by how bright. (NP_FILL's pat 6: a
+			 * color, its byte after) */
 };
 
 /*

@@ -33,6 +33,12 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 
+extern "C" {
+#include "nugpal8.h"                     // (the color Macs' palette: pal8, its nearest, DIM's)
+}
+
+int nug_c8;
+
 // ---- pictures ----
 
 NugBitmap *nug_bitmap_new(int w, int h) {
@@ -48,12 +54,17 @@ void nug_bitmap_size(NugBitmap *b, int w, int h) {
   b->w = w; b->h = h;
   b->stride = (w + 15) >> 4;
   b->bits = (nugword *)calloc((size_t)b->stride * h, sizeof(nugword));
+  free(b->pix);
+  b->pix = 0;
+  if (nug_c8 && (b->pix = (unsigned char *)malloc((size_t)w * h)))
+    memset(b->pix, PAL8_WHITE, (size_t)w * h);
   b->dx0 = 0; b->dy0 = 0; b->dx1 = w; b->dy1 = h;
 }
 
 void nug_bitmap_free(NugBitmap *b) {
   if (!b) return;
   free(b->bits);
+  free(b->pix);
   free(b);
 }
 
@@ -84,6 +95,15 @@ void nug_blit(NugBitmap *dst, int dx, int dy, const NugBitmap *src, int sx, int 
   if (dx + w > dst->w) w = dst->w - dx;
   if (dy + h > dst->h) h = dst->h - dy;
   if (w <= 0 || h <= 0) return;
+  if (dst->pix && src->pix) {                   // (a byte a pixel: rows moved, from the
+    int up8 = dst == src && dy > sy;            // end if they overlap downward)
+    for (int i = 0; i < h; i++) {
+      int r = up8 ? h - 1 - i : i;
+      memmove(dst->pix + (size_t)(dy + r) * dst->w + dx, src->pix + (size_t)(sy + r) * src->w + sx, w);
+    }
+    nug_dirty(dst, dx, dy, dx + w, dy + h);
+    return;
+  }
   int up = (dst == src && dy > sy);             // (overlapping: rows from the end)
   int right = (dst == src && dy == sy && dx > sx);
   int w0 = dx >> 4, w1 = (dx + w - 1) >> 4;
@@ -147,8 +167,46 @@ void Fl_Nug_Graphics_Driver::set_pat_gray(int lum) {
 static bool dim_;
 
 // (what's drawn next: a fill's pattern, or a line's black or white)
-#define FILLS() (cur_ = patw_)
-#define STROKES() (cur_ = linew_)
+#define FILLS() (cur_ = patw_, cur8_ = pat8_)
+#define STROKES() (cur_ = linew_, cur8_ = line8_)
+
+// (nug_c8) a channel's level in the cube (0-5) at a Bayer threshold 0-63 --
+// floor(v * 5 / 255 + (t + 1/2) / 64) -- and DIM's table
+static unsigned char lv8[64][256], dim8[256];
+static bool lv8_made;
+
+static void lv8_make() {
+  for (int t = 0; t < 64; t++)
+    for (int v = 0; v < 256; v++) {
+      int q = (v * 5 * 128 + (2 * t + 1) * 255) / (255 * 128);
+      lv8[t][v] = (unsigned char)(q > 5 ? 5 : q);
+    }
+  pal8_dim(dim8);
+  lv8_made = true;
+}
+
+// the color for a fill (dithered over the cube, the window's Bayer matrix:
+// what's filled again comes out the same) and for a line or a letter (its
+// nearest: no dots in a letter)
+void Fl_Nug_Graphics_Driver::set_pat8(unsigned char r, unsigned char g, unsigned char b) {
+  unsigned rgb = (unsigned)r << 16 | g << 8 | b;
+  if (rgb == rgb8_ && lv8_made) return;
+  if (!lv8_made) lv8_make();
+  rgb8_ = rgb;
+  unsigned char n = (unsigned char)pal8_near(r, g, b);
+  memset(line8_, n, sizeof(line8_));
+  int nr, ng, nb;
+  pal8(n, &nr, &ng, &nb);
+  if (abs(nr - r) <= 14 && abs(ng - g) <= 14 && abs(nb - b) <= 14) {    // (there, or near
+    memset(pat8_, n, sizeof(pat8_));    // enough: solid -- FLTK's grays, white)
+    return;
+  }
+  for (int y = 0; y < 8; y++)
+    for (int x = 0; x < 8; x++) {
+      int t = BAYER[y][x];
+      pat8_[y][x] = PAL8_CUBE(lv8[t][r], lv8[t][g], lv8[t][b]);
+    }
+}
 
 void Fl_Nug_Graphics_Driver::color(Fl_Color c) {
   color_ = c;
@@ -156,17 +214,23 @@ void Fl_Nug_Graphics_Driver::color(Fl_Color c) {
   uchar r, g, b;
   Fl::get_color(c, r, g, b);
   set_pat_gray(lum_of(r, g, b));
+  if (nug_c8) set_pat8(r, g, b);
 }
 
 void Fl_Nug_Graphics_Driver::color(uchar r, uchar g, uchar b) {
   color_ = fl_rgb_color(r, g, b);
   dim_ = false;
   set_pat_gray(lum_of(r, g, b));
+  if (nug_c8) set_pat8(r, g, b);
 }
 
 Fl_Nug_Graphics_Driver::Fl_Nug_Graphics_Driver() {
   dst = 0;
   cur_ = patw_;
+  cur8_ = pat8_;
+  rgb8_ = 0xFFFFFFFFu;
+  memset(pat8_, PAL8_BLACK, sizeof(pat8_));
+  memset(line8_, PAL8_BLACK, sizeof(line8_));
   lw_ = 1;
   ndash_ = 0; dashlen_ = 0;
   cx0 = cy0 = cx1 = cy1 = 0;
@@ -255,6 +319,19 @@ void Fl_Nug_Graphics_Driver::span(int y, int x0, int x1) {
   if (x0 < cx0) x0 = cx0;
   if (x1 > cx1) x1 = cx1;
   if (x0 >= x1) return;
+  if (dst->pix) {
+    unsigned char *d = dst->pix + (size_t)y * dst->w;
+    const unsigned char *pr = cur8_[y & 7];
+    if (dim_) {                         // (each pixel halfway to white)
+      if (!lv8_made) lv8_make();
+      for (int x = x0; x < x1; x++) d[x] = dim8[d[x]];
+    } else if (cur8_ == line8_)
+      memset(d + x0, pr[0], x1 - x0);
+    else
+      for (int x = x0; x < x1; x++) d[x] = pr[x & 7];
+    nug_dirty(dst, x0, y, x1, y + 1);
+    return;
+  }
   nugword *row = dst->bits + (size_t)y * dst->stride;
   nugword pw = cur_[y & 7];
   int w0 = x0 >> 4, w1 = (x1 - 1) >> 4;
@@ -276,6 +353,11 @@ void Fl_Nug_Graphics_Driver::span(int y, int x0, int x1) {
 
 void Fl_Nug_Graphics_Driver::plot(int x, int y) {
   if (x < cx0 || x >= cx1 || y < cy0 || y >= cy1) return;
+  if (dst->pix) {
+    dst->pix[(size_t)y * dst->w + x] = cur8_[y & 7][x & 7];
+    nug_dirty(dst, x, y, x + 1, y + 1);
+    return;
+  }
   nugword *p = dst->bits + (size_t)y * dst->stride + (x >> 4);
   nugword m = (nugword)(0x8000u >> (x & 15));
   *p = (*p & ~m) | (cur_[y & 7] & m);
@@ -344,6 +426,11 @@ void Fl_Nug_Graphics_Driver::yxline(int x, int y, int y1) {
   if (y < cy0) y = cy0;
   if (y1 >= cy1) y1 = cy1 - 1;
   if (y > y1) return;
+  if (dst->pix) {
+    for (int r = y; r <= y1; r++) dst->pix[(size_t)r * dst->w + x] = cur8_[r & 7][x & 7];
+    nug_dirty(dst, x, y, x + 1, y1 + 1);
+    return;
+  }
   nugword m = (nugword)(0x8000u >> (x & 15));
   nugword *p = dst->bits + (size_t)y * dst->stride + (x >> 4);
   for (int r = y; r <= y1; r++, p += dst->stride) *p = (*p & ~m) | (cur_[r & 7] & m);
@@ -390,10 +477,15 @@ void Fl_Nug_Graphics_Driver::rectf(int x, int y, int w, int h) {
 void Fl_Nug_Graphics_Driver::colored_rectf(int x, int y, int w, int h, uchar r, uchar g, uchar b) {
   Fl_Color save = color_;
   unsigned char sp[8]; nugword sw[8];
+  unsigned char s8[8][8], l8[8][8]; unsigned srgb = rgb8_;
   memcpy(sp, pat_, 8); memcpy(sw, patw_, sizeof(sw));
+  memcpy(s8, pat8_, sizeof(s8)); memcpy(l8, line8_, sizeof(l8));
   set_pat_gray(lum_of(r, g, b));
+  if (nug_c8) set_pat8(r, g, b);
   rectf(x, y, w, h);
   memcpy(pat_, sp, 8); memcpy(patw_, sw, sizeof(sw));
+  memcpy(pat8_, s8, sizeof(s8)); memcpy(line8_, l8, sizeof(l8));
+  rgb8_ = srgb;
   color_ = save;
 }
 
@@ -964,6 +1056,14 @@ void Fl_Nug_Graphics_Driver::text_run(const char *s, int n, int x, int y) {
     for (int r = 0; r < gh; r++, b += nb) {
       int yy = top + r;
       if (yy < cy0 || yy >= cy1) continue;
+      if (dst->pix) {                   // (each of its pixels the letter's color)
+        unsigned char *d = dst->pix + (size_t)yy * dst->w, c8 = line8_[0][0];
+        for (int px = ma; px < mb; px++) {
+          int i = px - gx;
+          if (b[i >> 3] & (0x80 >> (i & 7))) d[px] = c8;
+        }
+        continue;
+      }
       nugword *row = dst->bits + (size_t)yy * dst->stride;
       nugword pw = linew_[yy & 7];
       for (int k = 0; k < nb; k++) {
@@ -994,6 +1094,11 @@ void Fl_Nug_Graphics_Driver::rtl_draw(const char *str, int n, int x, int y) {
 
 // ---- pictures: dithered ----
 
+inline void Fl_Nug_Graphics_Driver::image_px8(int x, int y, int r, int g, int b) {
+  int t = BAYER[y & 7][x & 7];
+  dst->pix[(size_t)y * dst->w + x] = PAL8_CUBE(lv8[t][r], lv8[t][g], lv8[t][b]);
+}
+
 inline void Fl_Nug_Graphics_Driver::image_px(int x, int y, int lum) {
   nugword *p = dst->bits + (size_t)y * dst->stride + (x >> 4);
   nugword m = (nugword)(0x8000u >> (x & 15));
@@ -1009,6 +1114,19 @@ void Fl_Nug_Graphics_Driver::draw_image_buf(const uchar *buf, int X, int Y, int 
   int y0 = Y > cy0 ? Y : cy0, y1 = Y + H < cy1 ? Y + H : cy1;
   if (x0 >= x1 || y0 >= y1) return;
   int gray = mono || D < 3, alpha = gray ? D == 2 : D == 4;
+  if (dst->pix) {                       // (in color: dithered over the cube)
+    if (!lv8_made) lv8_make();
+    for (int y = y0; y < y1; y++) {
+      const uchar *p = buf + (long)(y - Y) * L + (long)(x0 - X) * D;
+      for (int x = x0; x < x1; x++, p += D) {
+        if (alpha && p[D - 1] < 128) continue;
+        if (gray) image_px8(x, y, p[0], p[0], p[0]);
+        else image_px8(x, y, p[0], p[1], p[2]);
+      }
+    }
+    nug_dirty(dst, x0, y0, x1, y1);
+    return;
+  }
   for (int y = y0; y < y1; y++) {
     const uchar *p = buf + (long)(y - Y) * L + (long)(x0 - X) * D;
     for (int x = x0; x < x1; x++, p += D) {

@@ -1395,6 +1395,52 @@ unsigned long nug_page_show(int n)
 	return (v - 1) & 0x7fffffff;
 }
 
+/*
+ * The color Macs' screen, whole, for a game in full screen (nug_fullscreen
+ * after): 8 bits a pixel, mapped, its size and rows' bytes -- NULL if it
+ * isn't 8 bits (the SE/30's: nug_pages). nug_palette8 puts the game's own
+ * colors in (DOOM's: its palette as it is), r, g, b a byte each; the
+ * desktop puts its own back as it takes the screen back.
+ */
+static unsigned char *s8_scr;
+static int s8_w, s8_h, s8_stride;
+
+unsigned char *nug_screen8(int *w, int *h, int *stride)
+{
+	if (!s8_scr) {
+		struct fb_var_screeninfo v;
+		void *p;
+
+		if (pg_fd < 0)
+			pg_fd = open("/dev/fb0", O_RDWR);
+		if (pg_fd < 0 || ioctl(pg_fd, FBIOGET_VSCREENINFO, &v) || v.bits_per_pixel != 8)
+			return NULL;
+		p = se30_map(pg_fd, &s8_stride);
+		if (p == MAP_FAILED)
+			return NULL;
+		s8_scr = p;
+		s8_w = v.xres, s8_h = v.yres;
+	}
+	*w = s8_w, *h = s8_h, *stride = s8_stride;
+	return s8_scr;
+}
+
+int nug_palette8(const unsigned char *rgb, int first, int n)
+{
+	unsigned short r[256], g[256], b[256];
+	struct fb_cmap cm = { first, n, r, g, b, NULL };
+	int i;
+
+	if (pg_fd < 0 || first < 0 || n <= 0 || first + n > 256)
+		return 0;
+	for (i = 0; i < n; i++) {
+		r[i] = rgb[3 * i] * 257;
+		g[i] = rgb[3 * i + 1] * 257;
+		b[i] = rgb[3 * i + 2] * 257;
+	}
+	return !ioctl(pg_fd, FBIOPUTCMAP, &cm);
+}
+
 /* (the screen itself: drawn on as it's shown -- GB Emu's) */
 unsigned char *nug_page_screen(void)
 {
@@ -2316,6 +2362,99 @@ unsigned char *nug_screen_at8(int win, int x0, int y0, int x1, int y1, int *stri
 	ptr_guard(x0 + dr[win].x, y0 + dr[win].y, x1 + dr[win].x, y1 + dr[win].y);
 	*stride = scr_stride;
 	return scr + dr[win].y * scr_stride + dr[win].x;
+}
+
+/*
+ * Color (the color Macs: nugpal8.h's 256): 256 if the screen has them,
+ * else 2 -- an app's color art drawn only then. A fill in one of them; a
+ * picture a byte a pixel (stride its rows' bytes): on the screen itself
+ * when it's leased, else through the desktop (black and white, by how
+ * bright, on a 1-bit one).
+ */
+int nug_colors(void)
+{
+	static int n;
+
+	if (!n) {
+		struct fb_var_screeninfo v;
+		int fd = open("/dev/fb0", O_RDONLY | O_CLOEXEC);
+
+		n = fd >= 0 && !ioctl(fd, FBIOGET_VSCREENINFO, &v) && v.bits_per_pixel == 8 ? 256 : 2;
+		if (fd >= 0)
+			close(fd);
+	}
+	return n;
+}
+
+void nug_fill_c(int win, int x0, int y0, int x1, int y1, int color)
+{
+	short f[5];
+	unsigned char c = color;
+
+	if (!cut(win, &x0, &y0, &x1, &y1))
+		return;
+	if (nug_direct(win))
+		lease_peek();
+	if (nug_direct(win) && scr8) {
+		pend_wait(win, x0, y0, x1, y1);
+		if (scr_cut(win, &x0, &y0, &x1, &y1)) {
+			unsigned char *d = scr + y0 * scr_stride + x0;
+			int y;
+
+			ptr_guard(x0, y0, x1, y1);
+			for (y = y0; y < y1; y++, d += scr_stride)
+				memset(d, c, x1 - x0);
+			skc_back();
+		}
+		return;
+	}
+	f[0] = x0;
+	f[1] = y0;
+	f[2] = x1;
+	f[3] = y1;
+	f[4] = 6;			/* (6: the color that follows) */
+	msg(NP_FILL, win, f, 5, &c, 1);
+}
+
+void nug_pix8(int win, int x, int y, int w, int h, const unsigned char *px, int stride)
+{
+	int rows, r;
+
+	if (w <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
+		return;
+	if (nug_direct(win))
+		lease_peek();
+	if (nug_direct(win) && scr8) {
+		int c0 = x < 0 ? -x : 0, c1 = x + w > dr[win].w ? dr[win].w - x : w;
+
+		pend_wait(win, x, y, x + w, y + h);
+		ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
+		if (clip_on && win == cwin) {
+			c0 = max_(c0, cx0 - x);
+			c1 = min_(c1, cx1 - x);
+		}
+		for (r = 0; r < h && c1 > c0; r++) {
+			int wy = y + r;
+
+			if (wy < 0 || wy >= dr[win].h || (clip_on && win == cwin && (wy < cy0 || wy >= cy1)))
+				continue;
+			memcpy(scr + (wy + dr[win].y) * scr_stride + x + dr[win].x + c0, px + r * stride + c0, c1 - c0);
+		}
+		skc_back();
+		return;
+	}
+	rows = (NP_MAX - 4 - 8) / w;
+	if (rows < 1)
+		return;
+	for (r = 0; r < h; r += rows) {
+		static unsigned char t[NP_MAX];
+		int k = h - r < rows ? h - r : rows, i;
+		short f[4] = { x, y + r, w, k };
+
+		for (i = 0; i < k; i++)
+			memcpy(t + i * w, px + (r + i) * stride, w);
+		msg(NP_PIX8, win, f, 4, t, k * w);
+	}
 }
 
 /* the screen's bits a pixel, as the last lease found it (1 till then) */

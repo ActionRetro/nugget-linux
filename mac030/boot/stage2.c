@@ -630,8 +630,8 @@ static void screen_mode(int depth)
  * At 8 bits, last thing before Linux: the colors the color desktop's
  * (pal8: the console's 16 as the kernel sets them, a 6 x 6 x 6 cube, each
  * color's inverse at 255 less its index) -- set
- * by the ROM's driver (cscSetEntries: DAFB's palette its own way), then
- * the screen black, index 0, as the console's.
+ * by the ROM's driver (cscSetEntries: DAFB's palette its own way), the
+ * loading screen's bytes inverted to look the same in them.
  */
 static void screen_pal8(void)
 {
@@ -657,11 +657,15 @@ static void screen_pal8(void)
 	*(u16 *)(cp + 26) = 3;				/* cscSetEntries */
 	*(u32 *)(cp + 28) = (u32)&se;
 	rom_pb(0xA004, cp, 0);
-	for (y = 0; y < scr_h; y++) {		/* (volatile: no memset made of it, none here) */
+	/* (the loading screen kept as it looks: drawn in the ROM's colors, 0
+	 * white and all ones black -- ours the other way round, 255 white, 0
+	 * black: each byte inverted. The kernel goes on drawing on it, macfb's
+	 * nug_boot_status) */
+	for (y = 0; y < scr_h; y++) {		/* (volatile: no loop made a library call) */
 		volatile u8 *row = scr + y * scr_row;
 
 		for (x = 0; x < scr_w; x++)
-			row[x] = 0;
+			row[x] ^= 0xff;
 	}
 }
 

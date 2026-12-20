@@ -690,6 +690,15 @@ static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
 #define RAW_AT(size)	((size) - TH_BYTES - 4 - PIC_BYTES)
 static u8 *desk_pic;
 #define desk_pic_name	(desk_pic ? DESK_NAME(desk_pic) : "")
+#ifdef COLOR8
+/* (the color Macs': the picture in color, a byte a pixel, the screen's
+ * size -- with desk_pic, which it's the same picture as (desk_pic8_of):
+ * another picture or a pattern, and it's not shown. The 1-bit one still
+ * the glass windows' and the Plus's) */
+static u8 *desk_pic8;
+static const u8 *desk_pic8_of;
+#define DESK8	(desk_pic8 && desk_pic8_of == desk_pic && desk_pic)
+#endif
 
 /*
  * The pictures' words, in one string, each after the last's NUL: a string's
@@ -727,6 +736,13 @@ static void pic_fill(struct rect r)
 	r = r_and(r, clip);
 	if (r_empty(r))
 		return;
+#ifdef COLOR8
+	if (DESK8) {			/* (in color: its rows' bytes straight in) */
+		for (y = r.y0; y < r.y1; y++)
+			memcpy(fb[y * stride].p + r.x0, desk_pic8 + (long)y * SW + r.x0, r.x1 - r.x0);
+		return;
+	}
+#endif
 	bx0 = r.x0 >> 3, bx1 = (r.x1 - 1) >> 3;
 	m0 = 0xff >> (r.x0 & 7), m1 = 0xff << (7 - ((r.x1 - 1) & 7));
 	if (bx0 == bx1)
@@ -785,6 +801,7 @@ static int desk_is_gray(void)
 static pix nx_xor = C_XOR;	/* (INVERT's: the outline's, its own) */
 #ifdef COLOR8
 static u8 dim8[256];		/* (DIM's: each color halfway to white -- pal_init) */
+static void pal_put(int all);
 #endif
 
 /* r (clipped already) in color c, or (c 0) as pat says: the NeXT's way */
@@ -16046,6 +16063,35 @@ static void desk_pic_where(const char *a, int d)
 				memcpy(DESK_NAME(full), PIC_NAME(pic_pend), 32);
 				done = 1;
 			}
+#ifdef COLOR8
+			/* (and in color, if it's there: "NUGC" just before, its pixels
+			 * a byte each, the palette's -- the 1-bit one round it, made
+			 * black and white, where it's smaller) */
+			if (full && at >= 520 + 8 && pic_dev_read(fd, at - 8, 8, bh) && !memcmp(bh + 4, "NUGC", 4)) {
+				int cw = bh[0] << 8 | bh[1], ch = bh[2] << 8 | bh[3], x;
+				long cat = at - 8 - (long)cw * ch;
+				u8 *c8 = cw <= SW && ch <= SH && cw > 0 && ch > 0 && cat >= 512 ? malloc((long)SW * SH) : NULL;
+
+				if (c8) {
+					int cx = (SW - cw) / 2, cy = (SH - ch) / 2;
+
+					for (y = 0; y < SH; y++)
+						for (x = 0; x < SW; x++)
+							c8[(long)y * SW + x] = full[(long)y * STRIDE + (x >> 3)] &
+									       (0x80 >> (x & 7)) ? C_BLACK : C_WHITE;
+					for (y = 0; y < ch; y++)
+						if (!pic_dev_read(fd, cat + (long)y * cw, cw, c8 + (long)(y + cy) * SW + cx))
+							break;
+					if (y < ch) {
+						free(c8);
+						c8 = NULL;
+					}
+				}
+				free(desk_pic8);
+				desk_pic8 = c8;
+				desk_pic8_of = c8 ? full : NULL;
+			}
+#endif
 		}
 	}
 	if (!done)
@@ -20591,6 +20637,22 @@ static void aw_open(struct appc *c, int id, const u8 *m, int len)
 	win_add(w);
 }
 
+/* (the 1-bit desktop: a color of the color Macs' palette, black or white) */
+static int pix8_dark(int i)
+{
+	int j = i < 128 ? i : 255 - i, l;
+
+	if (j < 16)
+		l = (j & 8 ? 0x55 : 0) + (j & 7 ? 0x55 : 0);
+	else if (j < 20)
+		l = 0x30;
+	else
+		l = ((j - 20) / 36 * 51 * 3 + (j - 20) / 6 % 6 * 51 * 6 + (j - 20) % 6 * 51) / 10;
+	if (i != j)
+		l = 255 - l;
+	return l < 128;
+}
+
 /*
  * One command, drawn where fb, stride, surf_w and clip say, its coordinates
  * (the window's) moved by ox, oy; what it changed, in the window's terms.
@@ -20611,8 +20673,42 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 			fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy, PAT);
 			break;
 		}
+		if (p == 6 && len >= 14 + 1) {	/* a color (the color Macs' palette's) */
+#ifdef COLOR8
+			fill_c(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy, m[14]);
+#else
+			fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy, pix8_dark(m[14]) ? BLACK : WHITE);
+#endif
+			break;
+		}
 		fill(ch.x0 + ox, ch.y0 + oy, ch.x1 + ox, ch.y1 + oy,
 		     p == 1 ? BLACK : p == 2 ? GRAY : p == 3 ? INVERT : p == 4 ? DIM : WHITE);
+		break;
+	}
+	case NP_PIX8: {			/* a picture in color: cut to the clip */
+		int x = fld(m, 0), y = fld(m, 1), pw = fld(m, 2), ph = fld(m, 3), r, c;
+		const u8 *px = m + 12;
+
+		if (pw <= 0 || ph <= 0 || 12 + (long)pw * ph > len)
+			break;
+		ch = R(x, y, x + pw, y + ph);
+		x += ox, y += oy;
+		for (r = max(0, clip.y0 - y); r < ph && y + r < clip.y1; r++) {
+			int c0 = max(0, clip.x0 - x), c1 = min(pw, clip.x1 - x);
+
+#ifdef COLOR8
+			if (c1 > c0)
+				memcpy(fb[(y + r) * stride].p + x + c0, px + r * pw + c0, c1 - c0);
+#else
+			for (c = c0; c < c1; c++) {
+				int xx = x + c;
+				pixb *d = &fb[(y + r) * stride + (xx >> 3)];
+
+				b_put(d, 0x80 >> (xx & 7), pix8_dark(px[r * pw + c]) ? 0xff : 0);
+			}
+#endif
+			(void)c;
+		}
 		break;
 	}
 	case NP_FRAME:
@@ -21055,6 +21151,9 @@ static void full_off(void)
 	if (fb_fd >= 0)
 		ioctl(fb_fd, _IOW('F', 0x90, int), 0);	/* (MACPLUSFB_PAGE: the main one) */
 #endif
+#ifdef COLOR8
+	pal_put(1);			/* (ours again: a game's own colors -- DOOM's -- went in) */
+#endif
 	memcpy(full_real, full_shadow, STRIDE * SH * sizeof(pixb));
 	fb = scr_fb = full_real;
 	free(full_shadow);
@@ -21080,9 +21179,8 @@ static void full_msg(struct appc *c, int on)
 			full_off();
 		return;
 	}
-#if defined(SHADOW) || defined(COLOR8)
-	/* (the NeXT, the color Macs: no full screen yet -- the game plays in
-	 * its window) */
+#ifdef SHADOW
+	/* (the NeXT: no full screen yet -- the game plays in its window) */
 	if (1) {
 #else
 	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH * sizeof(pixb)))) {
@@ -23207,7 +23305,12 @@ static void invert_closebox(struct win *w)
 
 	ptr_hide_r(o);
 	clip = R(0, 0, SW, SH);
+#ifdef COLOR8	/* (in color: red while it's held -- closing set as it's
+		 * pressed, cleared before it's let go -- white again after) */
+	fill_c(o.x0 + 8, o.y0 + 6, o.x0 + 8 + 9, o.y0 + 6 + 9, closing == w ? C_ACCENT : C_WHITE);
+#else
 	fill(o.x0 + 8, o.y0 + 6, o.x0 + 8 + 9, o.y0 + 6 + 9, INVERT);
+#endif
 	clip = old;
 }
 
@@ -24106,15 +24209,14 @@ static void nx_init(void)
 #ifdef COLOR8
 #include "nugpal8.h"
 
-/* the palette (pal8) set where stage 2 hasn't (QEMU's), and DIM's table:
- * each color, halfway to white, its nearest */
-static void pal_init(void)
+/* the palette (pal8) put in: always (all), else only where stage 2 hasn't
+ * (QEMU's) */
+static void pal_put(int all)
 {
 	static u16 pr[256], pg[256], pb[256];
 	struct fb_cmap cm = { 0, 256, pr, pg, pb, NULL };
 	int i;
 
-	b_tables();
 	for (i = 0; i < 256; i++) {
 		int r, g, b;
 
@@ -24123,8 +24225,15 @@ static void pal_init(void)
 	}
 	/* (stage 2's set them already, through the ROM -- its nugget.rom= on
 	 * the command line -- else QEMU's: set through macfb, DAFB's) */
-	if (!strstr(slurp("/proc/cmdline"), "nugget.rom="))
+	if (all || !strstr(slurp("/proc/cmdline"), "nugget.rom="))
 		ioctl(fb_fd, FBIOPUTCMAP, &cm);
+}
+
+/* the palette, and DIM's table: each color, halfway to white, its nearest */
+static void pal_init(void)
+{
+	b_tables();
+	pal_put(0);
 	pal8_dim(dim8);
 }
 #endif

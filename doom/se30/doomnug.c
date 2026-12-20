@@ -22,6 +22,7 @@
 #define _GNU_SOURCE	/* (fopencookie: the loading bar's stream) */
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -74,6 +75,17 @@ void DG_SetWindowTitle(const char *title)
 /* ---- the screen ---- */
 
 static unsigned char *page[2];
+/*
+ * The color Macs (the LC 575's 640 x 480 at 8 bits: the Color Classic's):
+ * Doom's own colors put in (nug_palette8: its palette as it is, gamma and
+ * its red and gold flashes too -- the hardware's, so a flash is only the
+ * palette), each frame's changed rows doubled onto 640 x 400 in the middle
+ * of the screen (nug_screen8: drawn on as it's shown). The loading screen
+ * still drawn in its 1-bit page (lpage), then made black and white there.
+ */
+static unsigned char *s8;
+static int s8_w, s8_h, s8_st, c8;
+static unsigned char lpage[SW * SH / 8];
 static int show_fps;
 static int loading;		/* (the loading screen up: till the first frame) */
 static unsigned short ysrc[SH];		/* an output row's source row */
@@ -122,8 +134,8 @@ static unsigned char menu_xlat[256];
 
 void M_Drawer_c(void);
 void HU_Drawer_c(void);
-void M_Drawer(void) { nug_xlat = menu_xlat; M_Drawer_c(); nug_xlat = NULL; }
-void HU_Drawer(void) { nug_xlat = menu_xlat; HU_Drawer_c(); nug_xlat = NULL; }
+void M_Drawer(void) { nug_xlat = c8 ? NULL : menu_xlat; M_Drawer_c(); nug_xlat = NULL; }
+void HU_Drawer(void) { nug_xlat = c8 ? NULL : menu_xlat; HU_Drawer_c(); nug_xlat = NULL; }	/* (c8: their red as it is) */
 
 static void grays(void)
 {
@@ -303,6 +315,100 @@ void I_FinishUpdate(void)
 	DG_DrawFrame();
 }
 
+/* (c8) the frame: the palette put in if it's changed; each Doom row that's
+ * new (the view's always) doubled across, 4 pixels a long, onto its two
+ * screen rows */
+static void frame8(void)
+{
+	static unsigned char was[320 * 200] __attribute__((aligned(16)));
+	static struct color pal_was[256];
+	static int started;
+	const unsigned char *src = I_VideoBuffer;
+	int y, x, all = 0, v0 = 0, v1 = 0;
+	int ox = (s8_w - 640) / 2 & ~3, oy = (s8_h - 400) / 2;
+
+	loading = 0;
+	if (!started || memcmp(pal_was, colors, sizeof(pal_was))) {
+		unsigned char rgb[768];
+		int i;
+
+		static unsigned char lift[256];
+
+		/* (lighter: Doom's colors, its gamma too, dark on the Color
+		 * Classic's screen -- each channel to the 0.7th, its blacks kept
+		 * black, its lights near as they were) */
+		if (!lift[255])
+			for (i = 0; i < 256; i++) {
+				double v = i / 255.0, l = v > 0 ? exp(0.7 * log(v)) : 0;
+
+				lift[i] = (unsigned char)(l * 255 + 0.5);
+			}
+		memcpy(pal_was, colors, sizeof(pal_was));
+		for (i = 0; i < 256; i++) {
+			rgb[3 * i] = lift[colors[i].r];
+			rgb[3 * i + 1] = lift[colors[i].g];
+			rgb[3 * i + 2] = lift[colors[i].b];
+		}
+		nug_palette8(rgb, 0, 256);
+	}
+	if (!started) {			/* (the bars black: Doom's 0) */
+		started = all = 1;
+		for (y = 0; y < s8_h; y++)
+			memset(s8 + (long)y * s8_st, 0, s8_w);
+	}
+	if (gamestate == GS_LEVEL) {
+		v0 = viewwindowy, v1 = viewwindowy + viewheight;
+		if (v0 < 0 || v1 > 200 || v0 > v1)
+			v0 = v1 = 0;
+	}
+	for (y = 0; y < 200; y++) {
+		const unsigned char *r = src + y * 320;
+		unsigned long *d0, *d1;
+
+		if (!(y >= v0 && y < v1) && !all && !memcmp(r, was + y * 320, 320))
+			continue;
+		memcpy(was + y * 320, r, 320);
+		d0 = (unsigned long *)(s8 + (long)(oy + 2 * y) * s8_st + ox);
+		d1 = (unsigned long *)((unsigned char *)d0 + s8_st);
+		for (x = 0; x < 320; x += 2) {
+			unsigned long a = r[x], b = r[x + 1];
+			unsigned long v = (a << 24) | (a << 16) | (b << 8) | b;
+
+			*d0++ = v;
+			*d1++ = v;
+		}
+	}
+	memset(overlay, 0, sizeof(overlay));
+	if (show_fps) {			/* (a test's, DOOMFPS: the rate in doom.log) */
+		static uint32_t t0;
+		static int n;
+
+		if (!n++)
+			t0 = DG_GetTicksMs();
+		else if (n == 51) {
+			uint32_t t = DG_GetTicksMs() - t0;
+
+			printf("fps: 50 frames in %u ms: %u.%02u (color)\n", t, 50000 / t, 5000000 / t % 100);
+			n = 0;
+		}
+	}
+}
+
+/* (c8) the 1-bit page's rows y0..y1 on the screen, black and white (the
+ * desktop's colors still: 0 black, 255 white), in the middle */
+static void page8(int y0, int y1)
+{
+	int y, x, ox = (s8_w - SW) / 2, oy = (s8_h - SH) / 2;
+
+	for (y = y0; y < y1; y++) {
+		const unsigned char *b = page[0] + y * (SW / 8);
+		unsigned char *d = s8 + (long)(oy + y) * s8_st + ox;
+
+		for (x = 0; x < SW; x++)
+			d[x] = b[x >> 3] & (0x80 >> (x & 7)) ? 0 : 255;
+	}
+}
+
 static void sync_print(void);
 
 void DG_DrawFrame(void)
@@ -318,6 +424,10 @@ void DG_DrawFrame(void)
 	int y, all = 0, v0 = 0, v1 = 0, pairs;
 	uint32_t ta = show_fps ? DG_GetTicksMs() : 0, tb, tc;
 
+	if (c8) {
+		frame8();
+		return;
+	}
 	if (!p)
 		return;
 	loading = 0;
@@ -909,7 +1019,10 @@ static void load_draw(void)
 	for (y = BAR_Y + 2; y < BAR_Y + 10; y++)
 		for (x = BAR_X + 2; x < BAR_X + 2 + w; x++)
 			px_black(x, y);
-	nug_page_show(0);
+	if (c8)
+		page8(BAR_Y, BAR_Y + 12);
+	else
+		nug_page_show(0);
 }
 
 static void load_screen(void)
@@ -934,6 +1047,11 @@ static void load_screen(void)
 	for (y = BAR_Y; y < BAR_Y + 12; y++)
 		px_black(BAR_X, y), px_black(BAR_X + BAR_W - 1, y);
 	loading = 1;
+	if (c8) {			/* (the screen white, all of it, first) */
+		for (y = 0; y < s8_h; y++)
+			memset(s8 + (long)y * s8_st, 255, s8_w);
+		page8(0, SH);
+	}
 	load_draw();
 }
 
@@ -1097,7 +1215,14 @@ int main(int argc, char **argv)
 	{	/* (the screen: asked for again for 5 s -- not given while a
 		 * menu's open or the mouse is still down from the double click
 		 * that opened us, a drag to the desktop) */
-		int t, got = nug_pages(&page[0], &page[1]) && nug_fullscreen(1);
+		int t, got;
+
+		if ((s8 = nug_screen8(&s8_w, &s8_h, &s8_st)) && s8_w >= 640 && s8_h >= 400) {
+			c8 = 1;		/* (the color Macs': in color) */
+			page[0] = lpage;
+			got = nug_fullscreen(1);
+		} else
+			got = nug_pages(&page[0], &page[1]) && nug_fullscreen(1);
 
 		for (t = 0; !got && page[0] && t < 50; t++) {
 			usleep(100000);

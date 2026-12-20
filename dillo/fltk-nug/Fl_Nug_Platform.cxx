@@ -19,6 +19,9 @@
 //
 
 #include "Fl_Nug.H"
+extern "C" {
+#include "nugpal8.h"
+}
 #include <FL/Fl.H>
 #include <FL/platform.H>
 #include <FL/fl_draw.H>
@@ -120,6 +123,16 @@ static void dump(NugBitmap *b, int win) {
   }
   FILE *o = f ? fopen(f, "wb") : 0;
   if (!o) return;
+  if (b->pix) {                         // (in color: a PPM, the palette's colors)
+    fprintf(o, "P6\n%d %d\n255\n", b->w, b->h);
+    for (size_t i = 0; i < (size_t)b->w * b->h; i++) {
+      int r, g, bl;
+      pal8(b->pix[i], &r, &g, &bl);
+      putc(r, o); putc(g, o); putc(bl, o);
+    }
+    fclose(o);
+    return;
+  }
   fprintf(o, "P4\n%d %d\n", b->w, b->h);
   for (int y = 0; y < b->h; y++)
     fwrite(b->bits + (size_t)y * b->stride, 1, (b->w + 7) / 8, o);
@@ -131,7 +144,7 @@ static void dump(NugBitmap *b, int win) {
 // isn't sent (Fl_Text_Display, typing at the end of a message, cleared
 // all below its text again each key: 470 x 170 of white sent, and drawn
 // by the desktop, a key)
-static struct Shadow { NugWin *n; nugword *bits; int w, h, stride; } shadows[32];
+static struct Shadow { NugWin *n; nugword *bits; int w, h, stride; unsigned char *pix; } shadows[32];
 static bool push_all_of_it;     // (an expose: the desktop wants all of it)
 
 static Shadow *shadow_of(NugWin *n) {
@@ -143,10 +156,12 @@ static Shadow *shadow_of(NugWin *n) {
     for (int i = 0; i < 32; i++)
       if (!shadows[i].n) { f = &shadows[i]; break; }
   if (!f) return 0;
-  if (f->n != n || f->w != b->w || f->h != b->h || f->stride != b->stride) {
+  if (f->n != n || f->w != b->w || f->h != b->h || f->stride != b->stride || !f->pix != !b->pix) {
     free(f->bits);
+    free(f->pix);
     f->bits = (nugword *)calloc((size_t)b->stride * b->h + 1, sizeof(nugword));
-    f->n = f->bits ? n : 0;
+    f->pix = b->pix ? (unsigned char *)malloc((size_t)b->w * b->h) : 0;
+    f->n = f->bits && (!b->pix || f->pix) ? n : 0;
     f->w = b->w; f->h = b->h; f->stride = b->stride;
     if (!f->bits) return 0;
     return 0;                   // (new: all of what's changed sent, then kept)
@@ -158,6 +173,11 @@ static void shadow_keep(NugWin *n, int y0, int y1, int w0, int w1) {
   for (int i = 0; i < 32; i++)
     if (shadows[i].n == n && shadows[i].bits) {
       NugBitmap *b = n->bm;
+      if (b->pix && shadows[i].pix) {   // (in color: w0, w1 its pixels then)
+        for (int y = y0; y < y1; y++)
+          memcpy(shadows[i].pix + (size_t)y * b->w + w0, b->pix + (size_t)y * b->w + w0, w1 - w0);
+        return;
+      }
       for (int y = y0; y < y1; y++)
         memcpy(shadows[i].bits + (size_t)y * b->stride + w0, b->bits + (size_t)y * b->stride + w0,
                (w1 - w0) * sizeof(nugword));
@@ -167,12 +187,42 @@ static void shadow_keep(NugWin *n, int y0, int y1, int w0, int w1) {
 
 static void shadow_free(NugWin *n) {
   for (int i = 0; i < 32; i++)
-    if (shadows[i].n == n) { free(shadows[i].bits); shadows[i].bits = 0; shadows[i].n = 0; }
+    if (shadows[i].n == n) {
+      free(shadows[i].bits); shadows[i].bits = 0; shadows[i].n = 0;
+      free(shadows[i].pix); shadows[i].pix = 0;
+    }
 }
 
 void nug_push(NugWin *n) {
   NugBitmap *b = n->bm;
   if (n->win < 0 || b->dx0 >= b->dx1) return;
+  if (b->pix) {                 // (in color: the same, by its pixels; nug_pix8)
+    int x0 = b->dx0, x1 = b->dx1 > b->w ? b->w : b->dx1, y0 = b->dy0, y1 = b->dy1 > b->h ? b->h : b->dy1;
+    Shadow *sh = push_all_of_it ? 0 : shadow_of(n);
+    if (sh && sh->pix) {
+      int fy = -1, ly = -1, fx = x1, lx = x0 - 1;
+      for (int y = y0; y < y1; y++) {
+        const unsigned char *r = b->pix + (size_t)y * b->w, *o = sh->pix + (size_t)y * b->w;
+        int a = x0, z = x1 - 1;
+        while (a <= z && r[a] == o[a]) a++;
+        if (a > z) continue;
+        while (z > a && r[z] == o[z]) z--;
+        if (fy < 0) fy = y;
+        ly = y;
+        if (a < fx) fx = a;
+        if (z > lx) lx = z;
+      }
+      if (fy < 0) { b->dx0 = b->dx1 = 0; return; }
+      x0 = fx; x1 = lx + 1; y0 = fy; y1 = ly + 1;
+    }
+    shadow_keep(n, y0, y1, x0, x1);
+    TRACE("push8 %d: %d,%d %dx%d\n", n->win, x0, y0, x1 - x0, y1 - y0);
+    if (nodesk) { dump(b, n->win); b->dx0 = b->dx1 = 0; return; }
+    if (x1 > x0 && y1 > y0)
+      nug_pix8(n->win, x0, y0, x1 - x0, y1 - y0, b->pix + (size_t)y0 * b->w + x0, b->w);
+    b->dx0 = b->dx1 = 0;
+    return;
+  }
   {                             // (only what differs from what was sent)
     int w0 = b->dx0 >> 4, w1 = (b->dx1 + 15) >> 4, y0 = b->dy0, y1 = b->dy1;
     if (w1 > b->stride) w1 = b->stride;
@@ -466,9 +516,15 @@ Fl_RGB_Image *Fl_Nug_Screen_Driver::read_win_rectangle(int X, int Y, int w, int 
   for (int y = 0; y < h; y++)
     for (int x = 0; x < w; x++) {
       int px = X + x, py = Y + y, v = 255;
+      uchar *p = d + ((size_t)y * w + x) * 3;
+      if (b->pix) {                     // (in color: the palette's)
+        int r = 255, g = 255, bl = 255;
+        if (px >= 0 && py >= 0 && px < b->w && py < b->h) pal8(b->pix[(size_t)py * b->w + px], &r, &g, &bl);
+        p[0] = (uchar)r; p[1] = (uchar)g; p[2] = (uchar)bl;
+        continue;
+      }
       if (px >= 0 && py >= 0 && px < b->w && py < b->h &&
           (b->bits[(size_t)py * b->stride + (px >> 4)] & (0x8000 >> (px & 15)))) v = 0;
-      uchar *p = d + ((size_t)y * w + x) * 3;
       p[0] = p[1] = p[2] = (uchar)v;
     }
   Fl_RGB_Image *img = new Fl_RGB_Image(d, w, h, 3);
@@ -488,7 +544,8 @@ void Fl_Nug_Screen_Driver::open_display_platform() {
   if (getenv("NUGFLTK_NODESK")) {      // (a test: no desktop, nothing shown)
     nug_up = 1;
     nodesk = 1;
-    nug_screen_w = 512; nug_screen_h = 342;
+    nug_c8 = getenv("NUGFLTK_C8") != 0;
+    nug_screen_w = nug_c8 ? 640 : 512; nug_screen_h = nug_c8 ? 480 : 342;
     get_system_colors();
     return;
   }
@@ -497,6 +554,7 @@ void Fl_Nug_Screen_Driver::open_display_platform() {
     return;
   }
   nug_up = 1;
+  nug_c8 = nug_colors() == 256 || getenv("NUGFLTK_C8");        // (the color Macs': in color)
   if (nugfltk_about) nug_about(nugfltk_about());
   nug_item_enable(NUG_MCUT, 1);
   nug_item_enable(NUG_MCOPY, 1);
@@ -786,8 +844,14 @@ Fl_RGB_Image *Fl_Nug_Image_Surface_Driver::image() {
   uchar *d = new uchar[(size_t)b->w * b->h * 3];
   for (int y = 0; y < b->h; y++)
     for (int x = 0; x < b->w; x++) {
-      uchar v = (b->bits[(size_t)y * b->stride + (x >> 4)] & (0x8000 >> (x & 15))) ? 0 : 255;
       uchar *p = d + ((size_t)y * b->w + x) * 3;
+      if (b->pix) {
+        int r, g, bl;
+        pal8(b->pix[(size_t)y * b->w + x], &r, &g, &bl);
+        p[0] = (uchar)r; p[1] = (uchar)g; p[2] = (uchar)bl;
+        continue;
+      }
+      uchar v = (b->bits[(size_t)y * b->stride + (x >> 4)] & (0x8000 >> (x & 15))) ? 0 : 255;
       p[0] = p[1] = p[2] = v;
     }
   Fl_RGB_Image *img = new Fl_RGB_Image(d, b->w, b->h, 3);

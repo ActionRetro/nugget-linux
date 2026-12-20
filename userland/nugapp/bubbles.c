@@ -28,6 +28,7 @@
  * inverted again to take them off.
  */
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
@@ -51,6 +52,20 @@ static long D, RS, LXN, LYN, DEADN;	/* round units, 1/256 px: a bubble across, a
 					 * down, the launcher, the dotted line */
 
 static unsigned short bpic[NKIND][MAXBH * 2], bmask[MAXBH * 2];
+/*
+ * In color (the color Macs: nug_colors): each kind a ball of its own color,
+ * lit from the top left -- shaded, a highlight, a darker rim -- in the
+ * palette's cube, an ordered dither between its steps; the field a deep
+ * blue. pic8: a kind's pixels (inside the mask), a byte each.
+ */
+static int color;
+static unsigned char pic8[NKIND][MAXBH][32];
+#define BG8	PAL8_CUBE(0, 0, 1)
+#define LINE8	PAL8_CUBE(2, 2, 3)
+static const float kind_rgb[NKIND][3] = {
+	{ 1.0f, 0.15f, 0.1f }, { 1.0f, 0.85f, 0.1f }, { 0.15f, 0.85f, 0.2f },
+	{ 0.2f, 0.45f, 1.0f }, { 0.75f, 0.25f, 0.95f }, { 0.1f, 0.85f, 0.9f },
+};
 
 static unsigned char g[NROW + 1][NCOL];	/* 0 empty, else kind + 1 */
 static int shift;			/* (rows pushed in: which rows sit half over) */
@@ -163,6 +178,27 @@ static void make_pics(void)
 				}
 				if (ink || edge)
 					bpic[k][y * 2 + x / 16] |= bit;
+				if (color) {
+					/* (a sphere's normal at X, Y; the light up and to the left) */
+					float nx = (float)X / bw, ny = (float)Y / bh, nz2 = 1 - nx * nx - ny * ny;
+					float nz = nz2 > 0 ? sqrtf(nz2) : 0;
+					float l = -0.5f * nx - 0.5f * ny + 0.7f * nz, sp, v[3];
+					static const float bay[2][2] = { { 0.1f, 0.6f }, { 0.85f, 0.35f } };
+					int c, q[3];
+
+					l = l < 0 ? 0 : l;
+					sp = l > 0.92f ? (l - 0.92f) / 0.08f : 0;	/* (the highlight) */
+					for (c = 0; c < 3; c++) {
+						v[c] = kind_rgb[k][c] * (0.25f + 0.85f * l);
+						v[c] = v[c] + (1 - v[c]) * sp;
+						if (edge)
+							v[c] *= 0.55f;
+						v[c] = v[c] > 1 ? 1 : v[c];
+						q[c] = (int)(v[c] * 5 + bay[y & 1][x & 1]);	/* (ordered: its threshold) */
+						q[c] = q[c] < 0 ? 0 : q[c] > 5 ? 5 : q[c];
+					}
+					pic8[k][y][x] = PAL8_CUBE(q[0], q[1], q[2]);
+				}
 			}
 		}
 }
@@ -181,6 +217,16 @@ static int scr_y(long y) { return fy + (int)((y * bh / bw) >> 8) - bh / 2; }
 
 static void bubble_at(int x, int y, int k)
 {
+	if (color) {			/* (on the panel's white) */
+		unsigned char b[MAXBH * 32];
+		int r, c;
+
+		for (r = 0; r < bh; r++)
+			for (c = 0; c < bw; c++)
+				b[r * bw + c] = bmask[r * 2 + c / 16] & (0x8000 >> (c & 15)) ? pic8[k][r][c] : PAL8_WHITE;
+		nug_pix8(win, x, y, bw, bh, b, bw);
+		return;
+	}
 	nug_bits(win, x, y, bw, bh, bmask, NUG_CLEAR);
 	nug_bits(win, x, y, bw, bh, bpic[k], NUG_OR);
 }
@@ -463,6 +509,7 @@ static int line_y(void) { return fy + (int)((DEADN * bh / bw) >> 8); }
 #define FBH	260
 #define TBH	48			/* (the shot's strip: rows at most) */
 static unsigned short fbuf[FBW * FBH], tbuf[FBW * TBH];
+static unsigned char fbuf8[FBW * 16 * FBH], tbuf8[FBW * 16 * TBH];	/* (color's: a byte a pixel) */
 
 /* a bubble into buf (rows high), at the field's x and buf's y; erase: its
  * mask cleared, nothing set */
@@ -470,6 +517,19 @@ static void buf_bubble(unsigned short *buf, int rows, int x, int y, int k, int e
 {
 	int fwords = fw / 16, sh = x & 15, w0 = x >> 4, r;
 
+	if (color) {			/* (the 8-bit one alongside: fbuf8 or tbuf8) */
+		unsigned char *b8 = buf == fbuf ? fbuf8 : tbuf8;
+		int c;
+
+		for (r = 0; r < bh; r++) {
+			if (y + r < 0 || y + r >= rows)
+				continue;
+			for (c = 0; c < bw; c++)
+				if (x + c >= 0 && x + c < fw && (bmask[r * 2 + c / 16] & (0x8000 >> (c & 15))))
+					b8[(y + r) * fw + x + c] = erase ? BG8 : pic8[k][r][c];
+		}
+		return;
+	}
 	for (r = 0; r < bh; r++) {
 		unsigned long m = (unsigned long)bmask[r * 2] << 16 | bmask[r * 2 + 1];
 		unsigned long p = erase ? 0 : (unsigned long)bpic[k][r * 2] << 16 | bpic[k][r * 2 + 1];
@@ -498,7 +558,9 @@ static void blit_rows(int y0, int y1)
 		y0 = 0;
 	if (y1 > fht)
 		y1 = fht;
-	if (y0 < y1)
+	if (y0 < y1 && color)
+		nug_pix8(win, fx, fy + y0, fw, y1 - y0, fbuf8 + y0 * fw, fw);
+	else if (y0 < y1)
 		nug_bits(win, fx, fy + y0, fw, y1 - y0, fbuf + y0 * (fw / 16), NUG_COPY);
 }
 
@@ -510,6 +572,11 @@ static void field_render(void)
 	memset(fbuf, 0, fwords * fht * 2);
 	for (c = 0; c < fwords; c++)
 		fbuf[ly * fwords + c] = 0xaaaa;
+	if (color) {
+		memset(fbuf8, BG8, fw * fht);
+		for (c = 0; c < fw; c += 2)
+			fbuf8[ly * fw + c] = LINE8;
+	}
 	for (r = 0; r <= NROW; r++)
 		for (c = 0; c < ncols(r); c++)
 			if (g[r][c])
@@ -792,8 +859,13 @@ static void draw_shot(void)
 	if (y1 > fht)
 		y1 = fht;
 	memcpy(tbuf, fbuf + y0 * fwords, (y1 - y0) * fwords * 2);
+	if (color)
+		memcpy(tbuf8, fbuf8 + y0 * fw, (y1 - y0) * fw);
 	buf_bubble(tbuf, y1 - y0, x, y - y0, cur, 0);
-	nug_bits(win, fx, fy + y0, fw, y1 - y0, tbuf, NUG_COPY);
+	if (color)
+		nug_pix8(win, fx, fy + y0, fw, y1 - y0, tbuf8, fw);
+	else
+		nug_bits(win, fx, fy + y0, fw, y1 - y0, tbuf, NUG_COPY);
 	drawn_x = x, drawn_y = y;
 }
 
@@ -945,6 +1017,7 @@ int main(void)
 	px = fx + fw + 16;
 	ww = px + (tall ? 110 : 96);
 	wh = fy + fht + 10;
+	color = nug_colors() == 256;
 	make_pics();
 	clock_open();
 	srand(time(NULL) ^ getpid());

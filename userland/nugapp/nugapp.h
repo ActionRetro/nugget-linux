@@ -133,6 +133,21 @@ unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *strid
  * nug_screen_at's NULL there; this NULL on a 1-bit one) */
 unsigned char *nug_screen_at8(int win, int x0, int y0, int x1, int y1, int *stride);
 int nug_screen_depth(void);
+/* (a full-screen game's, on the color Macs: the 8-bit screen, whole --
+ * NULL on a 1-bit one -- and its colors, the game's own while it's ours) */
+unsigned char *nug_screen8(int *w, int *h, int *stride);
+int nug_palette8(const unsigned char *rgb, int first, int n);
+/* (color, the color Macs': 256 if the screen has them, else 2 -- and a
+ * fill in one, a picture a byte a pixel; nugpal8.h's colors, PAL8_CUBE) */
+#ifndef PAL8_CUBE		/* (nugpal8.h's: the colors' indexes) */
+#define PAL8_BLACK	0
+#define PAL8_WHITE	255
+#define PAL8_GRAY	236	/* (0x88: the Mac's 50% gray) */
+#define PAL8_CUBE(r, g, b)	(20 + 36 * (r) + 6 * (g) + (b))	/* (each 0-5: 0x33 steps) */
+#endif
+int nug_colors(void);
+void nug_fill_c(int win, int x0, int y0, int x1, int y1, int color);
+void nug_pix8(int win, int x, int y, int w, int h, const unsigned char *px, int stride);
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does

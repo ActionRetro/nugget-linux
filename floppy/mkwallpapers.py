@@ -32,7 +32,9 @@ named as the picture's with its size after ("ladybug640x480.png" for
 as they are: its rows (width / 8 bytes each), its width and height (two
 big-endian words), "NUGB". The desktop on a screen that size shows it
 whole; the rest of the file as before (MacPaint and the Plus read only
-the rest).
+the rest). And before that, the color Macs': its pixels a byte each, the
+palette's (userland/nugpal8.h: the cube and its grays), dithered, then its
+width and height, "NUGC" -- the 8-bit desktop's, read just before NUGB's.
 
 (Only remade when its image is newer: Atkinson's, in Python, takes a few
 seconds a picture.)
@@ -79,6 +81,73 @@ def big_part(path, w, h):
         if v:
             out[i >> 3] |= 0x80 >> (i & 7)
     return bytes(out) + struct.pack('>HH', w, h) + b'NUGB'
+
+
+def pal8():
+    """the color Macs' palette (userland/nugpal8.h's): 768 bytes, r g b"""
+    lo = [0x11, 0x22, 0x44, 0x77]
+    out = []
+    for i in range(256):
+        j = i if i < 128 else 255 - i
+        if j < 16:
+            k, h = (0x55, 0xFF) if j & 8 else (0, 0xAA)
+            r, g, b = (h if j & 4 else k), (h if j & 2 else k), (h if j & 1 else k)
+            if j == 6:
+                g = 0x55
+        elif j < 20:
+            r = g = b = lo[j - 16]
+        else:
+            v = j - 20
+            r, g, b = v // 36 * 51, v // 6 % 6 * 51, v % 6 * 51
+        if i != j:
+            r, g, b = 255 - r, 255 - g, 255 - b
+        out += [r, g, b]
+    return out
+
+
+# (a picture's reds to make pop, where: its center and radii as fractions of
+# the picture -- the ladybug's; the rest of the picture as it is)
+POP = {'ladybug': (0.32, 0.465, 0.13, 0.13)}
+
+
+def pop_reds(im, where):
+    """the true reds (hue under 8 of 255, saturated) inside an oval made
+    bright and full -- fading out by hue 8, and over the oval's last third,
+    no edges: the ladybug red, nothing else changed"""
+    cx, cy, rx, ry = where
+    W, Hh = im.size
+    cx, cy, rx, ry = cx * W, cy * Hh, rx * W, ry * Hh
+    h, s, v = im.convert('HSV').split()
+    H, S, V = h.load(), s.load(), v.load()
+    for y in range(max(0, int(cy - ry)), min(Hh, int(cy + ry) + 1)):
+        for x in range(max(0, int(cx - rx)), min(W, int(cx + rx) + 1)):
+            r = ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2
+            hu, sa, va = H[x, y], S[x, y], V[x, y]
+            d = min(hu, 256 - hu)		# (from red, either way round)
+            if r >= 1 or sa < 120 or va < 20 or d >= 8:
+                continue
+            k = (1.0 if d <= 4 else (8 - d) / 4.0) * (1.0 if r < 0.44 else (1 - r) / 0.56)
+            V[x, y] = min(255, int(va * (1 + 0.8 * k)))
+            S[x, y] = min(255, int(sa + (255 - sa) * k))
+    return Image.merge('HSV', (h, s, v)).convert('RGB')
+
+
+def color_part(path, w, h):
+    """the color Macs' version: a byte a pixel, pal8's (the cube and its
+    grays: the console's colors left out), dithered -- then w, h, NUGC"""
+    im = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
+    im = ImageOps.fit(im, (w, h), Image.LANCZOS)
+    im = im.filter(ImageFilter.UnsharpMask(radius=1.0, percent=30, threshold=2))
+    key = re.sub(r'\d+x\d+$', '', os.path.splitext(os.path.basename(path))[0]).lower()
+    if key in POP:
+        im = pop_reds(im, POP[key])
+    pal = pal8()
+    sub = pal[20 * 3:236 * 3] + pal[236 * 3:]	# (20-255: the cube, the grays)
+    pi = Image.new('P', (1, 1))
+    pi.putpalette(sub + sub[:3] * (256 - len(sub) // 3))
+    q = im.quantize(palette=pi, dither=Image.Dither.FLOYDSTEINBERG)
+    px = bytes(v + 20 if v < 236 else 20 for v in q.tobytes())	# (the padding: black too)
+    return px + struct.pack('>HH', w, h) + b'NUGC'
 
 
 def atkinson(g):
@@ -210,7 +279,8 @@ def main():
                 and current(dst):
             continue
         bits = atkinson(gray(src))
-        big = b''.join(big_part(os.path.join(a.src, f), w, h) for f, w, h in more[:1])
+        big = b''.join(color_part(os.path.join(a.src, f), w, h) + big_part(os.path.join(a.src, f), w, h)
+                       for f, w, h in more[:1])
         open(dst, 'wb').write(macpaint(bits) + big + raw(bits) + preview(src))
         if a.preview:
             os.makedirs(a.preview, exist_ok=True)
