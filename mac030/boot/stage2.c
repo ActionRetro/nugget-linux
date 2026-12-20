@@ -514,23 +514,31 @@ static short rom_pb(u16 trap, void *pb, u32 sel)
 }
 
 /*
- * The screen in 1 bit (the DAFB Macs: the LC/Performa 475 and 575, the
- * Quadra 605 -- 640 x 480 at 8 bits as the ROM leaves it), as Mac OS does
- * it: the mode's parameters from the video's declaration ROM (the Slot
- * Manager: the driver's slot and sResource from its DCE, the sResource's
- * entry 0x80 -- the first mode, 1 bit -- and its mVidParams, a VPBlock:
+ * The screen's depth (the DAFB Macs: the LC/Performa 475 and 575, the
+ * Quadra 605 -- 640 x 480, at 8 bits for the color desktop; 1 bit, the
+ * desktop's before, as before), as Mac OS sets it: the mode's parameters
+ * from the video's declaration ROM (the Slot Manager: the driver's slot
+ * and sResource from its DCE, the sResource's entry 0x80 + log2 of the
+ * depth -- 0x80 1 bit, 0x83 8 -- and its mVidParams, a VPBlock:
  * rows' length at 4, bounds at 6, pixel size at 32 -- DAFB's rows 1,024
  * bytes apart at any depth), then the driver's cscSetMode
- * (_Control 2) to 0x80, its page's address as it answers, and the colors
- * 0 white, 1 black (cscSetEntries, 3). (QuickDraw's SetDepth answered
+ * (_Control 2) to that mode, its page's address as it answers, and at 1
+ * bit the colors 0 white, 1 black (cscSetEntries, 3). (QuickDraw's SetDepth answered
  * nonsense this early; DAFB's own stride register read back 0 in MAME.)
  * Left as it was if any of that fails: depth_err says where.
  */
 static short depth_err = 1;		/* (0 done; else the step that failed) */
 static u32 depth_vp;			/* (VERBOSE: the VPBlock, shown) */
+static short scr_ref;			/* (the driver's: screen_pal8's) */
 
-static void screen_1bit(void)
+/*
+ * depth 8 (the LC 575's color desktop) as 1: the mode 0x83, eightBitMode
+ * (0x80 + log2 of the depth), its colors left the ROM's while stage 2
+ * draws (0 white, all ones black: pset's) -- screen_pal8 sets ours last.
+ */
+static void screen_mode(int depth)
 {
+	int log2d = depth == 8 ? 3 : 0;
 	u32 gd = LM32(0x8A4), dce, vp;
 	short ref;
 	u8 sp[56] __attribute__((aligned(2)));
@@ -541,16 +549,22 @@ static void screen_1bit(void)
 		u32 data;
 		u16 page;
 		u32 base;
-	} __attribute__((packed, aligned(2))) pi = { 0x80, 0, 0, 0 };
+	} __attribute__((packed, aligned(2))) pi = { 0x80, 0, 0, 0 };	/* (not all 0: a memset, none here) */
 	static u16 ct[2][4] __attribute__((aligned(2))) = { { 0, 0xFFFF, 0xFFFF, 0xFFFF }, { 1, 0, 0, 0 } };
 	struct {
 		u32 table;
 		u16 start, count;
 	} __attribute__((packed, aligned(2))) se = { 0, 0, 1 };	/* (count: entries - 1) */
 
-	if (scr_depth == 1 || !gd || !LM32(gd))
+	pi.mode = 0x80 + log2d;
+	if (!gd || !LM32(gd))
 		return;
 	ref = LM16(LM32(gd));				/* gdRefNum */
+	if (scr_depth == depth) {			/* (so already: its colors still ours) */
+		scr_ref = ref;
+		depth_err = 0;
+		return;
+	}
 	depth_err = 2;
 	dce = LM32(0x11C) + 4 * (-ref - 1);		/* (UTableBase: its DCtlHandle) */
 	dce = LM32(dce) ? LM32(LM32(dce)) : 0;
@@ -564,7 +578,7 @@ static void screen_1bit(void)
 	depth_err = 3;
 	if (rom_pb(0xA06E, sp, 0x16))			/* sRsrcInfo: its spsPointer */
 		return;
-	sp[50] = 0x80;					/* (the first mode) */
+	sp[50] = 0x80 + log2d;				/* (the mode's sResource) */
 	depth_err = 4;
 	if (rom_pb(0xA06E, sp, 6))			/* sFindStruct */
 		return;
@@ -577,13 +591,13 @@ static void screen_1bit(void)
 	depth_err = 6;
 	if (!vp)
 		return;
-	if (LM16(vp + 32) != 1 && LM16(vp + 36) == 1)	/* (its length first, if it's kept) */
+	if (LM16(vp + 32) != depth && LM16(vp + 36) == depth)	/* (its length first, if it's kept) */
 		vp += 4;
 	rb = LM16(vp + 4) & 0x3FFF;			/* vpRowBytes */
 	h = (short)LM16(vp + 10) - (short)LM16(vp + 6);	/* vpBounds */
 	w = (short)LM16(vp + 12) - (short)LM16(vp + 8);
 	depth_err = 7;
-	if (LM16(vp + 32) != 1 || rb < w / 8 || w < 320 || h < 200)	/* vpPixelSize */
+	if (LM16(vp + 32) != depth || rb < w * depth / 8 || w < 320 || h < 200)	/* vpPixelSize */
 		return;
 	for (i = 0; i < 50; i++)
 		cp[i] = 0;
@@ -593,18 +607,62 @@ static void screen_1bit(void)
 	depth_err = 8;
 	if (rom_pb(0xA004, cp, 0) || !pi.base)		/* _Control */
 		return;
-	se.table = (u32)ct;
-	*(u16 *)(cp + 26) = 3;				/* cscSetEntries */
-	*(u32 *)(cp + 28) = (u32)&se;
-	rom_pb(0xA004, cp, 0);
+	if (depth == 1) {
+		se.table = (u32)ct;
+		*(u16 *)(cp + 26) = 3;			/* cscSetEntries */
+		*(u32 *)(cp + 28) = (u32)&se;
+		rom_pb(0xA004, cp, 0);
+	}
+	scr_ref = ref;
 	scr = (u8 *)pi.base;
 	scr_row = rb;
 	scr_w = w;
 	scr_h = h;
-	scr_depth = 1;
+	scr_depth = depth;
 	*(u32 *)0x824 = (u32)scr;			/* (ScrnBase, ScreenRow: as it is now) */
 	*(u16 *)0x106 = rb;
 	depth_err = 0;
+}
+
+#include "../../userland/nugpal8.h"	/* (pal8: the desktop's colors) */
+
+/*
+ * At 8 bits, last thing before Linux: the colors the color desktop's
+ * (pal8: the console's 16 as the kernel sets them, a 6 x 6 x 6 cube, each
+ * color's inverse at 255 less its index) -- set
+ * by the ROM's driver (cscSetEntries: DAFB's palette its own way), then
+ * the screen black, index 0, as the console's.
+ */
+static void screen_pal8(void)
+{
+	static u16 ct[256][4] __attribute__((aligned(2)));
+	u8 cp[50] __attribute__((aligned(2)));
+	struct {
+		u32 table;
+		u16 start, count;
+	} __attribute__((packed, aligned(2))) se = { (u32)ct, 0, 255 };
+	volatile u8 *z = cp;
+	int i, r, g, b, y, x;
+
+	if (scr_depth != 8 || !scr_ref)
+		return;
+	for (i = 0; i < 256; i++) {
+		pal8(i, &r, &g, &b);
+		ct[i][0] = i;
+		ct[i][1] = r * 257, ct[i][2] = g * 257, ct[i][3] = b * 257;
+	}
+	for (i = 0; i < 50; i++)
+		z[i] = 0;
+	*(u16 *)(cp + 24) = scr_ref;			/* ioCRefNum */
+	*(u16 *)(cp + 26) = 3;				/* cscSetEntries */
+	*(u32 *)(cp + 28) = (u32)&se;
+	rom_pb(0xA004, cp, 0);
+	for (y = 0; y < scr_h; y++) {		/* (volatile: no memset made of it, none here) */
+		volatile u8 *row = scr + y * scr_row;
+
+		for (x = 0; x < scr_w; x++)
+			row[x] = 0;
+	}
 }
 
 /* ---- the bootinfo (asm/bootinfo.h, bootinfo-mac.h) ---- */
@@ -648,7 +706,14 @@ void main(void)
 		;
 #ifdef NOFPU	/* (MAME's test build: its 5380's pseudo-DMA crashed mac_scsi --
 		 * a jump to 0 in macscsi_pread; the real SE/30's is fine) */
-	const char *cl0 = " mac_scsi.setup_use_pdma=0 mac_esp.nopdma=1";	/* (and the LC 575's ESP: MAME's PDMA register takes no byte reads) */
+	const char *cl0 = " mac_scsi.setup_use_pdma=0 mac_esp.nopdma=1"	/* (and the LC 575's ESP: MAME's PDMA register takes no byte reads) */
+#ifdef VERBOSE
+		" log_buf_len=128k nugsound.beep=1"
+#endif
+		;
+#elif defined(VERBOSE)	/* (the whole start kept for dmesg: the ESP's dumps
+			 * filled the 16 KB default) */
+	const char *cl0 = " log_buf_len=128k nugsound.beep=1";
 #else
 	const char *cl0 = "";
 #endif
@@ -668,12 +733,12 @@ void main(void)
 		__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
 		__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
 	}
-	if (c040 && has_gestalt()) {	/* (the DAFB Macs: their screen in 1 bit) */
+	if (c040 && has_gestalt()) {	/* (the DAFB Macs: their screen at 8 bits) */
 		int e;
 		u32 m = gestalt(0x6D616368, &e);	/* 'mach' */
 
 		if (!e && (m == 89 || m == 90 || m == 92 || m == 94 || m == 95))
-			screen_1bit();
+			screen_mode(8);	/* (the color desktop's) */
 	}
 	{		/* (the screen white: the ROM's gray and its happy Mac gone) */
 		int y, x, nb = scr_w * scr_depth / 8;
@@ -805,9 +870,16 @@ void main(void)
 		 * it, a megabyte at a time, up to MemTop: each found by a
 		 * pattern written and read back that isn't seen at the bottom
 		 * too, then put back) */
-		if (!c040 && n == 1 && seen[0][0] == 0 && memtop > seen[0][1]) {
-			u32 got_ = ram_run(0, memtop);	/* (from 0: the tags check
-							 * the mapped part too) */
+		/* (the 68040 Macs too, past MemTop, up to 256 MB: in 24-bit
+		 * mode MemTop is 8 MB however much is in there -- the Color
+		 * Classic's desktop crawled, its memory gone. Its copyback
+		 * cache pushed first: a dirty line of the kernel just read,
+		 * pushed mid-probe, would be put back stale) */
+		if (c040)
+			__asm__ volatile(".chip 68040\n\tcpusha %%dc\n\t.chip 68030" ::: "memory");
+		if (n == 1 && seen[0][0] == 0 && (c040 || memtop > seen[0][1])) {
+			u32 got_ = ram_run(0, c040 ? 0x10000000 : memtop);	/* (from 0: the
+							 * tags check the mapped part too) */
 
 			if (got_ > seen[0][1])
 				seen[0][1] = got_;
@@ -917,6 +989,7 @@ void main(void)
 	 * F's line, held till it's cleared at the chip, with no driver of
 	 * Linux's for it -- its slot dispatch looped there for good. macfb
 	 * takes it on.) */
+	screen_pal8();
 	if (c040 && (mach == 89 || mach == 90 || mach == 92 || mach == 94 || mach == 95)) {
 		phys_write(0xF9800104, 0);	/* (Swatch: interrupts enabled, none) */
 		phys_write(0xF9800114, 0);	/* (the blank's cleared) */

@@ -1,0 +1,71 @@
+/*
+ * nugpal8.h: the 8-bit color Macs' palette (the LC 575's DAFB) -- the
+ * desktop's (nugdesk.c, COLOR8), the SDK's (nugapp.c, an 8-bit lease) and
+ * stage 2's (mac030/boot/stage2.c: set through the ROM before Linux).
+ *
+ * Each entry's inverse at 255 less its index (XOR 0xFF inverts, as on a
+ * 1-bit screen: 0 black, 255 white): 0-15 the console's 16 colors, as the
+ * kernel sets them (fbcmap.c's); 16-19 four dark grays; 20-235 a 6 x 6 x 6
+ * cube in 0x33 steps, as the Mac's (20 + 36r + 6g + b; symmetric: 20 + n's
+ * inverse 235 - n); 236-255 the inverses of 0-19.
+ */
+#ifndef NUGPAL8_H
+#define NUGPAL8_H
+
+#define PAL8_BLACK	0
+#define PAL8_WHITE	255
+#define PAL8_GRAY	236	/* (0x88: the Mac's 50% gray) */
+#define PAL8_CUBE(r, g, b)	(20 + 36 * (r) + 6 * (g) + (b))	/* (each 0-5) */
+
+static void pal8(int i, int *r, int *g, int *b)
+{
+	static const unsigned char lo[4] = { 0x11, 0x22, 0x44, 0x77 };	/* (16-19's grays) */
+	int j = i < 128 ? i : 255 - i, v;
+
+	if (j < 16) {
+		int k = j & 8 ? 0x55 : 0, h = j & 8 ? 0xFF : 0xAA;
+
+		*r = j & 4 ? h : k;
+		*g = j & 2 ? h : k;
+		*b = j & 1 ? h : k;
+		if (j == 6)	/* (brown) */
+			*g = 0x55;
+	} else if (j < 20) {
+		*r = *g = *b = lo[j - 16];
+	} else {
+		v = j - 20;
+		*r = v / 36 * 51, *g = v / 6 % 6 * 51, *b = v % 6 * 51;
+	}
+	if (i != j)
+		*r = 255 - *r, *g = 255 - *g, *b = 255 - *b;
+}
+
+/* the entry nearest r, g, b (0-255: its weights as the eye's, roughly) */
+static int pal8_near(int r, int g, int b)
+{
+	int i, best = 0, bd = 1 << 30;
+
+	for (i = 0; i < 256; i++) {
+		int pr, pg, pb, d;
+
+		pal8(i, &pr, &pg, &pb);
+		d = (r - pr) * (r - pr) * 3 + (g - pg) * (g - pg) * 4 + (b - pb) * (b - pb) * 2;
+		if (d < bd)
+			bd = d, best = i;
+	}
+	return best;
+}
+
+/* DIM's: each entry halfway to white, its nearest */
+static void pal8_dim(unsigned char *dim)
+{
+	int i, r, g, b;
+
+	for (i = 0; i < 256; i++) {
+		pal8(i, &r, &g, &b);
+		dim[i] = pal8_near((255 + r) / 2, (255 + g) / 2, (255 + b) / 2);
+	}
+	dim[PAL8_WHITE] = PAL8_WHITE;
+}
+
+#endif

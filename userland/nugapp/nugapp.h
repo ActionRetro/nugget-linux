@@ -129,6 +129,10 @@ int nug_screen_x(int win);
  * taken off that part first, as for nug_bits. Write only inside it.
  */
 unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *stride);
+/* (the color Macs: their screen a byte a pixel, nugpal8.h's colors --
+ * nug_screen_at's NULL there; this NULL on a 1-bit one) */
+unsigned char *nug_screen_at8(int win, int x0, int y0, int x1, int y1, int *stride);
+int nug_screen_depth(void);
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does

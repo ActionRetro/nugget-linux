@@ -77,6 +77,20 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 static struct macplus_cursor *skc;
 static int skc_held;
 static int scr_stride;
+/*
+ * The color Macs' screen (the LC 575's, its desktop COLOR8): a byte a
+ * pixel, the palette's index (nugpal8.h: 0 black, 255 white, XOR 0xFF
+ * inverts) -- fills and bitmaps drawn so, their 1 bit a pixel made black
+ * and white, the gray and dimming as the desktop's own. scr_stride its
+ * rows' bytes then.
+ */
+#if __has_include("nugpal8.h")
+#include "nugpal8.h"
+#else
+#include "../nugpal8.h"
+#endif
+static int scr8;
+static unsigned char dim8[256];
 
 int nug_direct(int win) { return win >= 1 && win <= NP_MAXWIN && dr[win].on; }
 int nug_front(int win) { return win >= 1 && win <= NP_MAXWIN && (dr[win].on || dr[win].front); }
@@ -713,6 +727,13 @@ static int parse(struct nug_event *e)
 			/* (the SE/30's screen 0x40 into its page: mapped from the
 			 * page, the screen that far in) */
 			p = se30_map(fd, &scr_stride);
+			{
+				struct fb_var_screeninfo v;
+
+				scr8 = fd >= 0 && !ioctl(fd, FBIOGET_VSCREENINFO, &v) && v.bits_per_pixel == 8;
+				if (scr8)
+					pal8_dim(dim8);
+			}
 #else
 			p = fd < 0 ? MAP_FAILED : mmap(NULL, scr_stride * nug_screen_h,
 						      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -2112,6 +2133,29 @@ static void scr_fill(int x0, int y0, int x1, int y1, int pat, const unsigned cha
 	unsigned char *row = scr + y0 * scr_stride;
 
 	ptr_guard(x0, y0, x1, y1);
+	if (scr8) {			/* (a byte a pixel) */
+		unsigned char *d = scr + y0 * scr_stride + x0;
+		int y, x, w = x1 - x0;
+
+		for (y = y0; y < y1; y++, d += scr_stride) {
+			if (pat == NUG_WHITE || pat == NUG_BLACK || pat == NUG_GRAY)
+				memset(d, pat == NUG_WHITE ? PAL8_WHITE : pat == NUG_BLACK ? PAL8_BLACK : PAL8_GRAY, w);
+			else if (pat == NUG_INVERT)
+				for (x = 0; x < w; x++)
+					d[x] ^= 0xff;
+			else if (pat == NUG_DIM)
+				for (x = 0; x < w; x++)
+					d[x] = dim8[d[x]];
+			else {		/* (a pattern's dots: its corner at px, py) */
+				unsigned char v = p[(y - py) & 7];
+
+				for (x = 0; x < w; x++)
+					d[x] = v & (0x80 >> ((x0 + x - px) & 7)) ? PAL8_BLACK : PAL8_WHITE;
+			}
+		}
+		skc_back();
+		return;
+	}
 	int y, b0 = x0 >> 3, b1 = (x1 - 1) >> 3, b;
 	unsigned char m0 = 0xff >> (x0 & 7), m1 = 0xff << (7 - ((x1 - 1) & 7));
 
@@ -2250,12 +2294,34 @@ unsigned char *nug_screen_at(int win, int x0, int y0, int x1, int y1, int *strid
 	if (!nug_direct(win))
 		return NULL;
 	lease_peek();			/* (still ours?) */
-	if (!nug_direct(win) || (dr[win].x & 7))
+	if (!nug_direct(win) || (dr[win].x & 7) || scr8)	/* (scr8: its bytes not 8 pixels --
+						 * nug_screen_at8's, or nug_bits) */
 		return NULL;
 	pend_wait(win, x0, y0, x1, y1);
 	ptr_guard(x0 + dr[win].x, y0 + dr[win].y, x1 + dr[win].x, y1 + dr[win].y);
 	*stride = scr_stride;
 	return scr + dr[win].y * scr_stride + (dr[win].x >> 3);
+}
+
+/* the leased window's screen at 8 bits a pixel (the color Macs': nugpal8.h's
+ * colors), its content's top left -- NULL if it's not leased, or not 8 bits */
+unsigned char *nug_screen_at8(int win, int x0, int y0, int x1, int y1, int *stride)
+{
+	if (!nug_direct(win))
+		return NULL;
+	lease_peek();
+	if (!nug_direct(win) || !scr8)
+		return NULL;
+	pend_wait(win, x0, y0, x1, y1);
+	ptr_guard(x0 + dr[win].x, y0 + dr[win].y, x1 + dr[win].x, y1 + dr[win].y);
+	*stride = scr_stride;
+	return scr + dr[win].y * scr_stride + dr[win].x;
+}
+
+/* the screen's bits a pixel, as the last lease found it (1 till then) */
+int nug_screen_depth(void)
+{
+	return scr8 ? 8 : 1;
 }
 
 void nug_bits(int win, int x, int y, int w, int h, const unsigned short *bits, int how)
@@ -2289,6 +2355,34 @@ static void bits_stride(int win, int x, int y, int w, int h, const unsigned shor
 		int r, c;
 
 		ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
+		if (scr8) {		/* (each pixel a byte: black, white -- cut to the window) */
+			int c0 = x < 0 ? -x : 0, c1 = x + w > dr[win].w ? dr[win].w - x : w;
+
+			for (r = 0; r < h; r++) {
+				const unsigned short *b = bits + r * stride;
+				unsigned char *d;
+				int wy = y + r, i;
+
+				if (wy < 0 || wy >= dr[win].h)
+					continue;
+				d = scr + (wy + dr[win].y) * scr_stride + x + dr[win].x;
+				for (i = c0; i < c1; i++) {
+					int on = b[i >> 4] & (0x8000 >> (i & 15));
+
+					if (how == NUG_COPY)
+						d[i] = on ? PAL8_BLACK : PAL8_WHITE;
+					else if (!on)
+						continue;
+					else if (how == NUG_OR)
+						d[i] = PAL8_BLACK;
+					else if (how == NUG_CLEAR)
+						d[i] = PAL8_WHITE;
+					else
+						d[i] ^= 0xff;
+				}
+			}
+			return;
+		}
 		/* a copy that starts on a byte and is all inside: a row at a time
 		 * (a game's map, a row of its cells at once) */
 		if (how == NUG_COPY && !((x + dr[win].x) & 7) && !(w & 7) && x >= 0 && y >= 0 &&

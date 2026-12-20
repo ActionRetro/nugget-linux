@@ -54,6 +54,13 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   R=$W/rootfs
   rm -rf $R && mkdir -p $R/bin $R/sbin $R/usr/bin $R/usr/sbin
   cp -a /mac030/rootfs/. $R/
+  # (VERBOSE: the kernel'"'"'s messages kept on the disk too, each 5 s for
+  # the first 5 minutes -- /root/dmesg.txt, for a start that stops -- and
+  # the interrupts'"'"' counts and the CPU'"'"'s time, added to /root/stats.txt)
+  if [ -n "$VERBOSE" ]; then
+    printf "%s\n" "rm -f /root/nugdesk.trace /root/stats.txt" \
+      "(i=0; while [ \$i -lt 60 ]; do { cat /proc/uptime /proc/loadavg; head -1 /proc/stat; cat /proc/interrupts; echo; } >> /root/stats.txt; dmesg > /root/dmesg.txt; sync; sleep 5; i=\$((i+1)); done) &" >> $R/etc/init.d/rcS
+  fi
   cp $B/busybox $R/bin/busybox
   ${C}strip $R/bin/busybox
   (cd $B && make ARCH=m68k CROSS_COMPILE=$C busybox.links >/dev/null 2>&1)
@@ -90,11 +97,18 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   # on its 512 x 342 screen as it is -- static, glibc, for the 68030
   /userland/nugdesk-fonts.sh /tmp >/dev/null
   mkdir -p /tmp/nxinc/asm && cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /tmp/nxinc/asm/
-  ${C}gcc -static -Os -m68030 -DMACPLUS -DSE30 -I/tmp/nxinc -I/tmp -I/desktop \
+  ${C}gcc -static -Os -m68030 -DMACPLUS -DSE30 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
     -o $R/bin/nugdesk /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
   [ -f $R/bin/nugdesk ]
   cp $R/bin/nugdesk /mac030/out/nugdesk.elf	# (its symbols: for debugging)
   ${C}strip $R/bin/nugdesk
+  # (and in color, -DCOLOR8: the LC 575'"'"'s DAFB at 8 bits -- nugdesk runs it
+  # there in its place)
+  ${C}gcc -static -Os -m68030 -DMACPLUS -DSE30 -DCOLOR8 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
+    -o $R/bin/nugdesk8 /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
+  [ -f $R/bin/nugdesk8 ]
+  cp $R/bin/nugdesk8 /mac030/out/nugdesk8.elf
+  ${C}strip $R/bin/nugdesk8
   ln -sf nugdesk $R/bin/desktop
   mkdir -p $R/apps && for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk "$R/apps/$a"; done
   # the apps and games (userland/nugapp: the Plus'"'"'s, built for the 68030 --

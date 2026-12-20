@@ -25,7 +25,7 @@ docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/buil
     tar -C /home/build -cf /ctx/x-tools.tar x-tools/m68k-macplus-uclinux-uclibc
     tar -C /home/build/work -cf /ctx/sysroot.tar sysroot-bb
     mkdir -p /ctx/include && /userland/nugdesk-fonts.sh /ctx/include
-    cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /ctx/include/'
+    cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /userland/nugpal8.h /ctx/include/'
 docker build -t nugget-sdk "$CTX"
 docker images nugget-sdk
 if [ -n "$OUT" ]; then

@@ -12719,10 +12719,10 @@ index 000000000..f5961f53a
 +#endif /* _ASM_M68K_MACPLUS_H */
 diff --git a/arch/m68k/include/asm/macplus_cursor.h b/arch/m68k/include/asm/macplus_cursor.h
 new file mode 100644
-index 000000000..b768fe244
+index 000000000..7f5569fb8
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_cursor.h
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,400 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
@@ -12777,6 +12777,13 @@ index 000000000..b768fe244
 +	 * over it (a game's lease, NPF_NOPTR): the cursor's pixels there are
 +	 * left out -- the rest drawn as ever (x1 <= x0: none) */
 +	volatile short lx0, ly0, lx1, ly1;
++	/* (at the end: every user's layout before it the same) 8 bits a
++	 * pixel (the LC 575's color desktop), else 1: pitch then the row's
++	 * bytes, a pixel each -- ink8 (in the mask) and paper8 its colors,
++	 * save8 what's under it */
++	short depth;
++	unsigned char ink8, paper8;
++	unsigned char save8[2][MPC_ROWS][16];
 +};
 +
 +/* the cursor, its top left at x0, y0, touching the leased rectangle? */
@@ -12931,6 +12938,75 @@ index 000000000..b768fe244
 +#define MPC_CHECK(c, what) do { } while (0)
 +#endif
 +
++/*
++ * At 8 bits: row r of the image at its top left x on screen row 'line'
++ * (yy, in range), drawn (what's under it saved in sv) or put back -- each
++ * pixel's own byte, the screen's sides and a leased window's pixels left
++ * out, pixel by pixel (16 of them a row: no shifted copies wanted).
++ */
++static inline void mpc8_put(struct macplus_cursor *c, unsigned char *line,
++			    unsigned char *sv, int r, int x, int show, int yy)
++{
++	unsigned short m = c->mask[r], ink = c->ink[r];
++	int k, lx0 = 0, lx1 = 0;
++
++	if (c->lx1 > c->lx0 && yy >= c->ly0 && yy < c->ly1)
++		lx0 = c->lx0, lx1 = c->lx1;
++	for (k = 0; k < 16; k++, m <<= 1, ink <<= 1) {
++		int xx = x + k;
++
++		if (!(m & 0x8000) || xx < 0 || xx >= c->pitch || (xx >= lx0 && xx < lx1))
++			continue;
++		if (show) {
++			sv[k] = line[xx];
++			line[xx] = ink & 0x8000 ? c->ink8 : c->paper8;
++		} else
++			line[xx] = sv[k];
++	}
++}
++
++static inline void mpc8_erase(struct macplus_cursor *c)
++{
++	int r, yy = c->dy;
++	unsigned char *line = mpc_line(c, yy);
++
++	for (r = 0; r < c->h; r++, yy++, line += c->pitch)
++		if (yy >= 0 && yy < c->rows)
++			mpc8_put(c, line, c->save8[c->cur][r], r, c->dx, 0, yy);
++	c->drawn = 0;
++}
++
++/* (as mpc_place: in one pass down the screen, each row's old pixels put
++ * back, then the new drawn -- never off the screen, no flicker) */
++static inline void mpc8_place(struct macplus_cursor *c)
++{
++	int x = c->x - c->hotx, y = c->y - c->hoty, h = c->h, row, top, bot;
++	int nc = c->cur ^ 1, ox = c->dx, oy = c->dy, old = c->drawn;
++	unsigned char *line;
++
++	if (old && x == ox && y == oy)
++		return;
++	if (!old)
++		ox = x, oy = y;
++	top = oy < y ? oy : y;
++	bot = (oy > y ? oy : y) + h - 1;
++	if (top < 0)
++		top = 0;
++	if (bot >= c->rows)
++		bot = c->rows - 1;
++	line = mpc_line(c, top);
++	for (row = top; row <= bot; row++, line += c->pitch) {
++		if (old && row >= oy && row < oy + h)
++			mpc8_put(c, line, c->save8[c->cur][row - oy], row - oy, ox, 0, row);
++		if (row >= y && row < y + h)
++			mpc8_put(c, line, c->save8[nc][row - y], row - y, x, 1, row);
++	}
++	c->cur = nc;
++	c->dx = x;
++	c->dy = y;
++	c->drawn = 1;
++}
++
 +static inline void mpc_erase(struct macplus_cursor *c)
 +{
 +	int r, b = c->dx >> 3, sh = c->dx & 7, yy = c->dy;
@@ -12938,6 +13014,10 @@ index 000000000..b768fe244
 +
 +	if (!c->drawn)
 +		return;
++	if (c->depth == 8) {
++		mpc8_erase(c);
++		return;
++	}
 +	MPC_CHECK(c, "erase");
 +	for (r = 0; r < c->h; r++, yy++, line += c->pitch)
 +		if (yy >= 0 && yy < c->rows)
@@ -12961,6 +13041,10 @@ index 000000000..b768fe244
 +
 +	if (old && x == ox && y == oy)
 +		return;
++	if (c->depth == 8) {
++		mpc8_place(c);
++		return;
++	}
 +	/* away from the edges (nearly always): byte work, no checks -- and
 +	 * away from a leased window (else its pixels left out: mpc_put) */
 +	if (mpc_inside(c, x, y) && (!old || mpc_inside(c, ox, oy)) &&
@@ -14734,10 +14818,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..0e5eb2644
+index 000000000..0ecc7adcd
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,526 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14759,8 +14843,18 @@ index 000000000..0e5eb2644
 + * with O_NONBLOCK) -- mixed with the notes. ioctl PCM_HAVE says what's
 + * queued (DOOM's mixer keeps it some 45 ms ahead); PCM_DROP empties it (a
 + * game's new sound in place of the last), fsync waits till it's played.
++ *
++ * The 68040 Macs with MEMCjr (the LC/Performa 475 and 575, the Quadra 605:
++ * the Color Classic "Mystic"'s board) have PrimeTime's EASC where the ASC
++ * was, as Mac OS drives it: always stereo (FIFO A left, B right: each
++ * sample put in both -- the one speaker), always 44,100 a second out, its
++ * sample-rate converter taking the 22,257 (0xF04: the step less one, 16.16
++ * of 44,100's), its status not cleared by a read (its bits as the ASC's
++ * mean: the fill below fine with either). nugsound.beep=1: a beep at the
++ * start (a test, kernel only: MAME's LC 575 runs no programs).
 + */
 +#include <linux/init.h>
++#include <linux/moduleparam.h>
 +#include <linux/kernel.h>
 +#include <linux/fs.h>
 +#include <linux/miscdevice.h>
@@ -14781,6 +14875,12 @@ index 000000000..0e5eb2644
 +#define ASC_STATUS	0x804		/* bit 0: A half empty, 1: A empty (or full) */
 +#define ASC_VOLUME	0x806		/* bits 5-7 */
 +#define ASC_CLOCK	0x807		/* 0: 22,257 Hz */
++#define EASC_FIFO_B	0x400
++#define EASC_RATE_A	0xF04		/* (and 0xF05: the converter's step less one) */
++#define EASC_CTRL_A	0xF08		/* bit 7: converted; 0-1: CD-XA (0: 8-bit) */
++#define EASC_IRQ_A	0xF09		/* bit 0: its interrupt off */
++#define EASC_B		0x20		/* (B's, 0x20 on) */
++#define EASC_STEP	(((RATE << 16) + 22050) / 44100 - 1)	/* 0x8133 */
 +
 +#define RATE		22257
 +#define FIRST		1000		/* (at the start: nearly all of it) */
@@ -14797,6 +14897,9 @@ index 000000000..0e5eb2644
 +} __packed;
 +
 +static volatile u8 *asc;
++static int easc;			/* (the 040 Macs' EASC: both FIFOs) */
++static int beep_at_start;
++module_param_named(beep, beep_at_start, int, 0);
 +static DEFINE_SPINLOCK(lock);
 +static struct macplus_note q[QLEN];
 +static int qh, qt;			/* the queue: from qh to qt */
@@ -14916,7 +15019,12 @@ index 000000000..0e5eb2644
 +			pq_h = (pq_h + run) & (PCM_LEN - 1);
 +			/* (move.b and dbra: gcc's loop was five instructions a
 +			 * sample, the volatile store's compare and two branches) */
-+			if (run > 0) {
++			if (run > 0 && easc) {	/* (each in B too) */
++				int c = run - 1;
++
++				__asm__ __volatile__("1: moveb %0@,%2@\n\tmoveb %0@+,%2@(0x400)\n\tdbra %1,1b"
++						     : "+a"(s), "+d"(c) : "a"(f) : "memory");
++			} else if (run > 0) {
 +				int c = run - 1;
 +
 +				__asm__ __volatile__("1: moveb %0@+,%2@\n\tdbra %1,1b"
@@ -14926,8 +15034,12 @@ index 000000000..0e5eb2644
 +		if (n > 0) {
 +			int c = n - 1;
 +
-+			__asm__ __volatile__("1: moveb #0x80,%1@\n\tdbra %0,1b"
-+					     : "+d"(c) : "a"(f) : "memory");
++			if (easc)
++				__asm__ __volatile__("1: moveb #0x80,%1@\n\tmoveb #0x80,%1@(0x400)\n\tdbra %0,1b"
++						     : "+d"(c) : "a"(f) : "memory");
++			else
++				__asm__ __volatile__("1: moveb #0x80,%1@\n\tdbra %0,1b"
++						     : "+d"(c) : "a"(f) : "memory");
 +		}
 +		wake_up_interruptible(&pcm_wait);
 +		return;
@@ -14949,8 +15061,14 @@ index 000000000..0e5eb2644
 +		}
 +		wake_up_interruptible(&pcm_wait);
 +	}
-+	for (i = 0; i < n; i++)
-+		asc[ASC_FIFO_A] = mix[i];
++	if (easc)
++		for (i = 0; i < n; i++) {
++			asc[ASC_FIFO_A] = mix[i];
++			asc[EASC_FIFO_B] = mix[i];
++		}
++	else
++		for (i = 0; i < n; i++)
++			asc[ASC_FIFO_A] = mix[i];
 +}
 +
 +/* the ASC set for FIFO A at 22,257 Hz */
@@ -14961,6 +15079,16 @@ index 000000000..0e5eb2644
 +	asc[ASC_FIFOMODE] = 0;
 +	asc[ASC_CONTROL] = 0;		/* (mono) */
 +	asc[ASC_CLOCK] = 0;
++	if (easc) {			/* (its two FIFOs at 22,257 in, no interrupts) */
++		int b;
++
++		for (b = 0; b <= EASC_B; b += EASC_B) {
++			asc[EASC_IRQ_A + b] = 1;
++			asc[EASC_RATE_A + b] = EASC_STEP >> 8;
++			asc[EASC_RATE_A + 1 + b] = EASC_STEP & 0xff;
++			asc[EASC_CTRL_A + b] = 0x80;
++		}
++	}
 +	asc[ASC_VOLUME] = hw_of[volume] << 5;
 +	asc[ASC_MODE] = 1;
 +	(void)asc[ASC_STATUS];
@@ -15199,15 +15327,24 @@ index 000000000..0e5eb2644
 +{
 +	if (!MACH_IS_MAC || macintosh_config->ident == MAC_MODEL_IIFX)
 +		return 0;		/* (the IIfx's sound is through an IOP) */
-+	if (macintosh_config->via_type != MAC_VIA_II && macintosh_config->via_type != MAC_VIA_IICI)
-+		return 0;		/* (the ASC where the II's family has it) */
++	switch (macintosh_config->ident) {
++	case MAC_MODEL_P475: case MAC_MODEL_P475F: case MAC_MODEL_P575:
++	case MAC_MODEL_Q605: case MAC_MODEL_Q605_ACC:
++		easc = 1;		/* (PrimeTime's, where the ASC is) */
++		break;
++	default:
++		if (macintosh_config->via_type != MAC_VIA_II && macintosh_config->via_type != MAC_VIA_IICI)
++			return 0;	/* (the ASC where the II's family has it) */
++	}
 +	asc = (volatile u8 *)0x50F14000;
 +	hrtimer_setup(&timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	misc_register(&snd_misc);
 +	misc_register(&pcm_misc);
 +	proc_create("macplus_volume", 0644, NULL, &vol_ops);
 +	proc_create("macplus_beep", 0200, NULL, &beep_ops);
-+	pr_info("nugsound: the Apple Sound Chip, version %02x\n", asc[0x800]);
++	pr_info("nugsound: the %s, version %02x\n", easc ? "EASC" : "Apple Sound Chip", asc[0x800]);
++	if (beep_at_start)
++		beep_write(NULL, NULL, 1, NULL);
 +	return 0;
 +}
 +device_initcall(nugsound_init);
@@ -17722,7 +17859,7 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..4255e5371 100644
+index ef3d2304e..0477efc20 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
 @@ -33,6 +33,18 @@
@@ -17744,7 +17881,7 @@ index ef3d2304e..4255e5371 100644
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +508,421 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +508,428 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -17922,10 +18059,15 @@ index ef3d2304e..4255e5371 100644
 +static struct file *kcur_owner;
 +
 +/* (the struct written by the programs through their own mapping, uncached:
-+ * the kernel's cached copy of it put aside before it's read) */
++ * the kernel's cached copy of it put aside before it's read -- the 68030's
++ * write-through cache. The 68040's copies back and is physically tagged:
++ * the page cached in both views, one copy, nothing to clear. Its
++ * cache_clear pushes the line first, the kernel's stale x, y, busy and on
++ * written over the program's: the desktop's pointer garbled, then gone) */
 +static void kcur_fresh(void)
 +{
-+	cache_clear(virt_to_phys(kcur), sizeof(*kcur));
++	if (!CPU_IS_040_OR_060)
++		cache_clear(virt_to_phys(kcur), sizeof(*kcur));
 +}
 +
 +static void kcur_vbl(void)
@@ -18032,8 +18174,10 @@ index ef3d2304e..4255e5371 100644
 +		kcur_screen = (unsigned char __force *)fb_info.screen_base;
 +		local_irq_restore(flags);
 +	}
-+	/* (uncached, the programs' view: the kernel's writes seen at once) */
-+	vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
++	/* (uncached, the programs' view: the kernel's writes seen at once --
++	 * the 68030's logical cache; the 68040's sees one copy, cached) */
++	if (!CPU_IS_040_OR_060)
++		vma->vm_page_prot = pgprot_noncached(vma->vm_page_prot);
 +	return remap_pfn_range(vma, vma->vm_start, virt_to_phys(kcur) >> PAGE_SHIFT, PAGE_SIZE,
 +			       vma->vm_page_prot);
 +}
@@ -18167,7 +18311,7 @@ index ef3d2304e..4255e5371 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +959,47 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +966,47 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -18215,7 +18359,7 @@ index ef3d2304e..4255e5371 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -871,6 +1336,20 @@ static int __init macfb_init(void)
+@@ -871,6 +1343,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -18236,7 +18380,7 @@ index ef3d2304e..4255e5371 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1358,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1365,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -18250,7 +18394,7 @@ index ef3d2304e..4255e5371 100644
  
  	return 0;
  
-@@ -896,4 +1377,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1384,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);

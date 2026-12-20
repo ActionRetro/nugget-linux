@@ -26,11 +26,21 @@ image itself and dithered on its own) -- read alone (hfsd's g), not the
 whole picture, as you go down the list. (MacPaint reads its 720 rows and
 no further.)
 
+A bigger screen's version of a picture (the LC 575's 640 x 480): an image
+named as the picture's with its size after ("ladybug640x480.png" for
+"ladybug.png") -- made the same way at that size, and put before the bits
+as they are: its rows (width / 8 bytes each), its width and height (two
+big-endian words), "NUGB". The desktop on a screen that size shows it
+whole; the rest of the file as before (MacPaint and the Plus read only
+the rest).
+
 (Only remade when its image is newer: Atkinson's, in Python, takes a few
 seconds a picture.)
 """
 import argparse
 import os
+import re
+import struct
 import sys
 
 from PIL import Image, ImageFilter, ImageOps
@@ -49,6 +59,26 @@ def gray(path, size=(W, H)):
         im = im.resize(size, Image.LANCZOS)
     g = im.convert('L')
     return g.filter(ImageFilter.UnsharpMask(radius=1.2, percent=50, threshold=2))
+
+
+def gray_big(path, w, h):
+    im = ImageOps.exif_transpose(Image.open(path)).convert('RGB')
+    im = ImageOps.fit(im, (w, h), Image.LANCZOS)
+    g = im.convert('L')
+    return g.filter(ImageFilter.UnsharpMask(radius=1.2, percent=50, threshold=2))
+
+
+BIG = re.compile(r'^(.*?)(\d+)x(\d+)$')
+
+
+def big_part(path, w, h):
+    """the bigger screen's version: its rows, w, h, then NUGB"""
+    bits = atkinson(gray_big(path, w, h))
+    out = bytearray(w // 8 * h)
+    for i, v in enumerate(bits):
+        if v:
+            out[i >> 3] |= 0x80 >> (i & 7)
+    return bytes(out) + struct.pack('>HH', w, h) + b'NUGB'
 
 
 def atkinson(g):
@@ -163,15 +193,25 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     made = 0
-    for fn in sorted(os.listdir(a.src)):
-        if not fn.lower().endswith(('.png', '.jpg', '.jpeg')):
-            continue
+    imgs = [fn for fn in sorted(os.listdir(a.src)) if fn.lower().endswith(('.png', '.jpg', '.jpeg'))]
+    bigs = {}			# (a picture's bigger versions: base -> [(file, w, h)])
+    for fn in imgs:
+        m = BIG.match(os.path.splitext(fn)[0])
+        if m and int(m.group(2)) % 8 == 0:
+            bigs.setdefault(m.group(1).lower(), []).append((fn, int(m.group(2)), int(m.group(3))))
+    for fn in imgs:
+        m = BIG.match(os.path.splitext(fn)[0])
+        if m and m.group(1).lower() in {os.path.splitext(f)[0].lower() for f in imgs}:
+            continue		# (a version of another: in its file)
         src, dst = os.path.join(a.src, fn), os.path.join(a.out, name_of(fn))
-        if os.path.exists(dst) and os.path.getmtime(dst) >= os.path.getmtime(src) and not a.preview \
+        more = bigs.get(os.path.splitext(fn)[0].lower(), [])
+        newest = max([os.path.getmtime(src)] + [os.path.getmtime(os.path.join(a.src, b[0])) for b in more])
+        if os.path.exists(dst) and os.path.getmtime(dst) >= newest and not a.preview \
                 and current(dst):
             continue
         bits = atkinson(gray(src))
-        open(dst, 'wb').write(macpaint(bits) + raw(bits) + preview(src))
+        big = b''.join(big_part(os.path.join(a.src, f), w, h) for f, w, h in more[:1])
+        open(dst, 'wb').write(macpaint(bits) + big + raw(bits) + preview(src))
         if a.preview:
             os.makedirs(a.preview, exist_ok=True)
             Image.frombytes('L', (W, H), bytes(255 - 255 * b for b in bits)).save(

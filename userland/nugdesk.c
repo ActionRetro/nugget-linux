@@ -198,27 +198,54 @@ static int scr_sw = 512, scr_sh = 342, scr_stride = 64;
  * (b_put), set black (b_or), cleared white (b_clr), inverted (b_xor), all
  * eight put (b_set).
  */
-#ifdef NEXT
+#if defined(NEXT) || defined(COLOR8)
 #define NATIVE	1
 #endif
-#ifdef NATIVE
-typedef struct { u16 p[8]; } pixb;
+#ifdef NEXT			/* (the screen a picture in RAM, its changes
+				 * put on the real one: nx_present) */
+#define SHADOW	1
+#endif
+#ifdef COLOR8
+/*
+ * The LC 575's color desktop (COLOR8): its screen drawn on as it is, a
+ * byte a pixel, the palette's index (pal8: 0 black, 255 white, each
+ * color's inverse at 255 less its index -- XOR 0xFF inverts) -- the
+ * pointer the kernel's, as the SE/30's.
+ */
+typedef u8 pix;
+#define C_WHITE	255
+#define C_BLACK	0
+#define C_GRAY	236		/* (0x88: the Mac's 50% gray) */
+#define C_DIM	7		/* (0xAA: dimmed) */
+#define C_PURPLE 102		/* (0x66, 0x33, 0xCC) */
+#define C_ACCENT 200		/* (the menu's triangle: red, 0xFF, 0, 0 -- the cube's) */
+#define C_XOR	0xFF
+#elif defined(NATIVE)
+typedef u16 pix;
 #define C_WHITE	0xFFFF
 #define C_BLACK	0x000F
 #define C_GRAY	0x889F		/* (the Mac's 50% gray: a little blue) */
 #define C_DIM	0xAAAF		/* (dimmed: black made this) */
 #define C_PURPLE 0x72DF
+#define C_ACCENT C_PURPLE	/* (the NeXT's triangle) */
 #define C_XOR	0xFFF0		/* (inverting: the alpha kept) */
-static u32 b_tab[256][4];	/* (a byte's 8 pixels, black and white: 4 longs) */
+#endif
+#ifdef NATIVE
+typedef struct { pix p[8]; } pixb;
+#define B_LONGS	(sizeof(pixb) / 4)
+static u32 b_tab[256][B_LONGS];	/* (a byte's 8 pixels, black and white, as longs) */
 
 static void b_tables(void)
 {
-	int k, i;
+	int k, i, j;
 
-	for (k = 0; k < 256; k++)
-		for (i = 0; i < 4; i++)
-			b_tab[k][i] = (u32)(k & (0x80 >> 2 * i) ? C_BLACK : C_WHITE) << 16 |
-				      (k & (0x40 >> 2 * i) ? C_BLACK : C_WHITE);
+	for (k = 0; k < 256; k++) {
+		pixb e;
+
+		for (i = 0, j = 0x80; i < 8; i++, j >>= 1)
+			e.p[i] = k & j ? C_BLACK : C_WHITE;
+		memcpy(b_tab[k], &e, sizeof(e));
+	}
 }
 
 static inline void b_set(pixb *p, u8 v)
@@ -226,7 +253,9 @@ static inline void b_set(pixb *p, u8 v)
 	const u32 *t = b_tab[v];
 	u32 *d = (u32 *)p;
 
-	d[0] = t[0], d[1] = t[1], d[2] = t[2], d[3] = t[3];
+	d[0] = t[0], d[1] = t[1];
+	if (B_LONGS == 4)
+		d[2] = t[2], d[3] = t[3];
 }
 
 static inline void b_put(pixb *p, u8 m, u8 v)
@@ -242,7 +271,7 @@ static inline void b_put(pixb *p, u8 m, u8 v)
 			p->p[i] = v & 0x80 ? C_BLACK : C_WHITE;
 }
 
-static inline void b_fill(pixb *p, u8 m, u16 c)	/* (a color, under m) */
+static inline void b_fill(pixb *p, u8 m, pix c)	/* (a color, under m) */
 {
 	int i;
 
@@ -282,7 +311,7 @@ static void b_white(pixb *p, long n)
 	u32 *d = (u32 *)p;
 	long i;
 
-	for (i = 0; i < n * 4; i++)
+	for (i = 0; i < n * (long)B_LONGS; i++)
 		d[i] = 0xFFFFFFFFu;
 }
 #else
@@ -380,7 +409,7 @@ static void say(const char *s)
  * Lisa a round trip between two processes was 42 ms through select, 37
  * through poll (lisa/test/rtt.sh).
  */
-#ifdef NEXT
+#ifdef SHADOW
 static void nx_present(void);
 static long long now_ms(void);
 #endif
@@ -396,7 +425,7 @@ static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
 			pf[np].events = POLLIN;
 			pf[np++].revents = 0;
 		}
-#ifdef NEXT
+#ifdef SHADOW
 	/*
 	 * What's been drawn, on the screen -- but more come already (an app
 	 * drawing its window, a batch at a time) and the screen shown less
@@ -522,6 +551,36 @@ static void tl(const char *a, const char *b)
 }
 #else
 #define tl(a, b)
+#endif
+
+#ifdef BOOTTRACE	/* (VERBOSE builds: the start's steps on the console, before
+			 * the desktop has the screen, and in /root/nugdesk.trace,
+			 * on the disk at once -- a start that stops, seen where) */
+static char *put_num(char *p, unsigned long v, int w);
+static void bt(const char *s)
+{
+	int fd = open("/root/nugdesk.trace", O_WRONLY | O_CREAT | O_APPEND, 0644);
+	char t[160], *p = t;
+
+	p = put_num(p, (unsigned long)now_ms(), 0);
+	*p++ = ' ';
+	*p++ = 'm';
+	*p++ = 's';
+	*p++ = ' ';
+	strncpy(p, s, 120);
+	p[120] = 0;
+	p += strlen(p);
+	*p++ = '\n';
+	write(2, "nugdesk: ", 9);
+	write(2, t, p - t);
+	if (fd >= 0) {
+		write(fd, t, p - t);
+		fsync(fd);
+		close(fd);
+	}
+}
+#else
+#define bt(s)
 #endif
 
 static int quit;
@@ -723,18 +782,42 @@ static int desk_is_gray(void)
 	return 1;
 }
 
-static u16 nx_xor = C_XOR;	/* (INVERT's: the outline's, its own) */
+static pix nx_xor = C_XOR;	/* (INVERT's: the outline's, its own) */
+#ifdef COLOR8
+static u8 dim8[256];		/* (DIM's: each color halfway to white -- pal_init) */
+#endif
 
 /* r (clipped already) in color c, or (c 0) as pat says: the NeXT's way */
-static void nfill(struct rect r, int pat, u16 c)
+static void nfill(struct rect r, int pat, pix c)
 {
 	int y, x, w = r.x1 - r.x0;
 
 	if (!c)
 		c = pat == WHITE ? C_WHITE : pat == BLACK ? C_BLACK : pat == GRAY ? C_GRAY :
 		    pat == DESK && desk_is_gray() ? C_GRAY : 0;
+#ifdef COLOR8
 	for (y = r.y0; y < r.y1; y++) {
-		u16 *d = fb[y * stride].p + r.x0;
+		u8 *d = fb[y * stride].p + r.x0;
+
+		if (c || pat == BLACK)
+			memset(d, c, w);
+		else if (pat == INVERT)
+			for (x = 0; x < w; x++)
+				d[x] ^= nx_xor;
+		else if (pat == DIM)
+			for (x = 0; x < w; x++)
+				d[x] = dim8[d[x]];
+		else {
+			u8 v = pat_byte(pat, y);
+
+			for (x = 0; x < w; x++)
+				d[x] = v & (0x80 >> ((r.x0 + x) & 7)) ? C_BLACK : C_WHITE;
+		}
+	}
+	return;
+#endif
+	for (y = r.y0; y < r.y1; y++) {
+		pix *d = fb[y * stride].p + r.x0;
 
 		if (c) {
 			u32 cc = (u32)c << 16 | c;
@@ -763,7 +846,7 @@ static void nfill(struct rect r, int pat, u16 c)
 }
 
 /* x0, y0 to x1, y1 in a color of the NeXT's own */
-static void fill_c(int x0, int y0, int x1, int y1, u16 c)
+static void fill_c(int x0, int y0, int x1, int y1, pix c)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
 
@@ -1860,7 +1943,14 @@ static void kc_open(void)
 	c->thresh = 5;			/* (Nano-X's acceleration) */
 	c->scale = 3;
 #endif
+#ifdef COLOR8
+	c->depth = 8;			/* (its pitch in bytes, a pixel each) */
+	c->ink8 = C_BLACK;
+	c->paper8 = C_WHITE;
+	c->pitch = STRIDE * 8;
+#else
 	c->pitch = STRIDE;
+#endif
 	c->rows = SH;
 	c->screen = (u8 *)fb;
 	c->h = 16;
@@ -1892,7 +1982,7 @@ static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
 static int lease_in(struct rect r);	/* (a leased window there at all) */
 #endif
 
-#ifdef NEXT
+#ifdef SHADOW
 /*
  * What's changed on the picture of the screen since it was last put on
  * the screen (anything drawn there says where first: ptr_hide_r0's): a
@@ -1940,7 +2030,7 @@ static void nx_dirty(struct rect r)
  * taken back for it) */
 static void ptr_hide_r0(struct rect r)
 {
-#ifdef NEXT	/* (the screen's picture, whatever fb is now -- a band, a
+#ifdef SHADOW	/* (the screen's picture, whatever fb is now -- a band, a
 		 * window's: drawn there, the arrow went into it) */
 #define PFB	scr_fb
 #else
@@ -1948,10 +2038,10 @@ static void ptr_hide_r0(struct rect r)
 #endif
 	int row, b;
 
-#ifdef NEXT
+#ifdef SHADOW
 	nx_dirty(r);
 #endif
-#ifdef NATIVE	/* (the pointer's never in the picture: laid over the screen
+#ifdef SHADOW	/* (the pointer's never in the picture: laid over the screen
 		 * as it's shown, nx_present's) */
 	return;
 #else
@@ -1967,6 +2057,9 @@ static void ptr_hide_r0(struct rect r)
 		return;
 	}
 #endif
+#ifdef NATIVE	/* (the color desktop's: the kernel's, always) */
+	return;
+#else
 	if (!ptr_on || r_empty(r_and(r, R(under_x, under_y, under_x + 24, under_y + 16))))
 		return;
 	for (row = 0; row < 16 && under_y + row < SH; row++)
@@ -1977,6 +2070,7 @@ static void ptr_hide_r0(struct rect r)
 				*p = (*p & ~m) | (under[row][b] & m);
 			}
 	ptr_on = 0;
+#endif
 #endif
 #undef PFB
 }
@@ -2000,7 +2094,7 @@ static struct win *cap_win;		/* (a game reading the mouse: no pointer -- below) 
 
 static void ptr_show(void)
 {
-#ifdef NEXT	/* (the screen's picture, whatever fb is now -- a band, a
+#ifdef SHADOW	/* (the screen's picture, whatever fb is now -- a band, a
 		 * window's: drawn there, the arrow went into it) */
 #define PFB	scr_fb
 #else
@@ -2012,7 +2106,7 @@ static void ptr_show(void)
 	if (cap_win)		/* (the game's mouse: its card, say, the pointer) */
 		return;
 #endif
-#ifdef NATIVE	/* (nx_present lays it over the screen, where it is now) */
+#ifdef SHADOW	/* (nx_present lays it over the screen, where it is now) */
 	(void)row, (void)b, (void)x, (void)y;
 	ptr_on = 1;
 	return;
@@ -2026,6 +2120,10 @@ static void ptr_show(void)
 		return;
 	}
 #endif
+#ifdef NATIVE	/* (the color desktop's: the kernel's, always) */
+	(void)row, (void)b, (void)x, (void)y;
+	return;
+#else
 #if !defined(MACPLUS) || defined(SE30)
 	if (ptr_leased()) {		/* (over a window that draws itself: hidden) */
 		ptr_hide_r0(R(0, 0, SW, SH));
@@ -2093,7 +2191,7 @@ static void ptr_show(void)
 		}
 		memcpy(under, nu, sizeof(under));
 		memcpy(under_m, nm, sizeof(under_m));
-#ifdef NEXT
+#ifdef SHADOW
 		nx_dirty(R(x - 8, top, x + 32, bot));
 		if (old)
 			nx_dirty(R(ox, oy, ox + 24, oy + 16));
@@ -2103,6 +2201,7 @@ static void ptr_show(void)
 	under_px = x;
 	under_y = y;
 	ptr_on = 1;
+#endif
 #endif
 #undef PFB
 }
@@ -3303,7 +3402,7 @@ static const u16 tri_bits[12] = {
 
 #ifdef NATIVE
 /* a bitmap's set pixels in color c (the clip's, the surface's) */
-static void blit_c(int x, int y, int w, int h, const u16 *bits, u16 c)
+static void blit_c(int x, int y, int w, int h, const u16 *bits, pix c)
 {
 	int r, k, words = (w + 15) / 16;
 
@@ -3322,10 +3421,10 @@ static void draw_title(int i, int inv)
 {
 	int x = mtitle_x[i], w = mtitle_w[i];
 
-#ifdef NATIVE		/* (the NeXT's: purple) */
+#ifdef NATIVE		/* (the NeXT's: purple; the color Macs': red) */
 	if (i == 0) {
-		fill_c(x, 1, x + w, MBH - 1, inv ? C_PURPLE : C_WHITE);
-		blit_c(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? C_WHITE : C_PURPLE);
+		fill_c(x, 1, x + w, MBH - 1, inv ? C_ACCENT : C_WHITE);
+		blit_c(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? C_WHITE : C_ACCENT);
 		return;
 	}
 #endif
@@ -3758,7 +3857,7 @@ static void pic_put(const pixb *pic, int pstride, int pbx, int py, struct rect r
 /* rows r.y0.. of a band (laid out as the screen's, from its row r.y0) */
 static void band_put(const pixb *band, struct rect r)
 {
-#ifdef NEXT	/* (the pointer, shown meanwhile, off what's put there first: else
+#ifdef SHADOW	/* (the pointer, shown meanwhile, off what's put there first: else
 		 * its save is of what was, and taken off later puts that back) */
 	ptr_hide_r0(r);
 #endif
@@ -4447,21 +4546,33 @@ static void outline_xor(int x, int y, int w, int h)
 #ifdef NATIVE
 	/* (a solid line, the colors under it inverted; its four sides alone
 	 * changed -- not all inside it, for the screen to look at again) */
+#ifdef COLOR8	/* (the kernel's pointer off it first: else it's put back over
+		 * the line, a piece of it left) */
+	ptr_hide_r(R(x, y, x + w, y + h));
+#else
 	scr_touch(R(x, y, x + w, y + h));
+#endif
 	clip = R(0, 0, SW, SH);
+#ifdef COLOR8
+	nx_xor = C_GRAY;	/* (the gray black, white and black gray: seen on
+				 * all three -- XOR 0xFF made the gray a gray) */
+#else
 	nx_xor = 0x8880;	/* (each color's top bit: gray to near black, white
 				 * to gray -- seen on both; the whole of C_XOR
 				 * made the desktop's gray another such gray) */
+#endif
 	fill(x, y, x + w, y + 1, INVERT);
 	if (h > 1)
 		fill(x, y2, x + w, y2 + 1, INVERT);
 	fill(x, y + 1, x + 1, y2, INVERT);
 	if (w > 1)
 		fill(x2, y + 1, x2 + 1, y2, INVERT);
+#ifdef SHADOW
 	nx_dirty(R(x, y, x + w, y + 1));
 	nx_dirty(R(x, y2, x + w, y2 + 1));
 	nx_dirty(R(x, y, x + 1, y2 + 1));
 	nx_dirty(R(x2, y, x2 + 1, y2 + 1));
+#endif
 	nx_xor = C_XOR;
 	clip = old;
 #else
@@ -15820,7 +15931,7 @@ static int pntg_read(const char *f, u8 *pic)
 	if (fd < 0)
 		return 0;
 	n = lseek(fd, 0, SEEK_END);
-	b = n > 512 && n < 65536 ? malloc(n) : NULL;
+	b = n > 512 && n < 262144 ? malloc(n) : NULL;	/* (a bigger screen's version in it too) */
 	if (b && lseek(fd, 0, SEEK_SET) == 0 && read(fd, b, n) == n)
 		ok_ = pntg_bits(b, n, pic);
 	free(b);
@@ -15886,10 +15997,13 @@ static int pic_dev_read(int fd, long off, long len, u8 *dst)
 
 static void desk_pic_where(const char *a, int d)
 {
-	char dev[16], sz[12], m[4];
+	char dev[100], sz[12], m[4];	/* (dev: Nugget HD's, the file's own path) */
 	long n = 0;
 	int fd = -1, done = 0;
 	u8 *b = NULL;
+#ifdef SE30
+	u8 bh[8], *full = NULL;
+#endif
 
 	if (a[0] == 'e') {		/* (a run) */
 		char *q;
@@ -15905,16 +16019,60 @@ static void desk_pic_where(const char *a, int d)
 		n = atol(field(a, 3, sz, sizeof(sz)));
 		fd = open(field(a, 2, dev, sizeof(dev)), O_RDONLY);
 	}
+#ifdef SE30
+	/* (a bigger screen -- the LC 575's 640 x 480 -- and the picture made
+	 * for one too, mkwallpapers.py's "NUGB" before its bits as they are:
+	 * that one, the screen's whole (in the middle if it's smaller), not
+	 * the Plus's in the pattern) */
+	if (fd >= 0 && DESK_BYTES != PIC_BYTES && n > 512 && RAW_AT(n) >= 520 &&
+	    pic_dev_read(fd, RAW_AT(n) - 8, 8, bh) && !memcmp(bh + 4, "NUGB", 4)) {
+		int w = bh[0] << 8 | bh[1], h = bh[2] << 8 | bh[3], y;
+		long at = RAW_AT(n) - 8 - (long)(w / 8) * h;
+
+		if (w % 8 == 0 && w >= 8 && w <= SW && h > 0 && h <= SH && at >= 512 &&
+		    (full = malloc(DESK_BYTES + 32))) {
+			int ox = (SW - w) / 16, oy = (SH - h) / 2;
+
+			for (y = 0; y < SH; y++)
+				memset(full + (long)y * STRIDE, desk_pat[y & 7], STRIDE);
+			for (y = 0; y < h; y++)
+				if (!pic_dev_read(fd, at + (long)y * (w / 8), w / 8,
+						  full + (long)(y + oy) * STRIDE + ox))
+					break;
+			if (y < h) {
+				free(full);
+				full = NULL;
+			} else {
+				memcpy(DESK_NAME(full), PIC_NAME(pic_pend), 32);
+				done = 1;
+			}
+		}
+	}
+	if (!done)
+#endif
 	if (fd >= 0 && n > 512 && RAW_AT(n) >= 512 &&	/* (its bits as they are) */
 	    pic_dev_read(fd, RAW_AT(n) + PIC_BYTES, 4, (u8 *)m) && !memcmp(m, wpt(T_RAW), 4))
 		done = pic_dev_read(fd, RAW_AT(n), PIC_BYTES, pic_pend);
-	if (fd >= 0 && !done && n > 512 && n < 65536 && (b = malloc(n)))	/* (unpacked) */
+	if (fd >= 0 && !done && n > 512 && n < 262144 && (b = malloc(n)))	/* (unpacked) */
 		done = pic_dev_read(fd, 0, n, b) && pntg_bits(b, n, pic_pend);
 	if (fd >= 0)
 		close(fd);
 	free(b);
 	free(pic_run);
 	pic_run = NULL;
+#ifdef SE30
+	if (full) {			/* (the screen's own: as it is) */
+		free(pic_pend);
+		pic_pend = NULL;
+		if (desk_pic != full)
+			free(desk_pic);
+		desk_pic = full;
+		desk_only = 1;
+		repaint(R(0, MBH, SW, SH));
+		desk_only = 0;
+		glass_redraw();
+	} else
+#endif
 	if (done) {
 		u8 *pic = pic_pend;
 
@@ -17952,6 +18110,14 @@ static void wp_apply(struct wallp *p, int save)
 			return;
 		}
 		memcpy(c, p->img, PIC_BYTES);
+#ifdef SE30
+		/* (a bigger screen: read from the disk -- its own picture for
+		 * that screen if it has one, else this one in the middle) */
+		if (DESK_BYTES != PIC_BYTES && !pic_pend) {
+			free(c);
+			desk_pic_load(p->names[p->cur], 0);
+		} else
+#endif
 		set_desk_picture(c, p->names[p->cur]);
 	} else
 		set_desk_pattern(p->pat);
@@ -20914,8 +21080,9 @@ static void full_msg(struct appc *c, int on)
 			full_off();
 		return;
 	}
-#ifdef NEXT
-	/* (the NeXT: no full screen yet -- the game plays in its window) */
+#if defined(SHADOW) || defined(COLOR8)
+	/* (the NeXT, the color Macs: no full screen yet -- the game plays in
+	 * its window) */
 	if (1) {
 #else
 	if (full_c || quiet() || fb != scr_fb || !(full_shadow = malloc(STRIDE * SH * sizeof(pixb)))) {
@@ -21551,6 +21718,10 @@ static void leases_check(void)
 		      (!full_c || a->c == full_c) &&
 		      c.x0 >= 0 && c.y0 >= MBH && c.x1 <= SW && c.y1 <= SH &&
 		      aw_visible(w, part, 16) == 1 && r_eq(part[0], c);
+#ifdef SHADOW	/* (the NeXT's screen a picture here: apps' own drawing on the
+		 * real one, none -- their commands, drawn here, in its colors) */
+		can = 0;
+#endif
 #if !defined(MACPLUS) || defined(SE30)
 		if (a->c && (!r_empty(a->c->late) || !r_empty(a->c->late_rep)))	/* (its last answer
 							 * still to come, or its place still to draw) */
@@ -23817,7 +23988,7 @@ static void keep_in(int on)
  * kernel's 100 ms base slice is there to prevent; see lisa/NOTES.md.)
  */
 
-#ifdef NEXT
+#ifdef SHADOW
 /*
  * The NeXT's screen, from the picture of it we draw on (scr_fb: its own
  * pixels, 16 bits each -- NATIVE): the rectangles that changed copied
@@ -23932,6 +24103,32 @@ static void nx_init(void)
 }
 #endif
 
+#ifdef COLOR8
+#include "nugpal8.h"
+
+/* the palette (pal8) set where stage 2 hasn't (QEMU's), and DIM's table:
+ * each color, halfway to white, its nearest */
+static void pal_init(void)
+{
+	static u16 pr[256], pg[256], pb[256];
+	struct fb_cmap cm = { 0, 256, pr, pg, pb, NULL };
+	int i;
+
+	b_tables();
+	for (i = 0; i < 256; i++) {
+		int r, g, b;
+
+		pal8(i, &r, &g, &b);
+		pr[i] = r * 257, pg[i] = g * 257, pb[i] = b * 257;
+	}
+	/* (stage 2's set them already, through the ROM -- its nugget.rom= on
+	 * the command line -- else QEMU's: set through macfb, DAFB's) */
+	if (!strstr(slurp("/proc/cmdline"), "nugget.rom="))
+		ioctl(fb_fd, FBIOPUTCMAP, &cm);
+	pal8_dim(dim8);
+}
+#endif
+
 int main(int argc, char **argv)
 {
 	struct fb_fix_screeninfo fix;
@@ -23962,7 +24159,10 @@ int main(int argc, char **argv)
 		char *p = slurp("/tmp/.nugdesk"), b[16];
 		int fd;
 
-		if (*p && kill((pid_t)pnum(&p), 0) == 0) {
+		pid_t was = *p ? (pid_t)pnum(&p) : 0;
+
+		if (was && was != getpid() && kill(was, 0) == 0) {	/* (ours: the 1-bit
+						 * desktop's, the color one exec'd in its place) */
 			say("nugdesk: the desktop is running already\n");
 			return 1;
 		}
@@ -23974,6 +24174,7 @@ int main(int argc, char **argv)
 			close(fd);
 		}
 	}
+	bt("start");
 	fb_fd = fbfd = open("/dev/fb0", O_RDWR);
 	{
 		unsigned long va = 0;
@@ -23999,6 +24200,7 @@ int main(int argc, char **argv)
 	fb = mmap(0, fix.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
 #endif
 	scr_fb = fb;
+	bt(fb == MAP_FAILED ? "screen not mapped" : "screen mapped");
 	if (fb == MAP_FAILED) {
 		say("nugdesk: can't map the screen\n");
 		return 1;
@@ -24010,7 +24212,17 @@ int main(int argc, char **argv)
 		struct fb_var_screeninfo var;
 
 		if (!ioctl(fbfd, FBIOGET_VSCREENINFO, &var)) {
-			if (var.bits_per_pixel != 1 || var.xres > SW_MAX || var.yres > SH_MAX ||
+#ifdef COLOR8
+#define DEPTH	8
+#else
+#define DEPTH	1
+			/* (the LC 575's in color: the color desktop's, in our place) */
+			if (var.bits_per_pixel == 8 && !access("/bin/nugdesk8", X_OK)) {
+				close(fbfd);
+				execv("/bin/nugdesk8", argv);
+			}
+#endif
+			if (var.bits_per_pixel != DEPTH || var.xres > SW_MAX || var.yres > SH_MAX ||
 			    var.xres < 512 || var.yres < 342) {
 				char m[120] = "nugdesk: this screen is ";
 
@@ -24019,14 +24231,33 @@ int main(int argc, char **argv)
 				*put_num(m + strlen(m), var.yres, 0) = 0;
 				ADD(m, " at ");
 				*put_num(m + strlen(m), var.bits_per_pixel, 0) = 0;
-				ADD(m, " bits; the desktop needs 1 bit, 512 x 342 to 1024 x 768\n");
+				ADD(m, DEPTH == 8 ? " bits; the color desktop needs 8 bits, 512 x 342 to 1024 x 768\n" :
+				    " bits; the desktop needs 1 bit, 512 x 342 to 1024 x 768\n");
 				say(m);
 				return 1;
 			}
 			scr_sw = var.xres & ~7;
 			scr_sh = var.yres;
+#ifdef COLOR8
+			scr_stride = fix.line_length / 8;	/* (in pixb: 8 bytes, 8 pixels) */
+#else
 			scr_stride = fix.line_length;
+#endif
 		}
+	}
+#endif
+#ifdef BOOTTRACE
+	{
+		char g[80] = "screen ", *q;
+
+		q = put_num(g + 7, SW, 0);
+		*q++ = 'x';
+		q = put_num(q, SH, 0);
+		*q++ = ' ';
+		q = put_num(q, STRIDE, 0);
+		*q = 0;
+		ADD(g, " bytes a row");
+		bt(g);
 	}
 #endif
 	stride = STRIDE;		/* (what's drawn on: the screen, to start) */
@@ -24035,7 +24266,7 @@ int main(int argc, char **argv)
 	mx = SW / 2;
 	my = SH / 2;
 	split_x = SW / 2;
-#ifdef NEXT
+#ifdef SHADOW
 	{
 		struct fb_var_screeninfo var;
 
@@ -24052,6 +24283,10 @@ int main(int argc, char **argv)
 		b_white(fb, (long)SH * STRIDE);
 	}
 #endif
+#ifdef COLOR8
+	pal_init();
+#endif
+	bt("icons");
 	icons = calloc(I_COUNT, sizeof(*icons));
 	if (!icons) {
 		say("nugdesk: no memory\n");
@@ -24062,7 +24297,9 @@ int main(int argc, char **argv)
 	if (!sysfont_chicago())
 #endif
 		sysfont_6x11();
+	bt("fonts");
 	layout_bar();
+	bt("menu bar");
 	mice = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
 	if (sc)
 		script_load(sc);
@@ -24071,7 +24308,9 @@ int main(int argc, char **argv)
 	cfmakeraw(&raw);
 	tcsetattr(0, TCSANOW, &raw);
 	vt = open("/dev/tty0", O_RDWR);
+#ifndef BOOTTRACE
 	ioctl(vt, KDSETMODE, KD_GRAPHICS);
+#endif
 	signal(SIGPIPE, SIG_IGN);
 	{
 		struct sigaction sa;
@@ -24080,17 +24319,21 @@ int main(int argc, char **argv)
 		sa.sa_handler = on_term;	/* (no SA_RESTART: select returns) */
 		sigaction(SIGTERM, &sa, NULL);
 	}
-#ifdef MACPLUS
+#if defined(MACPLUS) && !defined(SHADOW)	/* (the NeXT's: our own pointer, nx_present's) */
+	bt("pointer");
 	kc_open();
 #endif
 #ifdef MACDISK
+	bt("hfsd");
 	hfsd_start();
 #endif
 #ifdef UNIXHD
 	/* (what's kept -- the pattern or picture, the sound ... -- from Nugget
 	 * HD's NugPrefs; none, the first picture) */
+	bt("prefs");
 	hfs_ask(prefs_read, 0, "c", "/hd/NugPrefs/Desktop", "/tmp/.prefs");
 #ifdef EDITOR
+	bt("network");
 	if (!net_up())		/* (the network settings kept: connected so) */
 		nw_load(0, 0);
 #endif
@@ -24104,9 +24347,16 @@ int main(int argc, char **argv)
 		dicons[i].y = desk_y(i);
 	}
 #endif
+	bt("clock");
 	clock_tick();
+	bt("paint");
+#ifdef BOOTTRACE
+	ioctl(vt, KDSETMODE, KD_GRAPHICS);
+#endif
 	repaint(R(0, 0, SW, SH));
+	bt("painted");
 	ptr_show();
+	bt("pointer shown");
 	tl("painted", 0);
 	script_at = now_ms();
 

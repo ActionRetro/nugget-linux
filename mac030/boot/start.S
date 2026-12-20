@@ -122,8 +122,9 @@ go_linux40:
 zero_l:	.long	0
 
 | stage2.c's memory probe: a bus error (an address with nothing there)
-| counted, not a crash -- the access not run again (the SSW's data fault
-| bit cleared: a read's value whatever's left), and on.
+| counted, not a crash -- the access not run again (the 030: the SSW's data
+| fault bit cleared; the 040: a read's instruction stepped over), a read's
+| value whatever's left, and on.
 |   probe_vec(1): our handler in the bus error vector (VBR + 8); (0): back
 	.globl	probe_vec, probe_err
 probe_vec:
@@ -139,12 +140,20 @@ probe_vec:
 	rts
 
 probe_berr:
-	move.l	%a0,-(%sp)
+	movem.l	%d0/%a0,-(%sp)
 	lea	probe_err(%pc),%a0
 	addq.l	#1,(%a0)
-	movea.l	(%sp)+,%a0
+	move.b	8+6(%sp),%d0		| (the 68040's access error: format 7; the
+	andi.b	#0xF0,%d0		| 030's are A and B)
+	cmpi.b	#0x70,%d0
+	movem.l	(%sp)+,%d0/%a0		| (the flags kept)
+	beq.s	1f
 	bclr	#0,10(%sp)		| (the SSW's DF: bit 8, its high byte's bit 0)
 	rte
+1:	btst	#0,12(%sp)		| (its SSW's RW: a read's PC is the move's, run
+	beq.s	2f			| again on rte -- stepped past: phys_read's
+	addq.l	#2,2(%sp)		| move.l (An),Dn, 2 bytes; a write's done)
+2:	rte
 
 	.even
 probe_save: .long 0
