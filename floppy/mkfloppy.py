@@ -87,6 +87,16 @@ def add_apps(vol, src):
             f[name] = app
             total += len(app.data)
         vol[folder] = f
+    d = os.path.join(src, 'Examples')		# (NugWrite's example documents)
+    if os.path.isdir(d):
+        f = machfs.Folder()
+        for name in sorted(os.listdir(d)):
+            doc = machfs.File()
+            doc.type, doc.creator = b'BINA', b'????'
+            doc.data = open(os.path.join(d, name), 'rb').read()
+            f[name[:31]] = doc
+            total += len(doc.data)
+        vol['Examples'] = f
     return total
 
 

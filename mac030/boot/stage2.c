@@ -719,7 +719,7 @@ void main(void)
 			 * filled the 16 KB default) */
 	const char *cl0 = " log_buf_len=128k nugsound.beep=1";
 #else
-	const char *cl0 = "";
+	const char *cl0 = " log_buf_len=128k";	/* (the start kept for dmesg: the ESP's dumps on the LC 575 filled the 16 KB default) */
 #endif
 	const char *cl1 = " fbcon=margin:1";	/* (1 bit: its margins black -- 0, the
 						 * default, is white on MONO01: a white

@@ -180,6 +180,9 @@ extern int nugnx_clicks;
  * -- nugnx.c's, with NUGNX_OFFSCREEN; else as ever. They nest: the
  * outermost's put there) */
 void nugnx_off_begin(GR_WINDOW_ID wid, int x, int y, int w, int h);
+/* (a picture a byte a pixel: the color Macs' palette's -- FrogFind's FSM8) */
+void nugnx_pix8(GR_WINDOW_ID wid, int x, int y, int w, int h, const unsigned char *px, int stride);
+int nug_colors(void);	/* (the SDK's: 256 on a color screen, else 2) */
 void nugnx_off_end(void);
 
 extern int nugnx_direct;	/* (not Nano-X's: the next window NUG_DIRECT) */

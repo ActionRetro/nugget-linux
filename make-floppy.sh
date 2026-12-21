@@ -29,7 +29,7 @@ if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell d
 NET=; [ $WHAT = shell ] || NET=1
 # Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
 PY=${PY:-$PWD/.venv/bin/python}
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs -v $PWD/doom:/doom"
+VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs -v $PWD/doom:/doom -v $PWD/writer/build:/writer:ro"
 
 # The Nugget Linux banner at the top of the boot messages (edit asciilogo.txt;
 # the userland build installs it too, for the console above the shell)
@@ -81,6 +81,9 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     STACK=6144 $B $A/Applications/NugIRC $N/nugirc.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/NugMUD $N/nugmud.c
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
+    # NugWrite, the word processor (built by writer/make-writer.sh: fonts and all)
+    if [ -f /writer/NugWrite ]; then cp /writer/NugWrite $A/Applications/NugWrite; else echo "NOT BUILT: NugWrite (writer/make-writer.sh)"; fi
+    if [ -d /writer/examples ]; then mkdir -p $A/Examples && cp /writer/examples/* $A/Examples/; fi	# (the hard disk only)
     python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
     STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
     for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do

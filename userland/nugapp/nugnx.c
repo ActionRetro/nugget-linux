@@ -742,3 +742,31 @@ int GrQueueLength(void)
 	FD_SET(nug_fd(), &rd);
 	return select(nug_fd() + 1, &rd, NULL, NULL, &tv) > 0;
 }
+
+/*
+ * (not Nano-X's) a picture a byte a pixel, the color Macs' palette's
+ * (nugpal8.h: FrogFind's FSM8), w x h at x, y, its rows stride apart: into
+ * the picture drawn aside (nugnx_off_begin), else the SDK's nug_pix8 -- a
+ * 1-bit screen's desktop makes it black and white
+ */
+void nugnx_pix8(GR_WINDOW_ID wid, int x, int y, int w, int h, const unsigned char *px, int stride)
+{
+	int k = sdk(wid);
+
+	if (!k || w <= 0 || h <= 0)
+		return;
+#ifdef NUGNX_OFFSCREEN
+	if (OFF(wid) && c8) {
+		int r, c0 = x - ox < 0 ? ox - x : 0, c1 = x - ox + w > ow ? ow - (x - ox) : w;
+
+		for (r = 0; r < h && c1 > c0; r++) {
+			int yy = y - oy + r;
+
+			if (yy >= 0 && yy < oh)
+				memcpy(ob8 + yy * ow + x - ox + c0, px + r * stride + c0, c1 - c0);
+		}
+		return;
+	}
+#endif
+	nug_pix8(k, x, y, w, h, px, stride);
+}

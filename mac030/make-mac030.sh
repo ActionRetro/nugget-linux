@@ -27,6 +27,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   -v "$M/../mail/build":/mail:ro \
   -v "$M/../ftp/build":/ftp:ro \
   -v "$M/../vlua":/vlua:ro \
+  -v "$M/../writer/build":/writer:ro \
   -v "$M/../pkg/build":/pkg:ro \
   -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
@@ -127,6 +128,12 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   B=/mac030/build-app-030.sh N=/userland/nugapp A=$R/apps
   app() { "$B" "$@" 2>&1 | grep -E "error" || true; [ -f "$1" ] || echo "NOT BUILT: $1"; }
   app $A/Calculator $N/calculator.c
+  # NugWrite, the word processor (built by writer/make-writer.sh)
+  if [ -f /writer/NugWrite-030 ]; then cp /writer/NugWrite-030 $A/NugWrite; else echo "NOT BUILT: NugWrite (writer/make-writer.sh)"; fi
+  # (its example documents, in the home folder: Open starts there)
+  if [ -d /writer/examples ]; then rm -rf $R/root/Examples && mkdir -p $R/root && cp -r /writer/examples $R/root/Examples; fi
+  # (the licenses of its fonts, which go with them)
+  if [ -d /writer/licenses ]; then mkdir -p $R/usr/share/nugwrite && rm -rf $R/usr/share/nugwrite/licenses && cp -r /writer/licenses $R/usr/share/nugwrite/licenses; fi
   app $A/NugIRC $N/nugirc.c
   CFLAGS=-I/tmp app $A/NugMUD $N/nugmud.c
   CFLAGS=-I/tmp app $A/Scribble $N/scribble.c

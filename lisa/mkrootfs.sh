@@ -67,6 +67,9 @@ rm -rf /lisa/build/pfs && mkdir -p /lisa/build/pfs/Applications /lisa/build/pfs/
 # (Scribble's text tool: the desktop's fixed font, font6x13.h)
 /userland/nugdesk-fonts.sh /tmp
 CFLAGS=-I/tmp STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Scribble /userland/nugapp/scribble.c
+# NugWrite, the word processor (built by writer/make-writer.sh): on the ProFile, run from RAM when opened
+if [ -f /writer/NugWrite ]; then cp /writer/NugWrite /lisa/build/pfs/Applications/NugWrite; else echo "NOT BUILT: NugWrite (writer/make-writer.sh)"; fi
+if [ -d /writer/examples ]; then mkdir -p /lisa/build/pfs/Examples && cp /writer/examples/* /lisa/build/pfs/Examples/; fi
 # Calculator (nugdesk's, as an app of its own: on the ProFile, no RAM till it's used)
 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/Calculator /userland/nugapp/calculator.c
 # Wallpaper (the desktop's pattern: set, and kept on the ProFile)

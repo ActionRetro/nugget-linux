@@ -39,6 +39,7 @@
  *   dbl           a double click
  *   key TEXT      typed (\n, \r, \t, \e, \\ as in C; \cX Control-X)
  *   wait MS       before the next line
+ *   osd LINE      a front button's line, as /proc/macplus_buttons says it (v+5, b-)
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -2946,6 +2947,7 @@ static const char *app_arg;		/* (app_launch: an argument for it, once) */
 #ifdef APPDISK
 static void edit_text(const char *doc, int unix_, const char *title);
 static int pic_open(const char *doc, const char *name, int typed);
+static int wp_open(const char *doc, const char *name, int unix_);
 static void pf_apps_scan(int d);
 static void pf_gone(int vol);
 static void pf_at(char *l);
@@ -3149,6 +3151,7 @@ static const char *const cat_names[NCAT] = { "Accessories", "Games", "Internet",
 					      "Developer" };	/* (a menu only when it has apps: sorted by name) */
 static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Calculator", C_ACC }, { "Eyes", C_ACC }, { "NugEdit", C_ACC }, { "Scribble", C_ACC },
+	{ "NugWrite", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "Dillo", C_NET }, { "NugMail", C_NET }, { "NugFTP", C_NET },
 	{ "NugMon", C_SYS }, { "NugTerm", C_SYS }, { "Packages", C_SYS },
@@ -3486,7 +3489,8 @@ static int snd_vol = 5;
 static int vol_open;			/* the slider showing */
 #define VOL_UP	vol_open
 
-static void draw_vol_icon(void)
+/* the speaker as loud as v is (0-7): its 16 x 12 bits */
+static void vol_bits(u16 *b, int v)
 {
 	static const u16 spk[12] = { 0x0000, 0x0400, 0x0C00, 0x1C00, 0xFC00, 0xFC00,
 				     0xFC00, 0xFC00, 0x1C00, 0x0C00, 0x0400, 0x0000 };
@@ -3496,14 +3500,20 @@ static void draw_vol_icon(void)
 		{ 0x0000, 0x0000, 0x0040, 0x0020, 0x0010, 0x0010, 0x0010, 0x0010, 0x0020, 0x0040 },
 		{ 0x0008, 0x0004, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002, 0x0002,
 		  0x0004, 0x0008 } };
-	int n = snd_vol ? (snd_vol + 2) / 3 : 0, i, k;	/* (1-7: one wave to three) */
-	u16 b[12];
+	int n = v ? (v + 2) / 3 : 0, i, k;	/* (1-7: one wave to three) */
 
 	for (i = 0; i < 12; i++) {
 		b[i] = spk[i];
 		for (k = n ? 1 : 0; k <= n; k++)
 			b[i] |= wv[k][i];
 	}
+}
+
+static void draw_vol_icon(void)
+{
+	u16 b[12];
+
+	vol_bits(b, snd_vol);
 	fill(VOL_X - 3, 1, VOL_X + 19, MBH - 1, vol_open ? BLACK : WHITE);
 	blit(VOL_X, (MBH - 12) / 2, 16, 12, b, vol_open ? P_CLR : P_SET);
 }
@@ -5727,6 +5737,172 @@ static void vol_at(int y)
 	vol_icon_now();
 	vol_draw();
 }
+
+/*
+ * The front panel's buttons (the Color Classic's: nugsound's
+ * /proc/macplus_buttons): the volume as they set it -- the bar's speaker
+ * and the Settings panel's -- and a box in the middle of the screen's lower
+ * part, the speaker (or the screen's sun) twice as big, a minus before it or
+ * a plus after it, the volume's level under it; gone 1.2 s after the last
+ * press. Drawn over what's there (kept, put back when it goes), as the
+ * volume slider is: drawn aside first, put there at once -- no flicker.
+ */
+#define OSD_W	140
+#define OSD_H	80
+#define OSD_X	((SW - OSD_W) / 2)
+#define OSD_Y	(SH - OSD_H - 60)
+static int btn_fd = -1;
+static pixb *osd_under;
+static int osd_bx, osd_bw, osd_vol_set;
+static long long osd_until;
+
+static struct rect osd_rect(void)
+{
+	return R(OSD_X, OSD_Y, OSD_X + OSD_W + 1, OSD_Y + OSD_H + 1);	/* (its shadow too) */
+}
+
+/* 16 bits a row, h rows: twice as big, 32 (two words) a row, 2h rows */
+static void bits2x(const u16 *src, int h, u16 *dst)
+{
+	int r, i;
+
+	for (r = 0; r < h; r++) {
+		u32 v = 0;
+
+		for (i = 0; i < 16; i++)
+			if (src[r] & (0x8000 >> i))
+				v |= 0xC0000000u >> (2 * i);
+		dst[4 * r] = dst[4 * r + 2] = v >> 16;
+		dst[4 * r + 1] = dst[4 * r + 3] = v & 0xffff;
+	}
+}
+
+static void osd_draw(int bright, int sign, int level)
+{
+	static const u16 sun[16] = { 0x0100, 0x4104, 0x2008, 0x0380, 0x0FE0, 0x0FE0, 0x1FF0,
+				     0xDFF6, 0x1FF0, 0x0FE0, 0x0FE0, 0x0380, 0x2008, 0x4104,
+				     0x0100, 0x0000 };
+	struct rect r = osd_rect(), old = clip;
+	pixb *buf = malloc((r.y1 - r.y0) * STRIDE * sizeof(pixb));
+	u16 src[16], big[32 * 2];
+	int ih = bright ? 16 : 12, cx = OSD_X + OSD_W / 2, i;
+	int iy = bright ? OSD_Y + (OSD_H - 32) / 2 : OSD_Y + 10, my = iy + 16;	/* (the screen's:
+					 * no level under it -- in the middle) */
+
+	if (!buf)
+		return;
+	if (bright)
+		memcpy(src, sun, sizeof(sun));
+	else
+		vol_bits(src, level);
+	bits2x(src, ih, big);
+	fb = buf - r.y0 * STRIDE;
+	clip = r;
+	fill(OSD_X, OSD_Y, OSD_X + OSD_W, OSD_Y + OSD_H, WHITE);
+	rect(OSD_X, OSD_Y, OSD_W, OSD_H, BLACK);
+	fill(OSD_X + 1, OSD_Y + OSD_H, OSD_X + OSD_W + 1, OSD_Y + OSD_H + 1, BLACK);
+	fill(OSD_X + OSD_W, OSD_Y + 1, OSD_X + OSD_W + 1, OSD_Y + OSD_H, BLACK);
+	blit(cx - 16, iy + 16 - ih, 32, 2 * ih, big, P_SET);
+	if (sign < 0)			/* (a minus before it) */
+		fill(cx - 46, my - 2, cx - 28, my + 2, BLACK);
+	if (sign > 0) {			/* (a plus after it) */
+		fill(cx + 28, my - 2, cx + 46, my + 2, BLACK);
+		fill(cx + 35, my - 9, cx + 39, my + 9, BLACK);
+	}
+	if (!bright)			/* (the level: seven steps) */
+		for (i = 0; i < 7; i++) {
+			int x = cx - (7 * 14 - 4) / 2 + i * 14, y = OSD_Y + OSD_H - 20;
+
+			if (i < level)
+				fill(x, y, x + 10, y + 9, BLACK);
+			else
+				rect(x, y, 10, 9, BLACK);
+		}
+	fb = scr_fb;
+	clip = old;
+	ptr_hide_r(r);
+	band_put(buf, r);
+	free(buf);
+}
+
+static void osd_show(int bright, int sign, int level)
+{
+	struct rect r = osd_rect();
+	int y;
+
+	if (fb != scr_fb)		/* (drawing elsewhere: not now -- a game's full
+					 * screen, it's drawn in the desktop's copy) */
+		return;
+	if (!osd_under) {		/* (the first: what's under it kept) */
+		ptr_hide_r(r);
+		osd_bx = r.x0 >> 3;
+		osd_bw = ((r.x1 + 7) >> 3) - osd_bx;
+		osd_under = malloc(sizeof(pixb) * osd_bw * (r.y1 - r.y0));
+		if (osd_under)
+			for (y = r.y0; y < r.y1; y++)
+				memcpy(osd_under + (y - r.y0) * osd_bw, scr_fb + y * STRIDE + osd_bx,
+				       osd_bw * sizeof(pixb));
+	}
+	osd_draw(bright, sign, level);
+	osd_until = now_ms() + 1200;
+}
+
+static void osd_hide(void)
+{
+	struct rect r = osd_rect();
+	int y;
+
+	osd_until = 0;
+	if (osd_vol_set) {		/* (kept, as the slider's is) */
+		osd_vol_set = 0;
+		prefs_save();
+	}
+	if (fb != scr_fb)
+		return;
+	ptr_hide_r(r);
+	if (osd_under) {
+		for (y = r.y0; y < r.y1; y++)
+			memcpy(scr_fb + y * STRIDE + osd_bx, osd_under + (y - r.y0) * osd_bw,
+			       osd_bw * sizeof(pixb));
+		free(osd_under);
+		osd_under = NULL;
+	} else
+		repaint(r);
+}
+
+/* what a button did: "v+N" / "v-N" (the volume), "b+" / "b-" (the screen) --
+ * NUGDESK_SCRIPT's "osd" too (a test's: QEMU's Mac has none) */
+static void btn_line(const char *p)
+{
+	if (p[0] == 'v' && p[2] >= '0' && p[2] <= '7') {
+		int v = p[2] - '0';
+
+		if (v != snd_vol) {
+			snd_vol = v;
+			osd_vol_set = 1;
+			if (!vol_open)
+				vol_icon_now();
+			if (st_win)
+				win_redraw(st_win);
+		}
+		osd_show(0, p[1] == '+' ? 1 : -1, v);
+	} else if (p[0] == 'b')
+		osd_show(1, p[1] == '+' ? 1 : -1, 0);
+}
+
+static void btn_read(void)
+{
+	char b[128], *p, *e;
+	int n = read(btn_fd, b, sizeof(b) - 1);
+
+	if (n <= 0)
+		return;
+	b[n] = 0;
+	for (p = b; (e = strchr(p, '\n')); p = e + 1) {
+		*e = 0;
+		btn_line(p);
+	}
+}
 #endif
 
 /* the alert sound (an app's nug_beep too) */
@@ -7615,6 +7791,8 @@ static void open_fi(struct folder *f, struct item *it)
 		else
 			run_in_terminal("", full, it->name);
 	}
+	else if (wp_open(full, it->name, 1))
+		;
 #ifdef APPDISK
 	else if (pic_open(full, it->name, 0))
 		;
@@ -9431,6 +9609,35 @@ static int pic_open(const char *doc, const char *name, int typed)
 	return 1;
 }
 
+/* a word processor's document (.docx, .doc, .odt, .rtf, .wri) opened: in
+ * NugWrite -- /apps' (the 68030 Macs'), else the apps disk's */
+static int wp_open(const char *doc, const char *name, int unix_)
+{
+	static const char *const ext[] = { ".docx", ".doc", ".odt", ".rtf", ".wri", NULL };
+	const char *dot = strrchr(name, '.');
+	int i;
+
+	for (i = 0; ext[i] && (!dot || strcasecmp(dot, ext[i])); i++)
+		;
+	if (!ext[i])
+		return 0;
+	if (unix_ && access("/apps/NugWrite", X_OK) == 0) {
+		app_arg = doc;
+		app_launch("/apps/NugWrite", NULL);
+		return 1;
+	}
+#ifdef APPDISK
+	if (pf_has("NugWrite") && dicons[(int)pf_from[pf_find("NugWrite")]].state == VS_HFS) {
+		char loc[80];
+
+		pf_loc(pf_find("NugWrite"), loc, sizeof(loc));
+		pf_run(loc, "NugWrite", doc);
+		return 1;
+	}
+#endif
+	return 0;
+}
+
 /* doc: a Unix path (unix 1) or ProFile:... */
 static void edit_text(const char *doc, int unix_, const char *title)
 {
@@ -9480,6 +9687,8 @@ static void mac_open_file(struct folder *f, struct item *it)
 	loc[1] = '0' + f->vol - 2;
 	child_of(f->vol, loc + 2, f->path, it->name);
 	if (pic_open(loc + 2, it->name, it->kind == K_FILE && it->sicon))
+		return;
+	if (wp_open(loc + 2, it->name, 0))
 		return;
 #endif
 	if (it->kind != K_TEXT) {
@@ -23888,6 +24097,10 @@ static void script_step(void)
 			pointer_to(mx, my, 0);
 		} else if (!strncmp(line, "wait ", 5))
 			script_at = now_ms() + num(&p);
+#ifdef SND_PANEL
+		else if (!strncmp(line, "osd ", 4))	/* (a front button: "osd v+5") */
+			btn_line(line + 4);
+#endif
 		else if (!strncmp(line, "sweep ", 6)) {
 			p = line + 6;
 			sw_x0 = num(&p);
@@ -24432,6 +24645,11 @@ int main(int argc, char **argv)
 	bt("pointer");
 	kc_open();
 #endif
+#ifdef SND_PANEL
+	/* (the front panel's buttons, where there are any: the Color Classic's) */
+	if ((btn_fd = open("/proc/macplus_buttons", O_RDONLY | O_NONBLOCK | O_CLOEXEC)) >= 0)
+		fd_watch(btn_fd, btn_read);
+#endif
 #ifdef MACDISK
 	bt("hfsd");
 	hfsd_start();
@@ -24599,6 +24817,18 @@ int main(int argc, char **argv)
 				tv.tv_usec = d * 1000;
 			}
 		}
+#ifdef SND_PANEL
+		if (osd_until) {	/* (the buttons' box: gone when it's time) */
+			long long d = osd_until - now_ms();
+
+			if (d < 0)
+				d = 0;
+			if (d < 1000 && (tv.tv_sec || tv.tv_usec > d * 1000)) {
+				tv.tv_sec = 0;
+				tv.tv_usec = d * 1000;
+			}
+		}
+#endif
 		if (glass_due) {	/* (a terminal seen through waits to be drawn: soon) */
 			glass_due = 0;
 			tv.tv_sec = 0;
@@ -24606,6 +24836,10 @@ int main(int argc, char **argv)
 		}
 		n = poll_set(maxfd, &rd, &tv);
 		loop_ms = now_ms();
+#ifdef SND_PANEL
+		if (osd_until && loop_ms >= osd_until)
+			osd_hide();
+#endif
 		{	/* (a second of nothing: a menu drawn ahead) */
 			static long long busy_at;
 

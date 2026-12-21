@@ -1,0 +1,16 @@
+# NugWrite's outline families (the 68030 Macs' build): mkfonts.py draws each
+# as bitmaps. From github.com/Scosh/fonts, fetched by make-writer.sh into
+# build/fetch/scosh (never committed). Only fonts without Reserved Font
+# Names (a bitmap made from a font is a Modified Version under the OFL):
+# Lora, EB Garamond (SIL OFL 1.1); PT Serif, PT Sans (ParaType Free Font
+# License); Open Sans, Roboto (Apache 2.0); DejaVu Sans (Bitstream Vera's
+# terms, its changes public domain); Hack (MIT, and Bitstream Vera's terms).
+# Their license texts go with the image: /usr/share/nugwrite/licenses.
+Lora|R=serif/lora-ttf/Lora-Regular.ttf|B=serif/lora-ttf/Lora-Bold.ttf|I=serif/lora-ttf/Lora-Italic.ttf|BI=serif/lora-ttf/Lora-BoldItalic.ttf
+EB Garamond|R=serif/eb_garamond-otf/EBGaramond12-Regular.otf|I=serif/eb_garamond-otf/EBGaramond12-Italic.otf
+PT Serif|R=serif/ptserif-paratype-ttf/PTF55F.ttf|I=serif/ptserif-paratype-ttf/PTF56F.ttf|B=serif/ptserif-paratype-ttf/PTF75F.ttf|BI=serif/ptserif-paratype-ttf/PTF76F.ttf
+Open Sans|R=sans_serif/opensans-ascender-ttf/OpenSans-Regular.ttf|B=sans_serif/opensans-ascender-ttf/OpenSans-Bold.ttf|I=sans_serif/opensans-ascender-ttf/OpenSans-Italic.ttf|BI=sans_serif/opensans-ascender-ttf/OpenSans-BoldItalic.ttf
+Roboto|R=sans_serif/roboto-google-ttf/Roboto-Regular.ttf|B=sans_serif/roboto-google-ttf/Roboto-Bold.ttf|I=sans_serif/roboto-google-ttf/Roboto-Italic.ttf|BI=sans_serif/roboto-google-ttf/Roboto-BoldItalic.ttf
+PT Sans|R=sans_serif/ptsans-paratype-ttf/PTS55F.ttf|I=sans_serif/ptsans-paratype-ttf/PTS56F.ttf|B=sans_serif/ptsans-paratype-ttf/PTS75F.ttf|BI=sans_serif/ptsans-paratype-ttf/PTS76F.ttf
+DejaVu Sans|R=sans_serif/dejavu_sans-ttf/DejaVuSans.ttf|B=sans_serif/dejavu_sans-ttf/DejaVuSans-Bold.ttf|I=sans_serif/dejavu_sans-ttf/DejaVuSans-Oblique.ttf|BI=sans_serif/dejavu_sans-ttf/DejaVuSans-BoldOblique.ttf
+Hack|R=monospace/hack-ttf/Hack-Regular.ttf|B=monospace/hack-ttf/Hack-Bold.ttf|I=monospace/hack-ttf/Hack-Italic.ttf|BI=monospace/hack-ttf/Hack-BoldItalic.ttf

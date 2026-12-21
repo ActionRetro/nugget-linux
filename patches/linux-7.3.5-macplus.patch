@@ -14818,10 +14818,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..bb6a5bff4
+index 000000000..f227990bc
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,577 @@
+@@ -0,0 +1,759 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14854,6 +14854,7 @@ index 000000000..bb6a5bff4
 + * start (a test, kernel only: MAME's LC 575 runs no programs).
 + */
 +#include <linux/init.h>
++#include <linux/delay.h>
 +#include <linux/moduleparam.h>
 +#include <linux/kernel.h>
 +#include <linux/fs.h>
@@ -14865,7 +14866,12 @@ index 000000000..bb6a5bff4
 +#include <linux/math64.h>
 +#include <linux/wait.h>
 +#include <linux/sched/signal.h>
++#include <linux/interrupt.h>
++#include <linux/timer.h>
++#include <linux/poll.h>
 +#include <asm/macintosh.h>
++#include <asm/macints.h>
++#include <asm/mac_via.h>
 +#include <asm/bootinfo-mac.h>
 +
 +#define ASC_FIFO_A	0x000
@@ -15369,6 +15375,181 @@ index 000000000..bb6a5bff4
 +	return hz;
 +}
 +
++/*
++ * The front panel's push buttons (the MEMCjr Macs: the LC 520/550/575's,
++ * the Color Classic "Mystic"'s): PrimeTime's pseudo-VIA latches a press in
++ * its register 8 (where a VIA's T2CL is) -- bit 0 volume down, 1 volume up
++ * (MAME's PrimeTime III wiring), 2 and 3 the screen's -- and VIA 2's IFR
++ * bit 5 is set while any latched bit is; a 1 written to a bit clears it
++ * unless that button's still held (so bit 5's no edge: Apple's ROM turns
++ * the interrupt off till the button's let go -- as here). A volume button
++ * steps the volume (0-7), held a step each 150 ms, a beep at each if
++ * nothing else is playing (as Mac OS: to hear the new level); the screen's
++ * buttons step its brightness (bright_step).
++ */
++#define BTN_IRQ		IRQ_VIA2_5
++static struct timer_list btn_timer;
++static volatile u8 *btn_reg;
++
++/*
++ * /proc/macplus_buttons: what they did, for the desktop to show (and its
++ * speaker to follow) -- a line a press read from it, "v+N" / "v-N" (which
++ * volume button, the volume now, 0-7) or "b+" / "b-" (the screen's: bit 3
++ * up, 2 down -- a guess, said in the log), each opener from when it opened;
++ * poll()able
++ */
++#define BTN_Q	16
++static char btn_q[BTN_Q][6];
++static unsigned int btn_head;
++static DECLARE_WAIT_QUEUE_HEAD(btn_wait);
++
++static void btn_post(const char *line)
++{
++	strscpy(btn_q[btn_head % BTN_Q], line, sizeof(btn_q[0]));
++	btn_head++;
++	wake_up_interruptible(&btn_wait);
++}
++
++static int btnq_open(struct inode *i, struct file *f)
++{
++	f->private_data = (void *)(unsigned long)btn_head;
++	return 0;
++}
++
++static ssize_t btnq_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	unsigned int t = (unsigned long)f->private_data;
++	size_t done = 0;
++
++	if (btn_head - t > BTN_Q)		/* (fallen behind: the latest ones) */
++		t = btn_head - BTN_Q;
++	while (t != btn_head) {
++		const char *l = btn_q[t % BTN_Q];
++		size_t k = strlen(l);
++
++		if (done + k + 1 > n)
++			break;
++		if (copy_to_user(buf + done, l, k) || put_user('\n', buf + done + k))
++			return -EFAULT;
++		done += k + 1;
++		t++;
++	}
++	f->private_data = (void *)(unsigned long)t;
++	return done;
++}
++
++static __poll_t btnq_poll(struct file *f, poll_table *w)
++{
++	poll_wait(f, &btn_wait, w);
++	return (unsigned long)f->private_data != btn_head ? EPOLLIN | EPOLLRDNORM : 0;
++}
++
++static const struct proc_ops btnq_ops = {
++	.proc_open = btnq_open,
++	.proc_read = btnq_read,
++	.proc_poll = btnq_poll,
++	.proc_lseek = noop_llseek,
++};
++
++/*
++ * The screen's buttons (the LC 575's built-in display -- the Color
++ * Classic's, with that board), as Mac OS has them: the ROM's .BCScreen
++ * driver (the DRVR at $E63A0 in ROM $FF7439EE) writes the brightness PWM
++ * to PrimeTime's $50F18500 and the contrast's to $50F18501, a byte each,
++ * kept in PRAM at $50 and $51; its button task ($AA4BC) steps the
++ * contrast, 4 a press, from 54 to 255 -- the brightness it leaves. So
++ * here: from PRAM's at the start (written back only by Mac OS's own
++ * Screen panel), stepped and written as the ROM does.
++ */
++static int bright_on;		/* (the LC 575's) */
++static int bright_level;	/* the contrast PWM, 54-255 */
++#define SCREEN_CONTRAST	((volatile u8 *)0x50F18501)
++#define CONTRAST_MIN	54
++#define CONTRAST_STEP	4
++
++static void __init bright_init(void)
++{
++	if (macintosh_config->ident != MAC_MODEL_P575)
++		return;
++	bright_level = mac_pram_read_byte(0x51);
++	if (bright_level < CONTRAST_MIN)
++		bright_level = 0xff;	/* (PRAM unset: the ROM's own start says full) */
++	bright_on = 1;
++	pr_info("nugsound: the screen's contrast %d (PRAM's), its buttons stepping it\n", bright_level);
++}
++
++static void bright_step(int dir)
++{
++	if (!bright_on)
++		return;
++	bright_level = clamp(bright_level + dir * CONTRAST_STEP, CONTRAST_MIN, 0xff);
++	*SCREEN_CONTRAST = bright_level;
++}
++
++static void btn_act(u8 b)
++{
++	unsigned long flags;
++	int d = (b & 2 ? 1 : 0) - (b & 1 ? 1 : 0);
++	char l[6];
++
++	if (b & 0x0c) {
++		bright_step(b & 8 ? 1 : -1);
++		btn_post(b & 8 ? "b+" : "b-");
++	}
++	if (!d)
++		return;
++	spin_lock_irqsave(&lock, flags);
++	volume = clamp(volume + d, 0, 7);
++	if (on)
++		asc[ASC_VOLUME] = hw_of[volume] << 5;
++	spin_unlock_irqrestore(&lock, flags);
++	l[0] = 'v', l[1] = d > 0 ? '+' : '-', l[2] = '0' + volume, l[3] = 0;	/* (which, and the level:
++							 * at the top or the bottom, the press still said) */
++	btn_post(l);
++	if (!on && qh == qt) {		/* (nothing playing: the level heard) */
++		static const struct macplus_note blip = { 880, 0, 80, 200, 1 };
++
++		queue_note(&blip);
++	}
++}
++
++/* (while one's held: again each 150 ms; let go, the interrupt back on) */
++static void btn_tick(struct timer_list *t)
++{
++	u8 held = *btn_reg & 0x0f;
++
++	*btn_reg = 0x0f;		/* (cleared: what's still held stays) */
++	if (!held) {
++		enable_irq(BTN_IRQ);
++		return;
++	}
++	btn_act(held);
++	mod_timer(&btn_timer, jiffies + msecs_to_jiffies(150));
++}
++
++static irqreturn_t btn_irq(int irq, void *dev)
++{
++	u8 b = *btn_reg & 0x0f;
++
++	*btn_reg = 0x0f;
++	disable_irq_nosync(BTN_IRQ);	/* (still held: bit 5 stays -- polled meanwhile) */
++	btn_act(b);
++	mod_timer(&btn_timer, jiffies + msecs_to_jiffies(350));	/* (the repeat's start) */
++	return IRQ_HANDLED;
++}
++
++static void __init btn_init(void)
++{
++	btn_reg = (volatile u8 *)via2 + 0x1000;	/* (register 8: VIA's T2CL) */
++	bright_init();
++	*btn_reg = 0x0f;
++	timer_setup(&btn_timer, btn_tick, 0);
++	if (request_irq(BTN_IRQ, btn_irq, 0, "front buttons", NULL))
++		pr_info("nugsound: no front buttons' interrupt\n");
++	else
++		proc_create("macplus_buttons", 0444, NULL, &btnq_ops);
++}
++
 +static int __init nugsound_init(void)
 +{
 +	if (!MACH_IS_MAC || macintosh_config->ident == MAC_MODEL_IIFX)
@@ -15392,6 +15573,7 @@ index 000000000..bb6a5bff4
 +	if (easc) {
 +		int hz = easc_rate();
 +
++		btn_init();
 +		pr_info("nugsound: it plays %d a second: each sample %s\n", hz, dup == 2 ? "twice" : "once");
 +	}
 +	if (beep_at_start)
