@@ -16673,10 +16673,10 @@ index 000000000..2de098059
 +obj-y	+= setup.o
 diff --git a/arch/powerpc/platforms/nugget/setup.c b/arch/powerpc/platforms/nugget/setup.c
 new file mode 100644
-index 000000000..69ad659a9
+index 000000000..ee195a13a
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/setup.c
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,203 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux on the Macintosh Processor Upgrade Card: the 601 of the
@@ -16701,6 +16701,7 @@ index 000000000..69ad659a9
 +#include <linux/of_irq.h>
 +#include <linux/adb.h>
 +#include <linux/cuda.h>
++#include <linux/platform_device.h>
 +#include <asm/pmac_feature.h>
 +#include <asm/machdep.h>
 +#include <asm/time.h>
@@ -16822,6 +16823,27 @@ index 000000000..69ad659a9
 +	return 0;
 +}
 +machine_arch_initcall(nugget, nugget_cuda);
++
++/* the 53C96 (drivers/scsi/nugget_esp.c): its registers, VIA2's (its
++ * interrupt on CB2), and VIA2's level, 2 */
++static int __init nugget_esp(void)
++{
++	struct resource r[3] = {
++		DEFINE_RES_MEM(0x50F10000, 0x100),
++		DEFINE_RES_MEM(0x50F02000, 0x2000),
++	};
++	unsigned int virq;
++
++	if (!IS_ENABLED(CONFIG_SCSI_NUGGET_ESP) || !card)
++		return 0;
++	virq = irq_create_mapping(ipl_domain, 2);
++	if (!virq)
++		return 0;
++	r[2] = DEFINE_RES_IRQ(virq);
++	platform_device_register_simple("nugget_esp", -1, r, 3);
++	return 0;
++}
++machine_device_initcall(nugget, nugget_esp);
 +
 +#ifndef CONFIG_PPC_PMAC
 +sys_ctrler_t sys_ctrler = SYS_CTRLER_UNKNOWN;	/* (via-cuda.c's: find_via_cuda sets it) */
@@ -17807,6 +17829,38 @@ index 38aa4374e..5833a9b59 100644
  #elif defined(CONFIG_COLDFIRE)
  
  #define SMC_CAN_USE_8BIT	0
+diff --git a/drivers/scsi/Kconfig b/drivers/scsi/Kconfig
+index 1eec66195..bef441dbe 100644
+--- a/drivers/scsi/Kconfig
++++ b/drivers/scsi/Kconfig
+@@ -1395,6 +1395,15 @@ config MAC_SCSI
+ 	  SCSI-HOWTO, available from
+ 	  <http://www.tldp.org/docs.html#howto>.
+ 
++config SCSI_NUGGET_ESP
++	bool "The LC 575's 53C96 from the PowerPC Upgrade Card (Nugget)"
++	depends on PPC_NUGGET && SCSI
++	select SCSI_SPI_ATTRS
++	select SCSI_ESP_PIO
++	help
++	  The Color Classic's (LC 575 board's) NCR 53C96, by PIO, for Nugget
++	  Linux's kernel on Apple's PowerPC 601 Upgrade Card.
++
+ config SCSI_MAC_ESP
+ 	tristate "Macintosh NCR53c9[46] SCSI"
+ 	depends on MAC && SCSI
+diff --git a/drivers/scsi/Makefile b/drivers/scsi/Makefile
+index 533623382..08afffc77 100644
+--- a/drivers/scsi/Makefile
++++ b/drivers/scsi/Makefile
+@@ -82,6 +82,7 @@ obj-$(CONFIG_SGIWD93_SCSI)	+= sgiwd93.o	wd33c93.o
+ obj-$(CONFIG_ATARI_SCSI)	+= atari_scsi.o
+ obj-$(CONFIG_MAC_SCSI)		+= mac_scsi.o
+ obj-$(CONFIG_SCSI_MAC_ESP)	+= esp_scsi.o	mac_esp.o
++obj-$(CONFIG_SCSI_NUGGET_ESP)	+= esp_scsi.o	nugget_esp.o
+ obj-$(CONFIG_SUN3_SCSI)		+= sun3_scsi.o  sun3_scsi_vme.o
+ obj-$(CONFIG_MVME16x_SCSI)	+= 53c700.o	mvme16x_scsi.o
+ obj-$(CONFIG_BVME6000_SCSI)	+= 53c700.o	bvme6000_scsi.o
 diff --git a/drivers/scsi/NCR5380.c b/drivers/scsi/NCR5380.c
 index 006dcf981..5758494db 100644
 --- a/drivers/scsi/NCR5380.c
@@ -17893,6 +17947,19 @@ index d402d4bff..1c0c66a98 100644
  	unsigned long io_port;			/* Device IO port */
  	unsigned long base;			/* Device base address */
  	struct list_head unissued;		/* Waiting to be issued */
+diff --git a/drivers/scsi/esp_scsi.c b/drivers/scsi/esp_scsi.c
+index 897a01d3e..fce4f74fc 100644
+--- a/drivers/scsi/esp_scsi.c
++++ b/drivers/scsi/esp_scsi.c
+@@ -388,6 +388,8 @@ static void esp_map_dma(struct esp *esp, struct scsi_cmnd *cmd)
+ 
+ 		scsi_for_each_sg(cmd, s, spriv->num_sg, i) {
+ 			s->dma_address = (uintptr_t)sg_virt(s);
++			sg_dma_len(s) = s->length;	/* (its own field where
++							 * NEED_SG_DMA_LENGTH: PowerPC's) */
+ 			total += sg_dma_len(s);
+ 		}
+ 	} else {
 diff --git a/drivers/scsi/mac_esp.c b/drivers/scsi/mac_esp.c
 index a0ceaa242..a1268e102 100644
 --- a/drivers/scsi/mac_esp.c
@@ -17958,6 +18025,191 @@ index a86bd839d..34ec02873 100644
  };
  
  static int __init mac_scsi_probe(struct platform_device *pdev)
+diff --git a/drivers/scsi/nugget_esp.c b/drivers/scsi/nugget_esp.c
+new file mode 100644
+index 000000000..74f5da839
+--- /dev/null
++++ b/drivers/scsi/nugget_esp.c
+@@ -0,0 +1,179 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nugget_esp.c: the LC 575's 53C96 SCSI from the Color Classic's PowerPC
++ * Upgrade Card (Nugget Linux's 601 kernel, platforms/nugget).
++ *
++ * mac_esp.c's chip on the 68040's bus, by PIO only (esp_send_pio_cmd: no
++ * pseudo-DMA). Its registers at 0x50F10000, 16 bytes apart. Its interrupt
++ * on VIA2's CB2 (negative edge, as arch/m68k/mac/via.c sets it), VIA2 at
++ * the 68040's interrupt level 2 -- the platform device's IRQ, the card's.
++ * Nothing else of VIA2's is on (boot601 turned them all off).
++ */
++
++#include <linux/kernel.h>
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++
++#include <scsi/scsi_host.h>
++
++#include "esp_scsi.h"
++
++#define DRV_MODULE_NAME	"nugget_esp"
++#define PFX		DRV_MODULE_NAME ": "
++
++#define VIA2_PCR	0x1800		/* (VIA registers 0x200 apart) */
++#define VIA2_IFR	0x1A00
++#define VIA2_IER	0x1C00
++#define VIA_CB2		0x08
++
++static void __iomem *via2;
++
++
++static void nesp_write8(struct esp *esp, u8 val, unsigned long reg)
++{
++	out_8(esp->regs + reg * 16, val);
++}
++
++static u8 nesp_read8(struct esp *esp, unsigned long reg)
++{
++	return in_8(esp->regs + reg * 16);
++}
++
++#define esp_read8(REG)		nesp_read8(esp, REG)
++#define esp_write8(VAL, REG)	nesp_write8(esp, VAL, REG)
++
++static void nesp_nothing(struct esp *esp)
++{
++}
++
++static int nesp_irq_pending(struct esp *esp)
++{
++	return !!(esp_read8(ESP_STATUS) & ESP_STAT_INTR);
++}
++
++static u32 nesp_dma_length_limit(struct esp *esp, u32 dma_addr, u32 dma_len)
++{
++	return dma_len > 0xFFFF ? 0xFFFF : dma_len;
++}
++
++static int nesp_dma_error(struct esp *esp)
++{
++	return esp->send_cmd_error;
++}
++
++static irqreturn_t nesp_intr(int irq, void *dev_id)
++{
++	struct esp *esp = dev_id;
++	int handled = 0;
++
++	/* (edge-triggered at VIA2: its flag cleared first, then the chip
++	 * served till it's quiet, so no edge is lost between) */
++	if (in_8(via2 + VIA2_IFR) & VIA_CB2) {
++		out_8(via2 + VIA2_IFR, VIA_CB2);
++		handled = 1;
++	}
++	while (in_8(esp->regs + ESP_STATUS * 16) & ESP_STAT_INTR) {
++		scsi_esp_intr(irq, esp);
++		handled = 1;
++	}
++	return handled ? IRQ_HANDLED : IRQ_NONE;
++}
++
++static const struct esp_driver_ops nesp_ops = {
++	.esp_write8	  = nesp_write8,
++	.esp_read8	  = nesp_read8,
++	.irq_pending	  = nesp_irq_pending,
++	.dma_length_limit = nesp_dma_length_limit,
++	.reset_dma	  = nesp_nothing,
++	.dma_drain	  = nesp_nothing,
++	.dma_invalidate	  = nesp_nothing,
++	.send_dma_cmd	  = esp_send_pio_cmd,
++	.dma_error	  = nesp_dma_error,
++};
++
++static int nesp_probe(struct platform_device *dev)
++{
++	struct Scsi_Host *host;
++	struct resource *r, *rv;
++	struct esp *esp;
++	int err = -ENOMEM, irq;
++
++	r = platform_get_resource(dev, IORESOURCE_MEM, 0);
++	rv = platform_get_resource(dev, IORESOURCE_MEM, 1);
++	irq = platform_get_irq(dev, 0);
++	if (!r || !rv || irq < 0)
++		return -ENODEV;
++
++	host = scsi_host_alloc(&scsi_esp_template, sizeof(struct esp));
++	if (!host)
++		return -ENOMEM;
++	host->max_id = 8;
++	host->dma_boundary = PAGE_SIZE - 1;
++	esp = shost_priv(host);
++	esp->host = host;
++	esp->dev = &dev->dev;
++
++	esp->command_block = kzalloc(16, GFP_KERNEL);
++	if (!esp->command_block)
++		goto fail_host;
++	esp->command_block_dma = (dma_addr_t)esp->command_block;
++
++	esp->scsi_id = 7;
++	host->this_id = esp->scsi_id;
++	esp->scsi_id_mask = 1 << esp->scsi_id;
++	esp->cfreq = 16500000;		/* (mac_esp.c's for MAC_SCSI_QUADRA) */
++
++	esp->regs = ioremap(r->start, resource_size(r));
++	via2 = ioremap(rv->start, resource_size(rv));
++	if (!esp->regs || !via2)
++		goto fail_cmd;
++	esp->fifo_reg = esp->regs + ESP_FDATA * 16;
++	esp->ops = &nesp_ops;
++	esp->flags = ESP_FLAG_NO_DMA_MAP | ESP_FLAG_DISABLE_SYNC;
++	esp_write8(0, ESP_TCLOW);
++	esp_write8(0, ESP_TCMED);
++
++	/* VIA2: CA2 and CB2 independent inputs, negative edge (the ESP Macs'),
++	 * CB2's interrupt cleared and on */
++	out_8(via2 + VIA2_PCR, 0x22);
++	out_8(via2 + VIA2_IFR, VIA_CB2);
++	out_8(via2 + VIA2_IER, 0x80 | VIA_CB2);
++
++	host->irq = irq;
++	err = request_irq(irq, nesp_intr, 0, "ESP", esp);
++	if (err)
++		goto fail_map;
++	dev_set_drvdata(&dev->dev, esp);
++	pr_info(PFX "the 53C96 at %pa, PIO, VIA2 CB2 on irq %d\n", &r->start, irq);
++
++	err = scsi_esp_register(esp);
++	if (err)
++		goto fail_irq;
++	return 0;
++
++fail_irq:
++	free_irq(irq, esp);
++fail_map:
++	out_8(via2 + VIA2_IER, VIA_CB2);
++fail_cmd:
++	kfree(esp->command_block);
++fail_host:
++	scsi_host_put(host);
++	return err;
++}
++
++static struct platform_driver nesp_driver = {
++	.probe	= nesp_probe,
++	.driver	= {
++		.name	= DRV_MODULE_NAME,
++	},
++};
++builtin_platform_driver(nesp_driver);
++
++MODULE_DESCRIPTION("The LC 575's 53C96 from the PowerPC Upgrade Card");
++MODULE_LICENSE("GPL");
 diff --git a/drivers/tty/n_tty.c b/drivers/tty/n_tty.c
 index e6a0f5b40..1af2337a6 100644
 --- a/drivers/tty/n_tty.c

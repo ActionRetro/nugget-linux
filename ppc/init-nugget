@@ -10,9 +10,12 @@ grep -E "^Mem(Total|Free)" /proc/meminfo
 a=$(cut -d" " -f1 /proc/uptime); sleep 2
 echo "sleep 2: up $a -> $(cut -d" " -f1 /proc/uptime) s"
 grep -h "" /proc/interrupts 2>/dev/null | grep -v "^ *$"
-dmesg | grep -iE "cuda|adb|egret|input:|via|keyb|nugget: an" | tail -12
+dmesg | grep -iE "cuda|input:|nugget: an|esp|scsi|sd |sda" | tail -14
 grep -E "^(N|H):" /proc/bus/input/devices 2>/dev/null
 ls /dev/input 2>/dev/null | tr '\n' ' '; echo
+cat /proc/partitions 2>/dev/null | tail -n +3 | tr -s " " | cut -d" " -f4,5 | tr "\n" " "; echo
+mkdir -p /mnt
+mount -t ext2 -o ro /dev/sda4 /mnt 2>/dev/null && { echo "the root, read-only at /mnt:"; ls /mnt | tr "\n" " "; echo; }
 echo "Type away: the keyboard is the Cuda's (ADB)."
 echo
 exec setsid cttyhack sh

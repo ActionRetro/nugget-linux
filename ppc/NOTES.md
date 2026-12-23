@@ -245,3 +245,18 @@ writes nugpal8.h's 256 colors straight into DAFB's Antelope DAC instead:
 F9800200 the index, then red, green and blue in turn to F9800210 (MAME's
 dafb.cpp). The console is now white on black. boot601 includes nugpal8.h
 from /userland (mounted by make-mac030.sh and qemu/run.sh).
+
+## SCSI (2026-12-23)
+
+The 601 reads the BlueSCSI: sda's partitions found, the ext2 root (sda4)
+mounted read-only at /mnt by init-nugget, on the real card.
+drivers/scsi/nugget_esp.c is mac_esp.c's chip by PIO only: its registers
+at 0x50F10000, 16 bytes apart, cfreq 16.5 MHz. Its interrupt is VIA2's CB2,
+negative edge (PCR 0x22); VIA2 is at 0x50F02000 on interrupt level 2,
+mapped by setup.c's nugget_esp, which registers the platform device. The
+chip says ESP236.
+
+One fix in esp_scsi.c's core: with ESP_FLAG_NO_DMA_MAP, sg_dma_len() is a
+field of its own on PowerPC (NEED_SG_DMA_LENGTH) and was never set, which
+gave "DMA length is zero!". It is now set to s->length. That is a no-op on
+the 68K, where the two are the same.
