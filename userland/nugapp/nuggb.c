@@ -56,6 +56,51 @@
 static int win = -1, fbfd = -1, kfd = -1, grabbed;
 static unsigned char *scr;			/* (the alternate page: ours, shown) */
 static int full;				/* (the screen ours now) */
+#ifdef SE30
+/*
+ * The color Macs (the Color Classic's 8-bit screen): the picture in real
+ * shades, not dithered -- the machine's fb (2 bits a pixel) made the
+ * screen's bytes a line at a time, only the lines drawn (gb_t fbt), through
+ * tables at 1x, 2x and 3x, in the palette chosen (View's: gray, the
+ * original's green, the Pocket's). The 68040 (cpu040): every frame drawn,
+ * the sound on -- it keeps up.
+ */
+#include "../nugpal8.h"
+static int c8, cpu040;
+static unsigned char *scr8;			/* (full screen: the 8-bit screen's) */
+static int s8_stride, s8_x, s8_y;
+static uint32_t lut8[3][256][3];		/* (a byte of fb, 4 pixels: as 1x's 4 bytes,
+						 * 2x's 8, 3x's 12) */
+static const struct { const char *name; uint8_t c[4][3]; } pals[] = {
+	{ "Gray Shades", { { 255, 255, 255 }, { 170, 170, 170 }, { 85, 85, 85 }, { 0, 0, 0 } } },
+	{ "Green Screen", { { 0x9B, 0xBC, 0x0F }, { 0x8B, 0xAC, 0x0F }, { 0x30, 0x62, 0x30 }, { 0x0F, 0x38, 0x0F } } },
+	{ "Pocket", { { 0xC4, 0xCF, 0xA1 }, { 0x8B, 0x95, 0x6D }, { 0x4D, 0x53, 0x3C }, { 0x1F, 0x1F, 0x1F } } },
+};
+#define NPALS	3
+static int pal_n;
+
+static void pal_make(void)
+{
+	uint8_t c[4];
+	int i, b;
+
+	for (i = 0; i < 4; i++)
+		c[i] = pal8_near(pals[pal_n].c[i][0], pals[pal_n].c[i][1], pals[pal_n].c[i][2]);
+	for (b = 0; b < 256; b++) {
+		uint32_t p0 = c[b >> 6 & 3], p1 = c[b >> 4 & 3], p2 = c[b >> 2 & 3], p3 = c[b & 3];
+
+		lut8[0][b][0] = p0 << 24 | p1 << 16 | p2 << 8 | p3;
+		lut8[1][b][0] = p0 << 24 | p0 << 16 | p1 << 8 | p1;
+		lut8[1][b][1] = p2 << 24 | p2 << 16 | p3 << 8 | p3;
+		lut8[2][b][0] = p0 << 24 | p0 << 16 | p0 << 8 | p1;
+		lut8[2][b][1] = p1 << 24 | p1 << 16 | p2 << 8 | p2;
+		lut8[2][b][2] = p2 << 24 | p3 << 16 | p3 << 8 | p3;
+	}
+}
+
+#else
+#define c8	0
+#endif
 static int gmode;				/* (game mode on: game_mode_set) */
 static volatile unsigned long *vblp;
 static unsigned char held[KEY_MAX / 8 + 1];
@@ -142,6 +187,7 @@ static void say(const char *s)		/* (a test's: out the modem port) */
 #include <signal.h>
 #include <sys/time.h>
 #include <ucontext.h>
+#include <sys/resource.h>
 #define NPROF	65536
 static unsigned long *prof_pc;
 static volatile int prof_n;
@@ -158,6 +204,97 @@ static void jit_map_out(const char *s)
 		write(jit_map_fd, s, strlen(s));
 }
 void gb_jit_map(gb_t *g, void (*out)(const char *));
+/*
+ * (the profile summed up, for anyone: /root/gbprof.txt -- the functions
+ * the samples fell in, by the names linked in (mksyms.py's: SYMS=1), the
+ * translated Game Boy code's share, the libraries', and the processor's
+ * time its own and the kernel's)
+ */
+extern const int nug_sym_n __attribute__((weak));
+extern const unsigned long nug_sym_addr[] __attribute__((weak));
+extern const char *const nug_sym_name[] __attribute__((weak));
+int gb_jit_owns(gb_t *g, unsigned long pc);
+static struct rusage prof_ru0;
+static unsigned long prof_v0;
+static long prof_f0;
+
+static int prof_sym(unsigned long pc)
+{
+	int lo = 0, hi;
+
+	if (!&nug_sym_n || !nug_sym_n || pc < nug_sym_addr[0])
+		return -1;
+	hi = nug_sym_n - 1;
+	while (lo < hi) {
+		int mid = (lo + hi + 1) / 2;
+
+		if (nug_sym_addr[mid] <= pc)
+			lo = mid;
+		else
+			hi = mid - 1;
+	}
+	return pc - nug_sym_addr[lo] < 0x20000 ? lo : -1;
+}
+
+static void prof_report(gb_t *g)
+{
+	enum { TOP = 20 };
+	static int fs[4096], fc[4096];
+	int nf = 0, i, j, jitn = 0, other = 0, n = prof_n;
+	struct rusage ru;
+	char b[160];
+	int fd = open("/root/gbprof.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+
+	if (fd < 0)
+		return;
+	getrusage(RUSAGE_SELF, &ru);
+	for (i = 0; i < n; i++) {
+		unsigned long pc = prof_pc[i];
+		int sy;
+
+		if (g->jit && gb_jit_owns(g, pc)) {
+			jitn++;
+			continue;
+		}
+		if ((sy = prof_sym(pc)) < 0) {
+			other++;
+			continue;
+		}
+		for (j = 0; j < nf && fs[j] != sy; j++)
+			;
+		if (j == nf && nf < 4096)
+			fs[nf] = sy, fc[nf++] = 0;
+		if (j < nf)
+			fc[j]++;
+	}
+	snprintf(b, sizeof(b), "GB Emu profile: %ld frames in %lu blanks (%.1f a second)\n",
+		 (long)(1800), vbl_count() - prof_v0, prof_v0 ? 1800.0 * 60.15 / (double)(vbl_count() - prof_v0) : 0.0);
+	write(fd, b, strlen(b));
+	snprintf(b, sizeof(b), "processor: %ld ms its own, %ld ms the kernel's; %d samples\n",
+		 (ru.ru_utime.tv_sec - prof_ru0.ru_utime.tv_sec) * 1000 + (ru.ru_utime.tv_usec - prof_ru0.ru_utime.tv_usec) / 1000,
+		 (ru.ru_stime.tv_sec - prof_ru0.ru_stime.tv_sec) * 1000 + (ru.ru_stime.tv_usec - prof_ru0.ru_stime.tv_usec) / 1000, n);
+	write(fd, b, strlen(b));
+	if (!n) {
+		close(fd);
+		return;
+	}
+	snprintf(b, sizeof(b), "  %3d%%  (the translated Game Boy code)\n  %3d%%  (libraries)\n", jitn * 100 / n, other * 100 / n);
+	write(fd, b, strlen(b));
+	for (i = 0; i < TOP; i++) {
+		int best = -1;
+
+		for (j = 0; j < nf; j++)
+			if (fc[j] > 0 && (best < 0 || fc[j] > fc[best]))
+				best = j;
+		if (best < 0)
+			break;
+		snprintf(b, sizeof(b), "  %3d%%  %s\n", fc[best] * 100 / n, nug_sym_name[fs[best]]);
+		write(fd, b, strlen(b));
+		fc[best] = -fc[best];
+	}
+	close(fd);
+}
+
 static void prof_frame(gb_t *g, long f)
 {
 	static int on = -1;
@@ -176,6 +313,9 @@ static void prof_frame(gb_t *g, long f)
 		sa.sa_flags = SA_SIGINFO | SA_RESTART;
 		sigaction(SIGPROF, &sa, NULL);
 		setitimer(ITIMER_PROF, &it, NULL);
+		getrusage(RUSAGE_SELF, &prof_ru0);
+		prof_v0 = vbl_count();
+		prof_f0 = f;
 	}
 	if (f == 2400) {
 		int fd, n;
@@ -197,6 +337,7 @@ static void prof_frame(gb_t *g, long f)
 			gb_jit_map(g, jit_map_out);
 			close(jit_map_fd);
 		}
+		prof_report(g);
 		say("gbprof written\n");
 		on = 0;
 	}
@@ -846,13 +987,14 @@ static void shown_name(char *t, const char *rom)
 
 /* ---- the settings: how it's shown, the keys -- kept on the disk ---- */
 
-enum { V_X1, V_X2, V_FULL };
+enum { V_X1, V_X2, V_FULL, V_X3 };	/* (V_X3: the color Macs' 480 x 432) */
 #ifdef NEXT
 static int vmode = V_X2;			/* (the NeXT's screen: 1x is a stamp on it) */
 #else
 static int vmode = V_X1;
 #endif			/* (View: the window's 1x, 2x, full screen) */
-static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many) */
+static int skipn = 3;				/* (behind the real thing: 1 frame drawn in this many;
+					 * 1: every frame -- a 68040's) */
 static int rate = 2;				/* (or, not 0: drawn this many times a second, by the
 					 * clock -- however far behind) */
 static int settle = 1;				/* (or: drawn when the picture's come to rest -- the
@@ -864,6 +1006,25 @@ static int musskip = 1;				/* (Machine's: the music's code not run -- gbcore.h's
 					 * tim_skip) */
 #endif
 static int settings_changed;
+#ifdef SE30
+static void color_init(void)
+{
+	int fd = open("/proc/cpuinfo", O_RDONLY);
+	char b[512] = "";
+
+	if (fd >= 0) {
+		read(fd, b, sizeof(b) - 1);
+		close(fd);
+	}
+	cpu040 = strstr(b, "68040") != NULL;
+	c8 = nug_colors() == 256;
+	if (cpu040)
+		settle = 0, rate = 0, skipn = 1;	/* (every frame: it keeps up) */
+	if (c8)
+		vmode = V_X2;
+	pal_make();
+}
+#endif
 #define SETTINGS	"GB Emu Settings"	/* (in rom_dir) */
 #define SETTMP		"/tmp/gbset"
 
@@ -893,10 +1054,18 @@ static void settings_load(void)
 		return;
 #endif
 	b[n] = 0;
-	if ((p = strstr(b, "view ")) && atoi(p + 5) >= V_X1 && atoi(p + 5) <= V_FULL)
+	if ((p = strstr(b, "view ")) && atoi(p + 5) >= V_X1 && atoi(p + 5) <= V_X3 &&
+	    (atoi(p + 5) != V_X3 || c8))
 		vmode = atoi(p + 5);
-	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 2 || atoi(p + 5) == 3 || atoi(p + 5) == 6 ||
-					  atoi(p + 5) == 12))
+#ifdef SE30
+	if ((p = strstr(b, "colors ")) && atoi(p + 7) >= 0 && atoi(p + 7) < NPALS)
+		pal_n = atoi(p + 7);
+	if (cpu040 && !strstr(b, "fast 1"))	/* (settings from before the 68040's
+						 * defaults: their drawing not kept) */
+		goto keys;
+#endif
+	if ((p = strstr(b, "skip ")) && (atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 3 ||
+					  atoi(p + 5) == 6 || atoi(p + 5) == 12))
 		skipn = atoi(p + 5);
 	if ((p = strstr(b, "rate ")) && (atoi(p + 5) == 0 || atoi(p + 5) == 1 || atoi(p + 5) == 2 || atoi(p + 5) == 5))
 		rate = atoi(p + 5);
@@ -908,6 +1077,9 @@ static void settings_load(void)
 #else
 	if ((p = strstr(b, "music ")))
 		musskip = atoi(p + 6) != 0;
+#endif
+#ifdef SE30
+keys:
 #endif
 	if ((p = strstr(b, "keys "))) {
 		p += 5;
@@ -931,6 +1103,11 @@ static void settings_save(void)
 	p = num(cat(p, "\nskip "), skipn);
 	p = num(cat(p, "\nrate "), rate);
 	p = num(cat(p, "\nsettle "), settle);
+#ifdef SE30
+	p = num(cat(p, "\ncolors "), pal_n);
+	if (cpu040)
+		p = cat(p, "\nfast 1");
+#endif
 #ifdef GB_APU
 	p = num(cat(p, "\nsound "), !musskip);
 #else
@@ -966,7 +1143,8 @@ static void settings_save(void)
 
 /* ---- the menus ---- */
 
-enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE5, M_RATE2, M_RATE1, M_SETTLE, M_MUSIC };
+enum { M_OPEN = 1, M_PAUSE, M_RESET, M_KEYS, M_X1, M_X2, M_FULL, M_SKIP2, M_SKIP3, M_SKIP6, M_SKIP12, M_RATE5, M_RATE2, M_RATE1, M_SETTLE, M_MUSIC,
+       M_X3, M_SKIP1, M_PAL0 };	/* (M_PAL0 .. + NPALS - 1: the colors) */
 
 static void menus(void)
 {
@@ -986,8 +1164,22 @@ static void menus(void)
 	m = nug_menu("View");
 	nug_item(m, "Window 1x", M_X1, '1');
 	nug_item(m, "Window 2x", M_X2, '2');
+#ifdef SE30
+	if (c8)
+		nug_item(m, "Window 3x", M_X3, '3');
+#endif
 	nug_item(m, "Full Screen", M_FULL, 'F');
+#ifdef SE30
+	if (c8) {
+		int i;
+
+		nug_item(m, "-", 0, 0);
+		for (i = 0; i < NPALS; i++)
+			nug_item(m, pals[i].name, M_PAL0 + i, 0);
+	}
+#endif
 	nug_item(m, "-", 0, 0);
+	nug_item(m, "Draw Every Frame", M_SKIP1, 0);
 	nug_item(m, "Draw When It Settles", M_SETTLE, 0);
 	nug_item(m, "Draw 1 Frame in 2", M_SKIP2, 0);
 	nug_item(m, "Draw 1 Frame in 3", M_SKIP3, 0);
@@ -1007,6 +1199,16 @@ static void menu_marks(void)
 	nug_item_check(M_X2, vmode == V_X2);
 	nug_item_check(M_FULL, vmode == V_FULL);
 	nug_item_check(M_SETTLE, settle);
+	nug_item_check(M_SKIP1, !settle && !rate && skipn == 1);
+#ifdef SE30
+	if (c8) {
+		int i;
+
+		nug_item_check(M_X3, vmode == V_X3);
+		for (i = 0; i < NPALS; i++)
+			nug_item_check(M_PAL0 + i, pal_n == i);
+	}
+#endif
 	nug_item_check(M_SKIP2, !settle && !rate && skipn == 2);
 	nug_item_check(M_SKIP3, !settle && !rate && skipn == 3);
 	nug_item_check(M_SKIP6, !settle && !rate && skipn == 6);
@@ -1033,13 +1235,99 @@ static int vw, vh;				/* (the window's size now) */
 static unsigned char vbuf[GB_W / 4 * GB_H * 2] __attribute__((aligned(4)));	/* (its picture) */
 static char ln[3][32] = { "No game yet.", "Choose one with", "File > Open..." };	/* (no game: what the window says) */
 
+#ifdef SE30
+/* (the color Macs' full screen: the 8-bit screen, the picture at 3x in its
+ * middle, black round it -- the desktop's colors as they are) */
+static int set_full8(void)
+{
+	int w, h, y;
+
+	if (full)
+		return 1;
+	if (!(scr8 = nug_screen8(&w, &h, &s8_stride)) || w < 3 * GB_W || h < 3 * GB_H)
+		return 0;
+	if (!nug_fullscreen(1))
+		return 0;
+	full = 1;
+	s8_x = (w - 3 * GB_W) / 2, s8_y = (h - 3 * GB_H) / 2;
+	for (y = 0; y < h; y++)
+		memset(scr8 + (long)y * s8_stride, PAL8_BLACK, w);
+	return 1;
+}
+
+/* the picture's lines drawn since (all: every one) onto the screen: fb's
+ * shades through lut8, each line sc rows of sc times its pixels -- there
+ * at once if the window's in front (or full screen), else into buf8 and
+ * through the desktop, a run of lines at a time */
+static unsigned char *buf8;
+
+static void show8(int all)
+{
+	int sc = full || vmode == V_X3 ? 3 : vmode == V_X2 ? 2 : 1, w = GB_W * sc;
+	int stride, direct = 1, ly, run = -1, i, k;
+	unsigned char *base;
+
+	if (!g)
+		return;
+	if (full)
+		base = scr8 + (long)s8_y * s8_stride + s8_x, stride = s8_stride;
+	else
+		base = nug_screen_at8(win, 0, 0, vw, vh, &stride);
+	if (!base) {
+		if (!buf8 && !(buf8 = malloc(3 * GB_W * 3 * GB_H)))
+			return;
+		base = buf8, stride = w, direct = 0;
+	}
+	for (ly = 0; ly <= GB_H; ly++) {
+		int on = ly < GB_H && (all || g->scr_line[ly]);
+
+		if (!on) {		/* (a run ended: through the desktop) */
+			if (run >= 0 && !direct)
+				nug_pix8(win, 0, run * sc, w, (ly - run) * sc, base + (long)run * sc * stride, stride);
+			run = -1;
+			continue;
+		}
+		if (run < 0)
+			run = ly;
+		{
+			const uint8_t *f = g->fb[ly];
+			unsigned char *row = base + (long)ly * sc * stride;
+			uint32_t *d = (uint32_t *)row;
+
+			if (sc == 1)
+				for (i = 0; i < GB_W / 4; i++)
+					d[i] = lut8[0][f[i]][0];
+			else if (sc == 2)
+				for (i = 0; i < GB_W / 4; i++, d += 2)
+					d[0] = lut8[1][f[i]][0], d[1] = lut8[1][f[i]][1];
+			else
+				for (i = 0; i < GB_W / 4; i++, d += 3)
+					d[0] = lut8[2][f[i]][0], d[1] = lut8[2][f[i]][1], d[2] = lut8[2][f[i]][2];
+			for (k = 1; k < sc; k++)
+				memcpy(row + (long)k * stride, row, w);
+		}
+	}
+	if (!direct || full)
+		nug_show();
+	memset(g->scr_line, 0, sizeof(g->scr_line));
+}
+#endif
+
 /* the window's picture onto the screen: there at once, if the window's in
  * front -- all of it, or (all 0) only the lines drawn since; else through
  * the desktop */
 static void show(int all)
 {
 	int stride, y, n = vw / 8, i, sh = vmode == V_X2;	/* (a row's line: y >> sh) */
-	unsigned char *s = nug_screen_at(win, 0, 0, vw, vh, &stride);
+	unsigned char *s;
+
+#ifdef SE30
+	if (c8) {
+		show8(all);
+		return;
+	}
+#endif
+	s = nug_screen_at(win, 0, 0, vw, vh, &stride);
 
 	if (!s) {
 		nug_bits(win, 0, 0, vw, vh, (const unsigned short *)vbuf, NUG_COPY);
@@ -1090,7 +1378,7 @@ static void show_empty(void)
 
 static void redraw(void)
 {
-	if (full)
+	if (full && !c8)
 		return;
 	if (loaded)
 		show(1);
@@ -1101,7 +1389,7 @@ static void redraw(void)
 /* (full screen, paused: said under the picture -- or taken away) */
 static void full_paused(void)
 {
-	if (!full)
+	if (!full || c8)
 		return;
 	memset(scr + 318 * 64, 0xff, 13 * 64);
 	if (paused)
@@ -1127,6 +1415,16 @@ static void attach(void)
 {
 	if (!g)
 		return;
+#ifdef SE30
+	if (c8) {			/* (the color Macs: fb's shades, its lines tracked --
+					 * show8 makes the screen's from them) */
+		g->fbt = 1;
+		gb_scr_set(g, NULL, 0, 0);
+		g->fb_valid = 0;
+		memset(g->scr_line, 1, sizeof(g->scr_line));
+		return;
+	}
+#endif
 	if (full)
 		gb_scr_set(g, scr + Y0 * 64 + X0, 64, 2);
 	else
@@ -1142,12 +1440,24 @@ static void set_view(int m)
 	vmode = m;
 	menu_marks();
 	if (m == V_FULL && loaded && dwin < 0) {
+#ifdef SE30
+		if (c8 && set_full8()) {
+			attach();
+			show(1);
+			return;
+		}
+		if (c8)
+			goto nofull;
+#endif
 		if (set_full()) {
 			memset(scr, 0xff, 64 * 342);
 			attach();
 			full_paused();
 			return;
 		}
+#ifdef SE30
+nofull:
+#endif
 #ifdef NEXT
 		vmode = m = V_X2;	/* (not had: the NeXT's screen big -- 2x) */
 #else
@@ -1157,7 +1467,7 @@ static void set_view(int m)
 	}
 	leave_full();
 	{
-		int w = m == V_X2 ? 2 * GB_W : GB_W, h = m == V_X2 ? 2 * GB_H : GB_H;
+		int sc = m == V_X3 ? 3 : m == V_X2 ? 2 : 1, w = sc * GB_W, h = sc * GB_H;
 
 		if (w != vw || win < 0) {	/* (a window of the new size: then the old one shut) */
 			int old = win;
@@ -1546,6 +1856,8 @@ static void game_frame(void)
 			g->vdirty = 2;
 	} else if (rate)
 		g->draw = now - shown_at >= (unsigned long)(60 / rate);
+	else if (skipn == 1)	/* (every frame -- behind the real thing, 1 in 2) */
+		g->draw = !behind || frames - drawn_at >= 1;
 	else
 		g->draw = now - shown_at >= 4 && (!behind || frames - drawn_at >= skipn - 1);
 	{
@@ -1573,8 +1885,7 @@ static void game_frame(void)
 	frames++;
 	fps_frames++;
 #ifdef SE30
-	if (test)
-		prof_frame(g, frames);
+	prof_frame(g, frames);		/* (/tmp/gbprof: test or not) */
 #endif
 #ifdef GB_APU
 	sound_out();
@@ -1592,7 +1903,7 @@ static void game_frame(void)
 		shown_at = now;
 		drawn_at = frames;
 		shown_n++;
-		if (!full && g->scr_dirty)	/* (lines drawn: the window's picture shown) */
+		if ((!full || c8) && g->scr_dirty)	/* (lines drawn: the window's picture shown) */
 			show(0);
 		g->scr_dirty = 0;
 	}
@@ -1999,11 +2310,11 @@ static void command(int id)
 	case M_KEYS:
 		dialog(D_KEYS);
 		break;
-	case M_X1: case M_X2: case M_FULL:
-		set_view(id == M_X1 ? V_X1 : id == M_X2 ? V_X2 : V_FULL);
+	case M_X1: case M_X2: case M_FULL: case M_X3:
+		set_view(id == M_X1 ? V_X1 : id == M_X2 ? V_X2 : id == M_X3 ? V_X3 : V_FULL);
 		break;
-	case M_SKIP2: case M_SKIP3: case M_SKIP6: case M_SKIP12:
-		skipn = id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : id == M_SKIP6 ? 6 : 12;
+	case M_SKIP1: case M_SKIP2: case M_SKIP3: case M_SKIP6: case M_SKIP12:
+		skipn = id == M_SKIP1 ? 1 : id == M_SKIP2 ? 2 : id == M_SKIP3 ? 3 : id == M_SKIP6 ? 6 : 12;
 		rate = 0;
 		settle = 0;
 		settings_changed = 1;
@@ -2020,6 +2331,18 @@ static void command(int id)
 		settings_changed = 1;
 		menu_marks();
 		break;
+#ifdef SE30
+	default:
+		if (c8 && id >= M_PAL0 && id < M_PAL0 + NPALS) {
+			pal_n = id - M_PAL0;
+			pal_make();
+			settings_changed = 1;
+			menu_marks();
+			if (loaded)
+				show(1);
+		}
+		break;
+#endif
 	}
 }
 
@@ -2079,6 +2402,9 @@ static void keys(void)
 		case KEY_R: command(M_RESET); break;
 		case KEY_1: command(M_X1); break;
 		case KEY_2: command(M_X2); break;
+#ifdef SE30
+		case KEY_3: if (c8) command(M_X3); break;
+#endif
 		case KEY_F: command(M_FULL); break;
 		}
 		return;
@@ -2130,14 +2456,20 @@ int main(void)
 		say("gb: start\n");
 	if (nug_init() < 0)
 		return 1;
+#ifdef SE30
+	color_init();
+#endif
 	nug_help("GB Emu",
 		 "Game Boy games, from the ROMs folder in the hard disk's Games.\n\n"
 		 "File > Open... (Command-O): choose a game.\n"
 		 "W, A, S, D (or the arrows): the pad.  X: A.  Z: B.\n"
 		 "Return: Start.  Tab: Select.  (Machine > Keys...: others.)\n"
 		 "Command-P: pause.  Command-R: reset.\n"
-		 "View: a window, 1x or 2x (Command-1, Command-2), or the\n"
-		 "full screen (Command-F; Option-~ or Escape: back).\n"
+		 "View: a window, 1x or 2x (Command-1, Command-2; on a color\n"
+		 "screen 3x too, Command-3), or the full screen (Command-F;\n"
+		 "Option-~ or Escape: back).  On a color screen, View's\n"
+		 "colors: gray shades, the original's green, the Pocket's.\n"
+		 "Draw Every Frame: the 68040's choice -- it keeps up.\n"
 		 "Draw 1 Frame in 2, 3, 6 or 12: when the game can't\n"
 		 "keep up, fewer frames drawn -- choppier, but the game\n"
 		 "runs faster.  Draw 5, 2 or 1 Times a Second (2 to\n"

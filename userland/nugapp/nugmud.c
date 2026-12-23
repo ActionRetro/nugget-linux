@@ -123,15 +123,40 @@ static int pref_w, pref_h, map_w, map_h;
 
 enum { A_BOLD = 1, A_INV = 2, A_UL = 4, A_COLOR = 8 };
 
+/*
+ * (SE30, on a color screen: COLOR8) each character's colors too, the
+ * palette's (nugpal8.h) -- the text's and the background's, 0 the
+ * window's own (black on white, or white on black); ANSI's 16 and xterm's
+ * 256 and 24-bit as their nearest, rows drawn a byte a pixel (nug_pix8).
+ * Elsewhere colored text is bold, as on the Plus.
+ */
+#ifdef SE30
+#define COLORS	1
+#include "../nugpal8.h"
+static int c8;			/* (the screen's 256 colors: shown) */
+static unsigned char cur_fg, cur_bg;	/* (ANSI's colors now) */
+static int cur_base = -1;		/* (the text's, if one of ANSI's first 8: bold makes it bright) */
+#define c8_on()	c8
+#else
+#define c8_on()	0
+#endif
+
 struct line {
 	char *t;
 	unsigned char *a;	/* (NULL: plain) */
+#ifdef COLORS
+	unsigned char *fg;	/* (NULL: none; the background's after it, n on) */
+#endif
 	short n, nr, nw;	/* characters; rows at nw across */
 };
 static struct line lines[MAXL];
 static int nlines, lhead;
 
-static struct { char t[LMAX + 1]; unsigned char a[LMAX]; int n; } ol;	/* the open line */
+static struct { char t[LMAX + 1]; unsigned char a[LMAX];
+#ifdef COLORS
+	unsigned char fg[LMAX], bg[LMAX];
+#endif
+	int n; } ol;	/* the open line */
 static int ol_rows;			/* (its rows as last counted) */
 static int pw_mode;
 
@@ -308,6 +333,10 @@ static int gtab_make(void)
 	return 0;
 }
 
+#ifdef COLORS
+static int render_raw;		/* (the glyphs alone: no inverse, no dark -- render8's) */
+#endif
+
 static void render_cells(unsigned short *bmw, const char *t, const unsigned char *a, int n, int caret)
 {
 	unsigned char *bm = (unsigned char *)bmw;	/* (big-endian: a word's bytes in order) */
@@ -320,10 +349,14 @@ static void render_cells(unsigned short *bmw, const char *t, const unsigned char
 	for (i = 0, px = 0; i < n; i++, px += FW) {
 		unsigned char c = t[i], at = a ? a[i] : 0;
 		int inv = !!(at & A_INV) != (i == caret), ph = px & 7, last = (px >> 3) + 1 >= stride;
+#ifdef COLORS
+		if (render_raw)
+			inv = 0;
+#endif
 		unsigned char *q = bm + (px >> 3);
 
 		if (c > 32 && c < 127) {
-			int bold = (at & A_BOLD) || ((at & A_COLOR) && cfg.colors);
+			int bold = (at & A_BOLD) || ((at & A_COLOR) && cfg.colors && !c8_on());
 			const unsigned char *g = gtab + phoff[ph + (bold ? 8 : 0)] + goff[c - 32];
 
 			if (last)
@@ -350,6 +383,10 @@ static void render_cells(unsigned short *bmw, const char *t, const unsigned char
 					q[1] ^= cellm[ph][1];
 			}
 	}
+#ifdef COLORS
+	if (render_raw)
+		return;
+#endif
 	if (cfg.dark) {		/* (a long at a time: rows are whole words, so even) */
 		unsigned long *l = (unsigned long *)bm;
 
@@ -506,13 +543,55 @@ static int total_rows(void) { return ltotal + open_rows(); }
  */
 static unsigned short *tb;
 static int tb_size, tb_r0;
+#ifdef COLORS
+static unsigned char *tb8;	/* (on a color screen: the rows a byte a pixel) */
+static int tb8_size;
 
-static void draw_row(int r, const char *t, const unsigned char *a, int n, int j)
+/* a row's cells, their glyphs rendered (rb: render_raw's) put a byte a
+ * pixel into d -- each cell's text and background colors, swapped if it's
+ * inverse */
+static void render8(unsigned char *d, const unsigned short *rbw, const unsigned char *ra,
+		    const unsigned char *rf, const unsigned char *rbg, int n)
+{
+	const unsigned char *rb = (const unsigned char *)rbw;
+	int stride = ((n * FW + 15) >> 4) * 2, w = n * FW, i, r, x;
+	unsigned char dfg = cfg.dark ? 255 : 0, dbg = cfg.dark ? 0 : 255;
+
+	for (i = 0; i < n; i++) {
+		unsigned char fg = rf[i] ? rf[i] : dfg, bg = rbg[i] ? rbg[i] : dbg, q;
+
+		if (ra[i] & A_INV)
+			q = fg, fg = bg, bg = q;
+		for (r = 0; r < FH; r++) {
+			const unsigned char *b = rb + r * stride;
+			unsigned char *o = d + r * w + i * FW;
+
+			for (x = 0; x < FW; x++) {
+				int px = i * FW + x;
+
+				o[x] = b[px >> 3] & (0x80 >> (px & 7)) ? fg : bg;
+			}
+		}
+	}
+}
+#endif
+
+/* (fg, bg: its colors -- COLORS' -- or NULL) */
+static void draw_row(int r, const char *t, const unsigned char *a, const unsigned char *fg,
+		     const unsigned char *bg, int n, int j)
 {
 	char rt[MAXC];
 	unsigned char ra[MAXC];
 	short st[MAXR];
 	int k, s, e;
+#ifdef COLORS
+	unsigned char rf[MAXC], rbg[MAXC];
+
+	memset(rf, 0, cols);
+	memset(rbg, 0, cols);
+#else
+	(void)fg, (void)bg;
+#endif
 
 	memset(rt, ' ', cols);
 	memset(ra, 0, cols);
@@ -525,7 +604,24 @@ static void draw_row(int r, const char *t, const unsigned char *a, int n, int j)
 		memcpy(rt, t + s, e - s);
 		if (a)
 			memcpy(ra, a + s, e - s);
+#ifdef COLORS
+		if (fg) {
+			memcpy(rf, fg + s, e - s);
+			memcpy(rbg, bg + s, e - s);
+		}
+#endif
 	}
+#ifdef COLORS
+	if (c8) {
+		unsigned short *row = tb + (r - tb_r0) * ((cols * FW + 15) >> 4) * FH;
+
+		render_raw = 1;
+		render_cells(row, rt, ra, cols, -1);
+		render_raw = 0;
+		render8(tb8 + (long)(r - tb_r0) * cols * FW * FH, row, ra, rf, rbg, cols);
+		return;
+	}
+#endif
 	render_cells(tb + (r - tb_r0) * ((cols * FW + 15) >> 4) * FH, rt, ra, cols, -1);
 }
 
@@ -544,12 +640,24 @@ static void text_rows(int r0, int r1)
 		if (!tb)
 			return;
 	}
+#ifdef COLORS
+	if (c8 && (long)cols * FW * FH * (r1 - r0) > tb8_size) {
+		free(tb8);
+		tb8_size = cols * FW * FH * (r1 - r0);
+		if (!(tb8 = malloc(tb8_size)))
+			tb8_size = 0, c8 = 0;
+	}
+#endif
 	tb_r0 = r0;
 	nr = open_rows();
 	for (j = 0; j < nr; j++) {		/* the open line, the last */
 		k = nr - 1 - j;
 		if (k >= kb && k <= kt)
-			draw_row(sb + rows - 1 - k, ol.t, ol.a, ol.n, j);
+#ifdef COLORS
+			draw_row(sb + rows - 1 - k, ol.t, ol.a, ol.fg, ol.bg, ol.n, j);
+#else
+			draw_row(sb + rows - 1 - k, ol.t, ol.a, NULL, NULL, ol.n, j);
+#endif
 	}
 	acc = nr;
 	for (i = nlines - 1; i >= 0 && acc <= kt; i--) {
@@ -559,12 +667,22 @@ static void text_rows(int r0, int r1)
 		for (j = 0; j < nr; j++) {
 			k = acc + nr - 1 - j;
 			if (k >= kb && k <= kt)
-				draw_row(sb + rows - 1 - k, L->t, L->a, L->n, j);
+#ifdef COLORS
+				draw_row(sb + rows - 1 - k, L->t, L->a, L->fg, L->fg ? L->fg + L->n : NULL, L->n, j);
+#else
+				draw_row(sb + rows - 1 - k, L->t, L->a, NULL, NULL, L->n, j);
+#endif
 		}
 		acc += nr;
 	}
 	for (k = acc > kb ? acc : kb; k <= kt; k++)
-		draw_row(sb + rows - 1 - k, NULL, NULL, 0, 0);
+		draw_row(sb + rows - 1 - k, NULL, NULL, NULL, NULL, 0, 0);
+#ifdef COLORS
+	if (c8) {
+		nug_pix8(win, MX, oy0 + r0 * FH, cols * FW, (r1 - r0) * FH, tb8, cols * FW);
+		return;
+	}
+#endif
 	nug_bits(win, MX, oy0 + r0 * FH, cols * FW, (r1 - r0) * FH, tb, NUG_COPY);
 }
 
@@ -791,6 +909,9 @@ static void ol_put(char c, unsigned char a)
 {
 	if (ol.n < LMAX) {
 		ol.t[ol.n] = c;
+#ifdef COLORS
+		ol.fg[ol.n] = ol.bg[ol.n] = 0;	/* (NugMUD's own: the window's colors) */
+#endif
 		ol.a[ol.n++] = a;
 	}
 }
@@ -818,6 +939,11 @@ static int oldest_in(int o, int n)
 {
 	struct line *L = line_at(0);
 	int lo = L->t - arena, ln = L->n * (L->a ? 2 : 1) + 1;
+
+#ifdef COLORS
+	if (L->fg)
+		ln = L->n * 4 + 1;
+#endif
 
 	return lo < o + n && o < lo + ln;
 }
@@ -868,6 +994,16 @@ static void line_end(void)
 		if (ol.a[i])
 			plain = 0;
 	need = ol.n * (plain ? 1 : 2) + 1;
+#ifdef COLORS
+	{
+		int colored = 0;
+
+		for (i = 0; i < ol.n && !colored; i++)
+			colored = ol.fg[i] || ol.bg[i];
+		if (colored)
+			plain = 0, need = ol.n * 4 + 1;	/* (text, attributes, the two colors) */
+	}
+#endif
 	if (!arena && !(arena = malloc(ASZ))) {
 		full = 1;		/* (no room for any: it's not kept) */
 		ol.n = ol_rows = 0;
@@ -886,6 +1022,13 @@ static void line_end(void)
 	L->a = plain ? NULL : (unsigned char *)L->t + ol.n + 1;
 	if (!plain)
 		memcpy(L->a, ol.a, ol.n);
+#ifdef COLORS
+	L->fg = need == ol.n * 4 + 1 && ol.n ? L->a + ol.n : NULL;
+	if (L->fg) {
+		memcpy(L->fg, ol.fg, ol.n);
+		memcpy(L->fg + ol.n, ol.bg, ol.n);
+	}
+#endif
 	ap += need;
 	L->n = ol.n;
 	L->nw = 0;
@@ -917,6 +1060,30 @@ static void note(const char *fmt, ...)
 	line_end();
 }
 
+#ifdef COLORS
+/* (ANSI's 16 and xterm's 256 as the palette's: its first 16 the console's,
+ * in VGA's order -- ANSI's 1, red, its 4; black as its darkest gray, 0
+ * being "none") */
+static unsigned char ansi_tab[256];
+
+static int ansi8(int n)
+{
+	if (!ansi_tab[1]) {
+		static const unsigned char vga[8] = { 0, 4, 2, 6, 1, 5, 3, 7 }, lv[6] = { 0, 95, 135, 175, 215, 255 };
+		int i;
+
+		for (i = 0; i < 16; i++)
+			ansi_tab[i] = vga[i & 7] | (i & 8);
+		for (i = 16; i < 232; i++)
+			ansi_tab[i] = pal8_near(lv[(i - 16) / 36], lv[(i - 16) / 6 % 6], lv[(i - 16) % 6]);
+		for (i = 232; i < 256; i++)
+			ansi_tab[i] = pal8_near(8 + 10 * (i - 232), 8 + 10 * (i - 232), 8 + 10 * (i - 232));
+		ansi_tab[0] = 16;
+	}
+	return ansi_tab[n & 255];
+}
+#endif
+
 /* ANSI, what's coming in */
 static int esc, npar, par[16];
 static int utf;			/* (a UTF-8 character's bytes still to come) */
@@ -930,9 +1097,13 @@ static void sgr(void)
 	for (i = 0; i < npar; i++) {
 		int p = par[i];
 
-		if (p == 0)
+		if (p == 0) {
 			attr = 0;
-		else if (p == 1)
+#ifdef COLORS
+			cur_fg = cur_bg = 0;
+			cur_base = -1;
+#endif
+		} else if (p == 1)
 			attr |= A_BOLD;
 		else if (p == 22)
 			attr &= ~A_BOLD;
@@ -944,11 +1115,39 @@ static void sgr(void)
 			attr |= A_INV;
 		else if (p == 27)
 			attr &= ~A_INV;
-		else if ((p >= 31 && p <= 36) || (p >= 91 && p <= 96))
+#ifdef COLORS
+		if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97)) {
+			cur_fg = ansi8(p >= 90 ? p - 90 + 8 : p - 30);
+			cur_base = p <= 37 ? p - 30 : -1;
+		}
+		else if ((p >= 40 && p <= 47) || (p >= 100 && p <= 107))
+			cur_bg = ansi8(p >= 100 ? p - 100 + 8 : p - 40);
+		else if (p == 39)
+			cur_fg = 0, cur_base = -1;
+		else if (p == 49)
+			cur_bg = 0;
+		if ((p == 38 || p == 48) && i + 1 < npar) {
+			int k = -1;
+
+			if (par[i + 1] == 5 && i + 2 < npar)
+				k = ansi8(par[i + 2] & 255);
+			else if (par[i + 1] == 2 && i + 4 < npar)
+				k = pal8_near(par[i + 2] & 255, par[i + 3] & 255, par[i + 4] & 255);
+			if (k == 0)
+				k = 16;		/* (black: the palette's darkest gray -- 0 is "none") */
+			if (k > 0) {
+				if (p == 38)
+					cur_fg = k, cur_base = -1;
+				else
+					cur_bg = k;
+			}
+		}
+#endif
+		if ((p >= 31 && p <= 36) || (p >= 91 && p <= 96))
 			attr |= A_COLOR;
 		else if (p == 30 || p == 37 || p == 39 || p == 90 || p == 97)
 			attr &= ~A_COLOR;
-		else if (p == 38 || p == 48) {	/* (256 colors, or 24 bits: passed over) */
+		else if (p == 38 || p == 48) {	/* (256 colors, or 24 bits) */
 			if (p == 38)
 				attr |= A_COLOR;
 			i += i + 1 < npar && par[i + 1] == 5 ? 2 : 4;
@@ -956,6 +1155,12 @@ static void sgr(void)
 		if (p >= 90 && p <= 97)
 			attr |= A_BOLD;
 	}
+#ifdef COLORS
+	/* (bold with one of the first 8: its bright one -- MUDs' bold yellow is
+	 * yellow, not ANSI's dark one, brown) */
+	if (cur_base >= 0)
+		cur_fg = ansi8(cur_base + (attr & A_BOLD ? 8 : 0));
+#endif
 }
 
 static void out_char(unsigned char c)
@@ -1436,6 +1641,9 @@ static void from_mud(const unsigned char *p, int n)
 		case 0:
 			if (c >= 32 && c < 127 && !esc && !utf && !after_prompt && ol.n < LMAX) {
 				ol.t[ol.n] = c;		/* (the most of it: a character, straight in) */
+#ifdef COLORS
+				ol.fg[ol.n] = cur_fg, ol.bg[ol.n] = cur_bg;
+#endif
 				ol.a[ol.n++] = attr;
 			} else if (c == IAC)
 				tstate = 1;
@@ -3593,6 +3801,9 @@ int main(void)
 	struct nug_event e;
 	int i, sw0, sh0;
 
+#ifdef COLORS
+	c8 = nug_colors() == 256;
+#endif
 	if (nug_init() < 0)
 		return 1;
 	MFW = nug_text_w(NUG_MONO, "m", 1);
@@ -3649,7 +3860,15 @@ int main(void)
 	layout();
 	draw_all();
 	note("-- Welcome to NugMUD. Choose a world from the Worlds menu.");
-	if (cfg.start && last_world[0]) {
+	if (getenv("NUGMUD_CONNECT")) {	/* (a test's: "host:port", at once) */
+		struct world tw = { "Test", "", "23", "", "" };
+		const char *e = getenv("NUGMUD_CONNECT"), *c = strchr(e, ':');
+
+		snprintf(tw.host, sizeof(tw.host), "%.*s", c ? (int)(c - e) : (int)strlen(e), e);
+		if (c)
+			snprintf(tw.port, sizeof(tw.port), "%s", c + 1);
+		connect_to(&tw, -1, NULL);
+	} else if (cfg.start && last_world[0]) {
 		for (i = 0; i < NWORLD; i++)
 			if (cfg.w[i].host[0] && (!strcmp(last_world, cfg.w[i].name) ||
 						 !strcmp(last_world, cfg.w[i].host)))

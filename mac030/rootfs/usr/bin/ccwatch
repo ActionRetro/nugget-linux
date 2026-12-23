@@ -1,0 +1,16 @@
+#!/bin/sh
+# ccwatch [SECS]: for finding where a slow program's time goes -- run it,
+# then start ClassiCube; after SECS (120) it records twice, 10 s apart:
+# the interrupts, the processor's time, and each ClassiCube thread's name,
+# state, minor and major faults, own and kernel time -> /tmp/irq.txt
+(
+  sleep ${1:-120}
+  for i in 1 2; do
+    cat /proc/interrupts; head -1 /proc/stat
+    for p in $(pidof ClassiCube-040 ClassiCube); do
+      for t in /proc/$p/task/*; do cut -d' ' -f2,3,10,12,14,15 $t/stat; done
+    done
+    sleep 10
+  done
+) > /tmp/irq.txt 2>&1 &
+echo "ccwatch: recording in ${1:-120} s; afterwards: cat /tmp/irq.txt"

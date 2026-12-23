@@ -18,6 +18,13 @@ set -e
 cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
+# the PowerPC card test's native code (ppc/cardtest: stage 2 carries it,
+# start.S's ppc_blob), in macplus-ppc (docker/Dockerfile.ppc)
+docker run --rm -v "$M/../ppc/cardtest":/cardtest:ro -v "$M/boot":/boot:ro -v "$M/../userland":/userland:ro -v "$M/out":/out \
+  macplus-ppc bash /cardtest/build.sh
+# and the PowerPC boot's (ppc/boot601: the card's kernel entered by it)
+docker run --rm -v "$M/../ppc/boot601":/boot601:ro -v "$M/boot":/boot:ro -v "$M/../userland":/userland:ro -v "$M/out":/out \
+  macplus-ppc bash /boot601/build.sh
 # (the C library: Debian's, from the snapshot nugpkg's packages come from --
 # pkg/make-pkgs.py, fetched once into pkg/build/cache)
 python3 "$M/../pkg/make-pkgs.py" --base "$M/out/base-glibc.tar"
@@ -28,6 +35,8 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   -v "$M/../ftp/build":/ftp:ro \
   -v "$M/../vlua":/vlua:ro \
   -v "$M/../writer/build":/writer:ro \
+  -v "$M/../classicube/build":/classicube:ro \
+  -v "$M/../libm040/build":/libm040:ro \
   -v "$M/../pkg/build":/pkg:ro \
   -v "${DOOMWADS:-$M/../doom-testing}":/doomwads:ro \
   -v "${GBROMS:-$M/../gbemu}":/gbroms:ro macplus-build bash -c '
@@ -71,13 +80,16 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   done < $B/busybox.links
   ln -sf /bin/busybox $R/init
   # fetch (userland/fetch.c, -DSE30: the model and CPU from the kernel)
-  ${C}gcc -Os -m68030 -DSE30 -o $R/bin/fetch /userland/fetch.c && ${C}strip $R/bin/fetch
+  ${C}gcc -Os -m68020-40 -DSE30 -o $R/bin/fetch /userland/fetch.c && ${C}strip $R/bin/fetch
   # the network: the BlueSCSI'"'"'s DaynaPORT as eth0 (the kernel'"'"'s: nugdayna.c),
   # eth-up as the Plus'"'"'s, the name server where eth-up and the desktop'"'"'s
   # Network panel write it
   # (sntp: the time from a time server, for the desktop'"'"'s clock -- the Plus
   # network set'"'"'s userland/sntp.c)
-  ${C}gcc -Os -m68030 -o $R/bin/sntp /userland/sntp.c && ${C}strip $R/bin/sntp
+  ${C}gcc -Os -m68020-40 -o $R/bin/sntp /userland/sntp.c && ${C}strip $R/bin/sntp
+  # (the screen'"'"'s memory, how fast: written, read, copied -- each way the 68040 can map it)
+  ${C}gcc -O2 -m68020-40 -o $R/bin/fbbench /userland/fbbench.c && ${C}strip $R/bin/fbbench
+  ${C}gcc -O2 -m68040 -o $R/bin/cpubench /userland/cpubench.c && ${C}strip $R/bin/cpubench
   cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
   # the floppies (the kernel'"'"'s nugfloppy: the Plus'"'"'s driver on the SWIM):
   # hfsutil as the Plus set'"'"'s (hfs/: hmount, hcopy ..., floppysaver, and
@@ -85,7 +97,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   rm -rf $W/hfsutils && cp -a /hfs/hfsutils-3.2.6 $W/hfsutils
   cp /hfs/floppysaver.c /hfs/fsave.c /hfs/fsave.h /hfs/hfsd.c $W/hfsutils/
   (cd $W/hfsutils && CC=${C}gcc AR=${C}ar RANLIB=${C}ranlib \
-    CFLAGS="-Os -m68030 -DNUGGET=1 -DSE30 -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration" \
+    CFLAGS="-Os -m68020-40 -DNUGGET=1 -DSE30 -std=gnu89 -Wno-implicit-int -Wno-implicit-function-declaration" \
     ./configure --host=m68k-linux --build=x86_64-linux --without-tcl --without-tk >/dev/null &&
    make -s hfsutil CLIOBJS="hattrib.o hcd.o hcopy.o hdel.o hformat.o hls.o hmkdir.o hmount.o hpwd.o hrename.o hrmdir.o humount.o hvol.o floppysaver.o fsave.o hfsd.o" \
     2>&1 | grep -E "error|undefined" || true)
@@ -98,14 +110,14 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   # on its 512 x 342 screen as it is -- static, glibc, for the 68030
   /userland/nugdesk-fonts.sh /tmp >/dev/null
   mkdir -p /tmp/nxinc/asm && cp /src/linux/arch/m68k/include/asm/macplus_cursor.h /tmp/nxinc/asm/
-  ${C}gcc -static -Os -m68030 -DMACPLUS -DSE30 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
+  ${C}gcc -static -Os -m68020-40 -DMACPLUS -DSE30 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
     -o $R/bin/nugdesk /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
   [ -f $R/bin/nugdesk ]
   cp $R/bin/nugdesk /mac030/out/nugdesk.elf	# (its symbols: for debugging)
   ${C}strip $R/bin/nugdesk
   # (and in color, -DCOLOR8: the LC 575'"'"'s DAFB at 8 bits -- nugdesk runs it
   # there in its place)
-  ${C}gcc -static -Os -m68030 -DMACPLUS -DSE30 -DCOLOR8 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
+  ${C}gcc -static -Os -m68020-40 -DMACPLUS -DSE30 -DCOLOR8 ${VERBOSE:+-DBOOTTRACE} -I/tmp/nxinc -I/tmp -I/desktop \
     -o $R/bin/nugdesk8 /userland/nugdesk.c /userland/draw68000.S 2>&1 | grep -E "error|warning: impl" || true
   [ -f $R/bin/nugdesk8 ]
   cp $R/bin/nugdesk8 /mac030/out/nugdesk8.elf
@@ -156,10 +168,21 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
       /desktop/frogsurf/nxfrogsurf.c /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c \
       /desktop/frogsurf/doc.c /desktop/fmclient.c $N/nugnx.c
   fi
-  CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
+  SYMS=1 CFLAGS="-I/tmp -O2 -DGB_JIT" app "$A/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
   # DOOM: id'"'"'s, as doomgeneric has it (fetched at a fixed commit), with
   # doom/se30/doomnug.c its screen, keys and sound
   /doom/se30/build-doom-030.sh "$A/DOOM" | grep -E "error|DOOM:" || echo "NOT BUILT: DOOM"
+  # ClassiCube: classicube/make-classicube.sh'"'"'s (its source fetched, our
+  # window on the SDK), its own textures in /usr/share/classicube
+  # (the 68040'"'"'s math functions: libm040/make-libm040.sh'"'"'s, preloaded by rcS on a 68040)
+  if [ -f /libm040/libm040.so ]; then cp /libm040/libm040.so $R/usr/lib/m68k-linux-gnu/; else echo "NOT BUILT: libm040 (libm040/make-libm040.sh)"; fi
+  if [ -x /classicube/ClassiCube ]; then
+    cp /classicube/ClassiCube "$A/ClassiCube"
+    mkdir -p $R/usr/share/classicube && cp /classicube/classicube.zip $R/usr/share/classicube/
+    cp /classicube/ClassiCube-040 $R/usr/share/classicube/	# (the 68040'"'"'s: run by the other there)
+  else
+    echo "NOT BUILT: ClassiCube (classicube/make-classicube.sh)"
+  fi
   # Dillo: dillo/make-dillo.sh'"'"'s (FLTK on the desktop'"'"'s SDK; its dpid
   # and dpis, settings, CA certificates, the fonts) -- the browser itself
   # the app /apps/Dillo, /usr/bin/dillo a link to it
@@ -267,7 +290,8 @@ PY
 ST=$(sed -n 1p out/kaddr) EN=$(sed -n 2p out/kaddr)
 PY=${PY:-$M/../.venv/bin/python}
 $PY -I mkdisk.py out/nugget-mac030.dsk --boot out/bb.bin --stage2 out/stage2.bin \
-  --kernel out/vmlinux.bin --stext $ST --end $EN
+  --kernel out/vmlinux.bin --stext $ST --end $EN \
+  $( [ -f "${PPCK:=$M/../ppc/out/vmlinux-nug601.bin}" ] && echo --ppc "$PPCK")
 # the root: ext2, from the tarball (Homebrew'"'"'s e2fsprogs: mke2fs -d), ROOT_MB
 MKE2FS=${MKE2FS:-/opt/homebrew/opt/e2fsprogs/sbin/mke2fs}
 # (Homebrew's mke2fs takes no tarball: unpacked here first -- its files the

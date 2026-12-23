@@ -8,6 +8,14 @@ hostname nugget
 # the loopback, always (eth-up brings it up too): programs that talk to
 # themselves through it -- Dillo's dpid
 ifconfig lo 127.0.0.1 up 2>/dev/null
+# (a 68040 -- the Color Classic's LC 575 board: libm040's math functions in
+# place of glibc's, whose 68882 instructions it hasn't and traps, done slowly
+# in the kernel; the SE/30's 68882 does them itself)
+if grep -q 68040 /proc/cpuinfo && [ -f /usr/lib/m68k-linux-gnu/libm040.so ]; then
+	echo /usr/lib/m68k-linux-gnu/libm040.so > /etc/ld.so.preload
+else
+	rm -f /etc/ld.so.preload
+fi
 # the banner: not on the Mac's screen when the desktop starts there (the
 # first word written to the console ends the loading screen: fbcon takes
 # over, then the desktop draws over it) -- on the modem port then

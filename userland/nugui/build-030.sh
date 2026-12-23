@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs in the macplus-build container (or the nugget-sdk image): an app for
 # the 68030 Macs and up, on the SDK (nugapp.h) and nugui (nugui.h, C++) --
-# Debian's m68k-linux-gnu, -m68030 -DSE30, libstdc++ and libgcc in it (the
+# Debian's m68k-linux-gnu, -m68020-40 -DSE30, libstdc++ and libgcc in it (the
 # root has none), glibc shared.
 #   build-030.sh OUT SOURCE...   (.c, .cxx/.cpp/.cc, .S)
 #   (CFLAGS: more options for every source, -D and -I; LIBS: more to link;
@@ -12,7 +12,7 @@ OUT=$1; shift
 U=$(cd "$(dirname "$0")/.." && pwd); N=$U/nugapp; G=$U/nugui
 O=$(mktemp -d /tmp/nugui-XXXXXX)
 trap 'rm -rf $O' EXIT
-F="-I$N -I$G $CFLAGS -DSE30 -Os -m68030"
+F="-I$N -I$G $CFLAGS -DSE30 -Os -m68020-40"
 CC=m68k-linux-gnu-gcc; CXX="m68k-linux-gnu-g++ -fno-exceptions"
 $CC $F -c $N/nugapp.c -o $O/nugapp.o
 $CXX $F -c $G/nugui.cxx -o $O/nugui.o
@@ -30,7 +30,7 @@ for s in "$@"; do
   esac
   objs="$objs $o"
 done
-m68k-linux-gnu-g++ -m68030 -o $O/app.elf $objs $O/libnugui.a $LIBS \
+m68k-linux-gnu-g++ -m68020-40 -o $O/app.elf $objs $O/libnugui.a $LIBS \
   -lpthread -lm -static-libstdc++ -static-libgcc
 [ -n "$KEEP_SYMS" ] && cp $O/app.elf "$OUT.gdb"
 cp $O/app.elf "$OUT"

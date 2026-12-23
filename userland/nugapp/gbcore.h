@@ -210,6 +210,11 @@ struct gb {
 	void *jit;
 	/* the sound's (gbapu.c): NULL, none */
 	void *apu;
+	/* (the front end's: drawn into fb, scr NULL, but its lines tracked as
+	 * scr's are -- each drawn again only if what it shows changed, and
+	 * marked in scr_line: the color Macs' 8-bit screen made from fb's
+	 * shades, only those lines) */
+	uint8_t fbt;
 };
 
 /* a cartridge's header: what's needed; 0, or -1 (not one we can run) */

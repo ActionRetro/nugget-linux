@@ -1,0 +1,24 @@
+#!/bin/sh
+# udhcpc's (BusyBox's DHCP client: the Network panel's "Using DHCP"): the
+# lease it got set on $interface -- its address and mask, the router as
+# the default route, the name servers in /tmp/resolv.conf (/etc/resolv.conf
+# links there)
+case "$1" in
+deconfig)
+	ifconfig "$interface" 0.0.0.0 up
+	;;
+bound|renew)
+	ifconfig "$interface" "$ip" netmask "${subnet:-255.255.255.0}" up
+	if [ -n "$router" ]; then
+		while route del default 2>/dev/null; do :; done
+		for r in $router; do
+			route add default gw "$r" dev "$interface" && break
+		done
+	fi
+	if [ -n "$dns" ]; then
+		: > /tmp/resolv.conf
+		for d in $dns; do echo "nameserver $d" >> /tmp/resolv.conf; done
+	fi
+	;;
+esac
+exit 0

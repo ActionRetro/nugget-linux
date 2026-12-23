@@ -7,7 +7,7 @@
 set -e
 P=/p; D=$P/dillo; S=$D/src; B=$D/build; R=$B/sysroot
 export CC="m68k-linux-gnu-gcc" CXX="m68k-linux-gnu-g++" AR=m68k-linux-gnu-ar RANLIB=m68k-linux-gnu-ranlib
-OPT="-m68030 -Os"
+OPT="-m68020-40 -Os"
 mkdir -p $R/include $R/lib $B/bin
 J=$(nproc)
 if [ ! -f $R/lib/libz.a ]; then

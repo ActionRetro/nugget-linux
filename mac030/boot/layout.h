@@ -35,5 +35,9 @@
 #define S2_KSIZE	32		/* mkdisk.py: its size */
 #define S2_KSTEXT	36		/* mkdisk.py: its _stext */
 #define S2_KEND		40		/* mkdisk.py: its _end */
+#define S2_PKOFF	44		/* mkdisk.py: the PowerPC card's kernel's offset (0: none) */
+#define S2_PKSIZE	48		/* mkdisk.py: its size */
+#define S2_DUMPOFF	52		/* mkdisk.py: room for the card ROM's copy (ppc/NOTES.md), its offset (0: none) */
+#define S2_DUMPSIZE	56		/* mkdisk.py: its size */
 #define S2_ENTRY	64		/* the code */
 #endif

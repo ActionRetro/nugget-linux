@@ -2269,6 +2269,18 @@ long gb_jit_dump(gb_t *g, uint16_t pc, uint8_t *out, long max)
 /* (a test's: the code made -- each block's address and key, "jmap ADDR
  * KEY" lines -- for a profile's samples to be put to the Game Boy's code;
  * out takes a chunk of lines at a time) */
+/* (the profile's: 1 if pc is in the translated code) */
+int gb_jit_owns(gb_t *g, unsigned long pc)
+{
+	struct jit *j = g->jit;
+	int i;
+
+	for (i = 0; j && i < j->npiece; i++)
+		if (pc >= (unsigned long)j->piece[i] && pc < (unsigned long)j->piece[i] + j->psize[i])
+			return 1;
+	return 0;
+}
+
 void gb_jit_map(gb_t *g, void (*out)(const char *))
 {
 	static const char hx[] = "0123456789abcdef";

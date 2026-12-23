@@ -18,7 +18,7 @@ for s in $STEPS; do
   ssh)
     rm -rf \$O/libssh2 && mkdir -p \$O/libssh2 \$Q && cd \$O/libssh2
     cmake \$M/src/libssh2-1.11.1 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=m68k \
-      -DCMAKE_C_COMPILER=m68k-linux-gnu-gcc -DCMAKE_C_FLAGS='-m68030 -Os -DSE30' \
+      -DCMAKE_C_COMPILER=m68k-linux-gnu-gcc -DCMAKE_C_FLAGS='-m68020-40 -Os -DSE30' \
       -DCMAKE_FIND_ROOT_PATH=\$R -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
       -DCRYPTO_BACKEND=mbedTLS -DMBEDTLS_INCLUDE_DIR=\$R/include \
       -DMBEDTLS_LIBRARY=\$R/lib/libmbedtls.a -DMBEDX509_LIBRARY=\$R/lib/libmbedx509.a \
@@ -29,12 +29,12 @@ for s in $STEPS; do
     ls -l \$Q/lib/libssh2.a ;;
   app)
     U=/p/userland; N=\$U/nugapp; G=\$U/nugui
-    CXX=\"m68k-linux-gnu-g++ -m68030 -Os -DSE30 -fno-exceptions -I\$N -I\$G -I\$R/include -I\$Q/include -I/p/mail\"
+    CXX=\"m68k-linux-gnu-g++ -m68020-40 -Os -DSE30 -fno-exceptions -I\$N -I\$G -I\$R/include -I\$Q/include -I/p/mail\"
     for f in nugftp ftp sftp; do \$CXX -c \$M/\$f.cxx -o \$O/\$f.o; done
     \$CXX -c \$G/nugui.cxx -o \$O/nugui.o
-    m68k-linux-gnu-gcc -m68030 -Os -DSE30 -I\$N -c \$N/nugapp.c -o \$O/nugapp.o
-    m68k-linux-gnu-gcc -m68030 -Os -I\$R/include -c /p/mail/net.c -o \$O/net.o
-    m68k-linux-gnu-g++ -m68030 -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/nugui.o \$O/nugapp.o \$O/net.o \
+    m68k-linux-gnu-gcc -m68020-40 -Os -DSE30 -I\$N -c \$N/nugapp.c -o \$O/nugapp.o
+    m68k-linux-gnu-gcc -m68020-40 -Os -I\$R/include -c /p/mail/net.c -o \$O/net.o
+    m68k-linux-gnu-g++ -m68020-40 -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/nugui.o \$O/nugapp.o \$O/net.o \
       \$Q/lib/libssh2.a -L\$R/lib -lmbedtls -lmbedx509 -lmbedcrypto -lpthread -lm -static-libstdc++ -static-libgcc
     cp \$O/nugftp.elf \$O/NugFTP
     m68k-linux-gnu-strip \$O/NugFTP

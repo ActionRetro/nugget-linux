@@ -1,0 +1,8 @@
+# The PowerPC side (ppc/): macplus-build and Debian's powerpc-linux-gnu
+# cross compilers (gcc 14, glibc 2.41) -- for the 601 of Apple's Power
+# Macintosh Upgrade Card.  docker build -t macplus-ppc -f docker/Dockerfile.ppc docker
+FROM macplus-build
+USER root
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    gcc-powerpc-linux-gnu g++-powerpc-linux-gnu libc6-dev-powerpc-cross && rm -rf /var/lib/apt/lists/*
+USER build

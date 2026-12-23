@@ -760,6 +760,11 @@ static void draw_line(gb_t *g, int ly)
 		return;
 	}
 	/* into fb (the machine that builds it: the screen's checked against it) */
+	if (g->fbt) {
+		g->line_gen[ly] = g->gen;
+		g->scr_dirty = 1;
+		g->scr_line[ly] = 1;
+	}
 	line_raw(g, ly, win, raw);
 	if (win)
 		g->win_line++;
@@ -933,7 +938,7 @@ static void draw_upto(gb_t *g, int to)
 	while (g->line_drawn < to) {
 		int ly = g->line_drawn, e = ly;
 
-		if (g->scr) {		/* (a run of lines as they were: passed over at
+		if (g->scr || g->fbt) {	/* (a run of lines as they were: passed over at
 					 * once -- the window's line counter moved on
 					 * for those it's on) */
 			const uint32_t *lg = g->line_gen;
@@ -1166,7 +1171,7 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 			g->vdirty = 1;
 			/* (which tile, or which map row: the lines showing it drawn
 			 * again -- not all of them) */
-			if (g->scr) {
+			if (g->scr || g->fbt) {
 				if (o >= 0x1800) {
 					mark_row(g, (o - 0x1800) >> 10, ((o - 0x1800) >> 5) & 31);
 					tmask_add(g, (o - 0x1800) >> 10, ((o - 0x1800) >> 5) & 31, v);
@@ -1299,6 +1304,10 @@ void gb_wr_io(gb_t *g, uint16_t a, uint8_t v)
 				g->lcd_on = g->jlcd = 0;
 				if (g->draw)
 					memset(g->fb, 0, sizeof(g->fb));
+				if (g->draw && g->fbt) {
+					g->scr_dirty = 1;
+					memset(g->scr_line, 1, sizeof(g->scr_line));
+				}
 				if (g->draw && g->scr) {	/* (off: white) */
 					int y;
 
@@ -1441,7 +1450,7 @@ void gb_frame(gb_t *g)
 	if (g->draw)
 		g->vdirty = 0;
 	drawing = g->draw;
-	if (drawing && g->scr) {
+	if (drawing && (g->scr || g->fbt)) {
 		/* (each sprite changed since the last frame drawn: the lines it
 		 * was on, and is on, drawn again) */
 		int i, h = IO(R_LCDC) & 0x04 ? 16 : 8;

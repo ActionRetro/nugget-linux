@@ -11818,10 +11818,10 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..2281e8a52
+index 000000000..a5cb5d0b8
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,109 @@
 +# Nugget Linux for the 68030 and 68040 Macs (the SE/30, the Macintosh TV, the
 +# Color Classic's LC 575 board): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
@@ -11914,7 +11914,13 @@ index 000000000..2281e8a52
 +# CONFIG_WIRELESS is not set
 +# CONFIG_ETHTOOL_NETLINK is not set
 +CONFIG_NETDEVICES=y
-+# CONFIG_ETHERNET is not set
++CONFIG_ETHERNET=y
++CONFIG_NET_VENDOR_NATSEMI=y
++CONFIG_MACSONIC=y
++CONFIG_NET_VENDOR_8390=y
++CONFIG_MAC8390=y
++CONFIG_NET_VENDOR_SMSC=y
++CONFIG_SMC91X=y
 +# CONFIG_WLAN is not set
 +# (room: the kernel under 3.6 MB with its bss -- an 8 MB Mac's ROM keeps its
 +# stack at 4 MB, stage 2 under it)
@@ -13500,6 +13506,27 @@ index 31d133faa..59828b3a1 100644
  #include <asm-generic/uaccess.h>
  #endif
  
+diff --git a/arch/m68k/include/asm/video.h b/arch/m68k/include/asm/video.h
+index 6cf2194c4..1c03491e6 100644
+--- a/arch/m68k/include/asm/video.h
++++ b/arch/m68k/include/asm/video.h
+@@ -16,9 +16,14 @@ static inline pgprot_t pgprot_framebuffer(pgprot_t prot,
+ 	if (CPU_IS_020_OR_030)
+ 		pgprot_val(prot) |= _PAGE_NOCACHE030;
+ 	if (CPU_IS_040_OR_060) {
++		extern int m68k_fb_serial;
++
+ 		pgprot_val(prot) &= _CACHEMASK040;
+-		/* Use no-cache mode, serialized */
+-		pgprot_val(prot) |= _PAGE_NOCACHE_S;
++		/* Use no-cache mode, serialized -- (Nugget Linux) or not, its
++		 * writes then buffered, the processor on meanwhile: a frame
++		 * buffer reads and writes as memory does (m68k_fb_serial,
++		 * /sys/module/kernel/parameters/macfb_serial: 1 the old way) */
++		pgprot_val(prot) |= m68k_fb_serial ? _PAGE_NOCACHE_S : _PAGE_NOCACHE;
+ 	}
+ #endif /* CONFIG_SUN3 */
+ #endif /* CONFIG_MMU */
 diff --git a/arch/m68k/include/uapi/asm/bootinfo-next.h b/arch/m68k/include/uapi/asm/bootinfo-next.h
 new file mode 100644
 index 000000000..23d68526c
@@ -14273,6 +14300,114 @@ index aa0eae562..2d6c4ac75 100644
 +obj-$(CONFIG_MAC_NUGFLOPPY)	+= nugfloppy.o nugiwm.o
 +obj-$(CONFIG_MAC_NUGDAYNA)	+= nugdayna.o
 +obj-$(CONFIG_SCSI)	+= nugsnow.o
+diff --git a/arch/m68k/mac/config.c b/arch/m68k/mac/config.c
+index c0033f885..e05a01fcb 100644
+--- a/arch/m68k/mac/config.c
++++ b/arch/m68k/mac/config.c
+@@ -20,6 +20,9 @@
+ /* keyb */
+ #include <linux/random.h>
+ #include <linux/delay.h>
++#include <linux/slab.h>
++#include <linux/timekeeping.h>
++#include <linux/math64.h>
+ /* keyb */
+ #include <linux/init.h>
+ #include <linux/platform_device.h>
+@@ -46,6 +49,7 @@
+ #include <asm/mac_via.h>
+ #include <asm/mac_oss.h>
+ #include <asm/mac_psc.h>
++#include <asm/hwtest.h>
+ #include <asm/config.h>
+ 
+ #include "mac.h"
+@@ -1090,6 +1094,26 @@ static int __init mac_platform_init(void)
+ 	    macintosh_config->expansion_type == MAC_EXP_PDS_COMM)
+ 		platform_device_register_simple("mac89x0", -1, NULL, 0);
+ 
++	/*
++	 * (Nugget Linux) a Comm Slot card with an SMC 91C9x -- Farallon's LC
++	 * Comm Slot Ethernet card: at $50F0A800 (its Mac OS driver's, .APIsmc),
++	 * on the SONIC's interrupt (NuBus slot 9's), its bank select's high
++	 * byte 0x33 as each of the family's. The SONIC's at $50F0A000 is
++	 * looked for too (macsonic): one or the other answers.
++	 */
++	if (IS_ENABLED(CONFIG_SMC91X) &&
++	    macintosh_config->expansion_type == MAC_EXP_PDS_COMM &&
++	    hwreg_present((void *)0x50F0A80E) &&
++	    (in_le16((volatile u16 *)0x50F0A80E) & 0xff00) == 0x3300) {
++		struct resource r[] = {
++			DEFINE_RES_MEM(0x50F0A800, 16),
++			DEFINE_RES_IRQ(via_alt_mapping ? IRQ_AUTO_3 : IRQ_NUBUS_9),
++		};
++
++		pr_info("Comm Slot: an SMC 91C9x Ethernet card at 0x50F0A800\n");
++		platform_device_register_simple("smc91x", -1, r, ARRAY_SIZE(r));
++	}
++
+ 	if (macintosh_config->ether_type == MAC_ETHER_MACE)
+ 		platform_device_register_simple("macmace", -1, NULL, 0);
+ 
+@@ -1097,3 +1121,58 @@ static int __init mac_platform_init(void)
+ }
+ 
+ arch_initcall(mac_platform_init);
++
++/*
++ * (Nugget Linux) the frame buffer as programs map it on the 68040
++ * (asm/video.h's pgprot_framebuffer): no-cache serialized (1), or not
++ * serialized (0, the default) -- each write then waits for none before
++ * it, the 68040's write buffer used: the color desktop's drawing, GB Emu's
++ * and DOOM's frames. Changed at run time for each new mapping
++ * (/sys/module/kernel/parameters/macfb_serial), to measure.
++ */
++int m68k_fb_serial;
++EXPORT_SYMBOL(m68k_fb_serial);
++core_param(macfb_serial, m68k_fb_serial, int, 0644);
++
++/*
++ * (Nugget Linux) the 68040's caches as the kernel finds them, at boot: its
++ * CACR, and reads timed in RAM the kernel maps -- 2 KB again and again
++ * (in the data cache if it's on) and 4 MB (mostly not) -- so a program
++ * seeing its memory uncached (cpubench) tells whether the cache is off or
++ * only its pages' cache mode wrong. dmesg | grep 68040
++ */
++static void __init nug_readloop(const void *p, unsigned long longs, unsigned long reps)
++{
++	__asm__ volatile("2: movel %1,%%a0\n\tmovel %2,%%d1\n"
++			 "1: tstl %%a0@+\n\ttstl %%a0@+\n\ttstl %%a0@+\n\ttstl %%a0@+\n\t"
++			 "subql #1,%%d1\n\tbnes 1b\n\tsubql #1,%0\n\tbnes 2b"
++			 : "+d"(reps) : "a"(p), "d"(longs / 4) : "a0", "d1", "memory");
++}
++
++static int __init nug_cache_report(void)
++{
++	unsigned long cacr, itt0, itt1, dtt0, dtt1, tc;
++	void *small;
++	u64 t0, t1, t2;
++
++	if (!CPU_IS_040_OR_060)
++		return 0;
++	__asm__ volatile(".chip 68040\n\tmovec %%cacr,%0\n\tmovec %%itt0,%1\n\tmovec %%itt1,%2\n\t"
++			 "movec %%dtt0,%3\n\tmovec %%dtt1,%4\n\tmovec %%tc,%5\n\t.chip 68k"
++			 : "=d"(cacr), "=d"(itt0), "=d"(itt1), "=d"(dtt0), "=d"(dtt1), "=d"(tc));
++	pr_info("68040: CACR %08lx TC %04lx ITT0 %08lx ITT1 %08lx DTT0 %08lx DTT1 %08lx\n",
++		cacr, tc, itt0, itt1, dtt0, dtt1);
++	small = kmalloc(2048, GFP_KERNEL);
++	if (!small)
++		return 0;
++	t0 = ktime_get_ns();
++	nug_readloop(small, 512, 2000);			/* (a million longs, in 2 KB) */
++	t1 = ktime_get_ns();
++	nug_readloop((void *)(PAGE_OFFSET + 0x100000), 1 << 20, 1);	/* (a million, through 4 MB of RAM: from 1 MB, page 0 unmapped) */
++	t2 = ktime_get_ns();
++	pr_info("68040: a long read, 2 KB again: %llu ns; through 4 MB: %llu ns\n",
++		div_u64(t1 - t0, 1024000), div_u64(t2 - t1, 1 << 20));
++	kfree(small);
++	return 0;
++}
++late_initcall(nug_cache_report);
 diff --git a/arch/m68k/mac/nugdayna.c b/arch/m68k/mac/nugdayna.c
 new file mode 100644
 index 000000000..0bcb3866f
@@ -14818,10 +14953,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..f227990bc
+index 000000000..27f0b6d89
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,759 @@
+@@ -0,0 +1,766 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -14849,8 +14984,9 @@ index 000000000..f227990bc
 + * was, as Mac OS drives it: always stereo (FIFO A left, B right: each
 + * sample put in both -- the one speaker), always 44,100 a second out, its
 + * sample-rate converter taking the 22,257 (0xF04: the step less one, 16.16
-+ * of 44,100's), its status not cleared by a read (its bits as the ASC's
-+ * mean: the fill below fine with either). nugsound.beep=1: a beep at the
++ * of 44,100's), its status not cleared by a read -- and read by the pair's
++ * bits, 2 (under half) and 3 (empty): A's own, 0 and 1, are no use on the
++ * real LC 575. nugsound.beep=1: a beep at the
 + * start (a test, kernel only: MAME's LC 575 runs no programs).
 + */
 +#include <linux/init.h>
@@ -15167,6 +15303,15 @@ index 000000000..f227990bc
 +		 * wavetable: set again, else /dev/pcm stayed full) */
 +		chip_set();
 +		ub = 0;
++	} else if (easc) {		/* (the pair's bits, 2 and 3: under half, empty --
++					 * its A's own, 0 and 1, of no use on the real LC
++					 * 575: bit 0 never set, bit 1 set full and empty) */
++		if (s & 8)
++			ub = 0;
++		else if ((s & 4) && ub > FIFO_LEN / 2)
++			ub = FIFO_LEN / 2;
++		else if (!(s & 4) && ub < FIFO_LEN / 2)
++			ub = FIFO_LEN / 2;
 +	} else if (s & 2)		/* (empty -- or full: which, by what it may hold) */
 +		ub = ub < FIFO_LEN / 2 ? 0 : FIFO_LEN;
 +	else if ((s & 1) && ub > FIFO_LEN / 2)
@@ -15340,35 +15485,32 @@ index 000000000..f227990bc
 +};
 +
 +/*
-+ * (the EASC) how fast it plays, measured: FIFO A filled, the time till it
-+ * says half empty -- MAME's EASC takes our 22,257 through its converter;
-+ * a real one that plays its 44,100 regardless (the LC 575's: DOOM's music
-+ * twice as fast, its FIFO run dry between ticks, the sound broken up) gets
-+ * each sample twice. A second's work at most, once.
++ * (the EASC) how fast it plays, measured: both FIFOs filled, the time till
++ * its status says under half (bit 2: the pair's, either FIFO -- the real LC
++ * 575's bit 0, A's own, never set; read the ASC's way, by bits 0 and 1, its
++ * FIFO was overfilled at each tick, DOOM's music hurried and broken up).
++ * One that plays its 44,100 whatever its converter says gets each sample
++ * twice. A fifth of a second's work at most, once.
 + */
 +static int __init easc_rate(void)
 +{
 +	ktime_t t0;
 +	s64 us;
-+	int i, hz;
++	int i, hz, s0, s1;
 +
 +	chip_set();
 +	for (i = 0; i < FIFO_LEN; i++) {
 +		asc[ASC_FIFO_A] = 0x80;
 +		asc[EASC_FIFO_B] = 0x80;
 +	}
-+	t0 = ktime_get();		/* (its half-empty bit off first: filled) */
++	t0 = ktime_get();
++	s0 = asc[ASC_STATUS];
 +	do
 +		us = ktime_us_delta(ktime_get(), t0);
-+	while ((asc[ASC_STATUS] & 1) && us < 5000);
-+	if (asc[ASC_STATUS] & 1) {	/* (never off: not to be measured -- as it was) */
-+		asc[ASC_MODE] = 0;
-+		return 0;
-+	}
-+	do
-+		us = ktime_us_delta(ktime_get(), t0);
-+	while (!(asc[ASC_STATUS] & 1) && us < 200000);
++	while (!(asc[ASC_STATUS] & 4) && us < 200000);
++	s1 = asc[ASC_STATUS];
 +	asc[ASC_MODE] = 0;
++	pr_info("nugsound: the EASC's status %02x full, %02x at half\n", s0, s1);
 +	hz = us > 0 && us < 200000 ? (int)div_s64((s64)(FIFO_LEN / 2) * 1000000, us) : 0;
 +	if (hz > 33000)
 +		dup = 2;
@@ -16038,6 +16180,684 @@ index 000000000..c65f21845
 +	for (i = 1; i <= 7; i++)
 +		irq_set_chained_handler(IRQ_AUTO_1 + i - 1, next_level_irq);
 +}
+diff --git a/arch/powerpc/include/asm/cputable.h b/arch/powerpc/include/asm/cputable.h
+index a3be81c47..a61ae2e5d 100644
+--- a/arch/powerpc/include/asm/cputable.h
++++ b/arch/powerpc/include/asm/cputable.h
+@@ -272,6 +272,7 @@ static inline void cpu_feature_keys_init(void) { }
+ #define CPU_FTR_MAYBE_CAN_NAP	0
+ #endif
+ 
++#define CPU_FTRS_PPC601	(CPU_FTR_COMMON | CPU_FTR_COHERENT_ICACHE)
+ #define CPU_FTRS_603	(CPU_FTR_COMMON | CPU_FTR_MAYBE_CAN_DOZE | \
+ 	    CPU_FTR_MAYBE_CAN_NAP | CPU_FTR_PPC_LE | CPU_FTR_NOEXECUTE)
+ #define CPU_FTRS_604	(CPU_FTR_COMMON | CPU_FTR_PPC_LE)
+@@ -503,6 +504,9 @@ static inline void cpu_feature_keys_init(void) { }
+ #else
+ enum {
+ 	CPU_FTRS_POSSIBLE =
++#ifdef CONFIG_PPC_BOOK3S_601
++	    CPU_FTRS_PPC601 |
++#endif
+ #ifdef CONFIG_PPC_BOOK3S_604
+ 	    CPU_FTRS_604 | CPU_FTRS_740_NOTAU |
+ 	    CPU_FTRS_740 | CPU_FTRS_750 | CPU_FTRS_750FX1 |
+@@ -575,6 +579,9 @@ enum {
+ #else
+ enum {
+ 	CPU_FTRS_ALWAYS =
++#ifdef CONFIG_PPC_BOOK3S_601
++	    CPU_FTRS_PPC601 &
++#endif
+ #ifdef CONFIG_PPC_BOOK3S_604
+ 	    CPU_FTRS_604 & CPU_FTRS_740_NOTAU &
+ 	    CPU_FTRS_740 & CPU_FTRS_750 & CPU_FTRS_750FX1 &
+diff --git a/arch/powerpc/include/asm/ptrace.h b/arch/powerpc/include/asm/ptrace.h
+index d53c4dd4d..921fa84b2 100644
+--- a/arch/powerpc/include/asm/ptrace.h
++++ b/arch/powerpc/include/asm/ptrace.h
+@@ -307,7 +307,7 @@ static inline void regs_set_return_value(struct pt_regs *regs, unsigned long rc)
+ 
+ static inline bool cpu_has_msr_ri(void)
+ {
+-	return !IS_ENABLED(CONFIG_BOOKE);
++	return !IS_ENABLED(CONFIG_BOOKE) && !IS_ENABLED(CONFIG_PPC_BOOK3S_601);	/* (the 601 has none) */
+ }
+ 
+ static inline bool regs_is_unrecoverable(struct pt_regs *regs)
+diff --git a/arch/powerpc/include/asm/vdso/timebase.h b/arch/powerpc/include/asm/vdso/timebase.h
+index e9245f86a..7b1f10fc2 100644
+--- a/arch/powerpc/include/asm/vdso/timebase.h
++++ b/arch/powerpc/include/asm/vdso/timebase.h
+@@ -12,6 +12,33 @@
+  * We use __powerpc64__ here because we want the compat VDSO to use the 32-bit
+  * version below in the else case of the ifdef.
+  */
++#ifdef CONFIG_PPC_BOOK3S_601
++/*
++ * The 601 has no time base: its RTC instead (RTCU seconds, RTCL the
++ * nanoseconds in them, by 128s; both readable by user programs, the vDSO
++ * too), read as one count of nanoseconds -- the "time base" at 1 GHz. Its
++ * decrementer counts nanoseconds too (down by 128 each 128 ns).
++ */
++static __always_inline u64 get_tb(void)
++{
++	unsigned int hi, lo, hi2;
++
++	do {
++		asm volatile("mfspr %0,4; mfspr %1,5; mfspr %2,4"
++			     : "=r" (hi), "=r" (lo), "=r" (hi2));
++	} while (hi != hi2);
++	return (u64)hi * 1000000000u + lo;
++}
++#define mftb()		((unsigned long)get_tb())
++#define mftbu()		((unsigned long)(get_tb() >> 32))
++#define mttbl(v)	do { } while (0)
++#define mttbu(v)	do { } while (0)
++
++static inline void set_tb(unsigned int upper, unsigned int lower)
++{
++}
++#else
++
+ #if defined(__powerpc64__) && (defined(CONFIG_PPC_CELL) || defined(CONFIG_PPC_E500))
+ #define mftb()		({unsigned long rval;				\
+ 			asm volatile(					\
+@@ -69,5 +96,6 @@ static inline void set_tb(unsigned int upper, unsigned int lower)
+ 	mtspr(SPRN_TBWU, upper);
+ 	mtspr(SPRN_TBWL, lower);
+ }
++#endif /* CONFIG_PPC_BOOK3S_601 */
+ 
+ #endif /* _ASM_POWERPC_VDSO_TIMEBASE_H */
+diff --git a/arch/powerpc/kernel/btext.c b/arch/powerpc/kernel/btext.c
+index b23dddfce..9329cd544 100644
+--- a/arch/powerpc/kernel/btext.c
++++ b/arch/powerpc/kernel/btext.c
+@@ -42,7 +42,15 @@ static int dispDeviceRect[4] __force_data;
+ static unsigned char *dispDeviceBase __force_data;
+ static unsigned char *logicalDisplayBase __force_data;
+ 
++#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
++/* the Nugget card: its screen (DAFB's, 0xF9000000) 8 MB 1:1, cache
++ * inhibited, by IBAT3 from the start (head's setup_disp_bat; 601 format:
++ * upper I, Ku, PP 0 -- the supervisor's key 0, read/write; lower valid,
++ * 8 MB). mmu.c keeps it in BATS[3] for good: btext draws there. */
++unsigned long disp_BAT[2] __initdata = {0xF9000024, 0xF900007F};
++#else
+ unsigned long disp_BAT[2] __initdata = {0, 0};
++#endif
+ 
+ static int boot_text_mapped __force_data;
+ 
+diff --git a/arch/powerpc/kernel/cpu_specs_book3s_32.h b/arch/powerpc/kernel/cpu_specs_book3s_32.h
+index 3714634d1..93c16cb0e 100644
+--- a/arch/powerpc/kernel/cpu_specs_book3s_32.h
++++ b/arch/powerpc/kernel/cpu_specs_book3s_32.h
+@@ -7,6 +7,21 @@
+ 			 PPC_FEATURE_HAS_MMU)
+ 
+ static struct cpu_spec cpu_specs[] __initdata = {
++#ifdef CONFIG_PPC_BOOK3S_601
++	{	/* 601 */
++		.pvr_mask		= 0xffff0000,
++		.pvr_value		= 0x00010000,
++		.cpu_name		= "601",
++		.cpu_features		= CPU_FTRS_PPC601,
++		.cpu_user_features	= COMMON_USER | PPC_FEATURE_601_INSTR |
++			PPC_FEATURE_UNIFIED_CACHE | PPC_FEATURE_NO_TB,
++		.mmu_features		= MMU_FTR_HPTE_TABLE,
++		.icache_bsize		= 32,
++		.dcache_bsize		= 32,
++		.machine_check		= machine_check_generic,
++		.platform		= "ppc601",
++	},
++#endif
+ #ifdef CONFIG_PPC_BOOK3S_603
+ 	{	/* 603 */
+ 		.pvr_mask		= 0xffff0000,
+diff --git a/arch/powerpc/kernel/entry_32.S b/arch/powerpc/kernel/entry_32.S
+index d8426251b..90430d26f 100644
+--- a/arch/powerpc/kernel/entry_32.S
++++ b/arch/powerpc/kernel/entry_32.S
+@@ -212,7 +212,7 @@ start_kernel_thread:
+ 
+ 	.globl	fast_exception_return
+ fast_exception_return:
+-#ifndef CONFIG_BOOKE
++#if !defined(CONFIG_BOOKE) && !defined(CONFIG_PPC_BOOK3S_601)	/* (the 601 has no RI) */
+ 	andi.	r10,r9,MSR_RI		/* check for recoverable interrupt */
+ 	beq	3f			/* if not, we've got problems */
+ #endif
+diff --git a/arch/powerpc/kernel/head_book3s_32.S b/arch/powerpc/kernel/head_book3s_32.S
+index c1779455e..f8ae0fa1c 100644
+--- a/arch/powerpc/kernel/head_book3s_32.S
++++ b/arch/powerpc/kernel/head_book3s_32.S
+@@ -36,6 +36,23 @@
+ 
+ #include "head_32.h"
+ 
++#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
++/* Nugget's progress marks (nug_mark, below): r3 kept */
++#define NUG_MARK(n)	li r10,n; bl nug_mark
++#else
++#define NUG_MARK(n)
++#endif
++
++#ifdef CONFIG_PPC_BOOK3S_601
++/* the 601's BATs are unified, IBATs only (its format: mmu.c's setbat) */
++#define LOAD_BAT(n, reg, RA, RB)	\
++	li	RA,0;			\
++	mtspr	SPRN_IBAT##n##U,RA;	\
++	lwz	RA,(n*16)+0(reg);	\
++	lwz	RB,(n*16)+4(reg);	\
++	mtspr	SPRN_IBAT##n##U,RA;	\
++	mtspr	SPRN_IBAT##n##L,RB
++#else
+ #define LOAD_BAT(n, reg, RA, RB)	\
+ 	/* see the comment for clear_bats() -- Cort */ \
+ 	li	RA,0;			\
+@@ -49,6 +66,7 @@
+ 	lwz	RB,(n*16)+12(reg);	\
+ 	mtspr	SPRN_DBAT##n##U,RA;	\
+ 	mtspr	SPRN_DBAT##n##L,RB
++#endif
+ 
+ 	__HEAD
+ _GLOBAL(_stext);
+@@ -134,7 +152,8 @@ __start:
+ 	trap
+ #endif /* CONFIG_PPC_PMAC */
+ 
+-1:	mr	r31,r3			/* save device tree ptr */
++1:	NUG_MARK(3)
++	mr	r31,r3			/* save device tree ptr */
+ 	li	r24,0			/* cpu # */
+ 
+ /*
+@@ -143,6 +162,7 @@ __start:
+  *  -- Cort <cort@fsmlabs.com>
+  */
+ 	bl	early_init
++	NUG_MARK(4)
+ 
+ /* Switch MMU off, clear BATs and flush TLB. At this point, r3 contains
+  * the physical address we are running at, returned by early_init()
+@@ -169,6 +189,7 @@ __after_mmu_off:
+ /*
+  * Call setup_cpu for CPU 0 and initialize 6xx Idle
+  */
++	NUG_MARK(5)
+ 	bl	reloc_offset
+ 	li	r24,0			/* cpu# */
+ 	bl	call_setup_cpu		/* Call setup_cpu for this CPU */
+@@ -198,6 +219,7 @@ __after_mmu_off:
+  * off, and in other cases, we now turn it off before changing BATs above.
+  */
+ turn_on_mmu:
++	NUG_MARK(6)
+ 	mfmsr	r0
+ 	ori	r0,r0,MSR_DR|MSR_IR|MSR_RI
+ 	mtspr	SPRN_SRR1,r0
+@@ -1025,6 +1047,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
+ SYM_FUNC_START_LOCAL(clear_bats)
+ 	li	r10,0
+ 
++#ifndef CONFIG_PPC_BOOK3S_601	/* (no DBATs on the 601) */
+ 	mtspr	SPRN_DBAT0U,r10
+ 	mtspr	SPRN_DBAT0L,r10
+ 	mtspr	SPRN_DBAT1U,r10
+@@ -1033,6 +1056,7 @@ SYM_FUNC_START_LOCAL(clear_bats)
+ 	mtspr	SPRN_DBAT2L,r10
+ 	mtspr	SPRN_DBAT3U,r10
+ 	mtspr	SPRN_DBAT3L,r10
++#endif
+ 	mtspr	SPRN_IBAT0U,r10
+ 	mtspr	SPRN_IBAT0L,r10
+ 	mtspr	SPRN_IBAT1U,r10
+@@ -1126,9 +1150,55 @@ SYM_FUNC_START_LOCAL(mmu_off)
+ 	rfi
+ SYM_FUNC_END(mmu_off)
+ 
++#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
++/* Nugget's progress mark r10: block r10, 32 x 16 black at the screen's
++ * row 440 (ppc/boot601 draws 0-2, head 3-6, setup_32.c 7). The MMU off,
++ * or on (the screen 1:1 by IBAT3). Uses r0, r9, r10, ctr. */
++SYM_FUNC_START_LOCAL(nug_mark)
++	slwi	r10,r10,6
++	lis	r9,(0xF9001000+440*1024+32)@ha
++	addi	r9,r9,(0xF9001000+440*1024+32)@l
++	add	r9,r9,r10
++	li	r0,16
++	mtctr	r0
++	li	r0,-1
++1:	stw	r0,0(r9)
++	stw	r0,4(r9)
++	stw	r0,8(r9)
++	stw	r0,12(r9)
++	stw	r0,16(r9)
++	stw	r0,20(r9)
++	stw	r0,24(r9)
++	stw	r0,28(r9)
++	dcbf	0,r9
++	addi	r9,r9,1024
++	bdnz	1b
++	sync
++	blr
++SYM_FUNC_END(nug_mark)
++#endif
++
+ /* We use one BAT to map up to 256M of RAM at _PAGE_OFFSET */
+ SYM_FUNC_START_LOCAL(initial_bats)
+ 	lis	r11,PAGE_OFFSET@h
++#ifdef CONFIG_PPC_BOOK3S_601
++	/* the 601: three 8 MB BATs, 24 MB of RAM at PAGE_OFFSET (its BATs'
++	 * valid bit in the lower word; upper: Ks 0, Ku 1, PP 0) */
++	ori	r11,r11,4
++	li	r8,0x7f			/* valid, 8 MB */
++	mtspr	SPRN_IBAT0U,r11
++	mtspr	SPRN_IBAT0L,r8
++	addis	r11,r11,0x800000@h
++	addis	r8,r8,0x800000@h
++	mtspr	SPRN_IBAT1U,r11
++	mtspr	SPRN_IBAT1L,r8
++	addis	r11,r11,0x800000@h
++	addis	r8,r8,0x800000@h
++	mtspr	SPRN_IBAT2U,r11
++	mtspr	SPRN_IBAT2L,r8
++	isync
++	blr
++#endif
+ 	tophys(r8,r11)
+ #ifdef CONFIG_SMP
+ 	ori	r8,r8,0x12		/* R/W access, M=1 */
+@@ -1159,8 +1229,13 @@ SYM_FUNC_START_LOCAL(setup_disp_bat)
+ 	beqlr
+ 	lwz	r11,0(r8)
+ 	lwz	r8,4(r8)
++#ifdef CONFIG_PPC_BOOK3S_601
++	mtspr	SPRN_IBAT3L,r8
++	mtspr	SPRN_IBAT3U,r11
++#else
+ 	mtspr	SPRN_DBAT3L,r8
+ 	mtspr	SPRN_DBAT3U,r11
++#endif
+ 	blr
+ SYM_FUNC_END(setup_disp_bat)
+ #endif /* CONFIG_BOOTX_TEXT */
+diff --git a/arch/powerpc/kernel/setup_32.c b/arch/powerpc/kernel/setup_32.c
+index 5a1bf501f..43f40972f 100644
+--- a/arch/powerpc/kernel/setup_32.c
++++ b/arch/powerpc/kernel/setup_32.c
+@@ -78,6 +78,15 @@ notrace void __init machine_init(u64 dt_ptr)
+ 	u32 *addr = (u32 *)patch_site_addr(&patch__memset_nocache);
+ 	ppc_inst_t insn;
+ 
++#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
++	{	/* Nugget's mark 7 (head_book3s_32.S's NUG_MARK): the MMU on */
++		int r, i;
++
++		for (r = 0; r < 16; r++)
++			for (i = 0; i < 8; i++)
++				((volatile u32 *)(0xF9001000 + (440 + r) * 1024 + 32 + 7 * 64))[i] = ~0;
++	}
++#endif
+ 	/* Configure static keys first, now that we're relocated. */
+ 	setup_feature_keys();
+ 
+diff --git a/arch/powerpc/mm/book3s32/mmu.c b/arch/powerpc/mm/book3s32/mmu.c
+index 07660e8ba..d25f51713 100644
+--- a/arch/powerpc/mm/book3s32/mmu.c
++++ b/arch/powerpc/mm/book3s32/mmu.c
+@@ -83,7 +83,8 @@ int __init find_free_bat(void)
+ 	for (b = 0; b < n; b++) {
+ 		struct ppc_bat *bat = BATS[b];
+ 
+-		if (!(bat[1].batu & 3))
++		if (IS_ENABLED(CONFIG_PPC_BOOK3S_601) ? !(bat[0].batl & 0x40) :
++		    !(bat[1].batu & 3))
+ 			return b;
+ 	}
+ 	return -1;
+@@ -101,7 +102,7 @@ int __init find_free_bat(void)
+  */
+ unsigned int bat_block_size(unsigned long base, unsigned long top)
+ {
+-	unsigned int max_size = SZ_256M;
++	unsigned int max_size = IS_ENABLED(CONFIG_PPC_BOOK3S_601) ? SZ_8M : SZ_256M;
+ 	unsigned int base_shift = (ffs(base) - 1) & 31;
+ 	unsigned int block_shift = (fls(top - base) - 1) & 31;
+ 
+@@ -161,6 +162,16 @@ unsigned long __init mmu_mapin_ram(unsigned long base, unsigned long top)
+ 	unsigned long border = (unsigned long)__srwx_boundary - PAGE_OFFSET;
+ 	unsigned long size;
+ 
++	/* (the 601's BATs map instructions and data both: no IBATs apart) */
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601)) {
++#ifdef CONFIG_PPC_NUGGET
++		/* the screen's BAT (btext.c's disp_BAT), not RAM's */
++		BATS[3][0].batu = 0xF9000024;
++		BATS[3][0].batl = 0xF900007F;
++#endif
++		return __mmu_mapin_ram(base, top);
++	}
++
+ 	size = roundup_pow_of_two((unsigned long)_einittext - PAGE_OFFSET);
+ 	setibat(0, PAGE_OFFSET, 0, size, PAGE_KERNEL_X);
+ 
+@@ -202,6 +213,9 @@ int mmu_mark_initmem_nx(void)
+ 	unsigned long border = (unsigned long)__init_begin - PAGE_OFFSET;
+ 	unsigned long size;
+ 
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601))
++		return 0;
++
+ 	for (i = 0; i < nb - 1 && base < top;) {
+ 		size = bat_block_size(base, top);
+ 		setibat(i++, PAGE_OFFSET + base, base, size, PAGE_KERNEL_X);
+@@ -238,6 +252,9 @@ int mmu_mark_rodata_ro(void)
+ 	int nb = mmu_has_feature(MMU_FTR_USE_HIGH_BATS) ? 8 : 4;
+ 	int i;
+ 
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601))
++		return 0;
++
+ 	for (i = 0; i < nb; i++) {
+ 		struct ppc_bat *bat = BATS[i];
+ 
+@@ -277,6 +294,19 @@ void __init setbat(int index, unsigned long virt, phys_addr_t phys,
+ 		flags &= ~_PAGE_COHERENT;
+ 
+ 	bl = (size >> 17) - 1;
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601)) {
++		/* the 601's own: one BAT, instructions and data (the IBAT's
++		 * place, all LOAD_BAT loads there); upper: the address, WIM,
++		 * Ks 0, Ku 1, PP; lower: the physical, V, the length */
++		if (bl > BL_8M)
++			bl = BL_8M;
++		wimgxpp = flags & (_PAGE_WRITETHRU | _PAGE_NO_CACHE | _PAGE_COHERENT);
++		wimgxpp |= PP_RWXX;	/* (the kernel's: supervisor read/write, user none) */
++		bat[0].batu = virt | wimgxpp | 4;
++		bat[0].batl = phys | bl | 0x40;
++		bat[1].batu = bat[1].batl = 0;
++		goto done;
++	}
+ 	/* Do DBAT first */
+ 	wimgxpp = flags & (_PAGE_WRITETHRU | _PAGE_NO_CACHE
+ 			   | _PAGE_COHERENT | _PAGE_GUARDED);
+@@ -290,6 +320,7 @@ void __init setbat(int index, unsigned long virt, phys_addr_t phys,
+ 		flags &= ~_PAGE_EXEC;
+ 	}
+ 
++done:
+ 	bat_addrs[index].start = virt;
+ 	bat_addrs[index].limit = virt + ((bl + 1) << 17) - 1;
+ 	bat_addrs[index].phys = phys;
+@@ -429,7 +460,9 @@ void setup_initial_memory_limit(phys_addr_t first_memblock_base,
+ 	 */
+ 	BUG_ON(first_memblock_base != 0);
+ 
+-	memblock_set_current_limit(min_t(u64, first_memblock_size, SZ_256M));
++	/* (the 601: 24 MB mapped at first, initial_bats') */
++	memblock_set_current_limit(min_t(u64, first_memblock_size,
++					 IS_ENABLED(CONFIG_PPC_BOOK3S_601) ? SZ_16M : SZ_256M));
+ }
+ 
+ void __init print_system_hash_info(void)
+diff --git a/arch/powerpc/platforms/Kconfig b/arch/powerpc/platforms/Kconfig
+index 2f797ac6f..9f0d699c3 100644
+--- a/arch/powerpc/platforms/Kconfig
++++ b/arch/powerpc/platforms/Kconfig
+@@ -20,6 +20,7 @@ source "arch/powerpc/platforms/44x/Kconfig"
+ source "arch/powerpc/platforms/amigaone/Kconfig"
+ source "arch/powerpc/platforms/book3s/Kconfig"
+ source "arch/powerpc/platforms/microwatt/Kconfig"
++source "arch/powerpc/platforms/nugget/Kconfig"
+ 
+ config KVM_GUEST
+ 	bool "KVM Guest support"
+diff --git a/arch/powerpc/platforms/Kconfig.cputype b/arch/powerpc/platforms/Kconfig.cputype
+index f0adbf7ec..9642a72de 100644
+--- a/arch/powerpc/platforms/Kconfig.cputype
++++ b/arch/powerpc/platforms/Kconfig.cputype
+@@ -69,6 +69,15 @@ config PPC_BOOK3S_604
+ 	  Provide support for processors not based on the 603 cores.
+ 	  Those processors have a HASH MMU.
+ 
++config PPC_BOOK3S_601
++	bool "PowerPC 601 only (Nugget Linux)"
++	depends on PPC_BOOK3S_32 && PPC_BOOK3S_604 && !PPC_BOOK3S_603 && !SMP
++	help
++	  A kernel for the PowerPC 601 alone, put back after its removal in
++	  5.10: its unified BATs (IBATs only, 8 MB at most), its RTC in place
++	  of the time base (no mftb: the RTC read, in nanoseconds; the
++	  decrementer in nanoseconds too), its unified cache, no MSR[RI].
++
+ choice
+ 	prompt "Processor Type"
+ 	depends on PPC64
+diff --git a/arch/powerpc/platforms/Makefile b/arch/powerpc/platforms/Makefile
+index 3cee4a842..e534ff759 100644
+--- a/arch/powerpc/platforms/Makefile
++++ b/arch/powerpc/platforms/Makefile
+@@ -19,5 +19,6 @@ obj-$(CONFIG_PPC_CELL)		+= cell/
+ obj-$(CONFIG_PPC_PS3)		+= ps3/
+ obj-$(CONFIG_EMBEDDED6xx)	+= embedded6xx/
+ obj-$(CONFIG_AMIGAONE)		+= amigaone/
++obj-$(CONFIG_PPC_NUGGET)	+= nugget/
+ obj-$(CONFIG_PPC_BOOK3S)	+= book3s/
+ obj-$(CONFIG_PPC_MICROWATT)	+= microwatt/
+diff --git a/arch/powerpc/platforms/nugget/Kconfig b/arch/powerpc/platforms/nugget/Kconfig
+new file mode 100644
+index 000000000..188ebea7d
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/Kconfig
+@@ -0,0 +1,10 @@
++# SPDX-License-Identifier: GPL-2.0
++config PPC_NUGGET
++	bool "Nugget Linux: the Color Classic's PowerPC Upgrade Card"
++	depends on PPC_BOOK3S_32
++	help
++	  Apple's Macintosh Processor Upgrade Card (a PowerPC 601 in an LC
++	  575 class Mac's 68040 socket), started by Nugget Linux's stage 2
++	  through the nanokernel: a flattened device tree it makes, the
++	  screen as the ROM left it, no Open Firmware. (ppc/NOTES.md in the
++	  Nugget tree.)
+diff --git a/arch/powerpc/platforms/nugget/Makefile b/arch/powerpc/platforms/nugget/Makefile
+new file mode 100644
+index 000000000..2de098059
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/Makefile
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: GPL-2.0
++obj-y	+= setup.o
+diff --git a/arch/powerpc/platforms/nugget/setup.c b/arch/powerpc/platforms/nugget/setup.c
+new file mode 100644
+index 000000000..69ad659a9
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/setup.c
+@@ -0,0 +1,181 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Nugget Linux on the Macintosh Processor Upgrade Card: the 601 of the
++ * Color Classic Mystic (an LC 575 board), entered from Nugget's stage 2
++ * (mac030/boot/stage2.c, ppc/boot601) with a device tree of its making --
++ * the memory, the CPU, the screen as the ROM set it up (DAFB, 8 bits,
++ * its palette Nugget's own: the console's 16 colors first).
++ *
++ * For now: the console on the screen (btext, then offb), the 601's own
++ * timer. The 575's interrupts (its VIAs, as they reach the 601 through
++ * the card) are next: stage 2 turns them all off before it jumps here.
++ */
++#include <linux/init.h>
++#include <linux/kernel.h>
++#include <linux/of.h>
++#include <linux/of_fdt.h>
++#include <linux/seq_file.h>
++#include <linux/delay.h>
++#include <linux/io.h>
++#include <linux/irq.h>
++#include <linux/irqdomain.h>
++#include <linux/of_irq.h>
++#include <linux/adb.h>
++#include <linux/cuda.h>
++#include <asm/pmac_feature.h>
++#include <asm/machdep.h>
++#include <asm/time.h>
++#include <asm/udbg.h>
++#include <asm/btext.h>
++#include <asm/cputable.h>
++
++static int __init nugget_probe(void)
++{
++#ifdef CONFIG_BOOTX_TEXT
++	/* the screen, from the flattened tree (unflattened only in
++	 * setup_arch: btext_find_display finds nothing yet): printk on it
++	 * from here, through udbg. On the card the screen is 1:1 by IBAT3
++	 * (btext.c's disp_BAT); elsewhere (QEMU's G3) offb's console later. */
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601)) {
++		int d = of_get_flat_dt_subnode_by_name(of_get_flat_dt_root(), "display");
++		const __be32 *a = d < 0 ? NULL : of_get_flat_dt_prop(d, "address", NULL);
++		const __be32 *w = d < 0 ? NULL : of_get_flat_dt_prop(d, "width", NULL);
++		const __be32 *h = d < 0 ? NULL : of_get_flat_dt_prop(d, "height", NULL);
++		const __be32 *dp = d < 0 ? NULL : of_get_flat_dt_prop(d, "depth", NULL);
++		const __be32 *lb = d < 0 ? NULL : of_get_flat_dt_prop(d, "linebytes", NULL);
++
++		if (a && w && h && dp && lb && (be32_to_cpup(a) >> 23) == 0xF9000000 >> 23) {
++			btext_setup_display(be32_to_cpup(w), be32_to_cpup(h) - 48,
++					    be32_to_cpup(dp), be32_to_cpup(lb),
++					    be32_to_cpup(a));
++			udbg_putc = btext_drawchar;
++			udbg_printf("Nugget: the 601's kernel, its probe\n");
++		}
++	} else if (btext_find_display(1) == 0) {
++		udbg_putc = btext_drawchar;
++	}
++#endif
++	return 1;
++}
++
++static void __init nugget_setup_arch(void)
++{
++	pr_info("Nugget Linux: the PowerPC Upgrade Card\n");
++}
++
++static void __init nugget_calibrate_decr(void)
++{
++	/* the 601's decrementer and its RTC (get_tb's): nanoseconds */
++	if (IS_ENABLED(CONFIG_PPC_BOOK3S_601)) {
++		ppc_tb_freq = 1000000000;
++		ppc_proc_freq = 66000000;
++		return;
++	}
++	generic_calibrate_decr();
++}
++
++/*
++ * The card's interrupt: the 68040 bus's IPL, latched to the 601's INT by
++ * the card (its ROM's nanokernel, the external interrupt at ROM 0x310980:
++ * ppc/NOTES.md). 0x1C written (0) and read back acknowledges it -- the
++ * line stays up till then; 0x24's low three bits, inverted, are the
++ * level. One interrupt per level, 1-7, from the device tree's "pic"
++ * (boot601): VIA1's at 1 (the Cuda: via-cuda.c, found by its node), VIA2's
++ * at 2, the SCC's at 4. The sources are the chips' own business: the
++ * card has no mask.
++ */
++#define CARD_REGS	0x53000000
++#define CARD_ACK	0x1C
++#define CARD_IPL	0x24
++static u8 __iomem *card;
++static struct irq_domain *ipl_domain;
++
++static int ipl_map(struct irq_domain *h, unsigned int virq, irq_hw_number_t hw)
++{
++	irq_set_chip_and_handler(virq, &dummy_irq_chip, handle_simple_irq);
++	return 0;
++}
++
++static const struct irq_domain_ops ipl_ops = {
++	.map	= ipl_map,
++	.xlate	= irq_domain_xlate_onecell,
++};
++
++static void __init nugget_init_IRQ(void)
++{
++	struct device_node *np = of_find_compatible_node(NULL, NULL, "nugget,card-ipl");
++
++	if (!np)		/* (QEMU's G3: no card) */
++		return;
++	card = ioremap(CARD_REGS, PAGE_SIZE);
++	ipl_domain = irq_domain_create_linear(of_fwnode_handle(np), 8, &ipl_ops, NULL);
++	irq_set_default_domain(ipl_domain);
++	of_node_put(np);
++	pr_info("Nugget: the card's interrupt levels, by its registers at %x\n", CARD_REGS);
++}
++
++static unsigned int nugget_get_irq(void)
++{
++	static unsigned long spurious, unhandled[8];
++	unsigned int ipl, virq;
++
++	if (!card)
++		return 0;
++	out_be32((u32 __iomem *)(card + CARD_ACK), 0);
++	(void)in_be32((u32 __iomem *)(card + CARD_ACK));
++	ipl = (in_be32((u32 __iomem *)(card + CARD_IPL)) ^ 7) & 7;
++	if (!ipl) {
++		spurious++;
++		return 0;
++	}
++	virq = irq_find_mapping(ipl_domain, ipl);
++	if (!virq && !unhandled[ipl]++)
++		pr_warn("Nugget: an interrupt at level %u, nothing on it\n", ipl);
++	return virq;
++}
++
++/* the Cuda (ADB, the clock, PRAM, power), on VIA1: the tree's via-cuda
++ * node; via-cuda.c's own initcall takes its interrupt after */
++static int __init nugget_cuda(void)
++{
++	if (IS_ENABLED(CONFIG_ADB_CUDA) && card)
++		pr_info("Nugget: the Cuda %s\n", find_via_cuda() ? "found, autopoll on" : "not found");
++	return 0;
++}
++machine_arch_initcall(nugget, nugget_cuda);
++
++#ifndef CONFIG_PPC_PMAC
++sys_ctrler_t sys_ctrler = SYS_CTRLER_UNKNOWN;	/* (via-cuda.c's: find_via_cuda sets it) */
++EXPORT_SYMBOL(sys_ctrler);
++#endif
++
++static void __noreturn nugget_halt(void)
++{
++	local_irq_disable();
++	for (;;)
++		;
++}
++
++static void __noreturn nugget_restart(char *cmd)
++{
++	nugget_halt();
++}
++
++static void nugget_show_cpuinfo(struct seq_file *m)
++{
++	seq_puts(m, "machine\t\t: Macintosh Color Classic (LC 575), PowerPC Upgrade Card\n");
++}
++
++define_machine(nugget) {
++	.name		= "Nugget PowerPC Card",
++	.compatible	= "nugget,stp601",
++	.probe		= nugget_probe,
++	.setup_arch	= nugget_setup_arch,
++	.init_IRQ	= nugget_init_IRQ,
++	.calibrate_decr	= nugget_calibrate_decr,
++	.get_irq	= nugget_get_irq,
++	.restart	= nugget_restart,
++	.halt		= nugget_halt,
++	.show_cpuinfo	= nugget_show_cpuinfo,
++	.progress	= udbg_progress,
++};
 diff --git a/drivers/char/random.c b/drivers/char/random.c
 index b4da1fb97..b5ef3bf83 100644
 --- a/drivers/char/random.c
@@ -16323,9 +17143,18 @@ index 000000000..79642110a
 +
 +device_initcall(nextkm_init);
 diff --git a/drivers/macintosh/Kconfig b/drivers/macintosh/Kconfig
-index d00e713c1..c6827e014 100644
+index d00e713c1..baf222970 100644
 --- a/drivers/macintosh/Kconfig
 +++ b/drivers/macintosh/Kconfig
+@@ -14,7 +14,7 @@ if MACINTOSH_DRIVERS
+ 
+ config ADB
+ 	bool "Apple Desktop Bus (ADB) support"
+-	depends on MAC || (PPC_PMAC && PPC32)
++	depends on MAC || (PPC_PMAC && PPC32) || PPC_NUGGET
+ 	help
+ 	  Apple Desktop Bus (ADB) support is for support of devices which
+ 	  are connected to an ADB port.  ADB devices tend to have 4 pins.
 @@ -145,6 +145,15 @@ config ADB_MACIO
  	  also includes a MESH II SCSI controller, DBDMA controller, VIA chip,
  	  OpenPIC controller and two RS422/Geoports.)
@@ -16342,8 +17171,21 @@ index d00e713c1..c6827e014 100644
  config INPUT_ADBHID
  	bool "Support for ADB input devices (keyboard, mice, ...)"
  	depends on ADB && INPUT=y
+diff --git a/drivers/macintosh/adb.c b/drivers/macintosh/adb.c
+index fe150125e..bd13a563a 100644
+--- a/drivers/macintosh/adb.c
++++ b/drivers/macintosh/adb.c
+@@ -312,7 +312,7 @@ static int __init adb_init(void)
+ 	int i;
+ 
+ #ifdef CONFIG_PPC32
+-	if (!machine_is(chrp) && !machine_is(powermac))
++	if (!machine_is(chrp) && !machine_is(powermac) && !machine_is(nugget))
+ 		return 0;
+ #endif
+ #ifdef CONFIG_MAC
 diff --git a/drivers/macintosh/adbhid.c b/drivers/macintosh/adbhid.c
-index 6155da580..3e7d9aca5 100644
+index 6155da580..6dea0a948 100644
 --- a/drivers/macintosh/adbhid.c
 +++ b/drivers/macintosh/adbhid.c
 @@ -132,10 +132,20 @@ static const u16 adb_to_linux_keycodes[128] = {
@@ -16376,6 +17218,15 @@ index 6155da580..3e7d9aca5 100644
  		       id, data[0], data[1], data[2], data[3]);
  		return;
  	}
+@@ -1251,7 +1261,7 @@ init_ms_a3(int id)
+ static int __init adbhid_init(void)
+ {
+ #ifndef CONFIG_MAC
+-	if (!machine_is(chrp) && !machine_is(powermac))
++	if (!machine_is(chrp) && !machine_is(powermac) && !machine_is(nugget))
+ 		return 0;
+ #endif
+ 
 diff --git a/drivers/macintosh/via-cuda.c b/drivers/macintosh/via-cuda.c
 index f8dd1e831..4b619298a 100644
 --- a/drivers/macintosh/via-cuda.c
@@ -16898,6 +17749,64 @@ index 000000000..ad98f9e48
 +device_initcall(nextenet_init);
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
+diff --git a/drivers/net/ethernet/smsc/Kconfig b/drivers/net/ethernet/smsc/Kconfig
+index 66bca803b..f614e9c1f 100644
+--- a/drivers/net/ethernet/smsc/Kconfig
++++ b/drivers/net/ethernet/smsc/Kconfig
+@@ -6,7 +6,7 @@
+ config NET_VENDOR_SMSC
+ 	bool "SMC (SMSC)/Western Digital devices"
+ 	default y
+-	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || \
++	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || \
+ 		   ISA || MAC || MIPS || NIOS2 || PCI || \
+ 		   PCMCIA || SUPERH || XTENSA || COMPILE_TEST
+ 	help
+@@ -24,7 +24,7 @@ config SMC91X
+ 	select CRC32
+ 	select MII
+ 	depends on !OF || GPIOLIB
+-	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || \
++	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || \
+ 		   MIPS || NIOS2 || SUPERH || XTENSA || COMPILE_TEST
+ 	help
+ 	  This is a driver for SMC's 91x series of Ethernet chipsets,
+diff --git a/drivers/net/ethernet/smsc/smc91x.h b/drivers/net/ethernet/smsc/smc91x.h
+index 38aa4374e..5833a9b59 100644
+--- a/drivers/net/ethernet/smsc/smc91x.h
++++ b/drivers/net/ethernet/smsc/smc91x.h
+@@ -135,6 +135,31 @@ static inline void _SMC_outw_align4(u16 val, void __iomem *ioaddr, int reg,
+ #define RPC_LSA_DEFAULT         RPC_LED_100_10
+ #define RPC_LSB_DEFAULT         RPC_LED_TX_RX
+ 
++#elif defined(CONFIG_MAC)
++
++/*
++ * (Nugget Linux) the Macs' Comm Slot cards with an SMC 91C9x: Farallon's
++ * LC Comm Slot Ethernet card (the LC 575's, the Color Classic "Mystic"'s)
++ * at $50F0A800 -- 16 bits only, the chip's low byte on the 68000's high
++ * (a byte's address the other of its pair): registers as little-endian
++ * words (readw, the bytes swapped), the FIFO's data as it is (readsw: in
++ * the order it came)
++ */
++#define SMC_CAN_USE_8BIT	0
++#define SMC_CAN_USE_16BIT	1
++#define SMC_CAN_USE_32BIT	0
++#define SMC_NOWAIT		1
++
++#define SMC_inw(a, r)		readw((a) + (r))
++#define SMC_outw(lp, v, a, r)	writew(v, (a) + (r))
++#define SMC_insw(a, r, p, l)	readsw((a) + (r), p, l)
++#define SMC_outsw(a, r, p, l)	writesw((a) + (r), p, l)
++
++#define SMC_IRQ_FLAGS		0
++
++#define RPC_LSA_DEFAULT		RPC_LED_100_10
++#define RPC_LSB_DEFAULT		RPC_LED_TX_RX
++
+ #elif defined(CONFIG_COLDFIRE)
+ 
+ #define SMC_CAN_USE_8BIT	0
 diff --git a/drivers/scsi/NCR5380.c b/drivers/scsi/NCR5380.c
 index 006dcf981..5758494db 100644
 --- a/drivers/scsi/NCR5380.c
@@ -18108,10 +19017,15 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..047599b57 100644
+index ef3d2304e..bdab707c8 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
-@@ -33,6 +33,18 @@
+@@ -29,10 +29,23 @@
+ #include <linux/nubus.h>
+ #include <linux/init.h>
+ #include <linux/fb.h>
++extern int m68k_fb_serial;
+ 
  #include <asm/setup.h>
  #include <asm/macintosh.h>
  #include <asm/io.h>
@@ -18130,7 +19044,7 @@ index ef3d2304e..047599b57 100644
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +508,428 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +509,428 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -18560,7 +19474,7 @@ index ef3d2304e..047599b57 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +966,72 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +967,72 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -18633,7 +19547,24 @@ index ef3d2304e..047599b57 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -871,6 +1368,20 @@ static int __init macfb_init(void)
+@@ -568,8 +1066,14 @@ static int __init macfb_init(void)
+ 	 * those mappings are set up, so this is in fact the safest
+ 	 * way to ensure that this driver will work on every possible Mac
+ 	 */
+-	fb_info.screen_base = ioremap(mac_bi_data.videoaddr,
+-				      macfb_fix.smem_len);
++	/* ((Nugget Linux) the 68040's: not serialized, as programs map it --
++	 * asm/video.h's m68k_fb_serial; at the start, the kernel's own) */
++	if (CPU_IS_040_OR_060 && !m68k_fb_serial)
++		fb_info.screen_base = __ioremap(mac_bi_data.videoaddr,
++						macfb_fix.smem_len, IOMAP_NOCACHE_NONSER);
++	else
++		fb_info.screen_base = ioremap(mac_bi_data.videoaddr,
++					      macfb_fix.smem_len);
+ 	if (!fb_info.screen_base)
+ 		return -ENODEV;
+ 
+@@ -871,6 +1375,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -18654,7 +19585,7 @@ index ef3d2304e..047599b57 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1390,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1397,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -18668,7 +19599,7 @@ index ef3d2304e..047599b57 100644
  
  	return 0;
  
-@@ -896,4 +1409,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1416,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);
@@ -22069,6 +23000,28 @@ index 544cff397..f87f0c4d9 100644
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
  #endif
+diff --git a/mm/vmalloc.c b/mm/vmalloc.c
+index bea9f76ed..d5f43701f 100644
+--- a/mm/vmalloc.c
++++ b/mm/vmalloc.c
+@@ -114,6 +114,17 @@ static int vmap_pte_range(pmd_t *pmd, unsigned long addr, unsigned long end,
+ 
+ 	do {
+ 		if (unlikely(!pte_none(ptep_get(pte)))) {
++#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
++			/* (Nugget, for now: the card's first boot -- the one
++			 * line on the screen, not a trace that scrolls it off) */
++			pr_emerg("Nugget: vmap at %lx-%lx for %llx: pte %lx at %px, pmd %lx; vmalloc %lx-%lx, ioremap_bot %lx\n",
++				 addr, end, (unsigned long long)phys_addr,
++				 (unsigned long)pte_val(ptep_get(pte)), pte,
++				 (unsigned long)pmd_val(*pmd), VMALLOC_START, VMALLOC_END,
++				 (unsigned long)ioremap_bot);
++			for (;;)
++				;
++#endif
+ 			if (pfn_valid(pfn)) {
+ 				page = pfn_to_page(pfn);
+ 				dump_page(page, "remapping already mapped page");
 diff --git a/mm/vmscan.c b/mm/vmscan.c
 index 88fd31d13..2814318bb 100644
 --- a/mm/vmscan.c

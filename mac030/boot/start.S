@@ -158,3 +158,55 @@ probe_berr:
 	.even
 probe_save: .long 0
 probe_err: .long 0
+
+| the PowerPC card (stage2.c's ppc_card, ppc/cardtest): into native code
+| by the nanokernel's back door, as EMILE's switch_to_PPC.S (from BootX):
+| a register image on a 1 KB-aligned stack -- the PC at +0xFC, each GPR's
+| low word at +0x104 + 8n, the FPRs from +0x200 (all zero) -- then 'Gary',
+| 0x05051956, the MSR bits to clear (EE, PR) and RESET: native, supervisor,
+| interrupts off, at that PC. Back here only if the door stayed shut.
+|   enter_ppc(u32 pc, u32 r3)
+	.globl	enter_ppc
+enter_ppc:
+	link	%fp,#0
+	movem.l	%d2-%d7/%a2-%a5,-(%sp)
+	move.l	%sp,%d0
+	andi.w	#0xFC00,%d0
+	movea.l	%d0,%sp
+	move.w	#0xBF,%d0
+1:	clr.l	-(%sp)
+	dbra	%d0,1b
+	move.l	8(%fp),0xFC(%sp)
+	move.l	12(%fp),0x100+8*3+4(%sp)
+	movea.l	#0x47617279,%a0		| 'Gary'
+	movea.l	#0x05051956,%a1
+	move.l	#0xC000,%d0
+	moveq	#0,%d2
+	moveq	#0,%d3			| (or'd into the MSR: CB.r7 = d3)
+	reset				| the key: PR and EE cleared, back here
+	move.l	%sp,%a2
+	move.l	#200000,%d7		| (refused that often: back to stage 2)
+2:	move.l	%a2,-(%sp)		| the register image
+	.short	0xFE03			| the emulator runs it native (EMILE's)
+	addq.l	#4,%sp
+	bne.s	3f
+	subq.l	#1,%d7
+	bne.s	2b
+3:	lea	-40(%fp),%sp
+	movem.l	(%sp)+,%d2-%d7/%a2-%a5
+	unlk	%fp
+	rts
+
+| the card test's native code (ppc/cardtest, built by make-mac030.sh)
+	.even
+	.globl	ppc_blob, ppc_blob_end
+ppc_blob:
+	.incbin	"/mac030/out/cardtest.bin"
+ppc_blob_end:
+	.even
+| the PowerPC boot's native half (ppc/boot601, built by make-mac030.sh)
+	.globl	pb_blob, pb_blob_end
+pb_blob:
+	.incbin	"/mac030/out/boot601.bin"
+pb_blob_end:
+	.even

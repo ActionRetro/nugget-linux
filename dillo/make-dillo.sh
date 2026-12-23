@@ -18,7 +18,7 @@ for s in $STEPS; do
   dillo) /p/dillo/build-dillo.sh ;;
   test)
     B=/p/dillo/build/fltk
-    m68k-linux-gnu-g++ -m68030 -Os -DSE30 -I\$B/include -o /p/dillo/build/fltktest /p/dillo/fltk-nug/test.cxx \$B/lib/libfltk.a -lm -static-libstdc++ -static-libgcc
+    m68k-linux-gnu-g++ -m68020-40 -Os -DSE30 -I\$B/include -o /p/dillo/build/fltktest /p/dillo/fltk-nug/test.cxx \$B/lib/libfltk.a -lm -static-libstdc++ -static-libgcc
     m68k-linux-gnu-strip /p/dillo/build/fltktest
     printf 'NUGAPP1\n' >> /p/dillo/build/fltktest
     ls -l /p/dillo/build/fltktest ;;

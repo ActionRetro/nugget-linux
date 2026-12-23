@@ -117,3 +117,10 @@ classic/src/
 /userland/nugui/build/
 /pkg/build/
 /writer/build/
+/classicube/src/
+/classicube/build/
+/libm040/build/
+/ppc/out/
+/ppc/cardtest/qemu/out/
+/ppc/*.rom
+/ppc/boot601/qemu/out/

@@ -10,7 +10,7 @@ cp userland/nugapp/nugapp.h userland/nugapp/nugfield.h userland/nugapp/nugproto.
 docker run --rm -v "$PWD":/p macplus-build bash -c '
 set -e
 O=$(mktemp -d); N=/p/userland/nugapp; G=/p/userland/nugui
-F="-m68030 -Os -DSE30 -I$N -I$G -I/p/pkg/build/sdk/include"
+F="-m68020-40 -Os -DSE30 -I$N -I$G -I/p/pkg/build/sdk/include"
 m68k-linux-gnu-gcc $F -c $N/nugapp.c -o $O/nugapp.o
 m68k-linux-gnu-g++ $F -fno-exceptions -c $G/nugui.cxx -o $O/nugui.o
 m68k-linux-gnu-g++ $F -fno-exceptions -c $G/nugui_text.cxx -o $O/nugui_text.o
@@ -22,7 +22,7 @@ ls -l /p/pkg/build/sdk/lib/libnugui.a
 L=/p/vlua/src/lua-5.4.9/src
 if [ -f /p/vlua/build/liblua.a ]; then
   mkdir -p /p/pkg/build/lua
-  m68k-linux-gnu-gcc -m68030 -Os -DLUA_USE_POSIX -I$L -o /p/pkg/build/lua/lua $L/lua.c /p/vlua/build/liblua.a -lm
+  m68k-linux-gnu-gcc -m68020-40 -Os -DLUA_USE_POSIX -I$L -o /p/pkg/build/lua/lua $L/lua.c /p/vlua/build/liblua.a -lm
   m68k-linux-gnu-strip /p/pkg/build/lua/lua
   ls -l /p/pkg/build/lua/lua
 fi'

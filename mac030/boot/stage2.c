@@ -303,6 +303,32 @@ static int rom_read(u32 off, void *buf, u32 n)
 	return (short)e;
 }
 
+/* _Write, as rom_read: whole blocks, from the payload's start (the card
+ * ROM's copy, ppc_boot) */
+static int rom_write(u32 off, const void *buf, u32 n)
+{
+	u8 pb[50] __attribute__((aligned(2)));
+	register void *a0 __asm__("a0") = pb;
+	register u32 d0 __asm__("d0");
+	int i;
+
+	for (i = 0; i < 50; i++)
+		pb[i] = 0;
+	*(u16 *)(pb + 22) = hdr16(S2_DRIVE);
+	*(u16 *)(pb + 24) = hdr16(S2_REFNUM);
+	*(u32 *)(pb + 32) = (u32)buf;
+	*(u32 *)(pb + 36) = n;
+	*(u16 *)(pb + 44) = 1;
+	*(u32 *)(pb + 46) = off;
+	u32 e;
+
+	ints_on();
+	__asm__ volatile(".short 0xA003" : "=d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+	e = d0;
+	ints_off();
+	return (short)e;
+}
+
 static u32 read_tc(void)
 {
 	u32 v;
@@ -669,6 +695,309 @@ static void screen_pal8(void)
 	}
 }
 
+/* ---- the PowerPC card (ppc/NOTES.md: step 2, the card test) ----
+ *
+ * On the Color Classic's Processor Upgrade Card the ROM is a Power Mac's:
+ * the boot blocks and this run in its 68k emulator (no MMU, no movec --
+ * main's first steps would fault), and the 601 is the CPU (Gestalt 'sysa'
+ * 2). For now: what the 68k side sees shown, the native test (ppc_blob)
+ * copied to CT_ADDR and run by the nanokernel's back door (start.S's
+ * enter_ppc); it shows the 601's own and stops. Restart to leave. */
+#include "ct.h"
+extern u8 ppc_blob[], ppc_blob_end[];
+void enter_ppc(u32 pc, u32 r3);
+
+static struct ct_info cti;
+
+static void puthex(u32 v)
+{
+	int i;
+
+	for (i = 28; i >= 0; i -= 4)
+		putch("0123456789ABCDEF"[(v >> i) & 15]);
+}
+
+/* PRAM (the ROM's _ReadXPRam, _WriteXPRam): one byte at a */
+static u8 xpram_rd(u32 a)
+{
+	u8 b = 0;
+	register u32 d0 __asm__("d0") = (1 << 16) | a;
+	register u8 *a0 __asm__("a0") = &b;
+
+	ints_on();
+	__asm__ volatile(".short 0xA051" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+	ints_off();
+	return b;
+}
+
+static void xpram_wr(u32 a, u8 v)
+{
+	u8 b = v;
+	register u32 d0 __asm__("d0") = (1 << 16) | a;
+	register u8 *a0 __asm__("a0") = &b;
+
+	ints_on();
+	__asm__ volatile(".short 0xA052" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+	ints_off();
+}
+
+static void ppc_card(void)
+{
+	static const u32 sel[] = { 0x6D616368, 0x70726F63, 0x63707574, 0x70636C6B,	/* mach proc cput pclk */
+				   0x62636C6B, 0x72616D20, 0x726F6D20, 0x726F6D76 };	/* bclk ram  rom  romv */
+	u32 rom = LM32(0x2AE), heap = LM32(LM32(0x2A6)), n = ppc_blob_end - ppc_blob, i;
+	int e, y, x, nb = scr_w * scr_depth / 8;
+
+	for (y = 0; y < scr_h; y++)
+		for (x = 0; x < nb; x++)
+			scr[y * scr_row + x] = scr_depth <= 8 ? 0x00 : 0xFF;
+	cx = cy = 0;
+	puts_("Nugget Linux: a PowerPC. The card test.\n");
+	for (i = 0; i < sizeof sel / sizeof sel[0]; i++) {
+		u32 v = gestalt(sel[i], &e);
+
+		putch(sel[i] >> 24);
+		putch(sel[i] >> 16);
+		putch(sel[i] >> 8);
+		putch(sel[i]);
+		putch(' ');
+		if (e)
+			puts_("--------");
+		else
+			puthex(v);
+		puts_(i % 3 == 2 ? "\n" : "  ");
+	}
+	puts_("\nROM ");
+	puthex(rom);
+	putch(' ');
+	puthex(LM32(rom));
+	putch(' ');
+	puthex(LM32(rom + 8));
+	puts_(" CPUFlag ");
+	putdec(LM8(0x12F));
+	puts_("\nMemTop ");
+	puthex(LM32(0x108));
+	puts_(" heap end ");
+	puthex(heap);
+	puts_(" here ");
+	puthex((u32)s2_hdr);
+	puts_("\nScreen ");
+	puthex((u32)scr);
+	puts_(" row ");
+	putdec(scr_row);
+	puts_(" ");
+	putdec(scr_w);
+	putch('x');
+	putdec(scr_h);
+	putch('x');
+	putdec(scr_depth);
+	putch('\n');
+	if (heap + 0x10000 > CT_ADDR || (u32)s2_hdr < CT_ADDR + 0x10000)
+		halt("no room for the test at CT_ADDR.");
+	for (i = 0; i < n; i++)
+		((u8 *)CT_ADDR)[i] = ppc_blob[i];
+	cti.scr = (u32)scr;
+	cti.row = scr_row;
+	cti.depth = scr_depth;
+	cti.w = scr_w;
+	cti.h = scr_h;
+	cti.font = (u32)font8x16;
+	cti.rombase = rom;
+	cti.memtop = LM32(0x108);
+	{	/* (PRAM $B0's bit 0: the card's ROM hands over to the 68040 or
+		 * keeps the 601 by it at power-on -- cpuswitch set it to come
+		 * here; put back, so the next power-on is the 68040's again) */
+		u8 b0 = xpram_rd(0xB0);
+
+		xpram_wr(0xB0, b0 ^ 1);
+		puts_("PRAM $B0 ");
+		puthex(b0);
+		puts_(" -> ");
+		puthex(xpram_rd(0xB0));
+		puts_(": the 68040 at the next power-on.\n");
+	}
+	puts_("Into the 601, by the back door...\n");
+	cti.cy = cy;
+	ints_on();
+	enter_ppc(CT_ADDR, (u32)&cti);
+	ints_off();
+	halt("the back door stayed shut.");
+}
+
+/* ---- the PowerPC card's Linux (ppc/NOTES.md: step 3) ----
+ *
+ * The payload's PowerPC kernel (mkdisk.py --ppc: a raw vmlinux) read to
+ * PB_KADDR, PRAM put back for the 68040 as the card test does, ppc/boot601
+ * copied to PB_ADDR and entered by the back door with a struct pb_info
+ * (pb.h): it turns the 575's interrupts off, makes the device tree and
+ * goes into the kernel. No PowerPC kernel on the disk: the card test. */
+#include "pb.h"
+extern u8 pb_blob[], pb_blob_end[];
+
+static struct pb_info pbi;
+
+static void ppc_boot(void)
+{
+	u32 heap = LM32(LM32(0x2A6)), koff = hdr32(S2_PKOFF), ksize = hdr32(S2_PKSIZE);
+	u32 n = pb_blob_end - pb_blob, got, chunk, i, ram, kaddr;
+	int e, y, x, nb = scr_w * scr_depth / 8;
+	const char *cl = "console=tty0";
+
+	if (!koff || !ksize) {
+		ppc_card();
+		return;
+	}
+	/* (our palette, 0 black and 255 white, set now: offb can't set the
+	 * colors and fbcon draws index 7 on 0 -- in the ROM's palette tan on
+	 * white. The screen cleared to 0 after: stage 2's and boot601's text,
+	 * ink all ones, white on black as the console's) */
+	screen_pal8();
+	for (y = 0; y < scr_h; y++)
+		for (x = 0; x < nb; x++)
+			scr[y * scr_row + x] = scr_depth <= 8 ? 0x00 : 0xFF;
+	cx = cy = 0;
+	puts_("Nugget Linux: the PowerPC Upgrade Card.\n");
+	{	/* the kernel read above the ROM's stack, past the device tree
+		 * (PB_FDT), below BufPtr: read between the system heap and
+		 * stage 2 (as the 68k kernel's first part is), the card's
+		 * back door never opened -- something of the card ROM's lives
+		 * there */
+		u32 sp, top = LM32(0x10C);
+
+		__asm__ volatile("move.l %%sp,%0" : "=r"(sp));
+		kaddr = (sp + 0x40000 + 0xFFFFF) & ~0xFFFFF;
+		if (kaddr < PB_FDT + 0x100000)
+			kaddr = PB_FDT + 0x100000;
+		puts_("sp ");
+		puthex(sp);
+		puts_(" BufPtr ");
+		puthex(top);
+		puts_(" MemTop ");
+		puthex(LM32(0x108));
+		puts_(" kernel to ");
+		puthex(kaddr);
+		putch('\n');
+		if (heap + 0x10000 > PB_ADDR || kaddr + ksize + 0x10000 > top)
+			halt("no room for the PowerPC kernel.");
+	}
+	if (hdr32(S2_DUMPOFF) && hdr32(S2_DUMPSIZE)) {
+		/* the card's ROM (ROMBase, as the 68k sees it: the whole 4 MB,
+		 * the nanokernel in it) copied to the disk's room for it, a
+		 * 16 KB piece at a time through a buffer (the driver's
+		 * reads and writes are RAM's) -- ppc/romdump.py */
+		u32 rb = LM32(0x2AE), dn = hdr32(S2_DUMPSIZE), d;
+		u8 *buf = (u8 *)kaddr;
+
+		puts_("The card ROM at ");
+		puthex(rb);
+		puts_(" to the disk");
+		for (d = 0; d < dn; d += 0x4000) {
+			int err;
+
+			for (i = 0; i < 0x4000 / 4; i++)
+				((u32 *)buf)[i] = ((volatile u32 *)(rb + d))[i];
+			err = rom_write(hdr32(S2_OFF) + hdr32(S2_DUMPOFF) + d, buf, 0x4000);
+			if (err) {
+				puts_(" write error ");
+				putdec((u32)-err);
+				break;
+			}
+			if (!(d & 0x3FFFF))
+				putch('.');
+		}
+		puts_(" first ");
+		puthex(((volatile u32 *)rb)[0]);
+		putch('\n');
+	}
+	puts_("Reading the kernel");
+	for (got = 0; got < ksize; got += chunk) {
+		int err;
+
+		chunk = ksize - got < 0x4000 ? ksize - got : 0x4000;
+		err = rom_read(hdr32(S2_OFF) + koff + got, (u8 *)kaddr + got, (chunk + 511) & ~511);
+		if (err) {
+			puts_(" read error ");
+			putdec((u32)-err);
+			puts_(" at ");
+			puthex(hdr32(S2_OFF) + koff + got);
+			halt(", can't read the kernel.");
+		}
+		if (!(got & 0x3FFFF))
+			putch('.');
+	}
+	putch(' ');
+	putdec(ksize >> 10);
+	puts_(" KB\n");
+	{	/* (PRAM $B0: the 68040 again at the next power-on, as ppc_card) */
+		u8 b0 = xpram_rd(0xB0);
+
+		xpram_wr(0xB0, b0 ^ 1);
+		puts_("PRAM $B0 ");
+		puthex(b0);
+		puts_(" -> ");
+		puthex(xpram_rd(0xB0));
+		puts_(": the 68040 at the next power-on.\n");
+	}
+	for (i = 0; i < n; i++)
+		((u8 *)PB_ADDR)[i] = pb_blob[i];
+	ram = gestalt(0x72616D20, &e);		/* 'ram ' */
+	pbi.magic = PB_MAGIC;
+	pbi.flags = PB_CARD;
+	pbi.kaddr = kaddr;
+	pbi.ksize = ksize;
+	pbi.memsize = e ? LM32(0x108) : ram;
+	pbi.scr = (u32)scr;
+	pbi.row = scr_row;
+	pbi.depth = scr_depth;
+	pbi.w = scr_w;
+	pbi.h = scr_h;
+	pbi.fdt = PB_FDT;
+	pbi.cpu_hz = 66000000;
+	pbi.bus_hz = 33000000;
+	for (i = 0; cl[i] && i < sizeof(pbi.cmdline) - 1; i++)
+		pbi.cmdline[i] = cl[i];
+	pbi.font = (u32)font8x16;
+	pbi.scc = LM32(0x1DC);
+	{
+		u32 sp;
+
+		__asm__ volatile("move.l %%sp,%0" : "=r"(sp));
+		puts_("sp ");
+		puthex(sp);
+		puts_(" stage 2 ");
+		puthex((u32)s2_hdr);
+		puts_(" info ");
+		puthex((u32)&pbi);
+		puts_(" kernel ");
+		puthex(((u32 *)kaddr)[0]);
+		putch(' ');
+		puthex(((u32 *)kaddr)[1]);
+		puts_(" boot ");
+		puthex(((u32 *)PB_ADDR)[0]);
+		putch('\n');
+	}
+	puts_("RAM ");
+	putdec(pbi.memsize >> 20);
+	puts_(" MB. Into the 601, then Linux...\n");
+	{	/* (the back door, up to three times: 68k interrupts masked the
+		 * first two -- one landing between RESET and $FE03 may be what
+		 * kept it shut on some boots -- then on, as the card test) */
+		int t;
+
+		for (t = 1; t <= 3; t++) {
+			puts_("The back door, try ");
+			putdec(t);
+			puts_(t < 3 ? ", interrupts masked\n" : ", interrupts on\n");
+			pbi.cy = cy;
+			if (t == 3)
+				ints_on();
+			enter_ppc(PB_ADDR, (u32)&pbi);
+			ints_off();
+		}
+	}
+	halt("the back door stayed shut.");
+}
+
 /* ---- the bootinfo (asm/bootinfo.h, bootinfo-mac.h) ---- */
 
 static u8 bi[1024] __attribute__((aligned(4)));
@@ -726,6 +1055,18 @@ void main(void)
 						 * strip under the SE/30's 21 rows) */
 
 	screen_find();
+	ints_off();
+	if (has_gestalt()) {		/* (a PowerPC: the card test) */
+		int e;
+
+#ifdef CT_FORCE	/* (a test: the 68k half of it on a 68k Mac, the door shut there) */
+		if (1)
+#else
+		if (gestalt(0x73797361, &e) == 2 && !e)	/* 'sysa' */
+#endif
+			ppc_boot();
+	}
+	ints_on();
 	c040 = LM8(0x12F) >= 4;			/* CPUFlag: 4 the 68040 */
 	ints_off();
 	if (c040)

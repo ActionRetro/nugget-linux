@@ -8,8 +8,8 @@ P=/p; D=$P/dillo; F=$D/src/fltk; N=$P/userland/nugapp
 B=$D/build/fltk; O=$B/obj
 mkdir -p $O $B/lib $B/include
 rm -rf $B/include/FL && cp -r $F/FL $B/include/FL && cp $D/fltk-nug/FL/fl_config.h $D/fltk-nug/FL/Nug_Look.H $B/include/FL/
-CXX="m68k-linux-gnu-g++ -m68030 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -fno-exceptions -w"
-CC="m68k-linux-gnu-gcc -m68030 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -w"
+CXX="m68k-linux-gnu-g++ -m68020-40 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -fno-exceptions -w"
+CC="m68k-linux-gnu-gcc -m68020-40 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -w"
 # FLTK's own, as its CMakeLists.txt's CPPFILES (no Cairo, no printing)
 CPP=$(sed -n '/^set(CPPFILES$/,/^)/{p;/^)/q;}' $F/src/CMakeLists.txt | sed '1d;$d' | tr -d ' ')
 SRCS=""

@@ -1,0 +1,3629 @@
+diff --git a/src/Core.h b/src/Core.h
+index c507428..31e59b0 100644
+--- a/src/Core.h
++++ b/src/Core.h
+@@ -709,6 +709,9 @@ typedef cc_uint8  cc_bool;
+ 	#define CC_AUD_BACKEND DEFAULT_AUD_BACKEND
+ #endif
+ 
++#ifdef CC_WIN_BACKEND_NUG	/* (Nugget Linux: Mojang's textures and sounds not fetched -- its own textures) */
++#undef CC_BUILD_RESOURCES
++#endif
+ #ifdef CC_BUILD_CONSOLE
+ #undef CC_BUILD_FREETYPE
+ #undef CC_BUILD_PLUGINS
+diff --git a/src/Graphics_SoftGPU.c b/src/Graphics_SoftGPU.c
+index da9e29b..e8c96d7 100644
+--- a/src/Graphics_SoftGPU.c
++++ b/src/Graphics_SoftGPU.c
+@@ -1,1124 +1,1252 @@
+-#define CC_DYNAMIC_VBS_ARE_STATIC
+-#define CC_SCRATCH_VBS_ARE_SHARED_DYNAMIC
+-#include "Core.h"
+-#if CC_GFX_BACKEND == CC_GFX_BACKEND_SOFTGPU
+-#include "_GraphicsBase.h"
+-#include "Errors.h"
+-#include "Window.h"
+-
+-static cc_bool faceCulling;
+-static int fb_width, fb_height; 
+-static struct Bitmap fb_bmp;
+-static float vp_hwidth, vp_hheight;
+-static int fb_maxX, fb_maxY;
+-
+-static BitmapCol* colorBuffer;
+-static BitmapCol clearColor;
+-static cc_bool colWrite = true;
+-static int cb_stride;
+-
+-static float* depthBuffer;
+-static int db_stride;
+-
+-static void* gfx_vertices;
+-
+-static void Gfx_RestoreState(void) {
+-	InitDefaultResources();
+-}
+-
+-static void Gfx_FreeState(void) {
+-	FreeDefaultResources();
+-}
+-
+-void Gfx_Create(void) {
+-	Gfx.MaxTexWidth  = 4096;
+-	Gfx.MaxTexHeight = 4096;
+-	Gfx.Created      = true;
+-	Gfx.BackendType  = CC_GFX_BACKEND_SOFTGPU;
+-	Gfx.Limitations  = GFX_LIMIT_MINIMAL;
+-}
+-
+-static void DestroyBuffers(void) {
+-	Window_FreeFramebuffer(&fb_bmp);
+-	Mem_Free(depthBuffer);
+-	depthBuffer = NULL;
+-}
+-
+-void Gfx_Free(void) { 
+-	Gfx_FreeState();
+-	DestroyBuffers();
+-}
+-
+-
+-typedef struct CCTexture {
+-	unsigned short width, height;
+-	BitmapCol pixels[];
+-} CCTexture;
+-
+-static BitmapCol* curTexPixels;
+-static int curTexWidth, curTexHeight;
+-static int texWidthMask, texHeightMask;
+-static int texSinglePixel;
+-static cc_bool use_texturing;
+-
+-static CC_INLINE void UpdateUsesTexturing(void) {
+-	use_texturing = gfx_format == VERTEX_FORMAT_TEXTURED && curTexPixels;
+-}
+-		
+-void Gfx_BindTexture(GfxResourceID texId) {
+-	CCTexture* tex = texId;
+-	curTexPixels   = tex ? tex->pixels : NULL;
+-	curTexWidth    = tex ? tex->width  : 0;
+-	curTexHeight   = tex ? tex->height : 0;
+-
+-	UpdateUsesTexturing();
+-	if (!tex) return;
+-
+-	texWidthMask   = (1 << Math_ilog2(tex->width))  - 1;
+-	texHeightMask  = (1 << Math_ilog2(tex->height)) - 1;
+-
+-	/* Technically the optimisation should only apply if width and height is 1 */
+-	/* But it's worth sacrificing this, so that rendering the world when */
+-	/*   no texture pack can use the more optimised rendering path */
+-	texSinglePixel = curTexWidth == 1;
+-}
+-		
+-void Gfx_DeleteTexture(GfxResourceID* texId) {
+-	GfxResourceID data = *texId;
+-	if (data) Mem_Free(data);
+-	*texId = NULL;
+-}
+-		
+-GfxResourceID Gfx_AllocTexture(struct Bitmap* bmp, int rowWidth, cc_uint8 flags, cc_bool mipmaps) {
+-	CCTexture* tex = (CCTexture*)Mem_TryAlloc(2 + bmp->width * bmp->height, BITMAPCOLOR_SIZE);
+-	if (!tex) return NULL;
+-
+-	tex->width  = bmp->width;
+-	tex->height = bmp->height;
+-
+-	CopyPixels(tex->pixels, bmp->width * BITMAPCOLOR_SIZE,
+-			   bmp->scan0,  rowWidth * BITMAPCOLOR_SIZE,
+-			   bmp->width,  bmp->height);
+-	return tex;
+-}
+-
+-void Gfx_UpdateTexture(GfxResourceID texId, int x, int y, struct Bitmap* part, int rowWidth, cc_bool mipmaps) {
+-	CCTexture* tex = (CCTexture*)texId;
+-	BitmapCol* dst = (tex->pixels + x) + y * tex->width;
+-
+-	CopyPixels(dst,         tex->width * BITMAPCOLOR_SIZE,
+-			   part->scan0, rowWidth   * BITMAPCOLOR_SIZE,
+-			   part->width, part->height);
+-}
+-
+-void Gfx_EnableMipmaps(void)  { }
+-void Gfx_DisableMipmaps(void) { }
+-
+-
+-/*########################################################################################################################*
+-*------------------------------------------------------State management---------------------------------------------------*
+-*#########################################################################################################################*/
+-void Gfx_SetFog(cc_bool enabled)         { }
+-static void SetFogColor(PackedCol color) { } // TODO PACK_GIFTAG(q, GS_SET_FOGCOL(0,0,0), GS_REG_FOGCOL);
+-static void SetFogDensity(float value)   { }
+-static void SetFogEnd(float value)       { }
+-static void SetFogMode(FogFunc func)     { }
+-
+-void Gfx_SetFaceCulling(cc_bool enabled) {
+-	faceCulling = enabled;
+-}
+-
+-static void SetAlphaTest(cc_bool enabled) {
+-	/* Uses value from Gfx_SetAlphaTest */
+-}
+-
+-static void SetAlphaBlend(cc_bool enabled) {
+-	/* Uses value from Gfx_SetAlphaBlending */
+-}
+-
+-void Gfx_SetAlphaArgBlend(cc_bool enabled) { }
+-
+-static void ClearColorBuffer(void) {
+-	int i, x, y, size = fb_width * fb_height;
+-
+-	if (cb_stride == fb_width) {
+-		for (i = 0; i < size; i++) colorBuffer[i] = clearColor;
+-	} else {
+-		/* Slower partial buffer clear */
+-		for (y = 0; y < fb_height; y++) {
+-			i = y * cb_stride;
+-			for (x = 0; x < fb_width; x++) {
+-				colorBuffer[i + x] = clearColor;
+-			}
+-		}
+-	}
+-}
+-
+-static void ClearDepthBuffer(void) {
+-	int i, size = fb_width * fb_height;
+-	for (i = 0; i < size; i++) depthBuffer[i] = 100000000.0f;
+-}
+-
+-void Gfx_ClearBuffers(GfxBuffers buffers) {
+-	if (buffers & GFX_BUFFER_COLOR) ClearColorBuffer();
+-	if (buffers & GFX_BUFFER_DEPTH) ClearDepthBuffer();
+-}
+-
+-void Gfx_ClearColor(PackedCol color) {
+-	int R = PackedCol_R(color);
+-	int G = PackedCol_G(color);
+-	int B = PackedCol_B(color);
+-	int A = PackedCol_A(color);
+-
+-	clearColor = BitmapCol_Make(R, G, B, A);
+-}
+-
+-static void SetDepthTest(cc_bool enabled) {
+-	/* Uses value from Gfx_SetDepthTest */
+-}
+-
+-static void SetDepthWrite(cc_bool enabled) {
+-	/* Uses value from Gfx_SetDepthWrite */
+-}
+-
+-static void SetColorWrite(cc_bool r, cc_bool g, cc_bool b, cc_bool a) {
+-	// TODO
+-	colWrite = r || g || b || a;
+-}
+-
+-void Gfx_DepthOnlyRendering(cc_bool depthOnly) {
+-    DefaultDepthOnlyRendering(depthOnly);
+-}
+-
+-
+-/*########################################################################################################################*
+-*-------------------------------------------------------Index buffers-----------------------------------------------------*
+-*#########################################################################################################################*/
+-GfxResourceID Gfx_CreateIb2(int count, Gfx_FillIBFunc fillFunc, void* obj) {
+-	return (void*)1;
+-}
+-
+-void Gfx_BindIb(GfxResourceID ib) { }
+-void Gfx_DeleteIb(GfxResourceID* ib) { }
+-
+-
+-/*########################################################################################################################*
+-*-------------------------------------------------------Vertex buffers----------------------------------------------------*
+-*#########################################################################################################################*/
+-static GfxResourceID Gfx_AllocStaticVb(VertexFormat fmt, int count) {
+-	return Mem_TryAlloc(count, strideSizes[fmt]);
+-}
+-
+-void Gfx_BindVb(GfxResourceID vb) { gfx_vertices = vb; }
+-
+-void Gfx_DeleteVb(GfxResourceID* vb) {
+-	GfxResourceID data = *vb;
+-	if (data) Mem_Free(data);
+-	*vb = 0;
+-}
+-
+-void* Gfx_LockVb(GfxResourceID vb, VertexFormat fmt, int count) { return vb; }
+-
+-void Gfx_UnlockVb(GfxResourceID vb) { }
+-
+-
+-/*########################################################################################################################*
+-*---------------------------------------------------------Matrices--------------------------------------------------------*
+-*#########################################################################################################################*/
+-static float texOffsetX, texOffsetY;
+-static struct Matrix _view, _proj, _mvp;
+-
+-void Gfx_LoadMatrix(MatrixType type, const struct Matrix* matrix) {
+-	if (type == MATRIX_VIEW) _view = *matrix;
+-	if (type == MATRIX_PROJ) _proj = *matrix;
+-
+-	Matrix_Mul(&_mvp, &_view, &_proj);
+-}
+-
+-void Gfx_LoadMVP(const struct Matrix* view, const struct Matrix* proj, struct Matrix* mvp) {
+-	_view = *view;
+-	_proj = *proj;
+-
+-	Matrix_Mul(mvp, view, proj);
+-	_mvp  = *mvp;
+-}
+-
+-void Gfx_EnableTextureOffset(float x, float y) {
+-	texOffsetX = x;
+-	texOffsetY = y;
+-}
+-
+-void Gfx_DisableTextureOffset(void) {
+-	texOffsetX = 0;
+-	texOffsetY = 0;
+-}
+-
+-void Gfx_CalcOrthoMatrix(struct Matrix* matrix, float width, float height, float zNear, float zFar) {
+-	/* Source https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixorthooffcenterrh */
+-	/*   The simplified calculation below uses: L = 0, R = width, T = 0, B = height */
+-	/* NOTE: This calculation is shared with Direct3D 11 backend */
+-	*matrix = Matrix_Identity;
+-
+-	matrix->row1.x =  2.0f / width;
+-	matrix->row2.y = -2.0f / height;
+-	matrix->row3.z =  1.0f / (zNear - zFar);
+-
+-	matrix->row4.x = -1.0f;
+-	matrix->row4.y =  1.0f;
+-	matrix->row4.z = zNear / (zNear - zFar);
+-}
+-
+-static float Cotangent(float x) { return Math_CosF(x) / Math_SinF(x); }
+-void Gfx_CalcPerspectiveMatrix(struct Matrix* matrix, float fov, float aspect, float zFar) {
+-	float zNear = 0.1f;
+-
+-	/* Source https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixperspectivefovrh */
+-	/* NOTE: This calculation is shared with Direct3D 11 backend */
+-	float c = Cotangent(0.5f * fov);
+-	*matrix = Matrix_Identity;
+-
+-	matrix->row1.x =  c / aspect;
+-	matrix->row2.y =  c;
+-	matrix->row3.z = zFar / (zNear - zFar);
+-	matrix->row3.w = -1.0f;
+-	matrix->row4.z = (zNear * zFar) / (zNear - zFar);
+-	matrix->row4.w =  0.0f;
+-}
+-
+-
+-/*########################################################################################################################*
+-*---------------------------------------------------------Rendering-------------------------------------------------------*
+-*#########################################################################################################################*/
+-typedef struct Vector3 { float x, y, z; } Vector3;
+-typedef struct Vector2 { float x, y; } Vector2;
+-typedef struct Vertex_ {
+-	float x, y, z, w;
+-	float u, v;
+-	PackedCol c;
+-} Vertex;
+-
+-static void TransformVertex2D(int index, Vertex* vertex) {
+-	// TODO: avoid the multiply, just add down in DrawTriangles
+-	char* ptr = (char*)gfx_vertices + index * gfx_stride;
+-	Vector3* pos = (Vector3*)ptr;
+-	vertex->x = pos->x;
+-	vertex->y = pos->y;
+-
+-	if (gfx_format != VERTEX_FORMAT_TEXTURED) {
+-		struct VertexColoured* v = (struct VertexColoured*)ptr;
+-		vertex->u = 0.0f;
+-		vertex->v = 0.0f;
+-		vertex->c = v->Col;
+-	} else {
+-		struct VertexTextured* v = (struct VertexTextured*)ptr;
+-		vertex->u = v->U;
+-		vertex->v = v->V;
+-		vertex->c = v->Col;
+-	}
+-}
+-
+-static int TransformVertex3D(int index, Vertex* vertex) {
+-	// TODO: avoid the multiply, just add down in DrawTriangles
+-	char* ptr = (char*)gfx_vertices + index * gfx_stride;
+-	Vector3* pos = (Vector3*)ptr;
+-
+-	vertex->x = pos->x * _mvp.row1.x + pos->y * _mvp.row2.x + pos->z * _mvp.row3.x + _mvp.row4.x;
+-	vertex->y = pos->x * _mvp.row1.y + pos->y * _mvp.row2.y + pos->z * _mvp.row3.y + _mvp.row4.y;
+-	vertex->z = pos->x * _mvp.row1.z + pos->y * _mvp.row2.z + pos->z * _mvp.row3.z + _mvp.row4.z;
+-	vertex->w = pos->x * _mvp.row1.w + pos->y * _mvp.row2.w + pos->z * _mvp.row3.w + _mvp.row4.w;
+-
+-	if (gfx_format != VERTEX_FORMAT_TEXTURED) {
+-		struct VertexColoured* v = (struct VertexColoured*)ptr;
+-		vertex->u = 0.0f;
+-		vertex->v = 0.0f;
+-		vertex->c = v->Col;
+-	} else {
+-		struct VertexTextured* v = (struct VertexTextured*)ptr;
+-		vertex->u = (v->U + texOffsetX);
+-		vertex->v = (v->V + texOffsetY);
+-		vertex->c = v->Col;
+-	}
+-	return vertex->z >= 0.0f;
+-}
+-
+-static void ViewportVertex3D(Vertex* vertex) {
+-	float invW = 1.0f / vertex->w;
+-
+-	vertex->x = vp_hwidth  * (1 + vertex->x * invW);
+-	vertex->y = vp_hheight * (1 - vertex->y * invW);
+-	vertex->z = vertex->z * invW;
+-	vertex->w = invW;
+-
+-	vertex->u *= invW;
+-	vertex->v *= invW;
+-}
+-
+-// Ensure it's inlined, whereas Math_FloorF might not be
+-static CC_INLINE int FastFloor(float value) {
+-	int valueI = (int)value;
+-	return valueI > value ? valueI - 1 : valueI;
+-}
+-
+-static void DrawSprite2D_Coloured(Vertex* V0, Vertex* V1, Vertex* V2) {
+-	PackedCol vColor = V0->c;
+-	BitmapCol color;
+-
+-	int minX = (int)V0->x;
+-	int minY = (int)V0->y;
+-	int maxX = (int)V1->x;
+-	int maxY = (int)V2->y;
+-	int R, G, B, A;
+-
+-	// Reject triangles completely outside
+-	if (maxX < 0 || minX > fb_maxX) return;
+-	if (maxY < 0 || minY > fb_maxY) return;
+-
+-	R = PackedCol_R(vColor);
+-	G = PackedCol_G(vColor);
+-	B = PackedCol_B(vColor);
+-	A = PackedCol_A(vColor);
+-
+-	color = BitmapCol_Make(R, G, B, 0xFF);
+-	if (A < 255) return;	
+-
+-	// Perform scissoring
+-	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
+-	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
+-
+-	int x, y;
+-	for (y = minY; y <= maxY; y++) 
+-	{
+-		for (x = minX; x <= maxX; x++) 
+-		{
+-			int cb_index = y * cb_stride + x;
+-			colorBuffer[cb_index] = color;
+-		}
+-	}
+-}
+-
+-static void DrawSprite2D_Textured(Vertex* V0, Vertex* V1, Vertex* V2) {
+-	PackedCol vColor = V0->c;
+-	int minX = (int)V0->x;
+-	int minY = (int)V0->y;
+-	int maxX = (int)V1->x;
+-	int maxY = (int)V2->y;
+-
+-	// Reject triangles completely outside
+-	if (maxX < 0 || minX > fb_maxX) return;
+-	if (maxY < 0 || minY > fb_maxY) return;
+-
+-	int begTX = (int)(V0->u * curTexWidth);
+-	int begTY = (int)(V0->v * curTexHeight);
+-	int delTX = (int)(V1->u * curTexWidth)  - begTX;
+-	int delTY = (int)(V2->v * curTexHeight) - begTY;
+-
+-	int width = maxX - minX, height = maxY - minY;
+-	if (width == 0) width = 1;
+-	if (height == 0) height = 1;
+-
+-	int fast =  delTX == width && delTY == height && 
+-				(begTX + delTX < curTexWidth ) && 
+-				(begTY + delTY < curTexHeight);
+-
+-	// Perform scissoring
+-	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
+-	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
+-
+-	int x, y;
+-	for (y = minY; y <= maxY; y++) 
+-	{
+-		int texY = fast ? (begTY + (y - minY)) : (((begTY + delTY * (y - minY) / height)) & texHeightMask);
+-		for (x = minX; x <= maxX; x++) 
+-		{
+-			int texX = fast ? (begTX + (x - minX)) : (((begTX + delTX * (x - minX) / width)) & texWidthMask);
+-			int texIndex = texY * curTexWidth + texX;
+-
+-			BitmapCol color = curTexPixels[texIndex];
+-			int R, G, B, A;
+-
+-			A = BitmapCol_A(color);
+-			if (gfx_alphaBlend && A == 0) continue;
+-			int cb_index = y * cb_stride + x;
+-
+-			if (gfx_alphaBlend && A != 255) {
+-				BitmapCol dst = colorBuffer[cb_index];
+-				int dstR = BitmapCol_R(dst);
+-				int dstG = BitmapCol_G(dst);
+-				int dstB = BitmapCol_B(dst);
+-
+-				R = BitmapCol_R(color);
+-				G = BitmapCol_G(color);
+-				B = BitmapCol_B(color);
+-
+-				// R = (R * A + dstR * (255 - A)) >> 8;
+-				R = dstR + ((A * (R - dstR)) >> 8);
+-				G = dstG + ((A * (G - dstG)) >> 8);
+-				B = dstB + ((A * (B - dstB)) >> 8);
+-				color = BitmapCol_Make(R, G, B, 0xFF);
+-			}
+-
+-			if (vColor != PACKEDCOL_WHITE) {
+-				int r1 = PackedCol_R(vColor), r2 = BitmapCol_R(color);
+-				R = ( r1 * r2 ) >> 8;
+-				int g1 = PackedCol_G(vColor), g2 = BitmapCol_G(color);
+-				G = ( g1 * g2 ) >> 8;
+-				int b1 = PackedCol_B(vColor), b2 = BitmapCol_B(color);
+-				B = ( b1 * b2 ) >> 8;
+-
+-				color = BitmapCol_Make(R, G, B, 0xFF);
+-			}
+-
+-			colorBuffer[cb_index] = color;
+-		}
+-	}
+-}
+-
+-#define edgeFunction(ax,ay, bx,by, cx,cy) (((bx) - (ax)) * ((cy) - (ay)) - ((by) - (ay)) * ((cx) - (ax)))
+-
+-static void DrawTriangle2D(Vertex* V0, Vertex* V1, Vertex* V2) {
+-	int x0 = (int)V0->x, y0 = (int)V0->y;
+-	int x1 = (int)V1->x, y1 = (int)V1->y;
+-	int x2 = (int)V2->x, y2 = (int)V2->y;
+-	int minX = min(x0, min(x1, x2));
+-	int minY = min(y0, min(y1, y2));
+-	int maxX = max(x0, max(x1, x2));
+-	int maxY = max(y0, max(y1, y2));
+-
+-	// Reject triangles completely outside
+-	if (maxX < 0 || minX > fb_maxX) return;
+-	if (maxY < 0 || minY > fb_maxY) return;
+-
+-	// Perform scissoring
+-	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
+-	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
+-
+-	float u0 = V0->u * curTexWidth,  u1 = V1->u * curTexWidth,  u2 = V2->u * curTexWidth;
+-	float v0 = V0->v * curTexHeight, v1 = V1->v * curTexHeight, v2 = V2->v * curTexHeight;
+-	PackedCol color = V0->c;
+-
+-	int area = edgeFunction(x0,y0, x1,y1, x2,y2);
+-	float factor = 1.0f / area;
+-	int x, y;
+-	
+-	// https://fgiesen.wordpress.com/2013/02/10/optimizing-the-basic-rasterizer/
+-	// Essentially these are the deltas of edge functions between X/Y and X/Y + 1 (i.e. one X/Y step)
+-	int dx01  = y0 - y1, dy01 = x1 - x0;
+-	int dx12  = y1 - y2, dy12 = x2 - x1;
+-	int dx20  = y2 - y0, dy20 = x0 - x2;
+-
+-	float bc0_start = edgeFunction(x1,y1, x2,y2, minX+0.5f,minY+0.5f);
+-	float bc1_start = edgeFunction(x2,y2, x0,y0, minX+0.5f,minY+0.5f);
+-	float bc2_start = edgeFunction(x0,y0, x1,y1, minX+0.5f,minY+0.5f);
+-
+-	for (y = minY; y <= maxY; y++, bc0_start += dy12, bc1_start += dy20, bc2_start += dy01) 
+-	{
+-		float bc0 = bc0_start;
+-		float bc1 = bc1_start;
+-		float bc2 = bc2_start;
+-
+-		for (x = minX; x <= maxX; x++, bc0 += dx12, bc1 += dx20, bc2 += dx01) 
+-		{
+-			float ic0 = bc0 * factor;
+-			float ic1 = bc1 * factor;
+-			float ic2 = bc2 * factor;
+-
+-			if (ic0 < 0 || ic1 < 0 || ic2 < 0) continue;
+-			int cb_index = y * cb_stride + x;
+-
+-			int R, G, B, A;
+-			if (use_texturing) {
+-				float u = ic0 * u0 + ic1 * u1 + ic2 * u2;
+-				float v = ic0 * v0 + ic1 * v1 + ic2 * v2;
+-				int texX = ((int)u) & texWidthMask;
+-				int texY = ((int)v) & texHeightMask;
+-				int texIndex = texY * curTexWidth + texX;
+-
+-				BitmapCol tColor = curTexPixels[texIndex];
+-				int a1 = PackedCol_A(color), a2 = BitmapCol_A(tColor);
+-				A = ( a1 * a2 ) >> 8;
+-				int r1 = PackedCol_R(color), r2 = BitmapCol_R(tColor);
+-				R = ( r1 * r2 ) >> 8;
+-				int g1 = PackedCol_G(color), g2 = BitmapCol_G(tColor);
+-				G = ( g1 * g2 ) >> 8;
+-				int b1 = PackedCol_B(color), b2 = BitmapCol_B(tColor);
+-				B = ( b1 * b2 ) >> 8;
+-			} else {
+-				R = PackedCol_R(color);
+-				G = PackedCol_G(color);
+-				B = PackedCol_B(color);
+-				A = PackedCol_A(color);
+-			}
+-
+-			if (gfx_alphaTest && A < 0x80) continue;
+-			if (gfx_alphaBlend && A == 0)  continue;
+-
+-			if (gfx_alphaBlend && A != 255) {
+-				BitmapCol dst = colorBuffer[cb_index];
+-				int dstR = BitmapCol_R(dst);
+-				int dstG = BitmapCol_G(dst);
+-				int dstB = BitmapCol_B(dst);
+-
+-				// R = (R * A + dstR * (255 - A)) >> 8;
+-				R = dstR + ((A * (R - dstR)) >> 8);
+-				G = dstG + ((A * (G - dstG)) >> 8);
+-				B = dstB + ((A * (B - dstB)) >> 8);
+-			}
+-
+-			colorBuffer[cb_index] = BitmapCol_Make(R, G, B, 0xFF);
+-		}
+-	}
+-}
+-
+-#define MultiplyColors(vColor, tColor) \
+-	a1 = PackedCol_A(vColor); \
+-	a2 = BitmapCol_A(tColor); \
+-	A  = ( a1 * a2 ) >> 8;    \
+-\
+-	r1 = PackedCol_R(vColor); \
+-	r2 = BitmapCol_R(tColor); \
+-	R  = ( r1 * r2 ) >> 8;    \
+-\
+-	g1 = PackedCol_G(vColor); \
+-	g2 = BitmapCol_G(tColor); \
+-	G  = ( g1 * g2 ) >> 8;    \
+-\
+-	b1 = PackedCol_B(vColor); \
+-	b2 = BitmapCol_B(tColor); \
+-	B  = ( b1 * b2 ) >> 8;    \
+-
+-static void DrawTriangle3D(Vertex* V0, Vertex* V1, Vertex* V2) {
+-	int x0 = (int)V0->x, y0 = (int)V0->y;
+-	int x1 = (int)V1->x, y1 = (int)V1->y;
+-	int x2 = (int)V2->x, y2 = (int)V2->y;
+-	int minX = min(x0, min(x1, x2));
+-	int minY = min(y0, min(y1, y2));
+-	int maxX = max(x0, max(x1, x2));
+-	int maxY = max(y0, max(y1, y2));
+-
+-	int area = edgeFunction(x0,y0, x1,y1, x2,y2);
+-	if (faceCulling) {
+-		// https://gamedev.stackexchange.com/questions/203694/how-to-make-backface-culling-work-correctly-in-both-orthographic-and-perspective
+-		if (area < 0) return;
+-	}
+-
+-	// Reject triangles completely outside
+-	if (maxX < 0 || minX > fb_maxX) return;
+-	if (maxY < 0 || minY > fb_maxY) return;
+-
+-	// Perform scissoring
+-	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
+-	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
+-
+-	// NOTE: W in frag variables below is actually 1/W 
+-	float factor = 1.0f / area;
+-	float w0 = V0->w, w1 = V1->w, w2 = V2->w;
+-	
+-	// TODO proper clipping
+-	if (w0 <= 0 || w1 <= 0 || w2 <= 0) {
+-		return;
+-	}
+-
+-	float z0 = V0->z, z1 = V1->z, z2 = V2->z;
+-	PackedCol color = V0->c;
+-
+-	float u0 = V0->u * curTexWidth,  u1 = V1->u * curTexWidth,  u2 = V2->u * curTexWidth;
+-	float v0 = V0->v * curTexHeight, v1 = V1->v * curTexHeight, v2 = V2->v * curTexHeight;
+-	
+-	// https://fgiesen.wordpress.com/2013/02/10/optimizing-the-basic-rasterizer/
+-	// Essentially these are the deltas of edge functions between X/Y and X/Y + 1 (i.e. one X/Y step)
+-	int dx01  = y0 - y1, dy01 = x1 - x0;
+-	int dx12  = y1 - y2, dy12 = x2 - x1;
+-	int dx20  = y2 - y0, dy20 = x0 - x2;
+-
+-	float bc0_start = edgeFunction(x1,y1, x2,y2, minX+0.5f,minY+0.5f);
+-	float bc1_start = edgeFunction(x2,y2, x0,y0, minX+0.5f,minY+0.5f);
+-	float bc2_start = edgeFunction(x0,y0, x1,y1, minX+0.5f,minY+0.5f);
+-
+-	int R, G, B, A, x, y;
+-	int a1, r1, g1, b1;
+-	int a2, r2, g2, b2;
+-	cc_bool texturing = use_texturing;
+-
+-	if (!texturing) {
+-		R = PackedCol_R(color);
+-		G = PackedCol_G(color);
+-		B = PackedCol_B(color);
+-		A = PackedCol_A(color);
+-	} else if (texSinglePixel) {
+-		/* Don't need to calculate complicated texturing in this case */
+-		float rawY0 = v0 / w0;
+-		float rawY1 = v1 / w1;
+-
+-		float rawY = min(rawY0, rawY1);
+-		int texY   = (int)(rawY + 0.01f) & texHeightMask;
+-		MultiplyColors(color, curTexPixels[texY * curTexWidth]);
+-		texturing = false;
+-	}
+-
+-	for (y = minY; y <= maxY; y++, bc0_start += dy12, bc1_start += dy20, bc2_start += dy01) 
+-	{
+-		float bc0 = bc0_start;
+-		float bc1 = bc1_start;
+-		float bc2 = bc2_start;
+-
+-		for (x = minX; x <= maxX; x++, bc0 += dx12, bc1 += dx20, bc2 += dx01) 
+-		{
+-			float ic0 = bc0 * factor;
+-			float ic1 = bc1 * factor;
+-			float ic2 = bc2 * factor;
+-			if (ic0 < 0 || ic1 < 0 || ic2 < 0) continue;
+-			int db_index = y * db_stride + x;
+-
+-			float w = 1 / (ic0 * w0 + ic1 * w1 + ic2 * w2);
+-			float z = (ic0 * z0 + ic1 * z1 + ic2 * z2) * w;
+-
+-			if (gfx_depthTest && (z < 0 || z > depthBuffer[db_index])) continue;
+-			if (!colWrite) {
+-				if (gfx_depthWrite) depthBuffer[db_index] = z;
+-				continue;
+-			}
+-
+-			if (texturing) {
+-				float u = (ic0 * u0 + ic1 * u1 + ic2 * u2) * w;
+-				float v = (ic0 * v0 + ic1 * v1 + ic2 * v2) * w;
+-				int texX = ((int)u) & texWidthMask;
+-				int texY = ((int)v) & texHeightMask;
+-
+-				int texIndex = texY * curTexWidth + texX;
+-				BitmapCol tColor = curTexPixels[texIndex];
+-
+-				MultiplyColors(color, tColor);
+-			}
+-
+-			if (gfx_alphaTest && A < 0x80) continue;
+-			if (gfx_depthWrite) depthBuffer[db_index] = z;
+-			int cb_index = y * cb_stride + x;
+-			
+-			if (!gfx_alphaBlend) {
+-				colorBuffer[cb_index] = BitmapCol_Make(R, G, B, 0xFF);
+-				continue;
+-			}
+-
+-			BitmapCol dst = colorBuffer[cb_index];
+-			int dstR = BitmapCol_R(dst);
+-			int dstG = BitmapCol_G(dst);
+-			int dstB = BitmapCol_B(dst);
+-
+-			// int finR = (R * A + dstR * (255 - A)) >> 8;
+-			int finR = dstR + ((A * (R - dstR)) >> 8);
+-			int finG = dstG + ((A * (G - dstG)) >> 8);
+-			int finB = dstB + ((A * (B - dstB)) >> 8);
+-			colorBuffer[cb_index] = BitmapCol_Make(finR, finG, finB, 0xFF);
+-		}
+-	}
+-}
+-
+-#define V0_VIS (1 << 0)
+-#define V1_VIS (1 << 1)
+-#define V2_VIS (1 << 2)
+-#define V3_VIS (1 << 3)
+-
+-// https://github.com/behindthepixels/EDXRaster/blob/master/EDXRaster/Core/Clipper.h
+-static void ClipLine(Vertex* v1, Vertex* v2, Vertex* V) {
+-	float t  = Math_AbsF(v1->z / (v2->z - v1->z));
+-	float invt = 1.0f - t;
+-	
+-	V->x = invt * v1->x + t * v2->x;
+-	V->y = invt * v1->y + t * v2->y;
+-	//V->z = invt * v1->z + t * v2->z;
+-	V->z = 0.0f; // clipped against near plane anyways (I.e Z/W = 0 --> Z = 0)
+-	V->w = invt * v1->w + t * v2->w;
+-	
+-	V->u = invt * v1->u + t * v2->u;
+-	V->v = invt * v1->v + t * v2->v;
+-	V->c = v1->c;
+-}
+-
+-// https://casual-effects.com/research/McGuire2011Clipping/clip.glsl
+-static void DrawClipped(int mask, Vertex* v0, Vertex* v1, Vertex* v2, Vertex* v3) {
+-	Vertex tmp[2];
+-	Vertex* a = &tmp[0];
+-	Vertex* b = &tmp[1];
+-
+-    switch (mask) {
+-	case V0_VIS:
+-	{
+-		//		   v0
+-		//		  / |
+-		//       /   |
+-		// .....A....B...
+-		//    /      |
+-		//  v3--v2---v1
+-		ClipLine(v3, v0, a);
+-		ClipLine(v0, v1, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v0, a, b);
+-	}
+-    break;
+-	case V1_VIS:
+-	{
+-		//		   v1
+-		//		  / |
+-		//       /   |
+-		// ....A.....B...
+-		//    /      |
+-		//  v0--v3---v2
+-		ClipLine(v0, v1, a);
+-		ClipLine(v1, v2, b);
+-
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(a, b, v1);
+-	} break;
+-	case V2_VIS:
+-	{
+-		//		   v2
+-		//		  / |
+-		//       /   |
+-		// ....A.....B...
+-		//    /      |
+-		//  v1--v0---v3
+-		ClipLine(v1, v2, a);
+-		ClipLine(v2, v3, b);
+-
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(a, b, v2);
+-	} break;
+-	case V3_VIS:
+-	{
+-		//		   v3
+-		//		  / |
+-		//       /   |
+-		// ....A.....B...
+-		//    /      |
+-		//  v2--v1---v0
+-		ClipLine(v2, v3, a);
+-		ClipLine(v3, v0, b);
+-
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-		
+-		DrawTriangle3D(b, v3, a);
+-	}
+-	break;
+-	case V0_VIS | V1_VIS:
+-	{
+-		//    v0-----------v1
+-		//     \		   |
+-		//   ...B.........A...
+-		//		 \		  |
+-		//		  v3-----v2
+-		ClipLine(v1, v2, a);
+-		ClipLine(v3, v0, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v1, v0,  a);
+-		DrawTriangle3D(a,  v0,  b);
+-	} break;
+-	// case V0_VIS | V2_VIS: degenerate case that should never happen
+-	case V0_VIS | V3_VIS:
+-	{
+-		//    v3-----------v0
+-		//     \		   |
+-		//   ...B.........A...
+-		//		 \		  |
+-		//		  v2-----v1
+-		ClipLine(v0, v1, a);
+-		ClipLine(v2, v3, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(a, v0,  b);
+-		DrawTriangle3D(b, v0, v3);
+-	} break;
+-	case V1_VIS | V2_VIS:
+-	{
+-		//    v1-----------v2
+-		//     \		   |
+-		//   ...B.........A...
+-		//		 \		  |
+-		//		  v0-----v3
+-		ClipLine(v2, v3, a);
+-		ClipLine(v0, v1, b);
+-
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v1,  b, v2);
+-		DrawTriangle3D(v2,  b,  a);
+-	} break;
+-	// case V1_VIS | V3_VIS: degenerate case that should never happen
+-	case V2_VIS | V3_VIS:
+-	{
+-		//    v2-----------v3
+-		//     \		   |
+-		//   ...B.........A...
+-		//		 \		  |
+-		//		  v1-----v0
+-		ClipLine(v3, v0, a);
+-		ClipLine(v1, v2, b);
+-
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D( b,  a, v2);
+-		DrawTriangle3D(v2,  a, v3);
+-	} break;
+-	case V0_VIS | V1_VIS | V2_VIS:
+-	{
+-		//		  --v1--
+-		//    v0--      --v2
+-		//      \		 /
+-		//   ....B.....A...
+-		//		  \   /
+-		//		    v3
+-		// v1,v2,v0  v2,v0,A  v0,A,B
+-		ClipLine(v2, v3, a);
+-		ClipLine(v3, v0, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v1, v0, v2);
+-		DrawTriangle3D(v2, v0,  a);
+-		DrawTriangle3D(v0,  b,  a);
+-	} break;
+-	case V0_VIS | V1_VIS | V3_VIS:
+-	{
+-		//		  --v0--
+-		//    v3--      --v1
+-		//      \		 /
+-		//   ....B.....A...
+-		//		  \   /
+-		//		    v2
+-		// v0,v1,v3  v1,v3,A  v3,A,B
+-		ClipLine(v1, v2, a);
+-		ClipLine(v2, v3, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v0, v3, v1);
+-		DrawTriangle3D(v1, v3,  a);
+-		DrawTriangle3D(v3,  b,  a);
+-	} break;
+-	case V0_VIS | V2_VIS | V3_VIS:
+-	{
+-		//		  --v3--
+-		//    v2--      --v0
+-		//      \		 /
+-		//   ....B.....A...
+-		//		  \   /
+-		//		    v1
+-		// v3,v0,v2  v0,v2,A  v2,A,B
+-		ClipLine(v0, v1, a);
+-		ClipLine(v1, v2, b);
+-
+-		ViewportVertex3D(v0);
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v3, v2, v0);
+-		DrawTriangle3D(v0, v2,  a);
+-		DrawTriangle3D(v2,  b,  a);
+-	} break;
+-	case V1_VIS | V2_VIS | V3_VIS:
+-	{
+-		//		  --v2--
+-		//    v1--      --v3
+-		//      \		 /
+-		//   ....B.....A...
+-		//		  \   /
+-		//		    v0
+-		// v2,v3,v1  v3,v1,A  v1,A,B
+-		ClipLine(v3, v0, a);
+-		ClipLine(v0, v1, b);
+-
+-		ViewportVertex3D(v1);
+-		ViewportVertex3D(v2);
+-		ViewportVertex3D(v3);
+-		ViewportVertex3D(a);
+-		ViewportVertex3D(b);
+-
+-		DrawTriangle3D(v2, v1, v3);
+-		DrawTriangle3D(v3, v1,  a);
+-		DrawTriangle3D(v1,  b,  a);
+-	} break;
+-	}
+-}
+-
+-void DrawQuads(int startVertex, int verticesCount, DrawHints hints) {
+-	Vertex vertices[4];
+-	int i, j = startVertex;
+-
+-	if (gfx_rendering2D && (hints & (DRAW_HINT_SPRITE|DRAW_HINT_RECT))) {
+-		// 4 vertices = 1 quad = 2 triangles
+-		for (i = 0; i < verticesCount / 4; i++, j += 4)
+-		{
+-			TransformVertex2D(j + 0, &vertices[0]);
+-			TransformVertex2D(j + 1, &vertices[1]);
+-			TransformVertex2D(j + 2, &vertices[2]);
+-
+-			if (use_texturing) {
+-				DrawSprite2D_Textured(&vertices[0], &vertices[1], &vertices[2]);
+-			} else {
+-				DrawSprite2D_Coloured(&vertices[0], &vertices[1], &vertices[2]);
+-			}
+-		}
+-	} else if (gfx_rendering2D) {
+-		// 4 vertices = 1 quad = 2 triangles
+-		for (i = 0; i < verticesCount / 4; i++, j += 4)
+-		{
+-			TransformVertex2D(j + 0, &vertices[0]);
+-			TransformVertex2D(j + 1, &vertices[1]);
+-			TransformVertex2D(j + 2, &vertices[2]);
+-			TransformVertex2D(j + 3, &vertices[3]);
+-
+-			DrawTriangle2D(&vertices[0], &vertices[2], &vertices[1]);
+-			DrawTriangle2D(&vertices[2], &vertices[0], &vertices[3]);
+-		}
+-	} else {
+-		// 4 vertices = 1 quad = 2 triangles
+-		for (i = 0; i < verticesCount / 4; i++, j += 4)
+-		{
+-			int clip = TransformVertex3D(j + 0, &vertices[0]) << 0
+-					|  TransformVertex3D(j + 1, &vertices[1]) << 1
+-					|  TransformVertex3D(j + 2, &vertices[2]) << 2
+-					|  TransformVertex3D(j + 3, &vertices[3]) << 3;
+-
+-			if (clip == 0) {
+-				// Quad entirely clipped
+-			} else if (clip == 0x0F) {
+-				// Quad entirely visible
+-				ViewportVertex3D(&vertices[0]);
+-				ViewportVertex3D(&vertices[1]);
+-				ViewportVertex3D(&vertices[2]);
+-				ViewportVertex3D(&vertices[3]);
+-
+-				DrawTriangle3D(&vertices[0], &vertices[2], &vertices[1]);
+-				DrawTriangle3D(&vertices[2], &vertices[0], &vertices[3]);
+-			} else {
+-				// Quad partially visible
+-				DrawClipped(clip, &vertices[0], &vertices[1], &vertices[2], &vertices[3]);
+-			}
+-		}
+-	}
+-}
+-
+-static void SetVertexFormat(VertexFormat fmt) { UpdateUsesTexturing(); }
+-
+-void Gfx_DrawVb_Lines(int verticesCount) { } /* TODO */
+-
+-void Gfx_DrawVb_IndexedTris_Range(int verticesCount, int startVertex, DrawHints hints) {
+-	DrawQuads(startVertex, verticesCount, hints);
+-}
+-
+-void Gfx_DrawVb_IndexedTris(int verticesCount) {
+-	DrawQuads(0, verticesCount, DRAW_HINT_NONE);
+-}
+-
+-void Gfx_DrawIndexedTris_T2fC4b(int verticesCount, int startVertex, DrawHints hints) {
+-	DrawQuads(startVertex, verticesCount, hints);
+-}
+-
+-
+-/*########################################################################################################################*
+-*---------------------------------------------------------Other/Misc------------------------------------------------------*
+-*#########################################################################################################################*/
+-static BitmapCol* CB_GetRow(struct Bitmap* bmp, int y, void* ctx) {
+-	return colorBuffer + cb_stride * y;
+-}
+-
+-cc_result Gfx_TakeScreenshot(struct Stream* output) {
+-	struct Bitmap bmp;
+-	Bitmap_Init(bmp, fb_width, fb_height, NULL);
+-	return Png_Encode(&bmp, output, CB_GetRow, false, NULL);
+-}
+-
+-cc_bool Gfx_WarnIfNecessary(void) { return false; }
+-cc_bool Gfx_GetUIOptions(struct MenuOptionsScreen* s) { return false; }
+-
+-void Gfx_BeginFrame(void) { }
+-void Gfx_EndFrame(void)   { }
+-
+-void Gfx_PresentFrame(void) {
+-    Rect2D r;
+-	r.x = 0;
+-	r.y = 0; 
+-	r.width  = fb_width;
+-	r.height = fb_height;
+-	
+-	Window_DrawFramebuffer(r, &fb_bmp);
+-}
+-
+-void Gfx_SetVSync(cc_bool vsync) {
+-	gfx_vsync = vsync;
+-}
+-
+-void Gfx_OnWindowResize(void) {
+-	int width  = Gfx.TargetWidth;
+-	int height = Gfx.TargetHeight;
+-	if (depthBuffer) DestroyBuffers();
+-
+-	fb_width   = width;
+-	fb_height  = height;
+-
+-	Window_AllocFramebuffer(&fb_bmp, width, height);
+-	colorBuffer = fb_bmp.scan0;
+-	cb_stride   = fb_bmp.width;
+-
+-	depthBuffer = Mem_Alloc(width * height, 4, "depth buffer");
+-	db_stride   = width;
+-
+-	Gfx_SetViewport(0, 0, width, height);
+-	Gfx_SetScissor (0, 0, width, height);
+-}
+-
+-void Gfx_SetViewport(int x, int y, int w, int h) {
+-	vp_hwidth  = w / 2.0f;
+-	vp_hheight = h / 2.0f;
+-}
+-
+-void Gfx_SetScissor (int x, int y, int w, int h) {
+-	/* TODO minX/Y */
+-	fb_maxX = x + w - 1;
+-	fb_maxY = y + h - 1;
+-}
+-
+-void Gfx_GetApiInfo(cc_string* info) {
+-	int pointerSize = sizeof(void*) * 8;
+-	String_Format1(info, "-- Using software (%i bit) --\n", &pointerSize);
+-	PrintMaxTextureInfo(info);
+-}
+-
+-cc_bool Gfx_TryRestoreContext(void) { return true; }
+-#endif
++#define CC_DYNAMIC_VBS_ARE_STATIC
++#define CC_SCRATCH_VBS_ARE_SHARED_DYNAMIC
++#include "Core.h"
++#if CC_GFX_BACKEND == CC_GFX_BACKEND_SOFTGPU
++#include "_GraphicsBase.h"
++#include "Errors.h"
++#include "Window.h"
++
++static cc_bool faceCulling;
++static int fb_width, fb_height; 
++static struct Bitmap fb_bmp;
++static float vp_hwidth, vp_hheight;
++static int fb_maxX, fb_maxY;
++
++static BitmapCol* colorBuffer;
++static BitmapCol clearColor;
++static cc_bool colWrite = true;
++static int cb_stride;
++
++static float* depthBuffer;
++static int db_stride;
++
++static void* gfx_vertices;
++#ifdef CC_NUG_RASTER	/* (Nugget Linux's 3D: classicube/nugraster.inc) */
++static void Nug_SetMode(int is2D);
++static void Nug_Resize(int width, int height);
++static void Nug_Viewport(int w, int h);
++static void Nug_Scissor(int x, int y, int w, int h);
++static void Nug_ClearDepth(void);
++static cc_bool Nug_ClearColor(void);
++static void Nug_Tex8(void* tex, int x, int y, int w, int h);
++static void Nug_Bind8(void* tex);
++static void Nug_Touch2D(const void* v, int n);
++static int Nug_TransformQuad(int j, void* v);
++static void Nug_FrameDone(void);
++#endif
++
++static void Gfx_RestoreState(void) {
++	InitDefaultResources();
++}
++
++static void Gfx_FreeState(void) {
++	FreeDefaultResources();
++}
++
++void Gfx_Create(void) {
++	Gfx.MaxTexWidth  = 4096;
++	Gfx.MaxTexHeight = 4096;
++	Gfx.Created      = true;
++	Gfx.BackendType  = CC_GFX_BACKEND_SOFTGPU;
++	Gfx.Limitations  = GFX_LIMIT_MINIMAL;
++}
++
++static void DestroyBuffers(void) {
++	Window_FreeFramebuffer(&fb_bmp);
++	Mem_Free(depthBuffer);
++	depthBuffer = NULL;
++}
++
++void Gfx_Free(void) { 
++	Gfx_FreeState();
++	DestroyBuffers();
++}
++
++
++typedef struct CCTexture {
++	unsigned short width, height;
++	BitmapCol pixels[];
++} CCTexture;
++
++static BitmapCol* curTexPixels;
++static int curTexWidth, curTexHeight;
++static int texWidthMask, texHeightMask;
++static int texSinglePixel;
++static cc_bool use_texturing;
++
++static CC_INLINE void UpdateUsesTexturing(void) {
++	use_texturing = gfx_format == VERTEX_FORMAT_TEXTURED && curTexPixels;
++}
++		
++void Gfx_BindTexture(GfxResourceID texId) {
++	CCTexture* tex = texId;
++	curTexPixels   = tex ? tex->pixels : NULL;
++	curTexWidth    = tex ? tex->width  : 0;
++	curTexHeight   = tex ? tex->height : 0;
++
++	UpdateUsesTexturing();
++	if (!tex) return;
++
++	texWidthMask   = (1 << Math_ilog2(tex->width))  - 1;
++	texHeightMask  = (1 << Math_ilog2(tex->height)) - 1;
++
++	/* Technically the optimisation should only apply if width and height is 1 */
++	/* But it's worth sacrificing this, so that rendering the world when */
++	/*   no texture pack can use the more optimised rendering path */
++	texSinglePixel = curTexWidth == 1;
++#ifdef CC_NUG_RASTER
++	Nug_Bind8(tex);
++#endif
++}
++		
++void Gfx_DeleteTexture(GfxResourceID* texId) {
++	GfxResourceID data = *texId;
++	if (data) Mem_Free(data);
++	*texId = NULL;
++}
++		
++GfxResourceID Gfx_AllocTexture(struct Bitmap* bmp, int rowWidth, cc_uint8 flags, cc_bool mipmaps) {
++#ifdef CC_NUG_RASTER	/* (and the 8-bit copy after: a texel's palette index, its alpha) */
++	CCTexture* tex = (CCTexture*)Mem_TryAlloc(2 + bmp->width * bmp->height + (bmp->width * bmp->height + 1) / 2, BITMAPCOLOR_SIZE);
++#else
++	CCTexture* tex = (CCTexture*)Mem_TryAlloc(2 + bmp->width * bmp->height, BITMAPCOLOR_SIZE);
++#endif
++	if (!tex) return NULL;
++
++	tex->width  = bmp->width;
++	tex->height = bmp->height;
++
++	CopyPixels(tex->pixels, bmp->width * BITMAPCOLOR_SIZE,
++			   bmp->scan0,  rowWidth * BITMAPCOLOR_SIZE,
++			   bmp->width,  bmp->height);
++#ifdef CC_NUG_RASTER
++	Nug_Tex8(tex, 0, 0, bmp->width, bmp->height);
++#endif
++	return tex;
++}
++
++void Gfx_UpdateTexture(GfxResourceID texId, int x, int y, struct Bitmap* part, int rowWidth, cc_bool mipmaps) {
++	CCTexture* tex = (CCTexture*)texId;
++	BitmapCol* dst = (tex->pixels + x) + y * tex->width;
++
++	CopyPixels(dst,         tex->width * BITMAPCOLOR_SIZE,
++			   part->scan0, rowWidth   * BITMAPCOLOR_SIZE,
++			   part->width, part->height);
++#ifdef CC_NUG_RASTER
++	Nug_Tex8(tex, x, y, part->width, part->height);
++#endif
++}
++
++void Gfx_EnableMipmaps(void)  { }
++void Gfx_DisableMipmaps(void) { }
++
++
++/*########################################################################################################################*
++*------------------------------------------------------State management---------------------------------------------------*
++*#########################################################################################################################*/
++void Gfx_SetFog(cc_bool enabled)         { }
++static void SetFogColor(PackedCol color) { } // TODO PACK_GIFTAG(q, GS_SET_FOGCOL(0,0,0), GS_REG_FOGCOL);
++static void SetFogDensity(float value)   { }
++static void SetFogEnd(float value)       { }
++static void SetFogMode(FogFunc func)     { }
++
++void Gfx_SetFaceCulling(cc_bool enabled) {
++	faceCulling = enabled;
++}
++
++static void SetAlphaTest(cc_bool enabled) {
++	/* Uses value from Gfx_SetAlphaTest */
++}
++
++static void SetAlphaBlend(cc_bool enabled) {
++	/* Uses value from Gfx_SetAlphaBlending */
++}
++
++void Gfx_SetAlphaArgBlend(cc_bool enabled) { }
++
++static void ClearColorBuffer(void) {
++	int i, x, y, size = fb_width * fb_height;
++
++	if (cb_stride == fb_width) {
++		for (i = 0; i < size; i++) colorBuffer[i] = clearColor;
++	} else {
++		/* Slower partial buffer clear */
++		for (y = 0; y < fb_height; y++) {
++			i = y * cb_stride;
++			for (x = 0; x < fb_width; x++) {
++				colorBuffer[i + x] = clearColor;
++			}
++		}
++	}
++}
++
++static void ClearDepthBuffer(void) {
++	int i, size = fb_width * fb_height;
++	for (i = 0; i < size; i++) depthBuffer[i] = 100000000.0f;
++}
++
++void Gfx_ClearBuffers(GfxBuffers buffers) {
++#ifdef CC_NUG_RASTER
++	Nug_SetMode(gfx_rendering2D);
++	if ((buffers & GFX_BUFFER_COLOR) && !Nug_ClearColor()) ClearColorBuffer();
++	if (buffers & GFX_BUFFER_DEPTH) Nug_ClearDepth();
++#else
++	if (buffers & GFX_BUFFER_COLOR) ClearColorBuffer();
++	if (buffers & GFX_BUFFER_DEPTH) ClearDepthBuffer();
++#endif
++}
++
++void Gfx_ClearColor(PackedCol color) {
++	int R = PackedCol_R(color);
++	int G = PackedCol_G(color);
++	int B = PackedCol_B(color);
++	int A = PackedCol_A(color);
++
++	clearColor = BitmapCol_Make(R, G, B, A);
++}
++
++static void SetDepthTest(cc_bool enabled) {
++	/* Uses value from Gfx_SetDepthTest */
++}
++
++static void SetDepthWrite(cc_bool enabled) {
++	/* Uses value from Gfx_SetDepthWrite */
++}
++
++static void SetColorWrite(cc_bool r, cc_bool g, cc_bool b, cc_bool a) {
++	// TODO
++	colWrite = r || g || b || a;
++}
++
++void Gfx_DepthOnlyRendering(cc_bool depthOnly) {
++    DefaultDepthOnlyRendering(depthOnly);
++}
++
++
++/*########################################################################################################################*
++*-------------------------------------------------------Index buffers-----------------------------------------------------*
++*#########################################################################################################################*/
++GfxResourceID Gfx_CreateIb2(int count, Gfx_FillIBFunc fillFunc, void* obj) {
++	return (void*)1;
++}
++
++void Gfx_BindIb(GfxResourceID ib) { }
++void Gfx_DeleteIb(GfxResourceID* ib) { }
++
++
++/*########################################################################################################################*
++*-------------------------------------------------------Vertex buffers----------------------------------------------------*
++*#########################################################################################################################*/
++static GfxResourceID Gfx_AllocStaticVb(VertexFormat fmt, int count) {
++	return Mem_TryAlloc(count, strideSizes[fmt]);
++}
++
++void Gfx_BindVb(GfxResourceID vb) { gfx_vertices = vb; }
++
++void Gfx_DeleteVb(GfxResourceID* vb) {
++	GfxResourceID data = *vb;
++	if (data) Mem_Free(data);
++	*vb = 0;
++}
++
++void* Gfx_LockVb(GfxResourceID vb, VertexFormat fmt, int count) { return vb; }
++
++void Gfx_UnlockVb(GfxResourceID vb) { }
++
++
++/*########################################################################################################################*
++*---------------------------------------------------------Matrices--------------------------------------------------------*
++*#########################################################################################################################*/
++static float texOffsetX, texOffsetY;
++static struct Matrix _view, _proj, _mvp;
++
++void Gfx_LoadMatrix(MatrixType type, const struct Matrix* matrix) {
++	if (type == MATRIX_VIEW) _view = *matrix;
++	if (type == MATRIX_PROJ) _proj = *matrix;
++
++	Matrix_Mul(&_mvp, &_view, &_proj);
++}
++
++void Gfx_LoadMVP(const struct Matrix* view, const struct Matrix* proj, struct Matrix* mvp) {
++	_view = *view;
++	_proj = *proj;
++
++	Matrix_Mul(mvp, view, proj);
++	_mvp  = *mvp;
++}
++
++void Gfx_EnableTextureOffset(float x, float y) {
++	texOffsetX = x;
++	texOffsetY = y;
++}
++
++void Gfx_DisableTextureOffset(void) {
++	texOffsetX = 0;
++	texOffsetY = 0;
++}
++
++void Gfx_CalcOrthoMatrix(struct Matrix* matrix, float width, float height, float zNear, float zFar) {
++	/* Source https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixorthooffcenterrh */
++	/*   The simplified calculation below uses: L = 0, R = width, T = 0, B = height */
++	/* NOTE: This calculation is shared with Direct3D 11 backend */
++	*matrix = Matrix_Identity;
++
++	matrix->row1.x =  2.0f / width;
++	matrix->row2.y = -2.0f / height;
++	matrix->row3.z =  1.0f / (zNear - zFar);
++
++	matrix->row4.x = -1.0f;
++	matrix->row4.y =  1.0f;
++	matrix->row4.z = zNear / (zNear - zFar);
++}
++
++static float Cotangent(float x) { return Math_CosF(x) / Math_SinF(x); }
++void Gfx_CalcPerspectiveMatrix(struct Matrix* matrix, float fov, float aspect, float zFar) {
++	float zNear = 0.1f;
++
++	/* Source https://learn.microsoft.com/en-us/windows/win32/direct3d9/d3dxmatrixperspectivefovrh */
++	/* NOTE: This calculation is shared with Direct3D 11 backend */
++	float c = Cotangent(0.5f * fov);
++	*matrix = Matrix_Identity;
++
++	matrix->row1.x =  c / aspect;
++	matrix->row2.y =  c;
++	matrix->row3.z = zFar / (zNear - zFar);
++	matrix->row3.w = -1.0f;
++	matrix->row4.z = (zNear * zFar) / (zNear - zFar);
++	matrix->row4.w =  0.0f;
++}
++
++
++/*########################################################################################################################*
++*---------------------------------------------------------Rendering-------------------------------------------------------*
++*#########################################################################################################################*/
++typedef struct Vector3 { float x, y, z; } Vector3;
++typedef struct Vector2 { float x, y; } Vector2;
++typedef struct Vertex_ {
++	float x, y, z, w;
++	float u, v;
++	PackedCol c;
++} Vertex;
++
++static void TransformVertex2D(int index, Vertex* vertex) {
++	// TODO: avoid the multiply, just add down in DrawTriangles
++	char* ptr = (char*)gfx_vertices + index * gfx_stride;
++	Vector3* pos = (Vector3*)ptr;
++	vertex->x = pos->x;
++	vertex->y = pos->y;
++
++	if (gfx_format != VERTEX_FORMAT_TEXTURED) {
++		struct VertexColoured* v = (struct VertexColoured*)ptr;
++		vertex->u = 0.0f;
++		vertex->v = 0.0f;
++		vertex->c = v->Col;
++	} else {
++		struct VertexTextured* v = (struct VertexTextured*)ptr;
++		vertex->u = v->U;
++		vertex->v = v->V;
++		vertex->c = v->Col;
++	}
++}
++
++static int TransformVertex3D(int index, Vertex* vertex) {
++	// TODO: avoid the multiply, just add down in DrawTriangles
++	char* ptr = (char*)gfx_vertices + index * gfx_stride;
++	Vector3* pos = (Vector3*)ptr;
++
++	vertex->x = pos->x * _mvp.row1.x + pos->y * _mvp.row2.x + pos->z * _mvp.row3.x + _mvp.row4.x;
++	vertex->y = pos->x * _mvp.row1.y + pos->y * _mvp.row2.y + pos->z * _mvp.row3.y + _mvp.row4.y;
++	vertex->z = pos->x * _mvp.row1.z + pos->y * _mvp.row2.z + pos->z * _mvp.row3.z + _mvp.row4.z;
++	vertex->w = pos->x * _mvp.row1.w + pos->y * _mvp.row2.w + pos->z * _mvp.row3.w + _mvp.row4.w;
++
++	if (gfx_format != VERTEX_FORMAT_TEXTURED) {
++		struct VertexColoured* v = (struct VertexColoured*)ptr;
++		vertex->u = 0.0f;
++		vertex->v = 0.0f;
++		vertex->c = v->Col;
++	} else {
++		struct VertexTextured* v = (struct VertexTextured*)ptr;
++		vertex->u = (v->U + texOffsetX);
++		vertex->v = (v->V + texOffsetY);
++		vertex->c = v->Col;
++	}
++	return vertex->z >= 0.0f;
++}
++
++static void ViewportVertex3D(Vertex* vertex) {
++	float invW = 1.0f / vertex->w;
++
++	vertex->x = vp_hwidth  * (1 + vertex->x * invW);
++	vertex->y = vp_hheight * (1 - vertex->y * invW);
++	vertex->z = vertex->z * invW;
++	vertex->w = invW;
++
++#ifndef CC_NUG_RASTER
++	vertex->u *= invW;
++	vertex->v *= invW;
++#endif	/* (nugraster.inc's: u and v kept as they are -- most triangles want
++	 * them so, small and drawn straight; the near ones' perspective
++	 * multiplies by w itself) */
++}
++
++// Ensure it's inlined, whereas Math_FloorF might not be
++static CC_INLINE int FastFloor(float value) {
++	int valueI = (int)value;
++	return valueI > value ? valueI - 1 : valueI;
++}
++
++static void DrawSprite2D_Coloured(Vertex* V0, Vertex* V1, Vertex* V2) {
++	PackedCol vColor = V0->c;
++	BitmapCol color;
++
++	int minX = (int)V0->x;
++	int minY = (int)V0->y;
++	int maxX = (int)V1->x;
++	int maxY = (int)V2->y;
++	int R, G, B, A;
++
++	// Reject triangles completely outside
++	if (maxX < 0 || minX > fb_maxX) return;
++	if (maxY < 0 || minY > fb_maxY) return;
++
++	R = PackedCol_R(vColor);
++	G = PackedCol_G(vColor);
++	B = PackedCol_B(vColor);
++	A = PackedCol_A(vColor);
++
++	color = BitmapCol_Make(R, G, B, 0xFF);
++	if (A < 255) return;	
++
++	// Perform scissoring
++	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
++	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
++
++	int x, y;
++	for (y = minY; y <= maxY; y++) 
++	{
++		for (x = minX; x <= maxX; x++) 
++		{
++			int cb_index = y * cb_stride + x;
++			colorBuffer[cb_index] = color;
++		}
++	}
++}
++
++static void DrawSprite2D_Textured(Vertex* V0, Vertex* V1, Vertex* V2) {
++	PackedCol vColor = V0->c;
++	int minX = (int)V0->x;
++	int minY = (int)V0->y;
++	int maxX = (int)V1->x;
++	int maxY = (int)V2->y;
++
++	// Reject triangles completely outside
++	if (maxX < 0 || minX > fb_maxX) return;
++	if (maxY < 0 || minY > fb_maxY) return;
++
++	int begTX = (int)(V0->u * curTexWidth);
++	int begTY = (int)(V0->v * curTexHeight);
++	int delTX = (int)(V1->u * curTexWidth)  - begTX;
++	int delTY = (int)(V2->v * curTexHeight) - begTY;
++
++	int width = maxX - minX, height = maxY - minY;
++	if (width == 0) width = 1;
++	if (height == 0) height = 1;
++
++	int fast =  delTX == width && delTY == height && 
++				(begTX + delTX < curTexWidth ) && 
++				(begTY + delTY < curTexHeight);
++
++	// Perform scissoring
++	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
++	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
++
++	int x, y;
++#ifdef CC_NUG_RASTER
++	/* (the same pixels, faster: each column's texel worked out once, not a
++	 * divide a pixel; the opaque and untinted cases their own loops) */
++	if (maxX - minX < 2048) {
++		static int col[2048];
++		int n = maxX - minX + 1;
++		cc_bool white = vColor == PACKEDCOL_WHITE;
++
++		for (x = 0; x < n; x++)
++			col[x] = fast ? begTX + x : ((begTX + delTX * x / width) & texWidthMask);
++		for (y = minY; y <= maxY; y++) {
++			int texY = fast ? (begTY + (y - minY)) : (((begTY + delTY * (y - minY) / height)) & texHeightMask);
++			const BitmapCol* src = curTexPixels + texY * curTexWidth;
++			BitmapCol* dst = colorBuffer + y * cb_stride + minX;
++
++			if (!gfx_alphaBlend && white) {
++				for (x = 0; x < n; x++)
++					dst[x] = src[col[x]];
++				continue;
++			}
++			for (x = 0; x < n; x++) {
++				BitmapCol color = src[col[x]];
++				int A = BitmapCol_A(color), R, G, B;
++
++				if (gfx_alphaBlend) {
++					if (A == 0)
++						continue;
++					if (A != 255) {
++						BitmapCol d = dst[x];
++						int dR = BitmapCol_R(d), dG = BitmapCol_G(d), dB = BitmapCol_B(d);
++
++						R = dR + ((A * (BitmapCol_R(color) - dR)) >> 8);
++						G = dG + ((A * (BitmapCol_G(color) - dG)) >> 8);
++						B = dB + ((A * (BitmapCol_B(color) - dB)) >> 8);
++						color = BitmapCol_Make(R, G, B, 0xFF);
++					}
++				}
++				if (!white) {
++					R = (PackedCol_R(vColor) * BitmapCol_R(color)) >> 8;
++					G = (PackedCol_G(vColor) * BitmapCol_G(color)) >> 8;
++					B = (PackedCol_B(vColor) * BitmapCol_B(color)) >> 8;
++					color = BitmapCol_Make(R, G, B, 0xFF);
++				}
++				dst[x] = color;
++			}
++		}
++		return;
++	}
++#endif
++	for (y = minY; y <= maxY; y++)
++	{
++		int texY = fast ? (begTY + (y - minY)) : (((begTY + delTY * (y - minY) / height)) & texHeightMask);
++		for (x = minX; x <= maxX; x++) 
++		{
++			int texX = fast ? (begTX + (x - minX)) : (((begTX + delTX * (x - minX) / width)) & texWidthMask);
++			int texIndex = texY * curTexWidth + texX;
++
++			BitmapCol color = curTexPixels[texIndex];
++			int R, G, B, A;
++
++			A = BitmapCol_A(color);
++			if (gfx_alphaBlend && A == 0) continue;
++			int cb_index = y * cb_stride + x;
++
++			if (gfx_alphaBlend && A != 255) {
++				BitmapCol dst = colorBuffer[cb_index];
++				int dstR = BitmapCol_R(dst);
++				int dstG = BitmapCol_G(dst);
++				int dstB = BitmapCol_B(dst);
++
++				R = BitmapCol_R(color);
++				G = BitmapCol_G(color);
++				B = BitmapCol_B(color);
++
++				// R = (R * A + dstR * (255 - A)) >> 8;
++				R = dstR + ((A * (R - dstR)) >> 8);
++				G = dstG + ((A * (G - dstG)) >> 8);
++				B = dstB + ((A * (B - dstB)) >> 8);
++				color = BitmapCol_Make(R, G, B, 0xFF);
++			}
++
++			if (vColor != PACKEDCOL_WHITE) {
++				int r1 = PackedCol_R(vColor), r2 = BitmapCol_R(color);
++				R = ( r1 * r2 ) >> 8;
++				int g1 = PackedCol_G(vColor), g2 = BitmapCol_G(color);
++				G = ( g1 * g2 ) >> 8;
++				int b1 = PackedCol_B(vColor), b2 = BitmapCol_B(color);
++				B = ( b1 * b2 ) >> 8;
++
++				color = BitmapCol_Make(R, G, B, 0xFF);
++			}
++
++			colorBuffer[cb_index] = color;
++		}
++	}
++}
++
++#define edgeFunction(ax,ay, bx,by, cx,cy) (((bx) - (ax)) * ((cy) - (ay)) - ((by) - (ay)) * ((cx) - (ax)))
++
++static void DrawTriangle2D(Vertex* V0, Vertex* V1, Vertex* V2) {
++	int x0 = (int)V0->x, y0 = (int)V0->y;
++	int x1 = (int)V1->x, y1 = (int)V1->y;
++	int x2 = (int)V2->x, y2 = (int)V2->y;
++	int minX = min(x0, min(x1, x2));
++	int minY = min(y0, min(y1, y2));
++	int maxX = max(x0, max(x1, x2));
++	int maxY = max(y0, max(y1, y2));
++
++	// Reject triangles completely outside
++	if (maxX < 0 || minX > fb_maxX) return;
++	if (maxY < 0 || minY > fb_maxY) return;
++
++	// Perform scissoring
++	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
++	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
++
++	float u0 = V0->u * curTexWidth,  u1 = V1->u * curTexWidth,  u2 = V2->u * curTexWidth;
++	float v0 = V0->v * curTexHeight, v1 = V1->v * curTexHeight, v2 = V2->v * curTexHeight;
++	PackedCol color = V0->c;
++
++	int area = edgeFunction(x0,y0, x1,y1, x2,y2);
++	float factor = 1.0f / area;
++	int x, y;
++	
++	// https://fgiesen.wordpress.com/2013/02/10/optimizing-the-basic-rasterizer/
++	// Essentially these are the deltas of edge functions between X/Y and X/Y + 1 (i.e. one X/Y step)
++	int dx01  = y0 - y1, dy01 = x1 - x0;
++	int dx12  = y1 - y2, dy12 = x2 - x1;
++	int dx20  = y2 - y0, dy20 = x0 - x2;
++
++	float bc0_start = edgeFunction(x1,y1, x2,y2, minX+0.5f,minY+0.5f);
++	float bc1_start = edgeFunction(x2,y2, x0,y0, minX+0.5f,minY+0.5f);
++	float bc2_start = edgeFunction(x0,y0, x1,y1, minX+0.5f,minY+0.5f);
++
++	for (y = minY; y <= maxY; y++, bc0_start += dy12, bc1_start += dy20, bc2_start += dy01) 
++	{
++		float bc0 = bc0_start;
++		float bc1 = bc1_start;
++		float bc2 = bc2_start;
++
++		for (x = minX; x <= maxX; x++, bc0 += dx12, bc1 += dx20, bc2 += dx01) 
++		{
++			float ic0 = bc0 * factor;
++			float ic1 = bc1 * factor;
++			float ic2 = bc2 * factor;
++
++			if (ic0 < 0 || ic1 < 0 || ic2 < 0) continue;
++			int cb_index = y * cb_stride + x;
++
++			int R, G, B, A;
++			if (use_texturing) {
++				float u = ic0 * u0 + ic1 * u1 + ic2 * u2;
++				float v = ic0 * v0 + ic1 * v1 + ic2 * v2;
++				int texX = ((int)u) & texWidthMask;
++				int texY = ((int)v) & texHeightMask;
++				int texIndex = texY * curTexWidth + texX;
++
++				BitmapCol tColor = curTexPixels[texIndex];
++				int a1 = PackedCol_A(color), a2 = BitmapCol_A(tColor);
++				A = ( a1 * a2 ) >> 8;
++				int r1 = PackedCol_R(color), r2 = BitmapCol_R(tColor);
++				R = ( r1 * r2 ) >> 8;
++				int g1 = PackedCol_G(color), g2 = BitmapCol_G(tColor);
++				G = ( g1 * g2 ) >> 8;
++				int b1 = PackedCol_B(color), b2 = BitmapCol_B(tColor);
++				B = ( b1 * b2 ) >> 8;
++			} else {
++				R = PackedCol_R(color);
++				G = PackedCol_G(color);
++				B = PackedCol_B(color);
++				A = PackedCol_A(color);
++			}
++
++			if (gfx_alphaTest && A < 0x80) continue;
++			if (gfx_alphaBlend && A == 0)  continue;
++
++			if (gfx_alphaBlend && A != 255) {
++				BitmapCol dst = colorBuffer[cb_index];
++				int dstR = BitmapCol_R(dst);
++				int dstG = BitmapCol_G(dst);
++				int dstB = BitmapCol_B(dst);
++
++				// R = (R * A + dstR * (255 - A)) >> 8;
++				R = dstR + ((A * (R - dstR)) >> 8);
++				G = dstG + ((A * (G - dstG)) >> 8);
++				B = dstB + ((A * (B - dstB)) >> 8);
++			}
++
++			colorBuffer[cb_index] = BitmapCol_Make(R, G, B, 0xFF);
++		}
++	}
++}
++
++#define MultiplyColors(vColor, tColor) \
++	a1 = PackedCol_A(vColor); \
++	a2 = BitmapCol_A(tColor); \
++	A  = ( a1 * a2 ) >> 8;    \
++\
++	r1 = PackedCol_R(vColor); \
++	r2 = BitmapCol_R(tColor); \
++	R  = ( r1 * r2 ) >> 8;    \
++\
++	g1 = PackedCol_G(vColor); \
++	g2 = BitmapCol_G(tColor); \
++	G  = ( g1 * g2 ) >> 8;    \
++\
++	b1 = PackedCol_B(vColor); \
++	b2 = BitmapCol_B(tColor); \
++	B  = ( b1 * b2 ) >> 8;    \
++
++#ifdef CC_NUG_RASTER
++#define DrawTriangle3D DrawTriangle3D_cc
++#endif
++static void DrawTriangle3D(Vertex* V0, Vertex* V1, Vertex* V2) {
++	int x0 = (int)V0->x, y0 = (int)V0->y;
++	int x1 = (int)V1->x, y1 = (int)V1->y;
++	int x2 = (int)V2->x, y2 = (int)V2->y;
++	int minX = min(x0, min(x1, x2));
++	int minY = min(y0, min(y1, y2));
++	int maxX = max(x0, max(x1, x2));
++	int maxY = max(y0, max(y1, y2));
++
++	int area = edgeFunction(x0,y0, x1,y1, x2,y2);
++	if (faceCulling) {
++		// https://gamedev.stackexchange.com/questions/203694/how-to-make-backface-culling-work-correctly-in-both-orthographic-and-perspective
++		if (area < 0) return;
++	}
++
++	// Reject triangles completely outside
++	if (maxX < 0 || minX > fb_maxX) return;
++	if (maxY < 0 || minY > fb_maxY) return;
++
++	// Perform scissoring
++	minX = max(minX, 0); maxX = min(maxX, fb_maxX);
++	minY = max(minY, 0); maxY = min(maxY, fb_maxY);
++
++	// NOTE: W in frag variables below is actually 1/W 
++	float factor = 1.0f / area;
++	float w0 = V0->w, w1 = V1->w, w2 = V2->w;
++	
++	// TODO proper clipping
++	if (w0 <= 0 || w1 <= 0 || w2 <= 0) {
++		return;
++	}
++
++	float z0 = V0->z, z1 = V1->z, z2 = V2->z;
++	PackedCol color = V0->c;
++
++	float u0 = V0->u * curTexWidth,  u1 = V1->u * curTexWidth,  u2 = V2->u * curTexWidth;
++	float v0 = V0->v * curTexHeight, v1 = V1->v * curTexHeight, v2 = V2->v * curTexHeight;
++	
++	// https://fgiesen.wordpress.com/2013/02/10/optimizing-the-basic-rasterizer/
++	// Essentially these are the deltas of edge functions between X/Y and X/Y + 1 (i.e. one X/Y step)
++	int dx01  = y0 - y1, dy01 = x1 - x0;
++	int dx12  = y1 - y2, dy12 = x2 - x1;
++	int dx20  = y2 - y0, dy20 = x0 - x2;
++
++	float bc0_start = edgeFunction(x1,y1, x2,y2, minX+0.5f,minY+0.5f);
++	float bc1_start = edgeFunction(x2,y2, x0,y0, minX+0.5f,minY+0.5f);
++	float bc2_start = edgeFunction(x0,y0, x1,y1, minX+0.5f,minY+0.5f);
++
++	int R, G, B, A, x, y;
++	int a1, r1, g1, b1;
++	int a2, r2, g2, b2;
++	cc_bool texturing = use_texturing;
++
++	if (!texturing) {
++		R = PackedCol_R(color);
++		G = PackedCol_G(color);
++		B = PackedCol_B(color);
++		A = PackedCol_A(color);
++	} else if (texSinglePixel) {
++		/* Don't need to calculate complicated texturing in this case */
++		float rawY0 = v0 / w0;
++		float rawY1 = v1 / w1;
++
++		float rawY = min(rawY0, rawY1);
++		int texY   = (int)(rawY + 0.01f) & texHeightMask;
++		MultiplyColors(color, curTexPixels[texY * curTexWidth]);
++		texturing = false;
++	}
++
++	for (y = minY; y <= maxY; y++, bc0_start += dy12, bc1_start += dy20, bc2_start += dy01) 
++	{
++		float bc0 = bc0_start;
++		float bc1 = bc1_start;
++		float bc2 = bc2_start;
++
++		for (x = minX; x <= maxX; x++, bc0 += dx12, bc1 += dx20, bc2 += dx01) 
++		{
++			float ic0 = bc0 * factor;
++			float ic1 = bc1 * factor;
++			float ic2 = bc2 * factor;
++			if (ic0 < 0 || ic1 < 0 || ic2 < 0) continue;
++			int db_index = y * db_stride + x;
++
++			float w = 1 / (ic0 * w0 + ic1 * w1 + ic2 * w2);
++			float z = (ic0 * z0 + ic1 * z1 + ic2 * z2) * w;
++
++			if (gfx_depthTest && (z < 0 || z > depthBuffer[db_index])) continue;
++			if (!colWrite) {
++				if (gfx_depthWrite) depthBuffer[db_index] = z;
++				continue;
++			}
++
++			if (texturing) {
++				float u = (ic0 * u0 + ic1 * u1 + ic2 * u2) * w;
++				float v = (ic0 * v0 + ic1 * v1 + ic2 * v2) * w;
++				int texX = ((int)u) & texWidthMask;
++				int texY = ((int)v) & texHeightMask;
++
++				int texIndex = texY * curTexWidth + texX;
++				BitmapCol tColor = curTexPixels[texIndex];
++
++				MultiplyColors(color, tColor);
++			}
++
++			if (gfx_alphaTest && A < 0x80) continue;
++			if (gfx_depthWrite) depthBuffer[db_index] = z;
++			int cb_index = y * cb_stride + x;
++			
++			if (!gfx_alphaBlend) {
++				colorBuffer[cb_index] = BitmapCol_Make(R, G, B, 0xFF);
++				continue;
++			}
++
++			BitmapCol dst = colorBuffer[cb_index];
++			int dstR = BitmapCol_R(dst);
++			int dstG = BitmapCol_G(dst);
++			int dstB = BitmapCol_B(dst);
++
++			// int finR = (R * A + dstR * (255 - A)) >> 8;
++			int finR = dstR + ((A * (R - dstR)) >> 8);
++			int finG = dstG + ((A * (G - dstG)) >> 8);
++			int finB = dstB + ((A * (B - dstB)) >> 8);
++			colorBuffer[cb_index] = BitmapCol_Make(finR, finG, finB, 0xFF);
++		}
++	}
++}
++
++#ifdef CC_NUG_RASTER
++#undef DrawTriangle3D
++#include "nugraster.inc"
++#endif
++
++#define V0_VIS (1 << 0)
++#define V1_VIS (1 << 1)
++#define V2_VIS (1 << 2)
++#define V3_VIS (1 << 3)
++
++// https://github.com/behindthepixels/EDXRaster/blob/master/EDXRaster/Core/Clipper.h
++static void ClipLine(Vertex* v1, Vertex* v2, Vertex* V) {
++	float t  = Math_AbsF(v1->z / (v2->z - v1->z));
++	float invt = 1.0f - t;
++	
++	V->x = invt * v1->x + t * v2->x;
++	V->y = invt * v1->y + t * v2->y;
++	//V->z = invt * v1->z + t * v2->z;
++	V->z = 0.0f; // clipped against near plane anyways (I.e Z/W = 0 --> Z = 0)
++	V->w = invt * v1->w + t * v2->w;
++	
++	V->u = invt * v1->u + t * v2->u;
++	V->v = invt * v1->v + t * v2->v;
++	V->c = v1->c;
++}
++
++// https://casual-effects.com/research/McGuire2011Clipping/clip.glsl
++static void DrawClipped(int mask, Vertex* v0, Vertex* v1, Vertex* v2, Vertex* v3) {
++	Vertex tmp[2];
++	Vertex* a = &tmp[0];
++	Vertex* b = &tmp[1];
++
++    switch (mask) {
++	case V0_VIS:
++	{
++		//		   v0
++		//		  / |
++		//       /   |
++		// .....A....B...
++		//    /      |
++		//  v3--v2---v1
++		ClipLine(v3, v0, a);
++		ClipLine(v0, v1, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v0, a, b);
++	}
++    break;
++	case V1_VIS:
++	{
++		//		   v1
++		//		  / |
++		//       /   |
++		// ....A.....B...
++		//    /      |
++		//  v0--v3---v2
++		ClipLine(v0, v1, a);
++		ClipLine(v1, v2, b);
++
++		ViewportVertex3D(v1);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(a, b, v1);
++	} break;
++	case V2_VIS:
++	{
++		//		   v2
++		//		  / |
++		//       /   |
++		// ....A.....B...
++		//    /      |
++		//  v1--v0---v3
++		ClipLine(v1, v2, a);
++		ClipLine(v2, v3, b);
++
++		ViewportVertex3D(v2);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(a, b, v2);
++	} break;
++	case V3_VIS:
++	{
++		//		   v3
++		//		  / |
++		//       /   |
++		// ....A.....B...
++		//    /      |
++		//  v2--v1---v0
++		ClipLine(v2, v3, a);
++		ClipLine(v3, v0, b);
++
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++		
++		DrawTriangle3D(b, v3, a);
++	}
++	break;
++	case V0_VIS | V1_VIS:
++	{
++		//    v0-----------v1
++		//     \		   |
++		//   ...B.........A...
++		//		 \		  |
++		//		  v3-----v2
++		ClipLine(v1, v2, a);
++		ClipLine(v3, v0, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(v1);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v1, v0,  a);
++		DrawTriangle3D(a,  v0,  b);
++	} break;
++	// case V0_VIS | V2_VIS: degenerate case that should never happen
++	case V0_VIS | V3_VIS:
++	{
++		//    v3-----------v0
++		//     \		   |
++		//   ...B.........A...
++		//		 \		  |
++		//		  v2-----v1
++		ClipLine(v0, v1, a);
++		ClipLine(v2, v3, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(a, v0,  b);
++		DrawTriangle3D(b, v0, v3);
++	} break;
++	case V1_VIS | V2_VIS:
++	{
++		//    v1-----------v2
++		//     \		   |
++		//   ...B.........A...
++		//		 \		  |
++		//		  v0-----v3
++		ClipLine(v2, v3, a);
++		ClipLine(v0, v1, b);
++
++		ViewportVertex3D(v1);
++		ViewportVertex3D(v2);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v1,  b, v2);
++		DrawTriangle3D(v2,  b,  a);
++	} break;
++	// case V1_VIS | V3_VIS: degenerate case that should never happen
++	case V2_VIS | V3_VIS:
++	{
++		//    v2-----------v3
++		//     \		   |
++		//   ...B.........A...
++		//		 \		  |
++		//		  v1-----v0
++		ClipLine(v3, v0, a);
++		ClipLine(v1, v2, b);
++
++		ViewportVertex3D(v2);
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D( b,  a, v2);
++		DrawTriangle3D(v2,  a, v3);
++	} break;
++	case V0_VIS | V1_VIS | V2_VIS:
++	{
++		//		  --v1--
++		//    v0--      --v2
++		//      \		 /
++		//   ....B.....A...
++		//		  \   /
++		//		    v3
++		// v1,v2,v0  v2,v0,A  v0,A,B
++		ClipLine(v2, v3, a);
++		ClipLine(v3, v0, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(v1);
++		ViewportVertex3D(v2);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v1, v0, v2);
++		DrawTriangle3D(v2, v0,  a);
++		DrawTriangle3D(v0,  b,  a);
++	} break;
++	case V0_VIS | V1_VIS | V3_VIS:
++	{
++		//		  --v0--
++		//    v3--      --v1
++		//      \		 /
++		//   ....B.....A...
++		//		  \   /
++		//		    v2
++		// v0,v1,v3  v1,v3,A  v3,A,B
++		ClipLine(v1, v2, a);
++		ClipLine(v2, v3, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(v1);
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v0, v3, v1);
++		DrawTriangle3D(v1, v3,  a);
++		DrawTriangle3D(v3,  b,  a);
++	} break;
++	case V0_VIS | V2_VIS | V3_VIS:
++	{
++		//		  --v3--
++		//    v2--      --v0
++		//      \		 /
++		//   ....B.....A...
++		//		  \   /
++		//		    v1
++		// v3,v0,v2  v0,v2,A  v2,A,B
++		ClipLine(v0, v1, a);
++		ClipLine(v1, v2, b);
++
++		ViewportVertex3D(v0);
++		ViewportVertex3D(v2);
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v3, v2, v0);
++		DrawTriangle3D(v0, v2,  a);
++		DrawTriangle3D(v2,  b,  a);
++	} break;
++	case V1_VIS | V2_VIS | V3_VIS:
++	{
++		//		  --v2--
++		//    v1--      --v3
++		//      \		 /
++		//   ....B.....A...
++		//		  \   /
++		//		    v0
++		// v2,v3,v1  v3,v1,A  v1,A,B
++		ClipLine(v3, v0, a);
++		ClipLine(v0, v1, b);
++
++		ViewportVertex3D(v1);
++		ViewportVertex3D(v2);
++		ViewportVertex3D(v3);
++		ViewportVertex3D(a);
++		ViewportVertex3D(b);
++
++		DrawTriangle3D(v2, v1, v3);
++		DrawTriangle3D(v3, v1,  a);
++		DrawTriangle3D(v1,  b,  a);
++	} break;
++	}
++}
++
++void DrawQuads(int startVertex, int verticesCount, DrawHints hints) {
++	Vertex vertices[4];
++	int i, j = startVertex;
++#ifdef CC_NUG_RASTER
++	Nug_SetMode(gfx_rendering2D);
++#endif
++
++	if (gfx_rendering2D && (hints & (DRAW_HINT_SPRITE|DRAW_HINT_RECT))) {
++		// 4 vertices = 1 quad = 2 triangles
++		for (i = 0; i < verticesCount / 4; i++, j += 4)
++		{
++			TransformVertex2D(j + 0, &vertices[0]);
++			TransformVertex2D(j + 1, &vertices[1]);
++			TransformVertex2D(j + 2, &vertices[2]);
++#ifdef CC_NUG_RASTER
++			Nug_Touch2D(vertices, 3);
++#endif
++
++			if (use_texturing) {
++				DrawSprite2D_Textured(&vertices[0], &vertices[1], &vertices[2]);
++			} else {
++				DrawSprite2D_Coloured(&vertices[0], &vertices[1], &vertices[2]);
++			}
++		}
++	} else if (gfx_rendering2D) {
++		// 4 vertices = 1 quad = 2 triangles
++		for (i = 0; i < verticesCount / 4; i++, j += 4)
++		{
++			TransformVertex2D(j + 0, &vertices[0]);
++			TransformVertex2D(j + 1, &vertices[1]);
++			TransformVertex2D(j + 2, &vertices[2]);
++			TransformVertex2D(j + 3, &vertices[3]);
++#ifdef CC_NUG_RASTER
++			Nug_Touch2D(vertices, 4);
++#endif
++
++			DrawTriangle2D(&vertices[0], &vertices[2], &vertices[1]);
++			DrawTriangle2D(&vertices[2], &vertices[0], &vertices[3]);
++		}
++	} else {
++		// 4 vertices = 1 quad = 2 triangles
++		for (i = 0; i < verticesCount / 4; i++, j += 4)
++		{
++#ifdef CC_NUG_RASTER
++			int clip = Nug_TransformQuad(j, vertices);
++#else
++			int clip = TransformVertex3D(j + 0, &vertices[0]) << 0
++					|  TransformVertex3D(j + 1, &vertices[1]) << 1
++					|  TransformVertex3D(j + 2, &vertices[2]) << 2
++					|  TransformVertex3D(j + 3, &vertices[3]) << 3;
++#endif
++#ifdef CC_NUG_RASTER
++			nug_cnt[NUG_CNT_QUADS]++;
++#endif
++
++			if (clip == 0) {
++				// Quad entirely clipped
++			} else if (clip == 0x0F) {
++				// Quad entirely visible
++#ifdef CC_NUG_RASTER
++				if (Nug_QuadOut(vertices)) { nug_cnt[NUG_CNT_QUADOUT]++; continue; }
++#endif
++				ViewportVertex3D(&vertices[0]);
++				ViewportVertex3D(&vertices[1]);
++				ViewportVertex3D(&vertices[2]);
++				ViewportVertex3D(&vertices[3]);
++
++				DrawTriangle3D(&vertices[0], &vertices[2], &vertices[1]);
++				DrawTriangle3D(&vertices[2], &vertices[0], &vertices[3]);
++			} else {
++				// Quad partially visible
++				DrawClipped(clip, &vertices[0], &vertices[1], &vertices[2], &vertices[3]);
++			}
++		}
++	}
++}
++
++static void SetVertexFormat(VertexFormat fmt) { UpdateUsesTexturing(); }
++
++void Gfx_DrawVb_Lines(int verticesCount) { } /* TODO */
++
++void Gfx_DrawVb_IndexedTris_Range(int verticesCount, int startVertex, DrawHints hints) {
++	DrawQuads(startVertex, verticesCount, hints);
++}
++
++void Gfx_DrawVb_IndexedTris(int verticesCount) {
++	DrawQuads(0, verticesCount, DRAW_HINT_NONE);
++}
++
++void Gfx_DrawIndexedTris_T2fC4b(int verticesCount, int startVertex, DrawHints hints) {
++	DrawQuads(startVertex, verticesCount, hints);
++}
++
++
++/*########################################################################################################################*
++*---------------------------------------------------------Other/Misc------------------------------------------------------*
++*#########################################################################################################################*/
++static BitmapCol* CB_GetRow(struct Bitmap* bmp, int y, void* ctx) {
++	return colorBuffer + cb_stride * y;
++}
++
++cc_result Gfx_TakeScreenshot(struct Stream* output) {
++	struct Bitmap bmp;
++	Bitmap_Init(bmp, fb_width, fb_height, NULL);
++	return Png_Encode(&bmp, output, CB_GetRow, false, NULL);
++}
++
++cc_bool Gfx_WarnIfNecessary(void) { return false; }
++cc_bool Gfx_GetUIOptions(struct MenuOptionsScreen* s) { return false; }
++
++void Gfx_BeginFrame(void) { }
++void Gfx_EndFrame(void)   { }
++
++void Gfx_PresentFrame(void) {
++    Rect2D r;
++	r.x = 0;
++	r.y = 0; 
++#ifdef CC_NUG_RASTER
++	Nug_SetMode(1);
++#endif
++	r.width  = fb_width;
++	r.height = fb_height;
++	
++	Window_DrawFramebuffer(r, &fb_bmp);
++#ifdef CC_NUG_RASTER
++	Nug_FrameDone();
++#endif
++}
++
++void Gfx_SetVSync(cc_bool vsync) {
++	gfx_vsync = vsync;
++}
++
++void Gfx_OnWindowResize(void) {
++	int width  = Gfx.TargetWidth;
++	int height = Gfx.TargetHeight;
++	if (depthBuffer) DestroyBuffers();
++
++	fb_width   = width;
++	fb_height  = height;
++
++	Window_AllocFramebuffer(&fb_bmp, width, height);
++	colorBuffer = fb_bmp.scan0;
++	cb_stride   = fb_bmp.width;
++
++#ifdef CC_NUG_RASTER
++	Nug_Resize(width, height);
++#else
++	depthBuffer = Mem_Alloc(width * height, 4, "depth buffer");
++	db_stride   = width;
++#endif
++
++	Gfx_SetViewport(0, 0, width, height);
++	Gfx_SetScissor (0, 0, width, height);
++}
++
++void Gfx_SetViewport(int x, int y, int w, int h) {
++	vp_hwidth  = w / 2.0f;
++	vp_hheight = h / 2.0f;
++#ifdef CC_NUG_RASTER
++	Nug_Viewport(w, h);
++#endif
++}
++
++void Gfx_SetScissor (int x, int y, int w, int h) {
++	/* TODO minX/Y */
++	fb_maxX = x + w - 1;
++	fb_maxY = y + h - 1;
++#ifdef CC_NUG_RASTER
++	Nug_Scissor(x, y, w, h);
++#endif
++}
++
++void Gfx_GetApiInfo(cc_string* info) {
++	int pointerSize = sizeof(void*) * 8;
++	String_Format1(info, "-- Using software (%i bit) --\n", &pointerSize);
++	PrintMaxTextureInfo(info);
++}
++
++cc_bool Gfx_TryRestoreContext(void) { return true; }
++#endif
+diff --git a/src/Server.c b/src/Server.c
+index f24bc1d..dde72d9 100644
+--- a/src/Server.c
++++ b/src/Server.c
+@@ -1,597 +1,612 @@
+-#include "Server.h"
+-#include "String_.h"
+-#include "BlockPhysics.h"
+-#include "Game.h"
+-#include "Drawer2D.h"
+-#include "Chat.h"
+-#include "Block.h"
+-#include "Event.h"
+-#include "Http.h"
+-#include "Funcs.h"
+-#include "Entity.h"
+-#include "Graphics.h"
+-#include "Gui.h"
+-#include "Screens.h"
+-#include "Formats.h"
+-#include "Generator.h"
+-#include "World.h"
+-#include "Camera.h"
+-#include "TexturePack.h"
+-#include "Menus.h"
+-#include "Logger.h"
+-#include "Protocol.h"
+-#include "Inventory.h"
+-#include "Platform.h"
+-#include "Input.h"
+-#include "Errors.h"
+-#include "Options.h"
+-
+-static char nameBuffer[STRING_SIZE];
+-static char motdBuffer[STRING_SIZE];
+-static char appBuffer[STRING_SIZE];
+-static int ticks;
+-struct _ServerConnectionData Server;
+-
+-/*########################################################################################################################*
+-*-----------------------------------------------------Common handlers-----------------------------------------------------*
+-*#########################################################################################################################*/
+-static void Server_ResetState(void) {
+-	Server.Disconnected            = false;
+-	Server.SupportsExtPlayerList   = false;
+-	Server.SupportsPlayerClick     = false;
+-	Server.SupportsPartialMessages = false;
+-	Server.SupportsFullCP437       = false;
+-	Server.SupportsNotifyAction    = false;
+-}
+-
+-void Server_RetrieveTexturePack(const cc_string* url) {
+-	if (!Game_AllowServerTextures) return;
+-
+-	if (TextureUrls_HasDenied(url)) {
+-		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_OPENED);
+-		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_DENIED);
+-		return;
+-	}
+-
+-	if (!url->length || TextureUrls_HasAccepted(url)) {
+-		
+-		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_OPENED);
+-		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_ACCEPTED);
+-		if (!url->length) {
+-			CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PACK_CHANGED, NOTIFY_ACTION_VALUE__TEXTURE_CHANGE_FROM_SERVER);
+-		}
+-
+-		TexturePack_Extract(url);
+-	} else {
+-		TexPackOverlay_Show(url);
+-	}
+-}
+-
+-
+-/*########################################################################################################################*
+-*--------------------------------------------------------PingList---------------------------------------------------------*
+-*#########################################################################################################################*/
+-struct PingEntry { cc_int64 sent, recv; cc_uint16 id; };
+-static struct PingEntry ping_entries[10];
+-static int ping_head;
+-
+-int Ping_NextPingId(void) {
+-	int head = ping_head;
+-	int next = ping_entries[head].id + 1;
+-
+-	head = (head + 1) % Array_Elems(ping_entries);
+-	ping_entries[head].id   = next;
+-	ping_entries[head].sent = Stopwatch_Measure();
+-	ping_entries[head].recv = 0;
+-	
+-	ping_head = head;
+-	return next;
+-}
+-
+-void Ping_Update(int id) {
+-	int i;
+-	for (i = 0; i < Array_Elems(ping_entries); i++) {
+-		if (ping_entries[i].id != id) continue;
+-
+-		ping_entries[i].recv = Stopwatch_Measure();
+-		return;
+-	}
+-}
+-
+-int Ping_AveragePingMS(void) {
+-	int i, measures = 0, totalMs;
+-	cc_int64 total = 0;
+-
+-	for (i = 0; i < Array_Elems(ping_entries); i++) {
+-		struct PingEntry entry = ping_entries[i];
+-		if (!entry.sent || !entry.recv) continue;
+-	
+-		total += entry.recv - entry.sent;
+-		measures++;
+-	}
+-	if (!measures) return 0;
+-
+-	totalMs = Stopwatch_ElapsedMS(0, total);
+-	/* (recv - send) is average time for packet to be sent to server and then sent back. */
+-	/* However for ping, only want average time to send data to server, so half the total. */
+-	totalMs /= 2;
+-	return totalMs / measures;
+-}
+-
+-static void Ping_Reset(void) {
+-	Mem_Set(ping_entries, 0, sizeof(ping_entries));
+-	ping_head = 0;
+-}
+-
+-
+-/*########################################################################################################################*
+-*-------------------------------------------------Singleplayer connection-------------------------------------------------*
+-*#########################################################################################################################*/
+-static char autoloadBuffer[FILENAME_SIZE];
+-cc_string SP_AutoloadMap = String_FromArray(autoloadBuffer);
+-
+-static void SPConnection_BeginConnect(void) {
+-	static const cc_string logName = String_FromConst("Singleplayer");
+-	const struct MapGenerator* gen;
+-	int seed, horSize, verSize;
+-	RNGState rnd;
+-
+-	Chat_SetLogName(&logName);
+-	Game_UseCPEBlocks = Game_Version.HasCPE;
+-
+-	/* For when user drops a map file onto ClassiCube.exe */
+-	if (SP_AutoloadMap.length) {
+-		Map_LoadFrom(&SP_AutoloadMap); return;
+-	}
+-
+-#if defined CC_BUILD_NDS || defined CC_BUILD_PS1 || defined CC_BUILD_SATURN || defined CC_BUILD_MACCLASSIC || defined CC_BUILD_TINYMEM
+-	horSize = 16;
+-	verSize = 16;
+-#elif defined CC_BUILD_LOWMEM
+-	horSize = 64;
+-	verSize = 64;
+-#else
+-	horSize = Game_ClassicMode ? 256 : 128;
+-	verSize = 64;
+-#endif
+-
+-#if defined CC_BUILD_N64 || defined CC_BUILD_NDS || defined CC_BUILD_PS1 || defined CC_BUILD_SATURN || defined CC_BUILD_TINYMEM
+-	gen = &FlatgrassGen;
+-#else
+-	gen = &NotchyGen;
+-#endif
+-
+-	Random_SeedFromCurrentTime(&rnd);
+-	seed = Random_Next(&rnd, Int32_MaxValue);
+-
+-	Gen_Start(gen, seed, horSize, verSize, horSize);
+-}
+-
+-static char sp_lastCol;
+-static void SPConnection_AddPart(const cc_string* text) {
+-	cc_string tmp; char tmpBuffer[STRING_SIZE * 2];
+-	char col;
+-	int i;
+-	String_InitArray(tmp, tmpBuffer);
+-
+-	/* Prepend color codes for subsequent lines of multi-line chat */
+-	if (!Drawer2D_IsWhiteColor(sp_lastCol)) {
+-		String_Append(&tmp, '&');
+-		String_Append(&tmp, sp_lastCol);
+-	}
+-	String_AppendString(&tmp, text);
+-	
+-	/* Replace all % with & */
+-	for (i = 0; i < tmp.length; i++) {
+-		if (tmp.buffer[i] == '%') tmp.buffer[i] = '&';
+-	}
+-	String_UNSAFE_TrimEnd(&tmp);
+-
+-	col = Drawer2D_LastColor(&tmp, tmp.length);
+-	if (col) sp_lastCol = col;
+-	Chat_Add(&tmp);
+-}
+-
+-static void SPConnection_SendChat(const cc_string* text) {
+-	cc_string left, part;
+-	if (!text->length) return;
+-
+-	sp_lastCol = '\0';
+-	left = *text;
+-
+-	while (left.length > STRING_SIZE) {
+-		part = String_UNSAFE_Substring(&left, 0, STRING_SIZE);
+-		SPConnection_AddPart(&part);
+-		left = String_UNSAFE_SubstringAt(&left, STRING_SIZE);
+-	}
+-	SPConnection_AddPart(&left);
+-}
+-
+-static void SPConnection_SendBlock(int x, int y, int z, BlockID old, BlockID now) {
+-	Physics_OnBlockChanged(x, y, z, old, now);
+-}
+-
+-static void SPConnection_SendData(const cc_uint8* data, cc_uint32 len) { }
+-
+-static cc_bool SPConnection_Tick(struct ScheduledTask2* task) {
+-	if (Server.Disconnected) return true;
+-	/* 60 -> 20 ticks a second */
+-	if ((ticks++ % 3) != 0)  return true;
+-	
+-	Physics_Tick();
+-	TexturePack_CheckPending();
+-	return true;
+-}
+-
+-static void SPConnection_Init(void) {
+-	Server_ResetState();
+-	Physics_Init();
+-
+-	Server.BeginConnect = SPConnection_BeginConnect;
+-	Server.Tick         = SPConnection_Tick;
+-	Server.SendBlock    = SPConnection_SendBlock;
+-	Server.SendChat     = SPConnection_SendChat;
+-	Server.SendData     = SPConnection_SendData;
+-	
+-	Server.SupportsFullCP437       = !Game_ClassicMode;
+-	Server.SupportsPartialMessages = true;
+-	Server.IsSinglePlayer          = true;
+-}
+-
+-
+-/*########################################################################################################################*
+-*--------------------------------------------------Multiplayer connection-------------------------------------------------*
+-*#########################################################################################################################*/
+-static cc_socket net_socket = -1;
+-static cc_result net_writeFailure;
+-static void OnClose(void);
+-
+-#ifdef CC_BUILD_NETWORKING
+-static cc_uint8  net_readBuffer[4096 * 5];
+-static cc_uint8* net_readCurrent;
+-static cc_uint8 lastOpcode;
+-static float timeSinceLast;
+-
+-static cc_bool net_connecting;
+-#define NET_TIMEOUT_SECS 15
+-
+-static void MPConnection_FinishConnect(void) {
+-	net_connecting = false;
+-	timeSinceLast  = 0.0f;
+-
+-	Event_RaiseVoid(&NetEvents.Connected);
+-	Event_RaiseFloat(&WorldEvents.Loading, 0.0f);
+-
+-	net_readCurrent = net_readBuffer;
+-}
+-
+-static void MPConnection_Fail(const cc_string* reason) {
+-	cc_string msg; char msgBuffer[STRING_SIZE * 2];
+-	String_InitArray(msg, msgBuffer);
+-	net_connecting = false;
+-
+-	String_Format2(&msg, "Failed to connect to %s:%i", &Server.Address, &Server.Port);
+-	Game_Disconnect(&msg, reason);
+-	OnClose();
+-}
+-
+-static void MPConnection_FailConnect(cc_result result) {
+-	static const cc_string reason = String_FromConst("You failed to connect to the server. It's probably down!");
+-	cc_string msg; char msgBuffer[STRING_SIZE * 2];
+-	String_InitArray(msg, msgBuffer);
+-
+-	if (result) {
+-		String_Format3(&msg, "Error connecting to %s:%i: %e" _NL, &Server.Address, &Server.Port, &result);
+-		Logger_Log(&msg);
+-	}
+-	MPConnection_Fail(&reason);
+-}
+-
+-static void MPConnection_TickConnect(void) {
+-	cc_bool writable;
+-	cc_result res = Socket_Poll(net_socket, 0, SOCKET_POLL_WRITE, &writable);
+-
+-	if (res) {
+-		MPConnection_FailConnect(res);
+-	} else if (writable) {
+-		struct LoginPacket pkt;
+-		cc_uint32 wrote = 0;
+-		cc_uint8* buf = (cc_uint8*)&pkt;
+-
+-		Classic_BuildLogin(&pkt);
+-		res = Socket_Write(net_socket, buf, sizeof(pkt), &wrote);
+-
+-		if (res) {
+-			MPConnection_FailConnect(res);
+-		} else {
+-			MPConnection_FinishConnect();
+-
+-			if (wrote < sizeof(pkt)) { Server.SendData(buf + wrote, sizeof(pkt) - wrote); }
+-		}
+-	} else if (timeSinceLast > NET_TIMEOUT_SECS) {
+-		MPConnection_FailConnect(0);
+-	} else {
+-		float left = NET_TIMEOUT_SECS - timeSinceLast;
+-		Event_RaiseFloat(&WorldEvents.Loading, left / NET_TIMEOUT_SECS);
+-	}
+-}
+-
+-static void MPConnection_BeginConnect(void) {
+-	static const cc_string invalid_reason = String_FromConst("Invalid IP address");
+-	cc_string title; char titleBuffer[STRING_SIZE];
+-	cc_sockaddr addrs[SOCKET_MAX_ADDRS];
+-	int numValidAddrs;
+-	cc_result res;
+-	String_InitArray(title, titleBuffer);
+-
+-	/* Default block permissions (in case server supports SetBlockPermissions but doesn't send) */
+-	Blocks.CanPlace[BLOCK_AIR] = false;
+-	Blocks.CanPlace[BLOCK_LAVA] = false;        Blocks.CanDelete[BLOCK_LAVA] = false;
+-	Blocks.CanPlace[BLOCK_WATER] = false;       Blocks.CanDelete[BLOCK_WATER] = false;
+-	Blocks.CanPlace[BLOCK_STILL_LAVA] = false;  Blocks.CanDelete[BLOCK_STILL_LAVA] = false;
+-	Blocks.CanPlace[BLOCK_STILL_WATER] = false; Blocks.CanDelete[BLOCK_STILL_WATER] = false;
+-	Blocks.CanPlace[BLOCK_BEDROCK] = false;     Blocks.CanDelete[BLOCK_BEDROCK] = false;
+-	
+-	res = Socket_ParseAddress(&Server.Address, Server.Port, addrs, &numValidAddrs);
+-	if (res == ERR_INVALID_ARGUMENT) {
+-		MPConnection_Fail(&invalid_reason); return;
+-	} else if (res) {
+-		MPConnection_FailConnect(res); return;
+-	}
+-
+-	res = Socket_Create(&net_socket, &addrs[0]);
+-	if (res) { MPConnection_FailConnect(res); return; }
+-
+-	Socket_SetNonBlocking(net_socket, true);
+-	res = Socket_Connect(net_socket, addrs[0].data, addrs[0].size);
+-
+-	if (res && res != ReturnCode_SocketInProgess && res != ReturnCode_SocketWouldBlock) {
+-		MPConnection_FailConnect(res);
+-	} else {
+-		Server.Disconnected = false;
+-		net_connecting      = true;
+-		timeSinceLast       = 0.0f;
+-
+-		String_Format2(&title, "Connecting to %s:%i..", &Server.Address, &Server.Port);
+-		LoadingScreen_Show(&title, &String_Empty);
+-	}
+-}
+-
+-static void MPConnection_SendBlock(int x, int y, int z, BlockID old, BlockID now) {
+-	if (now == BLOCK_AIR) {
+-		now = Inventory_SelectedBlock;
+-		Classic_SendSetBlock(x, y, z, false, now);
+-	} else {
+-		Classic_SendSetBlock(x, y, z, true, now);
+-	}
+-}
+-
+-static void MPConnection_SendChat(const cc_string* text) {
+-	#define CHAT_MAX_PKTS 2
+-	struct ChatPacket pkts[CHAT_MAX_PKTS];
+-	cc_bool partial;
+-	cc_string left;
+-	int pktCount, partLen;
+-
+-	if (!text->length || net_connecting) return;
+-	left = *text;
+-	pktCount = 0;
+-
+-	/* Try to fit multilined chat messages into one TCP packet */
+-	while (left.length) {
+-		partial = left.length > STRING_SIZE;
+-		Classic_BuildChat(&left, partial, &pkts[pktCount++]);
+-
+-		partLen = min(left.length, STRING_SIZE);
+-		left    = String_UNSAFE_SubstringAt(&left, partLen);
+-
+-		if (pktCount == CHAT_MAX_PKTS) continue;
+-		Server.SendData((cc_uint8*)pkts, pktCount * sizeof(pkts[0]));
+-		pktCount = 0;
+-	}
+-
+-	if (!pktCount) return;
+-	Server.SendData((cc_uint8*)pkts, pktCount * sizeof(pkts[0]));
+-}
+-
+-static void MPConnection_Disconnect(void) {
+-	static const cc_string title  = String_FromConst("Disconnected!");
+-	static const cc_string reason = String_FromConst("You've lost connection to the server");
+-	Game_Disconnect(&title, &reason);
+-}
+-
+-static void DisconnectReadFailed(cc_result res) {
+-	cc_string msg; char msgBuffer[STRING_SIZE * 2];
+-	String_InitArray(msg, msgBuffer);
+-	String_Format3(&msg, "Error reading from %s:%i: %e" _NL, &Server.Address, &Server.Port, &res);
+-
+-	Logger_Log(&msg);
+-	MPConnection_Disconnect();
+-}
+-
+-static void DisconnectInvalidOpcode(cc_uint8 opcode) {
+-	static const cc_string title = String_FromConst("Disconnected");
+-	cc_string tmp; char tmpBuffer[STRING_SIZE];
+-	String_InitArray(tmp, tmpBuffer);
+-
+-	String_Format2(&tmp, "Server sent invalid packet %b! (prev %b)", &opcode, &lastOpcode);
+-	Game_Disconnect(&title, &tmp); return;
+-}
+-
+-static cc_bool MPConnection_Tick(struct ScheduledTask2* task) {
+-	Net_Handler handler;
+-	cc_uint8* readEnd;
+-	cc_uint8* readCur;
+-	cc_uint32 read;
+-	int i, remaining;
+-	cc_result res;
+-
+-	timeSinceLast += task->interval;
+-	if (Server.Disconnected) return true;
+-	if (net_connecting) { MPConnection_TickConnect(); return true; }
+-
+-	/* NOTE: using a read call that is a multiple of 4096 (appears to?) improve read performance */	
+-	res = Socket_Read(net_socket, net_readCurrent, 4096 * 4, &read);
+-	
+-	if (res) {
+-		/* 'no data available for non-blocking read' is an expected error */
+-		if (res == ReturnCode_SocketInProgess)  res = 0;
+-		if (res == ReturnCode_SocketWouldBlock) res = 0;
+-
+-		if (res) { DisconnectReadFailed(res); return true; }
+-	} else if (read == 0) {
+-		/* recv only returns 0 read when socket is closed.. probably? */
+-		/* Over 30 seconds since last packet, connection probably dropped */
+-		/* TODO: Should this be checked unconditonally instead of just when read = 0 ? */
+-		if (timeSinceLast >= 30.0f) { MPConnection_Disconnect(); return true; }
+-	} else {
+-		readCur       = net_readBuffer;
+-		readEnd       = net_readCurrent + read;
+-		timeSinceLast = 0.0f;
+-
+-		while (readCur < readEnd) {
+-			cc_uint8 opcode = readCur[0];
+-
+-			/* Workaround for older D3 servers which wrote one byte too many for HackControl packets */
+-			if (cpe_needD3Fix && lastOpcode == OPCODE_HACK_CONTROL && (opcode == 0x00 || opcode == 0xFF)) {
+-				Platform_LogConst("Skipping invalid HackControl byte from D3 server");
+-				readCur++;
+-				LocalPlayer_ResetJumpVelocity(Entities.CurPlayer);
+-				continue;
+-			}
+-
+-			if (readCur + Protocol.Sizes[opcode] > readEnd) break;
+-			handler = Protocol.Handlers[opcode];
+-			if (!handler) { DisconnectInvalidOpcode(opcode); return true; }
+-
+-			lastOpcode = opcode;
+-			handler(readCur + 1); /* skip opcode */
+-			readCur += Protocol.Sizes[opcode];
+-		}
+-
+-		/* Protocol packets might be split up across TCP packets */
+-		/* If so, copy last few unprocessed bytes back to beginning of buffer */
+-		/* These bytes are then later combined with subsequently read TCP packet data */
+-		remaining = (int)(readEnd - readCur);
+-		for (i = 0; i < remaining; i++) 
+-		{
+-			net_readBuffer[i] = readCur[i];
+-		}
+-		net_readCurrent = net_readBuffer + remaining;
+-	}
+-
+-	if (net_writeFailure) {
+-		Platform_Log1("Error from send: %e", &net_writeFailure);
+-		MPConnection_Disconnect(); return true;
+-	}
+-
+-	/* Network is ticked 60 times a second. We only send position updates 20 times a second */
+-	if ((ticks++ % 3) != 0) return true;
+-
+-	TexturePack_CheckPending();
+-	Protocol_Tick();
+-	return true;
+-}
+-
+-static void MPConnection_SendData(const cc_uint8* data, cc_uint32 len) {
+-	cc_uint32 wrote;
+-	cc_result res;
+-	int tries = 0;
+-	if (Server.Disconnected) return;
+-
+-	while (len) {
+-		res = Socket_Write(net_socket, data, len, &wrote);
+-		/* If sending would block (send buffer full), retry for a bit up to 10 seconds */
+-		/* TODO: Avoid doing this and manually buffer data when this happens */
+-		if (res && tries < 1000 && (res == ReturnCode_SocketInProgess || res == ReturnCode_SocketWouldBlock)) {
+-			Thread_Sleep(10);
+-			tries++;
+-			continue;
+-		}
+-
+-		/* NOTE: Not immediately disconnecting here, as otherwise we sometimes miss out on kick messages */
+-		if (res)    { net_writeFailure = res;                  return; }
+-		if (!wrote) { net_writeFailure = ERR_INVALID_ARGUMENT; return; }
+-
+-		data += wrote; len -= wrote;
+-	}
+-}
+-
+-static void MPConnection_Init(void) {
+-	Server_ResetState();
+-	Server.IsSinglePlayer = false;
+-
+-	Server.BeginConnect = MPConnection_BeginConnect;
+-	Server.Tick         = MPConnection_Tick;
+-	Server.SendBlock    = MPConnection_SendBlock;
+-	Server.SendChat     = MPConnection_SendChat;
+-	Server.SendData     = MPConnection_SendData;
+-	net_readCurrent     = net_readBuffer;
+-}
+-#else
+-static void MPConnection_Init(void) { SPConnection_Init(); }
+-#endif
+-
+-
+-/*########################################################################################################################*
+-*---------------------------------------------------Component interface---------------------------------------------------*
+-*#########################################################################################################################*/
+-static void OnNewMap(void) {
+-	int i;
+-	if (Server.IsSinglePlayer) return;
+-
+-	/* wipe all existing entities */
+-	for (i = 0; i < MAX_NET_PLAYERS; i++) 
+-	{
+-		Entities_Remove(i);
+-	}
+-}
+-
+-static void OnInit(void) {
+-	String_InitArray(Server.Name,    nameBuffer);
+-	String_InitArray(Server.MOTD,    motdBuffer);
+-	String_InitArray(Server.AppName, appBuffer);
+-
+-	if (!Server.Address.length) {
+-		SPConnection_Init();
+-	} else {
+-		MPConnection_Init();
+-	}
+-
+-	Game_Tasks.network.interval = GAME_NET_TICKS;
+-	Game_Tasks.network.callback = Server.Tick;
+-	ScheduledTask2_Add(&Game_Tasks.network);
+-
+-	String_AppendConst(&Server.AppName, GAME_APP_NAME " " GAME_APP_VER);
+-	String_AppendConst(&Server.AppName, Platform_AppNameSuffix);
+-}
+-
+-static void OnReset(void) {
+-	if (Server.IsSinglePlayer) return;
+-	net_writeFailure = 0;
+-	OnClose();
+-}
+-
+-static void OnFree(void) {
+-	Server.Address.length = 0;
+-	OnClose();
+-}
+-
+-static void OnClose(void) {
+-	if (Server.IsSinglePlayer) {
+-		Physics_Free();
+-	} else {
+-		Ping_Reset();
+-		if (Server.Disconnected) return;
+-
+-		Socket_Close(net_socket);
+-		Server.Disconnected = true;
+-	}
+-}
+-
+-struct IGameComponent Server_Component = {
+-	OnInit,  /* Init  */
+-	OnFree,  /* Free  */
+-	OnReset, /* Reset */
+-	OnNewMap /* OnNewMap */
+-};
++#include "Server.h"
++#include "String_.h"
++#include "BlockPhysics.h"
++#include "Game.h"
++#include "Drawer2D.h"
++#include "Chat.h"
++#include "Block.h"
++#include "Event.h"
++#include "Http.h"
++#include "Funcs.h"
++#include "Entity.h"
++#include "Graphics.h"
++#include "Gui.h"
++#include "Screens.h"
++#include "Formats.h"
++#include "Generator.h"
++#include "World.h"
++#include "Camera.h"
++#include "TexturePack.h"
++#include "Menus.h"
++#include "Logger.h"
++#include "Protocol.h"
++#include "Inventory.h"
++#include "Platform.h"
++#include "Input.h"
++#include "Errors.h"
++#include "Options.h"
++
++static char nameBuffer[STRING_SIZE];
++static char motdBuffer[STRING_SIZE];
++static char appBuffer[STRING_SIZE];
++static int ticks;
++struct _ServerConnectionData Server;
++
++/*########################################################################################################################*
++*-----------------------------------------------------Common handlers-----------------------------------------------------*
++*#########################################################################################################################*/
++static void Server_ResetState(void) {
++	Server.Disconnected            = false;
++	Server.SupportsExtPlayerList   = false;
++	Server.SupportsPlayerClick     = false;
++	Server.SupportsPartialMessages = false;
++	Server.SupportsFullCP437       = false;
++	Server.SupportsNotifyAction    = false;
++}
++
++void Server_RetrieveTexturePack(const cc_string* url) {
++	if (!Game_AllowServerTextures) return;
++
++	if (TextureUrls_HasDenied(url)) {
++		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_OPENED);
++		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_DENIED);
++		return;
++	}
++
++	if (!url->length || TextureUrls_HasAccepted(url)) {
++		
++		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_OPENED);
++		CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PROMPT_RESPONSE, NOTIFY_ACTION_VALUE__TEXTURE_PROMPT_RESPONSE_ACCEPTED);
++		if (!url->length) {
++			CPE_SendNotifyAction(NOTIFY_ACTION_TEXTURE_PACK_CHANGED, NOTIFY_ACTION_VALUE__TEXTURE_CHANGE_FROM_SERVER);
++		}
++
++		TexturePack_Extract(url);
++	} else {
++		TexPackOverlay_Show(url);
++	}
++}
++
++
++/*########################################################################################################################*
++*--------------------------------------------------------PingList---------------------------------------------------------*
++*#########################################################################################################################*/
++struct PingEntry { cc_int64 sent, recv; cc_uint16 id; };
++static struct PingEntry ping_entries[10];
++static int ping_head;
++
++int Ping_NextPingId(void) {
++	int head = ping_head;
++	int next = ping_entries[head].id + 1;
++
++	head = (head + 1) % Array_Elems(ping_entries);
++	ping_entries[head].id   = next;
++	ping_entries[head].sent = Stopwatch_Measure();
++	ping_entries[head].recv = 0;
++	
++	ping_head = head;
++	return next;
++}
++
++void Ping_Update(int id) {
++	int i;
++	for (i = 0; i < Array_Elems(ping_entries); i++) {
++		if (ping_entries[i].id != id) continue;
++
++		ping_entries[i].recv = Stopwatch_Measure();
++		return;
++	}
++}
++
++int Ping_AveragePingMS(void) {
++	int i, measures = 0, totalMs;
++	cc_int64 total = 0;
++
++	for (i = 0; i < Array_Elems(ping_entries); i++) {
++		struct PingEntry entry = ping_entries[i];
++		if (!entry.sent || !entry.recv) continue;
++	
++		total += entry.recv - entry.sent;
++		measures++;
++	}
++	if (!measures) return 0;
++
++	totalMs = Stopwatch_ElapsedMS(0, total);
++	/* (recv - send) is average time for packet to be sent to server and then sent back. */
++	/* However for ping, only want average time to send data to server, so half the total. */
++	totalMs /= 2;
++	return totalMs / measures;
++}
++
++static void Ping_Reset(void) {
++	Mem_Set(ping_entries, 0, sizeof(ping_entries));
++	ping_head = 0;
++}
++
++
++/*########################################################################################################################*
++*-------------------------------------------------Singleplayer connection-------------------------------------------------*
++*#########################################################################################################################*/
++static char autoloadBuffer[FILENAME_SIZE];
++cc_string SP_AutoloadMap = String_FromArray(autoloadBuffer);
++
++static void SPConnection_BeginConnect(void) {
++	static const cc_string logName = String_FromConst("Singleplayer");
++	const struct MapGenerator* gen;
++	int seed, horSize, verSize;
++	RNGState rnd;
++
++	Chat_SetLogName(&logName);
++	Game_UseCPEBlocks = Game_Version.HasCPE;
++
++	/* For when user drops a map file onto ClassiCube.exe */
++	if (SP_AutoloadMap.length) {
++		Map_LoadFrom(&SP_AutoloadMap); return;
++	}
++
++#if defined CC_BUILD_NDS || defined CC_BUILD_PS1 || defined CC_BUILD_SATURN || defined CC_BUILD_MACCLASSIC || defined CC_BUILD_TINYMEM
++	horSize = 16;
++	verSize = 16;
++#elif defined CC_BUILD_LOWMEM
++	horSize = 64;
++	verSize = 64;
++#else
++	horSize = Game_ClassicMode ? 256 : 128;
++	verSize = 64;
++#endif
++
++#if defined CC_BUILD_N64 || defined CC_BUILD_NDS || defined CC_BUILD_PS1 || defined CC_BUILD_SATURN || defined CC_BUILD_TINYMEM
++	gen = &FlatgrassGen;
++#else
++	gen = &NotchyGen;
++#endif
++
++	Random_SeedFromCurrentTime(&rnd);
++	seed = Random_Next(&rnd, Int32_MaxValue);
++
++	Gen_Start(gen, seed, horSize, verSize, horSize);
++}
++
++static char sp_lastCol;
++static void SPConnection_AddPart(const cc_string* text) {
++	cc_string tmp; char tmpBuffer[STRING_SIZE * 2];
++	char col;
++	int i;
++	String_InitArray(tmp, tmpBuffer);
++
++	/* Prepend color codes for subsequent lines of multi-line chat */
++	if (!Drawer2D_IsWhiteColor(sp_lastCol)) {
++		String_Append(&tmp, '&');
++		String_Append(&tmp, sp_lastCol);
++	}
++	String_AppendString(&tmp, text);
++	
++	/* Replace all % with & */
++	for (i = 0; i < tmp.length; i++) {
++		if (tmp.buffer[i] == '%') tmp.buffer[i] = '&';
++	}
++	String_UNSAFE_TrimEnd(&tmp);
++
++	col = Drawer2D_LastColor(&tmp, tmp.length);
++	if (col) sp_lastCol = col;
++	Chat_Add(&tmp);
++}
++
++static void SPConnection_SendChat(const cc_string* text) {
++	cc_string left, part;
++	if (!text->length) return;
++
++	sp_lastCol = '\0';
++	left = *text;
++
++	while (left.length > STRING_SIZE) {
++		part = String_UNSAFE_Substring(&left, 0, STRING_SIZE);
++		SPConnection_AddPart(&part);
++		left = String_UNSAFE_SubstringAt(&left, STRING_SIZE);
++	}
++	SPConnection_AddPart(&left);
++}
++
++static void SPConnection_SendBlock(int x, int y, int z, BlockID old, BlockID now) {
++	Physics_OnBlockChanged(x, y, z, old, now);
++}
++
++static void SPConnection_SendData(const cc_uint8* data, cc_uint32 len) { }
++
++static cc_bool SPConnection_Tick(struct ScheduledTask2* task) {
++	if (Server.Disconnected) return true;
++	/* 60 -> 20 ticks a second */
++	if ((ticks++ % 3) != 0)  return true;
++#ifdef CC_NUG_RASTER
++	/* (at most a tick a frame: at under a frame a second the catching up --
++	 * 20 ticks a second, each 768 random blocks and the water's -- was a
++	 * tenth of the time; the world's grass and water just slower) */
++	{
++		extern int nug_frames;
++		static int last = -1;
++
++		if (nug_frames == last) {
++			TexturePack_CheckPending();
++			return true;
++		}
++		last = nug_frames;
++	}
++#endif
++	
++	Physics_Tick();
++	TexturePack_CheckPending();
++	return true;
++}
++
++static void SPConnection_Init(void) {
++	Server_ResetState();
++	Physics_Init();
++
++	Server.BeginConnect = SPConnection_BeginConnect;
++	Server.Tick         = SPConnection_Tick;
++	Server.SendBlock    = SPConnection_SendBlock;
++	Server.SendChat     = SPConnection_SendChat;
++	Server.SendData     = SPConnection_SendData;
++	
++	Server.SupportsFullCP437       = !Game_ClassicMode;
++	Server.SupportsPartialMessages = true;
++	Server.IsSinglePlayer          = true;
++}
++
++
++/*########################################################################################################################*
++*--------------------------------------------------Multiplayer connection-------------------------------------------------*
++*#########################################################################################################################*/
++static cc_socket net_socket = -1;
++static cc_result net_writeFailure;
++static void OnClose(void);
++
++#ifdef CC_BUILD_NETWORKING
++static cc_uint8  net_readBuffer[4096 * 5];
++static cc_uint8* net_readCurrent;
++static cc_uint8 lastOpcode;
++static float timeSinceLast;
++
++static cc_bool net_connecting;
++#define NET_TIMEOUT_SECS 15
++
++static void MPConnection_FinishConnect(void) {
++	net_connecting = false;
++	timeSinceLast  = 0.0f;
++
++	Event_RaiseVoid(&NetEvents.Connected);
++	Event_RaiseFloat(&WorldEvents.Loading, 0.0f);
++
++	net_readCurrent = net_readBuffer;
++}
++
++static void MPConnection_Fail(const cc_string* reason) {
++	cc_string msg; char msgBuffer[STRING_SIZE * 2];
++	String_InitArray(msg, msgBuffer);
++	net_connecting = false;
++
++	String_Format2(&msg, "Failed to connect to %s:%i", &Server.Address, &Server.Port);
++	Game_Disconnect(&msg, reason);
++	OnClose();
++}
++
++static void MPConnection_FailConnect(cc_result result) {
++	static const cc_string reason = String_FromConst("You failed to connect to the server. It's probably down!");
++	cc_string msg; char msgBuffer[STRING_SIZE * 2];
++	String_InitArray(msg, msgBuffer);
++
++	if (result) {
++		String_Format3(&msg, "Error connecting to %s:%i: %e" _NL, &Server.Address, &Server.Port, &result);
++		Logger_Log(&msg);
++	}
++	MPConnection_Fail(&reason);
++}
++
++static void MPConnection_TickConnect(void) {
++	cc_bool writable;
++	cc_result res = Socket_Poll(net_socket, 0, SOCKET_POLL_WRITE, &writable);
++
++	if (res) {
++		MPConnection_FailConnect(res);
++	} else if (writable) {
++		struct LoginPacket pkt;
++		cc_uint32 wrote = 0;
++		cc_uint8* buf = (cc_uint8*)&pkt;
++
++		Classic_BuildLogin(&pkt);
++		res = Socket_Write(net_socket, buf, sizeof(pkt), &wrote);
++
++		if (res) {
++			MPConnection_FailConnect(res);
++		} else {
++			MPConnection_FinishConnect();
++
++			if (wrote < sizeof(pkt)) { Server.SendData(buf + wrote, sizeof(pkt) - wrote); }
++		}
++	} else if (timeSinceLast > NET_TIMEOUT_SECS) {
++		MPConnection_FailConnect(0);
++	} else {
++		float left = NET_TIMEOUT_SECS - timeSinceLast;
++		Event_RaiseFloat(&WorldEvents.Loading, left / NET_TIMEOUT_SECS);
++	}
++}
++
++static void MPConnection_BeginConnect(void) {
++	static const cc_string invalid_reason = String_FromConst("Invalid IP address");
++	cc_string title; char titleBuffer[STRING_SIZE];
++	cc_sockaddr addrs[SOCKET_MAX_ADDRS];
++	int numValidAddrs;
++	cc_result res;
++	String_InitArray(title, titleBuffer);
++
++	/* Default block permissions (in case server supports SetBlockPermissions but doesn't send) */
++	Blocks.CanPlace[BLOCK_AIR] = false;
++	Blocks.CanPlace[BLOCK_LAVA] = false;        Blocks.CanDelete[BLOCK_LAVA] = false;
++	Blocks.CanPlace[BLOCK_WATER] = false;       Blocks.CanDelete[BLOCK_WATER] = false;
++	Blocks.CanPlace[BLOCK_STILL_LAVA] = false;  Blocks.CanDelete[BLOCK_STILL_LAVA] = false;
++	Blocks.CanPlace[BLOCK_STILL_WATER] = false; Blocks.CanDelete[BLOCK_STILL_WATER] = false;
++	Blocks.CanPlace[BLOCK_BEDROCK] = false;     Blocks.CanDelete[BLOCK_BEDROCK] = false;
++	
++	res = Socket_ParseAddress(&Server.Address, Server.Port, addrs, &numValidAddrs);
++	if (res == ERR_INVALID_ARGUMENT) {
++		MPConnection_Fail(&invalid_reason); return;
++	} else if (res) {
++		MPConnection_FailConnect(res); return;
++	}
++
++	res = Socket_Create(&net_socket, &addrs[0]);
++	if (res) { MPConnection_FailConnect(res); return; }
++
++	Socket_SetNonBlocking(net_socket, true);
++	res = Socket_Connect(net_socket, addrs[0].data, addrs[0].size);
++
++	if (res && res != ReturnCode_SocketInProgess && res != ReturnCode_SocketWouldBlock) {
++		MPConnection_FailConnect(res);
++	} else {
++		Server.Disconnected = false;
++		net_connecting      = true;
++		timeSinceLast       = 0.0f;
++
++		String_Format2(&title, "Connecting to %s:%i..", &Server.Address, &Server.Port);
++		LoadingScreen_Show(&title, &String_Empty);
++	}
++}
++
++static void MPConnection_SendBlock(int x, int y, int z, BlockID old, BlockID now) {
++	if (now == BLOCK_AIR) {
++		now = Inventory_SelectedBlock;
++		Classic_SendSetBlock(x, y, z, false, now);
++	} else {
++		Classic_SendSetBlock(x, y, z, true, now);
++	}
++}
++
++static void MPConnection_SendChat(const cc_string* text) {
++	#define CHAT_MAX_PKTS 2
++	struct ChatPacket pkts[CHAT_MAX_PKTS];
++	cc_bool partial;
++	cc_string left;
++	int pktCount, partLen;
++
++	if (!text->length || net_connecting) return;
++	left = *text;
++	pktCount = 0;
++
++	/* Try to fit multilined chat messages into one TCP packet */
++	while (left.length) {
++		partial = left.length > STRING_SIZE;
++		Classic_BuildChat(&left, partial, &pkts[pktCount++]);
++
++		partLen = min(left.length, STRING_SIZE);
++		left    = String_UNSAFE_SubstringAt(&left, partLen);
++
++		if (pktCount == CHAT_MAX_PKTS) continue;
++		Server.SendData((cc_uint8*)pkts, pktCount * sizeof(pkts[0]));
++		pktCount = 0;
++	}
++
++	if (!pktCount) return;
++	Server.SendData((cc_uint8*)pkts, pktCount * sizeof(pkts[0]));
++}
++
++static void MPConnection_Disconnect(void) {
++	static const cc_string title  = String_FromConst("Disconnected!");
++	static const cc_string reason = String_FromConst("You've lost connection to the server");
++	Game_Disconnect(&title, &reason);
++}
++
++static void DisconnectReadFailed(cc_result res) {
++	cc_string msg; char msgBuffer[STRING_SIZE * 2];
++	String_InitArray(msg, msgBuffer);
++	String_Format3(&msg, "Error reading from %s:%i: %e" _NL, &Server.Address, &Server.Port, &res);
++
++	Logger_Log(&msg);
++	MPConnection_Disconnect();
++}
++
++static void DisconnectInvalidOpcode(cc_uint8 opcode) {
++	static const cc_string title = String_FromConst("Disconnected");
++	cc_string tmp; char tmpBuffer[STRING_SIZE];
++	String_InitArray(tmp, tmpBuffer);
++
++	String_Format2(&tmp, "Server sent invalid packet %b! (prev %b)", &opcode, &lastOpcode);
++	Game_Disconnect(&title, &tmp); return;
++}
++
++static cc_bool MPConnection_Tick(struct ScheduledTask2* task) {
++	Net_Handler handler;
++	cc_uint8* readEnd;
++	cc_uint8* readCur;
++	cc_uint32 read;
++	int i, remaining;
++	cc_result res;
++
++	timeSinceLast += task->interval;
++	if (Server.Disconnected) return true;
++	if (net_connecting) { MPConnection_TickConnect(); return true; }
++
++	/* NOTE: using a read call that is a multiple of 4096 (appears to?) improve read performance */	
++	res = Socket_Read(net_socket, net_readCurrent, 4096 * 4, &read);
++	
++	if (res) {
++		/* 'no data available for non-blocking read' is an expected error */
++		if (res == ReturnCode_SocketInProgess)  res = 0;
++		if (res == ReturnCode_SocketWouldBlock) res = 0;
++
++		if (res) { DisconnectReadFailed(res); return true; }
++	} else if (read == 0) {
++		/* recv only returns 0 read when socket is closed.. probably? */
++		/* Over 30 seconds since last packet, connection probably dropped */
++		/* TODO: Should this be checked unconditonally instead of just when read = 0 ? */
++		if (timeSinceLast >= 30.0f) { MPConnection_Disconnect(); return true; }
++	} else {
++		readCur       = net_readBuffer;
++		readEnd       = net_readCurrent + read;
++		timeSinceLast = 0.0f;
++
++		while (readCur < readEnd) {
++			cc_uint8 opcode = readCur[0];
++
++			/* Workaround for older D3 servers which wrote one byte too many for HackControl packets */
++			if (cpe_needD3Fix && lastOpcode == OPCODE_HACK_CONTROL && (opcode == 0x00 || opcode == 0xFF)) {
++				Platform_LogConst("Skipping invalid HackControl byte from D3 server");
++				readCur++;
++				LocalPlayer_ResetJumpVelocity(Entities.CurPlayer);
++				continue;
++			}
++
++			if (readCur + Protocol.Sizes[opcode] > readEnd) break;
++			handler = Protocol.Handlers[opcode];
++			if (!handler) { DisconnectInvalidOpcode(opcode); return true; }
++
++			lastOpcode = opcode;
++			handler(readCur + 1); /* skip opcode */
++			readCur += Protocol.Sizes[opcode];
++		}
++
++		/* Protocol packets might be split up across TCP packets */
++		/* If so, copy last few unprocessed bytes back to beginning of buffer */
++		/* These bytes are then later combined with subsequently read TCP packet data */
++		remaining = (int)(readEnd - readCur);
++		for (i = 0; i < remaining; i++) 
++		{
++			net_readBuffer[i] = readCur[i];
++		}
++		net_readCurrent = net_readBuffer + remaining;
++	}
++
++	if (net_writeFailure) {
++		Platform_Log1("Error from send: %e", &net_writeFailure);
++		MPConnection_Disconnect(); return true;
++	}
++
++	/* Network is ticked 60 times a second. We only send position updates 20 times a second */
++	if ((ticks++ % 3) != 0) return true;
++
++	TexturePack_CheckPending();
++	Protocol_Tick();
++	return true;
++}
++
++static void MPConnection_SendData(const cc_uint8* data, cc_uint32 len) {
++	cc_uint32 wrote;
++	cc_result res;
++	int tries = 0;
++	if (Server.Disconnected) return;
++
++	while (len) {
++		res = Socket_Write(net_socket, data, len, &wrote);
++		/* If sending would block (send buffer full), retry for a bit up to 10 seconds */
++		/* TODO: Avoid doing this and manually buffer data when this happens */
++		if (res && tries < 1000 && (res == ReturnCode_SocketInProgess || res == ReturnCode_SocketWouldBlock)) {
++			Thread_Sleep(10);
++			tries++;
++			continue;
++		}
++
++		/* NOTE: Not immediately disconnecting here, as otherwise we sometimes miss out on kick messages */
++		if (res)    { net_writeFailure = res;                  return; }
++		if (!wrote) { net_writeFailure = ERR_INVALID_ARGUMENT; return; }
++
++		data += wrote; len -= wrote;
++	}
++}
++
++static void MPConnection_Init(void) {
++	Server_ResetState();
++	Server.IsSinglePlayer = false;
++
++	Server.BeginConnect = MPConnection_BeginConnect;
++	Server.Tick         = MPConnection_Tick;
++	Server.SendBlock    = MPConnection_SendBlock;
++	Server.SendChat     = MPConnection_SendChat;
++	Server.SendData     = MPConnection_SendData;
++	net_readCurrent     = net_readBuffer;
++}
++#else
++static void MPConnection_Init(void) { SPConnection_Init(); }
++#endif
++
++
++/*########################################################################################################################*
++*---------------------------------------------------Component interface---------------------------------------------------*
++*#########################################################################################################################*/
++static void OnNewMap(void) {
++	int i;
++	if (Server.IsSinglePlayer) return;
++
++	/* wipe all existing entities */
++	for (i = 0; i < MAX_NET_PLAYERS; i++) 
++	{
++		Entities_Remove(i);
++	}
++}
++
++static void OnInit(void) {
++	String_InitArray(Server.Name,    nameBuffer);
++	String_InitArray(Server.MOTD,    motdBuffer);
++	String_InitArray(Server.AppName, appBuffer);
++
++	if (!Server.Address.length) {
++		SPConnection_Init();
++	} else {
++		MPConnection_Init();
++	}
++
++	Game_Tasks.network.interval = GAME_NET_TICKS;
++	Game_Tasks.network.callback = Server.Tick;
++	ScheduledTask2_Add(&Game_Tasks.network);
++
++	String_AppendConst(&Server.AppName, GAME_APP_NAME " " GAME_APP_VER);
++	String_AppendConst(&Server.AppName, Platform_AppNameSuffix);
++}
++
++static void OnReset(void) {
++	if (Server.IsSinglePlayer) return;
++	net_writeFailure = 0;
++	OnClose();
++}
++
++static void OnFree(void) {
++	Server.Address.length = 0;
++	OnClose();
++}
++
++static void OnClose(void) {
++	if (Server.IsSinglePlayer) {
++		Physics_Free();
++	} else {
++		Ping_Reset();
++		if (Server.Disconnected) return;
++
++		Socket_Close(net_socket);
++		Server.Disconnected = true;
++	}
++}
++
++struct IGameComponent Server_Component = {
++	OnInit,  /* Init  */
++	OnFree,  /* Free  */
++	OnReset, /* Reset */
++	OnNewMap /* OnNewMap */
++};
+diff --git a/src/posix/Plat_Linux.inc b/src/posix/Plat_Linux.inc
+index 92e5e54..6986ec4 100644
+--- a/src/posix/Plat_Linux.inc
++++ b/src/posix/Plat_Linux.inc
+@@ -155,6 +155,15 @@ void CrashHandler_DumpRegisters(void* ctx, cc_string* str) {
+ 	String_Format4(str, "ps =%x pcs=%x sbr=%x usd=%x" _NL, &r->psp_hi, &r->pcsp_hi, &r->sbr, &r->usd_hi);
+ 	/* CR0 contains Instruction Pointer */
+ 	String_Format1(str, "ip =%x"                      _NL, &r->cr0_hi);
++#elif defined __m68k__
++	/* See sysdeps/unix/sysv/linux/m68k/sys/ucontext.h (glibc): d0-d7, a0-a7, pc, sr */
++	mcontext_t* r = &((ucontext_t*)ctx)->uc_mcontext;
++
++	String_Format4(str, "d0 =%x d1 =%x d2 =%x d3 =%x" _NL, &r->gregs[0],  &r->gregs[1],  &r->gregs[2],  &r->gregs[3]);
++	String_Format4(str, "d4 =%x d5 =%x d6 =%x d7 =%x" _NL, &r->gregs[4],  &r->gregs[5],  &r->gregs[6],  &r->gregs[7]);
++	String_Format4(str, "a0 =%x a1 =%x a2 =%x a3 =%x" _NL, &r->gregs[8],  &r->gregs[9],  &r->gregs[10], &r->gregs[11]);
++	String_Format4(str, "a4 =%x a5 =%x fp =%x sp =%x" _NL, &r->gregs[12], &r->gregs[13], &r->gregs[14], &r->gregs[15]);
++	String_Format2(str, "pc =%x sr =%x"               _NL, &r->gregs[16], &r->gregs[17]);
+ #else
+ 	#error "Unknown CPU architecture"
+ #endif

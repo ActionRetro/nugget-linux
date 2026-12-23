@@ -19,9 +19,9 @@ if [ -z "$args" ]; then
 	exit 2
 fi
 if [ -n "$cxx" ]; then
-	g++ -m68030 -Os -DSE30 -fno-exceptions -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lpthread -lm || exit 1
+	g++ -m68020-40 -Os -DSE30 -fno-exceptions -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lpthread -lm || exit 1
 else
-	gcc -m68030 -Os -DSE30 -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lm || exit 1
+	gcc -m68020-40 -Os -DSE30 -I/usr/include/nug -o "$out" $args -L/usr/lib/nug -lnugui -lm || exit 1
 fi
 strip "$out" && printf 'NUGAPP1\n' >> "$out"
 echo "$out: an app (in Nugget HD's Applications, the desktop lists it)"

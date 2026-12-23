@@ -73,7 +73,7 @@ SRC="dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main
   r_things sha1 sounds statdump st_lib st_stuff s_sound tables v_video wi_stuff w_checksum w_file
   w_main w_wad z_zone w_file_stdc i_input i_video doomgeneric"
 O=/tmp/doomobj && rm -rf $O && mkdir -p $O
-F="-O2 -m68030 -fomit-frame-pointer -DSE30 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -DCMAP256
+F="-O2 -m68020-40 -fomit-frame-pointer -DSE30 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -DCMAP256
   -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -I/doom/se30 -I$D -I$N"
 printf '%s\n' $SRC | xargs -P "$(nproc)" -I{} m68k-linux-gnu-gcc $F -w -c $D/{}.c -o $O/{}.o
 m68k-linux-gnu-gcc $F -Wall -c /doom/se30/doomnug.c -o $O/doomnug.o
@@ -83,7 +83,7 @@ m68k-linux-gnu-gcc $F -Wall -c /doom/se30/drawlow.c -o $O/drawlow.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/drawasm.S -o $O/drawasm.o
 m68k-linux-gnu-gcc -m68030 -c /doom/se30/mixasm.S -o $O/mixasm.o
 m68k-linux-gnu-gcc $F -c $N/nugapp.c -o $O/nugapp.o
-m68k-linux-gnu-gcc -m68030 -o "$OUT" $O/*.o -lm
+m68k-linux-gnu-gcc -m68020-40 -o "$OUT" $O/*.o -lm
 [ -d /mac030/out ] && cp "$OUT" /mac030/out/DOOM.elf	# (its symbols: for profiling)
 m68k-linux-gnu-strip "$OUT"
 printf 'NUGAPP1\n' >> "$OUT"	# (the desktop's mark: an app, not a command)

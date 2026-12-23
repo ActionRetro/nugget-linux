@@ -1,0 +1,8 @@
+#!/bin/sh
+# (the first test's init: mounts, a banner, a shell on the console)
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+echo
+echo "Nugget Linux PowerPC: $(uname -m), $(grep -m1 '^cpu' /proc/cpuinfo)"
+exec setsid cttyhack sh

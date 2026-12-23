@@ -12,7 +12,7 @@ mkdir -p build
 docker run --rm -v "$PWD/..":/p -v "$PWD/../src":/src:ro macplus-build bash -c '
 set -e
 V=/p/vlua; O=$V/build; S=$V/src/lua-5.4.9/src; U=/p/userland; N=$U/nugapp; G=$U/nugui
-F="-m68030 -Os -DSE30"
+F="-m68020-40 -Os -DSE30"
 if [ ! -f $O/liblua.a ]; then
   mkdir -p $O/lua
   for f in $S/*.c; do
@@ -28,7 +28,7 @@ m68k-linux-gnu-gcc $F -I$R/include -c $M/net.c -o $O/net.o
 $CXX -c $G/nugui.cxx -o $O/nugui.o
 $CXX -c $G/nugui_text.cxx -o $O/nugui_text.o
 m68k-linux-gnu-gcc $F -I$N -c $N/nugapp.c -o $O/nugapp.o
-m68k-linux-gnu-g++ -m68030 -o $O/vlua.elf $O/vlua.o $O/project.o $O/widgets.o $O/run.o $O/web.o $O/net.o \
+m68k-linux-gnu-g++ -m68020-40 -o $O/vlua.elf $O/vlua.o $O/project.o $O/widgets.o $O/run.o $O/web.o $O/net.o \
   $O/nugui.o $O/nugui_text.o $O/nugapp.o $O/liblua.a -L$R/lib -lmbedtls -lmbedx509 -lmbedcrypto \
   -lpthread -lm -static-libstdc++ -static-libgcc
 cp $O/vlua.elf $O/VisualLua

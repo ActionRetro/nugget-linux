@@ -221,6 +221,14 @@ typedef u8 pix;
 #define C_PURPLE 102		/* (0x66, 0x33, 0xCC) */
 #define C_ACCENT 200		/* (the menu's triangle: red, 0xFF, 0, 0 -- the cube's) */
 #define C_XOR	0xFF
+/* the beveled grays (the frames, the bar, the menus, the buttons: raised
+ * faces lit from the top left) and the highlight's blue */
+#define C_FACE	238		/* (0xDD) */
+#define C_LITE	239		/* (0xEE: a face not in front) */
+#define C_MID	237		/* (0xBB: a face pressed in) */
+#define C_SHAD	236		/* (0x88: the shadow side; grayed text) */
+#define C_DARK	8		/* (0x55: the lines between) */
+#define C_HILITE 72		/* (0x33, 0x66, 0xCC: a menu's chosen item) */
 #elif defined(NATIVE)
 typedef u16 pix;
 #define C_WHITE	0xFFFF
@@ -281,7 +289,12 @@ static inline void b_fill(pixb *p, u8 m, pix c)	/* (a color, under m) */
 			p->p[i] = c;
 }
 
+#ifdef COLOR8
+static pix ink = C_BLACK;		/* (what "black" text and bits are drawn in) */
+static inline void b_or(pixb *p, u8 v) { b_fill(p, v, ink); }
+#else
 static inline void b_or(pixb *p, u8 v) { b_fill(p, v, C_BLACK); }
+#endif
 static inline void b_clr(pixb *p, u8 v) { b_fill(p, v, C_WHITE); }
 
 static inline void b_xor(pixb *p, u8 m)
@@ -622,8 +635,10 @@ struct rect {
 
 static struct rect clip;		/* (the screen's at the start: main) */
 
-enum { WHITE, BLACK, GRAY, INVERT, DIM, DESK, PAT };	/* DIM: half the pixels white;
-						 * DESK the desktop's pattern; PAT fill_pat's */
+enum { WHITE, BLACK, GRAY, INVERT, DIM, DESK, PAT, FACE, HILITE };	/* DIM: half the pixels white;
+						 * DESK the desktop's pattern; PAT fill_pat's;
+						 * FACE a raised gray (white but in color),
+						 * HILITE the chosen's (black but in color) */
 
 static int max(int a, int b) { return a > b ? a : b; }
 static int min(int a, int b) { return a < b ? a : b; }
@@ -881,6 +896,17 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 
 	if (r_empty(r))
 		return;
+#ifdef COLOR8
+	if (pat == FACE || pat == HILITE) {
+		nfill(r, BLACK, pat == FACE ? C_FACE : C_HILITE);
+		return;
+	}
+#else
+	if (pat == FACE)
+		pat = WHITE;
+	else if (pat == HILITE)
+		pat = BLACK;
+#endif
 #ifdef NATIVE
 	nfill(r, pat, 0);
 	return;
@@ -973,6 +999,85 @@ static void rect(int x, int y, int w, int h, int pat)
 	fill(x, y + 1, x + 1, y + h - 1, pat);
 	fill(x + w - 1, y + 1, x + w, y + h - 1, pat);
 }
+
+#ifdef COLOR8
+static void rect_c(int x, int y, int w, int h, pix c)
+{
+	fill_c(x, y, x + w, y + 1, c);
+	fill_c(x, y + h - 1, x + w, y + h, c);
+	fill_c(x, y + 1, x + 1, y + h - 1, c);
+	fill_c(x + w - 1, y + 1, x + w, y + h - 1, c);
+}
+
+/* x0, y0 to x1, y1's edge lit: white at the top and left, the shadow at
+ * the bottom and right (in: the other way, pressed) */
+static void bevel(int x0, int y0, int x1, int y1, int in)
+{
+	pix a = in ? C_SHAD : C_WHITE, b = in ? C_WHITE : C_SHAD;
+
+	fill_c(x0, y0, x1 - 1, y0 + 1, a);
+	fill_c(x0, y0 + 1, x0 + 1, y1 - 1, a);
+	fill_c(x0 + 1, y1 - 1, x1, y1, b);
+	fill_c(x1 - 1, y0 + 1, x1, y1 - 1, b);
+}
+
+/* text in a color of its own */
+static void text(int x, int y, const char *s, int color);
+static void text_ink(int x, int y, const char *s, pix c)
+{
+	ink = c;
+	text(x, y, s, BLACK);
+	ink = C_BLACK;
+}
+#endif
+
+#ifdef COLOR8
+/*
+ * A scroll bar in color, sbw wide and h high at x, y (its line at the
+ * left x): raised arrow boxes, the track sunk (pale when there's nothing
+ * to scroll), the thumb a raised face with a grip, at ty (-1: none). Each
+ * pixel drawn once, as the 1-bit bar's (drawn twice, it flashed).
+ */
+static void vbar8(int x, int y, int h, int sbw, int ty)
+{
+	int i, b = y + h - sbw;
+
+	fill_c(x, y, x + 1, y + h, C_DARK);
+	fill_c(x + 1, y, x + sbw, y + sbw - 1, C_FACE);
+	bevel(x + 1, y, x + sbw, y + sbw - 1, 0);
+	fill_c(x + 1, b + 1, x + sbw, y + h, C_FACE);
+	bevel(x + 1, b + 1, x + sbw, y + h, 0);
+	fill_c(x + 1, y + sbw - 1, x + sbw, y + sbw, C_DARK);
+	fill_c(x + 1, b, x + sbw, b + 1, C_DARK);
+	for (i = 0; i < 4; i++) {		/* the arrows */
+		fill_c(x + 8 - i, y + 5 + i, x + 9 + i, y + 6 + i, C_BLACK);
+		fill_c(x + 8 - i, y + h - 6 - i, x + 9 + i, y + h - 5 - i, C_BLACK);
+	}
+	if (ty < 0) {
+		fill_c(x + 1, y + sbw, x + sbw, b, C_LITE);
+		return;
+	}
+	/* the track, its shadow at the top and the left (in), above the thumb, below */
+	if (ty > y + sbw) {
+		fill_c(x + 1, y + sbw, x + 2, ty, C_SHAD);
+		fill_c(x + 2, y + sbw, x + sbw, y + sbw + 1, C_SHAD);
+		fill_c(x + 2, y + sbw + 1, x + sbw, ty, C_MID);
+	}
+	fill_c(x + 1, ty + sbw, x + 2, b, C_SHAD);
+	fill_c(x + 2, ty + sbw, x + sbw, b, C_MID);
+	/* the thumb */
+	fill_c(x + 1, ty, x + sbw, ty + 1, C_DARK);
+	fill_c(x + 1, ty + sbw - 1, x + sbw, ty + sbw, C_DARK);
+	fill_c(x + 2, ty + 2, x + sbw - 1, ty + sbw - 2, C_FACE);
+	bevel(x + 1, ty + 1, x + sbw, ty + sbw - 1, 0);
+	for (i = -2; i <= 2; i += 2) {		/* its grip */
+		int gy = ty + sbw / 2 + i - 1;
+
+		fill_c(x + 5, gy, x + sbw - 5, gy + 1, C_SHAD);
+		fill_c(x + 6, gy + 1, x + sbw - 4, gy + 2, C_WHITE);
+	}
+}
+#endif
 
 /* the n first bits of v at x, y: how they're put */
 enum { P_COPY, P_SET, P_CLR, P_XOR };
@@ -1344,6 +1449,42 @@ static int text_w(const char *s, int n)
 
 static int str_w(const char *s) { return text_w(s, strlen(s)); }
 
+#ifdef COLOR8
+/* a rounded rectangle's outline in c (its corners a pixel in) */
+static void rrect_c(int x, int y, int w, int h, pix c)
+{
+	fill_c(x + 2, y, x + w - 2, y + 1, c);
+	fill_c(x + 2, y + h - 1, x + w - 2, y + h, c);
+	fill_c(x, y + 2, x + 1, y + h - 2, c);
+	fill_c(x + w - 1, y + 2, x + w, y + h - 2, c);
+	fill_c(x + 1, y + 1, x + 2, y + 2, c);
+	fill_c(x + w - 2, y + 1, x + w - 1, y + 2, c);
+	fill_c(x + 1, y + h - 2, x + 2, y + h - 1, c);
+	fill_c(x + w - 2, y + h - 2, x + w - 1, y + h - 1, c);
+}
+
+/* a push button in color: rounded, a raised face (down: pressed in, its
+ * words white), the default ringed; grayed (en 0): its words gray */
+static void button8(int x, int y, int w, int h, const char *t, int def, int down, int en)
+{
+	pix f = down ? C_SHAD : C_FACE, lt = down ? C_DARK : C_WHITE, sh = down ? C_MID : C_SHAD;
+
+	fill_c(x + 2, y + 2, x + w - 2, y + h - 2, f);
+	fill_c(x + 2, y + 1, x + w - 2, y + 2, lt);
+	fill_c(x + 1, y + 2, x + 2, y + h - 2, lt);
+	fill_c(x + 2, y + h - 2, x + w - 2, y + h - 1, sh);
+	fill_c(x + w - 2, y + 2, x + w - 1, y + h - 2, sh);
+	rrect_c(x, y, w, h, en ? C_BLACK : C_SHAD);
+	if (def) {
+		rrect_c(x - 3, y - 3, w + 6, h + 6, C_SHAD);
+		rrect_c(x - 4, y - 4, w + 8, h + 8, C_DARK);
+	}
+	text_ink(x + (w - str_w(t)) / 2, y + (h - font_h) / 2, t,
+		 !en ? C_SHAD : down ? C_WHITE : C_BLACK);
+}
+#endif
+
+
 /* n characters of s at x, its top at y, in BLACK or WHITE (only the
  * glyphs' own pixels: the ground's what's there) */
 static void text_n(int x, int y, const char *s, int n, int color)
@@ -1456,6 +1597,55 @@ static void text(int x, int y, const char *s, int color)
 /* (a terminal's cells: bit 7 bold -- drawn twice, a pixel apart. frow and
  * glyph look at it only while this is set: elsewhere such a byte's no
  * glyph, a blank) */
+/* a cell's look, past its character (rev[][]): reverse (bit 0) -- on the
+ * color desktop also its colors, the palette's (nugpal8.h): the text's in
+ * bits 8-15 (bit 16: one set), the background's in 17-24 (bit 25) */
+#ifdef COLOR8
+typedef u32 tattr;
+#define TA_FG(c)	(0x10000u | (u32)(c) << 8)
+#define TA_BG(c)	(0x2000000u | (u32)(c) << 17)
+#define TA_FGM		0x1FF00u
+#define TA_BGM		0x3FE0000u
+#define NPAR		16
+#else
+typedef u8 tattr;
+#define NPAR		4
+#endif
+
+#ifdef COLOR8
+#include "nugpal8.h"
+/*
+ * NugTerm in color (the color desktop's): ANSI's 16 colors and xterm's 256
+ * as the palette's (its first 16 the console's, VGA's order: ANSI's 1, red,
+ * is its 4), and the shades a translucent terminal's background is made
+ * of -- the desktop's picture darkened under white on black, lightened
+ * under black on white: each color's nearest, worked out once.
+ */
+static u8 ansi_tab[256], shade_dk[256], shade_lt[256];
+#define ansi8(n)	ansi_tab[(n) & 255]
+
+static void term_colors_init(void)
+{
+	static const u8 vga[8] = { 0, 4, 2, 6, 1, 5, 3, 7 }, lv[6] = { 0, 95, 135, 175, 215, 255 };
+	int i;
+
+	for (i = 0; i < 16; i++)
+		ansi_tab[i] = vga[i & 7] | (i & 8);
+	for (i = 16; i < 232; i++)
+		ansi_tab[i] = pal8_near(lv[(i - 16) / 36], lv[(i - 16) / 6 % 6], lv[(i - 16) % 6]);
+	for (i = 232; i < 256; i++)
+		ansi_tab[i] = pal8_near(8 + 10 * (i - 232), 8 + 10 * (i - 232), 8 + 10 * (i - 232));
+	for (i = 0; i < 256; i++) {
+		int r, g, b;
+
+		pal8(i, &r, &g, &b);
+		shade_dk[i] = pal8_near(r * 3 / 10, g * 3 / 10, b * 3 / 10);
+		shade_lt[i] = pal8_near(178 + r * 3 / 10, 178 + g * 3 / 10, 178 + b * 3 / 10);
+	}
+}
+
+static const tattr *frow_ta;	/* (the cells' colors, frow's: term_row's) */
+#endif
 static u8 frow_bold;
 
 static void glyph(int x, int y, u8 c, int inv)
@@ -1529,12 +1719,36 @@ static u8 bits_in(int bx, int x0, int x1)
 }
 
 /* (x0, y0 to x1, y1 in the clip: the background alone) */
+#ifdef COLOR8
+/* (in color: the desktop's pixel at x, y -- its picture, or its pattern's) */
+static u8 glass_back8(int x, int y)
+{
+	if (DESK8)
+		return desk_pic8[(long)y * SW + x];
+	if (desk_is_gray())
+		return C_GRAY;
+	return desk_pat[y & 7] & (0x80 >> (x & 7)) ? C_BLACK : C_WHITE;
+}
+#endif
+
 static void glass_fill(int x0, int y0, int x1, int y1, int dark)
 {
 	int y, bx;
 
 	x0 = max(x0, max(clip.x0, 0)), x1 = min(x1, min(clip.x1, surf_w));
 	y0 = max(y0, clip.y0), y1 = min(y1, clip.y1);
+#ifdef COLOR8	/* (the desktop darkened, or lightened, under it: a tint, not dots) */
+	for (y = y0; y < y1 && x0 < x1; y++) {
+		u8 *d = fb[y * stride].p;
+		const u8 *sh = dark ? shade_dk : shade_lt;
+		int x;
+
+		for (x = x0; x < x1; x++)
+			d[x] = sh[glass_back8(x, y)];
+	}
+	(void)bx;
+	return;
+#endif
 	for (y = y0; y < y1 && x0 < x1; y++)
 		for (bx = x0 >> 3; bx <= (x1 - 1) >> 3; bx++) {
 			u8 m = bits_in(bx, x0, x1);
@@ -1581,6 +1795,51 @@ static int glass_tables(void)
 /* (n cells at x, y over the background: each scanline's letters and their
  * lines gathered a byte at a time -- four cells three bytes, as frow's --
  * then put over the background, the desktop's bytes read along the row) */
+#ifdef COLOR8
+/* (in color: each pixel the cell's letter's color, the line round it the
+ * shade's own -- black round white text -- or the desktop's tinted, or
+ * the cell's background color, solid, if it has one) */
+static void glass_row8(int x, int y, const char *t, int n, int dark)
+{
+	int r, r0 = max(0, clip.y0 - y), r1 = min(FH, clip.y1 - y), k;
+	int x0 = max(x, max(clip.x0, 0)), x1 = min(x + n * FW, min(clip.x1, surf_w));
+	const u8 *sh = dark ? shade_dk : shade_lt;
+	u8 dfg = dark ? C_WHITE : C_BLACK, line = dark ? C_BLACK : C_WHITE;
+
+	if (x0 >= x1 || n > TCOLS_MAX || !glass_tables())
+		return;
+	for (k = 0; k < n; k++) {
+		u8 c = t[k];
+		int b = frow_bold && (c & 0x80), gi, cx = x + k * FW, px;
+		tattr a = frow_ta ? frow_ta[k] : 0;
+		u8 fg = a & 0x10000u ? (u8)(a >> 8) : dfg, bg = (u8)(a >> 17);
+		int hasbg = (a & 0x2000000u) != 0;
+		const u8 *g, *h;
+
+		if (cx + FW <= x0 || cx >= x1)
+			continue;
+		if (frow_bold)
+			c &= 0x7f;
+		gi = FH * cell_glyph(c);
+		g = b ? glass_tab + gi : font6x13 + gi;
+		h = glass_tab + (b ? 2 : 1) * 95 * FH + gi;
+		for (r = r0; r < r1; r++) {
+			int yy = y + r;
+			u8 *d = fb[yy * stride].p;
+
+			for (px = 0; px < FW; px++) {
+				int X = cx + px;
+				u8 m = 0x80 >> px;
+
+				if (X < x0 || X >= x1)
+					continue;
+				d[X] = g[r] & m ? fg : hasbg ? bg : h[r] & m ? line : sh[glass_back8(X, yy)];
+			}
+		}
+	}
+}
+#endif
+
 static void glass_row(int x, int y, const char *t, int n, int dark)
 {
 	u8 gb[(TCOLS_MAX * FW) / 8 + 4], hb[(TCOLS_MAX * FW) / 8 + 4];
@@ -1661,7 +1920,11 @@ static void frow(int x, int y, const char *t, int n, int inv)
 	if (n <= 0)
 		return;
 	if (frow_glass) {
+#ifdef COLOR8
+		glass_row8(x, y, t, n, frow_glass == 1);
+#else
 		glass_row(x, y, t, n, frow_glass == 1);
+#endif
 		return;
 	}
 	/*
@@ -2658,9 +2921,95 @@ static void lisa_bars(int edge, int dir, int y)
 	}
 }
 
+#ifdef COLOR8
+/*
+ * The color desktop's frame: beveled gray. The caption a raised face, its
+ * front window's pinstriped (a lit line and a shadow's, by twos) round the
+ * title and the close box; a window behind flat and paler, its title
+ * gray, no close box. All in the 1-bit frame's places: the same sizes.
+ */
+static struct win *closing;		/* (its close box held: the clicks') */
+
+/* the close box, 11 by 11 at bx, by: a raised square (held: pressed in) */
+static void close_box8(int bx, int by, int held)
+{
+	rect_c(bx, by, 11, 11, C_DARK);
+	fill_c(bx + 1, by + 1, bx + 10, by + 10, held ? C_MID : C_FACE);
+	bevel(bx + 1, by + 1, bx + 10, by + 10, held);
+}
+
+/* a caption's lines from x0 to x1 (the front window's) */
+static void stripes8(int x0, int x1, int y)
+{
+	int yy;
+
+	if (x1 <= x0)
+		return;
+	for (yy = y + 4; yy + 1 < y + CYCAPTION - 3; yy += 2) {
+		fill_c(x0, yy, x1, yy + 1, C_WHITE);
+		fill_c(x0 + 1, yy + 1, x1 + 1, yy + 2, C_SHAD);
+	}
+}
+
+static void draw_frame8(struct win *w)
+{
+	struct rect o = w_outer(w);
+	int x = w->x, y = o.y0 + 1, cw = w->w, active = w == front(), has = w->title[0] != 0;
+	int bx = o.x0 + 8, by = y + 4, left = x + 21, right = x + cw - 4, tw = 0, tx = 0;
+
+	rect_c(o.x0, o.y0, o.x1 - o.x0, o.y1 - o.y0, active ? C_BLACK : C_SHAD);
+	fill_c(x, y, x + cw, y + CYCAPTION, active ? C_FACE : C_LITE);
+	if (has) {
+		tw = str_w(w->title);
+		tx = x + (cw - tw) / 2;
+		if (tx - 6 < left)
+			tx = left + 6;
+		if (tx + tw + 6 > right)
+			tx = max(left + 6, right - 6 - tw);
+	}
+	if (active) {
+		bevel(x, y, x + cw, y + CYCAPTION, 0);
+		stripes8(x + 3, bx - 3, y);
+		if (has) {
+			stripes8(left - 1, tx - 6, y);
+			stripes8(tx + tw + 6, x + cw - 4, y);
+		} else
+			stripes8(left - 1, x + cw - 4, y);
+		close_box8(bx, by, closing == w);
+	}
+	if (has)
+		text_ink(tx, y + CYTEXTBASE - font_asc, w->title, active ? C_BLACK : C_SHAD);
+	fill_c(x, y + CYCAPTION, x + cw, y + CYCAPTION + 1, active ? C_DARK : C_SHAD);
+	if (w->flags & WF_GROW) {
+		/* the grow strip: a raised face, the grow box's ridges at its right */
+		int sy = w->y + w->h + 1, gx = x + cw - CXGROW, d, i;
+
+		fill_c(x, sy - 1, x + cw, sy, active ? C_DARK : C_SHAD);
+		fill_c(x, sy, x + cw, sy + CYGROW, active ? C_FACE : C_LITE);
+		if (active) {
+			int rx = x + cw - 3, ry = sy + CYGROW - 3;
+
+			bevel(x, sy, x + cw, sy + CYGROW, 0);
+			fill_c(gx, sy + 1, gx + 1, sy + CYGROW - 1, C_SHAD);
+			fill_c(gx + 1, sy + 1, gx + 2, sy + CYGROW - 1, C_WHITE);
+			for (d = 2; d <= 8; d += 3)
+				for (i = 0; i <= d; i++) {
+					fill_c(rx - d + i, ry - i, rx - d + i + 1, ry - i + 1, C_SHAD);
+					fill_c(rx - d + i - 1, ry - i, rx - d + i, ry - i + 1, C_WHITE);
+				}
+		}
+	}
+}
+#endif
+
 /* the frame: as nanowm's (nxpaintnc.c, SCHEME_MAC) */
 static void draw_frame(struct win *w)
 {
+#ifdef COLOR8
+	draw_frame8(w);
+	return;
+#endif
+	{
 	struct rect o = w_outer(w);
 	int x = w->x, y = o.y0 + 1, cw = w->w, active = w == front();
 	int left = x + 13 + 8, right = x + cw - 4;
@@ -2706,6 +3055,7 @@ static void draw_frame(struct win *w)
 		fill(gx, sy, gx + 1, sy + CYGROW, BLACK);
 		rect(gx + 6, sy + 3, 7, 6, BLACK);
 		rect(gx + 4, sy + 1, 5, 5, BLACK);
+	}
 	}
 }
 
@@ -3162,7 +3512,7 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "Doubles", C_GAMES }, { "Facets", C_GAMES }, { "GB Emu", C_GAMES },
 	{ "Great Borrow Car 6", C_GAMES }, { "Landmine", C_GAMES },
 	{ "Legend of Moof", C_GAMES }, { "LisaQuest", C_GAMES }, { "Solitaire", C_GAMES },
-	{ "Super Action Guy", C_GAMES }, { "Time Guy 3D", C_GAMES }, { "DOOM", C_GAMES },
+	{ "Super Action Guy", C_GAMES }, { "Time Guy 3D", C_GAMES }, { "DOOM", C_GAMES }, { "ClassiCube", C_GAMES },
 #endif
 };
 #define NPF_OR_0	NPF
@@ -3443,12 +3793,16 @@ static void draw_title(int i, int inv)
 
 #ifdef NATIVE		/* (the NeXT's: purple; the color Macs': red) */
 	if (i == 0) {
+#ifdef COLOR8
+		fill_c(x, 1, x + w, MBH - 1, inv ? C_HILITE : C_FACE);
+#else
 		fill_c(x, 1, x + w, MBH - 1, inv ? C_ACCENT : C_WHITE);
+#endif
 		blit_c(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? C_WHITE : C_ACCENT);
 		return;
 	}
 #endif
-	fill(x, 1, x + w, MBH - 1, inv ? BLACK : WHITE);
+	fill(x, 1, x + w, MBH - 1, inv ? HILITE : FACE);
 	if (i == 0)
 		blit(x + (w - 13) / 2, (MBH - 12) / 2, 13, 12, tri_bits, inv ? P_CLR : P_SET);
 	else {
@@ -3514,7 +3868,7 @@ static void draw_vol_icon(void)
 	u16 b[12];
 
 	vol_bits(b, snd_vol);
-	fill(VOL_X - 3, 1, VOL_X + 19, MBH - 1, vol_open ? BLACK : WHITE);
+	fill(VOL_X - 3, 1, VOL_X + 19, MBH - 1, vol_open ? HILITE : FACE);
 	blit(VOL_X, (MBH - 12) / 2, 16, 12, b, vol_open ? P_CLR : P_SET);
 }
 #endif
@@ -3558,7 +3912,10 @@ static void draw_menubar(void)
 {
 	int i;
 
-	fill(0, 0, SW, MBH - 1, WHITE);
+	fill(0, 0, SW, MBH - 1, FACE);
+#ifdef COLOR8
+	fill_c(0, 0, SW, 1, C_WHITE);		/* (lit along its top) */
+#endif
 	fill(0, MBH - 1, SW, MBH, BLACK);
 	for (i = 0; i < NTITLES; i++)
 		draw_title(i, i == open_menu);
@@ -3708,6 +4065,10 @@ static int noutl;
 static void outline_xor(int x, int y, int w, int h);
 static void repaint_(struct rect r);
 
+#ifdef SND_PANEL
+static void osd_after(struct rect r);
+#endif
+
 static void repaint(struct rect r)
 {
 	static int depth;	/* (one inside another -- what was asked for while
@@ -3716,6 +4077,10 @@ static void repaint(struct rect r)
 
 	if (!noutl || depth) {
 		repaint_(r);
+#ifdef SND_PANEL
+		if (!depth)
+			osd_after(r);
+#endif
 		return;
 	}
 	depth++;
@@ -3725,6 +4090,9 @@ static void repaint(struct rect r)
 	for (i = 0; i < noutl; i++)
 		outline_xor(outl[i].x0, outl[i].y0, outl[i].x1 - outl[i].x0, outl[i].y1 - outl[i].y0);
 	depth--;
+#ifdef SND_PANEL
+	osd_after(r);
+#endif
 }
 
 #if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
@@ -4679,13 +5047,20 @@ static void alert_draw(struct win *w, struct rect r)
 	struct alert *a = w->data;
 	int i, nb = a->b1 ? 2 : 1, by = w->y + w->h - 30;
 
-	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
+	fill(r.x0, r.y0, r.x1, r.y1, FACE);
+#ifdef COLOR8
+	bevel(w->x, w->y, w->x + w->w, w->y + w->h, 0);
+#endif
 	for (i = 0; i < a->lines; i++)
 		text(w->x + 16, w->y + 14 + i * (font_h + 2), a->msg[i], BLACK);
 	for (i = 0; i < nb; i++) {
 		const char *t = i ? a->b0 : (a->b1 ? a->b1 : a->b0);
 		int bx = alert_bx(w, i), bw = a->bw;
 
+#ifdef COLOR8
+		button8(bx, by, bw, BH, t, i == 0, a->held == i + 1, 1);
+		continue;
+#endif
 		rect(bx, by, bw, BH, BLACK);
 		if (i == 0)
 			rect(bx - 2, by - 2, bw + 4, BH + 4, BLACK);
@@ -4842,7 +5217,7 @@ struct term {
 	pid_t pid;
 	int cols, rows;
 	int cx, cy;			/* the cursor */
-	int esc, par[4], npar;		/* in an escape sequence */
+	int esc, par[NPAR], npar;	/* in an escape sequence */
 	int dirty0, dirty1;		/* screen rows to draw again */
 	int d0, d1;			/* and rows of the window's */
 #ifdef APPDISK
@@ -4864,15 +5239,16 @@ struct term {
 	/* (VT102's, for full-screen programs -- vim, htop, nano, less: TERM is
 	 * vt102) the screen's reverse cells (a status bar; not the scrollback's),
 	 * the scrolling region, the cursor saved, the modes */
-	u8 rev[TROWS][TCOLS];
+	tattr rev[TROWS][TCOLS];
 	int top, bot;			/* (the region's rows; bot -1: the last) */
 	int sx, sy;
-	u8 sattr, srv, rv;		/* (rv: reverse now, SGR 7) */
+	u8 sattr;
+	tattr srv, rv;			/* (rv: reverse now, SGR 7; the colors now) */
 	u8 wrapnext, ckm, ins, priv, noauto;
 	u8 gfx[2], so, gsel;		/* (DEC's line drawing: G0, G1; SO's G1; ESC ( or )) */
 	char (*alt)[TCOLS];		/* (the main screen, kept while the alternate's up:
 					 * ?1049 -- vim's gone, the shell's screen as it was) */
-	u8 (*altrev)[TCOLS];
+	tattr (*altrev)[TCOLS];
 	int altx, alty;
 };
 
@@ -5042,6 +5418,12 @@ static void term_bar(struct win *w)
 	struct term *t = w->data;
 	int x = w->x + w->w - TSBW, y = w->y, i, ty = t_thumb(w);
 
+#ifdef COLOR8
+	vbar8(x, y, w->h, TSBW, ty >= 0 ? y + ty : -1);
+	t->thumb_drawn = ty;
+	return;
+#endif
+
 	/* (each part drawn once: on the screen itself, all of it white first
 	 * and then its gray and thumb was seen -- it flashed as it scrolled) */
 	fill(x, y, x + 1, y + w->h, BLACK);
@@ -5062,6 +5444,38 @@ static void term_bar(struct win *w)
 		fill(x + 1, y + TSBW, x + TSBW, y + w->h - TSBW, WHITE);
 	t->thumb_drawn = ty;
 }
+
+#ifdef COLOR8
+/* n cells at x, y as frow drew them (black and white), their colors put
+ * in: each pixel of the letter its color, the rest its background's --
+ * swapped where the run's shown inverted (reverse, selected, the cursor) */
+static void term_recolor(int x, int y, const tattr *a, int n, int inv)
+{
+	u8 ink = inv ^ nt_dark ? C_WHITE : C_BLACK;
+	int k, r, r0 = max(0, clip.y0 - y), r1 = min(FH, clip.y1 - y);
+	int x0 = max(clip.x0, 0), x1 = min(clip.x1, surf_w);
+
+	for (k = 0; k < n; k++) {
+		u8 fg = nt_dark ? C_WHITE : C_BLACK, bg = nt_dark ? C_BLACK : C_WHITE, q;
+		int cx = x + k * FW, px;
+
+		if (!(a[k] & (TA_FGM | TA_BGM)))
+			continue;
+		if (a[k] & 0x10000u)
+			fg = (u8)(a[k] >> 8);
+		if (a[k] & 0x2000000u)
+			bg = (u8)(a[k] >> 17);
+		if (inv)
+			q = fg, fg = bg, bg = q;
+		for (r = r0; r < r1; r++) {
+			u8 *d = fb[(y + r) * stride].p;
+
+			for (px = max(cx, x0); px < min(cx + FW, x1); px++)
+				d[px] = d[px] == ink ? fg : bg;
+		}
+	}
+}
+#endif
 
 /* the window's row d, columns c0 to c1 */
 static void term_row(struct win *w, int d, int c0, int c1)
@@ -5087,8 +5501,8 @@ static void term_row(struct win *w, int d, int c0, int c1)
 	frow_bold = k && nt_bold;
 	{
 	/* (the screen's reverse cells: a status bar's) */
-	const u8 *rv = L >= t->sb_total && L - t->sb_total < (unsigned long)t->rows ? t->rev[L - t->sb_total] : NULL;
-#define T_INV(k)	(((k) >= s0 && (k) < s1) ^ ((k) == cur && !nt_under) ^ (rv && rv[k]))
+	const tattr *rv = L >= t->sb_total && L - t->sb_total < (unsigned long)t->rows ? t->rev[L - t->sb_total] : NULL;
+#define T_INV(k)	(((k) >= s0 && (k) < s1) ^ ((k) == cur && !nt_under) ^ (rv && (rv[k] & 1)))
 	/* runs of cells alike: inverted (selected, reverse, or the block cursor) or not */
 	for (c = c0; c < c1; c = k) {
 		int inv = T_INV(c);
@@ -5099,7 +5513,15 @@ static void term_row(struct win *w, int d, int c0, int c1)
 			k = c + 1;
 		frow_glass = nt_glass && !inv ? (nt_dark ? 1 : 2) : 0;	/* (selected, the
 								 * cursor: solid) */
+#ifdef COLOR8
+		frow_ta = rv ? rv + c : NULL;
+#endif
 		frow(w->x + c * FW, y, buf + c, k - c, inv ^ nt_dark);
+#ifdef COLOR8
+		if (rv && !frow_glass)		/* (its colored cells: their pixels recolored) */
+			term_recolor(w->x + c * FW, y, rv + c, k - c, inv);
+		frow_ta = NULL;
+#endif
 		frow_glass = 0;
 		if (c == cur && nt_under)
 			fill(w->x + c * FW, y + FH - 2, w->x + c * FW + FW, y + FH - 1,
@@ -5253,10 +5675,10 @@ static void term_scroll(struct win *w)
 	gone = sb_push(t, t->cell[0]);
 	for (r = 0; r < t->rows - 1; r++) {
 		memcpy(t->cell[r], t->cell[r + 1], TCOLS);
-		memcpy(t->rev[r], t->rev[r + 1], TCOLS);
+		memcpy(t->rev[r], t->rev[r + 1], sizeof(t->rev[0]));
 	}
 	memset(t->cell[t->rows - 1], ' ', TCOLS);
-	memset(t->rev[t->rows - 1], 0, TCOLS);
+	memset(t->rev[t->rows - 1], 0, sizeof(t->rev[0]));
 	if (t->view) {			/* scrolled back: what's shown stays */
 		t->view = min(t->view + 1 - gone, t->nsb);
 		if (gone)
@@ -5300,20 +5722,20 @@ static void t_rscroll(struct term *t, int a, int b, int n)
 	if (n > 0) {
 		for (r = a; r <= b - k; r++) {
 			memcpy(t->cell[r], t->cell[r + k], TCOLS);
-			memcpy(t->rev[r], t->rev[r + k], TCOLS);
+			memcpy(t->rev[r], t->rev[r + k], sizeof(t->rev[0]));
 		}
 		for (; r <= b; r++) {
 			memset(t->cell[r], ' ', TCOLS);
-			memset(t->rev[r], 0, TCOLS);
+			memset(t->rev[r], 0, sizeof(t->rev[0]));
 		}
 	} else {
 		for (r = b; r >= a + k; r--) {
 			memcpy(t->cell[r], t->cell[r - k], TCOLS);
-			memcpy(t->rev[r], t->rev[r - k], TCOLS);
+			memcpy(t->rev[r], t->rev[r - k], sizeof(t->rev[0]));
 		}
 		for (; r >= a; r--) {
 			memset(t->cell[r], ' ', TCOLS);
-			memset(t->rev[r], 0, TCOLS);
+			memset(t->rev[r], 0, sizeof(t->rev[0]));
 		}
 	}
 	term_dirty(t, a);
@@ -5400,9 +5822,9 @@ static void term_clear(struct win *w)
 	struct term *t = w->data;
 
 	memmove(t->cell[0], t->cell[t->cy], TCOLS);
-	memmove(t->rev[0], t->rev[t->cy], TCOLS);
+	memmove(t->rev[0], t->rev[t->cy], sizeof(t->rev[0]));
 	memset(t->cell[1], ' ', (TROWS - 1) * TCOLS);
-	memset(t->rev[1], 0, (TROWS - 1) * TCOLS);
+	memset(t->rev[1], 0, (TROWS - 1) * sizeof(t->rev[0]));
 	t->cy = 0;
 	t->dirty0 = 0;
 	t->dirty1 = t->rows;
@@ -5825,15 +6247,31 @@ static void osd_draw(int bright, int sign, int level)
 	free(buf);
 }
 
+static void scr_touch(struct rect r);
+static void osd_apps_again(struct rect r);
+
+static int osd_b, osd_s, osd_l;		/* (what it shows: drawn again as it was) */
+static int osd_lost;			/* (what was under it let go: not kept again
+					 * while it's up -- the screen has the box) */
+
 static void osd_show(int bright, int sign, int level)
 {
 	struct rect r = osd_rect();
 	int y;
 
+	osd_b = bright, osd_s = sign, osd_l = level;
 	if (fb != scr_fb)		/* (drawing elsewhere: not now -- a game's full
 					 * screen, it's drawn in the desktop's copy) */
 		return;
-	if (!osd_under) {		/* (the first: what's under it kept) */
+	if (!osd_until) {		/* (up now: over everything -- an app drawing on
+					 * the screen itself under it, its lease taken
+					 * back first; aw_visible keeps it from them
+					 * while it's up. GB Emu's frames drew over it,
+					 * and it over them: a flicker) */
+		osd_until = now_ms() + 1200;
+		scr_touch(r);
+	}
+	if (!osd_under && !osd_lost) {	/* (the first: what's under it kept) */
 		ptr_hide_r(r);
 		osd_bx = r.x0 >> 3;
 		osd_bw = ((r.x1 + 7) >> 3) - osd_bx;
@@ -5847,12 +6285,26 @@ static void osd_show(int bright, int sign, int level)
 	osd_until = now_ms() + 1200;
 }
 
+/* (the screen drawn again under it, while it's up -- a window drawn whole,
+ * the desktop: what was kept under it is old now, let go -- drawn again
+ * when it goes, in place of it -- and the box put back over it) */
+static void osd_after(struct rect r)
+{
+	if (!osd_until || fb != scr_fb || r_empty(r_and(r, osd_rect())))
+		return;
+	free(osd_under);
+	osd_under = NULL;
+	osd_lost = 1;
+	osd_draw(osd_b, osd_s, osd_l);
+}
+
 static void osd_hide(void)
 {
 	struct rect r = osd_rect();
 	int y;
 
 	osd_until = 0;
+	osd_lost = 0;
 	if (osd_vol_set) {		/* (kept, as the slider's is) */
 		osd_vol_set = 0;
 		prefs_save();
@@ -5866,8 +6318,12 @@ static void osd_hide(void)
 			       osd_bw * sizeof(pixb));
 		free(osd_under);
 		osd_under = NULL;
-	} else
+		osd_apps_again(r);	/* (an app's window there: drawn again by it, as
+					 * it is now -- what was kept was its old frame) */
+	} else {
 		repaint(r);
+		osd_apps_again(r);
+	}
 }
 
 /* what a button did: "v+N" / "v-N" (the volume), "b+" / "b-" (the screen) --
@@ -5933,7 +6389,7 @@ static void t_blank(struct term *t, int r, int a, int b)
 	b = min(TCOLS, b);
 	if (a < b) {
 		memset(&t->cell[r][a], ' ', b - a);
-		memset(&t->rev[r][a], 0, b - a);
+		memset(&t->rev[r][a], 0, (b - a) * sizeof(tattr));
 	}
 	term_dirty(t, r);
 }
@@ -5989,13 +6445,13 @@ static void term_csi(struct win *w, char c)
 	case 'P':			/* (characters deleted: the rest of the line left) */
 		n1 = min(n1, t->cols - t->cx);
 		memmove(&t->cell[t->cy][t->cx], &t->cell[t->cy][t->cx + n1], t->cols - t->cx - n1);
-		memmove(&t->rev[t->cy][t->cx], &t->rev[t->cy][t->cx + n1], t->cols - t->cx - n1);
+		memmove(&t->rev[t->cy][t->cx], &t->rev[t->cy][t->cx + n1], (t->cols - t->cx - n1) * sizeof(tattr));
 		t_blank(t, t->cy, t->cols - n1, t->cols);
 		break;
 	case '@':			/* (blanks inserted: the rest right) */
 		n1 = min(n1, t->cols - t->cx);
 		memmove(&t->cell[t->cy][t->cx + n1], &t->cell[t->cy][t->cx], t->cols - t->cx - n1);
-		memmove(&t->rev[t->cy][t->cx + n1], &t->rev[t->cy][t->cx], t->cols - t->cx - n1);
+		memmove(&t->rev[t->cy][t->cx + n1], &t->rev[t->cy][t->cx], (t->cols - t->cx - n1) * sizeof(tattr));
 		t_blank(t, t->cy, t->cx, t->cx + n1);
 		break;
 	case 'L':			/* (lines inserted, in the region) */
@@ -6066,9 +6522,30 @@ static void term_csi(struct win *w, char c)
 			else if (p == 22 || p == 24)
 				t->attr &= ~1;
 			else if (p == 7)
-				t->rv = 1;
+				t->rv |= 1;
 			else if (p == 27)
-				t->rv = 0;
+				t->rv &= ~(tattr)1;
+#ifdef COLOR8	/* (the colors themselves: ANSI's 16, xterm's 256, 24-bit) */
+			else if ((p >= 30 && p <= 37) || (p >= 90 && p <= 97))
+				t->rv = (t->rv & ~TA_FGM) | TA_FG(ansi8(p >= 90 ? p - 90 + 8 : p - 30));
+			else if ((p >= 40 && p <= 47) || (p >= 100 && p <= 107))
+				t->rv = (t->rv & ~TA_BGM) | TA_BG(ansi8(p >= 100 ? p - 100 + 8 : p - 40));
+			else if (p == 39)
+				t->rv &= ~TA_FGM;
+			else if (p == 49)
+				t->rv &= ~TA_BGM;
+			else if ((p == 38 || p == 48) && i + 1 < t->npar) {
+				int k = -1;
+
+				if (t->par[i + 1] == 5 && i + 2 < t->npar)
+					k = ansi8(t->par[i + 2] & 255), i += 2;
+				else if (t->par[i + 1] == 2 && i + 4 < t->npar)
+					k = pal8_near(min(t->par[i + 2], 255), min(t->par[i + 3], 255),
+						      min(t->par[i + 4], 255)), i += 4;
+				if (k >= 0)
+					t->rv = p == 38 ? (t->rv & ~TA_FGM) | TA_FG(k) : (t->rv & ~TA_BGM) | TA_BG(k);
+			}
+#else
 			else if ((p >= 31 && p <= 36) || (p >= 90 && p <= 97) || p == 38)
 				t->attr |= 2;
 			else if (p == 30 || p == 37 || p == 39)
@@ -6077,6 +6554,7 @@ static void term_csi(struct win *w, char c)
 				t->rv = 1;
 			else if (p == 40 || p == 49)
 				t->rv = 0;
+#endif
 		}
 		break;
 	case 'n':
@@ -6111,7 +6589,7 @@ static void term_put(struct win *w, u8 c)
 		case '[':
 			t->esc = 2;
 			t->npar = t->priv = 0;
-			t->par[0] = t->par[1] = t->par[2] = t->par[3] = 0;
+			memset(t->par, 0, sizeof(t->par));
 			break;
 		case 'D': term_newline(w); break;			/* (index) */
 		case 'E': t->cx = 0; term_newline(w); break;		/* (next line) */
@@ -6149,8 +6627,8 @@ static void term_put(struct win *w, u8 c)
 			if (!t->npar)
 				t->npar = 1;
 			t->par[t->npar - 1] = t->par[t->npar - 1] * 10 + c - '0';
-		} else if (c == ';') {
-			if (t->npar < 4)
+		} else if (c == ';' || c == ':') {	/* (':' as 38:2:r:g:b's) */
+			if (t->npar < NPAR)
 				t->par[t->npar++] = 0;
 			if (t->npar == 1)
 				t->par[t->npar++] = 0;
@@ -6192,7 +6670,7 @@ static void term_put(struct win *w, u8 c)
 	}
 	if (t->ins && t->cx < t->cols - 1) {
 		memmove(&t->cell[t->cy][t->cx + 1], &t->cell[t->cy][t->cx], t->cols - t->cx - 1);
-		memmove(&t->rev[t->cy][t->cx + 1], &t->rev[t->cy][t->cx], t->cols - t->cx - 1);
+		memmove(&t->rev[t->cy][t->cx + 1], &t->rev[t->cy][t->cx], (t->cols - t->cx - 1) * sizeof(tattr));
 	}
 	/* (a byte past ASCII: 127, a blank -- bit 7 is bold's) */
 	t->cell[t->cy][t->cx] = (c > 126 ? 127 : c) | (t->attr && c != ' ' ? 0x80 : 0);
@@ -7486,6 +7964,12 @@ static void draw_scrollbar(struct win *w)
 {
 	struct folder *f = w->data;
 	int x = w->x + w->w - SBW, y = w->y, ch = content_h(w), track = w->h - 2 * SBW, i;
+
+#ifdef COLOR8
+	vbar8(x, y, w->h, SBW, ch > w->h && track > SBW ?
+	      y + SBW + (track - SBW) * f->scroll / (ch - w->h) : -1);
+	return;
+#endif
 
 	/* (each part drawn once: white first, it flashed when drawn on the
 	 * screen itself) */
@@ -12689,6 +13173,11 @@ static void sv_button(int x0, int y0, int x, const char *t, int def)
 {
 	int held = SV->held == x;
 
+#ifdef COLOR8
+	button8(x0 + x, y0 + SV_BTN_Y, 84, 20, t, def, held, 1);
+	return;
+#endif
+
 	fill(x0 + x, y0 + SV_BTN_Y, x0 + x + 84, y0 + SV_BTN_Y + 20, held ? BLACK : WHITE);
 	rect(x0 + x, y0 + SV_BTN_Y, 84, 20, BLACK);
 	if (def) {
@@ -13076,6 +13565,10 @@ static void rrect(int x, int y, int w, int h)
 /* a button: rounded, the default ringed; down: inverted; grayed (en 0) */
 static void rbutton(int x, int y, int w, int h, const char *t, int def, int down, int en)
 {
+#ifdef COLOR8
+	button8(x, y, w, h, t, def, down, en);
+	return;
+#endif
 	fill(x + 1, y + 1, x + w - 1, y + h - 1, down ? BLACK : WHITE);
 	rrect(x, y, w, h);
 	if (def) {
@@ -18609,7 +19102,7 @@ static void wallpaper(void)
 
 #endif
 
-#ifdef EDITOR
+#if defined(EDITOR) && !defined(MMUMAC)	/* (the 68030 and 68040 Macs': nugnet.inc) */
 /* ---- Network: the network settings (desktop/network.c's) ---- */
 
 /*
@@ -19400,6 +19893,8 @@ static void network(void)
 	win_add(w);
 	nw_mark();		/* (as drawn) */
 }
+#elif defined(EDITOR)
+#include "nugnet.inc"	/* (the 68030 and 68040 Macs' Network: each interface its own) */
 #endif
 
 /* ---- apps of their own: the SDK's (nugapp/, its wire nugapp/nugproto.h) ---- */
@@ -21002,7 +21497,7 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 	if (me < 0 || w->tile)
 		return 0;
 	out[0] = r_and(w_content(w), R(0, MBH, SW, SH));
-	for (i = me + 1; i <= nwins && n; i++) {
+	for (i = me + 1; i <= nwins + 1 && n; i++) {
 		struct rect o, next[16];
 		int m = 0;
 
@@ -21010,6 +21505,16 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 			if (wins[i]->tile)
 				continue;
 			o = w_outer(wins[i]);
+		} else if (i == nwins + 1) {	/* (the front buttons' box, while it's up:
+						 * over everything -- no app draws there,
+						 * none's leased under it) */
+#ifdef SND_PANEL
+			if (!osd_until)
+				break;
+			o = osd_rect();
+#else
+			break;
+#endif
 		} else if (open_menu >= 0)
 			o = menu_rect();
 #ifdef SND_PANEL
@@ -21017,7 +21522,7 @@ static int aw_visible(struct win *w, struct rect *out, int lim)
 			o = vol_rect();
 #endif
 		else
-			break;
+			continue;
 		for (j = 0; j < n; j++) {
 			struct rect L = out[j], c = r_and(L, o);
 			int y0, y1;
@@ -21923,6 +22428,27 @@ static void lease_off(struct win *w)
 #endif
 }
 
+#ifdef SND_PANEL
+/* (the front buttons' box gone: each app's window under it drawn there again,
+ * by the app) */
+static void osd_apps_again(struct rect r)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++) {
+		struct win *w = wins[i];
+		struct rect c = r_and(w_content(w), r);
+
+		if (w->ops != &aw_ops || r_empty(c))
+			continue;
+		if (((struct awin *)w->data)->pic)	/* (its picture kept: from that) */
+			repaint(c);
+		else
+			aw_expose(w->data, R(c.x0 - w->x, c.y0 - w->y, c.x1 - w->x, c.y1 - w->y));
+	}
+}
+#endif
+
 static void scr_touch(struct rect r)
 {
 	int i;
@@ -22719,17 +23245,46 @@ static int mitem_y(int i)
 	return y;
 }
 
+/* a menu's box, w by h at x, y: its outline, its shadow (in color its
+ * face and its bevel too) */
+static void menu_box(int x, int y, int w, int h)
+{
+#ifdef COLOR8
+	fill(x, y, x + w - 2, y + h - 2, FACE);
+	rect_c(x, y, w - 2, h - 2, C_BLACK);
+	bevel(x + 1, y + 1, x + w - 3, y + h - 3, 0);
+	fill_c(x + w - 2, y + 2, x + w, y + h, C_DARK);	/* the shadow */
+	fill_c(x + 2, y + h - 2, x + w - 2, y + h, C_DARK);
+	return;
+#endif
+	fill(x, y, x + w, y + h, WHITE);
+	rect(x, y, w - 2, h - 2, BLACK);
+	fill(x + w - 2, y + 2, x + w, y + h, BLACK);	/* the shadow */
+	fill(x + 2, y + h - 2, x + w, y + h, BLACK);
+}
+
 static void draw_mitem(int i, int hot)
 {
 	struct mitem *m = &mitems[i];
 	int y = mitem_y(i), x;
 
 	if (!m->label[0]) {			/* a dotted separator */
+#ifdef COLOR8				/* (in color: a groove) */
+		fill_c(menu_x + 2, y + 3, menu_x + menu_w - 4, y + 4, C_SHAD);
+		fill_c(menu_x + 2, y + 4, menu_x + menu_w - 4, y + 5, C_WHITE);
+		return;
+#endif
 		for (x = 1; x < menu_w - 3; x += 2)
 			fill(menu_x + x, y + 3, menu_x + x + 1, y + 4, BLACK);
 		return;
 	}
+#ifdef COLOR8	/* (on the gray, inside its bevel; grayed: its words gray) */
+	if (!m->enabled)
+		hot = 0, ink = C_SHAD;
+	fill(menu_x + 2, y, menu_x + menu_w - 4, y + MITEM_H, hot ? HILITE : FACE);
+#else
 	fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, hot ? BLACK : WHITE);
+#endif
 	text(menu_x + 14, y + (MITEM_H - font_h) / 2, m->label, hot ? WHITE : BLACK);
 	if (m->check) {			/* a check mark */
 		static const u16 tick[7] = { 0x0200, 0x0600, 0x0c00, 0x9800, 0xf000, 0x6000, 0x2000 };
@@ -22752,8 +23307,12 @@ static void draw_mitem(int i, int hot)
 			fill(menu_x + menu_w - 16 + k, y + MITEM_H / 2 - 4 + k, menu_x + menu_w - 15 + k,
 			     y + MITEM_H / 2 + 4 - k, hot ? WHITE : BLACK);
 	}
+#ifdef COLOR8
+	ink = C_BLACK;
+#else
 	if (!m->enabled)			/* grayed: half its pixels out */
 		fill(menu_x + 1, y, menu_x + menu_w - 3, y + MITEM_H, DIM);
+#endif
 }
 
 /*
@@ -22785,7 +23344,11 @@ static void draw_subitem(int i, int hot)
 {
 	int y = sub_y + 2 + i * MITEM_H;
 
+#ifdef COLOR8
+	fill(sub_x + 2, y, sub_x + sub_w - 4, y + MITEM_H, hot ? HILITE : FACE);
+#else
 	fill(sub_x + 1, y, sub_x + sub_w - 3, y + MITEM_H, hot ? BLACK : WHITE);
+#endif
 	text(sub_x + 14, y + (MITEM_H - font_h) / 2, subitems[i].label, hot ? WHITE : BLACK);
 }
 
@@ -22872,10 +23435,7 @@ static void open_sub(int item)
 		for (y = b.y0; y < b.y1; y++)
 			memcpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw * sizeof(pixb));
 	clip = R(0, 0, SW, SH);
-	fill(sub_x, sub_y, sub_x + sub_w, sub_y + sub_h, WHITE);
-	rect(sub_x, sub_y, sub_w - 2, sub_h - 2, BLACK);
-	fill(sub_x + sub_w - 2, sub_y + 2, sub_x + sub_w, sub_y + sub_h, BLACK);
-	fill(sub_x + 2, sub_y + sub_h - 2, sub_x + sub_w, sub_y + sub_h, BLACK);
+	menu_box(sub_x, sub_y, sub_w, sub_h);
 	for (i = 0; i < sub_n; i++)
 		draw_subitem(i, 0);
 	clip = old;
@@ -22955,12 +23515,9 @@ static unsigned menu_sig(void)
 
 static void draw_menu_now(void)
 {
-	int i, x = menu_x, y = menu_y, w = menu_w, h = menu_h;
+	int i;
 
-	fill(x, y, x + w, y + h, WHITE);
-	rect(x, y, w - 2, h - 2, BLACK);
-	fill(x + w - 2, y + 2, x + w, y + h, BLACK);	/* the shadow */
-	fill(x + 2, y + h - 2, x + w, y + h, BLACK);
+	menu_box(menu_x, menu_y, menu_w, menu_h);
 	for (i = 0; i < menu_n; i++)
 		draw_mitem(i, i == menu_hot);
 }
@@ -23514,9 +24071,9 @@ static void invert_closebox(struct win *w)
 
 	ptr_hide_r(o);
 	clip = R(0, 0, SW, SH);
-#ifdef COLOR8	/* (in color: red while it's held -- closing set as it's
-		 * pressed, cleared before it's let go -- white again after) */
-	fill_c(o.x0 + 8, o.y0 + 6, o.x0 + 8 + 9, o.y0 + 6 + 9, closing == w ? C_ACCENT : C_WHITE);
+#ifdef COLOR8	/* (in color: pressed in while it's held -- closing set as it's
+		 * pressed, cleared before it's let go -- raised again after) */
+	close_box8(o.x0 + 8, o.y0 + 5, closing == w);
 #else
 	fill(o.x0 + 8, o.y0 + 6, o.x0 + 8 + 9, o.y0 + 6 + 9, INVERT);
 #endif
@@ -24097,9 +24654,29 @@ static void script_step(void)
 			pointer_to(mx, my, 0);
 		} else if (!strncmp(line, "wait ", 5))
 			script_at = now_ms() + num(&p);
+#ifdef MMUMAC
+		else if (!strncmp(line, "open ", 5)) {	/* (an app: "open ClassiCube"; "open Network") */
+			char a[96] = "/apps/";
+
+			if (!strcmp(line + 5, "Network"))
+				network();
+			else if (!strcmp(line + 5, "NugTerm"))
+				new_terminal();
+			else if (!strcmp(line + 5, "Translucent"))	/* (NugTerm's: on and off) */
+				term_item(TI_GLASS);
+			else {
+				ADD(a, line + 5);
+				app_launch(a, NULL);
+			}
+		}
+#endif
 #ifdef SND_PANEL
-		else if (!strncmp(line, "osd ", 4))	/* (a front button: "osd v+5") */
+		else if (!strncmp(line, "osd ", 4)) {	/* (a front button: "osd v+5" -- up 6 s,
+							 * for a screenshot) */
 			btn_line(line + 4);
+			if (osd_until)
+				osd_until = now_ms() + 6000;
+		}
 #endif
 		else if (!strncmp(line, "sweep ", 6)) {
 			p = line + 6;
@@ -24448,6 +25025,7 @@ static void pal_init(void)
 	b_tables();
 	pal_put(0);
 	pal8_dim(dim8);
+	term_colors_init();
 }
 #endif
 
