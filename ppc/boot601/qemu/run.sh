@@ -1,5 +1,6 @@
 #!/bin/bash
-# run.sh [SECS]: the Nugget PowerPC kernel's G3 build (ppc/out/vmlinux-nugg3.bin,
+# run.sh [SECS] [t] [gz]: (t: nugg3t, the /ppc system in its initramfs;
+# gz: the kernel gzip'd, as on the card, for boot601's unpacking) the Nugget PowerPC kernel's G3 build (ppc/out/vmlinux-nugg3.bin,
 # make-ppc.sh) booted by boot601 in QEMU's g3beige (harness.c); its screen
 # to out/qemu.png, the palette Nugget's (userland/nugpal8.h)
 set -e
@@ -14,10 +15,14 @@ docker run --rm -v "$H/..":/boot601:ro -v "$R/mac030/boot":/boot:ro -v "$R/userl
     -mno-sdata -msoft-float -fno-asynchronous-unwind-tables -I/boot -T /boot601/qemu/harness.ld \
     -Wl,--build-id=none -o /out/harness.elf /boot601/qemu/harness.c'
 rm -f out/scr.bin
+K=$R/ppc/out/vmlinux-nugg3${2}.bin
+[ "$3" = gz ] && { gzip -9 -n -c "$K" > out/k.gz; K=$H/out/k.gz; }
+python3 -c "import struct,os,sys; open(sys.argv[2],'wb').write(struct.pack('>I', os.path.getsize(sys.argv[1])))" "$K" out/ksize
 ( sleep ${1:-25}; echo "info registers"; echo "pmemsave 0x02000000 491520 \"$H/out/scr.bin\""; sleep 1; echo quit ) |
   qemu-system-ppc -M g3beige -m 64 -bios out/harness.elf -display none -serial none -monitor stdio -nodefaults \
     -device loader,file=out/boot601.bin,addr=0x400000,force-raw=on \
-    -device loader,file=$R/ppc/out/vmlinux-nugg3.bin,addr=0x800000,force-raw=on > out/qemu.log 2>&1 || true
+    -device loader,file=$K,addr=0x800000,force-raw=on \
+    -device loader,file=out/ksize,addr=0x7FFFF0,force-raw=on > out/qemu.log 2>&1 || true
 grep -E "^NIP|^MSR" out/qemu.log | head -2
 python3 - "$H/out/scr.bin" "$H/out/qemu.png" "$R/userland/nugpal8.h" <<'PY'
 import sys, zlib, struct

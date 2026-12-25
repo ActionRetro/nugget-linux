@@ -60,13 +60,17 @@ static u32 slen(const char *s)
  * ones, paper 0, at 8 bits; pushed out of the cache a row at a time ---- */
 
 static int cx, cy;
+/* (the routine findings -- the memory's map, its timings, the sums, the
+ * registers -- not shown: 0 to see them again. Errors, a fault, a wrong
+ * CRC, a memory left short: always, hush cleared for them) */
+static int hush = 1;
 
 static void putch(int c)
 {
 	const u8 *font = (const u8 *)in.font;
 	int r, b, x0 = 24 + cx * 8, y0 = 24 + cy * 16;
 
-	if (!font || in.depth != 8)
+	if (!font || in.depth != 8 || hush)
 		return;
 	if (c == '\n') {
 		cx = 0;
@@ -93,6 +97,18 @@ static void puts_(const char *s)
 		putch(*s++);
 }
 
+static void putdec(u32 v)
+{
+	char b[12];
+	int i = 0;
+
+	do
+		b[i++] = '0' + v % 10;
+	while (v /= 10);
+	while (i)
+		putch(b[--i]);
+}
+
 static void puthex(u32 v)
 {
 	int i;
@@ -106,6 +122,7 @@ static void puthex(u32 v)
 
 void pb_fatal(u32 vec)
 {
+	hush = 0;
 	puts_("\nException ");
 	puthex(vec);
 	puts_(" at ");
@@ -170,6 +187,842 @@ static void vectors(void)
 		__asm__ volatile("dcbst 0,%0\n\tsync\n\ticbi 0,%0" : : "r"(p) : "memory");
 	}
 	__asm__ volatile("sync\n\tisync\n\tmtmsr %0\n\tisync" : : "r"((m & ~0x40) | 0x1000) : "memory");
+}
+
+/* ---- the RAM above what the card's ROM says (its Gestalt's 36 MB: the
+ * LC 575's official most; a Mystic upgrade's 132 MB is all there for the
+ * 68040) -- found physically, the MMU off: each megabyte from `from` given
+ * a tag of its own (what was there kept), then each read back; one whose
+ * tag isn't its own a mirror; one that bus-errors (the 601's machine check:
+ * probe_mc, at 0x200 for the while, goes on at probe_resume), none ---- */
+
+volatile u32 probe_err;
+u32 probe_rd(u32 a);
+void probe_wr(u32 a, u32 v);
+extern const u32 probe_mc[];
+__asm__(
+	"	.text\n"
+	"	.globl probe_rd, probe_wr, probe_mc, probe_resume\n"
+	"probe_rd:\n"			/* (the line out of the cache first) */
+	"	dcbf 0,3\n"
+	"	sync\n"
+	"	lwz 3,0(3)\n"
+	"	sync\n"
+	"	isync\n"
+	"	b probe_resume\n"
+	"probe_wr:\n"
+	"	stw 4,0(3)\n"
+	"	dcbf 0,3\n"			/* (to the memory itself) */
+	"	sync\n"
+	"	isync\n"
+	"probe_resume:\n"
+	"	sync\n"
+	"	blr\n"
+	"probe_mc:\n"			/* (0x200's: r4, r5 kept in SPRG2, 3) */
+	"	mtsprg 2,4\n"
+	"	mtsprg 3,5\n"
+	"	lis 4,probe_err@ha\n"
+	"	li 5,1\n"
+	"	stw 5,probe_err@l(4)\n"
+	"	lis 4,probe_resume@ha\n"
+	"	addi 4,4,probe_resume@l\n"
+	"	mtsrr0 4\n"
+	"	mfsprg 4,2\n"
+	"	mfsprg 5,3\n"
+	"	rfi\n");
+extern const u32 probe_resume[];
+
+#define PROBE_MAX	256
+static u32 probe_old[PROBE_MAX];
+
+static void vec_put(u32 at, u32 insn)
+{
+	*(volatile u32 *)at = insn;
+	__asm__ volatile("dcbst 0,%0\n\tsync\n\ticbi 0,%0\n\tsync\n\tisync" : : "r"(at) : "memory");
+}
+
+/* (after each tag, every megabyte below checked: the ROM's own as they
+ * were, the new ones their tags -- a write that changed one, a mirror,
+ * ends it; all put back, last first) */
+static u32 low_was[PROBE_MAX];
+
+static u32 ram_run(u32 from, u32 to, u32 off)
+{
+	u32 a, n = 0, k, nlow = from >> 20, ok = 1, was = *(volatile u32 *)0x200;
+
+	if (nlow > PROBE_MAX)
+		return 0;
+	vec_put(0x200, 0x48000002 | ((u32)probe_mc & 0x03FFFFFC));	/* (ba probe_mc) */
+	for (k = 0; k < nlow; k++)
+		low_was[k] = probe_rd((k << 20) + off);
+	for (a = from; a < to && n < PROBE_MAX && ok; a += 0x100000) {
+		probe_err = 0;
+		probe_old[n] = probe_rd(a + off);
+		if (probe_err)
+			break;
+		probe_wr(a + off, 0x4E554700 ^ a);
+		n++;
+		if (probe_err || probe_rd(a + off) != (0x4E554700 ^ a) || probe_err)
+			ok = 0;
+		for (k = 0; k < nlow && ok; k++)
+			if (probe_rd((k << 20) + off) != low_was[k])
+				ok = 0;
+		for (k = 0; k + 1 < n && ok; k++)
+			if (probe_rd(from + (k << 20) + off) != (0x4E554700 ^ (from + (k << 20))))
+				ok = 0;
+	}
+	k = ok ? n : n - 1;		/* (the last, if it failed, not RAM) */
+	while (n--) {
+		probe_err = 0;
+		probe_wr(from + (n << 20) + off, probe_old[n]);
+	}
+	vec_put(0x200, was);
+	return k << 20;
+}
+
+/* every megabyte from..to tagged first, then read: what each holds, as
+ * runs ("04-23" its own, "24-43=04" another's from 04 on, "x" none) --
+ * how the controller decodes. All put back, last first. */
+static void ram_map(u32 from, u32 to, u32 off)
+{
+	u32 n = (to - from) >> 20, k, got[PROBE_MAX], was = *(volatile u32 *)0x200;
+	int runs = 0;
+
+	if (n > PROBE_MAX)
+		n = PROBE_MAX;
+	vec_put(0x200, 0x48000002 | ((u32)probe_mc & 0x03FFFFFC));
+	for (k = 0; k < n; k++) {
+		probe_err = 0;
+		probe_old[k] = probe_rd(from + (k << 20) + off);
+		probe_wr(from + (k << 20) + off, 0x4E554700 ^ (k + (from >> 20)));
+	}
+	for (k = 0; k < n; k++) {
+		u32 v;
+
+		probe_err = 0;
+		v = probe_rd(from + (k << 20) + off) ^ 0x4E554700;
+		got[k] = probe_err || v > 0x3FF ? ~0u : v;
+	}
+	for (k = n; k--; ) {
+		probe_err = 0;
+		probe_wr(from + (k << 20) + off, probe_old[k]);
+	}
+	vec_put(0x200, was);
+	puts_("\nMap:");
+	for (k = 0; k < n; ) {
+		u32 a = k + (from >> 20), j = k + 1;
+
+		if (got[k] == ~0u) {
+			while (j < n && got[j] == ~0u)
+				j++;
+		} else
+			while (j < n && got[j] != ~0u && got[j] == got[k] + (j - k))
+				j++;
+		if (runs && runs % 6 == 0)
+			puts_("\n    ");
+		putch(' ');
+		putdec(a);
+		putch('-');
+		putdec(a + (j - k) - 1);
+		if (got[k] == ~0u)
+			puts_("=x");
+		else if (got[k] != a) {
+			putch('=');
+			putdec(got[k]);
+		}
+		runs++;
+		k = j;
+	}
+}
+
+/* ---- the SIMM's 64 Mbit chips ----
+ *
+ * The LC 575's memory controller, MEMCjr (0x50F0E000; Apple's
+ * HardwarePrivateEqu.a, its djMEMC's layout): five banks' registers at
+ * +4..+0x14, each a bank's start in megabytes (10 bits) and bit 10 its
+ * chips' kind (set: 64 Mbit); the top of RAM, in megabytes less one, at
+ * +0x2C. Its registers are 6 bits wide: a value's upper 6 bits written
+ * first to +0x7C, then its lower 6 to the register (the LC 575's ROM, at
+ * ROM $A05EA: SizeMem's MEMCjr merge; MAME's djmemc.cpp holds +0x7C so).
+ * Read back, a register gives its low 6 bits.
+ *
+ * The 575's ROM sizes a bank in the 64 Mbit mode when it fails as 16
+ * Mbit (ROM $A058C), so a 128 MB SIMM (two banks of 64 MB) gives the
+ * 68040 132 MB. The card's ROM sizes RAM in its own PowerPC code and
+ * leaves the banks 16 Mbit: 16 MB of each, 36 MB in all. Here they're
+ * set as the 575's ROM sets them, and tried, from bank 0 (the soldered
+ * 4 MB, untouched): a bank's kind changed, what it held is scrambled --
+ * so boot601 runs from bank 0 (pb.ld), and the kernel's there too,
+ * gzip'd, till it's unpacked after. If the tags don't hold, the card's
+ * settings go back as they were.
+ */
+#define MEMC		0x50F0E000
+#define MEMC_IO		0xD070E000	/* (bat601's window) */
+#define GZ_LOW		0x00004000	/* the gzip'd kernel, in bank 0 */
+#define GZ_MAX		(0x00380000 - GZ_LOW)
+
+static void bat601(int n, u32 ea, u32 pa);
+
+/* bank n of the 601's (2, 3) on, 8 MB at ea for pa, wim its upper's WIM
+ * bits (0x20 cache inhibited, 0x10 coherent) */
+static void bat601w(int n, u32 ea, u32 pa, u32 wim)
+{
+	u32 u = (ea & 0xFF800000) | wim | 0x4 | 0x2, l = (pa & 0xFF800000) | 0x40 | 0x3F;
+
+	if (n == 2) {
+		MTSPR(533, 0); MTSPR(532, u); MTSPR(533, l);
+	} else {
+		MTSPR(535, 0); MTSPR(534, u); MTSPR(535, l);
+	}
+	__asm__ volatile("isync" : : : "memory");
+}
+
+/* MEMCjr's registers set (n of them: offset, 12-bit value), the MMU off
+ * but for data through two BATs -- MEMCjr's, inhibited, and bank 0's
+ * first 8 MB, cached (the stack, these): nothing else touched meanwhile
+ * (the nanokernel's page table is in the SIMM) */
+static void memc_set(const u32 *ov, int n)
+{
+	int i;
+
+	bat601w(2, 0xD0000000, 0x50800000, 0x20);
+	bat601w(3, 0x00000000, 0x00000000, 0x10);
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1010) : "memory");	/* ME, DR */
+	for (i = 0; i < n; i++) {
+		*(volatile u32 *)(MEMC_IO + 0x7C) = ov[2 * i + 1] >> 6;
+		__asm__ volatile("eieio; sync" : : : "memory");
+		*(volatile u32 *)(MEMC_IO + ov[2 * i]) = ov[2 * i + 1] & 0x3F;
+		__asm__ volatile("eieio; sync" : : : "memory");
+	}
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1000) : "memory");
+	bat601(2, 0, 0);
+	bat601(3, 0, 0);
+}
+
+/* its registers' low 6 bits: the banks' starts (MB, mod 64), the top */
+static void memc_get(u32 *r)
+{
+	int i;
+
+	bat601w(2, 0xD0000000, 0x50800000, 0x20);
+	bat601w(3, 0x00000000, 0x00000000, 0x10);
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1010) : "memory");
+	for (i = 0; i < 5; i++)
+		r[i] = *(volatile u32 *)(MEMC_IO + 4 + 4 * i) & 0x3F;
+	r[5] = *(volatile u32 *)(MEMC_IO + 0x2C) & 0x3F;
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1000) : "memory");
+	bat601(2, 0, 0);
+	bat601(3, 0, 0);
+}
+
+static u32 ram_run(u32 from, u32 to, u32 off);
+
+static void memc_show(const char *what)
+{
+	u32 r[6];
+	int i;
+
+	memc_get(r);
+	puts_(what);
+	for (i = 0; i < 5; i++) {
+		putch(' ');
+		puthex(r[i]);
+	}
+	puts_(" top ");
+	puthex(r[5]);
+}
+
+/* a plain sum, to see what changed (the kernel's gzip'd copy) */
+static u32 sum32(const u32 *p, u32 n)
+{
+	u32 s = 0, i;
+
+	for (i = 0; i < n / 4; i++)
+		s = (s << 1 | s >> 31) + p[i];
+	return s;
+}
+
+/* the SIMM's banks as the 575's ROM has them: the RAM's size after */
+/* MEMCjr's first 16 registers whole: a register read leaves its upper 6
+ * bits in +0x7C (the 575's ROM at $A05F0 reads them so) */
+static u32 memc_v[16];
+
+static void memc_full(const char *what)
+{
+	u32 *v = memc_v;
+	int i;
+
+	bat601w(2, 0xD0000000, 0x50800000, 0x20);
+	bat601w(3, 0x00000000, 0x00000000, 0x10);
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1010) : "memory");
+	for (i = 0; i < 16; i++) {
+		u32 lo = *(volatile u32 *)(MEMC_IO + 4 * i), hi;
+
+		__asm__ volatile("eieio; sync" : : : "memory");
+		hi = *(volatile u32 *)(MEMC_IO + 0x7C);
+		v[i] = (hi & 0x3F) << 6 | (lo & 0x3F);
+	}
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1000) : "memory");
+	bat601(2, 0, 0);
+	bat601(3, 0, 0);
+	puts_(what);
+	for (i = 0; i < 16; i++) {
+		static const char hx[] = "0123456789ABCDEF";
+
+		putch(' ');
+		putch(hx[v[i] >> 8 & 15]);
+		putch(hx[v[i] >> 4 & 15]);
+		putch(hx[v[i] & 15]);
+	}
+}
+
+static u32 gz_size, gz_sum;		/* (the gzip'd kernel's, in bank 0) */
+
+/* what boot601 found, for Linux's command line (/proc/cmdline): the
+ * timing kept, the kernel's CRC and, if it's wrong, its 512 KB sums */
+static char note[400];
+static u32 note_n, note_crc;		/* (where the CRC's part starts) */
+
+static void note_s(const char *t)
+{
+	while (*t && note_n < sizeof(note) - 1)
+		note[note_n++] = *t++;
+	note[note_n] = 0;
+}
+
+static void note_x(u32 v)
+{
+	int sh;
+
+	for (sh = 28; sh >= 0 && note_n < sizeof(note) - 1; sh -= 4)
+		note[note_n++] = "0123456789ABCDEF"[(v >> sh) & 15];
+	note[note_n] = 0;
+}
+
+static void pt_io(int b, int w, u32 *r);
+static u32 timing_errs(u32 ksize, u32 ksum);
+
+/* the bus's timings, the 575's ROM's tables by its clock ($49BC, $4A28,
+ * $4A30, $4A34): the card's ROM leaves the 25 MHz column on the 575's 33
+ * MHz bus. Each tried; the first without errors kept, the 68040's first */
+static void memc_timing(void)
+{
+	static const struct { u32 cfg, ref; int pb, pw; const char *name; } tm[] = {
+		{ 0x0DC, 0x1E7, 0, 0x0D5, "\n 33 MHz (the 68040's):" },
+		{ 0x0DC, 0x1E7, -1, 0, "\n 0DC 1E7, PrimeTime the card's:" },
+		{ 0x0DC, 0x16B, -1, 0, "\n 0DC 16B:" },
+		{ 0x01A, 0x16B, 1, 0x1E0, "\n 25 MHz (the card's):" },
+	};
+	u32 pc[2], pt[2], e[4], best = 0, i, v[4];
+
+	pt_io(-1, 0, pc);			/* (the card's) */
+	puts_("\nPrimeTime ");
+	puthex(pc[0]);
+	putch(' ');
+	puthex(pc[1]);
+	for (i = 0; i < 4; i++) {
+		v[0] = 0x30, v[1] = tm[i].cfg, v[2] = 0x34, v[3] = tm[i].ref;
+		memc_set(v, 2);
+		if (tm[i].pb >= 0)
+			pt_io(tm[i].pb, tm[i].pw, pt);
+		else
+			pt_io(pc[0] & 1, pc[1], pt);
+		puts_(tm[i].name);
+		e[i] = timing_errs(gz_size, gz_sum);
+		if (e[i] < e[best])
+			best = i;
+		if (!e[i])
+			break;
+	}
+	if (i == 4) {
+		i = best;
+		hush = 0;
+		puts_("\nEvery memory timing had errors; kept the fewest's (");
+		putdec(e[i]);
+		puts_(").");
+		hush = 1;
+	}
+	puts_("\n Kept: ");
+	puts_(tm[i].name + 2);
+	note_s(" nugget.memc=");
+	note_x(i);
+	note_s(",");
+	note_x(e[i]);
+	note_crc = note_n;
+	v[0] = 0x30, v[1] = tm[i].cfg, v[2] = 0x34, v[3] = tm[i].ref;
+	memc_set(v, 2);
+	if (tm[i].pb >= 0)
+		pt_io(tm[i].pb, tm[i].pw, pt);
+	else
+		pt_io(pc[0] & 1, pc[1], pt);
+}
+
+/* PrimeTime's two timing registers (the 575's ROM at $4986: a byte at
+ * 0x50F18000, bit 0 its table's at $4A30; a halfword at 0x50F18600, its
+ * table's at $4A34 -- by the bus's clock, as MEMCjr's), through bat601's
+ * window: set if b >= 0, read into r[2] */
+static void pt_io(int b, int w, u32 *r)
+{
+	volatile u8 *p8 = (volatile u8 *)(MEMC_IO - 0x50F0E000 + 0x50F18000);
+	volatile u16 *p16 = (volatile u16 *)(MEMC_IO - 0x50F0E000 + 0x50F18600);
+
+	bat601w(2, 0xD0000000, 0x50800000, 0x20);
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1010) : "memory");
+	if (b >= 0) {
+		*p8 = (*p8 & ~1) | b;
+		__asm__ volatile("eieio; sync" : : : "memory");
+		*p16 = w;
+		__asm__ volatile("eieio; sync" : : : "memory");
+	}
+	r[0] = *p8;
+	r[1] = *p16;
+	__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1000) : "memory");
+	bat601(2, 0, 0);
+}
+
+/* the data cache's lines for [a, a + n) written back and dropped: what's
+ * read next comes from the RAM */
+static void flush_range(u32 a, u32 n)
+{
+	u32 e = a + n;
+
+	for (a &= ~31u; a < e; a += 32)
+		__asm__ volatile("dcbf 0,%0" : : "r"(a) : "memory");
+	__asm__ volatile("sync" : : : "memory");
+}
+
+static u32 bad_at, bad_xor;
+
+/* n bytes at a written with a pattern of their addresses, flushed and read
+ * back, twice (the pattern, then its inverse): the words wrong */
+static u32 ram_errs(u32 a, u32 n, u32 seed)
+{
+	u32 errs = 0, pass;
+
+	for (pass = 0; pass < 2; pass++) {
+		u32 x = pass ? ~seed : seed, p;
+
+		for (p = a; p < a + n; p += 4)
+			*(volatile u32 *)p = (p * 0x9E3779B1u) ^ x;
+		flush_range(a, n);
+		for (p = a; p < a + n; p += 4) {
+			u32 v = *(volatile u32 *)p, w = (p * 0x9E3779B1u) ^ x;
+
+			if (v != w) {
+				if (!errs)
+					bad_at = p, bad_xor = v ^ w;
+				errs++;
+			}
+		}
+		flush_range(a, n);
+	}
+	return errs;
+}
+
+/* one timing tried: bank 0's free part, the gzip'd kernel there summed
+ * again from the RAM, 4 MB in each 16 of the SIMM */
+static u32 timing_errs(u32 ksize, u32 ksum)
+{
+	u32 e0, es = 0, eg = 0, i, ba = 0, bx = 0;
+
+	u32 b0 = (GZ_LOW + ksize + 0x7FFF) & ~0x7FFFu;	/* (past the kernel) */
+
+	e0 = b0 < 0x370000 ? ram_errs(b0, 0x380000 - b0, 0x5A5A0F0F) : 0;
+	if (e0)
+		ba = bad_at, bx = bad_xor;
+	for (i = 0; i < 4; i++) {
+		flush_range(GZ_LOW, ksize);
+		if (sum32((const u32 *)GZ_LOW, ksize) != ksum)
+			eg++;
+	}
+	for (i = 4; i < 132; i += i == 20 ? 4 : i == 24 ? 12 : 16) {
+		/* (4 MB in each 16, and 24-32 whole: where the kernel goes) */
+		u32 n = i == 24 ? 8 : 4, e = ram_errs(i << 20, n << 20, 0xC3A50F96 + i);
+
+		if (e && !es && !e0)
+			ba = bad_at, bx = bad_xor;
+		es += e;
+	}
+	puts_(" bank 0 ");
+	putdec(e0);
+	puts_(", the kernel's sums ");
+	putdec(eg);
+	puts_(" of 4, the SIMM ");
+	putdec(es);
+	if (e0 + es) {
+		puts_(" (");
+		puthex(ba);
+		putch(' ');
+		puthex(bx);
+		putch(')');
+	}
+	return e0 + es + eg;
+}
+
+static u32 memc_64mbit(u32 memsize)
+{
+	/* (the 68040's, as the 575's ROM leaves them with a 128 MB SIMM,
+	 * read whole by memcregs: bank 0 0x400, 1 at 4, 2 at 68, 3 and 4 at
+	 * 132, the top 0x483 -- bit 10 in bank 0's and the top's, not the
+	 * SIMM's banks'. A: all but bank 0's (boot601 runs there); B: bank
+	 * 0's too, if A's not enough) */
+	static const u32 a[] = { 0x08, 0x004, 0x0C, 0x044, 0x10, 0x084, 0x14, 0x084, 0x2C, 0x483 };
+	/* (and first its timing: the card's ROM leaves the config register
+	 * at 0x01A, the 575 ROM's for a 25 MHz bus (ROM $49BC's table), on
+	 * the 575's 33 MHz one -- the 68040's 0x0DC; the card's refresh kept,
+	 * the more often) */
+	static const u32 t[] = { 0x30, 0x0DC };
+	static const u32 b[] = { 0x04, 0x400 };
+	/* (C: the interleave register, the 68040's 0x560; D: banks 5-9, its
+	 * 0x7FF) */
+	static const u32 c[] = { 0x00, 0x560 };
+	static const u32 d[] = { 0x18, 0x7FF, 0x1C, 0x7FF, 0x20, 0x7FF, 0x24, 0x7FF, 0x28, 0x7FF };
+	static const struct { const u32 *v; int n; const char *name; } st[] = {
+		{ a, 5, "\nA    " }, { b, 1, "\nB    " }, { c, 1, "\nC    " }, { d, 5, "\nD    " },
+	};
+	u32 card[24], r[6], got;
+	int i, step;
+
+	memc_full("\nMEMCjr");
+	memc_get(r);
+	if (r[0] != 0 || r[1] != 4 || r[2] != 20 || r[3] != 36 || r[4] != 36) {
+		hush = 0;
+		puts_("\nThe memory isn't laid out as the card's: left at ");
+		putdec(memsize >> 20);
+		puts_(" MB.");
+		hush = 1;
+		return memsize;
+	}
+	/* (the card's own, whole, to put back: +0 to the top, 0x2C) */
+	for (i = 0; i < 11; i++) {
+		card[2 * i] = 4 * i;
+		card[2 * i + 1] = memc_v[i];
+	}
+	card[22] = 0x2C;
+	card[23] = memc_v[11];
+	{	/* (the cache emptied of the SIMM's lines first: 128 KB of bank
+		 * 0's read, four times the 601's 32 KB -- a dirty one cast out
+		 * after would go where the new layout puts it) */
+		volatile u32 *c = (volatile u32 *)0x300000;
+		u32 sum = 0;
+
+		for (i = 0; i < 0x20000 / 4; i += 8)
+			sum += c[i];
+		__asm__ volatile("sync" : : "r"(sum) : "memory");
+	}
+	memc_set(t, 1);
+	for (step = 0; step < 4; step++) {
+		memc_set(st[step].v, st[step].n);
+		memc_full(st[step].name);
+		ram_map(4 << 20, 132 << 20, 0x1F0);
+		got = ram_run(4 << 20, 132 << 20, 0x1F0);
+		puts_(" run ");
+		puthex(got);
+		if (got == 128 << 20) {
+			puts_(": 132 MB in all");
+			memc_timing();
+			return 132 << 20;
+		}
+	}
+	memc_set(card, 12);
+	hush = 0;
+	puts_("\nThe SIMM didn't come up whole: the card's own memory, ");
+	putdec(memsize >> 20);
+	puts_(" MB.");
+	hush = 1;
+	memc_full("\nBack ");
+	return memsize;
+}
+
+/* ---- the kernel, gzip'd (RFC 1952, its deflate RFC 1951): puff's
+ * inflate, as NugWrite's (writer/zip.c) ---- */
+
+struct inf {
+	const u8 *s;
+	u32 sn, si;
+	u8 *d;
+	u32 dn, di;
+	u32 bits;
+	int nb;
+	int bad;
+};
+
+static int ibits(struct inf *z, int n)
+{
+	u32 v = z->bits;
+
+	while (z->nb < n) {
+		if (z->si >= z->sn) {
+			z->bad = 1;
+			return 0;
+		}
+		v |= (u32)z->s[z->si++] << z->nb;
+		z->nb += 8;
+	}
+	z->bits = v >> n;
+	z->nb -= n;
+	return v & ((1u << n) - 1);
+}
+
+struct huff { short count[16]; short sym[288]; };
+
+static u32 inf_si, inf_di, inf_why, inf_a, inf_b;
+#define WHY(n, a, b) (inf_why = (n), inf_a = (a), inf_b = (b), -1)
+
+
+static int decode(struct inf *z, const struct huff *h)
+{
+	int code = 0, first = 0, index = 0, len, c;
+
+	for (len = 1; len < 16; len++) {
+		code |= ibits(z, 1);
+		c = h->count[len];
+		if (code - c < first)
+			return h->sym[index + (code - first)];
+		index += c;
+		first += c;
+		first <<= 1;
+		code <<= 1;
+		if (z->bad)
+			return -1;
+	}
+	z->bad = 1;
+	return -1;
+}
+
+static void build(struct huff *h, const u8 *len, int n)
+{
+	short offs[16];
+	int i;
+
+	for (i = 0; i < 16; i++)
+		h->count[i] = 0;
+	for (i = 0; i < n; i++)
+		h->count[len[i]]++;
+	h->count[0] = 0;
+	offs[1] = 0;
+	for (i = 1; i < 15; i++)
+		offs[i + 1] = offs[i] + h->count[i];
+	for (i = 0; i < n; i++)
+		if (len[i])
+			h->sym[offs[len[i]]++] = i;
+}
+
+static const u16 lbase[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+	35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258 };
+static const u8 lext[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+	3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0 };
+static const u16 dbase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+	257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
+static const u8 dext[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+	7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13 };
+
+static int codes(struct inf *z, const struct huff *lh, const struct huff *dh)
+{
+	for (;;) {
+		int sy = decode(z, lh);
+
+		if (sy < 0 || z->bad)
+			return WHY(1, sy, z->bad);
+		if (sy < 256) {
+			if (z->di >= z->dn)
+				return WHY(2, sy, z->dn);
+			z->d[z->di++] = sy;
+		} else if (sy == 256) {
+			return 0;
+		} else {
+			int len, dist;
+
+			sy -= 257;
+			if (sy >= 29)
+				return WHY(3, sy, 0);
+			len = lbase[sy] + ibits(z, lext[sy]);
+			sy = decode(z, dh);
+			if (sy < 0 || sy >= 30)
+				return WHY(4, sy, len);
+			dist = dbase[sy] + ibits(z, dext[sy]);
+			if ((u32)dist > z->di || z->di + len > z->dn)
+				return WHY(5, dist, len);
+			while (len--) {
+				z->d[z->di] = z->d[z->di - dist];
+				z->di++;
+			}
+		}
+	}
+}
+
+static struct huff lh, dh;
+
+static int inflate_z(struct inf *zp);
+
+static int inflate(const u8 *src, u32 slen, u8 *dst, u32 dlen)
+{
+	struct inf z = { src, slen, 0, dst, dlen, 0, 0, 0, 0 };
+	int r = inflate_z(&z);
+
+	inf_si = z.si;
+	inf_di = z.di;
+	return r;
+}
+
+static int inflate_z(struct inf *zp)
+{
+#define z (*zp)
+	int last;
+
+	do {
+		int type;
+
+		last = ibits(&z, 1);
+		type = ibits(&z, 2);
+		if (z.bad)
+			return -1;
+		if (type == 0) {
+			u32 n;
+
+			z.bits = 0, z.nb = 0;
+			if (z.si + 4 > z.sn)
+				return -1;
+			n = z.s[z.si] | z.s[z.si + 1] << 8;
+			z.si += 4;
+			if (z.si + n > z.sn || z.di + n > z.dn)
+				return -1;
+			mcpy(z.d + z.di, z.s + z.si, n);
+			z.si += n, z.di += n;
+		} else if (type == 1) {
+			u8 l[288];
+			int i;
+
+			for (i = 0; i < 144; i++) l[i] = 8;
+			for (; i < 256; i++) l[i] = 9;
+			for (; i < 280; i++) l[i] = 7;
+			for (; i < 288; i++) l[i] = 8;
+			build(&lh, l, 288);
+			for (i = 0; i < 30; i++) l[i] = 5;
+			build(&dh, l, 30);
+			if (codes(&z, &lh, &dh))
+				return -1;
+		} else if (type == 2) {
+			static const u8 ord[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+			u8 l[320];
+			int nlen = ibits(&z, 5) + 257, ndist = ibits(&z, 5) + 1, ncode = ibits(&z, 4) + 4, i;
+
+			if (nlen > 286 || ndist > 30)
+				return -1;
+			for (i = 0; i < 19; i++)
+				l[i] = 0;
+			for (i = 0; i < ncode; i++)
+				l[ord[i]] = ibits(&z, 3);
+			build(&lh, l, 19);
+			for (i = 0; i < nlen + ndist; ) {
+				int sy = decode(&z, &lh), rep = 0, v = 0;
+
+				if (sy < 0)
+					return -1;
+				if (sy < 16) {
+					l[i++] = sy;
+					continue;
+				}
+				if (sy == 16) {
+					if (!i)
+						return -1;
+					v = l[i - 1];
+					rep = 3 + ibits(&z, 2);
+				} else if (sy == 17)
+					rep = 3 + ibits(&z, 3);
+				else
+					rep = 11 + ibits(&z, 7);
+				if (i + rep > nlen + ndist)
+					return -1;
+				while (rep--)
+					l[i++] = v;
+			}
+			build(&lh, l, nlen);
+			build(&dh, l + nlen, ndist);
+			if (codes(&z, &lh, &dh))
+				return -1;
+		} else
+			return -1;
+	} while (!last);
+	return z.di;
+#undef z
+}
+
+/* a gzip'd kernel at g (n bytes) to dst: its size, or 0 */
+static u32 gunzip(const u8 *g, u32 n, u8 *dst, u32 room)
+{
+	u32 i = 10, size;
+	int got;
+
+	if (n < 18 || g[0] != 0x1F || g[1] != 0x8B || g[2] != 8)
+		return 0;
+	if (g[3] & 4)				/* FEXTRA */
+		i += 2 + (g[10] | g[11] << 8);
+	if (g[3] & 8)				/* FNAME */
+		while (i < n && g[i++])
+			;
+	if (g[3] & 16)				/* FCOMMENT */
+		while (i < n && g[i++])
+			;
+	if (g[3] & 2)				/* FHCRC */
+		i += 2;
+	size = g[n - 4] | g[n - 3] << 8 | g[n - 2] << 16 | (u32)g[n - 1] << 24;
+	inf_why = 0;
+	if (size > room)
+		return 0;
+	got = inflate(g + i, n - 8 - i, dst, size);
+	puts_(" size ");
+	puthex(size);
+	puts_(" got ");
+	puthex(got);
+	if (got != (int)size)
+		return 0;
+	{	/* (its CRC-32, the trailer's: a bit wrong in what's written
+		 * shows only here) */
+		static u32 tab[256];
+		u32 c, k, want = g[n - 8] | g[n - 7] << 8 | g[n - 6] << 16 | (u32)g[n - 5] << 24;
+
+		for (k = 0; k < 256; k++) {
+			c = k;
+			for (int j = 0; j < 8; j++)
+				c = c & 1 ? 0xEDB88320 ^ c >> 1 : c >> 1;
+			tab[k] = c;
+		}
+		c = ~0u;
+		for (k = 0; k < size; k++)
+			c = tab[(c ^ dst[k]) & 0xFF] ^ c >> 8;
+		c = ~c;
+		if (c != want) {
+			hush = 0;
+			puts_("\nThe kernel's CRC ");
+			puthex(c);
+			puts_(" not ");
+			puthex(want);
+			puts_("\n  512 KB sums:");
+			note_n = note_crc;	/* (the last try's only) */
+			note_s(" nugget.crc=bad,");
+			note_x(c);
+			note_s(" nugget.sums=");
+			for (k = 0; k < size; k += 0x80000) {
+				u32 m = size - k < 0x80000 ? size - k : 0x80000, v = sum32((const u32 *)(dst + k), m);
+
+				if (k == 0x380000)
+					puts_("\n  ");
+				putch(' ');
+				puthex(v);
+				if (k)
+					note_s(",");
+				note_x(v);
+			}
+			inf_why = 6, inf_a = c, inf_b = want;
+			hush = 1;
+			return 0;
+		}
+		puts_(", CRC good:");
+		note_n = note_crc;
+		note_s(" nugget.crc=good");
+	}
+	return size;
 }
 
 /* ---- progress marks: block n, 32 x 16 black at the screen's row 440
@@ -270,6 +1123,12 @@ static void quiet_575(void)
 	}
 	wr8(0xD0701C00, 0x7F);
 	wr8(0xD0701A00, 0x7F);
+	/* VIA1's alternate mapping, as the 68040's Linux (via.c's
+	 * via_alt_mapping, the Quadras'): port B's bit 6 an output, low --
+	 * VIA1 to level 6, level 3 the "Ethernet" slot's own (the Comm
+	 * Slot card's: platforms/nugget's smc91x) */
+	wr8(0xD0700400, rd8(0xD0700400) | 0x40);
+	wr8(0xD0700000, rd8(0xD0700000) & ~0x40);
 	wr8(0xD0703C00, 0x7F);
 	wr8(0xD0703A00, 0x7F);
 	/* DAFB's (Swatch's) blank interrupt: as stage 2 does for the 68040
@@ -387,7 +1246,17 @@ static u32 make_fdt(void)
 	prop_str("model", "Macintosh Color Classic, PowerPC Upgrade Card");
 	prop_str("compatible", "nugget,stp601");
 	node("chosen");
-	prop_str("bootargs", in.cmdline);
+	{	/* (the command line, and what boot601 found after it) */
+		static char args[sizeof(in.cmdline) + sizeof(note)];
+		u32 k = 0, j;
+
+		for (j = 0; in.cmdline[j] && j < sizeof(in.cmdline); j++)
+			args[k++] = in.cmdline[j];
+		for (j = 0; note[j]; j++)
+			args[k++] = note[j];
+		args[k] = 0;
+		prop_str("bootargs", args);
+	}
 	prop_str("stdout-path", "/display");
 	if (in.flags & PB_CARD)
 		prop_u32("nugget,scc", in.scc);	/* (the kernel's first interrupts: setup.c) */
@@ -433,11 +1302,12 @@ static u32 make_fdt(void)
 		prop_u32("phandle", 1);
 		end();
 		/* VIA1: the Cuda (ADB, the clock, PRAM) on its shift register,
-		 * level 1 (via-cuda.c finds it by this name) */
+		 * level 6 with the alternate mapping (quiet_575) (via-cuda.c
+		 * finds it by this name) */
 		node("via-cuda");
 		prop_str("compatible", "cuda");
 		prop_u32x2("reg", 0x50F00000, 0x2000);
-		prop_u32("interrupts", 1);
+		prop_u32("interrupts", (in.flags & PB_CARD) ? 6 : 1);
 		prop_u32("interrupt-parent", 1);
 		end();
 	}
@@ -473,6 +1343,12 @@ void pb_main(struct pb_info *p)
 	if (in.magic != PB_MAGIC)
 		for (;;)
 			;
+	if (in.font) {			/* (stage 2's font: here, in bank 0) */
+		static u8 font[4096];
+
+		mcpy(font, (const void *)in.font, sizeof(font));
+		in.font = (u32)font;
+	}
 	mark(0);
 	cy = in.cy;
 	puts_("boot601: native. MSR ");
@@ -495,8 +1371,93 @@ void pb_main(struct pb_info *p)
 		__asm__ volatile("sync\n\tmtmsr %0\n\tisync" : : "r"(0x1000) : "memory");
 		puts_(" MMU off, MSR ");
 		puthex(msr_now());
+		/* the kernel, gzip'd, to bank 0 (GZ_LOW); then the SIMM's
+		 * banks set 64 Mbit if they'll take it, the RAM's size from
+		 * them; unpacked below, to where stage 2 read it */
+		if (((u8 *)in.kaddr)[0] == 0x1F && in.ksize <= GZ_MAX) {
+			u32 s0 = sum32((u32 *)in.kaddr, in.ksize), s1;
+
+			mcpy((void *)GZ_LOW, (void *)in.kaddr, in.ksize);
+			s1 = sum32((u32 *)GZ_LOW, in.ksize);
+			gz_size = in.ksize, gz_sum = s1;
+			puts_("\nThe kernel's sum ");
+			puthex(s0);
+			puts_(", in bank 0 ");
+			puthex(s1);
+			in.memsize = memc_64mbit(in.memsize);
+			puts_("\nAfter: in bank 0 ");
+			puthex(sum32((u32 *)GZ_LOW, in.ksize));
+		} else
+			puts_("\nThe kernel's not gzip'd: the RAM left at the card's");
 	}
 	mark(1);
+	{	/* (gzip'd: unpacked to in.kaddr -- from bank 0 on the card,
+		 * from where it was read in QEMU's harness) */
+		const u8 *g = (in.flags & PB_CARD) ? (const u8 *)GZ_LOW : (const u8 *)in.kaddr;
+
+		if (g[0] == 0x1F && g[1] == 0x8B) {
+			u32 n;
+
+			hush = 0;
+			puts_("Unpacking Linux...");
+			hush = 1;
+			if (!(in.flags & PB_CARD)) {	/* (not over itself) */
+				mcpy((void *)(in.kaddr + 0x01000000), g, in.ksize);
+				g = (const u8 *)(in.kaddr + 0x01000000);
+			}
+			n = gunzip(g, in.ksize, (u8 *)in.kaddr, in.memsize - in.kaddr - 0x100000);
+			for (int tries = 1; !n && tries < 5 && !(inf_why == 6 && tries >= 2); tries++) {
+				puts_(" why ");
+				puthex(inf_why);
+				puts_(" in ");
+				puthex(inf_si);
+				puts_("; bank 0 ");
+				puthex(sum32((const u32 *)g, in.ksize));
+				puts_("\n again:");
+				flush_range(0, 0x400000);	/* (bank 0 from the RAM again:
+								 * the tables, the code -- a line
+								 * read wrong kept in the cache
+								 * would fail it the same way) */
+				n = gunzip(g, in.ksize, (u8 *)in.kaddr, in.memsize - in.kaddr - 0x100000);
+			}
+			if (!n && inf_why == 6) {
+				/* (all of it, but its CRC wrong: run it anyway -- the
+				 * sums above say where) */
+				n = g[in.ksize - 4] | g[in.ksize - 3] << 8 | g[in.ksize - 2] << 16 |
+				    (u32)g[in.ksize - 1] << 24;
+				hush = 0;
+				puts_("\n Its CRC wrong: run anyway, ");
+			}
+			if (!n) {
+				hush = 0;
+				puts_("\nThe kernel won't unpack: stopped. In ");
+				puthex(inf_si);
+				puts_(" out ");
+				puthex(inf_di);
+				puts_(" of ");
+				puthex(in.ksize);
+				puts_("\n why ");
+				puthex(inf_why);
+				putch(' ');
+				puthex(inf_a);
+				putch(' ');
+				puthex(inf_b);
+				for (;;)
+					;
+			}
+			puthex(n);
+			puts_(" bytes");
+			for (u32 k = 0; k < n; k += 32)		/* (to memory: the kernel runs it,
+								 * its first part, as it copies itself) */
+				__asm__ volatile("dcbst 0,%0" : : "r"(in.kaddr + k) : "memory");
+			__asm__ volatile("sync" : : : "memory");
+		}
+	}
+	hush = 0;
+	puts_("\n");
+	putdec(in.memsize >> 20);
+	puts_(" MB. Into Linux.\n");
+	hush = 1;
 	make_fdt();
 	mark(2);
 	puts_("\nThe tree at ");
@@ -546,7 +1507,24 @@ __asm__(
 	"	add 4,4,5\n"
 	"	bdnz 0b\n"
 	"	sync\n"
-	"1:	lis 4,__bss_start@ha\n"		/* (the bss cleared: r3 kept) */
+	"1:	lis 4,__load@ha\n"		/* (.low to PB_LOW: r3 kept) */
+	"	addi 4,4,__load@l\n"
+	"	lis 5,__low@ha\n"
+	"	addi 5,5,__low@l\n"
+	"	lis 6,__low_end@ha\n"
+	"	addi 6,6,__low_end@l\n"
+	"4:	cmplw 5,6\n"
+	"	bge 5f\n"
+	"	lwz 0,0(4)\n"
+	"	stw 0,0(5)\n"
+	"	dcbst 0,5\n"
+	"	icbi 0,5\n"
+	"	addi 4,4,4\n"
+	"	addi 5,5,4\n"
+	"	b 4b\n"
+	"5:	sync\n"
+	"	isync\n"
+	"	lis 4,__bss_start@ha\n"		/* (the bss cleared: r3 kept) */
 	"	addi 4,4,__bss_start@l\n"
 	"	lis 5,_end@ha\n"
 	"	addi 5,5,_end@l\n"
@@ -560,6 +1538,9 @@ __asm__(
 	"	addi 1,1,pb_stack@l\n"
 	"	addi 1,1,8192-16\n"
 	"	stw 0,0(1)\n"
-	"	bl pb_main\n"
+	"	lis 4,pb_main@ha\n"		/* (far: in .low) */
+	"	addi 4,4,pb_main@l\n"
+	"	mtctr 4\n"
+	"	bctrl\n"
 	"3:	b 3b\n"
 	"	.text\n");

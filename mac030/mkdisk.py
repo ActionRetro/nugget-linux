@@ -44,9 +44,10 @@ def main():
     k += bytes(-len(k) % 4)
     struct.pack_into('>IIII', s2, S2_KOFF, STAGE2_SIZE, len(k), int(a.stext, 0), int(a.end, 0))
     p = open(a.ppc, 'rb').read() if a.ppc else b''
+    plen = len(p)	# (its exact size: a gzip'd one's length is in its last 4 bytes)
     p += bytes(-len(p) % 512)
     kpad = k + bytes(-len(k) % 512)	# (the driver reads whole blocks only: the PowerPC kernel starts on one)
-    struct.pack_into('>II', s2, S2_PKOFF, STAGE2_SIZE + len(kpad) if p else 0, len(p))
+    struct.pack_into('>II', s2, S2_PKOFF, STAGE2_SIZE + len(kpad) if p else 0, plen)
     # (with the PowerPC kernel, 4 MB after it for stage 2 to copy the
     # card's ROM to: its nanokernel's interrupt handling, ppc/NOTES.md;
     # ppc/romdump.py takes it out of the disk image)

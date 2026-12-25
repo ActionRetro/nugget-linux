@@ -23,6 +23,7 @@ void hmain(void)
 	in->magic = PB_MAGIC;
 	in->flags = 0;
 	in->kaddr = PB_KADDR;
+	in->ksize = *(unsigned int *)0x007FFFF0;	/* (run.sh's: the image's size) */
 	in->memsize = 0x02000000;
 	in->scr = 0x02000000;
 	in->row = 1024;

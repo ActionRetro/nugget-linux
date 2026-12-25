@@ -1,0 +1,10 @@
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PS1='\h:\w\$ '
+[ "$HOME" = / ] || [ -z "$HOME" ] && export HOME=/root
+
+# The desktop at boot (tty1's first login shell, once a boot; after Quit
+# Desktop, this shell): as the 68040's /etc/profile
+if [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.nugdesk-started ] && [ -x /bin/nugdesk ]; then
+	: > /tmp/.nugdesk-started
+	/bin/nugdesk
+fi

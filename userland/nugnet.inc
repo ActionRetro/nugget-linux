@@ -878,8 +878,12 @@ static void nw_draw(struct win *w, struct rect r)
 			text(x0 + NFX + 4, y + 2, if_up(d->ifn, NULL, NULL) ? d->fld[i] : "(from DHCP)", BLACK);
 	}
 	if (d->hw[0]) {
+		/* (the address past the label, as wide as the font has it:
+		 * the ROM's Chicago is wider than ours) */
+		int hx = max(NFX + 16, 12 + str_w("Hardware address:") + 8);
+
 		text(x0 + 12, y0 + NHW_Y, "Hardware address:", BLACK);
-		text(x0 + NFX + 16, y0 + NHW_Y, d->hw, BLACK);
+		text(x0 + hx, y0 + NHW_Y, d->hw, BLACK);
 		text(x0 + NW_W - 12 - str_w(d->ifn), y0 + NHW_Y, d->ifn, BLACK);
 	}
 	fill(x0 + 12, y0 + NMSG_Y - 4, x0 + NW_W - 12, y0 + NMSG_Y - 3, BLACK);

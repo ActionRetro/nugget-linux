@@ -18,6 +18,9 @@ set -e
 cd "$(dirname "$0")"
 M=$PWD
 mkdir -p out
+# (the color desktop's Aluminum title bars: desktop/metal8.h from a photo in
+# textures/, if there's one -- desktop/mktexture8.py, on the host: Pillow)
+python3 ../desktop/mktexture8.py || echo "  (no Aluminum: mktexture8.py failed)"
 # the PowerPC card test's native code (ppc/cardtest: stage 2 carries it,
 # start.S's ppc_blob), in macplus-ppc (docker/Dockerfile.ppc)
 docker run --rm -v "$M/../ppc/cardtest":/cardtest:ro -v "$M/boot":/boot:ro -v "$M/../userland":/userland:ro -v "$M/out":/out \
@@ -90,7 +93,13 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   # (the screen'"'"'s memory, how fast: written, read, copied -- each way the 68040 can map it)
   ${C}gcc -O2 -m68020-40 -o $R/bin/fbbench /userland/fbbench.c && ${C}strip $R/bin/fbbench
   ${C}gcc -O2 -m68040 -o $R/bin/cpubench /userland/cpubench.c && ${C}strip $R/bin/cpubench
+  ${C}gcc -Os -m68020-40 -o $R/bin/memcregs /userland/memcregs.c && ${C}strip $R/bin/memcregs
   cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
+  # (the Color Classic'"'"'s PowerPC card: cpuswitch, the PowerPC or the 68040
+  # from the next power-on -- the PowerPC'"'"'s system the same, make-ppc.sh --
+  # and cudawake, the Mac powered on again after, by the Cuda)
+  cp /userland/cpuswitch $R/usr/bin/cpuswitch && chmod 755 $R/usr/bin/cpuswitch
+  ${C}gcc -Os -m68020-40 -o $R/usr/bin/cudawake /userland/cudawake.c && ${C}strip $R/usr/bin/cudawake
   # the floppies (the kernel'"'"'s nugfloppy: the Plus'"'"'s driver on the SWIM):
   # hfsutil as the Plus set'"'"'s (hfs/: hmount, hcopy ..., floppysaver, and
   # hfsd, the desktop'"'"'s Mac disks) -- glibc, for the 68030
@@ -289,13 +298,20 @@ PY
 '
 ST=$(sed -n 1p out/kaddr) EN=$(sed -n 2p out/kaddr)
 PY=${PY:-$M/../.venv/bin/python}
+# (the 601's kernel gzip'd: boot601 keeps it in bank 0 while it sets the
+# SIMM's banks 64 Mbit, then unpacks it -- ppc/NOTES.md)
+P6=$M/../ppc/out/vmlinux-nug601.bin
+[ -f "$P6" ] && { [ "$P6.gz" -nt "$P6" ] || gzip -9 -n -c "$P6" > "$P6.gz"; }
+PPCK=${PPCK:-$P6.gz}
 $PY -I mkdisk.py out/nugget-mac030.dsk --boot out/bb.bin --stage2 out/stage2.bin \
   --kernel out/vmlinux.bin --stext $ST --end $EN \
-  $( [ -f "${PPCK:=$M/../ppc/out/vmlinux-nug601.bin}" ] && echo --ppc "$PPCK")
+  $( [ -f "$PPCK" ] && echo --ppc "$PPCK")
 # the root: ext2, from the tarball (Homebrew'"'"'s e2fsprogs: mke2fs -d), ROOT_MB
 MKE2FS=${MKE2FS:-/opt/homebrew/opt/e2fsprogs/sbin/mke2fs}
 # (Homebrew's mke2fs takes no tarball: unpacked here first -- its files the
 # Mac user's then, not root's: harmless on a single-user system)
 rm -rf out/root.ext2 out/rootfs && mkdir out/rootfs && tar -C out/rootfs -xpf out/rootfs.tar
+# (the PowerPC card's system, at /ppc: ppc/make-ppc.sh's)
+[ -f ../ppc/out/ppcroot.tar ] && mkdir -p out/rootfs/ppc && tar -C out/rootfs/ppc -xpf ../ppc/out/ppcroot.tar
 "$MKE2FS" -q -F -t ext2 -L nugget -E root_owner=0:0 -d out/rootfs out/root.ext2 ${ROOT_MB:-1024}M
 $PY -I mkhda030.py out/nugget-mac030.dsk ../floppy/build/scsidrvr.bin out/root.ext2 out/HD00_512.hda

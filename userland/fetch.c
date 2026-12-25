@@ -78,8 +78,13 @@ static const char *const logo[] = {
  * kernel -- /proc/hardware, /proc/cpuinfo) */
 #define HOSTNAME	"nugget"
 #define HOST		"Apple Macintosh"
+#ifdef __powerpc__
+#define DISPLAY		"640x480, 8-bit color"
+#define TERMINAL	"fbcon 80x30, 8x16 font"
+#else
 #define DISPLAY		"512x342, 1-bit, 60 Hz"
 #define TERMINAL	"fbcon 64x21, 8x16 font"
+#endif
 static const char *const logo[] = {
 	"   ______________       ",
 	"  |  __________  |      ",
@@ -123,6 +128,20 @@ static const char *host(void)
 {
 #ifdef LISA
 	return HOST;
+#elif defined(__powerpc__)
+	/* (the PowerPC card's kernel: cpuinfo's "machine" line) */
+	static char ci[1024], m[80] = "Apple ";
+	char *p = strstr(slurp("/proc/cpuinfo", ci, sizeof(ci)), "machine");
+	int n = 6;
+
+	if (!p || !(p = strchr(p, ':')))
+		return HOST;
+	for (p++; *p == ' ' || *p == '	'; p++)
+		;
+	while (*p && *p != '\n' && n < (int)sizeof(m) - 1)
+		m[n++] = *p++;
+	m[n] = 0;
+	return m;
 #elif defined(SE30)
 	static char hw[512], m[64] = "Apple ";
 	char *p = strstr(slurp("/proc/hardware", hw, sizeof(hw)), "Model:");
@@ -236,8 +255,9 @@ int main(void)
 
 	slurp("/proc/cpuinfo", cpu, sizeof(cpu));
 
-	if ((p = strstr(cpu, "BogoMips:"))) {
-		for (p += 9; *p == ' ' || *p == '\t'; p++)
+	if ((p = strstr(cpu, "BogoMips:")) ||
+	    ((p = strstr(cpu, "bogomips")) && (p = strchr(p, ':'))))	/* (PowerPC's) */ {
+		for (p += *p == ':' ? 1 : 9; *p == ' ' || *p == '\t'; p++)
 			;
 		for (i = 0; i < 15 && *p > ' '; i++)
 			bogo[i] = *p++;
@@ -264,6 +284,8 @@ int main(void)
 		    "OS: Nugget Linux (Lisa MMU, BusyBox userland)\n" :
 		    "OS: Nugget Linux (no MMU, BusyBox userland)\n");
 	}
+#elif defined(__powerpc__)
+	put("OS: Nugget Linux PowerPC (BusyBox userland)\n");
 #elif defined(SE30)
 	put("OS: Nugget Linux 68K (68030 MMU, BusyBox userland)\n");
 #else
@@ -276,7 +298,11 @@ int main(void)
 	row();
 	put("Kernel: ");
 	put(u.release);
+#ifdef __powerpc__
+	put(" ppc\n");
+#else
 	put(" m68k\n");
+#endif
 	row();
 	put("Uptime: ");
 	up = si.uptime;
@@ -307,7 +333,29 @@ int main(void)
 	row();
 	put("Terminal: " TERMINAL "\n");
 	row();
-#ifdef SE30
+#ifdef __powerpc__
+	{	/* ("cpu : 601", "clock : 66.000000MHz": the kernel's) */
+		char *c = strstr(cpu, "cpu"), *k = strstr(cpu, "clock");
+
+		put("CPU: PowerPC ");
+		if (c && (c = strchr(c, ':')))
+			for (c++; *c == ' ' || *c == '\t'; c++)
+				;
+		for (i = 0; c && i < 12 && c[i] > ' '; i++)
+			out[len < (int)sizeof(out) ? len++ : len] = c[i];
+		if (k && (k = strchr(k, ':'))) {
+			put(" @ ");
+			for (k++; *k == ' ' || *k == '\t'; k++)
+				;
+			for (i = 0; i < 10 && k[i] > ' ' && k[i] != '.' && k[i] != 'M'; i++)
+				out[len < (int)sizeof(out) ? len++ : len] = k[i];
+			put(" MHz");
+		}
+		put(" (");
+		put(bogo);
+		put(" BogoMIPS)\n");
+	}
+#elif defined(SE30)
 	{	/* ("CPU: 68030", "FPU: 68882", "Clocking: 15.9MHz": the kernel's) */
 		char *c = strstr(cpu, "CPU:"), *f = strstr(cpu, "FPU:"), *k = strstr(cpu, "Clocking:");
 

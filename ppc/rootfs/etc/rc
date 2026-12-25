@@ -1,0 +1,16 @@
+#!/bin/sh
+# The PowerPC system's start (/ppc on the 68040's ext2 root, entered by
+# the kernel's initramfs: ppc/init-nugget). The 68040's whole root at
+# /m68k; its /hd (Nugget HD) and /root shared, bound here.
+mount -t tmpfs tmpfs /tmp
+hostname nugget-ppc
+# the loopback (eth0's set up by the desktop's Network panel, or eth-up)
+ifconfig lo 127.0.0.1 up 2>/dev/null
+echo
+echo "Nugget Linux PowerPC: $(uname -sr), $(grep -m1 '^cpu' /proc/cpuinfo | tr -s ' \t' ' ')"
+grep -E "^Mem(Total|Free)" /proc/meminfo | tr -s ' ' | tr '\n' ' '; echo
+# (the clock: a program's start against two seconds' sleep)
+echo "the clock: true $( { time true; } 2>&1 | grep real), sleep 2 $( { time sleep 2; } 2>&1 | grep real)"
+# (the 601 kept for the next power-on: stage 2 cleared $B0's bit as it
+# started -- a start that fails before here is the 68040's next time)
+cpuswitch keep

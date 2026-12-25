@@ -1,21 +1,28 @@
 #!/bin/sh
-# (the card's first init: mounts, what it is, the clock, the keyboard; a shell)
+# The PowerPC card's first init (the initramfs): the root disk's /ppc, its
+# PowerPC system, switched to -- else (no disk, no /ppc: QEMU's G3) a shell
+# here, as a rescue.
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /m68k /new
+# (QEMU's test kernel, nugg3t: no disk, the PowerPC system at /ppctest in
+# the initramfs, copied to a tmpfs -- switch_root wants another device)
+mount -t ext2 /dev/sda4 /m68k 2>/dev/null ||
+	{ [ -d /ppctest ] && mount -t tmpfs tmp /m68k && cp -a /ppctest /m68k/ppc; }
+if [ -x /m68k/ppc/bin/busybox ]; then
+	mount --bind /m68k/ppc /new
+	mkdir -p /new/m68k /new/hd /new/root /new/proc /new/sys /new/dev /new/tmp
+	mount --bind /m68k /new/m68k
+	[ -d /m68k/hd ] && mount --bind /m68k/hd /new/hd
+	[ -d /m68k/root ] && mount --bind /m68k/root /new/root
+	mount --move /proc /new/proc
+	mount --move /sys /new/sys
+	mount --move /dev /new/dev
+	exec switch_root /new /sbin/init
+fi
 echo
-echo "Nugget Linux PowerPC: $(uname -sr) $(uname -m)"
-grep -E "^(cpu|clock|revision|machine)" /proc/cpuinfo
-grep -E "^Mem(Total|Free)" /proc/meminfo
-a=$(cut -d" " -f1 /proc/uptime); sleep 2
-echo "sleep 2: up $a -> $(cut -d" " -f1 /proc/uptime) s"
-grep -h "" /proc/interrupts 2>/dev/null | grep -v "^ *$"
-dmesg | grep -iE "cuda|input:|nugget: an|esp|scsi|sd |sda" | tail -14
-grep -E "^(N|H):" /proc/bus/input/devices 2>/dev/null
-ls /dev/input 2>/dev/null | tr '\n' ' '; echo
-cat /proc/partitions 2>/dev/null | tail -n +3 | tr -s " " | cut -d" " -f4,5 | tr "\n" " "; echo
-mkdir -p /mnt
-mount -t ext2 -o ro /dev/sda4 /mnt 2>/dev/null && { echo "the root, read-only at /mnt:"; ls /mnt | tr "\n" " "; echo; }
-echo "Type away: the keyboard is the Cuda's (ADB)."
-echo
+echo "Nugget Linux PowerPC (the kernel's own shell: no /ppc on the disk)"
+grep -E "^(cpu|clock|machine)" /proc/cpuinfo
+dmesg | grep -iE "nugget_esp|scsi|sda|ext2" | tail -8
 exec setsid cttyhack sh

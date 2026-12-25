@@ -1,0 +1,109 @@
+#!/bin/sh
+# cpuswitch [ppc|68k|keep] [-y]: which processor the Color Classic's
+# PowerPC card (Apple's Macintosh Processor Upgrade Card: a 601, the 68040
+# on it) starts with. The card's ROM reads PRAM byte $B0 at power-on and,
+# by its bit 0, keeps the 601 (1) or hands over to the 68040 (0) -- Apple's
+# ROM source, USTStartUp.a <SM38> "forSTP601 read pram B0 to determine if
+# 040 should boot". Mac OS's "Power Macintosh Card" control panel sets it;
+# this does the same through /dev/nvram (PRAM, by the Cuda), on either
+# processor -- and the desktop's CPU menu as this does.
+#   cpuswitch       which processor is running, and which starts next
+#   cpuswitch ppc   the 601 from the next power-on
+#   cpuswitch 68k   the 68040 from the next power-on (040: the same)
+#   cpuswitch keep  (the PowerPC's /etc/rc) the 601 kept: stage 2 clears the
+#                   bit as the 601 starts, so a start that fails is the
+#                   68040's next time; one that gets this far sets it again
+# The choice is read only from a cold start: ppc and 68k then ask to power
+# off (-y: without asking), the Cuda set to power on again by itself
+# (cudawake) -- a Mac that won't stays off till its power key. Its messages
+# are plain words: it's typed by people.
+B=176		# $B0
+
+rd() {	# (BusyBox's small od: "0000000 001", the byte in octal)
+	set -- $(dd if=/dev/nvram bs=1 skip=$B count=1 2>/dev/null | od -b)
+	[ -n "$2" ] && echo $((0$2))
+}
+wr() { printf "\\$(printf %03o "$1")" | dd of=/dev/nvram bs=1 seek=$B count=1 conv=notrunc 2>/dev/null; }
+name() { [ "$1" = ppc ] && echo "PowerPC 601" || echo "68040"; }
+
+usage() {
+	echo "usage: cpuswitch [ppc | 68k] [-y]"
+	echo "  cpuswitch       shows which processor is running, and which starts next"
+	echo "  cpuswitch ppc   starts the PowerPC 601 from the next power-on"
+	echo "  cpuswitch 68k   starts the 68040 from the next power-on"
+	echo "  -y              turns the Mac off without asking first"
+}
+
+case "$1" in
+""|ppc|68k|040|keep) ;;
+-h|--help|help) usage; exit 0 ;;
+*) echo "cpuswitch: \"$1\" isn't a processor I know."; usage; exit 1 ;;
+esac
+
+# (which processor this is; and a Mac with the card at all -- the CPU menu's
+# test, nugdesk.c's cpu_menu_on: the 68k kernel's /proc/hardware names the Mac)
+if grep -q "^cpu.*601" /proc/cpuinfo; then
+	cpu=ppc
+elif grep -qiE "575|475|605|Color Classic" /proc/hardware 2>/dev/null; then
+	cpu=68k
+else
+	[ "$1" = keep ] && exit 0
+	echo "cpuswitch: this Mac has no PowerPC Upgrade Card to switch to."
+	echo "(It's for the Color Classic, or an LC 475 or 575, with Apple's card in it.)"
+	exit 1
+fi
+if [ ! -c /dev/nvram ]; then
+	[ "$1" = keep ] && exit 0
+	echo "cpuswitch: I can't reach this Mac's PRAM (there's no /dev/nvram), so I"
+	echo "can't change which processor starts. To get back to the 68040, hold"
+	echo "Command-Option-P-R as you turn the Mac on."
+	exit 1
+fi
+v=$(rd)
+if [ -z "$v" ]; then
+	echo "cpuswitch: I couldn't read this Mac's PRAM, so I can't tell which"
+	echo "processor starts next. Nothing was changed."
+	exit 1
+fi
+next=$( [ $((v & 1)) = 1 ] && echo ppc || echo 68k )
+
+set_to() {	# set_to BIT ppc|68k|keep [-y]
+	n=$(( (v & ~1) | $1 ))
+	if [ "$n" != "$v" ]; then
+		wr $n
+		r=$(rd)
+		if [ "$r" != "$n" ]; then
+			echo "cpuswitch: the setting didn't stick (PRAM reads back $r, not $n)."
+			echo "Nothing else was changed."
+			exit 1
+		fi
+	fi
+	[ "$2" = keep ] && exit 0
+	if [ "$cpu" = "$2" ]; then
+		echo "You're already running on the $(name $2), and it will start next time too."
+		exit 0
+	fi
+	echo "The $(name $2) will start the next time the Mac is turned on."
+	if [ "$3" != -y ]; then
+		printf "Turn the Mac off now? It turns on again by itself in a few seconds. [y/N] "
+		read a
+		case "$a" in
+		y|Y|yes) ;;
+		*) echo "OK. It will switch the next time you turn the Mac off and on."; exit 0 ;;
+		esac
+	fi
+	sync
+	cudawake 5 2>/dev/null
+	poweroff
+}
+
+case "$1" in
+"")
+	echo "Running on the $(name $cpu)."
+	echo "Next power-on: the $(name $next)."
+	;;
+ppc)	set_to 1 ppc "$2" ;;
+68k|040)
+	set_to 0 68k "$2" ;;
+keep)	[ $cpu = ppc ] && set_to 1 keep ;;
+esac

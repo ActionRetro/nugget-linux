@@ -260,3 +260,59 @@ One fix in esp_scsi.c's core: with ESP_FLAG_NO_DMA_MAP, sg_dma_len() is a
 field of its own on PowerPC (NEED_SG_DMA_LENGTH) and was never set, which
 gave "DMA length is zero!". It is now set to s->length. That is a no-op on
 the 68K, where the two are the same.
+
+## The /ppc system and NugDesk (2026-12-23)
+
+- /dev/fb0 needs CONFIG_FB_DEVICE (split from CONFIG_FB since 6.6;
+  allnoconfig leaves it off -- fbcon works without it, NugDesk doesn't).
+- QEMU test: `ppc/boot601/qemu/run.sh 70 t` boots vmlinux-nugg3t, whose
+  initramfs carries the /ppc system at /ppctest (init-nugget copies it to
+  a tmpfs: BusyBox's switch_root refuses a new root on the old one's device).
+  NugDesk comes up there with its own pointer; `sleep 2` takes 2.01 s.
+- fetch (userland/fetch.c) builds for the PowerPC too (cpuinfo's machine,
+  cpu, clock, bogomips).
+
+## Front buttons, the Comm Slot's Ethernet, all the RAM (2026-12-23, untried)
+
+- Front buttons: platforms/nugget/buttons.c, as nugsound's on the 68040 --
+  PrimeTime's latch at VIA2 + 0x1000, VIA2 IFR bit 5 on level 2 (shared
+  with the ESP: both IRQF_SHARED), the EASC's volume, the contrast PWM
+  (0x50F18501) from PRAM $51 by the Cuda; /proc/macplus_buttons and
+  /proc/macplus_volume as the 68040's.
+- Ethernet: boot601 sets VIA1's alternate mapping (port B bit 6 low, as
+  via.c does on the Quadras): VIA1 (the Cuda) to level 6, the tree says
+  so; level 3 the Ethernet slot's. setup.c probes the SMC 91C9x's bank
+  select at 0x50F0A80E by a load in the exception table (a bus error, the
+  601's machine check, is check_io_access's to fix up) and registers
+  smc91x there. udhcpc.script, eth-up, sntp in /ppc.
+- RAM: the card's Gestalt says 36 MB (the LC 575's official most). boot601
+  probes on from there to 256 MB, the MMU off: a tag a megabyte (cache
+  lines flushed), every megabyte below checked after each (a mirror ends
+  it), 0x200 its own machine check handler meanwhile; the total in the
+  tree. The kernel's 601 BATs map 32 MB, page tables the rest.
+
+## All 132 MB: MEMCjr's 64 Mbit banks (2026-12-23, untried on the card)
+
+- Front buttons and the Ethernet work on the real card; the probe above
+  found nothing past 36 MB. The reason is in MEMCjr (0x50F0E000), read
+  by memcregs (userland/memcregs.c, in /ppc and the 68040's /usr/bin):
+  - The card's ROM leaves banks 0-4 at 0, 4, 20, 36, 36 MB and memTop
+    at 36. That's 16 Mbit mode: 16 MB of each 64 MB half of the 128 MB SIMM.
+  - The 68040's ROM sets 0, 4, 68, 132, 132 and memTop at 131, with
+    banks 1 and 2 in 64 Mbit mode (bit 10).
+  - The registers are 6 bits wide: the upper 6 bits go to +0x7C first,
+    then the lower 6 to the register (the 575 ROM's SizeMem).
+- boot601 now:
+  - runs from bank 0 (the soldered 4 MB): pb.ld links .low at 0x380000,
+    and _start copies it there;
+  - keeps stage 2's font in its bss;
+  - copies the kernel, gzip'd (make-mac030.sh gzips vmlinux-nug601.bin),
+    to 0x4000;
+  - empties the cache, then writes the 68040's values through two BATs
+    (MEMCjr's, cache-inhibited; bank 0's, cached), the MMU otherwise off;
+  - tags 4-132 MB (ram_run). With 128 MB found, the tree says 132 MB.
+    Otherwise it writes the card's values back and stays at 36 MB;
+  - unpacks the kernel to where stage 2 read it (puff's inflate, as
+    NugWrite's).
+- QEMU: `run.sh 80 t gz` checks the unpacking. The MEMCjr part runs only
+  on the card.

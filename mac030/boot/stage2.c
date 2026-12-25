@@ -857,6 +857,15 @@ static void ppc_boot(void)
 			scr[y * scr_row + x] = scr_depth <= 8 ? 0x00 : 0xFF;
 	cx = cy = 0;
 	puts_("Nugget Linux: the PowerPC Upgrade Card.\n");
+	{	/* (PRAM $B0's bit 0 cleared first thing: the 68040 again at the
+		 * next power-on, whatever stops this start -- one that gets to
+		 * the PowerPC's /etc/rc sets it again, cpuswitch keep. Cleared,
+		 * not flipped: a start here is the 601's however the bit read) */
+		u8 b0 = xpram_rd(0xB0);
+
+		if (b0 & 1)
+			xpram_wr(0xB0, b0 & ~1);
+	}
 	{	/* the kernel read above the ROM's stack, past the device tree
 		 * (PB_FDT), below BufPtr: read between the system heap and
 		 * stage 2 (as the 68k kernel's first part is), the card's
@@ -868,15 +877,6 @@ static void ppc_boot(void)
 		kaddr = (sp + 0x40000 + 0xFFFFF) & ~0xFFFFF;
 		if (kaddr < PB_FDT + 0x100000)
 			kaddr = PB_FDT + 0x100000;
-		puts_("sp ");
-		puthex(sp);
-		puts_(" BufPtr ");
-		puthex(top);
-		puts_(" MemTop ");
-		puthex(LM32(0x108));
-		puts_(" kernel to ");
-		puthex(kaddr);
-		putch('\n');
 		if (heap + 0x10000 > PB_ADDR || kaddr + ksize + 0x10000 > top)
 			halt("no room for the PowerPC kernel.");
 	}
@@ -928,16 +928,6 @@ static void ppc_boot(void)
 	putch(' ');
 	putdec(ksize >> 10);
 	puts_(" KB\n");
-	{	/* (PRAM $B0: the 68040 again at the next power-on, as ppc_card) */
-		u8 b0 = xpram_rd(0xB0);
-
-		xpram_wr(0xB0, b0 ^ 1);
-		puts_("PRAM $B0 ");
-		puthex(b0);
-		puts_(" -> ");
-		puthex(xpram_rd(0xB0));
-		puts_(": the 68040 at the next power-on.\n");
-	}
 	for (i = 0; i < n; i++)
 		((u8 *)PB_ADDR)[i] = pb_blob[i];
 	ram = gestalt(0x72616D20, &e);		/* 'ram ' */
@@ -956,26 +946,17 @@ static void ppc_boot(void)
 	pbi.bus_hz = 33000000;
 	for (i = 0; cl[i] && i < sizeof(pbi.cmdline) - 1; i++)
 		pbi.cmdline[i] = cl[i];
+	{	/* (nugget.rom=: the card's own ROM, at physical 0x40000000 to
+		 * the 601 (the 575's hidden) -- its FONT 12 the same Chicago,
+		 * for the desktop) */
+		const char *t = " nugget.rom=40000000";
+		u32 k;
+
+		for (k = 0; t[k] && i < sizeof(pbi.cmdline) - 1; k++)
+			pbi.cmdline[i++] = t[k];
+	}
 	pbi.font = (u32)font8x16;
 	pbi.scc = LM32(0x1DC);
-	{
-		u32 sp;
-
-		__asm__ volatile("move.l %%sp,%0" : "=r"(sp));
-		puts_("sp ");
-		puthex(sp);
-		puts_(" stage 2 ");
-		puthex((u32)s2_hdr);
-		puts_(" info ");
-		puthex((u32)&pbi);
-		puts_(" kernel ");
-		puthex(((u32 *)kaddr)[0]);
-		putch(' ');
-		puthex(((u32 *)kaddr)[1]);
-		puts_(" boot ");
-		puthex(((u32 *)PB_ADDR)[0]);
-		putch('\n');
-	}
 	puts_("RAM ");
 	putdec(pbi.memsize >> 20);
 	puts_(" MB. Into the 601, then Linux...\n");
@@ -985,9 +966,11 @@ static void ppc_boot(void)
 		int t;
 
 		for (t = 1; t <= 3; t++) {
-			puts_("The back door, try ");
-			putdec(t);
-			puts_(t < 3 ? ", interrupts masked\n" : ", interrupts on\n");
+			if (t > 1) {	/* (shown only if it took more than one) */
+				puts_("The back door, try ");
+				putdec(t);
+				puts_(t < 3 ? ", interrupts masked\n" : ", interrupts on\n");
+			}
 			pbi.cy = cy;
 			if (t == 3)
 				ints_on();

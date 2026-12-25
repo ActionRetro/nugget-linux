@@ -1,0 +1,5 @@
+# Nugget Linux on the PowerPC card (/ppc on the root disk): BusyBox's init
+::sysinit:/etc/rc
+tty1::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot
+::shutdown:/bin/umount -a -r

@@ -124,3 +124,7 @@ classic/src/
 /ppc/cardtest/qemu/out/
 /ppc/*.rom
 /ppc/boot601/qemu/out/
+
+# the title bars' Aluminum: a stock photo (textures/), and what mktexture8.py makes of it
+/textures/
+/desktop/metal8.h

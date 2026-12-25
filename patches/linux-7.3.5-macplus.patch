@@ -16665,18 +16665,315 @@ index 000000000..188ebea7d
 +	  Nugget tree.)
 diff --git a/arch/powerpc/platforms/nugget/Makefile b/arch/powerpc/platforms/nugget/Makefile
 new file mode 100644
-index 000000000..2de098059
+index 000000000..12a0fa35b
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/Makefile
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0
-+obj-y	+= setup.o
++obj-y	+= setup.o buttons.o
+diff --git a/arch/powerpc/platforms/nugget/buttons.c b/arch/powerpc/platforms/nugget/buttons.c
+new file mode 100644
+index 000000000..dc087f5f4
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/buttons.c
+@@ -0,0 +1,275 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * The Color Classic's front buttons on the PowerPC card (as the 68040's,
++ * arch/m68k/mac/nugsound.c's): PrimeTime's pseudo-VIA latches a press in
++ * its register 8 (VIA2 + 0x1000, where a VIA's T2CL is) -- bit 0 volume
++ * down, 1 up, 2 and 3 the screen's -- VIA2's IFR bit 5 set while any is
++ * latched (card level 2, shared with the 53C96's CB2). Writing 1s clears
++ * them unless still held, so bit 5 is off in VIA2's IER till they're let
++ * go (polled meanwhile), as Apple's ROM does.
++ *
++ * The volume: the EASC's (0x50F14806, bits 5-7), 0-7. The screen's: the
++ * contrast PWM at PrimeTime's 0x50F18501, 54-255 by 4, from PRAM $51 (the
++ * ROM's .BCScreen driver's). /proc/macplus_buttons says each press, as on
++ * the 68040 ("v+N", "v-N", "b+", "b-"), for NugDesk's overlay;
++ * /proc/macplus_volume the volume (read, and written 0-7).
++ */
++#include <linux/init.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/jiffies.h>
++#include <linux/poll.h>
++#include <linux/proc_fs.h>
++#include <linux/seq_file.h>
++#include <linux/timer.h>
++#include <linux/uaccess.h>
++#include <linux/adb.h>
++#include <linux/cuda.h>
++#include <linux/nvram.h>
++#include <asm/machdep.h>
++#include "nugget.h"
++
++#define VIA2_IFR	0x1A00
++#define VIA2_IER	0x1C00
++#define VIA_BTN		0x20		/* (IFR/IER bit 5) */
++#define CONTRAST_MIN	54
++#define CONTRAST_STEP	4
++
++static u8 __iomem *via2, *easc, *prime;
++static unsigned int btn_irq_no;
++static struct timer_list btn_timer;
++static DEFINE_SPINLOCK(btn_lock);
++static int volume = 5, contrast = 0xff;
++
++#define BTN_Q	16
++static char btn_q[BTN_Q][6];
++static unsigned int btn_head;
++static DECLARE_WAIT_QUEUE_HEAD(btn_wait);
++
++static void btn_post(const char *line)
++{
++	strscpy(btn_q[btn_head % BTN_Q], line, sizeof(btn_q[0]));
++	btn_head++;
++	wake_up_interruptible(&btn_wait);
++}
++
++static void volume_set(int v)
++{
++	volume = clamp(v, 0, 7);
++	out_8(easc + 0x806, volume << 5);
++}
++
++static void btn_act(u8 b)
++{
++	int d = (b & 2 ? 1 : 0) - (b & 1 ? 1 : 0);
++	char l[6];
++
++	if (b & 0x0c) {
++		contrast = clamp(contrast + (b & 8 ? 1 : -1) * CONTRAST_STEP, CONTRAST_MIN, 0xff);
++		out_8(prime + 0x501, contrast);
++		btn_post(b & 8 ? "b+" : "b-");
++	}
++	if (!d)
++		return;
++	volume_set(volume + d);
++	l[0] = 'v', l[1] = d > 0 ? '+' : '-', l[2] = '0' + volume, l[3] = 0;
++	btn_post(l);
++}
++
++static u8 btn_read(void)
++{
++	u8 b = in_8(via2 + 0x1000) & 0x0f;
++
++	out_8(via2 + 0x1000, 0x0f);
++	return b;
++}
++
++/* (while one's held: again each 150 ms; let go, its interrupt back on) */
++static void btn_tick(struct timer_list *t)
++{
++	unsigned long flags;
++	u8 held;
++
++	spin_lock_irqsave(&btn_lock, flags);
++	held = btn_read();
++	if (!held) {
++		out_8(via2 + VIA2_IFR, VIA_BTN);
++		out_8(via2 + VIA2_IER, 0x80 | VIA_BTN);
++	} else {
++		btn_act(held);
++		mod_timer(&btn_timer, jiffies + msecs_to_jiffies(150));
++	}
++	spin_unlock_irqrestore(&btn_lock, flags);
++}
++
++static irqreturn_t btn_intr(int irq, void *dev)
++{
++	u8 b;
++
++	if (!(in_8(via2 + VIA2_IFR) & in_8(via2 + VIA2_IER) & VIA_BTN))
++		return IRQ_NONE;
++	spin_lock(&btn_lock);
++	out_8(via2 + VIA2_IER, VIA_BTN);	/* (off: still held, bit 5 stays) */
++	b = btn_read();
++	out_8(via2 + VIA2_IFR, VIA_BTN);
++	btn_act(b);
++	mod_timer(&btn_timer, jiffies + msecs_to_jiffies(350));
++	spin_unlock(&btn_lock);
++	return IRQ_HANDLED;
++}
++
++static int btnq_open(struct inode *i, struct file *f)
++{
++	f->private_data = (void *)(unsigned long)btn_head;
++	return 0;
++}
++
++static ssize_t btnq_read(struct file *f, char __user *buf, size_t n, loff_t *pos)
++{
++	unsigned int t = (unsigned long)f->private_data;
++	size_t done = 0;
++
++	if (btn_head - t > BTN_Q)
++		t = btn_head - BTN_Q;
++	while (t != btn_head) {
++		const char *l = btn_q[t % BTN_Q];
++		size_t k = strlen(l);
++
++		if (done + k + 1 > n)
++			break;
++		if (copy_to_user(buf + done, l, k) || put_user('\n', buf + done + k))
++			return -EFAULT;
++		done += k + 1;
++		t++;
++	}
++	f->private_data = (void *)(unsigned long)t;
++	return done;
++}
++
++static __poll_t btnq_poll(struct file *f, poll_table *w)
++{
++	poll_wait(f, &btn_wait, w);
++	return (unsigned long)f->private_data != btn_head ? EPOLLIN | EPOLLRDNORM : 0;
++}
++
++static const struct proc_ops btnq_ops = {
++	.proc_open = btnq_open,
++	.proc_read = btnq_read,
++	.proc_poll = btnq_poll,
++	.proc_lseek = noop_llseek,
++};
++
++static int vol_show(struct seq_file *m, void *v)
++{
++	seq_printf(m, "%d\n", volume);
++	return 0;
++}
++
++static int vol_open(struct inode *i, struct file *f)
++{
++	return single_open(f, vol_show, NULL);
++}
++
++static ssize_t vol_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	char c;
++
++	if (!n || get_user(c, buf))
++		return -EFAULT;
++	if (c < '0' || c > '7')
++		return -EINVAL;
++	volume_set(c - '0');
++	return n;
++}
++
++static const struct proc_ops vol_ops = {
++	.proc_open = vol_open,
++	.proc_read = seq_read,
++	.proc_write = vol_write,
++	.proc_lseek = seq_lseek,
++	.proc_release = single_release,
++};
++
++/* PRAM's byte at a (the Cuda's), -1 if it can't be read */
++static int pram_read(int a)
++{
++#ifdef CONFIG_ADB_CUDA
++	struct adb_request req;
++
++	if (cuda_request(&req, NULL, 4, CUDA_PACKET, CUDA_GET_PRAM, (a >> 8) & 0xff, a & 0xff) < 0)
++		return -1;
++	while (!req.complete)
++		cuda_poll();
++	return req.reply_len > 3 ? req.reply[3] : -1;
++#else
++	return -1;
++#endif
++}
++
++/* PRAM's byte at a set to v (the Cuda's) */
++static void pram_write(int a, int v)
++{
++#ifdef CONFIG_ADB_CUDA
++	struct adb_request req;
++
++	if (cuda_request(&req, NULL, 5, CUDA_PACKET, CUDA_SET_PRAM, (a >> 8) & 0xff, a & 0xff, v) < 0)
++		return;
++	while (!req.complete)
++		cuda_poll();
++#endif
++}
++
++/*
++ * /dev/nvram (drivers/char/nvram.c): PRAM's 256 bytes through the Cuda,
++ * as the 68040's kernel has them (arch/m68k/mac/misc.c) -- so cpuswitch and
++ * the desktop's CPU menu set $B0 the same way on either processor. On
++ * PowerPC the driver asks ppc_md (nvram_size, nvram_read_val,
++ * nvram_write_val: setup.c's machine), not arch_nvram_ops -- without them
++ * it found no NVRAM, and there was no /dev/nvram.
++ */
++unsigned char nugget_nvram_read_val(int a)
++{
++	int v = pram_read(a);
++
++	return v < 0 ? 0xff : v;
++}
++
++void nugget_nvram_write_val(int a, unsigned char v)
++{
++	pram_write(a, v);
++}
++
++ssize_t nugget_nvram_size(void)
++{
++	return 256;
++}
++
++static int __init nugget_buttons(void)
++{
++	int c;
++
++	btn_irq_no = nugget_level_irq(2);
++	if (!btn_irq_no)
++		return 0;
++	via2 = ioremap(0x50F02000, 0x2000);
++	easc = ioremap(0x50F14000, 0x1000);
++	prime = ioremap(0x50F18000, 0x1000);
++	if (!via2 || !easc || !prime)
++		return 0;
++	c = pram_read(0x51);
++	contrast = c >= CONTRAST_MIN ? c : 0xff;
++	volume = in_8(easc + 0x806) >> 5;
++	timer_setup(&btn_timer, btn_tick, 0);
++	btn_read();
++	out_8(via2 + VIA2_IFR, VIA_BTN);
++	if (request_irq(btn_irq_no, btn_intr, IRQF_SHARED, "front buttons", &btn_timer)) {
++		pr_info("Nugget: no front buttons' interrupt\n");
++		return 0;
++	}
++	out_8(via2 + VIA2_IER, 0x80 | VIA_BTN);
++	proc_create("macplus_buttons", 0444, NULL, &btnq_ops);
++	proc_create("macplus_volume", 0644, NULL, &vol_ops);
++	pr_info("Nugget: the front buttons, the contrast %d (PRAM's), the volume %d\n", contrast, volume);
++	return 0;
++}
++machine_late_initcall(nugget, nugget_buttons);
+diff --git a/arch/powerpc/platforms/nugget/nugget.h b/arch/powerpc/platforms/nugget/nugget.h
+new file mode 100644
+index 000000000..f62ff35e5
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/nugget.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* the nugget platform's files' own (setup.c's, for buttons.c) */
++#ifndef _NUGGET_H
++#define _NUGGET_H
++unsigned int nugget_level_irq(int level);
++/* (buttons.c's: PRAM, by the Cuda, as /dev/nvram) */
++unsigned char nugget_nvram_read_val(int a);
++void nugget_nvram_write_val(int a, unsigned char v);
++ssize_t nugget_nvram_size(void);
++#endif
 diff --git a/arch/powerpc/platforms/nugget/setup.c b/arch/powerpc/platforms/nugget/setup.c
 new file mode 100644
-index 000000000..ee195a13a
+index 000000000..383a0f415
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/setup.c
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,309 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux on the Macintosh Processor Upgrade Card: the 601 of the
@@ -16702,11 +16999,14 @@ index 000000000..ee195a13a
 +#include <linux/adb.h>
 +#include <linux/cuda.h>
 +#include <linux/platform_device.h>
++#include <linux/pm.h>
 +#include <asm/pmac_feature.h>
 +#include <asm/machdep.h>
 +#include <asm/time.h>
 +#include <asm/udbg.h>
 +#include <asm/btext.h>
++#include <asm/extable.h>
++#include "nugget.h"
 +#include <asm/cputable.h>
 +
 +static int __init nugget_probe(void)
@@ -16816,13 +17116,23 @@ index 000000000..ee195a13a
 +
 +/* the Cuda (ADB, the clock, PRAM, power), on VIA1: the tree's via-cuda
 + * node; via-cuda.c's own initcall takes its interrupt after */
++static void nugget_power_off(void);
++
 +static int __init nugget_cuda(void)
 +{
++	pm_power_off = nugget_power_off;
 +	if (IS_ENABLED(CONFIG_ADB_CUDA) && card)
 +		pr_info("Nugget: the Cuda %s\n", find_via_cuda() ? "found, autopoll on" : "not found");
 +	return 0;
 +}
 +machine_arch_initcall(nugget, nugget_cuda);
++
++/* a 68040 level's interrupt (the card's), for the other files here: 0 if
++ * there's no card */
++unsigned int nugget_level_irq(int level)
++{
++	return card && ipl_domain ? irq_create_mapping(ipl_domain, level) : 0;
++}
 +
 +/* the 53C96 (drivers/scsi/nugget_esp.c): its registers, VIA2's (its
 + * interrupt on CB2), and VIA2's level, 2 */
@@ -16845,20 +17155,110 @@ index 000000000..ee195a13a
 +}
 +machine_device_initcall(nugget, nugget_esp);
 +
++/*
++ * A 16-bit read that survives a bus error (nothing there: the 68040 bus's
++ * TEA, the 601's machine check): traps.c's check_io_access finds it in the
++ * exception table, as PowerMac's inw, and goes on at the fixup -- -1
++ */
++static int nugget_peek16(void __iomem *a, u16 *v)
++{
++	unsigned int x;
++	int bad = 0;
++
++	__asm__ __volatile__(
++		"sync\n"
++		"0:	lhbrx	%1,0,%2\n"
++		"1:	twi	0,%1,0\n"
++		"2:	isync\n"
++		"3:	nop\n"
++		"4:\n"
++		".section .fixup,\"ax\"\n"
++		"5:	li	%0,1\n"
++		"	b	4b\n"
++		".previous\n"
++		EX_TABLE(0b, 5b)
++		EX_TABLE(1b, 5b)
++		EX_TABLE(2b, 5b)
++		EX_TABLE(3b, 5b)
++		: "+r" (bad), "=&r" (x)
++		: "r" (a)
++		: "memory");
++	*v = x;
++	return bad ? -1 : 0;
++}
++
++/*
++ * Farallon's LC Comm Slot Ethernet card (an SMC 91C9x at 0x50F0A800, as
++ * the 68040 kernel finds it: arch/m68k/mac/config.c): its bank select's
++ * high byte 0x33 as each of the family's; its interrupt the Quadras'
++ * "Ethernet" level, 3, with VIA1's alternate mapping (boot601 sets it:
++ * VIA1 at level 6, as the 68040's via.c)
++ */
++static int __init nugget_smc(void)
++{
++	struct resource r[2] = { DEFINE_RES_MEM(0x50F0A800, 16) };
++	void __iomem *a;
++	unsigned int virq;
++	u16 bank;
++	int bad;
++
++	if (!IS_ENABLED(CONFIG_SMC91X) || !card)
++		return 0;
++	a = ioremap(0x50F0A800, 16);
++	if (!a)
++		return 0;
++	bad = nugget_peek16(a + 0x0E, &bank);
++	iounmap(a);
++	if (bad || (bank & 0xff00) != 0x3300) {
++		pr_info("Nugget: no Comm Slot Ethernet card (%s)\n", bad ? "a bus error" : "not an SMC 91C9x");
++		return 0;
++	}
++	virq = irq_create_mapping(ipl_domain, 3);
++	if (!virq)
++		return 0;
++	r[1] = DEFINE_RES_IRQ(virq);
++	pr_info("Nugget: the Comm Slot's SMC 91C9x Ethernet at 0x50F0A800, level 3\n");
++	platform_device_register_simple("smc91x", -1, r, 2);
++	return 0;
++}
++machine_device_initcall(nugget, nugget_smc);
++
 +#ifndef CONFIG_PPC_PMAC
 +sys_ctrler_t sys_ctrler = SYS_CTRLER_UNKNOWN;	/* (via-cuda.c's: find_via_cuda sets it) */
 +EXPORT_SYMBOL(sys_ctrler);
 +#endif
 +
++/* power off and restart: the Cuda's (as a Power Mac's, powermac/setup.c),
++ * once it's up; else a halt */
++static void cuda_cmd(int cmd)
++{
++#ifdef CONFIG_ADB_CUDA
++	struct adb_request req;
++
++	if (sys_ctrler != SYS_CTRLER_CUDA)
++		return;
++	if (cuda_request(&req, NULL, 2, CUDA_PACKET, cmd) == 0)
++		for (;;)
++			cuda_poll();
++#endif
++}
++
 +static void __noreturn nugget_halt(void)
 +{
++	cuda_cmd(CUDA_POWERDOWN);
 +	local_irq_disable();
 +	for (;;)
 +		;
 +}
 +
++static void nugget_power_off(void)
++{
++	nugget_halt();
++}
++
 +static void __noreturn nugget_restart(char *cmd)
 +{
++	cuda_cmd(CUDA_RESET_SYSTEM);
 +	nugget_halt();
 +}
 +
@@ -16878,6 +17278,9 @@ index 000000000..ee195a13a
 +	.restart	= nugget_restart,
 +	.halt		= nugget_halt,
 +	.show_cpuinfo	= nugget_show_cpuinfo,
++	.nvram_size	= nugget_nvram_size,
++	.nvram_read_val	= nugget_nvram_read_val,
++	.nvram_write_val = nugget_nvram_write_val,
 +	.progress	= udbg_progress,
 +};
 diff --git a/drivers/char/random.c b/drivers/char/random.c
@@ -17772,7 +18175,7 @@ index 000000000..ad98f9e48
 +MODULE_LICENSE("GPL");
 +MODULE_DESCRIPTION("NeXT Ethernet (MB8795)");
 diff --git a/drivers/net/ethernet/smsc/Kconfig b/drivers/net/ethernet/smsc/Kconfig
-index 66bca803b..f614e9c1f 100644
+index 66bca803b..09ea25417 100644
 --- a/drivers/net/ethernet/smsc/Kconfig
 +++ b/drivers/net/ethernet/smsc/Kconfig
 @@ -6,7 +6,7 @@
@@ -17780,7 +18183,7 @@ index 66bca803b..f614e9c1f 100644
  	bool "SMC (SMSC)/Western Digital devices"
  	default y
 -	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || \
-+	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || \
++	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || PPC_NUGGET || \
  		   ISA || MAC || MIPS || NIOS2 || PCI || \
  		   PCMCIA || SUPERH || XTENSA || COMPILE_TEST
  	help
@@ -17789,19 +18192,19 @@ index 66bca803b..f614e9c1f 100644
  	select MII
  	depends on !OF || GPIOLIB
 -	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || \
-+	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || \
++	depends on ARM || ARM64 || ATARI_ETHERNAT || COLDFIRE || MAC || PPC_NUGGET || \
  		   MIPS || NIOS2 || SUPERH || XTENSA || COMPILE_TEST
  	help
  	  This is a driver for SMC's 91x series of Ethernet chipsets,
 diff --git a/drivers/net/ethernet/smsc/smc91x.h b/drivers/net/ethernet/smsc/smc91x.h
-index 38aa4374e..5833a9b59 100644
+index 38aa4374e..da086a5a2 100644
 --- a/drivers/net/ethernet/smsc/smc91x.h
 +++ b/drivers/net/ethernet/smsc/smc91x.h
 @@ -135,6 +135,31 @@ static inline void _SMC_outw_align4(u16 val, void __iomem *ioaddr, int reg,
  #define RPC_LSA_DEFAULT         RPC_LED_100_10
  #define RPC_LSB_DEFAULT         RPC_LED_TX_RX
  
-+#elif defined(CONFIG_MAC)
++#elif defined(CONFIG_MAC) || defined(CONFIG_PPC_NUGGET)
 +
 +/*
 + * (Nugget Linux) the Macs' Comm Slot cards with an SMC 91C9x: Farallon's
@@ -17809,7 +18212,7 @@ index 38aa4374e..5833a9b59 100644
 + * at $50F0A800 -- 16 bits only, the chip's low byte on the 68000's high
 + * (a byte's address the other of its pair): registers as little-endian
 + * words (readw, the bytes swapped), the FIFO's data as it is (readsw: in
-+ * the order it came)
++ * the order it came) -- the same through the PowerPC card (PPC_NUGGET)
 + */
 +#define SMC_CAN_USE_8BIT	0
 +#define SMC_CAN_USE_16BIT	1
@@ -18027,10 +18430,10 @@ index a86bd839d..34ec02873 100644
  static int __init mac_scsi_probe(struct platform_device *pdev)
 diff --git a/drivers/scsi/nugget_esp.c b/drivers/scsi/nugget_esp.c
 new file mode 100644
-index 000000000..74f5da839
+index 000000000..066cfeb2c
 --- /dev/null
 +++ b/drivers/scsi/nugget_esp.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,180 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * nugget_esp.c: the LC 575's 53C96 SCSI from the Color Classic's PowerPC
@@ -18105,7 +18508,8 @@ index 000000000..74f5da839
 +	int handled = 0;
 +
 +	/* (edge-triggered at VIA2: its flag cleared first, then the chip
-+	 * served till it's quiet, so no edge is lost between) */
++	 * served till it's quiet, so no edge is lost between; the level
++	 * shared with the front buttons, platforms/nugget/buttons.c) */
 +	if (in_8(via2 + VIA2_IFR) & VIA_CB2) {
 +		out_8(via2 + VIA2_IFR, VIA_CB2);
 +		handled = 1;
@@ -18178,7 +18582,7 @@ index 000000000..74f5da839
 +	out_8(via2 + VIA2_IER, 0x80 | VIA_CB2);
 +
 +	host->irq = irq;
-+	err = request_irq(irq, nesp_intr, 0, "ESP", esp);
++	err = request_irq(irq, nesp_intr, IRQF_SHARED, "ESP", esp);
 +	if (err)
 +		goto fail_map;
 +	dev_set_drvdata(&dev->dev, esp);
