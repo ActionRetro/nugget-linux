@@ -6,53 +6,69 @@
  *  - every interface the kernel has (/sys/class/net: the BlueSCSI's
  *    DaynaPORT, a Comm Slot or built-in SONIC, a NuBus 8390 card), and the
  *    serial port (SLIP), each by what it is (its driver), its status;
- *  - for each: Manually (an address, subnet mask, router, name server) or
- *    Using DHCP (BusyBox's udhcpc, /etc/udhcpc.script); the serial port's
- *    speed; its hardware address;
- *  - Turn On, Turn Off: that one alone (more than one may be on -- the
- *    last turned on with a router has the default route); Save: all of
- *    them, and which were on, in Nugget HD's NugPrefs:Network -- those
- *    turned on again at the start.
+ *  - its status in words under the list, a dot by it (green connected,
+ *    yellow on the way, red no cable, gray off);
+ *  - three tabs, as Mac OS X's Network: TCP/IP (Using DHCP, or Manually:
+ *    an address, subnet mask, router; the serial port's speed), DNS (two
+ *    name servers and a search domain -- DHCP's own if left empty, else
+ *    these over them; those in use shown), Hardware (its hardware address,
+ *    name and driver, cable, MTU, what's been sent and received, live);
+ *  - Turn On, Turn Off -- one button, as it is -- that one alone (more
+ *    than one may be on: the last turned on with a router has the default
+ *    route); Renew Lease (DHCP's: asked again, for the same address);
+ *    Apply: the settings in use now, if it's on, and kept. All of it kept
+ *    in Nugget HD's NugPrefs:Network, which are on too -- those turned on
+ *    again at the start.
  *
  * The settings are kept by the kind of interface (dev.sonic.*, dev.dayna.*,
  * dev.8390.*, dev.slip.*), not its name: eth0 and eth1 change places as
  * cards come and go. The old panel's eth.* and slip.* are read too.
  */
 
-#define NW_W	380
-#define NW_H	296
-#define NFX	112		/* the fields' left */
-#define NFW	150
+#define NW_W	400
+#define NW_H	296		/* (the SE/30's screen: 342 high) */
+#define NFX	130		/* the fields' left */
+#define NFW	170
 #define NFLD_H	18
-#define NBTN_W	84
+#define NBTN_W	90
 #define NBTN_H	20
 #define NBTN_Y	(NW_H - 30)
 #define NL_Y	28		/* the interfaces' list */
 #define NL_ROW	17
 #define NL_ROWS	4
-#define NCFG_Y	(NL_Y + NL_ROWS * NL_ROW + 10)
-#define NHW_Y	(NCFG_Y + 116)
-#define NMSG_Y	(NHW_Y + 20)
+#define NST_Y	(NL_Y + NL_ROWS * NL_ROW + 8)	/* the chosen one's status */
+#define NTAB_Y	(NST_Y + 20)	/* the tabs */
+#define NTAB_W	96
+#define NTAB_H	18
+#define NPAN_Y	(NTAB_Y + NTAB_H)	/* the tab's panel */
+#define NPAN_H	(NMSG_Y - 6 - NPAN_Y)
+#define NROW(k)	(NPAN_Y + 8 + (k) * 22)	/* a panel's rows */
+#define NHROW(k)	(NPAN_Y + 6 + (k) * 18)	/* the Hardware tab's */
+#define NMSG_Y	(NBTN_Y - 22)
 #define NDEV	6
 
-enum { F_ADDR, F_MASK, F_ROUTER, F_DNS, NF };
-static const int nw_fy[NF] = { NCFG_Y + 24, NCFG_Y + 46, NCFG_Y + 68, NCFG_Y + 90 };
-enum { NB_SAVE, NB_OFF, NB_ON, NNB };
+enum { F_ADDR, F_MASK, F_ROUTER, F_DNS, F_DNS2, F_SEARCH, NF };
+enum { NT_TCP, NT_DNS, NT_HW, NNT };
+static const char *const nw_tlab[NNT] = { "TCP/IP", "DNS", "Hardware" };
+#define F_TAB(i)	((i) < F_DNS ? NT_TCP : NT_DNS)
+#define F_ROW(i)	((i) < F_DNS ? (i) + 1 : (i) - F_DNS)
+#define F_Y(i)		nw_fy(i)
+static int nw_fy(int i);
+enum { NB_RENEW, NB_TOGGLE, NB_APPLY, NNB };
 static const int nw_bx[NNB] = { 12, NW_W - 12 - 2 * NBTN_W - 12, NW_W - 12 - NBTN_W };
-static const char *const nw_blab[NNB] = { "Save", "Turn Off", "Turn On" };
 enum { M_MANUAL, M_DHCP };
 
 struct ndev {
 	char ifn[IFNAMSIZ];		/* (its name now: eth0, sl0) */
 	char kind[8];			/* (what it is: sonic, dayna, 8390, slip, or its name) */
-	char label[40], hw[20];
-	int present, method, speed, want;	/* (want: on at the start, as saved) */
-	char fld[NF][16];
+	char label[40], hw[20], drv[16];
+	int present, method, speed, want;	/* (want: on, kept so -- at the start too) */
+	char fld[NF][40];
 };
 
 static struct {
 	struct ndev d[NDEV];
-	int n, sel, focus, held, busy, tried;
+	int n, sel, focus, held, busy, tried, tab, renewing;
 	char msg[96];
 	int queue[NDEV], nq;		/* (to turn on, one after another: the start's) */
 } NW = { .focus = F_ADDR, .held = -1 };
@@ -178,6 +194,7 @@ static void nw_scan(void)
 			continue;
 		d->present = 1;
 		strncpy(d->ifn, de->d_name, IFNAMSIZ - 1);
+		strncpy(d->drv, b, sizeof(d->drv) - 1);
 		if (label)
 			strcpy(d->label, label);
 		else
@@ -194,6 +211,7 @@ static void nw_scan(void)
 			d->present = 1;
 			strcpy(d->ifn, "sl0");
 			strcpy(d->label, "Serial port (SLIP)");
+			strcpy(d->drv, "slip");
 			d->hw[0] = 0;
 		}
 	}
@@ -252,62 +270,113 @@ static void router_of(const char *ifn, char *out)
 	}
 }
 
-static void name_server(char *out)
+/* (resolv.conf's: its name servers, a space between, into ns; its search
+ * domains into sd -- either NULL) */
+static void name_servers(char *ns, int nn, char *sd, int sn)
 {
-	char *p = strstr(slurp("/tmp/resolv.conf"), "nameserver ");
-	int n;
+	char *p = slurp("/tmp/resolv.conf"), *l;
 
-	out[0] = 0;
-	if (!p)
-		return;
-	p += 11;
-	n = strcspn(p, " \t\r\n");
-	if (n > 15)
-		n = 15;
-	memcpy(out, p, n);
-	out[n] = 0;
+	if (ns)
+		ns[0] = 0;
+	if (sd)
+		sd[0] = 0;
+	for (l = p; *l; l += strcspn(l, "\n"), l += *l == '\n') {
+		int k = !strncmp(l, "nameserver ", 11) ? 11 : !strncmp(l, "search ", 7) ? 7 :
+			!strncmp(l, "domain ", 7) ? 7 : 0;
+		char v[48], *o = k == 11 ? ns : sd;
+		int on = k == 11 ? nn : sn, m;
+
+		if (!k || !o)
+			continue;
+		m = strcspn(l + k, "\r\n");
+		if (m > 47)
+			m = 47;
+		memcpy(v, l + k, m);
+		v[m] = 0;
+		if ((int)(strlen(o) + m + 2) < on)
+			cat(o, on, o[0] ? " " : "", v, (char *)0);
+	}
+}
+
+/* (its status, as the list shows it) */
+static struct ndev *nw_doing;		/* (the one a job is turning on) */
+enum { NS_GONE, NS_OFF, NS_WAIT, NS_CABLE, NS_NOADDR, NS_ON };
+
+/* (where it is: NS_*, its address into a) */
+static int nw_state(const struct ndev *d, char *a)
+{
+	char c[4] = "", p[64];
+
+	a[0] = 0;
+	if (!d->present)
+		return NS_GONE;
+	if (d == nw_doing)
+		return NS_WAIT;
+	if (!if_up(d->ifn, a, NULL))
+		return NS_OFF;
+	if (!nw_slip(d)) {
+		SET(p, "/sys/class/net/", d->ifn, "/carrier");
+		nw_line(p, c, sizeof(c));
+		if (c[0] == '0')
+			return NS_CABLE;
+	}
+	return a[0] && strcmp(a, "0.0.0.0") ? NS_ON : NS_NOADDR;
 }
 
 /* (its status, as the list shows it) */
 static void nw_status(const struct ndev *d, char *out, int n)
 {
-	char a[16] = "", c[4] = "", p[64];
+	static const char *const w[] = { "Not available", "Off", "Connecting...", "Cable unplugged",
+					 "No address", "Connected" };
+	char a[16];
 
 	out[0] = 0;
-	if (!d->present) {
-		cat(out, n, "Not here", (char *)0);
-		return;
+	cat(out, n, w[nw_state(d, a)], (char *)0);
+}
+
+/* (and in full, under it) */
+static int nw_status_long(const struct ndev *d, char *out, int n)
+{
+	char a[16];
+	int st = nw_state(d, a);
+
+	out[0] = 0;
+	switch (st) {
+	case NS_GONE:
+		cat(out, n, "Not available: it isn't connected to this Mac.", (char *)0);
+		break;
+	case NS_OFF:
+		cat(out, n, "Off.", (char *)0);
+		break;
+	case NS_WAIT:
+		cat(out, n, d->method == M_DHCP && !nw_slip(d) ? (NW.renewing ? "Renewing the lease..." :
+		    "Getting an address from DHCP...") : "Connecting...", (char *)0);
+		break;
+	case NS_CABLE:
+		cat(out, n, "On, but its cable is unplugged.", (char *)0);
+		break;
+	case NS_NOADDR:
+		cat(out, n, "On, with no address.", (char *)0);
+		break;
+	default:
+		cat(out, n, "Connected as ", a, nw_slip(d) ? "." : d->method == M_DHCP ? ", using DHCP." :
+		    ", set manually.", (char *)0);
 	}
-	if (!if_up(d->ifn, a, NULL)) {
-		cat(out, n, "Off", (char *)0);
-		return;
-	}
-	if (!nw_slip(d)) {
-		SET(p, "/sys/class/net/", d->ifn, "/carrier");
-		nw_line(p, c, sizeof(c));
-		if (c[0] == '0') {
-			cat(out, n, "No cable", (char *)0);
-			return;
-		}
-	}
-	cat(out, n, "On, ", a[0] ? a : "no address yet", (char *)0);
+	return st;
 }
 
 /* an interface that's on: what it has, into its fields (DHCP's, or as set) */
 static void nw_fill(struct ndev *d)
 {
-	char a[16] = "", m[16] = "", r[16] = "", s[16] = "";
+	char a[16] = "", m[16] = "", r[16] = "";
 
 	if (!if_up(d->ifn, a, m) || !a[0])
 		return;
 	router_of(d->ifn, r);
-	name_server(s);
 	strcpy(d->fld[F_ADDR], a);
 	strcpy(d->fld[F_MASK], m);
 	if (r[0] || d->method == M_DHCP)
 		strcpy(d->fld[F_ROUTER], r);
-	if (s[0])
-		strcpy(d->fld[F_DNS], s);
 }
 
 /* ---- turning one on and off ---- */
@@ -417,14 +486,35 @@ static void nw_off(struct ndev *d)
 	set_flags(d->ifn, 0);
 }
 
-static void write_resolv(const char *s)
+/*
+ * resolv.conf for d: its name servers if it has them, else those there
+ * (DHCP's: keep) or fall (the router's, set manually); its search domains,
+ * else those there.
+ */
+static void write_dns(const struct ndev *d, const char *fall)
 {
-	char l[40], *p = put_str(put_str(l, "nameserver "), s);
-	int fd = open("/tmp/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+	char b[300], ns[100], sd[100], *t;
+	int fd;
 
-	*p++ = '\n';
+	name_servers(ns, sizeof(ns), sd, sizeof(sd));
+	b[0] = 0;
+	if (d->fld[F_DNS][0] || d->fld[F_DNS2][0]) {
+		if (d->fld[F_DNS][0])
+			ADD(b, "nameserver ", d->fld[F_DNS], "\n");
+		if (d->fld[F_DNS2][0])
+			ADD(b, "nameserver ", d->fld[F_DNS2], "\n");
+	} else if (fall)
+		ADD(b, "nameserver ", fall, "\n");
+	else
+		for (t = strtok(ns, " "); t; t = strtok(NULL, " "))
+			ADD(b, "nameserver ", t, "\n");
+	if (d->fld[F_SEARCH][0])
+		ADD(b, "search ", d->fld[F_SEARCH], "\n");
+	else if (sd[0] && !fall)
+		ADD(b, "search ", sd, "\n");
+	fd = open("/tmp/resolv.conf", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd >= 0) {
-		write(fd, l, p - l);
+		write(fd, b, strlen(b));
 		close(fd);
 	}
 }
@@ -449,7 +539,7 @@ static int valid(const char *s)
 
 static void nw_show(void);
 static void nw_next(void);
-static struct ndev *nw_doing;		/* (the one a job is turning on) */
+static void nw_save(int quiet);
 
 /* a job done (DHCP's, SLIP's): its last line said, if it failed */
 static void nw_done(int ok_)
@@ -457,21 +547,27 @@ static void nw_done(int ok_)
 	struct ndev *d = nw_doing;
 	char *p = slurp("/tmp/.network"), *l = NULL;
 
+	int renew = NW.renewing;
+
 	NW.busy = 0;
+	NW.renewing = 0;
 	nw_doing = NULL;
 	for (; *p; p += strcspn(p, "\n"), p += *p == '\n')
 		if (*p > ' ')
 			l = p;
 	NW.msg[0] = 0;
 	if (d && ok_) {
-		if (nw_slip(d) && d->fld[F_DNS][0])
-			write_resolv(d->fld[F_DNS]);
+		if (d->fld[F_DNS][0] || d->fld[F_DNS2][0] || d->fld[F_SEARCH][0])
+			write_dns(d, NULL);	/* (its own over DHCP's) */
 		nw_fill(d);
-		cat(NW.msg, sizeof(NW.msg), d->label, ": on, as ", d->fld[F_ADDR], ".", (char *)0);
+		cat(NW.msg, sizeof(NW.msg), renew ? "Lease renewed: " : "Connected: ", d->fld[F_ADDR], ".",
+		    (char *)0);
 	} else if (d) {
 		if (d->method == M_DHCP && !nw_slip(d)) {
-			cat(NW.msg, sizeof(NW.msg), d->label, ": no DHCP server answered.", (char *)0);
-			set_flags(d->ifn, 0);
+			cat(NW.msg, sizeof(NW.msg), "No DHCP server answered. Check the cable, or set it up manually.",
+			    (char *)0);
+			if (!renew)
+				set_flags(d->ifn, 0);
 		} else if (l) {
 			int n = strcspn(l, "\n");
 
@@ -490,15 +586,15 @@ static void nw_done(int ok_)
 /* d turned on as its settings say: 0 started (a job, or done), -1 not */
 static int nw_on(struct ndev *d)
 {
-	char cmd[160], k[8], *a = d->fld[F_ADDR], *m = d->fld[F_MASK], *r = d->fld[F_ROUTER],
-	     *s = d->fld[F_DNS];
+	char cmd[200], k[8], *a = d->fld[F_ADDR], *m = d->fld[F_MASK], *r = d->fld[F_ROUTER],
+	     *s = d->fld[F_DNS], *s2 = d->fld[F_DNS2];
 
 	if (!d->present) {
 		SET(NW.msg, d->label, " isn't here.");
 		return -1;
 	}
 	if (d->method == M_MANUAL || nw_slip(d)) {
-		if ((a[0] && !valid(a)) || (r[0] && !valid(r)) || (s[0] && !valid(s)) ||
+		if ((a[0] && !valid(a)) || (r[0] && !valid(r)) || (s[0] && !valid(s)) || (s2[0] && !valid(s2)) ||
 		    (!nw_slip(d) && m[0] && !valid(m))) {
 			strcpy(NW.msg, "Invalid address.");
 			return -1;
@@ -534,11 +630,11 @@ static int nw_on(struct ndev *d)
 			SET(NW.msg, "The router ", gw, " couldn't be set.");
 			return -1;
 		}
-		write_resolv(s[0] ? s : gw);
-		SET(NW.msg, d->label, ": on, as ", a, ".");
+		write_dns(d, s[0] || d->fld[F_DNS2][0] ? NULL : gw);
+		SET(NW.msg, "Connected: ", a, ".");
 		return 0;
 	}
-	SET(NW.msg, d->label, d->method == M_DHCP && !nw_slip(d) ? ": asking for an address..." : ": connecting...");
+	NW.msg[0] = 0;
 	NW.busy = 1;
 	nw_doing = d;
 	if (job_run(nw_done, "/bin/sh", "-c", cmd, NULL) < 0) {
@@ -565,7 +661,7 @@ static void nw_next(void)
 
 /* ---- the saved settings: Nugget HD's NugPrefs:Network ---- */
 
-static const char *const nw_fkey[NF] = { "address", "mask", "router", "dns" };
+static const char *const nw_fkey[NF] = { "address", "mask", "router", "dns", "dns2", "search" };
 
 static void nw_lines(char *b)
 {
@@ -597,8 +693,8 @@ static void nw_lines(char *b)
 			else
 				for (i = 0; i < NF; i++)
 					if (!strcmp(dot + 1, nw_fkey[i])) {
-						strncpy(d->fld[i], eq + 1, 15);
-						d->fld[i][15] = 0;
+						strncpy(d->fld[i], eq + 1, sizeof(d->fld[i]) - 1);
+						d->fld[i][sizeof(d->fld[i]) - 1] = 0;
 					}
 		} else if (!strncmp(l, "type=", 5)) {	/* (the old panel's: one, on) */
 			strncpy(old_type, l + 5, sizeof(old_type) - 1);
@@ -625,8 +721,8 @@ static void nw_lines(char *b)
 				d->speed = atoi(eq + 1) >= 19200 ? 19200 : 9600;
 			for (i = 0; i < NF; i++)
 				if (!strcmp(k, i == F_ROUTER && slip ? "peer" : nw_fkey[i])) {
-					strncpy(d->fld[i], eq + 1, 15);
-					d->fld[i][15] = 0;
+					strncpy(d->fld[i], eq + 1, sizeof(d->fld[i]) - 1);
+					d->fld[i][sizeof(d->fld[i]) - 1] = 0;
 				}
 		}
 	}
@@ -656,10 +752,12 @@ static void nw_loaded(const char *a, int win)
 					NW.queue[NW.nq++] = i;
 			nw_next();
 		}
-	} else if (win)
-		strcpy(NW.msg, "No network settings saved yet.");
-	for (i = 0; i < NW.n; i++)
+	}
+	for (i = 0; i < NW.n; i++) {
 		nw_fill(&NW.d[i]);
+		if (win && NW.d[i].present && if_up(NW.d[i].ifn, NULL, NULL))
+			NW.d[i].want = 1;	/* (on now: kept on, whatever was saved) */
+	}
 	unlink("/tmp/.netprefs");
 	nw_show();
 }
@@ -671,24 +769,26 @@ static void nw_load(int d, int win)
 	hfs_ask(nw_loaded, win, "c", "/hd/NugPrefs/Network", "/tmp/.netprefs");
 }
 
-static void nw_saved(const char *a, int d)
+static void nw_saved(const char *a, int quiet)
 {
 	char wy[60];
 
-	(void)d;
 	unlink("/tmp/.netsave");
 	if (ok(a)) {
 		sync();		/* (on the disk now: the Mac may be switched off next) */
-		strcpy(NW.msg, "Saved on Nugget HD: turned on at the start as now.");
+		if (!quiet)
+			strcpy(NW.msg, "Applied, and kept on Nugget HD.");
 	}
 	else
-		SET(NW.msg, "Not saved: ", field(a, 2, wy, sizeof(wy)));
+		SET(NW.msg, "Not kept: ", field(a, 2, wy, sizeof(wy)));
 	nw_show();
 }
 
-static void nw_save(void)
+/* all of them, and which are on, kept (quiet: nothing said when done --
+ * a Turn On's, a Turn Off's) */
+static void nw_save(int quiet)
 {
-	char b[1400], k[8];
+	char b[3200], k[8];
 	int fd, n, i, j;
 
 	b[0] = 0;
@@ -697,14 +797,13 @@ static void nw_save(void)
 		char pre[20];
 
 		SET(pre, "dev.", d->kind, ".");
-		d->want = d->present && if_up(d->ifn, NULL, NULL);
 		put_num(k, d->speed, 0);
 		ADD(b, pre, "method=", d->method == M_DHCP ? "dhcp" : "manual", "\n");
 		ADD(b, pre, "on=", d->want ? "1" : "0", "\n");
 		if (nw_slip(d))
 			ADD(b, pre, "speed=", k, "\n");
-		for (j = 0; j < NF; j++)
-			if (d->method == M_MANUAL || nw_slip(d))
+		for (j = 0; j < NF; j++)	/* (DHCP's own not kept: its DNS is) */
+			if (d->method == M_MANUAL || nw_slip(d) || j >= F_DNS)
 				ADD(b, pre, nw_fkey[j], "=", d->fld[j], "\n");
 	}
 	n = strlen(b);
@@ -716,37 +815,138 @@ static void nw_save(void)
 		return;
 	}
 	close(fd);
-	strcpy(NW.msg, "Saving...");
 	hfs_ask(NULL, 0, "k", "/hd/NugPrefs", NULL);
 	hfs_ask(NULL, 0, "x", "/hd/NugPrefs/Network", NULL);
-	hfs_ask(nw_saved, 0, "c", "/tmp/.netsave", "/hd/NugPrefs/Network");
+	hfs_ask(nw_saved, quiet, "c", "/tmp/.netsave", "/hd/NugPrefs/Network");
 }
 
 /* ---- the window ---- */
 
 static struct ndev *nw_cur(void) { return NW.n ? &NW.d[NW.sel] : NULL; }
 
-/* (a field typed in: a manual one's, not DHCP's or the hardware's) */
+/* (a field's row: the serial port's other end up where its mask isn't) */
+static int nw_fy(int i)
+{
+	return NROW(F_ROW(i) - (i == F_ROUTER && nw_cur() && nw_slip(nw_cur())));
+}
+
+/* (a field typed in, on the tab shown: a manual one's TCP/IP, any one's
+ * DNS -- not DHCP's address, nor the serial port's mask) */
 static int nw_editable(int i)
 {
 	struct ndev *d = nw_cur();
 
-	return d && (d->method == M_MANUAL || nw_slip(d)) && !(nw_slip(d) && i == F_MASK);
+	if (!d || F_TAB(i) != NW.tab)
+		return 0;
+	if (i >= F_DNS)
+		return 1;
+	return (d->method == M_MANUAL || nw_slip(d)) && !(nw_slip(d) && i == F_MASK);
 }
+
+/* (one of names, not addresses: the search domains) */
+#define F_NAMES(i)	((i) == F_SEARCH)
 
 static struct nf *nw_nf(void)
 {
 	char *f = nw_cur()->fld[NW.focus];
 
 	if (nwf.s != f || nwf.len != (int)strlen(f))
-		nf_init(&nwf, f, sizeof(nw_cur()->fld[0]));
+		nf_init(&nwf, f, F_NAMES(NW.focus) ? sizeof(nw_cur()->fld[0]) : 16);
 	return &nwf;
+}
+
+/* the buttons: each one's label now, and whether it may be pressed */
+static const char *nw_blabel(int b)
+{
+	struct ndev *d = nw_cur();
+
+	if (b == NB_RENEW)
+		return "Renew Lease";
+	if (b == NB_APPLY)
+		return "Apply";
+	return d && (d == nw_doing || (d->present && if_up(d->ifn, NULL, NULL))) ? "Turn Off" : "Turn On";
+}
+
+static int nw_benabled(int b)
+{
+	struct ndev *d = nw_cur();
+
+	if (!d || NW.busy)
+		return 0;
+	if (b == NB_RENEW)
+		return !nw_slip(d) && d->method == M_DHCP && d->present && if_up(d->ifn, NULL, NULL);
+	if (b == NB_TOGGLE)
+		return d->present;
+	return 1;
+}
+
+/* (the Hardware tab's lines, k of NHW: its label, its value now) */
+#define NHW	5
+static void nw_hw_line(const struct ndev *d, int k, const char **lab, char *v, int n)
+{
+	static const char *const L[NHW] = { "Hardware address:", "Interface:", "Link:", "Sent:", "Received:" };
+	char p[80], t[24];
+
+	*lab = L[k];
+	v[0] = 0;
+	if (k == 0) {
+		cat(v, n, d->hw[0] ? d->hw : "(none)", (char *)0);
+		return;
+	}
+	if (k == 1) {
+		cat(v, n, d->ifn[0] ? d->ifn : "-", d->drv[0] ? " (" : "", d->drv, d->drv[0] ? ")" : "", (char *)0);
+		if (d->ifn[0] && d->present) {
+			SET(p, "/sys/class/net/", d->ifn, "/mtu");
+			nw_line(p, t, sizeof(t));
+			if (t[0])
+				cat(v, n, ", MTU ", t, (char *)0);
+		}
+		return;
+	}
+	if (!d->present || !d->ifn[0]) {
+		cat(v, n, "-", (char *)0);
+		return;
+	}
+	if (k == 2) {
+		if (nw_slip(d)) {
+			put_num(t, d->speed, 0);
+			cat(v, n, "Serial, ", t, " bps", (char *)0);
+			return;
+		}
+		SET(p, "/sys/class/net/", d->ifn, "/carrier");
+		nw_line(p, t, sizeof(t));
+		cat(v, n, !if_up(d->ifn, NULL, NULL) ? "(interface off)" : t[0] == '1' ? "Cable connected" : "Cable unplugged",
+		    (char *)0);
+		return;
+	}
+	{	/* (the bytes and packets each way, counted since the start) */
+		const char *dir = k == 3 ? "tx" : "rx";
+		unsigned long long by, pk;
+		char *e;
+
+		SET(p, "/sys/class/net/", d->ifn, "/statistics/", dir, "_bytes");
+		nw_line(p, t, sizeof(t));
+		by = strtoull(t, &e, 10);
+		SET(p, "/sys/class/net/", d->ifn, "/statistics/", dir, "_packets");
+		nw_line(p, t, sizeof(t));
+		pk = strtoull(t, &e, 10);
+		if (by < 10000)
+			put_num(t, (long)by, 0), cat(v, n, t, " bytes", (char *)0);
+		else if (by < 10000000ULL)
+			put_num(t, (long)(by / 1024), 0), cat(v, n, t, " KB", (char *)0);
+		else
+			put_num(t, (long)(by >> 20), 0), cat(v, n, t, " MB", (char *)0);
+		put_num(t, (long)pk, 0);
+		cat(v, n, ", ", t, pk == 1 ? " packet" : " packets", (char *)0);
+	}
 }
 
 /* what was last shown: only what's changed since drawn again */
 static struct {
-	int valid, sel, method, speed, focus, held, n, up;
-	char fld[NF][16], msg[96], status[NDEV][32];
+	int valid, sel, method, speed, focus, held, n, tab, st;
+	char fld[NF][40], msg[96], status[NDEV][32], lst[80], dns[100], hw[NHW][48];
+	char blab[NNB][16];
+	int ben[NNB];
 } nw_was;
 
 static void nw_part(struct win *w, int x0, int y0, int x1, int y1);
@@ -760,29 +960,46 @@ static void nw_mark(void)
 	nw_was.valid = 1;
 	nw_was.sel = NW.sel;
 	nw_was.n = NW.n;
+	nw_was.tab = NW.tab;
 	nw_was.method = d ? d->method : 0;
-	nw_was.up = d && if_up(d->ifn, NULL, NULL);
 	nw_was.speed = d ? d->speed : 0;
 	nw_was.focus = NW.focus;
 	nw_was.held = NW.held;
-	if (d)
+	if (d) {
 		memcpy(nw_was.fld, d->fld, sizeof(nw_was.fld));
+		nw_was.st = nw_status_long(d, nw_was.lst, sizeof(nw_was.lst));
+		for (i = 0; i < NHW; i++) {
+			const char *l;
+
+			nw_hw_line(d, i, &l, nw_was.hw[i], sizeof(nw_was.hw[i]));
+		}
+	}
+	name_servers(nw_was.dns, sizeof(nw_was.dns), NULL, 0);
 	memcpy(nw_was.msg, NW.msg, sizeof(nw_was.msg));
 	for (i = 0; i < NW.n; i++)
 		nw_status(&NW.d[i], nw_was.status[i], sizeof(nw_was.status[i]));
+	for (i = 0; i < NNB; i++) {
+		strncpy(nw_was.blab[i], nw_blabel(i), sizeof(nw_was.blab[i]) - 1);
+		nw_was.ben[i] = nw_benabled(i);
+	}
+}
+
+static void nw_btn_part(struct win *w, int b)
+{
+	nw_part(w, nw_bx[b] - 4, NBTN_Y - 4, nw_bx[b] + NBTN_W + 4, NBTN_Y + NBTN_H + 4);
 }
 
 static void nw_show(void)
 {
 	struct win *w = nw_win;
 	struct ndev *d = nw_cur();
-	char st[32];
+	char st[100];
 	int i;
 
 	if (!w)
 		return;
-	if (!nw_was.valid || !d || nw_was.sel != NW.sel || nw_was.n != NW.n ||
-	    nw_was.method != d->method) {
+	if (!nw_was.valid || !d || nw_was.sel != NW.sel || nw_was.n != NW.n || nw_was.tab != NW.tab ||
+	    nw_was.method != d->method || nw_was.speed != d->speed) {
 		win_redraw(w);
 		nw_mark();
 		return;
@@ -792,29 +1009,44 @@ static void nw_show(void)
 		if (strcmp(st, nw_was.status[i]))
 			nw_part(w, 12, NL_Y + i * NL_ROW, NW_W - 12, NL_Y + (i + 1) * NL_ROW);
 	}
-	{
+	if (nw_status_long(d, st, sizeof(st)) != nw_was.st || strcmp(st, nw_was.lst))
+		nw_part(w, 10, NST_Y - 2, NW_W - 10, NST_Y + 16);
+	if (NW.tab == NT_HW)
+		for (i = 0; i < NHW; i++) {
+			const char *l;
+
+			nw_hw_line(d, i, &l, st, sizeof(nw_was.hw[i]));
+			if (strcmp(st, nw_was.hw[i]))
+				nw_part(w, NFX, NHROW(i), NW_W - 12, NHROW(i) + 16);
+		}
+	else {
 		int up = if_up(d->ifn, NULL, NULL);	/* (on or off: DHCP's fields all change) */
 
 		for (i = 0; i < NF; i++)
-			if (strcmp(nw_was.fld[i], d->fld[i]) || (up != nw_was.up && !nw_editable(i)) ||
-			    (nw_was.focus != NW.focus && (i == nw_was.focus || i == NW.focus)))
+			if (F_TAB(i) == NW.tab &&
+			    (strcmp(nw_was.fld[i], d->fld[i]) || (!nw_editable(i) && up != (nw_was.st >= NS_CABLE)) ||
+			     (nw_was.focus != NW.focus && (i == nw_was.focus || i == NW.focus))))
 				nw_field_part(w, i);
+		if (NW.tab == NT_DNS) {
+			name_servers(st, sizeof(nw_was.dns), NULL, 0);
+			if (strcmp(st, nw_was.dns))
+				nw_part(w, 12, NROW(3), NW_W - 12, NROW(3) + 18);
+		}
 	}
-	if (nw_was.speed != d->speed)
-		nw_part(w, NFX - 2, NCFG_Y - 2, NW_W - 12, NCFG_Y + 18);
 	if (strcmp(nw_was.msg, NW.msg))
 		nw_part(w, 12, NMSG_Y, NW_W - 12, NBTN_Y - 4);
-	if (nw_was.held != NW.held)
-		for (i = 0; i < NNB; i++)
-			if (i == nw_was.held || i == NW.held)
-				nw_part(w, nw_bx[i] - 3, NBTN_Y - 3, nw_bx[i] + NBTN_W + 3,
-					NBTN_Y + NBTN_H + 3);
+	for (i = 0; i < NNB; i++)
+		if ((nw_was.held != NW.held && (i == nw_was.held || i == NW.held)) ||
+		    strcmp(nw_was.blab[i], nw_blabel(i)) || nw_was.ben[i] != nw_benabled(i))
+			nw_btn_part(w, i);
 	nw_mark();
 }
 
 static const u16 nw_ring[11] = { 0x1F00, 0x6080, 0x4040, 0x8020, 0x8020, 0x8020, 0x8020, 0x8020,
 				 0x4040, 0x6080, 0x1F00 };
 static const u16 nw_dot[11] = { 0, 0, 0x0E00, 0x1F00, 0x3F80, 0x3F80, 0x3F80, 0x1F00, 0x0E00, 0, 0 };
+static const u16 nw_disc[11] = { 0x1F00, 0x7FC0, 0x7FC0, 0xFFE0, 0xFFE0, 0xFFE0, 0xFFE0, 0xFFE0,
+				 0x7FC0, 0x7FC0, 0x1F00 };
 
 static void nw_radio(int x, int y, int on, const char *label)
 {
@@ -824,22 +1056,44 @@ static void nw_radio(int x, int y, int on, const char *label)
 	text(x + 16, y, label, BLACK);
 }
 
+/* (the status's dot: in color, green, yellow, red or gray; else black,
+ * filled when connected) */
+static void nw_status_dot(int x, int y, int st)
+{
+#ifdef COLOR8
+	u8 c = st == NS_ON ? 20 + 6 * 4 : st == NS_WAIT || st == NS_NOADDR ? 20 + 36 * 5 + 6 * 4 :
+	       st == NS_CABLE ? 20 + 36 * 5 : C_SHAD;	/* (the palette's cube: 20 + 36r + 6g + b) */
+	int r, k;
+
+	for (r = 0; r < 11; r++)
+		for (k = 0; k < 11; k++)
+			if (nw_disc[r] & (0x8000 >> k))
+				cpx(x + k, y + 1 + r, c);
+	blit(x, y + 1, 11, 11, nw_ring, P_SET);
+#else
+	blit(x, y + 1, 11, 11, st == NS_ON ? nw_disc : nw_ring, P_SET);
+	if (st == NS_WAIT || st == NS_NOADDR)
+		blit(x, y + 1, 11, 11, nw_dot, P_SET);
+#endif
+}
+
 /* (the speeds' radios: x of each) */
 static const int nw_spx[3] = { NFX, NFX + 70, NFX + 140 };
 static const int nw_sp[3] = { 9600, 19200, 38400 };
 
 static void nw_draw(struct win *w, struct rect r)
 {
-	static const char *const lab[NF] = { "Address:", "Subnet mask:", "Router:", "Name server:" };
+	static const char *const lab[NF] = { "IPv4 address:", "Subnet mask:", "Router:", "Name server:",
+					     "Second server:", "Search domains:" };
 	struct ndev *d = nw_cur();
 	int i, x0 = w->x, y0 = w->y;
+	char st[100];
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 	text(x0 + 12, y0 + 10, "Connect via:", BLACK);
 	rect(x0 + 10, y0 + NL_Y - 2, NW_W - 20, NL_ROWS * NL_ROW + 4, BLACK);
 	for (i = 0; i < NW.n && i < NL_ROWS; i++) {
 		int y = y0 + NL_Y + i * NL_ROW, on = i == NW.sel;
-		char st[32];
 
 		nw_status(&NW.d[i], st, sizeof(st));
 		if (on)
@@ -849,57 +1103,79 @@ static void nw_draw(struct win *w, struct rect r)
 	}
 	if (!d)
 		return;
-	if (nw_slip(d)) {
-		text(x0 + 12, y0 + NCFG_Y + 2, "Speed:", BLACK);
-		for (i = 0; i < 3; i++) {
-			char k[8];
+	/* its status, a dot by it */
+	nw_status_dot(x0 + 12, y0 + NST_Y + 1, nw_status_long(d, st, sizeof(st)));
+	text(x0 + 30, y0 + NST_Y + 1, st, BLACK);
 
-			put_num(k, nw_sp[i], 0);
-			nw_radio(x0 + nw_spx[i], y0 + NCFG_Y + 2, d->speed == nw_sp[i], k);
+	/* the tabs, the one shown joined to its panel */
+	rect(x0 + 10, y0 + NPAN_Y, NW_W - 20, NPAN_H, BLACK);
+	for (i = 0; i < NNT; i++) {
+		int tx = x0 + 16 + i * (NTAB_W + 4), ty = y0 + NTAB_Y + (i == NW.tab ? 0 : 2);
+
+		fill(tx + 2, ty, tx + NTAB_W - 2, ty + 1, BLACK);
+		fill(tx, ty + 2, tx + 1, y0 + NPAN_Y, BLACK);
+		fill(tx + NTAB_W - 1, ty + 2, tx + NTAB_W, y0 + NPAN_Y, BLACK);
+		fill(tx + 1, ty + 1, tx + 2, ty + 2, BLACK);
+		fill(tx + NTAB_W - 2, ty + 1, tx + NTAB_W - 1, ty + 2, BLACK);
+		if (i == NW.tab)
+			fill(tx + 1, y0 + NPAN_Y, tx + NTAB_W - 1, y0 + NPAN_Y + 1, WHITE);
+#ifdef COLOR8
+		text_ink(tx + (NTAB_W - str_w(nw_tlab[i])) / 2, ty + 2, nw_tlab[i], i == NW.tab ? C_BLACK : C_SHAD);
+#else
+		text(tx + (NTAB_W - str_w(nw_tlab[i])) / 2, ty + 2, nw_tlab[i], BLACK);
+#endif
+	}
+
+	if (NW.tab == NT_TCP) {
+		if (nw_slip(d)) {
+			text(x0 + 20, y0 + NROW(0) + 2, "Speed:", BLACK);
+			for (i = 0; i < 3; i++) {
+				char k[8];
+
+				put_num(k, nw_sp[i], 0);
+				nw_radio(x0 + nw_spx[i], y0 + NROW(0) + 2, d->speed == nw_sp[i], k);
+			}
+		} else {
+			text(x0 + 20, y0 + NROW(0) + 2, "Configure:", BLACK);
+			nw_radio(x0 + NFX, y0 + NROW(0) + 2, d->method == M_DHCP, "Using DHCP");
+			nw_radio(x0 + NFX + 110, y0 + NROW(0) + 2, d->method == M_MANUAL, "Manually");
 		}
-	} else {
-		text(x0 + 12, y0 + NCFG_Y + 2, "Configure:", BLACK);
-		nw_radio(x0 + NFX, y0 + NCFG_Y + 2, d->method == M_MANUAL, "Manually");
-		nw_radio(x0 + NFX + 100, y0 + NCFG_Y + 2, d->method == M_DHCP, "Using DHCP");
 	}
-	for (i = 0; i < NF; i++) {
-		int y = y0 + nw_fy[i];
+	if (NW.tab != NT_HW)
+		for (i = 0; i < NF; i++) {
+			int y = y0 + F_Y(i);
 
-		if (nw_slip(d) && i == F_MASK)
-			continue;
-		text(x0 + 12, y + 2, nw_slip(d) && i == F_ROUTER ? "Other end:" : lab[i], BLACK);
-		if (nw_editable(i)) {
-			rect(x0 + NFX, y, NFW, NFLD_H, BLACK);
-			if (i == NW.focus)
-				tbox_draw(nw_nf(), x0 + NFX + 4, y + 2, NFW - 8, 1);
-			else
-				text(x0 + NFX + 4, y + 2, d->fld[i], BLACK);
-		} else		/* (DHCP's: what it gave, not to type in) */
-			text(x0 + NFX + 4, y + 2, if_up(d->ifn, NULL, NULL) ? d->fld[i] : "(from DHCP)", BLACK);
-	}
-	if (d->hw[0]) {
-		/* (the address past the label, as wide as the font has it:
-		 * the ROM's Chicago is wider than ours) */
-		int hx = max(NFX + 16, 12 + str_w("Hardware address:") + 8);
+			if (F_TAB(i) != NW.tab || (nw_slip(d) && i == F_MASK))
+				continue;
+			text(x0 + 20, y + 2, nw_slip(d) && i == F_ROUTER ? "Other end:" : lab[i], BLACK);
+			if (nw_editable(i)) {
+				rect(x0 + NFX, y, NFW, NFLD_H, BLACK);
+				if (i == NW.focus)
+					tbox_draw(nw_nf(), x0 + NFX + 4, y + 2, NFW - 8, 1);
+				else
+					text(x0 + NFX + 4, y + 2, d->fld[i], BLACK);
+			} else		/* (DHCP's: what it gave, not to type in) */
+				text(x0 + NFX + 4, y + 2, if_up(d->ifn, NULL, NULL) ? d->fld[i] : "(from DHCP)", BLACK);
+		}
+	if (NW.tab == NT_DNS) {
+		char ns[100];
 
-		text(x0 + 12, y0 + NHW_Y, "Hardware address:", BLACK);
-		text(x0 + hx, y0 + NHW_Y, d->hw, BLACK);
-		text(x0 + NW_W - 12 - str_w(d->ifn), y0 + NHW_Y, d->ifn, BLACK);
+		name_servers(ns, sizeof(ns), NULL, 0);
+		text(x0 + 20, y0 + NROW(3) + 2, "In use:", BLACK);
+		text(x0 + NFX + 4, y0 + NROW(3) + 2, ns[0] ? ns : "(none)", BLACK);
 	}
-	fill(x0 + 12, y0 + NMSG_Y - 4, x0 + NW_W - 12, y0 + NMSG_Y - 3, BLACK);
+	if (NW.tab == NT_HW)
+		for (i = 0; i < NHW; i++) {
+			const char *l;
+
+			nw_hw_line(d, i, &l, st, sizeof(st));
+			text(x0 + 20, y0 + NHROW(i), l, BLACK);
+			text(x0 + NFX, y0 + NHROW(i), st, BLACK);
+		}
 	text(x0 + 12, y0 + NMSG_Y, NW.msg, BLACK);
-	for (i = 0; i < NNB; i++) {
-		int x = x0 + nw_bx[i], y = y0 + NBTN_Y;
-
-		fill(x, y, x + NBTN_W, y + NBTN_H, i == NW.held ? BLACK : WHITE);
-		rect(x, y, NBTN_W, NBTN_H, BLACK);
-		if (i == NB_ON) {
-			rect(x - 2, y - 2, NBTN_W + 4, NBTN_H + 4, BLACK);
-			rect(x - 3, y - 3, NBTN_W + 6, NBTN_H + 6, BLACK);
-		}
-		text(x + (NBTN_W - str_w(nw_blab[i])) / 2, y + (NBTN_H - font_h) / 2, nw_blab[i],
-		     i == NW.held ? WHITE : BLACK);
-	}
+	for (i = 0; i < NNB; i++)	/* (the desktop's buttons: Platinum's on a color screen) */
+		rbutton(x0 + nw_bx[i], y0 + NBTN_Y, NBTN_W, NBTN_H, nw_blabel(i), i == NB_APPLY,
+			i == NW.held && nw_benabled(i), nw_benabled(i));
 }
 
 static int nw_in(int x, int y, int bx, int by, int bw, int bh)
@@ -907,19 +1183,66 @@ static int nw_in(int x, int y, int bx, int by, int bw, int bh)
 	return x >= bx && x < bx + bw && y >= by && y < by + bh;
 }
 
+/* (its DNS fields right: addresses, or empty) */
+static int nw_dns_ok(const struct ndev *d)
+{
+	if ((d->fld[F_DNS][0] && !valid(d->fld[F_DNS])) || (d->fld[F_DNS2][0] && !valid(d->fld[F_DNS2]))) {
+		strcpy(NW.msg, "A name server isn't a valid address (as 1.1.1.1).");
+		return 0;
+	}
+	return 1;
+}
+
+/* Renew Lease: DHCP asked again, for the address it has (-r) */
+static void nw_renew(struct ndev *d)
+{
+	char cmd[200], a[16] = "";
+
+	if_up(d->ifn, a, NULL);
+	stop_named("udhcpc", d->ifn);
+	SET(cmd, "udhcpc -i ", d->ifn, " -n -q -t 4 -T 3", a[0] ? " -r " : "", a,
+	    " -s /etc/udhcpc.script >/tmp/.network 2>&1");
+	NW.busy = 1;
+	NW.renewing = 1;
+	nw_doing = d;
+	NW.msg[0] = 0;
+	if (job_run(nw_done, "/bin/sh", "-c", cmd, NULL) < 0) {
+		NW.busy = NW.renewing = 0;
+		nw_doing = NULL;
+		strcpy(NW.msg, "It couldn't be started.");
+	}
+}
+
 static void nw_act(int b)
 {
 	struct ndev *d = nw_cur();
 
-	if (NW.busy || !d)
+	if (!d || !nw_benabled(b))
 		return;
-	if (b == NB_SAVE)
-		nw_save();
-	else if (b == NB_OFF) {
-		nw_off(d);
-		SET(NW.msg, d->label, ": off.");
-	} else
-		nw_on(d);
+	if (b == NB_RENEW)
+		nw_renew(d);
+	else if (b == NB_TOGGLE) {
+		if (d->present && if_up(d->ifn, NULL, NULL)) {
+			nw_off(d);
+			d->want = 0;
+			strcpy(NW.msg, "Turned off.");
+		} else if (nw_dns_ok(d) && nw_on(d) == 0)
+			d->want = 1;
+		nw_save(1);	/* (kept: on or off at the start as now) */
+	} else {		/* Apply: in use now, if it's on, and kept */
+		if (!nw_dns_ok(d)) {
+			nw_show();
+			return;
+		}
+		if (d->present && if_up(d->ifn, NULL, NULL)) {
+			if (d->method == M_DHCP && !nw_slip(d)) {
+				write_dns(d, NULL);	/* (DHCP's address as it is: the DNS over it) */
+				nw_save(0);
+			} else if (nw_on(d) == 0)
+				nw_save(0);
+		} else
+			nw_save(0);
+	}
 	nw_show();
 	tray_check();
 }
@@ -932,10 +1255,10 @@ static void nw_part(struct win *w, int x0, int y0, int x1, int y1)
 
 static void nw_field_part(struct win *w, int i)
 {
-	nw_part(w, NFX - 2, nw_fy[i] - 2, NW_W - 12, nw_fy[i] + NFLD_H + 2);
+	nw_part(w, NFX - 2, F_Y(i) - 2, NW_W - 12, F_Y(i) + NFLD_H + 2);
 }
 
-/* (the first field to type in, the focus there) */
+/* (the first field to type in on the tab, the focus there) */
 static void nw_focus_first(void)
 {
 	int i;
@@ -945,7 +1268,7 @@ static void nw_focus_first(void)
 			NW.focus = i;
 			return;
 		}
-	NW.focus = F_ADDR;
+	NW.focus = NW.tab == NT_DNS ? F_DNS : F_ADDR;
 }
 
 static void nw_click(struct win *w, int x, int y, int dbl)
@@ -965,25 +1288,35 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 		}
 		return;
 	}
-	if (nw_slip(d)) {
-		for (i = 0; i < 3; i++)
-			if (nw_in(x, y, nw_spx[i], NCFG_Y, 66, 16) && d->speed != nw_sp[i]) {
-				d->speed = nw_sp[i];
+	for (i = 0; i < NNT; i++)
+		if (nw_in(x, y, 16 + i * (NTAB_W + 4), NTAB_Y, NTAB_W, NTAB_H)) {
+			if (i != NW.tab) {
+				NW.tab = i;
+				nw_focus_first();
 				nw_show();
-				return;
 			}
-	} else if (nw_in(x, y, NFX, NCFG_Y, 90, 16) || nw_in(x, y, NFX + 100, NCFG_Y, 110, 16)) {
-		int m = nw_in(x, y, NFX, NCFG_Y, 90, 16) ? M_MANUAL : M_DHCP;
+			return;
+		}
+	if (NW.tab == NT_TCP && y >= NROW(0) && y < NROW(0) + 16) {
+		if (nw_slip(d)) {
+			for (i = 0; i < 3; i++)
+				if (nw_in(x, y, nw_spx[i], NROW(0), 66, 16) && d->speed != nw_sp[i]) {
+					d->speed = nw_sp[i];
+					nw_show();
+				}
+		} else if (nw_in(x, y, NFX, NROW(0), 104, 16) || nw_in(x, y, NFX + 110, NROW(0), 90, 16)) {
+			int m = nw_in(x, y, NFX, NROW(0), 104, 16) ? M_DHCP : M_MANUAL;
 
-		if (m != d->method) {
-			d->method = m;
-			nw_focus_first();
-			nw_show();	/* (its fields change: all of it) */
+			if (m != d->method) {
+				d->method = m;
+				nw_focus_first();
+				nw_show();	/* (its fields change: all of it) */
+			}
 		}
 		return;
 	}
 	for (i = 0; i < NF; i++)
-		if (nw_editable(i) && nw_in(x, y, NFX, nw_fy[i], NFW, NFLD_H)) {
+		if (nw_editable(i) && nw_in(x, y, NFX, F_Y(i), NFW, NFLD_H)) {
 			NW.focus = i;
 			tbox_down(nw_nf(), w->x + NFX + 4, w->x + x, w->y + y);
 			nw_drag = 1;
@@ -992,9 +1325,9 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 	if (NW.focus != was)
 		nw_field_part(w, was);
 	for (i = 0; i < NNB; i++)
-		if (nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
+		if (nw_benabled(i) && nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
 			NW.held = i;
-			nw_part(w, nw_bx[i] - 3, NBTN_Y - 3, nw_bx[i] + NBTN_W + 3, NBTN_Y + NBTN_H + 3);
+			nw_btn_part(w, i);
 		}
 }
 
@@ -1002,7 +1335,8 @@ static void nw_tick(struct win *w)
 {
 	static long long at;
 
-	/* (the interfaces' status, each 2 s: a cable, an address from DHCP) */
+	/* (the interfaces' status, each 2 s: a cable, an address from DHCP,
+	 * the bytes sent and received) */
 	if (loop_ms - at >= 2000) {
 		at = loop_ms;
 		nw_show();
@@ -1023,9 +1357,18 @@ static void nw_up(struct win *w, int x, int y)
 	if (b < 0)
 		return;
 	NW.held = -1;
-	nw_part(w, nw_bx[b] - 3, NBTN_Y - 3, nw_bx[b] + NBTN_W + 3, NBTN_Y + NBTN_H + 3);
+	nw_btn_part(w, b);
 	if (nw_in(x - w->x, y - w->y, nw_bx[b], NBTN_Y, NBTN_W, NBTN_H))
 		nw_act(b);
+}
+
+/* (a character a field takes: an address's digits and dots; a domain's
+ * letters, digits, - and ., spaces between) */
+static int nw_takes(int f, int ch)
+{
+	if ((ch >= '0' && ch <= '9') || ch == '.')
+		return 1;
+	return F_NAMES(f) && ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '-' || ch == ' ');
 }
 
 static void nw_key(struct win *w, const char *k, int n)
@@ -1038,7 +1381,7 @@ static void nw_key(struct win *w, const char *k, int n)
 		return;
 	}
 	if (ch == '\r' || ch == '\n') {
-		nw_act(NB_ON);
+		nw_act(NB_APPLY);
 		return;
 	}
 	if (!nw_cur() || !nw_editable(NW.focus))
@@ -1049,12 +1392,12 @@ static void nw_key(struct win *w, const char *k, int n)
 			nf_cut(t);
 		else if (x1 > x0)
 			nf_copy(t);
-	} else if (ch == 'V' - '@') {		/* an address in: its digits and dots */
-		char *p = slurp("/tmp/.clipboard"), a[16];
-		int m = 0;
+	} else if (ch == 'V' - '@') {		/* pasted: what the field takes */
+		char *p = slurp("/tmp/.clipboard"), a[40];
+		int m = 0, lim = F_NAMES(NW.focus) ? 39 : 15;
 
-		for (; *p && m < 15; p++)
-			if ((*p >= '0' && *p <= '9') || *p == '.')
+		for (; *p && m < lim; p++)
+			if (nw_takes(NW.focus, (u8)*p))
 				a[m++] = *p;
 			else if (m)
 				break;
@@ -1071,10 +1414,10 @@ static void nw_key(struct win *w, const char *k, int n)
 		nf_all(nw_nf());
 		nw_field_part(w, was);
 	} else
-		for (i = 0; i < n; i += used ? used : 1) {	/* (an address: digits, dots) */
+		for (i = 0; i < n; i += used ? used : 1) {
 			ch = (u8)k[i];
 			used = 1;
-			if (ch >= ' ' && ch != 127 && !((ch >= '0' && ch <= '9') || ch == '.'))
+			if (ch >= ' ' && ch != 127 && !nw_takes(NW.focus, ch))
 				continue;
 			nf_key(t, k + i, n - i, &used);
 		}
@@ -1129,14 +1472,13 @@ static void network(void)
 	nw_scan();
 	for (i = 0; i < NW.n; i++)
 		nw_fill(&NW.d[i]);
-	for (i = 0; i < NW.n; i++)	/* (the one on, chosen) */
+	for (i = NW.n - 1; i >= 0; i--)	/* (those on, kept so; the first of them chosen) */
 		if (NW.d[i].present && if_up(NW.d[i].ifn, NULL, NULL)) {
+			NW.d[i].want = 1;
 			NW.sel = i;
-			break;
 		}
 	nw_focus_first();
-	if (!NW.msg[0])
-		strcpy(NW.msg, net_up() ? "Choose an interface to set it up." : "Not connected.");
+	NW.msg[0] = 0;
 	nw_was.valid = 0;
 	center_new(w);
 	win_add(w);

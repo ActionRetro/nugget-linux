@@ -81,6 +81,10 @@ enum {
 			 * Macs' colors (nugpal8.h's) -- on a 1-bit screen,
 			 * black or white by how bright. (NP_FILL's pat 6: a
 			 * color, its byte after) */
+	NP_BUTTON,	/* x y w h how, its label: a push button as the desktop
+			 * draws its own (its theme's: Platinum, Aqua...) -- how
+			 * 1 the default (ringed), 2 held down, 4 enabled. The
+			 * color desktop's only (the SDK sends it to no other) */
 };
 
 /*

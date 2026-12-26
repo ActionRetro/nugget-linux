@@ -50,6 +50,7 @@ static unsigned char used[NP_MAXWIN + 1];
  * 0 takes it back: answered at once (we're in nug_event, not drawing).
  */
 static struct { int on, pend, x, y, w, h, noptr, moves, px, py, front; } dr[NP_MAXWIN + 1];
+static unsigned lease_gen;		/* (each lease given: one more) */
 				/* (front: the NeXT's lease, taken though not drawn in --
 				 * the window in front, nothing over it, all the same) */
 static void cap_answer(int win, int on, int x, int y);	/* (nug_capture's) */
@@ -682,6 +683,7 @@ static int parse(struct nug_event *e)
 				if (dr[w].pend) {
 					dr[w].pend = 0;
 					dr[w].on = 1;
+					lease_gen++;	/* (nug_pix8_diff's: the screen there maybe not ours since) */
 					ptr_off();
 					p_win = w;
 					p_x = dr[w].px;
@@ -749,6 +751,10 @@ static int parse(struct nug_event *e)
 #ifdef SE30		/* (the SE/30's: its page mapped -- the desktop owns it) */
 				int kf = open("/dev/kcursor", O_RDWR);
 
+#ifndef __m68k__	/* (the PowerPC card's: the desktop's pointer, its page a file) */
+				if (kf < 0)
+					kf = open("/tmp/.kcursor", O_RDWR);
+#endif
 				if (kf >= 0) {
 					void *km = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, kf, 0);
 
@@ -1337,12 +1343,36 @@ static void *se30_map(int fd, int *stride)
  * flipped): the SE/30's screen is one, so both are here in memory, and a
  * page shown is copied to the screen -- only the longs that differ from
  * what's there (a copy of it kept: what the screen shows), so nothing
- * that's the same is drawn again.
+ * that's the same is drawn again. On a color screen (8 bits a pixel, 640 x
+ * 480: the Color Classic's, the PowerPC card's) the pages are still the
+ * Plus's 1-bit 512 x 342, each changed long drawn there as 32 pixels,
+ * black or white, in the middle, black round it.
  */
 static unsigned long pg_buf[3][NUG_PAGE / 4];	/* the two pages; what's on the screen */
 static unsigned long *pg_mem[3];
 static volatile unsigned long *pg_scr;
 static int pg_fd = -1, pg_full;
+static int pg_s8, pg_h8;			/* (8 bits: the screen's rows' bytes, its height) */
+static long pg_off8;				/* (and where the page's corner is in it) */
+
+/* (a long of the page, its 32 pixels: a nibble's four bytes at a time) */
+static void pg_long8(unsigned char *d, unsigned long v)
+{
+	static const unsigned char px[2] = { PAL8_WHITE, PAL8_BLACK };
+	static unsigned long nib[16];
+	static int made;
+	int i;
+
+	if (!made && (made = 1))
+		for (i = 0; i < 16; i++)
+			nib[i] = (unsigned long)px[i >> 3 & 1] << 24 | (unsigned long)px[i >> 2 & 1] << 16 |
+				 (unsigned long)px[i >> 1 & 1] << 8 | px[i & 1];
+	for (i = 28; i >= 0; i -= 4, d += 4) {
+		unsigned long w = nib[v >> i & 15];
+
+		memcpy(d, &w, 4);		/* (big-endian, both CPUs: the bytes in order) */
+	}
+}
 
 int nug_pages(unsigned char **p0, unsigned char **p1)
 {
@@ -1354,8 +1384,20 @@ int nug_pages(unsigned char **p0, unsigned char **p1)
 		if (pg_fd < 0)
 			pg_fd = open("/dev/fb0", O_RDWR);
 		p = se30_map(pg_fd, &stride);
-		if (p == MAP_FAILED || stride != 64)
+		if (p == MAP_FAILED)
 			return 0;
+		if (stride != 64) {	/* (a color screen's: 8 bits, room for the page) */
+			struct fb_var_screeninfo v;
+
+			if (ioctl(pg_fd, FBIOGET_VSCREENINFO, &v) || v.bits_per_pixel != 8 ||
+			    v.xres < 512 || v.yres < 342 || (int)v.yres > nug_screen_h) {
+				munmap(p, stride * nug_screen_h);
+				return 0;
+			}
+			pg_s8 = stride;
+			pg_h8 = v.yres;
+			pg_off8 = (long)(v.yres - 342) / 2 * stride + (v.xres - 512) / 2;
+		}
 		pg_scr = p;
 	}
 	for (i = 0; i < 3; i++)
@@ -1383,7 +1425,17 @@ unsigned long nug_page_show(int n)
 		return 0;
 	if (ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v) == 0)	/* (MACPLUSFB_VBLS) */
 		ioctl(pg_fd, _IOW('F', 0x93, unsigned long), v);	/* (MACPLUSFB_WAITVBL) */
-	if (pg_full) {
+	if (pg_s8) {			/* (8 bits: each long 32 pixels) */
+		unsigned char *s8 = (unsigned char *)s;
+
+		if (pg_full)		/* (the first: black round the page) */
+			for (i = 0; i < pg_h8; i++)
+				memset(s8 + (long)i * pg_s8, PAL8_BLACK, pg_s8);
+		for (i = 0; i < NUG_PAGE / 4; i++)
+			if (pg_full || a[i] != c[i])
+				pg_long8(s8 + pg_off8 + (long)(i >> 4) * pg_s8 + (i & 15) * 32, c[i] = a[i]);
+		pg_full = 0;
+	} else if (pg_full) {
 		pg_full = 0;
 		for (i = 0; i < NUG_PAGE / 4; i++)
 			s[i] = c[i] = a[i];
@@ -1622,7 +1674,9 @@ static void help_draw(void)
 		if (first)
 			y += fh / 2;
 	}
-	/* OK, the default: ringed */
+	/* OK, the default: ringed (the color desktop's own button there) */
+	if (nug_push_button(help_win, help_bx, help_by, HELP_BW, fh + 8, "OK", 1, 0, 1))
+		return;
 	nug_frame(help_win, help_bx, help_by, help_bx + HELP_BW, help_by + fh + 8);
 	nug_frame(help_win, help_bx - 4, help_by - 3, help_bx + HELP_BW + 4, help_by + fh + 11);
 	nug_frame(help_win, help_bx - 3, help_by - 2, help_bx + HELP_BW + 3, help_by + fh + 10);
@@ -2416,6 +2470,23 @@ void nug_fill_c(int win, int x0, int y0, int x1, int y1, int color)
 	msg(NP_FILL, win, f, 5, &c, 1);
 }
 
+int nug_push_button(int win, int x, int y, int w, int h, const char *label, int def, int down, int en)
+{
+	short f[5] = { x, y, w, h, (def ? 1 : 0) | (down ? 2 : 0) | (en ? 4 : 0) };
+	int n = strlen(label);
+
+	if (nug_colors() <= 2)
+		return 0;
+	if (n > 100)
+		n = 100;
+	if (clip_on && outside(win, x - 4, y - 4, x + w + 4, y + h + 4))
+		return 1;
+	ptr_desk(win);
+	pend_note(win, x - 4, y - 4, x + w + 4, y + h + 4);
+	msg(NP_BUTTON, win, f, 5, label, n);
+	return 1;
+}
+
 void nug_pix8(int win, int x, int y, int w, int h, const unsigned char *px, int stride)
 {
 	int rows, r;
@@ -2455,6 +2526,79 @@ void nug_pix8(int win, int x, int y, int w, int h, const unsigned char *px, int 
 			memcpy(t + i * w, px + (r + i) * stride, w);
 		msg(NP_PIX8, win, f, 4, t, k * w);
 	}
+}
+
+/* (8 bytes to the screen at d, 8-aligned: one store on the PowerPC -- a
+ * 64-bit transfer, half the trips of two words', as Mac OS's BlockMove) */
+static inline void put8(unsigned char *d, const unsigned char *s)
+{
+#if defined(__powerpc__) && !defined(_SOFT_FLOAT)
+	unsigned long t[2] __attribute__((aligned(8)));
+
+	memcpy(t, s, 8);
+	__asm__ volatile ("lfd 0,0(%1)\n\tstfd 0,0(%0)" : : "b" (d), "b" (t) : "fr0", "memory");
+#else
+	memcpy(d, s, 8);
+#endif
+}
+
+void nug_pix8_diff(int win, int x, int y, int w, int h, const unsigned char *px, int stride,
+		   unsigned char *prev)
+{
+	static unsigned seen = ~0u;
+	static const unsigned char *seen_prev;
+	int r, full;
+
+	if (w <= 0 || h <= 0 || outside(win, x, y, x + w, y + h))
+		return;
+	if (nug_direct(win))
+		lease_peek();
+	if (!nug_direct(win) || !scr8 || (clip_on && win == cwin) || x < 0 || y < 0 ||
+	    x + w > dr[win].w || y + h > dr[win].h) {
+		seen = ~0u;		/* (not so: all of it, the next time it is) */
+		nug_pix8(win, x, y, w, h, px, stride);
+		for (r = 0; r < h; r++)
+			memcpy(prev + (long)r * stride, px + (long)r * stride, w);
+		return;
+	}
+	full = seen != lease_gen || seen_prev != prev;
+	seen = lease_gen, seen_prev = prev;
+	pend_wait(win, x, y, x + w, y + h);
+	ptr_guard(x + dr[win].x, y + dr[win].y, x + w + dr[win].x, y + h + dr[win].y);
+	for (r = 0; r < h; r++) {
+		unsigned char *d = scr + (long)(y + r + dr[win].y) * scr_stride + x + dr[win].x;
+		const unsigned char *s = px + (long)r * stride;
+		unsigned char *p = prev + (long)r * stride;
+		int i = 0, head = (int)(-(unsigned long)d & 7);
+
+		if (full) {
+			memcpy(p, s, w);
+			for (; i < head && i < w; i++)
+				d[i] = s[i];
+			for (; i + 8 <= w; i += 8)
+				put8(d + i, s + i);
+			for (; i < w; i++)
+				d[i] = s[i];
+			continue;
+		}
+		for (; i < head && i < w; i++)
+			if (p[i] != s[i])
+				d[i] = p[i] = s[i];
+		for (; i + 8 <= w; i += 8) {
+			unsigned long a0, a1, b0, b1;
+
+			memcpy(&a0, s + i, 4), memcpy(&a1, s + i + 4, 4);
+			memcpy(&b0, p + i, 4), memcpy(&b1, p + i + 4, 4);
+			if (a0 != b0 || a1 != b1) {
+				put8(d + i, s + i);
+				memcpy(p + i, s + i, 8);
+			}
+		}
+		for (; i < w; i++)
+			if (p[i] != s[i])
+				d[i] = p[i] = s[i];
+	}
+	skc_back();
 }
 
 /* the screen's bits a pixel, as the last lease found it (1 till then) */
@@ -2547,8 +2691,14 @@ static void bits_stride(int win, int x, int y, int w, int h, const unsigned shor
 						const unsigned long *bl = (const unsigned long *)bw;
 						long n = (nb >> 2) - 1;
 
+#ifdef __mc68000__
 						__asm__ volatile ("1: move.l (%1)+,(%0)+\n\tdbra %2,1b"
 								  : "+a" (dl), "+a" (bl), "+d" (n) : : "memory");
+#else
+						do
+							*dl++ = *bl++;
+						while (--n >= 0);
+#endif
 						dw = (unsigned short *)dl, bw = (const unsigned short *)bl;
 					}
 					if (nb & 2)

@@ -238,10 +238,12 @@ public:
 	Rect page_r() const;		// (inside its frame: the page's room)
 	void draw(const Rect &part) override;
 	bool down(int x, int y, int clicks) override;
+	static int width_for(const vector<string> &names);	// (the room they take at their widest)
 private:
 	vector<string> names;
 	vector<vector<Widget *> > pages;
 	int tab_x(int i) const;
+	int pad() const;
 };
 
 // a bar filling as something goes, 0 to 1 (only what's newly filled drawn)

@@ -316,3 +316,83 @@ the 68K, where the two are the same.
     NugWrite's).
 - QEMU: `run.sh 80 t gz` checks the unpacking. The MEMCjr part runs only
   on the card.
+
+## The apps on the 601 (2026-12-25)
+
+- Every app and game of the 68040's now built for the PowerPC (make-ppc.sh,
+  ppc/build-app-ppc.sh: static glibc, -mcpu=601 -fsigned-char), into /ppc's
+  /apps -- the names Nugget HD's links ask for. The 68k assembly has C
+  versions beside it, each checked against the .S under qemu-m68k on
+  random inputs (byte for byte): rowblit_c.c (Doubles, Solitaire),
+  moofblit_c.c, puckspan_c.c, rayfill_c.c, agcopy_c.c, gbcview_c.c,
+  doom/se30/doomc.c. Inline muls/divu under `__mc68000__`, with C beside.
+  GB Emu: gbjit_none.c (the interpreter; no PowerPC recompiler yet).
+- Dillo, NugMail, NugFTP (libssh2), VisualLua: their make scripts with
+  NUGARCH=ppc (build-ppc/, Dillo's mbedTLS in C, its sysroot shared).
+- getrandom() blocked for good in QEMU's G3 (its time base too coarse for
+  the kernel's jitter entropy), so mbedTLS (Dillo) never started: boot601
+  now puts an rng-seed in /chosen (the decrementer through a walk of 1 MB
+  of RAM, and that RAM's contents).
+- offb: the 68K's blanks' count (MACPLUSFB_VBLS, MACPLUSFB_WAITVBL, its page
+  at MACFB_VBL_OFF), from a 60 Hz hrtimer -- the games pace by it.
+- Full screen on an 8-bit screen (this, and the 68040 Color Classic's): the
+  SDK's nug_pages keeps the Plus's 1-bit 512 x 342 pages and nug_page_show
+  draws each changed long as 32 pixels, centered on black; Moof keeps its
+  1-bit screen in memory and draws its changed rectangles the same way.
+- The QEMU test's initramfs: gen_initramfs drops names with spaces ("Time
+  Guy 3D"), so /ppctest goes in as GNU cpio's archive appended to the
+  system's. Its device tree at the top of RAM, not PB_FDT (inside a 29 MB
+  test kernel). The harness has 128 MB.
+- Sound (arch/powerpc/platforms/nugget/sound.c): the 68040's nugsound on
+  the same EASC -- /dev/sound, /dev/pcm, /proc/macplus_beep; the volume
+  (nugget_volume) set there for buttons.c, a beep at each front-button step
+  if nothing's playing. FIFOs written raw (the mapping guarded: in order).
+  Not in QEMU (no EASC: it starts only on the card).
+- ClassiCube (NUGARCH=ppc classicube/make-classicube.sh): nug_span8 and
+  nug_tri8 in PowerPC assembly (nugraster.inc; 15 instructions a pixel on
+  bdnz), checked against a C copy of the 68k's on 40,000 random spans and
+  triangles under qemu-ppc; RInt by fctiw. Its symbol table linked in as the
+  68k's (else gcc loads the weak nug_sym_n before testing it: a crash at the
+  first profile). 20 fps in QEMU's G3; the 601's own to measure (timing.txt).
+
+## ClassiCube made for the 601 (2026-12-26)
+
+- Measured in QEMU's G3 with `-icount shift=3` (run.sh's QEMUX: time by
+  instructions, so its SIGPROF samples count instructions), the same world
+  each run (NUGCC_SEED in the test system's profile; singleplayer spawns at
+  the map's middle). PPCBG (make-ppc.sh): a command in the background at
+  boot -- timing.txt and pcs.txt dd'd onto /dev/fb0, read back from
+  run.sh's screen dump. 98 ms a frame to 66 on the same world.
+- nugraster.inc: a quad drawn whole (DrawPoly3D: one setup, its rows once,
+  the planes by its diagonals), half the setups; its sections by the two
+  chains of edges; each corner's row once; the off-view quads thrown out
+  before their u, v, color (Nug_Quads3D, the matrix in registers); the
+  frame's doubling a word at a time; the 601's spans two pixels a turn,
+  the masks pre-shifted, an alpha-test-off variant (the map's sides and
+  edge, before in C); plain word clears (dcbz's, tried, crashed the real
+  card at the world's start: the 601's block maybe not the 32 bytes the
+  kernel says); no divide in the perspective's rows. Checked: asm against a C model under
+  qemu-ppc, 0 bad of 40,000; the picture the same.
+- The real card ran the older build at ~2 fps (QEMU's figures some 7x the
+  card's). Open: a crash after minutes there (client.log, dmesg).
+
+## Random crashes and freezes (2026-12-26, open)
+
+- ping, Dillo (30 s stall, then killed), ClassiCube (after minutes),
+  NugMon (froze the system): suspect the RAM above 36 MB under MEMCjr's
+  64 Mbit settings (boot601's quick check passes; decay over seconds
+  wouldn't show). memtest (userland/memtest.c, /ppc's /bin) writes most of
+  the free RAM, waits, checks, and counts the errors by 16 MB.
+- DOOM's heap error (Z_CheckHeap) on the card, not in QEMU's G3 (its demo
+  played minutes there; no sound, though: no /dev/pcm). QEMU's G3 kernel
+  isn't the card's: the 601's own paths (the nugget platform's
+  interrupts, the BATs, the RTC) only run there. Put back: old Linux's
+  CONFIG_PPC_601_SYNC_FIX, a sync and isync before each rfi and mtmsr of
+  the entry, exception and hash code (ppc_asm.h's SYNC_601) -- the 601's
+  errata, "a wrong register, now and then".
+- DOOM's colors: offb had no palette for DAFB, so FBIOPUTCMAP did
+  nothing and Doom drew in our palette. boot601 now gives the display node
+  nugget,dac (the Antelope's index register, 0xF9800200); offb's
+  cmap_nugget writes it (the index, then red, green, blue, 32-bit). The
+  desktop puts its whole palette through offb on the PowerPC (offb's own
+  copy, for its unblank).

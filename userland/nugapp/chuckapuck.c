@@ -161,7 +161,11 @@ static inline unsigned long mulu16(unsigned short a, unsigned short b)
 {
 	unsigned long r = a;
 
+#ifdef __mc68000__
 	__asm__("mulu.w %1,%0" : "+d" (r) : "dm" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 
@@ -169,7 +173,11 @@ static inline long muls16(short a, short b)
 {
 	long r = a;
 
+#ifdef __mc68000__
 	__asm__("muls.w %1,%0" : "+d" (r) : "dm" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 
@@ -188,6 +196,8 @@ static unsigned long vbl0;
 static int fbfd = -1;
 static unsigned long fb_base;		/* (the screen's first byte) */
 
+static void beam_probe(void);
+
 static void clock_open(void)
 {
 	unsigned long a = 0;
@@ -200,6 +210,7 @@ static void clock_open(void)
 	}
 	if (fbfd >= 0 && ioctl(fbfd, FBIOGET_FSCREENINFO, &fix) == 0)
 		fb_base = fix.smem_start;
+	beam_probe();
 }
 
 /*
@@ -249,6 +260,15 @@ static unsigned int bl_since(void)	/* (rows since the mark) */
 
 	e = now <= bl_t1 ? bl_t1 - now : bl_t1 + lat + 2 - now;	/* (the counter reloaded) */
 	return mulu16(e, 1862) >> 16;	/* (35.2 ticks a row) */
+}
+
+/* (the beam the Plus's only, macplusfb's: elsewhere -- the blanks' count
+ * had from another screen, the PowerPC card's offb -- never the Plus's
+ * VIA, nothing at its address there) */
+static void beam_probe(void)
+{
+	if (beam_sys() == -1000)
+		beam_ok = 0;
 }
 
 static void bl_mark(unsigned long v)

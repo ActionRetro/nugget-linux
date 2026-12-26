@@ -259,6 +259,15 @@ int Button::width_for(const string &s)
 void Button::draw(const Rect &)
 {
 	bool inv = held && inside;
+	if (nug_colors() > 2) {		// (the color desktop's: its own, its theme's look)
+		if (def)
+			fill(r.x - 4, r.y - 4, r.x1() + 4, r.y1() + 4, NUG_WHITE);
+		else
+			fill(r.x, r.y, r.x1(), r.y1(), NUG_WHITE);
+		string c = to_chicago(t);
+		if (nug_push_button(win->id, r.x, r.y, r.w, r.h, c.c_str(), def, inv, enabled))
+			return;
+	}
 	if (def) {			// (the ring: 4 pixels around, two of them black)
 		fill(r.x - 4, r.y - 4, r.x1() + 4, r.y1() + 4, NUG_WHITE);
 		rrect(r.x - 4, r.y - 4, r.w + 8, r.h + 8);
@@ -910,12 +919,31 @@ void Scroll::up(int, int)
 Tabs::Tabs(Window *w, int x, int y, int ww, int hh, const vector<string> &n)
 	: Widget(w, x, y, ww, hh), value(0), names(n), pages(n.size()) {}
 
+// (a tab's room beside its name: 16, less when the names would run past
+// the frame -- 6 at the least)
+int Tabs::pad() const
+{
+	int n = (int)names.size(), sum = 0;
+	for (int k = 0; k < n; k++)
+		sum += text_w(names[k], true) + 4;
+	int p = n ? (r.w - 16 - sum) / n : 16;
+	return p > 16 ? 16 : p < 6 ? 6 : p;
+}
+
 int Tabs::tab_x(int i) const
 {
-	int x = r.x + 8;
+	int x = r.x + 8, p = pad();
 	for (int k = 0; k < i; k++)
-		x += text_w(names[k], true) + 20;
+		x += text_w(names[k], true) + p + 4;
 	return x;
+}
+
+int Tabs::width_for(const vector<string> &n)
+{
+	int sum = 16;
+	for (size_t k = 0; k < n.size(); k++)
+		sum += text_w(n[k], true) + 20;
+	return sum;
 }
 
 Rect Tabs::page_r() const { return Rect(r.x + 1, r.y + TAB_H, r.w - 2, r.h - TAB_H - 1); }
@@ -955,7 +983,7 @@ void Tabs::draw(const Rect &)
 	int fy = r.y + TAB_H - 1;		// (the page's frame's top)
 	frame(r.x, fy, r.x1(), r.y1());
 	for (int i = 0; i < (int)names.size(); i++) {
-		int x0 = tab_x(i), x1 = x0 + text_w(names[i], true) + 16;
+		int x0 = tab_x(i), x1 = x0 + text_w(names[i], true) + pad();
 		bool on = i == value;
 		int y0 = on ? r.y : r.y + 3;
 		// (a tab: its top's corners cut, as the desktop's buttons are)
@@ -975,7 +1003,7 @@ bool Tabs::down(int x, int y, int)
 	if (y >= r.y + TAB_H)
 		return false;
 	for (int i = 0; i < (int)names.size(); i++)
-		if (x >= tab_x(i) && x < tab_x(i) + text_w(names[i], true) + 16)
+		if (x >= tab_x(i) && x < tab_x(i) + text_w(names[i], true) + pad())
 			set(i);
 	return true;
 }

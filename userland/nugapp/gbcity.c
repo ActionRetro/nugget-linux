@@ -141,7 +141,11 @@ static inline __attribute__((always_inline)) long m16(short a, short b)
 {
 	long r = a;
 
+#ifdef __mc68000__
 	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 #define M16(a, b)	m16((a), (b))
@@ -1673,7 +1677,11 @@ int main(void)
 		 "Space: the horn. Esc: pause. Command-Q: quit.");
 	if (nug_window(320, 60, NUG_REDRAWS | NUG_DIRECT | NUG_NOPOINTER, "Great Borrow Car 6") < 0)
 		return 1;
+#ifdef SE30		/* (nug_pages: the Plus's pages, in the middle of a bigger screen) */
+	if (nug_screen_w < SW || nug_screen_h < SH) {
+#else
 	if (nug_screen_w != SW || nug_screen_h != SH) {
+#endif
 		nug_beep();
 		return 1;
 	}

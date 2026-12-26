@@ -4,12 +4,15 @@
 # 68030 Macs -- Debian's m68k-linux-gnu, -m68030 -DSE30 -- into
 # /p/dillo/build/fltk: lib/libfltk.a (with the SDK in it), include/FL.
 set -e
+# (NUGARCH=ppc: the PowerPC card's, for the 601 -- build-ppc/fltk)
 P=/p; D=$P/dillo; F=$D/src/fltk; N=$P/userland/nugapp
-B=$D/build/fltk; O=$B/obj
+if [ "$NUGARCH" = ppc ]; then T=powerpc-linux-gnu; B=$D/build-ppc/fltk; CPU="-mcpu=601 -fsigned-char"
+else T=m68k-linux-gnu; B=$D/build/fltk; CPU=-m68020-40; fi
+O=$B/obj
 mkdir -p $O $B/lib $B/include
 rm -rf $B/include/FL && cp -r $F/FL $B/include/FL && cp $D/fltk-nug/FL/fl_config.h $D/fltk-nug/FL/Nug_Look.H $B/include/FL/
-CXX="m68k-linux-gnu-g++ -m68020-40 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -fno-exceptions -w"
-CC="m68k-linux-gnu-gcc -m68020-40 -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -w"
+CXX="$T-g++ $CPU -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -fno-exceptions -w"
+CC="$T-gcc $CPU -Os -DSE30 -DFL_LIBRARY -D_GNU_SOURCE -I$D/fltk-nug -I$B/include -I$F/src -I$F -I$N -I$P/userland -w"
 # FLTK's own, as its CMakeLists.txt's CPPFILES (no Cairo, no printing)
 CPP=$(sed -n '/^set(CPPFILES$/,/^)/{p;/^)/q;}' $F/src/CMakeLists.txt | sed '1d;$d' | tr -d ' ')
 SRCS=""
@@ -32,5 +35,5 @@ export -f build; export CC CXX D
 printf '%s\n' $SRCS $CS $N/nugapp.c | xargs -P $(nproc) -I{} bash -c 'build {}'
 OBJS=$(for s in $SRCS $CS $N/nugapp.c; do obj $s; done)
 rm -f $B/lib/libfltk.a
-m68k-linux-gnu-ar rcs $B/lib/libfltk.a $OBJS
+$T-ar rcs $B/lib/libfltk.a $OBJS
 echo "libfltk.a: $(stat -c %s $B/lib/libfltk.a) bytes"

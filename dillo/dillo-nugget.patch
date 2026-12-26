@@ -1,6 +1,6 @@
 diff -ru a/dpi/file.c b/dpi/file.c
---- a/dpi/file.c	2026-12-15 20:47:18
-+++ b/dpi/file.c	2026-12-15 21:10:42
+--- a/dpi/file.c	2026-12-25 14:45:06
++++ b/dpi/file.c	2026-12-25 14:45:07
 @@ -743,7 +743,10 @@
        a_Dpip_dsh_printf(client->sh, 1,
                          "Content-Length: %ld\r\n"
@@ -14,8 +14,8 @@ diff -ru a/dpi/file.c b/dpi/file.c
  
     } else if (client->state == st_http) {
 diff -ru a/dpid/main.c b/dpid/main.c
---- a/dpid/main.c	2026-12-15 20:47:18
-+++ b/dpid/main.c	2026-12-15 20:52:35
+--- a/dpid/main.c	2026-12-25 14:45:06
++++ b/dpid/main.c	2026-12-25 14:45:07
 @@ -243,8 +243,11 @@
     /* TODO: make dpid work on any directory. */
     // chdir("/");
@@ -30,8 +30,8 @@ diff -ru a/dpid/main.c b/dpid/main.c
        dClose(i);
  
 diff -ru a/src/IO/http.c b/src/IO/http.c
---- a/src/IO/http.c	2026-12-15 20:47:18
-+++ b/src/IO/http.c	2026-12-15 22:15:13
+--- a/src/IO/http.c	2026-12-25 14:45:06
++++ b/src/IO/http.c	2026-12-25 14:45:07
 @@ -224,6 +224,14 @@
        if (success && valid_web) {
           a_Chain_bfcb(OpSend, info, &sd->SockFD, "FD");
@@ -48,8 +48,8 @@ diff -ru a/src/IO/http.c b/src/IO/http.c
           if (valid_web)
              MSG_BW(sd->web, 1, "Could not establish connection.");
 diff -ru a/src/IO/tls.c b/src/IO/tls.c
---- a/src/IO/tls.c	2026-12-15 20:47:18
-+++ b/src/IO/tls.c	2026-12-15 21:50:35
+--- a/src/IO/tls.c	2026-12-25 14:45:06
++++ b/src/IO/tls.c	2026-12-25 14:45:07
 @@ -141,6 +141,17 @@
  #endif
  }
@@ -69,8 +69,8 @@ diff -ru a/src/IO/tls.c b/src/IO/tls.c
  {
  #if ! defined(ENABLE_TLS)
 diff -ru a/src/IO/tls.h b/src/IO/tls.h
---- a/src/IO/tls.h	2026-12-15 20:47:18
-+++ b/src/IO/tls.h	2026-12-15 21:50:35
+--- a/src/IO/tls.h	2026-12-25 14:45:06
++++ b/src/IO/tls.h	2026-12-25 14:45:07
 @@ -36,6 +36,7 @@
  int a_Tls_certificate_is_clean(const DilloUrl *url);
  int a_Tls_connect_ready(const DilloUrl *url);
@@ -80,8 +80,8 @@ diff -ru a/src/IO/tls.h b/src/IO/tls.h
  void *a_Tls_connection(int fd);
  void a_Tls_freeall(void);
 diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
---- a/src/IO/tls_mbedtls.c	2026-12-15 20:47:18
-+++ b/src/IO/tls_mbedtls.c	2026-12-15 23:25:21
+--- a/src/IO/tls_mbedtls.c	2026-12-25 14:45:06
++++ b/src/IO/tls_mbedtls.c	2026-12-25 14:45:07
 @@ -21,6 +21,7 @@
   */
  
@@ -454,8 +454,8 @@ diff -ru a/src/IO/tls_mbedtls.c b/src/IO/tls_mbedtls.c
  
     if (!success) {
 diff -ru a/src/IO/tls_mbedtls.h b/src/IO/tls_mbedtls.h
---- a/src/IO/tls_mbedtls.h	2026-12-15 20:47:18
-+++ b/src/IO/tls_mbedtls.h	2026-12-15 21:50:35
+--- a/src/IO/tls_mbedtls.h	2026-12-25 14:45:06
++++ b/src/IO/tls_mbedtls.h	2026-12-25 14:45:07
 @@ -26,6 +26,7 @@
  int a_Tls_mbedtls_certificate_is_clean(const DilloUrl *url);
  int a_Tls_mbedtls_connect_ready(const DilloUrl *url);
@@ -465,9 +465,9 @@ diff -ru a/src/IO/tls_mbedtls.h b/src/IO/tls_mbedtls.h
  void *a_Tls_mbedtls_connection(int fd);
  void a_Tls_mbedtls_freeall(void);
 diff -ru a/src/dillo.cc b/src/dillo.cc
---- a/src/dillo.cc	2026-12-15 20:47:18
-+++ b/src/dillo.cc	2026-12-15 23:59:51
-@@ -67,6 +67,120 @@
+--- a/src/dillo.cc	2026-12-25 14:45:06
++++ b/src/dillo.cc	2026-12-25 14:45:14
+@@ -67,6 +67,134 @@
  #include "dw/fltkcore.hh"
  #include "dw/widget.hh"
  #include "dw/textblock.hh"
@@ -566,6 +566,20 @@ diff -ru a/src/dillo.cc b/src/dillo.cc
 +{
 +   static char t[600];
 +   char tls[64];
++   /* (the CPU it runs on: the 68k's curves and RSA in its own assembly,
++    * the PowerPC card's in C) */
++#ifdef __powerpc__
++   const char *how = "built for the PowerPC 601";
++#else
++   const char *how = "made quick for the 68030";
++   FILE *ci = fopen("/proc/cpuinfo", "r");
++   char l[80];
++
++   while (ci && fgets(l, sizeof l, ci))
++      if (strstr(l, "68040")) { how = "made quick for the 68040"; break; }
++   if (ci)
++      fclose(ci);
++#endif
 +
 +   snprintf(t, sizeof t,
 +            "Dillo %s\n"
@@ -580,15 +594,15 @@ diff -ru a/src/dillo.cc b/src/dillo.cc
 +            "\n"
 +            "On Nugget Linux: FLTK %d.%d.%d, drawn on the\n"
 +            "desktop; %s, its curves and RSA\n"
-+            "made quick for the 68030.",
++            "%s.",
 +            VERSION, FL_MAJOR_VERSION, FL_MINOR_VERSION, FL_PATCH_VERSION,
-+            a_Tls_version(tls, sizeof tls) ? tls : "no TLS");
++            a_Tls_version(tls, sizeof tls) ? tls : "no TLS", how);
 +   return t;
 +}
  #include "dw/table.hh"
  
  static volatile sig_atomic_t sig_reload = 0;
-@@ -566,6 +680,7 @@
+@@ -566,6 +694,7 @@
  
     // Create a new UI/bw pair
     BrowserWindow *bw = a_UIcmd_browser_window_new(0, 0, xid, NULL);
@@ -597,8 +611,8 @@ diff -ru a/src/dillo.cc b/src/dillo.cc
     /* We need this so that fl_text_extents() in dw/fltkplatform.cc can
      * work when FLTK is configured without XFT and Dillo is opening
 diff -ru a/src/nav.c b/src/nav.c
---- a/src/nav.c	2026-12-15 20:47:18
-+++ b/src/nav.c	2026-12-15 21:10:47
+--- a/src/nav.c	2026-12-25 14:45:06
++++ b/src/nav.c	2026-12-25 14:45:07
 @@ -579,7 +579,7 @@
        fflush(Web->stream);
        fstat(fileno(Web->stream), &st);

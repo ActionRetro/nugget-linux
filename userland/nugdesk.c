@@ -245,6 +245,41 @@ typedef u16 pix;
 #endif
 #ifdef NATIVE
 typedef struct { pix p[8]; } pixb;
+#if defined(__powerpc__) && defined(COLOR8)
+/*
+ * To and from the screen on the PowerPC card: 8 bytes a load and store
+ * (lfd, stfd), as the Mac OS's BlockMove -- the screen's on the 68040's
+ * bus, past the card, each access its own (uncached), so the fewer the
+ * better; glibc's memcpy goes a word at a time (fbbench measures them).
+ * d and s alike mod 8, else memcpy.
+ */
+static void scr_cpy(void *dv, const void *sv, unsigned long n)
+{
+	unsigned char *d = dv;
+	const unsigned char *s = sv;
+
+	if (n < 16 || (((unsigned long)d ^ (unsigned long)s) & 7)) {
+		memcpy(d, s, n);
+		return;
+	}
+	while ((unsigned long)d & 7)
+		*d++ = *s++, n--;
+	while (n >= 32) {
+		__asm__ volatile ("lfd 0,0(%1)\n\tlfd 1,8(%1)\n\tlfd 2,16(%1)\n\tlfd 3,24(%1)\n\t"
+				  "stfd 0,0(%0)\n\tstfd 1,8(%0)\n\tstfd 2,16(%0)\n\tstfd 3,24(%0)"
+				  : : "b" (d), "b" (s) : "fr0", "fr1", "fr2", "fr3", "memory");
+		d += 32, s += 32, n -= 32;
+	}
+	while (n >= 8) {
+		__asm__ volatile ("lfd 0,0(%1)\n\tstfd 0,0(%0)" : : "b" (d), "b" (s) : "fr0", "memory");
+		d += 8, s += 8, n -= 8;
+	}
+	while (n--)
+		*d++ = *s++;
+}
+#else
+#define scr_cpy	memcpy
+#endif
 #define B_LONGS	(sizeof(pixb) / 4)
 static u32 b_tab[256][B_LONGS];	/* (a byte's 8 pixels, black and white, as longs) */
 
@@ -335,6 +370,7 @@ static void b_white(pixb *p, long n)
 #else
 #define b_cpy(d, s, m)	(*(d) = (*(d) & ~(m)) | (*(s) & (m)))
 typedef u8 pixb;
+#define scr_cpy	memcpy
 #define b_set(p, v)	(*(p) = (v))
 #define b_put(p, m, v)	(*(p) = (*(p) & ~(m)) | ((v) & (m)))
 #define b_or(p, v)	(*(p) |= (v))
@@ -675,6 +711,13 @@ static int r_in(struct rect r, int x, int y)
 /* the desktop's pattern, lined up with the screen: the Mac's 50% gray,
  * unless Wallpaper's changed it */
 static u8 desk_pat[8] = { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 };
+#ifdef COLOR8
+/* (the color Macs': a pattern in color -- 8 x 8 of the palette's colors,
+ * shown in desk_pat's place while desk_c8; desk_pat then its 1-bit
+ * likeness, the apps' and the glass windows') */
+static u8 desk_pat8[64];
+static int desk_c8;
+#endif
 #if defined(MACPLUS) && defined(FINDER)
 /*
  * Or a picture (Wallpaper's): a MacPaint document from the disk's Wallpapers
@@ -759,7 +802,7 @@ static void pic_fill(struct rect r)
 #ifdef COLOR8
 	if (DESK8) {			/* (in color: its rows' bytes straight in) */
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(fb[y * stride].p + r.x0, desk_pic8 + (long)y * SW + r.x0, r.x1 - r.x0);
+			scr_cpy(fb[y * stride].p + r.x0, desk_pic8 + (long)y * SW + r.x0, r.x1 - r.x0);
 		return;
 	}
 #endif
@@ -812,6 +855,10 @@ static int desk_is_gray(void)
 {
 	int i;
 
+#ifdef COLOR8
+	if (desk_c8)
+		return 0;
+#endif
 	for (i = 0; i < 8; i++)
 		if ((desk_pat[i] != 0xAA && desk_pat[i] != 0x55) || desk_pat[i] == desk_pat[i ^ 1])
 			return 0;
@@ -844,7 +891,12 @@ static void nfill(struct rect r, int pat, pix c)
 		else if (pat == DIM)
 			for (x = 0; x < w; x++)
 				d[x] = dim8[d[x]];
-		else {
+		else if (pat == DESK && desk_c8) {	/* (a pattern in color) */
+			const u8 *pr = desk_pat8 + (y & 7) * 8;
+
+			for (x = 0; x < w; x++)
+				d[x] = pr[(r.x0 + x) & 7];
+		} else {
 			u8 v = pat_byte(pat, y);
 
 			for (x = 0; x < w; x++)
@@ -1773,6 +1825,8 @@ static u8 glass_back8(int x, int y)
 		return desk_pic8[(long)y * SW + x];
 	if (desk_is_gray())
 		return C_GRAY;
+	if (desk_c8)
+		return desk_pat8[(y & 7) * 8 + (x & 7)];
 	return desk_pat[y & 7] & (0x80 >> (x & 7)) ? C_BLACK : C_WHITE;
 }
 #endif
@@ -2230,6 +2284,7 @@ static int mx, my;			/* (the screen's middle at the start: main) */
 static struct macplus_cursor *kc;
 static int kc_held;			/* (we hold its busy count: once at most) */
 static int kc_user;			/* (ours, not the kernel's: the PowerPC card's) */
+#define KC_SHARED	"/tmp/.kcursor"	/* (the PowerPC card's: the page shared, a file) */
 
 /* (ours: drawn where it is now, as the kernel would at the next blank) */
 static void kc_tick(void)
@@ -2254,9 +2309,16 @@ static void kc_open(void)
 	/* (the PowerPC card's: no kernel pointer -- the same, ours, in our
 	 * memory: drawn by its own code, macplus_cursor.h's, as we let it go:
 	 * kc_tick) */
-	if (fd < 0 && (c = calloc(1, sizeof(*c)))) {
+	if (fd < 0 && (fd = open(KC_SHARED, O_RDWR | O_CREAT | O_TRUNC, 0666)) >= 0) {
+		/* (a page in /tmp's tmpfs: its apps that draw on the screen map
+		 * it too, the SDK's, and keep off the pointer as on the 68040) */
+		if (ftruncate(fd, 4096) < 0 ||
+		    (m = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)) == MAP_FAILED) {
+			close(fd);
+			return;
+		}
+		c = m;
 		kc_user = 1;
-		fd = open("/dev/null", O_RDONLY);
 	} else
 #endif
 	{
@@ -4016,7 +4078,7 @@ static int drag_hl(void);
 #endif
 enum { A_NONE, A_ABOUT, A_SETTINGS, A_RESTART, A_SHUTDOWN, A_QUIT, A_APP, A_EJECT, A_INIT,
        A_COPY, A_PASTE, A_SDK, A_PFAPP, A_SUB, A_VIEW, A_SORT, A_EMPTY, A_ARRANGE,
-       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FORCEQUIT, A_CPU };
+       A_APPITEM, A_APPSW, A_TERMITEM, A_WINITEM, A_FORCEQUIT, A_CPU, A_SYSINFO };
 static int force_quit_any(void);	/* (anything to stop) */
 static void force_quit(void);
 
@@ -4251,7 +4313,7 @@ static const struct { const char *name; u8 cat; } app_cats[] = {
 	{ "NugWrite", C_ACC },
 	{ "FrogSurf", C_NET }, { "FrogSurf NeXT", C_NET }, { "NugIRC", C_NET }, { "NugMUD", C_NET },
 	{ "Dillo", C_NET }, { "NugMail", C_NET }, { "NugFTP", C_NET },
-	{ "NugMon", C_SYS }, { "NugTerm", C_SYS }, { "Packages", C_SYS },
+	{ "NugMon", C_SYS }, { "NugTerm", C_SYS }, { "Packages", C_SYS }, { "System Info", C_SYS },
 	{ "FloppySaver", C_UTIL }, { "NuggetInstall", C_UTIL },
 	{ "VisualLua", C_DEV },
 #ifdef MMUMAC	/* (the games: in /apps with the rest -- no Games folder) */
@@ -4346,12 +4408,18 @@ static int app_list(struct appent *l, int max)
 	return n;
 }
 
+#define SYSINFO_APP	"/apps/System Info"
+
 static void build_menu_desk(int which)
 {
 	int i;
 
 	if (which == 0) {
 		add_mitem("About Nugget Linux...", A_ABOUT, 0, 1);
+#if defined(SE30) && defined(APPDISK)
+		if (!access(SYSINFO_APP, X_OK))	/* (the 68030 Macs' and up: sysinfo/) */
+			add_mitem("System Info...", A_SYSINFO, 0, 1);
+#endif
 		add_mitem("Settings...", A_SETTINGS, 0, has_settings());
 		add_mitem("Force Quit...", A_FORCEQUIT, 0, force_quit_any());
 		add_mitem("", A_NONE, 0, 0);
@@ -5036,6 +5104,13 @@ static pixb *band_buf;		/* BATCH_ROWS of the screen's */
 #endif
 static int banding;
 static struct rect rep_after;
+static int rd_lost;		/* (repaint_draw: a piece left undrawn, too many) */
+#ifdef COLOR8
+static int lease_in(struct rect r);
+#define BAND_FRESH(s)	(!lease_in(s))
+#else
+#define BAND_FRESH(s)	0
+#endif
 
 static void repaint_draw(struct rect r);
 static void frames_over(struct rect r);
@@ -5172,17 +5247,29 @@ static void repaint_(struct rect r)
 		struct rect s = R(r.x0, y, r.x1, min(r.y1, y + BATCH_ROWS));
 		int i;
 
-		for (i = s.y0; i < s.y1 && !(desk_only && !nwins); i++)	/* (its columns only --
-				 * none, the desktop alone drawn with no windows to keep:
-				 * all of it drawn) */
-			memcpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
-			       (bx1 - bx0) * sizeof(pixb));
+		int fresh = (desk_only && !nwins) || BAND_FRESH(s), tries;
+
+		for (tries = 0; tries < 2; tries++) {
+			for (i = s.y0; i < s.y1 && !fresh; i++)	/* (its columns only --
+					 * none, all of it drawn: the desktop alone, no
+					 * windows to keep; in color, no leased window
+					 * there -- the screen's memory slow to read, a
+					 * Dock's move or a window's drag a third faster) */
+				scr_cpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
+				       (bx1 - bx0) * sizeof(pixb));
 #if defined(COLOR8) && defined(MACPLUS)
-		kc_in_band(band_buf, s, 0);
+			kc_in_band(band_buf, s, 0);
 #endif
-		fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
-		banding = 1;
-		repaint_draw(s);
+			fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
+			banding = 1;
+			rd_lost = 0;
+			repaint_draw(s);
+			if (!fresh || !rd_lost)
+				break;
+			fresh = 0;	/* (a piece not drawn, too many: again, from the screen) */
+			banding = 0;
+			fb = scr_fb;
+		}
 #if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
 		if (pb)
 			ptr_band(s);
@@ -5234,7 +5321,7 @@ static void pic_put(const pixb *pic, int pstride, int pbx, int py, struct rect r
 				d[bx0].p[i] = b[bx0].p[i];
 		if (bx1 - bx0 > 1) {
 			if (bx1 - bx0 > 2)
-				memcpy(d + bx0 + 1, b + bx0 + 1, (bx1 - bx0 - 2) * sizeof(pixb));
+				scr_cpy(d + bx0 + 1, b + bx0 + 1, (bx1 - bx0 - 2) * sizeof(pixb));
 			for (i = 0; i < 8; i++)
 				if (m1 & (0x80 >> i))
 					d[bx1 - 1].p[i] = b[bx1 - 1].p[i];
@@ -5399,8 +5486,10 @@ static void repaint_draw(struct rect r)
 				next[m++] = L;
 				continue;
 			}
-			if (m + 4 > MAXR)
+			if (m + 4 > MAXR) {
+				rd_lost = 1;
 				break;
+			}
 			if (desk_only)
 				;
 #ifdef COLOR8
@@ -7465,7 +7554,7 @@ static void vol_show(void)
 	vol_under = malloc(sizeof(pixb) * vol_bw * (r.y1 - r.y0));
 	if (vol_under)
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(vol_under + (y - r.y0) * vol_bw, fb + y * STRIDE + vol_bx, vol_bw * sizeof(pixb));
+			scr_cpy(vol_under + (y - r.y0) * vol_bw, fb + y * STRIDE + vol_bx, vol_bw * sizeof(pixb));
 	vol_open = 1;
 	vol_down = 1;
 	vol_drag = vol_sticky = vol_moved = 0;
@@ -7482,7 +7571,7 @@ static void vol_hide(void)
 	vol_open = vol_down = vol_drag = 0;
 	if (vol_under) {
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(fb + y * STRIDE + vol_bx, vol_under + (y - r.y0) * vol_bw, vol_bw * sizeof(pixb));
+			scr_cpy(fb + y * STRIDE + vol_bx, vol_under + (y - r.y0) * vol_bw, vol_bw * sizeof(pixb));
 		free(vol_under);
 		vol_under = NULL;
 	} else
@@ -7631,7 +7720,7 @@ static void osd_show(int bright, int sign, int level)
 		osd_under = malloc(sizeof(pixb) * osd_bw * (r.y1 - r.y0));
 		if (osd_under)
 			for (y = r.y0; y < r.y1; y++)
-				memcpy(osd_under + (y - r.y0) * osd_bw, scr_fb + y * STRIDE + osd_bx,
+				scr_cpy(osd_under + (y - r.y0) * osd_bw, scr_fb + y * STRIDE + osd_bx,
 				       osd_bw * sizeof(pixb));
 	}
 	osd_draw(bright, sign, level);
@@ -7667,7 +7756,7 @@ static void osd_hide(void)
 	ptr_hide_r(r);
 	if (osd_under) {
 		for (y = r.y0; y < r.y1; y++)
-			memcpy(scr_fb + y * STRIDE + osd_bx, osd_under + (y - r.y0) * osd_bw,
+			scr_cpy(scr_fb + y * STRIDE + osd_bx, osd_under + (y - r.y0) * osd_bw,
 			       osd_bw * sizeof(pixb));
 		free(osd_under);
 		osd_under = NULL;
@@ -18004,6 +18093,9 @@ static void close_editors(void (*k)(void)) { k(); }
 static void set_desk_pattern(const u8 *p)
 {
 	memcpy(desk_pat, p, 8);
+#ifdef COLOR8
+	desk_c8 = 0;
+#endif
 #ifdef WALLPICS
 	free(desk_pic);		/* (a pattern chosen: the picture gone) */
 	desk_pic = NULL;
@@ -18013,6 +18105,20 @@ static void set_desk_pattern(const u8 *p)
 	desk_only = 0;
 	glass_redraw();
 }
+
+#ifdef COLOR8
+/* (a pattern in color, now: px its 64 pixels, bits its 1-bit likeness) */
+static void set_desk_pattern8(const u8 *px, const u8 *bits)
+{
+	set_desk_pattern(bits);		/* (the picture gone too; drawn after) */
+	memcpy(desk_pat8, px, 64);
+	desk_c8 = 1;
+	desk_only = 1;
+	repaint(R(0, MBH, SW, SH));
+	desk_only = 0;
+	glass_redraw();
+}
+#endif
 
 #ifdef WALLPICS
 /* the desktop's picture, now: pic (malloc'd, the screen's size and its
@@ -18321,7 +18427,7 @@ static void hex8(const u8 *p, char *h)
 
 
 #ifdef FINDER
-#define PREFS_MAX	2600
+#define PREFS_MAX	3000	/* (2600, and a color pattern's 139) */
 static int atoi_(const char *s);
 static int item_icon(const struct item *it);
 /* the rest of NugPrefs:Desktop: Nugget's and the RAM disk's names */
@@ -18430,7 +18536,7 @@ static void prefs_more(const char *b)
 		    p[10] >= 'A' && p[10] <= 'K' && (p[11] == '0' || p[11] == '1') &&
 		    (p[12] == '0' || p[12] == '1')) {	/* (its size, magnifying, bounce, minimizing) */
 			dk_size = (p[8] - '0') * 10 + p[9] - '0';
-			dk_size = dk_size < 20 ? 20 : dk_size > 48 ? 48 : dk_size;
+			dk_size = dk_size < 20 ? 20 : dk_size > 64 ? 64 : dk_size;
 			dk_magk = p[10] - 'A';
 			dk_bounce_on = p[11] == '1';
 			dk_fx = p[12] == '1';
@@ -18555,6 +18661,16 @@ static int prefs_text(char *b)
 	hex8(desk_pat, h);
 	q = put_str(put_str(q, "pattern="), h);
 	*q++ = '\n';
+#ifdef COLOR8
+	if (desk_c8) {			/* (in color: its 64 pixels, two hex digits each) */
+		q = put_str(q, "pattern8=");
+		for (i = 0; i < 64; i++) {
+			*q++ = "0123456789abcdef"[desk_pat8[i] >> 4];
+			*q++ = "0123456789abcdef"[desk_pat8[i] & 15];
+		}
+		*q++ = '\n';
+	}
+#endif
 #ifdef WALLPICS
 	/* (the picture over it: its name -- none, a pattern chosen: no line
 	 * at all is the first picture's, T_DEFAULT) */
@@ -18739,6 +18855,29 @@ static void prefs_read(const char *a, int d)
 		if (i == 8)
 			set_desk_pattern(pat);
 	}
+#ifdef COLOR8
+	if ((p = strstr(b, "pattern8="))) {	/* (the pattern in color) */
+		u8 px[64];
+
+		p += 9;
+		for (i = 0; i < 64; i++) {
+			int hi = hexnum_c(p[2 * i]), lo = hexnum_c(p[2 * i + 1]);
+
+			if (hi < 0 || lo < 0)
+				break;
+			px[i] = hi << 4 | lo;
+		}
+		if (i == 64) {
+#ifdef WALLPICS
+			if (*want) {	/* (under the picture: kept, not drawn) */
+				memcpy(desk_pat8, px, 64);
+				desk_c8 = 1;
+			} else
+#endif
+				set_desk_pattern8(px, desk_pat);
+		}
+	}
+#endif
 #ifdef WALLPICS
 	if (*want && strcmp(want, desk_pic_name))
 		desk_pic_load(want, d);
@@ -19822,7 +19961,9 @@ static void st_said(const char *m)
 #define AP_PY	(AP_TY + AP_TH)	/* the tabs' panel, under them */
 #define AP_Y	(AP_PY + 16)	/* a tab's first row */
 #define AP_RH	30
-#define AP_H	(AP_Y + 6 * AP_RH + 8)
+/* the Dock tab's row i (room under each slider for its end words) */
+#define AP_DY(i)	(AP_Y + (i) * AP_RH + ((i) >= 2) * 8 + ((i) >= 3) * 14)
+#define AP_H	(AP_DY(6) + 8)
 #define AP_LX	22		/* a row's label */
 #define AP_BW	84
 enum { AT_WIN, AT_BAR, AT_DOCK, AT_N };
@@ -19897,7 +20038,7 @@ static int ap_ctl(int id, struct rect *r, const char **lab, int *on)
 		if (ap_tab != AT_DOCK)
 			return 0;
 		x = 150 + (id < AB_BOUNCE ? k : id < AB_FX ? k - 3 : id < AB_RESET ? k - 5 : 0) * 106;
-		y = AP_Y + row[k] * AP_RH;
+		y = AP_DY(row[k]);
 		w = id == AB_RESET ? 3 * 100 + 12 : 100;
 		*lab = more[5 + k];
 		*on = id < AB_BOUNCE ? dock_pref == k : id < AB_FX ? dk_bounce_on == (id == AB_BOUNCE) :
@@ -19918,8 +20059,8 @@ static int ap_sl(int sl, int *tx, int *ty, int *tw, int *km, int *k)
 	}
 	if (ap_tab != AT_DOCK)
 		return 0;
-	*tx = 150, *tw = 200, *ty = AP_Y + (sl == AS_SIZE ? 1 : 2) * AP_RH + 8;
-	*km = sl == AS_SIZE ? 14 : 10;
+	*tx = 150, *tw = 200, *ty = AP_DY(sl == AS_SIZE ? 1 : 2) + 8;
+	*km = sl == AS_SIZE ? 22 : 10;	/* (20 to 64 pixels) */
 	*k = sl == AS_SIZE ? (dk_size - 20) / 2 : dk_magk;
 	return 1;
 }
@@ -19928,7 +20069,7 @@ static void ap_draw(struct win *w, struct rect r)
 {
 	static const char *const wl[] = { "Title bars:", "Dragging:" }, *const bl[] = { "Style:", "Opacity:" };
 	static const char *const dl[] = { "Show the Dock:", "Size:", "Magnification:", "Opening apps:",
-					  "Minimizing:", "Its apps:" };
+					  "Minimizing:", "Dock apps:" };
 	int x0 = w->x, y0 = w->y, i, sl;
 
 	fill_c(r.x0, r.y0, r.x1, r.y1, C_FACE);
@@ -19960,7 +20101,7 @@ static void ap_draw(struct win *w, struct rect r)
 	/* the rows' labels */
 	for (i = 0; i < 6; i++) {
 		const char *l = ap_tab == AT_WIN ? (i < 2 ? wl[i] : NULL) : ap_tab == AT_BAR ? (i < 2 ? bl[i] : NULL) : dl[i];
-		int y = ap_tab == AT_DOCK ? AP_Y + i * AP_RH : ap_tab == AT_WIN ? AP_Y + i * (2 * 28 + 18) :
+		int y = ap_tab == AT_DOCK ? AP_DY(i) : ap_tab == AT_WIN ? AP_Y + i * (2 * 28 + 18) :
 			AP_Y + i * (28 + 18 - SBTN_H / 2 + 2);
 
 		if (l)
@@ -20217,7 +20358,12 @@ static void settings(void)
  * ("NugPrefs:Desktop"), and it comes back whenever that disk is put in.
  */
 #define WP_W	392
-#define WP_H	262
+#ifdef COLOR8
+#define WSROWS	3		/* (the color Macs': a row of patterns in color too) */
+#else
+#define WSROWS	2
+#endif
+#define WP_H	(262 + (WSROWS - 2) * (WSW + WSG))
 #define WFX	16
 #define WFY	34
 #define WC	11
@@ -20230,7 +20376,7 @@ static void settings(void)
 #define WSG	3
 #define WSN	16
 #define WSX	((WP_W - WSN * (WSW + WSG) + WSG) / 2)
-#define WMY	(WSY + 2 * (WSW + WSG) + 6)
+#define WMY	(WSY + WSROWS * (WSW + WSG) + 6)
 #define WBW_SAVE	96
 #define WBW_SET	112
 #define WBTN_H	20
@@ -20272,6 +20418,93 @@ static const u8 pats[][8] = {
 };
 #define NPAT	(int)(sizeof(pats) / sizeof(pats[0]))
 
+#ifdef COLOR8
+/*
+ * The patterns in color (the color Macs'), as Mac OS 8's desktop patterns:
+ * two planes of bits, a pixel's color the four colors' -- c[0] neither, c[1]
+ * a's, c[2] b's, c[3] both. a is its 1-bit likeness too (the apps' hello,
+ * the glass windows').
+ */
+#define CB(r, g, b)	(20 + 36 * (r) + 6 * (g) + (b))	/* (nugpal8.h's cube: each 0-5) */
+static const struct cpat { u8 a[8], b[8], c[4]; } cpats[] = {
+	/* teal tweed */
+	{ { 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 }, { 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00 },
+	  { CB(0, 3, 3), CB(0, 2, 2), CB(1, 4, 4), CB(1, 4, 4) } },
+	/* blue bricks */
+	{ { 0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08 }, { 0 },
+	  { CB(1, 2, 4), 237, 0, 0 } },
+	/* red bricks */
+	{ { 0xFF, 0x80, 0x80, 0x80, 0xFF, 0x08, 0x08, 0x08 }, { 0x00, 0x00, 0x7F, 0x00, 0x00, 0x00, 0xF7, 0x00 },
+	  { CB(4, 1, 1), 238, CB(3, 0, 0), 0 } },
+	/* purple diagonals */
+	{ { 0x03, 0x06, 0x0C, 0x18, 0x30, 0x60, 0xC0, 0x81 }, { 0 },
+	  { CB(3, 2, 4), CB(2, 0, 3), 0, 0 } },
+	/* ocean waves */
+	{ { 0x00, 0x30, 0x48, 0x84, 0x03, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x30, 0x78, 0xFC, 0xFF, 0xFF, 0xFF },
+	  { CB(2, 4, 5), 255, CB(0, 2, 4), 255 } },
+	/* night sky */
+	{ { 0x80, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x40, 0x00 },
+	  { CB(0, 0, 1), 255, CB(5, 5, 2), 0 } },
+	/* hearts */
+	{ { 0x66, 0xFF, 0xFF, 0x7E, 0x3C, 0x18, 0x00, 0x00 }, { 0 },
+	  { CB(5, 4, 4), CB(5, 1, 2), 0, 0 } },
+	/* tartan */
+	{ { 0x00, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00 }, { 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18 },
+	  { CB(0, 2, 1), CB(4, 0, 0), CB(1, 1, 3), CB(5, 4, 0) } },
+	/* mint diamonds */
+	{ { 0x10, 0x28, 0x44, 0x82, 0x44, 0x28, 0x10, 0x00 }, { 0x00, 0x10, 0x38, 0x7C, 0x38, 0x10, 0x00, 0x00 },
+	  { CB(3, 5, 4), CB(1, 3, 2), CB(4, 5, 5), 0 } },
+	/* desert sand */
+	{ { 0x88, 0x00, 0x22, 0x00, 0x88, 0x00, 0x22, 0x00 }, { 0x00, 0x40, 0x00, 0x04, 0x00, 0x40, 0x00, 0x04 },
+	  { CB(5, 4, 3), CB(4, 3, 1), CB(5, 5, 4), 0 } },
+	/* platinum stripes */
+	{ { 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0xFF, 0x00 }, { 0 },
+	  { 238, 237, 0, 0 } },
+	/* navy pinstripe */
+	{ { 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88 }, { 0 },
+	  { CB(0, 0, 2), CB(2, 2, 4), 0, 0 } },
+	/* lavender rings */
+	{ { 0x3C, 0x42, 0x81, 0x81, 0x81, 0x81, 0x42, 0x3C }, { 0 },
+	  { CB(4, 4, 5), CB(3, 1, 4), 0, 0 } },
+	/* autumn leaves */
+	{ { 0x10, 0x10, 0xFE, 0x38, 0x6C, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x80 },
+	  { CB(5, 4, 2), CB(4, 1, 0), CB(2, 1, 0), 0 } },
+	/* woven grass */
+	{ { 0xF0, 0xF0, 0xF0, 0xF0, 0x0F, 0x0F, 0x0F, 0x0F }, { 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00, 0xAA, 0x00 },
+	  { CB(1, 3, 1), CB(2, 4, 1), CB(0, 2, 0), CB(3, 5, 2) } },
+	/* sunset plaid */
+	{ { 0xCC, 0xCC, 0x33, 0x33, 0xCC, 0xCC, 0x33, 0x33 }, { 0xF0, 0xF0, 0xF0, 0xF0, 0x00, 0x00, 0x00, 0x00 },
+	  { CB(5, 3, 1), CB(5, 1, 2), CB(4, 0, 3), CB(5, 5, 1) } },
+};
+#define NCPAT	(int)(sizeof(cpats) / sizeof(cpats[0]))
+
+/* (a pattern in color's 64 pixels) */
+static void cpat_px(const struct cpat *c, u8 *px)
+{
+	int r, k;
+
+	for (r = 0; r < 8; r++)
+		for (k = 0; k < 8; k++)
+			px[r * 8 + k] = c->c[(c->a[r] >> (7 - k) & 1) | (c->b[r] >> (7 - k) & 1) << 1];
+}
+
+/* (x0, y0 to x1, y1 filled with it, its corner at ox, oy: cut to the clip) */
+static void pat8_box(int x0, int y0, int x1, int y1, const u8 *px, int ox, int oy)
+{
+	int y, x;
+
+	x0 = max(x0, max(clip.x0, 0)), x1 = min(x1, min(clip.x1, surf_w));
+	y0 = max(y0, clip.y0), y1 = min(y1, clip.y1);
+	for (y = y0; y < y1 && x0 < x1; y++) {
+		u8 *d = fb[y * stride].p;
+		const u8 *pr = px + ((y - oy) & 7) * 8;
+
+		for (x = x0; x < x1; x++)
+			d[x] = pr[(x - ox) & 7];
+	}
+}
+#endif
+
 #ifdef WALLPICS
 /*
  * Or a picture: the disk's Wallpapers folder's MacPaint documents in a list,
@@ -20292,6 +20525,11 @@ static const u8 pats[][8] = {
 struct wallp {
 	int held, sel, paint;
 	u8 pat[8];
+#ifdef COLOR8
+	int c8;				/* (a pattern in color chosen: px8 its pixels, pat
+					 * its 1-bit likeness; sel NPAT + its number) */
+	u8 px8[64];
+#endif
 	char msg[96];
 	char drive;			/* (saving: to which floppy) */
 #ifdef WALLPICS
@@ -20305,6 +20543,11 @@ struct wallp {
 	int img_ok, th_ok;		/* (th_ok: its preview's in thumb) */
 	int then;			/* (read for Set Desktop: 1, Save: 2) */
 	u16 thumb[TH_H * TH_WW];	/* (and a third its size, shown) */
+#if defined(COLOR8) && defined(UNIXHD)
+	u8 *th8;			/* (the color Macs': its color pixels made small --
+					 * TH_W x TH_H, the 1-bit one's place; th8_ok) */
+	int th8_ok;
+#endif
 #endif
 };
 
@@ -20326,7 +20569,7 @@ static void wp_part(struct win *w, int x0, int y0, int x1, int y1)
 
 static void wp_btn_part(struct win *w, int i)
 {
-	wp_part(w, wp_bx(i) - 3, WBTN_Y - 3, wp_bx(i) + wp_bw(i) + 3, WBTN_Y + WBTN_H + 3);
+	wp_part(w, wp_bx(i) - 4, WBTN_Y - 4, wp_bx(i) + wp_bw(i) + 4, WBTN_Y + WBTN_H + 4);
 }
 
 static void wp_msg_part(struct win *w)
@@ -20341,10 +20584,14 @@ static void wp_pat_part(struct win *w)		/* the fat bits and the preview */
 
 static void wp_pal_part(struct win *w)		/* the swatches */
 {
-	wp_part(w, WSX - 2, WSY - 2, WSX + WSN * (WSW + WSG) + 2, WSY + 2 * (WSW + WSG) + 2);
+	wp_part(w, WSX - 2, WSY - 2, WSX + WSN * (WSW + WSG) + 2, WSY + WSROWS * (WSW + WSG) + 2);
 }
 
 #ifdef WALLPICS
+#if defined(COLOR8) && defined(UNIXHD)
+static void wp_th8_draw(int x, int y, const u8 *px);
+#endif
+
 static void wp_pics_draw(struct win *w, struct wallp *p)
 {
 	int x0 = w->x, y0 = w->y, i, more = p->n > WLN, lw = WLW - (more ? WSB : 0);
@@ -20377,6 +20624,11 @@ static void wp_pics_draw(struct win *w, struct wallp *p)
 		}
 	}
 	rect(x0 + WTX, y0 + WTY, TH_W + 2, TH_H + 2, BLACK);
+#if defined(COLOR8) && defined(UNIXHD)
+	if (p->th8_ok && p->cur >= 0)	/* (in color, where the picture has its colors) */
+		wp_th8_draw(x0 + WTX + 1, y0 + WTY + 1, p->th8);
+	else
+#endif
 	if (p->th_ok)
 		blit(x0 + WTX + 1, y0 + WTY + 1, TH_W, TH_H, p->thumb, P_COPY);
 }
@@ -20407,6 +20659,12 @@ static void wp_draw(struct win *w, struct rect r)
 	}
 	for (rr = 0; rr < 8; rr++)
 		for (c = 0; c < 8; c++)
+#ifdef COLOR8
+			if (p->c8)		/* (in color: each pixel's) */
+				fill_c(x0 + WFX + 1 + c * WC, y0 + WFY + 1 + rr * WC,
+				       x0 + WFX + c * WC + WC, y0 + WFY + rr * WC + WC, p->px8[rr * 8 + c]);
+			else
+#endif
 			if (p->pat[rr] >> (7 - c) & 1)
 				fill(x0 + WFX + 1 + c * WC, y0 + WFY + 1 + rr * WC,
 				     x0 + WFX + c * WC + WC, y0 + WFY + rr * WC + WC, BLACK);
@@ -20415,6 +20673,11 @@ static void wp_draw(struct win *w, struct rect r)
 	fill_pat = p->pat;
 	fill_ox = x0 + WPVX + 1;
 	fill_oy = y0 + WPVY + 1;
+#ifdef COLOR8
+	if (p->c8)
+		pat8_box(fill_ox, fill_oy, x0 + WPVX + WPVW - 1, y0 + WPVY + WPVH - 1, p->px8, fill_ox, fill_oy);
+	else
+#endif
 	fill(fill_ox, fill_oy, x0 + WPVX + WPVW - 1, y0 + WPVY + WPVH - 1, PAT);
 	/* the palette: the chosen one in a heavier frame */
 	for (i = 0; i < NPAT; i++) {
@@ -20430,6 +20693,20 @@ static void wp_draw(struct win *w, struct rect r)
 			rect(x - 2, y - 2, WSW + 4, WSW + 4, BLACK);
 		}
 	}
+#ifdef COLOR8
+	for (i = 0; i < NCPAT; i++) {	/* (the row in color, under them) */
+		int x = x0 + WSX + i % WSN * (WSW + WSG), y = y0 + WSY + (2 + i / WSN) * (WSW + WSG);
+		u8 px[64];
+
+		cpat_px(&cpats[i], px);
+		pat8_box(x + 1, y + 1, x + WSW - 1, y + WSW - 1, px, x + 1, y + 1);
+		rect(x, y, WSW, WSW, BLACK);
+		if (NPAT + i == p->sel) {
+			rect(x - 1, y - 1, WSW + 2, WSW + 2, BLACK);
+			rect(x - 2, y - 2, WSW + 4, WSW + 4, BLACK);
+		}
+	}
+#endif
 #ifdef WALLPICS
 below:
 #endif
@@ -20437,14 +20714,7 @@ below:
 	for (i = 0; i < 2; i++) {
 		int x = x0 + wp_bx(i), y = y0 + WBTN_Y, bw = wp_bw(i);
 
-		fill(x, y, x + bw, y + WBTN_H, i == p->held ? BLACK : WHITE);
-		rect(x, y, bw, WBTN_H, BLACK);
-		if (i) {
-			rect(x - 2, y - 2, bw + 4, WBTN_H + 4, BLACK);
-			rect(x - 3, y - 3, bw + 6, WBTN_H + 6, BLACK);
-		}
-		text(x + (bw - str_w(lab[i])) / 2, y + (WBTN_H - font_h) / 2, lab[i],
-		     i == p->held ? WHITE : BLACK);
+		rbutton(x, y, bw, WBTN_H, lab[i], i, i == p->held, 1);	/* (the desktop's) */
 	}
 }
 
@@ -20457,8 +20727,12 @@ static void wp_msg(const char *m)
 
 static void wp_pat_msg(struct wallp *p)
 {
-	strcpy(p->msg, memcmp(p->pat, desk_pat, 8) ? "Apply new desktop pattern." :
-	       "This is the current desktop pattern.");
+	int same = !memcmp(p->pat, desk_pat, 8);
+
+#ifdef COLOR8
+	same = same && p->c8 == desk_c8 && (!p->c8 || !memcmp(p->px8, desk_pat8, 64));
+#endif
+	strcpy(p->msg, same ? "This is the current desktop pattern." : "Apply new desktop pattern.");
 }
 
 
@@ -20692,6 +20966,66 @@ static void wp_th_read(const char *a, int ctx)
 	wp_msg_part(wp_win);
 }
 
+#if defined(COLOR8) && defined(UNIXHD)
+/*
+ * The preview in color, from the picture's own color pixels (mkwallpapers.py's
+ * "NUGC", before its "NUGB" bits, before RAW_AT): every so many of its rows
+ * read, its width and height kept in proportion, in the middle on gray. None
+ * there (a MacPaint document of the user's): th8_ok 0, the 1-bit one shown.
+ */
+static void wp_thumb8(struct wallp *p)
+{
+	char loc[100];
+	u8 bh[8], *row = NULL;
+	long n = p->sizes[p->cur], at = RAW_AT(n), bat, cat;
+	int fd, w, h, cw, ch, dw, dh, ox, oy, x, y;
+
+	p->th8_ok = 0;
+	if (at < 520 || (!p->th8 && !(p->th8 = malloc(TH_W * TH_H))))
+		return;
+	wp_loc(p, loc, sizeof(loc));
+	if ((fd = open(loc, O_RDONLY)) < 0)
+		return;
+	if (pread(fd, bh, 8, at - 8) != 8 || memcmp(bh + 4, "NUGB", 4))
+		goto out;
+	w = bh[0] << 8 | bh[1], h = bh[2] << 8 | bh[3];
+	bat = at - 8 - (long)(w / 8) * h;
+	if (w % 8 || bat < 520 || pread(fd, bh, 8, bat - 8) != 8 || memcmp(bh + 4, "NUGC", 4))
+		goto out;
+	cw = bh[0] << 8 | bh[1], ch = bh[2] << 8 | bh[3];
+	cat = bat - 8 - (long)cw * ch;
+	if (cw <= 0 || ch <= 0 || cat < 512 || !(row = malloc(cw)))
+		goto out;
+	dw = TH_W, dh = (long)ch * TH_W / cw;	/* (its proportions: as wide as fits, or as tall) */
+	if (dh > TH_H)
+		dh = TH_H, dw = (long)cw * TH_H / ch;
+	ox = (TH_W - dw) / 2, oy = (TH_H - dh) / 2;
+	memset(p->th8, C_SHAD, TH_W * TH_H);
+	for (y = 0; y < dh; y++) {
+		u8 *d = p->th8 + (y + oy) * TH_W + ox;
+
+		if (pread(fd, row, cw, cat + (long)(y * ch / dh) * cw) != cw)
+			goto out;
+		for (x = 0; x < dw; x++)
+			d[x] = row[x * cw / dw];
+	}
+	p->th8_ok = 1;
+out:
+	free(row);
+	close(fd);
+}
+
+/* (it, drawn: cut to the clip) */
+static void wp_th8_draw(int x, int y, const u8 *px)
+{
+	int r, c0 = max(0, clip.x0 - x), c1 = min(TH_W, min(clip.x1, surf_w) - x);
+
+	for (r = max(0, clip.y0 - y); r < TH_H && y + r < clip.y1; r++)
+		if (c1 > c0)
+			scr_cpy(fb[(y + r) * stride].p + x + c0, px + r * TH_W + c0, c1 - c0);
+}
+#endif
+
 static void wp_choose(struct win *w, int k)
 {
 	struct wallp *p = w->data;
@@ -20702,6 +21036,9 @@ static void wp_choose(struct win *w, int k)
 	p->cur = k;
 	p->img_ok = p->th_ok = p->then = 0;
 	++p->want;
+#if defined(COLOR8) && defined(UNIXHD)
+	wp_thumb8(p);			/* (Nugget HD's: read here, at once) */
+#endif
 	if (k < p->top)
 		p->top = k;
 	if (k >= p->top + WLN)
@@ -20868,6 +21205,11 @@ static void wp_apply(struct wallp *p, int save)
 #endif
 		set_desk_picture(c, p->names[p->cur]);
 	} else
+#ifdef COLOR8
+	if (p->c8)
+		set_desk_pattern8(p->px8, p->pat);
+	else
+#endif
 		set_desk_pattern(p->pat);
 	if (save) {		/* (with the rest the desktop keeps: NugPrefs:Desktop) */
 #ifdef UNIXHD
@@ -20923,6 +21265,14 @@ static int wp_swatch_at(int x, int y)
 		if (x >= sx && x < sx + WSW && y >= sy && y < sy + WSW)
 			return i;
 	}
+#ifdef COLOR8
+	for (i = 0; i < NCPAT; i++) {
+		int sx = WSX + i % WSN * (WSW + WSG), sy = WSY + (2 + i / WSN) * (WSW + WSG);
+
+		if (x >= sx && x < sx + WSW && y >= sy && y < sy + WSW)
+			return NPAT + i;
+	}
+#endif
 	return -1;
 }
 
@@ -20941,6 +21291,12 @@ static void wp_set_bit(struct win *w, int r, int c, int v)
 	struct wallp *p = w->data;
 	u8 m = 0x80 >> c;
 
+#ifdef COLOR8
+	if (p->c8) {			/* (drawn in: in black and white, its likeness) */
+		p->c8 = 0;
+		wp_pat_part(w);
+	}
+#endif
 	if (((p->pat[r] & m) != 0) == v)
 		return;
 	p->pat[r] ^= m;
@@ -20981,6 +21337,13 @@ static void wp_click(struct win *w, int x, int y, int dbl)
 		wp_set_bit(w, r, c, p->paint);
 	} else if ((i = wp_swatch_at(x, y)) >= 0) {
 		p->sel = i;
+#ifdef COLOR8
+		p->c8 = i >= NPAT;
+		if (p->c8) {
+			memcpy(p->pat, cpats[i - NPAT].a, 8);
+			cpat_px(&cpats[i - NPAT], p->px8);
+		} else
+#endif
 		memcpy(p->pat, pats[i], 8);
 		wp_pat_msg(p);
 		wp_pat_part(w);
@@ -21050,6 +21413,9 @@ static void wp_close(struct win *w)
 {
 #ifdef WALLPICS
 	free(((struct wallp *)w->data)->img);
+#if defined(COLOR8) && defined(UNIXHD)
+	free(((struct wallp *)w->data)->th8);
+#endif
 #endif
 	free(w->data);
 	wp_win = NULL;
@@ -21084,6 +21450,20 @@ static void wallpaper(void)
 	for (i = 0; i < NPAT; i++)
 		if (!memcmp(p->pat, pats[i], 8))
 			p->sel = i;
+#ifdef COLOR8
+	if (desk_c8) {			/* (the desktop's in color: it, and its swatch) */
+		p->c8 = 1;
+		memcpy(p->px8, desk_pat8, 64);
+		p->sel = -1;
+		for (i = 0; i < NCPAT; i++) {
+			u8 px[64];
+
+			cpat_px(&cpats[i], px);
+			if (!memcmp(px, desk_pat8, 64))
+				p->sel = NPAT + i;
+		}
+	}
+#endif
 	strcpy(p->msg, "This is the current desktop pattern.");
 	w->data = p;
 	wp_win = w;
@@ -21199,8 +21579,8 @@ static void nw_show(void)
 	if (nw_was.held != NW.held)
 		for (i = 0; i < NNB; i++)
 			if (i == nw_was.held || i == NW.held)
-				nw_part(w, nw_bx[i] - 3, NBTN_Y - 3, nw_bx[i] + NBTN_W + 3,
-					NBTN_Y + NBTN_H + 3);
+				nw_part(w, nw_bx[i] - 4, NBTN_Y - 4, nw_bx[i] + NBTN_W + 4,
+					NBTN_Y + NBTN_H + 4);
 	nw_mark();
 }
 
@@ -21679,14 +22059,8 @@ static void nw_draw(struct win *w, struct rect r)
 	for (i = 0; i < NNB; i++) {
 		int x = x0 + nw_bx[i], y = y0 + NBTN_Y;
 
-		fill(x, y, x + NBTN_W, y + NBTN_H, i == NW.held ? BLACK : WHITE);
-		rect(x, y, NBTN_W, NBTN_H, BLACK);
-		if (i == NB_CONN) {
-			rect(x - 2, y - 2, NBTN_W + 4, NBTN_H + 4, BLACK);
-			rect(x - 3, y - 3, NBTN_W + 6, NBTN_H + 6, BLACK);
-		}
-		text(x + (NBTN_W - str_w(nw_blab[i])) / 2, y + (NBTN_H - font_h) / 2, nw_blab[i],
-		     i == NW.held ? WHITE : BLACK);
+		/* (the desktop's buttons: Platinum's on a color screen) */
+		rbutton(x, y, NBTN_W, NBTN_H, nw_blab[i], i == NB_CONN, i == NW.held, 1);
 	}
 }
 
@@ -21752,8 +22126,8 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 		for (i = 0; i < NNB; i++)
 			if (nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
 				NW.held = i;
-				nw_part(w, nw_bx[i] - 3, NBTN_Y - 3, nw_bx[i] + NBTN_W + 3,
-					NBTN_Y + NBTN_H + 3);
+				nw_part(w, nw_bx[i] - 4, NBTN_Y - 4, nw_bx[i] + NBTN_W + 4,
+					NBTN_Y + NBTN_H + 4);
 			}
 	}
 }
@@ -21777,7 +22151,7 @@ static void nw_up(struct win *w, int x, int y)
 	if (b < 0)
 		return;
 	NW.held = -1;
-	nw_part(w, nw_bx[b] - 3, NBTN_Y - 3, nw_bx[b] + NBTN_W + 3, NBTN_Y + NBTN_H + 3);
+	nw_part(w, nw_bx[b] - 4, NBTN_Y - 4, nw_bx[b] + NBTN_W + 4, NBTN_Y + NBTN_H + 4);
 	if (nw_in(x - w->x, y - w->y, nw_bx[b], NBTN_Y, NBTN_W, NBTN_H))
 		nw_act(b);
 }
@@ -21970,6 +22344,12 @@ struct awin {
 	short *hot;			/* (NP_HOT: x0 y0 x1 y1 shape, each; the
 					 * window's terms) */
 	int nhot;
+#ifdef COLOR8
+	pixb *dpic;			/* NUG_REDRAWS under the Dock: its rows from
+					 * dsy down, drawn here, shown under the Dock */
+	int dsy, dstride;
+	struct rect ddirty;		/* (changed there: to be shown) */
+#endif
 };
 
 /* an NE_MOVE held back (aw_tick): the loop's wait short till it's sent */
@@ -22105,6 +22485,20 @@ static void aw_draw(struct win *w, struct rect r)
 	if (r_empty(r))
 		return;
 	if (!a->pic) {
+#ifdef COLOR8
+		if (a->dpic) {		/* (its rows under the Dock: kept) */
+			struct rect s = r_and(r, R(w->x, w->y + a->dsy, w->x + w->w, w->y + w->h));
+
+			for (y = s.y0; y < s.y1; y++)
+				scr_cpy(fb[y * stride].p + s.x0,
+				       a->dpic[(y - w->y - a->dsy) * a->dstride].p + (s.x0 - w->x), s.x1 - s.x0);
+			if (!r_empty(s)) {
+				if (r.y0 >= s.y0)
+					return;
+				r.y1 = s.y0;
+			}
+		}
+#endif
 		fill(r.x0, r.y0, r.x1, r.y1, WHITE);
 		aw_expose(a, R(r.x0 - w->x, r.y0 - w->y, r.x1 - w->x, r.y1 - w->y));
 		return;
@@ -22128,6 +22522,39 @@ static void aw_draw(struct win *w, struct rect r)
 		}
 	}
 }
+
+#ifdef COLOR8
+/*
+ * A window drawn on the screen as its commands come (NUG_REDRAWS: GB Emu's)
+ * with the Dock over its bottom: those rows drawn here instead, and shown
+ * with the Dock over them (repaint, a band) -- drawn on the screen, the
+ * game's frames went over the Dock, and it back over them: it flickered.
+ * The window's first row there, or -1 (none: the Dock away from it).
+ */
+static struct rect dock_reach(void);
+
+static int aw_strip(struct win *w)
+{
+	struct awin *a = w->data;
+	struct rect d = DOCK_SHOWN && !w->tile ? r_and(w_content(w), dock_reach()) : R(0, 0, 0, 0);
+	int sy = r_empty(d) ? -1 : d.y0 - w->y;
+
+	if (a->dpic && (sy < 0 || sy != a->dsy || a->dstride != (w->w + 7) >> 3)) {
+		free(a->dpic);
+		a->dpic = NULL;
+	}
+	if (sy < 0 || a->dpic)
+		return sy;
+	a->dstride = (w->w + 7) >> 3;
+	a->dsy = sy;
+	if (!(a->dpic = malloc((long)a->dstride * (w->h - sy) * sizeof(pixb))))
+		return -1;
+	b_white(a->dpic, (long)a->dstride * (w->h - sy));
+	a->ddirty = R(0, 0, 0, 0);
+	aw_expose(a, R(0, sy, w->w, w->h));	/* (the app to draw it there) */
+	return sy;
+}
+#endif
 
 static int aw_pic(struct win *w)
 {
@@ -22173,6 +22600,9 @@ static void aw_close(struct win *w)
 		ptr_shape(0);		/* (the arrow: picked again as it moves) */
 	free(a->hot);
 	free(a->pic);
+#ifdef COLOR8
+	free(a->dpic);
+#endif
 	free(a);
 }
 
@@ -22547,7 +22977,7 @@ static struct win *app_top(struct appc *c, int tiles)
  */
 #define DK_BASE		dk_size
 #define DK_MIN		18	/* (crowded: each no smaller) */
-#define DK_MAX		(dk_size + dk_magk * (80 - dk_size) / 10)
+#define DK_MAX		(dk_size + dk_magk * (96 - dk_size) / 10)
 #define DK_GAP		6
 #define DK_REACH	70	/* (how far the magnifying reaches) */
 #define DK_N		40
@@ -22793,24 +23223,82 @@ static void dk_layout(int mx_)
 		;
 	w0 = ndk * dk_base + (ndk + 1) * DK_GAP + sep;
 	x = (SW - w0) / 2 + DK_GAP;
-	for (i = 0; i < ndk; i++) {	/* (sized by the distance from the unmagnified centers) */
-		int c = x + dk_base / 2, d = mx_ < 0 ? DK_REACH : abs(mx_ - c);
-
-		if (d < DK_REACH) {
-			int f = (DK_REACH - d) * 256 / DK_REACH;	/* (eased: 3f^2 - 2f^3) */
-
-			f = f * f / 256 * (768 - 2 * f) / 256;
-			dk[i].s = dk_base + (DK_MAX - dk_base) * f / 256;
-		} else
-			dk[i].s = dk_base;
+	for (i = 0; i < ndk; i++) {	/* (unmagnified, first) */
+		dk[i].x = x;
+		dk[i].s = dk_base;
 		x += dk_base + DK_GAP + (i == dk_nfav - 1 ? sep : 0);
 	}
-	for (i = 0, dk_w = DK_GAP + sep; i < ndk; i++)
-		dk_w += dk[i].s + DK_GAP;
-	dk_x0 = (SW - dk_w) / 2;
-	for (i = 0, x = dk_x0 + DK_GAP; i < ndk; i++) {
-		dk[i].x = x;
-		x += dk[i].s + DK_GAP + (i == dk_nfav - 1 ? sep : 0);
+	dk_x0 = (SW - w0) / 2;
+	dk_w = w0;
+	if (mx_ < 0 || !ndk)
+		return;
+	/*
+	 * Magnified, as the Mac OS X Dock: the row stretched about the pointer,
+	 * each pixel of it wider the nearer it is (eased: 3f^2 - 2f^3, within
+	 * DK_REACH), its new place the stretched widths summed out from the
+	 * pointer -- in 256ths, rounded once at the end. The icon under the
+	 * pointer stays under it, and the rest move smoothly as it goes: not
+	 * the whole row centered again on its width at each move (that width,
+	 * rounded icon by icon, came out a pixel or two different each time --
+	 * the row wobbled side to side).
+	 */
+	{
+		static long P[2 * 2048 + 2];	/* (each pixel's place, 256ths, from a0) */
+		int a0 = min(dk_x0, mx_), a1 = max(dk_x0 + w0, mx_), t, k = 256 * (DK_MAX - dk_base) / dk_base;
+		long acc;
+
+		if (a1 - a0 > 2 * 2048)
+			return;
+		/* (the stretch at pixel t: 256 + k at the pointer, 256 DK_REACH off) */
+		static short sc[DK_REACH];	/* (its stretch d pixels off: no divides a move) */
+		static int sc_k = -1;
+
+		if (sc_k != k) {
+			for (t = 0; t < DK_REACH; t++) {
+				int f_ = (DK_REACH - t) * 256 / DK_REACH;
+
+				sc[t] = 256 + k * (f_ * f_ / 256 * (768 - 2 * f_) / 256) / 256;
+			}
+			sc_k = k;
+		}
+		/* (the gaps between icons stretched a quarter as much: magnified,
+		 * the icons nearly touch, as Mac OS X's -- all stretched alike,
+		 * they stood too far apart) */
+		static unsigned char gap[2 * 2048 + 2];
+
+		memset(gap, 1, a1 - a0 + 1);
+		for (i = 0; i < ndk; i++) {
+			int g0 = max(dk[i].x, a0), g1 = min(dk[i].x + dk_base, a1);
+
+			if (g1 > g0)
+				memset(gap + g0 - a0, 0, g1 - g0);
+		}
+#define DK_SC(t)	({ int d_ = abs((t) - mx_), s_ = d_ < DK_REACH ? sc[d_] : 256; \
+			   gap[(t) - a0] ? 256 + (s_ - 256) / 4 : s_; })
+		P[mx_ - a0] = (long)mx_ * 256;
+		for (t = mx_, acc = P[mx_ - a0]; t < a1; t++)
+			P[t + 1 - a0] = acc += DK_SC(t);
+		for (t = mx_, acc = P[mx_ - a0]; t > a0; t--)
+			P[t - 1 - a0] = acc -= DK_SC(t - 1);
+#undef DK_SC
+#define DK_AT(t)	((int)((P[(t) - a0] + 128) >> 8))
+		for (i = 0; i < ndk; i++) {
+			int u = dk[i].x;
+
+			dk[i].x = DK_AT(u);
+			dk[i].s = min(DK_MAX, DK_AT(u + dk_base) - dk[i].x);
+		}
+		x = DK_AT(dk_x0);
+		dk_w = DK_AT(dk_x0 + w0) - x;
+		dk_x0 = x;
+#undef DK_AT
+		/* (kept on the screen: at its ends, the row moved in) */
+		t = dk_x0 < 0 ? -dk_x0 : dk_x0 + dk_w > SW ? SW - dk_x0 - dk_w : 0;
+		if (t) {
+			dk_x0 += t;
+			for (i = 0; i < ndk; i++)
+				dk[i].x += t;
+		}
 	}
 }
 
@@ -22878,17 +23366,32 @@ static void icon8_at(int x, int y, int icon, int s)
 {
 	const u8 *p = icon8_px[icon];
 	const unsigned int *m = icon8_mask[icon];
-	int u, v;
+	int u, v, u0 = max(0, clip.x0 - x), u1 = min(s, min(clip.x1, surf_w) - x), step;
+	static unsigned char sxs[256];	/* (each column's source: no divide a pixel --
+					 * the Dock's icons, magnified, were most of its time) */
+	static int sxs_s = -1;
 
+	if (s <= 0 || s > 256 || u0 >= u1)
+		return;
+	if (sxs_s != s) {
+		for (u = 0; u < s; u++)
+			sxs[u] = u * 32 / s;
+		sxs_s = s;
+	}
+	step = ((32 << 16) + s - 1) / s;	/* (rounded up: v * 32 / s exactly) */
 	for (v = max(0, clip.y0 - y); v < s && y + v < clip.y1; v++) {
-		int sy = v * 32 / s;
-		u8 *d = fb[(y + v) * stride].p;
+		int sy = (v * step) >> 16;
+		unsigned int mr = m[sy];
+		const u8 *pr = p + sy * 32;
+		u8 *d = fb[(y + v) * stride].p + x;
 
-		for (u = max(0, clip.x0 - x); u < s && x + u < min(clip.x1, surf_w); u++) {
-			int sx = u * 32 / s;
+		if (!mr)
+			continue;
+		for (u = u0; u < u1; u++) {
+			int sx = sxs[u];
 
-			if (m[sy] & (0x80000000u >> sx))
-				d[x + u] = p[sy * 32 + sx];
+			if (mr & (0x80000000u >> sx))
+				d[u] = pr[sx];
 		}
 	}
 }
@@ -22900,12 +23403,15 @@ static void dk_thumb_at(const struct dk_thumb *t, const struct dk_item *d)
 	int s = d->s, iw = max(1, t->tw * s / DK_TH), ih = max(1, t->th * s / DK_TH);
 	int x = d->x + (s - iw) / 2, y = SH - 5 - s + (s - ih) / 2, u, v;
 
+	int sx = (t->tw << 16) / iw, u0 = max(0, clip.x0 - x), u1 = min(iw, min(clip.x1, surf_w) - x);
+
 	for (v = max(0, clip.y0 - y); v < ih && y + v < clip.y1; v++) {
 		const u8 *p = t->px + (v * t->th / ih) * DK_TH;
-		u8 *q = fb[(y + v) * stride].p;
+		u8 *q = fb[(y + v) * stride].p + x;
+		unsigned int a = (unsigned int)u0 * sx;	/* (16.16: no divide a pixel) */
 
-		for (u = max(0, clip.x0 - x); u < iw && x + u < min(clip.x1, surf_w); u++)
-			q[x + u] = p[u * t->tw / iw];
+		for (u = u0; u < u1; u++, a += sx)
+			q[u] = p[a >> 16];
 	}
 	if (d->icon >= 0 && d->icon < ICON8_COUNT)
 		icon8_at(d->x + s - s / 2, SH - 5 - s / 2, d->icon, s / 2);
@@ -24508,7 +25014,7 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 
 #ifdef COLOR8
 			if (c1 > c0)
-				memcpy(fb[(y + r) * stride].p + x + c0, px + r * pw + c0, c1 - c0);
+				scr_cpy(fb[(y + r) * stride].p + x + c0, px + r * pw + c0, c1 - c0);
 #else
 			for (c = c0; c < c1; c++) {
 				int xx = x + c;
@@ -24521,6 +25027,23 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 		}
 		break;
 	}
+#ifdef COLOR8
+	case NP_BUTTON: {		/* an app's push button, drawn as ours */
+		int x = fld(m, 0), y = fld(m, 1), bw = fld(m, 2), bh = fld(m, 3), how = fld(m, 4);
+		int n = len - 14;
+		char t[104];
+
+		if (bw <= 0 || bh <= 0 || n < 0)
+			break;
+		if (n > 100)
+			n = 100;
+		memcpy(t, m + 14, n);
+		t[n] = 0;
+		ch = R(x - 4, y - 4, x + bw + 4, y + bh + 4);
+		rbutton(x + ox, y + oy, bw, bh, t, how & 1, how & 2, how & 4);
+		break;
+	}
+#endif
 	case NP_FRAME:
 		ch = R(fld(m, 0), fld(m, 1), fld(m, 2), fld(m, 3));
 		if (!r_empty(ch))
@@ -24672,6 +25195,39 @@ static void aw_cmd(struct win *w, int op, const u8 *m, int len)
 
 	if (!a->pic) {
 		n = quiet() ? -1 : aw_visible(w, part, 16);
+#ifdef COLOR8
+		if (n >= 0) {
+			int sy = aw_strip(w);
+
+			if (sy >= 0) {	/* (the rows under the Dock: drawn aside) */
+				struct rect S = R(w->x, w->y + sy, w->x + w->w, w->y + w->h), t[MAXR];
+
+				memcpy(t, part, n * sizeof(t[0]));
+				n = r_less(t, n, S);
+				if (n > 16)
+					n = -1;
+				else
+					memcpy(part, t, n * sizeof(t[0]));
+				if (op == NP_SCROLL)	/* (its pixels there not all here: again) */
+					aw_expose(a, R(0, sy, w->w, w->h));
+				else if (a->dpic) {
+					fb = a->dpic - (long)sy * a->dstride;
+					stride = a->dstride;
+					surf_w = w->w;
+					clip = R(0, sy, w->w, w->h);
+					ch = r_and(aw_do(w, op, m, len, 0, 0), clip);
+					fb = ofb;
+					stride = ost;
+					surf_w = osw;
+					clip = oc;
+					if (!r_empty(ch))
+						a->ddirty = r_empty(a->ddirty) ? ch :
+							R(min(a->ddirty.x0, ch.x0), min(a->ddirty.y0, ch.y0),
+							  max(a->ddirty.x1, ch.x1), max(a->ddirty.y1, ch.y1));
+				}
+			}
+		}
+#endif
 #ifndef APPDISK	/* (the shell disk: no app of several windows, the whole asked for) */
 		if (n < 0 || (op == NP_SCROLL && (n != 1 || !r_eq(part[0], w_content(w))))) {
 #else
@@ -24819,7 +25375,11 @@ static void app_ended(struct appc *c, int st)
 	if (c->forced)			/* (Force Quit's: as asked -- nothing to tell) */
 		st = 0;
 	c->forced = 0;
-	if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened)
+	if (WIFSIGNALED(st) && WTERMSIG(st) != SIGTERM && !c->opened
+#ifdef SE30
+	    && WTERMSIG(st) == SIGKILL	/* (with an MMU: any other a crash) */
+#endif
+	   )
 		/* (killed before it had a window: its start, out of memory --
 		 * an exec past its point of no return that found no room) */
 		why = "couldn't start: there isn't enough memory.\nQuit another app, then try again.";
@@ -25159,7 +25719,7 @@ again:
 #endif
 		ptr_hide_r(bb);
 		for (y = bb.y0; y < bb.y1; y++)	/* (its columns only) */
-			memcpy(band_buf + (y - bb.y0) * STRIDE + bx0, scr_fb + y * STRIDE + bx0,
+			scr_cpy(band_buf + (y - bb.y0) * STRIDE + bx0, scr_fb + y * STRIDE + bx0,
 			       (bx1 - bx0) * sizeof(pixb));
 #if defined(COLOR8) && defined(MACPLUS)
 		kc_in_band(band_buf, bb, 0);
@@ -25455,6 +26015,12 @@ again:
 				repaint(R(w->x + a->dirty.x0, w->y + a->dirty.y0, w->x + a->dirty.x1,
 					  w->y + a->dirty.y1));
 			a->dirty = R(0, 0, 0, 0);
+#ifdef COLOR8
+			if (!r_empty(a->ddirty) && !w->tile && a->dpic)	/* (under the Dock: it over them) */
+				repaint(R(w->x + a->ddirty.x0, w->y + a->ddirty.y0, w->x + a->ddirty.x1,
+					  w->y + a->ddirty.y1));
+			a->ddirty = R(0, 0, 0, 0);
+#endif
 		}
 }
 
@@ -26480,7 +27046,7 @@ static void close_sub(void)
 	ptr_hide_r(b);
 	if (sub_under) {
 		for (y = b.y0; y < b.y1 && y < SH; y++)
-			memcpy(fb + y * STRIDE + sub_bx, sub_under + (y - b.y0) * sub_bw, sub_bw * sizeof(pixb));
+			scr_cpy(fb + y * STRIDE + sub_bx, sub_under + (y - b.y0) * sub_bw, sub_bw * sizeof(pixb));
 		free(sub_under);
 		sub_under = NULL;
 	} else {
@@ -26549,7 +27115,7 @@ static void open_sub(int item)
 	sub_under = malloc(sizeof(pixb) * sub_bw * (b.y1 - b.y0));
 	if (sub_under)
 		for (y = b.y0; y < b.y1; y++)
-			memcpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw * sizeof(pixb));
+			scr_cpy(sub_under + (y - b.y0) * sub_bw, fb + y * STRIDE + sub_bx, sub_bw * sizeof(pixb));
 	clip = R(0, 0, SW, SH);
 	menu_box(sub_x, sub_y, sub_w, sub_h);
 	for (i = 0; i < sub_n; i++)
@@ -26762,7 +27328,7 @@ static void close_menu(void)
 	ptr_hide_r(R(0, 0, SW, b.y1));
 	if (menu_under) {			/* put back what was under it */
 		for (y = b.y0; y < b.y1 && y < SH; y++)
-			memcpy(fb + y * STRIDE + under_bx, menu_under + (y - b.y0) * under_bw, under_bw * sizeof(pixb));
+			scr_cpy(fb + y * STRIDE + under_bx, menu_under + (y - b.y0) * under_bw, under_bw * sizeof(pixb));
 		free(menu_under);
 		menu_under = NULL;
 	}
@@ -26829,7 +27395,7 @@ static void open_menu_at(struct win *owner, int which)
 	menu_under = malloc(sizeof(pixb) * under_bw * (b.y1 - b.y0));
 	if (menu_under)
 		for (y = b.y0; y < b.y1; y++)
-			memcpy(menu_under + (y - b.y0) * under_bw, fb + y * STRIDE + under_bx, under_bw * sizeof(pixb));
+			scr_cpy(menu_under + (y - b.y0) * under_bw, fb + y * STRIDE + under_bx, under_bw * sizeof(pixb));
 	else
 		under_bw = 0;
 	clip = R(0, 0, SW, SH);
@@ -27100,6 +27666,12 @@ static void do_mitem(int i)
 	case A_ABOUT:
 		about();
 		break;
+#if defined(SE30) && defined(APPDISK)
+	case A_SYSINFO:
+		if (is_app_file(SYSINFO_APP))
+			app_launch_wait(SYSINFO_APP);
+		break;
+#endif
 	case A_SETTINGS:
 		settings_open();
 		break;
@@ -28219,6 +28791,11 @@ static void pal_put(int all)
 	}
 	/* (stage 2's set them already, through the ROM -- its nugget.rom= on
 	 * the command line -- else QEMU's: set through macfb, DAFB's) */
+	/* (the PowerPC's: boot601's in the DAC, but offb's own copy -- its
+	 * unblank's -- only what's put through it) */
+#ifdef __powerpc__
+	all = 1;
+#endif
 	if (all || !strstr(slurp("/proc/cmdline"), "nugget.rom="))
 		ioctl(fb_fd, FBIOPUTCMAP, &cm);
 }

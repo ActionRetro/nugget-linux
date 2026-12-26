@@ -12725,10 +12725,10 @@ index 000000000..f5961f53a
 +#endif /* _ASM_M68K_MACPLUS_H */
 diff --git a/arch/m68k/include/asm/macplus_cursor.h b/arch/m68k/include/asm/macplus_cursor.h
 new file mode 100644
-index 000000000..7f5569fb8
+index 000000000..47707c834
 --- /dev/null
 +++ b/arch/m68k/include/asm/macplus_cursor.h
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,413 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Mac Plus mouse cursor, drawn by the kernel at each vertical blank (as
@@ -12828,6 +12828,7 @@ index 000000000..7f5569fb8
 + * subq to memory), so an interrupt can't come between the read and the
 + * write.
 + */
++#ifdef __m68k__
 +static inline void mpc_busy(struct macplus_cursor *c)
 +{
 +	__asm__ __volatile__("addqw #1,%0" : "+m"(c->busy) : : "memory");
@@ -12837,6 +12838,18 @@ index 000000000..7f5569fb8
 +{
 +	__asm__ __volatile__("subqw #1,%0" : "+m"(c->busy) : : "memory");
 +}
++#else	/* (the PowerPC card's desktop: no kernel pointer -- the page a file
++	 * the desktop and its apps share, the count kept by each: atomic) */
++static inline void mpc_busy(struct macplus_cursor *c)
++{
++	__atomic_add_fetch(&c->busy, 1, __ATOMIC_SEQ_CST);
++}
++
++static inline void mpc_done(struct macplus_cursor *c)
++{
++	__atomic_sub_fetch(&c->busy, 1, __ATOMIC_SEQ_CST);
++}
++#endif
 +
 +/* the shifted copies, after the image changes */
 +static inline void mpc_preshift(struct macplus_cursor *c)
@@ -16212,6 +16225,28 @@ index a3be81c47..a61ae2e5d 100644
  #ifdef CONFIG_PPC_BOOK3S_604
  	    CPU_FTRS_604 & CPU_FTRS_740_NOTAU &
  	    CPU_FTRS_740 & CPU_FTRS_750 & CPU_FTRS_750FX1 &
+diff --git a/arch/powerpc/include/asm/ppc_asm.h b/arch/powerpc/include/asm/ppc_asm.h
+index 46947c82a..b6a2c8026 100644
+--- a/arch/powerpc/include/asm/ppc_asm.h
++++ b/arch/powerpc/include/asm/ppc_asm.h
+@@ -571,6 +571,17 @@ END_FTR_SECTION_NESTED(CPU_FTR_CELL_TB_BUG, CPU_FTR_CELL_TB_BUG, 96)
+ #define tovirt(rd, rs)	addis	rd, rs, PAGE_OFFSET@h
+ #endif
+ 
++/*
++ * The 601's errata (old Linux's CONFIG_PPC_601_SYNC_FIX): some revisions
++ * need the core synchronized before an rfi or an mtmsr, a major change of
++ * its state -- else, now and then, a wrong register, a wrong address.
++ */
++#ifdef CONFIG_PPC_BOOK3S_601
++#define SYNC_601	sync; isync
++#else
++#define SYNC_601
++#endif
++
+ #ifdef CONFIG_PPC_BOOK3S_64
+ #define MTMSRD(r)	mtmsrd	r
+ #define MTMSR_EERI(reg)	mtmsrd	reg,1
 diff --git a/arch/powerpc/include/asm/ptrace.h b/arch/powerpc/include/asm/ptrace.h
 index d53c4dd4d..921fa84b2 100644
 --- a/arch/powerpc/include/asm/ptrace.h
@@ -16317,10 +16352,18 @@ index 3714634d1..93c16cb0e 100644
  	{	/* 603 */
  		.pvr_mask		= 0xffff0000,
 diff --git a/arch/powerpc/kernel/entry_32.S b/arch/powerpc/kernel/entry_32.S
-index d8426251b..90430d26f 100644
+index d8426251b..243b7c7ad 100644
 --- a/arch/powerpc/kernel/entry_32.S
 +++ b/arch/powerpc/kernel/entry_32.S
-@@ -212,7 +212,7 @@ start_kernel_thread:
+@@ -157,6 +157,7 @@ syscall_exit_finish:
+ 
+ 1:	REST_GPR(2, r1)
+ 	REST_GPR(1, r1)
++	SYNC_601
+ 	rfi
+ 
+ 3:	mtcr	r5
+@@ -212,7 +213,7 @@ start_kernel_thread:
  
  	.globl	fast_exception_return
  fast_exception_return:
@@ -16329,21 +16372,74 @@ index d8426251b..90430d26f 100644
  	andi.	r10,r9,MSR_RI		/* check for recoverable interrupt */
  	beq	3f			/* if not, we've got problems */
  #endif
+@@ -231,6 +232,7 @@ fast_exception_return:
+ 	REST_GPR(10, r11)
+ 	REST_GPR(12, r11)
+ 	REST_GPR(11, r11)
++	SYNC_601
+ 	rfi
+ _ASM_NOKPROBE_SYMBOL(fast_exception_return)
+ 
+@@ -286,6 +288,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_NEED_PAIRED_STWCX)
+ 	REST_GPRS(2, 6, r1)
+ 	REST_GPR(0, r1)
+ 	REST_GPR(1, r1)
++	SYNC_601
+ 	rfi
+ 
+ .Lrestore_nvgprs:
+@@ -332,6 +335,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_NEED_PAIRED_STWCX)
+ 	REST_GPR(6, r1)
+ 	REST_GPR(0, r1)
+ 	REST_GPR(1, r1)
++	SYNC_601
+ 	rfi
+ 
+ 1:	/*
+@@ -358,6 +362,7 @@ END_FTR_SECTION_IFSET(CPU_FTR_NEED_PAIRED_STWCX)
+ #else
+ 	mfspr	r9, SPRN_SPRG_SCRATCH0
+ #endif
++	SYNC_601
+ 	rfi
+ _ASM_NOKPROBE_SYMBOL(interrupt_return)
+ 
+diff --git a/arch/powerpc/kernel/head_32.h b/arch/powerpc/kernel/head_32.h
+index 9cba7dbf5..d3ca3825b 100644
+--- a/arch/powerpc/kernel/head_32.h
++++ b/arch/powerpc/kernel/head_32.h
+@@ -61,6 +61,7 @@
+ 	ori	r11, r11, 1f@l
+ 	mtspr	SPRN_SRR0, r11
+ 	mfspr	r11, SPRN_SPRG_SCRATCH2
++	SYNC_601
+ 	rfi
+ 
+ 	.text
+@@ -92,6 +93,7 @@
+ 	mtspr	SPRN_EID, r2		/* Set MSR_RI */
+ #else
+ 	li	r10, MSR_KERNEL		/* can take exceptions */
++	SYNC_601
+ 	mtmsr	r10			/* (except for mach check in rtas) */
+ #endif
+ 	COMMON_EXCEPTION_PROLOG_END \trapno
+@@ -148,6 +150,7 @@ _ASM_NOKPROBE_SYMBOL(\name\()_virt)
+ 	lwz	r1,TASK_STACK-THREAD(r10)
+ 	tovirt(r10, r10)
+ 	addi	r1, r1, THREAD_SIZE - INT_FRAME_SIZE
++	SYNC_601
+ 	rfi
+ 1:
+ 	stw	r12,_NIP(r1)
 diff --git a/arch/powerpc/kernel/head_book3s_32.S b/arch/powerpc/kernel/head_book3s_32.S
-index c1779455e..f8ae0fa1c 100644
+index c1779455e..612aa4cf1 100644
 --- a/arch/powerpc/kernel/head_book3s_32.S
 +++ b/arch/powerpc/kernel/head_book3s_32.S
-@@ -36,6 +36,23 @@
+@@ -36,6 +36,16 @@
  
  #include "head_32.h"
  
-+#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
-+/* Nugget's progress marks (nug_mark, below): r3 kept */
-+#define NUG_MARK(n)	li r10,n; bl nug_mark
-+#else
-+#define NUG_MARK(n)
-+#endif
-+
 +#ifdef CONFIG_PPC_BOOK3S_601
 +/* the 601's BATs are unified, IBATs only (its format: mmu.c's setbat) */
 +#define LOAD_BAT(n, reg, RA, RB)	\
@@ -16357,7 +16453,7 @@ index c1779455e..f8ae0fa1c 100644
  #define LOAD_BAT(n, reg, RA, RB)	\
  	/* see the comment for clear_bats() -- Cort */ \
  	li	RA,0;			\
-@@ -49,6 +66,7 @@
+@@ -49,6 +59,7 @@
  	lwz	RB,(n*16)+12(reg);	\
  	mtspr	SPRN_DBAT##n##U,RA;	\
  	mtspr	SPRN_DBAT##n##L,RB
@@ -16365,41 +16461,124 @@ index c1779455e..f8ae0fa1c 100644
  
  	__HEAD
  _GLOBAL(_stext);
-@@ -134,7 +152,8 @@ __start:
+@@ -134,7 +145,8 @@ __start:
  	trap
  #endif /* CONFIG_PPC_PMAC */
  
 -1:	mr	r31,r3			/* save device tree ptr */
-+1:	NUG_MARK(3)
++1:
 +	mr	r31,r3			/* save device tree ptr */
  	li	r24,0			/* cpu # */
  
  /*
-@@ -143,6 +162,7 @@ __start:
-  *  -- Cort <cort@fsmlabs.com>
-  */
- 	bl	early_init
-+	NUG_MARK(4)
+@@ -204,6 +216,7 @@ turn_on_mmu:
+ 	lis	r0,start_here@h
+ 	ori	r0,r0,start_here@l
+ 	mtspr	SPRN_SRR0,r0
++	SYNC_601
+ 	rfi				/* enables MMU */
  
- /* Switch MMU off, clear BATs and flush TLB. At this point, r3 contains
-  * the physical address we are running at, returned by early_init()
-@@ -169,6 +189,7 @@ __after_mmu_off:
  /*
-  * Call setup_cpu for CPU 0 and initialize 6xx Idle
-  */
-+	NUG_MARK(5)
- 	bl	reloc_offset
- 	li	r24,0			/* cpu# */
- 	bl	call_setup_cpu		/* Call setup_cpu for this CPU */
-@@ -198,6 +219,7 @@ __after_mmu_off:
-  * off, and in other cases, we now turn it off before changing BATs above.
-  */
- turn_on_mmu:
-+	NUG_MARK(6)
+@@ -441,6 +454,7 @@ END_FTR_SECTION_IFCLR(CPU_FTR_NEED_COHERENT)
+ 	tlbli	r0
+ 	mfspr	r3,SPRN_SRR1		/* Need to restore CR0 */
+ 	mtcrf	0x80,r3
++	SYNC_601
+ 	rfi
+ InstructionAddressInvalid:
+ 	mfspr	r3,SPRN_SRR1
+@@ -459,6 +473,7 @@ InstructionAddressInvalid:
+ 	mfmsr	r0		/* Restore "normal" registers */
+ 	xoris	r0,r0,MSR_TGPR>>16
+ 	mtcrf	0x80,r3		/* Restore CR0 */
++	SYNC_601
+ 	mtmsr	r0
+ 	b	InstructionAccess
+ 
+@@ -506,11 +521,13 @@ BEGIN_MMU_FTR_SECTION
+ 	mtspr   SPRN_SRR1,r2
+ 	mtcrf	0x80,r2
+ 	tlbld	r0
++	SYNC_601
+ 	rfi
+ MMU_FTR_SECTION_ELSE
+ 	mfspr	r2,SPRN_SRR1		/* Need to restore CR0 */
+ 	mtcrf	0x80,r2
+ 	tlbld	r0
++	SYNC_601
+ 	rfi
+ ALT_MMU_FTR_SECTION_END_IFSET(MMU_FTR_NEED_DTLB_SW_LRU)
+ 
+@@ -538,6 +555,7 @@ DataAddressInvalid:
+ 	mfmsr	r0		/* Restore "normal" registers */
+ 	xoris	r0,r0,MSR_TGPR>>16
+ 	mtcrf	0x80,r3		/* Restore CR0 */
++	SYNC_601
+ 	mtmsr	r0
+ 	b	DataAccess
+ 
+@@ -585,11 +603,13 @@ BEGIN_MMU_FTR_SECTION
+ 	mtspr   SPRN_SRR1,r2
+ 	mtcrf	0x80,r2
+ 	tlbld	r0
++	SYNC_601
+ 	rfi
+ MMU_FTR_SECTION_ELSE
+ 	mfspr	r2,SPRN_SRR1		/* Need to restore CR0 */
+ 	mtcrf	0x80,r2
+ 	tlbld	r0
++	SYNC_601
+ 	rfi
+ ALT_MMU_FTR_SECTION_END_IFSET(MMU_FTR_NEED_DTLB_SW_LRU)
+ 
+@@ -710,12 +730,14 @@ fast_hash_page_return:
+ 	mtcr	r11
+ 	lwz	r11, THR11(r10)
+ 	mfspr	r10, SPRN_SPRG_SCRATCH2
++	SYNC_601
+ 	rfi
+ 
+ 1:	/* ISI */
+ 	mtcr	r11
+ 	mfspr	r11, SPRN_SPRG_SCRATCH1
+ 	mfspr	r10, SPRN_SPRG_SCRATCH0
++	SYNC_601
+ 	rfi
+ #endif /* CONFIG_PPC_BOOK3S_604 */
+ 
+@@ -810,6 +832,7 @@ __secondary_start_pmac_0:
+ 	   set to map the 0xf0000000 - 0xffffffff region */
  	mfmsr	r0
- 	ori	r0,r0,MSR_DR|MSR_IR|MSR_RI
- 	mtspr	SPRN_SRR1,r0
-@@ -1025,6 +1047,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
+ 	rlwinm	r0,r0,0,28,26		/* clear DR (0x10) */
++	SYNC_601
+ 	mtmsr	r0
+ 	isync
+ 
+@@ -858,6 +881,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
+ 	ori	r3,r3,start_secondary@l
+ 	mtspr	SPRN_SRR0,r3
+ 	mtspr	SPRN_SRR1,r4
++	SYNC_601
+ 	rfi
+ #endif /* CONFIG_SMP */
+ 
+@@ -988,6 +1012,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
+ 	.align	4
+ 	mtspr	SPRN_SRR0,r4
+ 	mtspr	SPRN_SRR1,r3
++	SYNC_601
+ 	rfi
+ /* Load up the kernel context */
+ 2:	bl	load_up_mmu
+@@ -1012,6 +1037,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
+ 	ori	r3,r3,start_kernel@l
+ 	mtspr	SPRN_SRR0,r3
+ 	mtspr	SPRN_SRR1,r4
++	SYNC_601
+ 	rfi
+ 
+ /*
+@@ -1025,6 +1051,7 @@ END_MMU_FTR_SECTION_IFCLR(MMU_FTR_HPTE_TABLE)
  SYM_FUNC_START_LOCAL(clear_bats)
  	li	r10,0
  
@@ -16407,7 +16586,7 @@ index c1779455e..f8ae0fa1c 100644
  	mtspr	SPRN_DBAT0U,r10
  	mtspr	SPRN_DBAT0L,r10
  	mtspr	SPRN_DBAT1U,r10
-@@ -1033,6 +1056,7 @@ SYM_FUNC_START_LOCAL(clear_bats)
+@@ -1033,6 +1060,7 @@ SYM_FUNC_START_LOCAL(clear_bats)
  	mtspr	SPRN_DBAT2L,r10
  	mtspr	SPRN_DBAT3U,r10
  	mtspr	SPRN_DBAT3L,r10
@@ -16415,38 +16594,40 @@ index c1779455e..f8ae0fa1c 100644
  	mtspr	SPRN_IBAT0U,r10
  	mtspr	SPRN_IBAT0L,r10
  	mtspr	SPRN_IBAT1U,r10
-@@ -1126,9 +1150,55 @@ SYM_FUNC_START_LOCAL(mmu_off)
+@@ -1077,11 +1105,13 @@ _GLOBAL(update_bats)
+ 	li	r3, MSR_KERNEL & ~(MSR_IR | MSR_DR)
+ 	rlwinm	r0, r6, 0, ~MSR_RI
+ 	rlwinm	r0, r0, 0, ~MSR_EE
++	SYNC_601
+ 	mtmsr	r0
+ 
+ 	.align	4
+ 	mtspr	SPRN_SRR0, r4
+ 	mtspr	SPRN_SRR1, r3
++	SYNC_601
+ 	rfi
+ 1:	bl	clear_bats
+ 	lis	r3, BATS@ha
+@@ -1098,9 +1128,11 @@ BEGIN_MMU_FTR_SECTION
+ 	LOAD_BAT(7, r3, r4, r5)
+ END_MMU_FTR_SECTION_IFSET(MMU_FTR_USE_HIGH_BATS)
+ 	li	r3, MSR_KERNEL & ~(MSR_IR | MSR_DR | MSR_RI)
++	SYNC_601
+ 	mtmsr	r3
+ 	mtspr	SPRN_SRR0, r7
+ 	mtspr	SPRN_SRR1, r6
++	SYNC_601
+ 	rfi
+ 
+ SYM_FUNC_START_LOCAL(flush_tlbs)
+@@ -1123,12 +1155,31 @@ SYM_FUNC_START_LOCAL(mmu_off)
+ 	mtspr	SPRN_SRR0,r4
+ 	mtspr	SPRN_SRR1,r3
+ 	sync
++	SYNC_601
  	rfi
  SYM_FUNC_END(mmu_off)
  
-+#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
-+/* Nugget's progress mark r10: block r10, 32 x 16 black at the screen's
-+ * row 440 (ppc/boot601 draws 0-2, head 3-6, setup_32.c 7). The MMU off,
-+ * or on (the screen 1:1 by IBAT3). Uses r0, r9, r10, ctr. */
-+SYM_FUNC_START_LOCAL(nug_mark)
-+	slwi	r10,r10,6
-+	lis	r9,(0xF9001000+440*1024+32)@ha
-+	addi	r9,r9,(0xF9001000+440*1024+32)@l
-+	add	r9,r9,r10
-+	li	r0,16
-+	mtctr	r0
-+	li	r0,-1
-+1:	stw	r0,0(r9)
-+	stw	r0,4(r9)
-+	stw	r0,8(r9)
-+	stw	r0,12(r9)
-+	stw	r0,16(r9)
-+	stw	r0,20(r9)
-+	stw	r0,24(r9)
-+	stw	r0,28(r9)
-+	dcbf	0,r9
-+	addi	r9,r9,1024
-+	bdnz	1b
-+	sync
-+	blr
-+SYM_FUNC_END(nug_mark)
-+#endif
-+
  /* We use one BAT to map up to 256M of RAM at _PAGE_OFFSET */
  SYM_FUNC_START_LOCAL(initial_bats)
  	lis	r11,PAGE_OFFSET@h
@@ -16471,7 +16652,7 @@ index c1779455e..f8ae0fa1c 100644
  	tophys(r8,r11)
  #ifdef CONFIG_SMP
  	ori	r8,r8,0x12		/* R/W access, M=1 */
-@@ -1159,8 +1229,13 @@ SYM_FUNC_START_LOCAL(setup_disp_bat)
+@@ -1159,8 +1210,13 @@ SYM_FUNC_START_LOCAL(setup_disp_bat)
  	beqlr
  	lwz	r11,0(r8)
  	lwz	r8,4(r8)
@@ -16485,26 +16666,44 @@ index c1779455e..f8ae0fa1c 100644
  	blr
  SYM_FUNC_END(setup_disp_bat)
  #endif /* CONFIG_BOOTX_TEXT */
-diff --git a/arch/powerpc/kernel/setup_32.c b/arch/powerpc/kernel/setup_32.c
-index 5a1bf501f..43f40972f 100644
---- a/arch/powerpc/kernel/setup_32.c
-+++ b/arch/powerpc/kernel/setup_32.c
-@@ -78,6 +78,15 @@ notrace void __init machine_init(u64 dt_ptr)
- 	u32 *addr = (u32 *)patch_site_addr(&patch__memset_nocache);
- 	ppc_inst_t insn;
+diff --git a/arch/powerpc/mm/book3s32/hash_low.S b/arch/powerpc/mm/book3s32/hash_low.S
+index 4ed0efd03..558abfe9f 100644
+--- a/arch/powerpc/mm/book3s32/hash_low.S
++++ b/arch/powerpc/mm/book3s32/hash_low.S
+@@ -197,6 +197,7 @@ _GLOBAL(add_hash_page)
+ 	mfmsr	r9
+ 	rlwinm	r0,r9,0,17,15		/* clear bit 16 (MSR_EE) */
+ 	rlwinm	r0,r0,0,28,26		/* clear MSR_DR */
++	SYNC_601
+ 	mtmsr	r0
+ 	isync
  
-+#if defined(CONFIG_PPC_NUGGET) && defined(CONFIG_PPC_BOOK3S_601)
-+	{	/* Nugget's mark 7 (head_book3s_32.S's NUG_MARK): the MMU on */
-+		int r, i;
-+
-+		for (r = 0; r < 16; r++)
-+			for (i = 0; i < 8; i++)
-+				((volatile u32 *)(0xF9001000 + (440 + r) * 1024 + 32 + 7 * 64))[i] = ~0;
-+	}
-+#endif
- 	/* Configure static keys first, now that we're relocated. */
- 	setup_feature_keys();
+@@ -261,6 +262,7 @@ _GLOBAL(add_hash_page)
+ #endif
  
+ 	/* reenable interrupts and DR */
++	SYNC_601
+ 	mtmsr	r9
+ 	isync
+ 
+@@ -482,6 +484,7 @@ _GLOBAL(flush_hash_pages)
+ 	mfmsr	r10
+ 	rlwinm	r0,r10,0,17,15		/* clear bit 16 (MSR_EE) */
+ 	rlwinm	r0,r0,0,28,26		/* clear MSR_DR */
++	SYNC_601
+ 	mtmsr	r0
+ 	isync
+ 
+@@ -598,7 +601,8 @@ _GLOBAL(flush_hash_pages)
+ 	stw	r0,0(r9)		/* clear mmu_hash_lock */
+ #endif
+ 
+-19:	mtmsr	r10
++19:	SYNC_601
++	mtmsr	r10
+ 	isync
+ 	blr
+ 	.previous
 diff --git a/arch/powerpc/mm/book3s32/mmu.c b/arch/powerpc/mm/book3s32/mmu.c
 index 07660e8ba..d25f51713 100644
 --- a/arch/powerpc/mm/book3s32/mmu.c
@@ -16665,18 +16864,18 @@ index 000000000..188ebea7d
 +	  Nugget tree.)
 diff --git a/arch/powerpc/platforms/nugget/Makefile b/arch/powerpc/platforms/nugget/Makefile
 new file mode 100644
-index 000000000..12a0fa35b
+index 000000000..79573fa4a
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/Makefile
 @@ -0,0 +1,2 @@
 +# SPDX-License-Identifier: GPL-2.0
-+obj-y	+= setup.o buttons.o
++obj-y	+= setup.o buttons.o sound.o
 diff --git a/arch/powerpc/platforms/nugget/buttons.c b/arch/powerpc/platforms/nugget/buttons.c
 new file mode 100644
-index 000000000..dc087f5f4
+index 000000000..e2f599b16
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/buttons.c
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,279 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * The Color Classic's front buttons on the PowerPC card (as the 68040's,
@@ -16687,7 +16886,8 @@ index 000000000..dc087f5f4
 + * them unless still held, so bit 5 is off in VIA2's IER till they're let
 + * go (polled meanwhile), as Apple's ROM does.
 + *
-+ * The volume: the EASC's (0x50F14806, bits 5-7), 0-7. The screen's: the
++ * The volume: the EASC's (0x50F14806, bits 5-7), 0-7 -- sound.c's, a
++ * beep at each step if nothing else is playing (as Mac OS). The screen's: the
 + * contrast PWM at PrimeTime's 0x50F18501, 54-255 by 4, from PRAM $51 (the
 + * ROM's .BCScreen driver's). /proc/macplus_buttons says each press, as on
 + * the 68040 ("v+N", "v-N", "b+", "b-"), for NugDesk's overlay;
@@ -16714,11 +16914,11 @@ index 000000000..dc087f5f4
 +#define CONTRAST_MIN	54
 +#define CONTRAST_STEP	4
 +
-+static u8 __iomem *via2, *easc, *prime;
++static u8 __iomem *via2, *prime;
 +static unsigned int btn_irq_no;
 +static struct timer_list btn_timer;
 +static DEFINE_SPINLOCK(btn_lock);
-+static int volume = 5, contrast = 0xff;
++static int contrast = 0xff;
 +
 +#define BTN_Q	16
 +static char btn_q[BTN_Q][6];
@@ -16730,12 +16930,6 @@ index 000000000..dc087f5f4
 +	strscpy(btn_q[btn_head % BTN_Q], line, sizeof(btn_q[0]));
 +	btn_head++;
 +	wake_up_interruptible(&btn_wait);
-+}
-+
-+static void volume_set(int v)
-+{
-+	volume = clamp(v, 0, 7);
-+	out_8(easc + 0x806, volume << 5);
 +}
 +
 +static void btn_act(u8 b)
@@ -16750,8 +16944,8 @@ index 000000000..dc087f5f4
 +	}
 +	if (!d)
 +		return;
-+	volume_set(volume + d);
-+	l[0] = 'v', l[1] = d > 0 ? '+' : '-', l[2] = '0' + volume, l[3] = 0;
++	nugget_volume_set(nugget_volume + d, 1);	/* (a beep, if nothing's playing) */
++	l[0] = 'v', l[1] = d > 0 ? '+' : '-', l[2] = '0' + nugget_volume, l[3] = 0;
 +	btn_post(l);
 +}
 +
@@ -16763,7 +16957,12 @@ index 000000000..dc087f5f4
 +	return b;
 +}
 +
-+/* (while one's held: again each 150 ms; let go, its interrupt back on) */
++/* (while one's held: again each 150 ms -- held at two looks 40 ms apart,
++ * the latch cleared between: a tap's press latched once more as it was
++ * let go stepped the volume twice on the card; let go, its interrupt back
++ * on) */
++static u8 btn_seen;
++
 +static void btn_tick(struct timer_list *t)
 +{
 +	unsigned long flags;
@@ -16772,11 +16971,16 @@ index 000000000..dc087f5f4
 +	spin_lock_irqsave(&btn_lock, flags);
 +	held = btn_read();
 +	if (!held) {
++		btn_seen = 0;
 +		out_8(via2 + VIA2_IFR, VIA_BTN);
 +		out_8(via2 + VIA2_IER, 0x80 | VIA_BTN);
++	} else if (!btn_seen) {
++		btn_seen = held;		/* (the first look: again soon) */
++		mod_timer(&btn_timer, jiffies + msecs_to_jiffies(40));
 +	} else {
++		btn_seen = 0;
 +		btn_act(held);
-+		mod_timer(&btn_timer, jiffies + msecs_to_jiffies(150));
++		mod_timer(&btn_timer, jiffies + msecs_to_jiffies(110));
 +	}
 +	spin_unlock_irqrestore(&btn_lock, flags);
 +}
@@ -16792,7 +16996,8 @@ index 000000000..dc087f5f4
 +	b = btn_read();
 +	out_8(via2 + VIA2_IFR, VIA_BTN);
 +	btn_act(b);
-+	mod_timer(&btn_timer, jiffies + msecs_to_jiffies(350));
++	btn_seen = 0;
++	mod_timer(&btn_timer, jiffies + msecs_to_jiffies(310));
 +	spin_unlock(&btn_lock);
 +	return IRQ_HANDLED;
 +}
@@ -16840,7 +17045,7 @@ index 000000000..dc087f5f4
 +
 +static int vol_show(struct seq_file *m, void *v)
 +{
-+	seq_printf(m, "%d\n", volume);
++	seq_printf(m, "%d\n", nugget_volume);
 +	return 0;
 +}
 +
@@ -16857,7 +17062,7 @@ index 000000000..dc087f5f4
 +		return -EFAULT;
 +	if (c < '0' || c > '7')
 +		return -EINVAL;
-+	volume_set(c - '0');
++	nugget_volume_set(c - '0', 0);
 +	return n;
 +}
 +
@@ -16931,13 +17136,11 @@ index 000000000..dc087f5f4
 +	if (!btn_irq_no)
 +		return 0;
 +	via2 = ioremap(0x50F02000, 0x2000);
-+	easc = ioremap(0x50F14000, 0x1000);
 +	prime = ioremap(0x50F18000, 0x1000);
-+	if (!via2 || !easc || !prime)
++	if (!via2 || !prime)
 +		return 0;
 +	c = pram_read(0x51);
 +	contrast = c >= CONTRAST_MIN ? c : 0xff;
-+	volume = in_8(easc + 0x806) >> 5;
 +	timer_setup(&btn_timer, btn_tick, 0);
 +	btn_read();
 +	out_8(via2 + VIA2_IFR, VIA_BTN);
@@ -16948,16 +17151,16 @@ index 000000000..dc087f5f4
 +	out_8(via2 + VIA2_IER, 0x80 | VIA_BTN);
 +	proc_create("macplus_buttons", 0444, NULL, &btnq_ops);
 +	proc_create("macplus_volume", 0644, NULL, &vol_ops);
-+	pr_info("Nugget: the front buttons, the contrast %d (PRAM's), the volume %d\n", contrast, volume);
++	pr_info("Nugget: the front buttons, the contrast %d (PRAM's), the volume %d\n", contrast, nugget_volume);
 +	return 0;
 +}
 +machine_late_initcall(nugget, nugget_buttons);
 diff --git a/arch/powerpc/platforms/nugget/nugget.h b/arch/powerpc/platforms/nugget/nugget.h
 new file mode 100644
-index 000000000..f62ff35e5
+index 000000000..60b14c2d1
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/nugget.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,14 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/* the nugget platform's files' own (setup.c's, for buttons.c) */
 +#ifndef _NUGGET_H
@@ -16967,13 +17170,17 @@ index 000000000..f62ff35e5
 +unsigned char nugget_nvram_read_val(int a);
 +void nugget_nvram_write_val(int a, unsigned char v);
 +ssize_t nugget_nvram_size(void);
++/* (sound.c's: the EASC's volume, 0-7 -- set, and a beep if asked and
++ * nothing's playing) */
++extern int nugget_volume;
++void nugget_volume_set(int v, int beep);
 +#endif
 diff --git a/arch/powerpc/platforms/nugget/setup.c b/arch/powerpc/platforms/nugget/setup.c
 new file mode 100644
-index 000000000..383a0f415
+index 000000000..8a1463e20
 --- /dev/null
 +++ b/arch/powerpc/platforms/nugget/setup.c
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,353 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux on the Macintosh Processor Upgrade Card: the 601 of the
@@ -17000,6 +17207,8 @@ index 000000000..383a0f415
 +#include <linux/cuda.h>
 +#include <linux/platform_device.h>
 +#include <linux/pm.h>
++#include <linux/moduleparam.h>
++#include <linux/mm.h>
 +#include <asm/pmac_feature.h>
 +#include <asm/machdep.h>
 +#include <asm/time.h>
@@ -17038,9 +17247,50 @@ index 000000000..383a0f415
 +	return 1;
 +}
 +
++/*
++ * The screen's memory as programs map it (/dev/fb0): nugfb_map, at
++ * /sys/module/kernel/parameters/nugfb_map, for mmaps from then on --
++ *   0  cache-inhibited and guarded (Linux's way for I/O, the default)
++ *   1  cache-inhibited, not guarded
++ *   2  write-through: reads from the 601's cache, writes straight on
++ *   3  write-through and guarded
++ * fbbench measures each. One CPU, and DAFB never writes the VRAM, so a
++ * cached copy is never stale, as long as every mapping of it is alike.
++ */
++static int nugfb_map;
++core_param(nugfb_map, nugfb_map, int, 0644);
++static unsigned long vram_pfn, vram_pfns;
++
++static pgprot_t nugget_mem_prot(unsigned long pfn, unsigned long size, pgprot_t prot)
++{
++	unsigned long v;
++
++	if (page_is_ram(pfn))
++		return prot;
++	if (!vram_pfns || pfn < vram_pfn || pfn >= vram_pfn + vram_pfns || !nugfb_map)
++		return pgprot_noncached(prot);
++	v = pgprot_val(prot) & ~_PAGE_CACHE_CTL;
++	switch (nugfb_map) {
++	case 1: v |= _PAGE_NO_CACHE; break;
++	case 2: v |= _PAGE_WRITETHRU; break;
++	default: v |= _PAGE_WRITETHRU | _PAGE_GUARDED; break;
++	}
++	return __pgprot(v);
++}
++
 +static void __init nugget_setup_arch(void)
 +{
++	struct device_node *dp = of_find_node_by_type(NULL, "display");
++	u32 a, h, r;
++
 +	pr_info("Nugget Linux: the PowerPC Upgrade Card\n");
++	if (dp && !of_property_read_u32(dp, "address", &a) &&
++	    !of_property_read_u32(dp, "height", &h) &&
++	    !of_property_read_u32(dp, "linebytes", &r)) {
++		vram_pfn = a >> PAGE_SHIFT;
++		vram_pfns = ((a & ~PAGE_MASK) + (unsigned long)h * r + PAGE_SIZE - 1) >> PAGE_SHIFT;
++	}
++	of_node_put(dp);
 +}
 +
 +static void __init nugget_calibrate_decr(void)
@@ -17282,7 +17532,479 @@ index 000000000..383a0f415
 +	.nvram_read_val	= nugget_nvram_read_val,
 +	.nvram_write_val = nugget_nvram_write_val,
 +	.progress	= udbg_progress,
++	.phys_mem_access_prot = nugget_mem_prot,
 +};
+diff --git a/arch/powerpc/platforms/nugget/sound.c b/arch/powerpc/platforms/nugget/sound.c
+new file mode 100644
+index 000000000..f93e126a4
+--- /dev/null
++++ b/arch/powerpc/platforms/nugget/sound.c
+@@ -0,0 +1,465 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Sound on the PowerPC card: the 68040's (arch/m68k/mac/nugsound.c) on the
++ * same chip, the LC 575's EASC in PrimeTime (0x50F14000) -- /dev/sound (a
++ * queue of notes, each a square wave from one pitch to another, fading if
++ * asked), /dev/pcm (8-bit unsigned samples, mono, at 22,257 a second, a
++ * buffer of some 1.5 s; PCM_HAVE, PCM_DROP, fsync), /proc/macplus_beep.
++ * The volume (0-7, the EASC's register 0x806) set here for buttons.c's
++ * front buttons and /proc/macplus_volume.
++ *
++ * The EASC as Mac OS drives it: always stereo (each sample put in FIFO A
++ * and B: the one speaker), 44,100 a second out, its converter taking the
++ * 22,257 (0xF04: the step less one) -- on the real LC 575 it plays 44,100
++ * whatever, so each sample goes in twice (measured at the start,
++ * easc_rate). Its interrupts off: a 10 ms timer tops the FIFOs up to 7/8
++ * from what they may hold (what went in, less what's played since), the
++ * pair's status bits 2 (under half) and 3 (empty) keeping that honest.
++ * The FIFOs written raw: the mapping's guarded and uncached, so the stores
++ * go out in order without a sync each.
++ */
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/proc_fs.h>
++#include <linux/uaccess.h>
++#include <linux/hrtimer.h>
++#include <linux/spinlock.h>
++#include <linux/math64.h>
++#include <linux/wait.h>
++#include <linux/sched/signal.h>
++#include <asm/machdep.h>
++#include "nugget.h"
++
++#define ASC_FIFO_A	0x000
++#define EASC_FIFO_B	0x400
++#define ASC_MODE	0x801		/* 0 off, 1 FIFO */
++#define ASC_CONTROL	0x802
++#define ASC_FIFOMODE	0x803		/* bit 7: the FIFOs emptied */
++#define ASC_STATUS	0x804
++#define ASC_VOLUME	0x806		/* bits 5-7 */
++#define ASC_CLOCK	0x807
++#define EASC_RATE_A	0xF04		/* (and 0xF05: the converter's step less one) */
++#define EASC_CTRL_A	0xF08		/* bit 7: converted */
++#define EASC_IRQ_A	0xF09		/* bit 0: its interrupt off */
++#define EASC_B		0x20		/* (B's: 0x20 on) */
++
++#define RATE		22257
++#define EASC_STEP	(((RATE << 16) + 22050) / 44100 - 1)
++#define FIRST		1000
++#define QLEN		64
++#define PCM_LEN		32768		/* (a power of 2) */
++#define PCM_DROP	_IO('S', 1)
++#define PCM_HAVE	_IO('S', 2)
++#define FIFO_LEN	1024
++#define RATE_LOW	22200
++
++struct macplus_note {
++	u16 hz, hz2;		/* from, to (0: a rest; hz2 0: as hz) */
++	u16 ms;
++	u8 vol;			/* 1-255, of the loudest */
++	u8 flags;		/* 1: fades */
++} __packed;
++
++static u8 __iomem *asc;
++static int dup = 1;
++static DEFINE_SPINLOCK(lock);
++static struct macplus_note q[QLEN];
++static int qh, qt;
++int nugget_volume = 5;
++static const u16 amp_of[8] = { 0, 64, 128, 256, 256, 256, 256, 256 };
++
++static struct hrtimer timer;
++static int on, quiet;
++
++static int have;
++static u32 left, total, ph, st0, st1;
++static int amp0, fades;
++
++static u8 pcm[PCM_LEN];
++static unsigned int pq_h, pq_t;
++static DECLARE_WAIT_QUEUE_HEAD(pcm_wait);
++static u8 mix[FIRST];
++static int ub;
++static ktime_t fill_t;
++
++#define PCM_QUEUED	((pq_t - pq_h) & (PCM_LEN - 1))
++
++static u32 step_of(unsigned int hz)
++{
++	return ((u32)min(hz, 11000u) << 16) / RATE;
++}
++
++static int next_note(void)
++{
++	const struct macplus_note *n;
++
++	if (qh == qt)
++		return 0;
++	n = &q[qh];
++	qh = (qh + 1) % QLEN;
++	total = left = max((u32)n->ms * RATE / 1000, 1u);
++	st0 = n->hz ? step_of(n->hz) : 0;
++	st1 = n->hz && n->hz2 ? step_of(n->hz2) : st0;
++	amp0 = n->hz ? (n->vol * amp_of[nugget_volume] >> 8) >> 1 : 0;
++	fades = n->flags & 1;
++	ph = 0;
++	return 1;
++}
++
++/* n samples of the notes into o (silence once they're done) */
++static void notes(u8 *o, int n)
++{
++	while (n > 0) {
++		int k, a, i;
++		u32 st, done;
++
++		if (!have)
++			have = next_note();
++		if (!have) {
++			memset(o, 0x80, n);
++			quiet++;
++			return;
++		}
++		quiet = 0;
++		k = min_t(u32, min_t(u32, left, n), 128);	/* (its glide and fade: every 128) */
++		done = total - left;
++		st = st0 == st1 ? st0 :
++		     (u32)((s32)st0 + (s32)div_s64((s64)((s32)st1 - (s32)st0) * done, total));
++		a = fades ? (int)(amp0 * left / total) : amp0;
++		if (!st || !a) {
++			memset(o, 0x80, k);
++		} else {
++			u8 hi = 0x80 + a, lo = 0x80 - a;
++
++			for (i = 0; i < k; i++) {
++				o[i] = ph & 0x8000 ? lo : hi;
++				ph += st;
++			}
++		}
++		o += k;
++		left -= k;
++		n -= k;
++		if (!left)
++			have = 0;
++	}
++}
++
++/* one sample into both FIFOs, dup times */
++static inline void put1(u8 v)
++{
++	int d;
++
++	for (d = 0; d < dup; d++) {
++		__raw_writeb(v, asc + ASC_FIFO_A);
++		__raw_writeb(v, asc + EASC_FIFO_B);
++	}
++}
++
++/* n samples into the FIFOs: the notes', the samples' added in */
++static void fill(int n)
++{
++	int i, p = PCM_QUEUED;
++
++	if (!have && qh == qt && p && nugget_volume) {	/* (the samples alone: as they are) */
++		int k = min(p, n);
++
++		quiet = 0;
++		n -= k;
++		while (k-- > 0) {
++			put1(pcm[pq_h]);
++			pq_h = (pq_h + 1) & (PCM_LEN - 1);
++		}
++		while (n-- > 0)
++			put1(0x80);
++		wake_up_interruptible(&pcm_wait);
++		return;
++	}
++	notes(mix, n);
++	if (p) {
++		int k = min(p, n);
++
++		quiet = 0;
++		if (!nugget_volume) {
++			pq_h = (pq_h + k) & (PCM_LEN - 1);
++		} else {
++			for (i = 0; i < k; i++) {
++				int v = mix[i] + pcm[pq_h] - 0x80;
++
++				mix[i] = clamp(v, 0, 255);
++				pq_h = (pq_h + 1) & (PCM_LEN - 1);
++			}
++		}
++		wake_up_interruptible(&pcm_wait);
++	}
++	for (i = 0; i < n; i++)
++		put1(mix[i]);
++}
++
++/* the EASC set for its two FIFOs at 22,257 in, no interrupts */
++static void chip_set(void)
++{
++	int b;
++
++	out_8(asc + ASC_MODE, 0);
++	out_8(asc + ASC_FIFOMODE, 0x80);	/* (emptied) */
++	out_8(asc + ASC_FIFOMODE, 0);
++	out_8(asc + ASC_CONTROL, 0);
++	out_8(asc + ASC_CLOCK, 0);
++	for (b = 0; b <= EASC_B; b += EASC_B) {
++		out_8(asc + EASC_IRQ_A + b, 1);
++		out_8(asc + EASC_RATE_A + b, EASC_STEP >> 8);
++		out_8(asc + EASC_RATE_A + 1 + b, EASC_STEP & 0xff);
++		out_8(asc + EASC_CTRL_A + b, 0x80);
++	}
++	out_8(asc + ASC_VOLUME, nugget_volume << 5);
++	out_8(asc + ASC_MODE, 1);
++	(void)in_8(asc + ASC_STATUS);
++}
++
++/* how much the FIFOs may hold: what went in, less what's played since */
++static void fifo_played(void)
++{
++	ktime_t now = ktime_get();
++	s64 us = ktime_us_delta(now, fill_t);
++	int used = us > 100000 ? FIFO_LEN : (int)div_s64(us * RATE_LOW * dup, 1000000);
++
++	fill_t = now;
++	ub = ub > used ? ub - used : 0;
++}
++
++static void fifo_put(int n)
++{
++	n -= n % dup;
++	fill(n / dup);
++	ub += n;
++}
++
++static void chip_on(void)
++{
++	chip_set();
++	quiet = 0;
++	ub = 0;
++	fill_t = ktime_get();
++	fifo_put(FIRST);
++	on = 1;
++	hrtimer_start(&timer, ms_to_ktime(10), HRTIMER_MODE_REL);
++}
++
++static enum hrtimer_restart tick(struct hrtimer *t)
++{
++	unsigned long flags;
++	u8 s;
++	int k;
++
++	spin_lock_irqsave(&lock, flags);
++	s = in_8(asc + ASC_STATUS);
++	fifo_played();
++	if (in_8(asc + ASC_MODE) != 1) {	/* (set otherwise meanwhile: again) */
++		chip_set();
++		ub = 0;
++	} else if (s & 8) {			/* (the pair's: empty, under half) */
++		ub = 0;
++	} else if ((s & 4) && ub > FIFO_LEN / 2) {
++		ub = FIFO_LEN / 2;
++	} else if (!(s & 4) && ub < FIFO_LEN / 2) {
++		ub = FIFO_LEN / 2;
++	}
++	k = FIFO_LEN - 128 - ub;
++	if (k >= 64)
++		fifo_put(min(k, FIRST));
++	if (quiet > 3 && !have && qh == qt && !PCM_QUEUED) {	/* (played out: off) */
++		out_8(asc + ASC_MODE, 0);
++		on = 0;
++		spin_unlock_irqrestore(&lock, flags);
++		return HRTIMER_NORESTART;
++	}
++	spin_unlock_irqrestore(&lock, flags);
++	hrtimer_forward_now(t, ms_to_ktime(10));
++	return HRTIMER_RESTART;
++}
++
++static void queue_note(const struct macplus_note *n)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&lock, flags);
++	if (n->hz == 0xffff) {		/* (all stopped) */
++		qh = qt = 0;
++		have = 0;
++	} else if ((qt + 1) % QLEN != qh) {
++		q[qt] = *n;
++		qt = (qt + 1) % QLEN;
++	}
++	if (!on && qh != qt)
++		chip_on();
++	spin_unlock_irqrestore(&lock, flags);
++}
++
++static const struct macplus_note beep = { 880, 0, 120, 200, 1 };
++
++void nugget_volume_set(int v, int with_beep)
++{
++	unsigned long flags;
++	int idle;
++
++	spin_lock_irqsave(&lock, flags);
++	nugget_volume = clamp(v, 0, 7);
++	if (asc)
++		out_8(asc + ASC_VOLUME, nugget_volume << 5);
++	idle = !on;
++	spin_unlock_irqrestore(&lock, flags);
++	if (with_beep && idle && asc && nugget_volume)	/* (to hear the new level) */
++		queue_note(&beep);
++}
++
++static ssize_t snd_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	struct macplus_note note;
++	size_t done = 0;
++
++	while (n - done >= sizeof(note)) {
++		if (copy_from_user(&note, buf + done, sizeof(note)))
++			return done ? done : -EFAULT;
++		queue_note(&note);
++		done += sizeof(note);
++	}
++	return done;
++}
++
++static ssize_t pcm_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	size_t done = 0;
++
++	while (done < n) {
++		unsigned long flags;
++		unsigned int room, t, k;
++
++		spin_lock_irqsave(&lock, flags);
++		room = PCM_LEN - 1 - PCM_QUEUED;
++		t = pq_t;
++		spin_unlock_irqrestore(&lock, flags);
++		if (!room) {
++			if (f->f_flags & O_NONBLOCK)
++				return done ? done : -EAGAIN;
++			if (wait_event_interruptible(pcm_wait, PCM_QUEUED < PCM_LEN - 1))
++				return done ? done : -ERESTARTSYS;
++			continue;
++		}
++		k = min_t(size_t, n - done, room);
++		k = min_t(unsigned int, k, PCM_LEN - t);
++		if (copy_from_user(pcm + t, buf + done, k))
++			return done ? done : -EFAULT;
++		spin_lock_irqsave(&lock, flags);
++		pq_t = (t + k) & (PCM_LEN - 1);
++		if (!on)
++			chip_on();
++		spin_unlock_irqrestore(&lock, flags);
++		done += k;
++	}
++	return done;
++}
++
++static long pcm_ioctl(struct file *f, unsigned int c, unsigned long a)
++{
++	unsigned long flags;
++
++	if (c == PCM_HAVE)
++		return PCM_QUEUED;
++	if (c != PCM_DROP)
++		return -ENOTTY;
++	spin_lock_irqsave(&lock, flags);
++	pq_h = pq_t;
++	spin_unlock_irqrestore(&lock, flags);
++	wake_up_interruptible(&pcm_wait);
++	return 0;
++}
++
++static int pcm_fsync(struct file *f, loff_t a, loff_t b, int datasync)
++{
++	return wait_event_interruptible(pcm_wait, !PCM_QUEUED) ? -ERESTARTSYS : 0;
++}
++
++static const struct file_operations pcm_fops = {
++	.owner = THIS_MODULE,
++	.write = pcm_write,
++	.unlocked_ioctl = pcm_ioctl,
++	.fsync = pcm_fsync,
++};
++
++static struct miscdevice pcm_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "pcm",
++	.fops = &pcm_fops,
++	.mode = 0666,
++};
++
++static const struct file_operations snd_fops = {
++	.owner = THIS_MODULE,
++	.write = snd_write,
++};
++
++static struct miscdevice snd_misc = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "sound",
++	.fops = &snd_fops,
++	.mode = 0666,
++};
++
++static ssize_t beep_write(struct file *f, const char __user *buf, size_t n, loff_t *pos)
++{
++	queue_note(&beep);
++	return n;
++}
++
++static const struct proc_ops beep_ops = {
++	.proc_write = beep_write,
++};
++
++/* how fast it plays, measured: the FIFOs filled, the time till the pair's
++ * status says under half -- 44,100 whatever the converter says: each
++ * sample twice */
++static int __init easc_rate(void)
++{
++	ktime_t t0;
++	s64 us;
++	int i, hz;
++
++	chip_set();
++	for (i = 0; i < FIFO_LEN; i++) {
++		__raw_writeb(0x80, asc + ASC_FIFO_A);
++		__raw_writeb(0x80, asc + EASC_FIFO_B);
++	}
++	t0 = ktime_get();
++	do
++		us = ktime_us_delta(ktime_get(), t0);
++	while (!(in_8(asc + ASC_STATUS) & 4) && us < 200000);
++	out_8(asc + ASC_MODE, 0);
++	hz = us > 0 && us < 200000 ? (int)div_s64((s64)(FIFO_LEN / 2) * 1000000, us) : 0;
++	if (hz > 33000)
++		dup = 2;
++	return hz;
++}
++
++static int __init nugget_sound(void)
++{
++	int hz;
++
++	if (!nugget_level_irq(2))	/* (QEMU's G3: no card, no EASC) */
++		return 0;
++	asc = ioremap(0x50F14000, 0x1000);
++	if (!asc)
++		return 0;
++	nugget_volume = in_8(asc + ASC_VOLUME) >> 5;
++	hrtimer_setup(&timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hz = easc_rate();
++	misc_register(&snd_misc);
++	misc_register(&pcm_misc);
++	proc_create("macplus_beep", 0200, NULL, &beep_ops);
++	pr_info("Nugget: the EASC, version %02x, plays %d a second: each sample %s\n",
++		in_8(asc + 0x800), hz, dup == 2 ? "twice" : "once");
++	return 0;
++}
++machine_late_initcall(nugget, nugget_sound);
 diff --git a/drivers/char/random.c b/drivers/char/random.c
 index b4da1fb97..b5ef3bf83 100644
 --- a/drivers/char/random.c
@@ -20887,6 +21609,153 @@ index 000000000..f0a10aaaa
 +}
 +
 +device_initcall(nextfb_init);
+diff --git a/drivers/video/fbdev/offb.c b/drivers/video/fbdev/offb.c
+index 166b2dff3..eff087536 100644
+--- a/drivers/video/fbdev/offb.c
++++ b/drivers/video/fbdev/offb.c
+@@ -28,6 +28,8 @@
+ #include <linux/ioport.h>
+ #include <linux/pci.h>
+ #include <linux/platform_device.h>
++#include <linux/hrtimer.h>
++#include <linux/wait.h>
+ #include <asm/io.h>
+ 
+ #ifdef CONFIG_PPC32
+@@ -47,6 +49,7 @@ enum {
+ 	cmap_gxt2000,		/* IBM GXT2000 */
+ 	cmap_avivo,		/* ATI R5xx */
+ 	cmap_qemu,		/* qemu vga */
++	cmap_nugget,		/* DAFB's Antelope DAC (the LC 575's, PowerPC card) */
+ };
+ 
+ struct offb_par {
+@@ -134,6 +137,13 @@ static int offb_setcolreg(u_int regno, u_int red, u_int green, u_int blue,
+ 		return 0;
+ 
+ 	switch (par->cmap_type) {
++	case cmap_nugget:
++		/* index, then red, green, blue in turn: 32-bit writes */
++		out_be32(par->cmap_adr, regno);
++		out_be32(par->cmap_adr + 0x10, red);
++		out_be32(par->cmap_adr + 0x10, green);
++		out_be32(par->cmap_adr + 0x10, blue);
++		break;
+ 	case cmap_simple:
+ 		writeb(regno, par->cmap_adr);
+ 		writeb(red, par->cmap_data);
+@@ -205,6 +215,11 @@ static int offb_blank(int blank, struct fb_info *info)
+ 	if (blank)
+ 		for (i = 0; i < 256; i++) {
+ 			switch (par->cmap_type) {
++			case cmap_nugget:
++				out_be32(par->cmap_adr, i);
++				for (j = 0; j < 3; j++)
++					out_be32(par->cmap_adr + 0x10, 0);
++				break;
+ 			case cmap_simple:
+ 				writeb(i, par->cmap_adr);
+ 				for (j = 0; j < 3; j++)
+@@ -291,13 +306,74 @@ static void offb_destroy(struct fb_info *info)
+ 	framebuffer_release(info);
+ }
+ 
++/*
++ * (Nugget Linux) The blanks' count, as macfb's on the 68K Macs
++ * (MACPLUSFB_VBLS, MACPLUSFB_WAITVBL; its page mapped read-only at
++ * MACFB_VBL_OFF): the SDK's games pace by it, and its full screen's pages
++ * are copied after a wait on it. No blank interrupt here (the PowerPC
++ * card's DAFB's isn't let on), so a timer counts it, 60 a second.
++ */
++#define MACPLUSFB_VBLS		_IOR('F', 0x91, unsigned long)
++#define MACPLUSFB_WAITVBL	_IOW('F', 0x93, unsigned long)
++#define MACFB_VBL_OFF		0x01000000
++
++static unsigned long *offb_vbls;
++static DECLARE_WAIT_QUEUE_HEAD(offb_vbl_wait);
++static struct hrtimer offb_vbl_timer;
++
++static enum hrtimer_restart offb_vbl_tick(struct hrtimer *t)
++{
++	offb_vbls[0] = (offb_vbls[0] + 1) & 0x7fffffff;
++	wake_up(&offb_vbl_wait);
++	hrtimer_forward_now(t, ns_to_ktime(NSEC_PER_SEC / 60));
++	return HRTIMER_RESTART;
++}
++
++static void offb_vbl_start(void)
++{
++	if (offb_vbls || !(offb_vbls = (unsigned long *)get_zeroed_page(GFP_KERNEL)))
++		return;
++	hrtimer_setup(&offb_vbl_timer, offb_vbl_tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
++	hrtimer_start(&offb_vbl_timer, ns_to_ktime(NSEC_PER_SEC / 60), HRTIMER_MODE_REL);
++}
++
++static int offb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
++{
++	if (!offb_vbls)
++		return -ENOTTY;
++	switch (cmd) {
++	case MACPLUSFB_VBLS:
++		return put_user(offb_vbls[0], (unsigned long __user *)arg);
++	case MACPLUSFB_WAITVBL:
++		return wait_event_interruptible(offb_vbl_wait,
++						(offb_vbls[0] & 0x7fffffff) != (arg & 0x7fffffff));
++	}
++	return -ENOTTY;
++}
++
++static int offb_mmap(struct fb_info *info, struct vm_area_struct *vma)
++{
++	if (vma->vm_pgoff == MACFB_VBL_OFF >> PAGE_SHIFT) {	/* (the blanks' count) */
++		if (!offb_vbls || (vma->vm_flags & VM_WRITE) ||
++		    vma->vm_end - vma->vm_start != PAGE_SIZE)
++			return -EINVAL;
++		vm_flags_clear(vma, VM_MAYWRITE);
++		return remap_pfn_range(vma, vma->vm_start, virt_to_phys(offb_vbls) >> PAGE_SHIFT,
++				       PAGE_SIZE, vma->vm_page_prot);
++	}
++	return fb_io_mmap(info, vma);
++}
++
+ static const struct fb_ops offb_ops = {
+ 	.owner		= THIS_MODULE,
+-	FB_DEFAULT_IOMEM_OPS,
++	__FB_DEFAULT_IOMEM_OPS_RDWR,
++	__FB_DEFAULT_IOMEM_OPS_DRAW,
+ 	.fb_destroy	= offb_destroy,
+ 	.fb_setcolreg	= offb_setcolreg,
+ 	.fb_set_par	= offb_set_par,
+ 	.fb_blank	= offb_blank,
++	.fb_ioctl	= offb_ioctl,
++	.fb_mmap	= offb_mmap,
+ };
+ 
+ static void __iomem *offb_map_reg(struct device_node *np, int index,
+@@ -326,8 +402,14 @@ static void offb_init_palette_hacks(struct fb_info *info, struct device_node *dp
+ 				    unsigned long address)
+ {
+ 	struct offb_par *par = (struct offb_par *) info->par;
++	u32 dac;
+ 
+-	if (of_node_name_prefix(dp, "ATY,Rage128")) {
++	if (dp && !of_property_read_u32(dp, "nugget,dac", &dac)) {
++		/* boot601's: DAFB's DAC, its index register's address */
++		par->cmap_adr = ioremap(dac, 0x20);
++		if (par->cmap_adr)
++			par->cmap_type = cmap_nugget;
++	} else if (of_node_name_prefix(dp, "ATY,Rage128")) {
+ 		par->cmap_adr = offb_map_reg(dp, 2, 0, 0x1fff);
+ 		if (par->cmap_adr)
+ 			par->cmap_type = cmap_r128;
+@@ -519,6 +601,7 @@ static void offb_init_fb(struct platform_device *parent, const char *name,
+ 		goto out_err;
+ 
+ 	fb_info(info, "Open Firmware frame buffer device on %pOF\n", dp);
++	offb_vbl_start();
+ 	return;
+ 
+ out_err:
 diff --git a/fs/binfmt_flat.c b/fs/binfmt_flat.c
 index b5b5ca1a4..d9401e693 100644
 --- a/fs/binfmt_flat.c

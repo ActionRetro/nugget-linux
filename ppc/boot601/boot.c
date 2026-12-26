@@ -77,7 +77,7 @@ static void putch(int c)
 		cy++;
 		return;
 	}
-	if (y0 + 16 > (int)in.h - 48)		/* (above the marks) */
+	if (y0 + 16 > (int)in.h - 48)		/* (above the bottom) */
 		return;
 	for (r = 0; r < 16; r++) {
 		u8 g = font[(c & 0xFF) * 16 + r];
@@ -1025,25 +1025,6 @@ static u32 gunzip(const u8 *g, u32 n, u8 *dst, u32 room)
 	return size;
 }
 
-/* ---- progress marks: block n, 32 x 16 black at the screen's row 440
- * (0-2 here, 3-7 the kernel's: head_book3s_32.S's NUG_MARK) ---- */
-
-static void mark(int n)
-{
-	u32 r, i;
-
-	if (!(in.flags & PB_CARD))
-		return;
-	for (r = 0; r < 16; r++) {
-		volatile u32 *p = (volatile u32 *)(in.scr + (440 + r) * in.row + 32 + n * 64);
-
-		for (i = 0; i < 8; i++)
-			p[i] = ~0;
-		__asm__ volatile("dcbf 0,%0" : : "r"(p) : "memory");
-	}
-	__asm__ volatile("sync" : : : "memory");
-}
-
 #include "nugpal8.h"	/* (pal8) */
 
 /* ---- the 575's interrupts, off ---- */
@@ -1233,6 +1214,43 @@ static void prop_str(const char *name, const char *s)
 	prop(name, s, slen(s) + 1);
 }
 
+/*
+ * A seed for the kernel's random pool ("rng-seed", in /chosen: credited at
+ * boot, random.trust_bootloader) -- else getrandom() can block for good: in
+ * QEMU's G3 the time base is too coarse for the kernel's own jitter test,
+ * and mbedTLS (Dillo, NugMail) waits on it. Its stuff: the decrementer
+ * (the 601's and the G3's) sampled through a walk of 1 MB of RAM -- cache
+ * misses and DRAM refresh against it -- and that RAM's
+ * contents (DRAM's power-on garbage, what the 68040 left), mixed in.
+ */
+static u32 clock32(void)
+{
+	u32 v;
+
+	__asm__ volatile("mfdec %0" : "=r"(v));	/* (the 601's and the G3's) */
+	return v;
+}
+
+static void rng_seed(u32 *w, u32 n)
+{
+	const volatile u32 *m = (const volatile u32 *)(in.memsize - 0x200000);
+	u32 i, h = 0x9E3779B9u ^ clock32(), t0 = clock32();
+
+	for (i = 0; i < n; i++)
+		w[i] = 0;
+	for (i = 0; i < 0x40000; i++) {	/* (1 MB, a long at a time) */
+		h = (h ^ m[(i * 37) & 0x3FFFF]) * 0x01000193u;
+		h ^= h >> 15;
+		if ((i & 255) == 255) {		/* (the clock's jitter, now and then) */
+			u32 t = clock32();
+
+			h = (h ^ (t - t0)) * 0x85EBCA6Bu;
+			t0 = t;
+		}
+		w[i % n] ^= h + i;
+	}
+}
+
 static u32 make_fdt(void)
 {
 	u32 hdr = 40, rsv = 40, st = 56, n, sz;
@@ -1258,6 +1276,12 @@ static u32 make_fdt(void)
 		prop_str("bootargs", args);
 	}
 	prop_str("stdout-path", "/display");
+	{
+		u32 seed[16];
+
+		rng_seed(seed, 16);
+		prop("rng-seed", seed, sizeof(seed));
+	}
 	if (in.flags & PB_CARD)
 		prop_u32("nugget,scc", in.scc);	/* (the kernel's first interrupts: setup.c) */
 	end();
@@ -1289,6 +1313,8 @@ static u32 make_fdt(void)
 	prop_u32("height", in.h);
 	prop_u32("depth", in.depth);
 	prop_u32("linebytes", in.row);
+	if (in.depth == 8)	/* (offb's palette: DAFB's DAC, its index) */
+		prop_u32("nugget,dac", 0xF9800200);
 	prop("linux,boot-display", "", 0);
 	prop("linux,opened", "", 0);
 	end();
@@ -1349,7 +1375,6 @@ void pb_main(struct pb_info *p)
 		mcpy(font, (const void *)in.font, sizeof(font));
 		in.font = (u32)font;
 	}
-	mark(0);
 	cy = in.cy;
 	puts_("boot601: native. MSR ");
 	puthex(msr_now());
@@ -1390,7 +1415,6 @@ void pb_main(struct pb_info *p)
 		} else
 			puts_("\nThe kernel's not gzip'd: the RAM left at the card's");
 	}
-	mark(1);
 	{	/* (gzip'd: unpacked to in.kaddr -- from bank 0 on the card,
 		 * from where it was read in QEMU's harness) */
 		const u8 *g = (in.flags & PB_CARD) ? (const u8 *)GZ_LOW : (const u8 *)in.kaddr;
@@ -1459,7 +1483,6 @@ void pb_main(struct pb_info *p)
 	puts_(" MB. Into Linux.\n");
 	hush = 1;
 	make_fdt();
-	mark(2);
 	puts_("\nThe tree at ");
 	puthex(in.fdt);
 	puts_(". The kernel at ");

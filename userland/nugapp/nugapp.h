@@ -148,6 +148,17 @@ int nug_palette8(const unsigned char *rgb, int first, int n);
 int nug_colors(void);
 void nug_fill_c(int win, int x0, int y0, int x1, int y1, int color);
 void nug_pix8(int win, int x, int y, int w, int h, const unsigned char *px, int stride);
+/* nug_pix8's, for a game's whole frame each time: prev the last frame sent
+ * (laid out as px, stride bytes a row; kept up to date here) -- on a leased
+ * window only the 8-byte pieces that changed put on the screen (the PowerPC
+ * card's screen slow to write, ~6 MB/s); the whole the first time, or after
+ * the lease was taken back */
+void nug_pix8_diff(int win, int x, int y, int w, int h, const unsigned char *px, int stride,
+		   unsigned char *prev);
+/* a push button, the desktop's own (its theme's look) at x, y, w by h, its
+ * label in it (Chicago's 8 bits); def ringed (4 pixels round it), down held,
+ * en enabled. 1: drawn -- 0: not (a 1-bit desktop's: draw your own) */
+int nug_push_button(int win, int x, int y, int w, int h, const char *label, int def, int down, int en);
 void nug_sync(void);		/* NUG_DONE with x 2 comes when what you've drawn
 				 * is on the screen: an animation draws its next
 				 * frame then (the desktop keeps up, and so does

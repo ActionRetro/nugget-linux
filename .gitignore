@@ -106,19 +106,24 @@ snow/
 # Dillo and FLTK sources (dillo/fetch.sh gets them)
 dillo/src/
 dillo/build/
+dillo/build-ppc/
 # the classic Mac OS work: disk images and ROMs (never committed)
 classic/disks/
 classic/src/
 /mail/build/
+/mail/build-ppc/
 /ftp/src/
 /ftp/build/
+/ftp/build-ppc/
 /vlua/src/
 /vlua/build/
+/vlua/build-ppc/
 /userland/nugui/build/
 /pkg/build/
 /writer/build/
 /classicube/src/
 /classicube/build/
+/classicube/build-ppc/
 /libm040/build/
 /ppc/out/
 /ppc/cardtest/qemu/out/
@@ -128,3 +133,5 @@ classic/src/
 # the title bars' Aluminum: a stock photo (textures/), and what mktexture8.py makes of it
 /textures/
 /desktop/metal8.h
+/sysinfo/build/
+/sysinfo/build-ppc/

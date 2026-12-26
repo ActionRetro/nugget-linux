@@ -195,7 +195,13 @@ static void prof_sig(int sig, siginfo_t *si, void *uc)
 {
 	(void)sig, (void)si;
 	if (prof_n < NPROF)
+#ifdef __m68k__
 		prof_pc[prof_n++] = ((ucontext_t *)uc)->uc_mcontext.gregs[R_PC];
+#elif defined(__powerpc__)
+		prof_pc[prof_n++] = ((ucontext_t *)uc)->uc_mcontext.regs->nip;
+#else
+		prof_pc[prof_n++] = 0, (void)uc;
+#endif
 }
 static int jit_map_fd = -1;
 static void jit_map_out(const char *s)

@@ -471,11 +471,43 @@ static void copy_rect(unsigned char *to, const unsigned char *from, const struct
 	lq_copy(to + o, from + o, (r->x1 - r->x0) >> 1, r->y1 - r->y0, stride, stride);
 }
 
+/*
+ * (a color screen's, 8 bits a pixel: the Color Classic's, the PowerPC
+ * card's) the game's screen a 1-bit one in memory, as ever, and what
+ * changes in it drawn on the real one, a byte's 8 pixels at a time
+ */
+static unsigned char *scr8;
+static long s8_stride;
+
+static void to_screen8(long y0, long y1, long b0, long b1)
+{
+	static unsigned char px[256][8];
+	static int made;
+	long y, b;
+
+	if (!made && (made = 1))
+		for (y = 0; y < 256; y++)
+			for (b = 0; b < 8; b++)
+				px[y][b] = y & 0x80 >> b ? PAL8_BLACK : PAL8_WHITE;
+	for (y = y0; y < y1; y++) {
+		const unsigned char *q = scr + y * rs_stride;
+		unsigned char *d = scr8 + y * s8_stride + b0 * 8;
+
+		for (b = b0; b < b1; b++, d += 8)
+			memcpy(d, px[q[b]], 8);
+	}
+}
+
 /* work's rectangle r onto the screen itself */
 static void to_screen(const struct rect *r)
 {
 	lq_copy(org + (long)r->y0 * rs_stride + r->x0, work + (long)r->y0 * stride + r->x0,
 		(r->x1 - r->x0) >> 1, r->y1 - r->y0, rs_stride, stride);
+	if (scr8) {
+		long o = org - scr, oy = o / rs_stride, ox = o % rs_stride;
+
+		to_screen8(oy + r->y0, oy + r->y1, ox + r->x0, ox + r->x1);
+	}
 }
 
 static int overlaps(const struct rect *a, const struct rect *b)
@@ -1901,7 +1933,11 @@ static inline __attribute__((always_inline)) long m16(short a, short b)
 {
 	long r = a;
 
+#ifdef __mc68000__
 	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 
@@ -2283,6 +2319,11 @@ int main(void)
 		syn = 22;
 		scr_w = RW * 16 * sx;
 		scr_h = 54 + RH * syn;
+	} else if (rs_w > 512 || rs_h > 342) {	/* (a bigger screen -- the Color Classic's, the
+				 * 601 card's: the Plus's 512 x 342 in its middle, framed; all
+				 * of it, the room was at its bottom under a tall HUD) */
+		scr_w = 512;
+		scr_h = 342;
 	} else
 		scr_w = rs_w, scr_h = rs_h;
 	stride = (scr_w + 7) / 8;
@@ -2294,7 +2335,18 @@ int main(void)
 	fbfd = open("/dev/fb0", O_RDWR);
 	if (fbfd < 0 || ioctl(fbfd, FBIOGET_FSCREENINFO, &fix))
 		return 1;
-	scr = mmap(NULL, rs_stride * rs_h, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+	{
+		struct fb_var_screeninfo v;
+
+		if (!ioctl(fbfd, FBIOGET_VSCREENINFO, &v) && v.bits_per_pixel == 8) {
+			s8_stride = fix.line_length;	/* (a color screen: drawn 1-bit in memory) */
+			scr8 = mmap(NULL, s8_stride * rs_h, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+			scr = scr8 == MAP_FAILED ? MAP_FAILED : calloc(rs_stride, rs_h);
+			if (!scr)
+				scr = MAP_FAILED;
+		} else
+			scr = mmap(NULL, rs_stride * rs_h, PROT_READ | PROT_WRITE, MAP_SHARED, fbfd, 0);
+	}
 	/* (each its own: the Lisa's free memory in pieces, none so big) */
 	bg = malloc((long)stride * scr_h);
 	work = malloc((long)stride * scr_h);
@@ -2342,6 +2394,8 @@ int main(void)
 				}
 		}
 	}
+	if (scr8)			/* (the screen as it starts: all of it) */
+		to_screen8(0, rs_h, 0, rs_stride);
 	memset(bg, 0, stride * scr_h);
 	srand(time(NULL) ^ getpid());
 	kfd = nug_keyboard();

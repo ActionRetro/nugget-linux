@@ -10,7 +10,9 @@ set -e
 cd "$(dirname "$0")"
 D=$PWD
 STEPS=${*:-fltk dillo}
-docker run --rm -v "$D/..":/p macplus-build bash -c "
+# (NUGARCH=ppc: the PowerPC card's, in macplus-ppc: build-ppc/)
+IMG=macplus-build; [ "$NUGARCH" = ppc ] && IMG=macplus-ppc
+docker run --rm -e NUGARCH=${NUGARCH:-} -v "$D/..":/p $IMG bash -c "
 set -e
 for s in $STEPS; do
   case \$s in

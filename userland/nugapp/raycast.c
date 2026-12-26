@@ -441,7 +441,11 @@ static inline long muls16(short a, short b)
 {
 	long r = a;
 
+#ifdef __mc68000__
 	__asm__("muls.w %1,%0" : "+d" (r) : "dm" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 
@@ -449,14 +453,22 @@ static inline unsigned long mulu16(unsigned short a, unsigned short b)
 {
 	unsigned long r = a;
 
+#ifdef __mc68000__
 	__asm__("mulu.w %1,%0" : "+d" (r) : "dm" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 
 static inline unsigned short divu16(unsigned long a, unsigned short b)	/* (a / b under 65536) */
 {
+#ifdef __mc68000__
 	__asm__("divu.w %1,%0" : "+d" (a) : "dm" (b));
 	return a;
+#else
+	return a / b;
+#endif
 }
 
 /* each column's: its wall's top and foot, its flat gray, its shade; its

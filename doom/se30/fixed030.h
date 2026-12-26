@@ -24,14 +24,18 @@ static inline fixed_t FixedMul(fixed_t a, fixed_t b)
 
 static inline fixed_t FixedDiv(fixed_t a, fixed_t b)
 {
-	int hi, lo;
-
 	if ((abs(a) >> 14) >= abs(b))
 		return (a ^ b) < 0 ? INT_MIN : INT_MAX;
-	hi = a >> 16;			/* (a << 16, as 64 bits: hi:lo) */
-	lo = (unsigned)a << 16;
-	__asm__("divs.l %2,%0:%1" : "+d"(hi), "+d"(lo) : "dm"(b) : "cc");
-	return lo;
+#ifdef __mc68000__
+	{
+		int hi = a >> 16, lo = (unsigned)a << 16;	/* (a << 16, as 64 bits: hi:lo) */
+
+		__asm__("divs.l %2,%0:%1" : "+d"(hi), "+d"(lo) : "dm"(b) : "cc");
+		return lo;
+	}
+#else	/* (the PowerPC card's: C's, the same quotient) */
+	return (fixed_t)(((long long)a << 16) / b);
+#endif
 }
 
 #endif

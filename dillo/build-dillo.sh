@@ -4,26 +4,34 @@
 # zlib, libpng, libjpeg and mbedTLS static into build/sysroot, then Dillo
 # itself (FLTK 1.4: --enable-experimental-fltk), installed into
 # build/dillo-root (/usr, /etc: as it goes into the root).
+# NUGARCH=ppc (in macplus-ppc): the PowerPC card's instead -- build-ppc/,
+# for the 601, static (its /ppc has no shared libraries), C for the
+# curves' arithmetic.
 set -e
-P=/p; D=$P/dillo; S=$D/src; B=$D/build; R=$B/sysroot
-export CC="m68k-linux-gnu-gcc" CXX="m68k-linux-gnu-g++" AR=m68k-linux-gnu-ar RANLIB=m68k-linux-gnu-ranlib
-OPT="-m68020-40 -Os"
+P=/p; D=$P/dillo; S=$D/src
+if [ "$NUGARCH" = ppc ]; then
+  T=powerpc-linux-gnu; B=$D/build-ppc; OPT="-mcpu=601 -Os -fsigned-char"; MC=; LDX=-static
+else
+  T=m68k-linux-gnu; B=$D/build; OPT="-m68020-40 -Os"; MC=-D__mc68020__; LDX=
+fi
+R=$B/sysroot
+export CC="$T-gcc" CXX="$T-g++" AR=$T-ar RANLIB=$T-ranlib
 mkdir -p $R/include $R/lib $B/bin
 J=$(nproc)
 if [ ! -f $R/lib/libz.a ]; then
   rm -rf $B/zlib && cp -r $S/zlib-1.3.2 $B/zlib && cd $B/zlib
-  CFLAGS="$OPT" CHOST=m68k-linux-gnu ./configure --static --prefix=$R > /dev/null
+  CFLAGS="$OPT" CHOST=$T ./configure --static --prefix=$R > /dev/null
   make -j$J libz.a > /dev/null && make install > /dev/null
 fi
 if [ ! -f $R/lib/libpng.a ]; then
   rm -rf $B/png && mkdir -p $B/png && cd $B/png
   CFLAGS="$OPT" CPPFLAGS="-I$R/include" LDFLAGS="-L$R/lib" $S/libpng-1.6.59/configure \
-    --host=m68k-linux-gnu --prefix=$R --disable-shared --enable-static > /dev/null
+    --host=$T --prefix=$R --disable-shared --enable-static > /dev/null
   make -j$J > /dev/null && make install > /dev/null
 fi
 if [ ! -f $R/lib/libjpeg.a ]; then
   rm -rf $B/jpeg && mkdir -p $B/jpeg && cd $B/jpeg
-  CFLAGS="$OPT" $S/jpeg-9f/configure --host=m68k-linux-gnu --prefix=$R --disable-shared --enable-static > /dev/null
+  CFLAGS="$OPT" $S/jpeg-9f/configure --host=$T --prefix=$R --disable-shared --enable-static > /dev/null
   make -j$J > /dev/null && make install > /dev/null
 fi
 # mbedTLS, with P-256 and P-384 by tls68k/nugp256.c, nugp384.c (nugecp.h)
@@ -41,13 +49,20 @@ if [ ! -f $R/lib/libmbedtls.a ] || [ $D/mbedtls-nugget.patch -nt $R/lib/libmbedt
   grep -q '^#define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK' include/mbedtls/mbedtls_config.h
   # (__mc68020__: mbedTLS's own 68020 assembly for its multiply-accumulate --
   # gcc defines it for -m68020, not -m68030; C's loop took twice as long)
-  make -j$J -C library CC=$CC AR=$AR CFLAGS="$OPT -D__mc68020__ -DNUGGET_ECP -DNUGGET_RSA" static > /dev/null
-  python3 $D/tls68k/mkasm.py nugecp_68k.S
-  $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp256.c -o nugp256.o
-  $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp384.c -o nugp384.o
-  $CC -m68030 -c nugecp_68k.S -o nugecp_68k.o
-  $CC $OPT -D__mc68020__ -Iinclude -Ilibrary -c $D/tls68k/nugrsa.c -o nugrsa.o
-  $AR rs library/libmbedcrypto.a nugp256.o nugp384.o nugecp_68k.o nugrsa.o
+  make -j$J -C library CC=$CC AR=$AR CFLAGS="$OPT $MC -DNUGGET_ECP -DNUGGET_RSA" static > /dev/null
+  if [ "$NUGARCH" = ppc ]; then	# (the curves' C: nugecp.h's)
+    $CC $OPT -Iinclude -c $D/tls68k/nugp256.c -o nugp256.o
+    $CC $OPT -Iinclude -c $D/tls68k/nugp384.c -o nugp384.o
+    $CC $OPT -Iinclude -Ilibrary -c $D/tls68k/nugrsa.c -o nugrsa.o
+    $AR rs library/libmbedcrypto.a nugp256.o nugp384.o nugrsa.o
+  else
+    python3 $D/tls68k/mkasm.py nugecp_68k.S
+    $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp256.c -o nugp256.o
+    $CC $OPT -DNUGECP_ASM -Iinclude -c $D/tls68k/nugp384.c -o nugp384.o
+    $CC -m68030 -c nugecp_68k.S -o nugecp_68k.o
+    $CC $OPT -D__mc68020__ -Iinclude -Ilibrary -c $D/tls68k/nugrsa.c -o nugrsa.o
+    $AR rs library/libmbedcrypto.a nugp256.o nugp384.o nugecp_68k.o nugrsa.o
+  fi
   cp library/libmbedtls.a library/libmbedx509.a library/libmbedcrypto.a $R/lib/
   cp -r include/mbedtls include/psa $R/include/
   rm -f $B/dillo-build/src/dillo         # (linked again with it)
@@ -72,10 +87,10 @@ fi
 mkdir -p $B/dillo-build && cd $B/dillo-build
 if [ ! -f Makefile ] || [ $D/build-dillo.sh -nt Makefile ]; then
   CFLAGS="$OPT" CXXFLAGS="$OPT" CPPFLAGS="-I$R/include" \
-  LDFLAGS="-L$R/lib -static-libstdc++ -static-libgcc" FLTK_CONFIG=$B/bin/fltk-config \
+  LDFLAGS="-L$R/lib -static-libstdc++ -static-libgcc $LDX" FLTK_CONFIG=$B/bin/fltk-config \
   ac_cv_search_mbedtls_ssl_init=-lmbedtls ac_cv_search_mbedtls_pk_get_name="-lmbedx509 -lmbedcrypto" \
   ac_cv_search_mbedtls_x509_crt_init=-lmbedcrypto \
-  $B/dillo-src/configure --host=m68k-linux-gnu --prefix=/usr --sysconfdir=/etc \
+  $B/dillo-src/configure --host=$T --prefix=/usr --sysconfdir=/etc \
     --enable-experimental-fltk --disable-xembed --disable-webp --disable-brotli \
     --disable-openssl --enable-mbedtls --with-mbedtls-inc=$R/include --with-mbedtls-lib=$R/lib \
     --with-jpeg-inc=$R/include --with-jpeg-lib=$R/lib > configure.out
@@ -93,7 +108,7 @@ X=$B/dillo-root
 rm -rf $X/usr/share/man $X/usr/share/applications $X/usr/share/icons $X/usr/bin/dillo-install-hyphenation
 rm -f $X/etc/dillo/hsts_preload
 cp $X/usr/bin/dillo $B/dillo.elf
-for f in $X/usr/bin/* $(find $X/usr/lib/dillo -name "*.dpi"); do m68k-linux-gnu-strip "$f"; done
+for f in $X/usr/bin/* $(find $X/usr/lib/dillo -name "*.dpi"); do $T-strip "$f"; done
 cp $D/dillorc $X/etc/dillo/dillorc
 printf 'NUGAPP1\n' >> $X/usr/bin/dillo
 mkdir -p $X/etc/ssl $X/usr/share/fonts

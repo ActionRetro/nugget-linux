@@ -325,7 +325,7 @@ static void frame8(void)
 	static int started;
 	const unsigned char *src = I_VideoBuffer;
 	int y, x, all = 0, v0 = 0, v1 = 0;
-	int ox = (s8_w - 640) / 2 & ~3, oy = (s8_h - 400) / 2;
+	int ox = (s8_w - 640) / 2 & ~7, oy = (s8_h - 400) / 2;
 
 	loading = 0;
 	if (!started || memcmp(pal_was, colors, sizeof(pal_was))) {
@@ -361,6 +361,44 @@ static void frame8(void)
 		if (v0 < 0 || v1 > 200 || v0 > v1)
 			v0 = v1 = 0;
 	}
+#ifdef __powerpc__
+	/*
+	 * On the PowerPC card: only what changed, and 8 bytes a store -- the
+	 * screen past the card, on the 68040's bus, each store its own: 4 of
+	 * Doom's pixels (a long of was) doubled to 8 bytes, put by stfd on
+	 * both the rows, where they differ from the frame before. The view
+	 * changes little from frame to frame standing, the status bar not.
+	 * A sixteenth of the rows put whole each frame, in turn: anything
+	 * drawn over the screen meanwhile (the volume's) gone soon after.
+	 */
+	static unsigned turn;
+
+	turn++;
+	for (y = 0; y < 200; y++) {
+		const unsigned long *r = (const unsigned long *)(src + y * 320);
+		unsigned long *w = (unsigned long *)(was + y * 320);
+		static unsigned long dbl[2] __attribute__((aligned(8)));
+		unsigned char *d0, *d1;
+		int whole = all || !((y ^ turn) & 15);
+
+		if (!whole && !memcmp(r, w, 320))
+			continue;
+		d0 = s8 + (long)(oy + 2 * y) * s8_st + ox;
+		d1 = d0 + s8_st;
+		for (x = 0; x < 80; x++, d0 += 8, d1 += 8) {
+			unsigned long v = r[x];
+
+			if (v == w[x] && !whole)
+				continue;
+			w[x] = v;
+			dbl[0] = (v & 0xff000000) | (v >> 8 & 0x00ffff00) | (v >> 16 & 0xff);
+			dbl[1] = (v << 16 & 0xff000000) | (v << 8 & 0x00ffff00) | (v & 0xff);
+			__asm__ volatile ("lfd 0,0(%2)\n\tstfd 0,0(%0)\n\tstfd 0,0(%1)"
+					  : : "b" (d0), "b" (d1), "b" (dbl) : "fr0", "memory");
+		}
+	}
+	if (0)
+#endif
 	for (y = 0; y < 200; y++) {
 		const unsigned char *r = src + y * 320;
 		unsigned long *d0, *d1;

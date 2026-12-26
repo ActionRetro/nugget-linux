@@ -4,6 +4,8 @@
 # GPL), fetched once at a fixed commit into the work volume, with
 # doom/se30/doomnug.c as its platform (the screen, keys, sound) and the SDK.
 #   build-doom-030.sh OUT
+# (NUGARCH=ppc: the PowerPC card's, in macplus-ppc -- static, for the 601,
+# doom/se30/doomc.c in place of the 68030's assembly)
 set -e
 OUT=$1
 REV=e257a09527062bfb986b6e5e0780839b6cbd5b71
@@ -73,18 +75,24 @@ SRC="dummy am_map doomdef doomstat dstrings d_event d_items d_iwad d_loop d_main
   r_things sha1 sounds statdump st_lib st_stuff s_sound tables v_video wi_stuff w_checksum w_file
   w_main w_wad z_zone w_file_stdc i_input i_video doomgeneric"
 O=/tmp/doomobj && rm -rf $O && mkdir -p $O
-F="-O2 -m68020-40 -fomit-frame-pointer -DSE30 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -DCMAP256
+if [ "$NUGARCH" = ppc ]; then X=powerpc-linux-gnu- CPU="-mcpu=601 -fsigned-char"; else X=m68k-linux-gnu- CPU=-m68020-40; fi
+F="-O2 $CPU -fomit-frame-pointer -DSE30 -DNORMALUNIX -DLINUX -D_DEFAULT_SOURCE -DCMAP256
   -DFEATURE_SOUND -DDOOMGENERIC_RESX=320 -DDOOMGENERIC_RESY=200 -I/doom/se30 -I$D -I$N"
-printf '%s\n' $SRC | xargs -P "$(nproc)" -I{} m68k-linux-gnu-gcc $F -w -c $D/{}.c -o $O/{}.o
-m68k-linux-gnu-gcc $F -Wall -c /doom/se30/doomnug.c -o $O/doomnug.o
-m68k-linux-gnu-gcc $F -Wall -c /doom/se30/nugmus.c -o $O/nugmus.o
-m68k-linux-gnu-gcc -m68030 -c /doom/se30/ditherasm.S -o $O/ditherasm.o
-m68k-linux-gnu-gcc $F -Wall -c /doom/se30/drawlow.c -o $O/drawlow.o
-m68k-linux-gnu-gcc -m68030 -c /doom/se30/drawasm.S -o $O/drawasm.o
-m68k-linux-gnu-gcc -m68030 -c /doom/se30/mixasm.S -o $O/mixasm.o
-m68k-linux-gnu-gcc $F -c $N/nugapp.c -o $O/nugapp.o
-m68k-linux-gnu-gcc -m68020-40 -o "$OUT" $O/*.o -lm
-[ -d /mac030/out ] && cp "$OUT" /mac030/out/DOOM.elf	# (its symbols: for profiling)
-m68k-linux-gnu-strip "$OUT"
+printf '%s\n' $SRC | xargs -P "$(nproc)" -I{} ${X}gcc $F -w -c $D/{}.c -o $O/{}.o
+${X}gcc $F -Wall -c /doom/se30/doomnug.c -o $O/doomnug.o
+${X}gcc $F -Wall -c /doom/se30/nugmus.c -o $O/nugmus.o
+${X}gcc $F -Wall -c /doom/se30/drawlow.c -o $O/drawlow.o
+${X}gcc $F -c $N/nugapp.c -o $O/nugapp.o
+if [ "$NUGARCH" = ppc ]; then
+  ${X}gcc $F -Wall -c /doom/se30/doomc.c -o $O/doomc.o
+  ${X}gcc -static -o "$OUT" $O/*.o -lm
+else
+  ${X}gcc -m68030 -c /doom/se30/ditherasm.S -o $O/ditherasm.o
+  ${X}gcc -m68030 -c /doom/se30/drawasm.S -o $O/drawasm.o
+  ${X}gcc -m68030 -c /doom/se30/mixasm.S -o $O/mixasm.o
+  ${X}gcc -m68020-40 -o "$OUT" $O/*.o -lm
+  [ -d /mac030/out ] && cp "$OUT" /mac030/out/DOOM.elf	# (its symbols: for profiling)
+fi
+${X}strip "$OUT"
 printf 'NUGAPP1\n' >> "$OUT"	# (the desktop's mark: an app, not a command)
 echo "DOOM: $(stat -c %s "$OUT") bytes"

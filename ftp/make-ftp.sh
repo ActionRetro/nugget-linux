@@ -6,19 +6,24 @@
 #   ssh   libssh2, static, its cryptography mbedTLS's: build/sysroot
 #   app   NugFTP itself: build/NugFTP (the NUGAPP1 trailer);
 #         ../mac030/make-mac030.sh puts it in the root as /apps/NugFTP
+# NUGARCH=ppc: the PowerPC card's, for the 601 (static glibc, Dillo's
+# build-ppc) -- build-ppc/NugFTP, for ppc/make-ppc.sh.
 set -e
 cd "$(dirname "$0")"
-mkdir -p build
+if [ "$NUGARCH" = ppc ]; then I=macplus-ppc; else I=macplus-build; fi
+mkdir -p build build-ppc
 STEPS=${*:-ssh app}
-docker run --rm -v "$PWD/..":/p -v "$PWD/../src":/src macplus-build bash -c "
+docker run --rm -e NUGARCH -v "$PWD/..":/p -v "$PWD/../src":/src $I bash -c "
 set -e
-M=/p/ftp; O=\$M/build; B=/p/dillo/build; F=\$B/fltk; R=\$B/sysroot; Q=\$O/sysroot
+if [ \"\$NUGARCH\" = ppc ]; then X=powerpc-linux-gnu; C='-mcpu=601 -fsigned-char'; D=build-ppc; L=-static; SP=powerpc
+else X=m68k-linux-gnu; C=-m68020-40; D=build; L=; SP=m68k; fi
+M=/p/ftp; O=\$M/\$D; B=/p/dillo/\$D; F=\$B/fltk; R=\$B/sysroot; Q=\$O/sysroot
 for s in $STEPS; do
   case \$s in
   ssh)
     rm -rf \$O/libssh2 && mkdir -p \$O/libssh2 \$Q && cd \$O/libssh2
-    cmake \$M/src/libssh2-1.11.1 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=m68k \
-      -DCMAKE_C_COMPILER=m68k-linux-gnu-gcc -DCMAKE_C_FLAGS='-m68020-40 -Os -DSE30' \
+    cmake \$M/src/libssh2-1.11.1 -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=\$SP \
+      -DCMAKE_C_COMPILER=\$X-gcc -DCMAKE_C_FLAGS=\"\$C -Os -DSE30\" \
       -DCMAKE_FIND_ROOT_PATH=\$R -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
       -DCRYPTO_BACKEND=mbedTLS -DMBEDTLS_INCLUDE_DIR=\$R/include \
       -DMBEDTLS_LIBRARY=\$R/lib/libmbedtls.a -DMBEDX509_LIBRARY=\$R/lib/libmbedx509.a \
@@ -29,15 +34,15 @@ for s in $STEPS; do
     ls -l \$Q/lib/libssh2.a ;;
   app)
     U=/p/userland; N=\$U/nugapp; G=\$U/nugui
-    CXX=\"m68k-linux-gnu-g++ -m68020-40 -Os -DSE30 -fno-exceptions -I\$N -I\$G -I\$R/include -I\$Q/include -I/p/mail\"
+    CXX=\"\$X-g++ \$C -Os -DSE30 -fno-exceptions -I\$N -I\$G -I\$R/include -I\$Q/include -I/p/mail\"
     for f in nugftp ftp sftp; do \$CXX -c \$M/\$f.cxx -o \$O/\$f.o; done
     \$CXX -c \$G/nugui.cxx -o \$O/nugui.o
-    m68k-linux-gnu-gcc -m68020-40 -Os -DSE30 -I\$N -c \$N/nugapp.c -o \$O/nugapp.o
-    m68k-linux-gnu-gcc -m68020-40 -Os -I\$R/include -c /p/mail/net.c -o \$O/net.o
-    m68k-linux-gnu-g++ -m68020-40 -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/nugui.o \$O/nugapp.o \$O/net.o \
+    \$X-gcc \$C -Os -DSE30 -I\$N -c \$N/nugapp.c -o \$O/nugapp.o
+    \$X-gcc \$C -Os -I\$R/include -c /p/mail/net.c -o \$O/net.o
+    \$X-g++ \$C \$L -o \$O/nugftp.elf \$O/nugftp.o \$O/ftp.o \$O/sftp.o \$O/nugui.o \$O/nugapp.o \$O/net.o \
       \$Q/lib/libssh2.a -L\$R/lib -lmbedtls -lmbedx509 -lmbedcrypto -lpthread -lm -static-libstdc++ -static-libgcc
     cp \$O/nugftp.elf \$O/NugFTP
-    m68k-linux-gnu-strip \$O/NugFTP
+    \$X-strip \$O/NugFTP
     printf 'NUGAPP1\\n' >> \$O/NugFTP
     ls -l \$O/NugFTP ;;
   esac

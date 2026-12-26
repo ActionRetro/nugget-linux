@@ -2082,7 +2082,11 @@ static inline __attribute__((always_inline)) long m16(short a, short b)
 {
 	long r = a;
 
+#ifdef __mc68000__
 	__asm__("muls.w %1,%0" : "+d" (r) : "dmi" (b));
+#else
+	r *= b;
+#endif
 	return r;
 }
 

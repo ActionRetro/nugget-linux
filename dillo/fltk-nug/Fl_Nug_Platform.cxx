@@ -46,13 +46,23 @@ static double now_ms() { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); 
 
 #include <signal.h>
 #include <ucontext.h>
+#ifdef __powerpc__
+#include <asm/ptrace.h>
+#endif
 // (NUGFLTK_DOG=N: every N seconds, where the program is -- its pc, and what
 // on its stack looks like a return into the program: for a hang in MAME)
 extern "C" char __executable_start[], etext[];
 static void dog(int, siginfo_t *, void *uc) {
+#ifdef __m68k__
   greg_t *g = ((ucontext_t *)uc)->uc_mcontext.gregs;
-  unsigned long *sp = (unsigned long *)g[15];
-  fprintf(stderr, "DOG pc %lx:", (long)g[16]);
+  unsigned long *sp = (unsigned long *)g[15], pc = g[16];
+#elif defined(__powerpc__)
+  struct pt_regs *r = ((ucontext_t *)uc)->uc_mcontext.regs;
+  unsigned long *sp = (unsigned long *)r->gpr[1], pc = r->nip;
+#else
+  unsigned long *sp = (unsigned long *)&uc, pc = 0;
+#endif
+  fprintf(stderr, "DOG pc %lx:", pc);
   for (int i = 0, k = 0; i < 2048 && k < 16; i++)
     if (sp[i] >= (unsigned long)__executable_start && sp[i] < (unsigned long)etext && !(sp[i] & 1)) {
       fprintf(stderr, " %lx", sp[i]);

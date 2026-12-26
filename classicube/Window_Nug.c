@@ -51,6 +51,7 @@ static int held_cmd, held_opt;		/* (Command, Option, as the keyboard says) */
 static int mouse_btn;			/* (which of ours the click is: CCMOUSE_*) */
 
 static unsigned char *row8;		/* (a frame, a byte a pixel: win_w x win_h) */
+static unsigned char *prev8;		/* (the last sent, laid out as row8 whole) */
 static unsigned short *row1;		/* (a frame's rows, a bit a pixel) */
 static int row1_words;
 unsigned char nug_lut15[32768];	/* (15-bit color to the palette's nearest: the 8-bit world's too) */
@@ -489,9 +490,10 @@ cc_result Window_SaveFileDialog(const struct SaveFileDialogArgs* args) { (void)a
 #include <time.h>
 long long nug_prof[NUG_PROF_N];
 long nug_cnt[NUG_CNT_N];
-static const char* cnt_names[NUG_CNT_N] = { "quads (3D)", "triangles", " facing away", " under a pixel", " drawn", " their rows", " their pixels", "  (straight)", " quads off it" };
+static const char* cnt_names[NUG_CNT_N] = { "quads (3D)", "polygons", " facing away", " under a pixel", " drawn", " their rows", " their pixels", "  (straight)", " quads off it", " pixels flat (C)", " textured (C)", " perspective" };
 static long long prof_frames, prof_t0, prof_last;
-static const char* prof_names[NUG_PROF_N] = { "the world", "the rest", "doubling", "to the screen" };
+static const char* prof_names[NUG_PROF_N] = { "the world", "the rest", "doubling", "to the screen",
+	" chunks built", " game ticks", " 2D drawn" };
 
 #include <signal.h>
 #include <ucontext.h>
@@ -507,7 +509,11 @@ static unsigned pc_lost, pc_total;
 
 static void OnProf(int sig, siginfo_t* si, void* ctx)
 {
+#if defined(__powerpc__)	/* (glibc's: the registers through uc_regs, the PC gregs[32]) */
+	unsigned long pc = (unsigned long)((ucontext_t*)ctx)->uc_mcontext.uc_regs->gregs[32];
+#else
 	unsigned long pc = (unsigned long)((ucontext_t*)ctx)->uc_mcontext.gregs[16];
+#endif
 	unsigned h = (unsigned)(pc >> 2) * 2654435761u >> 19, i;
 	(void)sig, (void)si;
 
@@ -667,16 +673,21 @@ static void ProfFrame(void)
 		FILE* f = fopen("timing.txt", "w");
 
 		if (f) {
-#ifdef CC_BUILD_040
+#if defined(__powerpc__)
+			fputs("(the PowerPC 601's build)\n", f);
+#elif defined(CC_BUILD_040)
 			fputs("(the 68040's build)\n", f);
 #else
 			fputs("(the 68030's build)\n", f);
 #endif
 			fprintf(f, "%lld frames in %lld ms: %lld ms a frame\n", prof_frames,
 				(now - prof_t0) / 1000, (now - prof_t0) / 1000 / prof_frames);
-			for (i = 0; i < NUG_PROF_N; i++)
+			for (i = 0; i < NUG_PROF_N; i++) {
+				if (i == NUG_PROF_MAIN)	/* (the rest's parts, and the world's) */
+					fputs(" of which:\n", f);
 				fprintf(f, "  %-14s %6lld ms a frame\n", prof_names[i],
 					nug_prof[i] / 1000 / prof_frames);
+			}
 			{
 				struct rusage ru;
 
@@ -713,8 +724,9 @@ void Window_AllocFramebuffer(struct Bitmap* bmp, int width, int height)
 	bmp->scan0 = (BitmapCol*)Mem_Alloc(width * height, BITMAPCOLOR_SIZE, "window pixels");
 	bmp->width = width;
 	bmp->height = height;
-	free(row8), free(row1);
-	row8 = malloc((long)win_w * win_h + 16);
+	free(row8), free(row1), free(prev8);
+	row8 = malloc((long)((win_w + 3) & ~3) * win_h + 16);	/* (rows a word apart: Nug_Row8's words) */
+	prev8 = malloc((long)((win_w + 3) & ~3) * win_h + 16);	/* (what's on the screen: nug_pix8_diff's) */
 	row1_words = (win_w + 15) / 16;
 	row1 = malloc(row1_words * 2 * 2);	/* (two rows: a pixel's 2 x 2) */
 }
@@ -727,7 +739,7 @@ void Window_AllocFramebuffer(struct Bitmap* bmp, int width, int height)
  * the 3D's pixels come in pairs, the same: a color's lookup kept) */
 static void Draw8(Rect2D r, struct Bitmap* bmp)
 {
-	int x, y, k, s = scale, w = r.width * s;
+	int x, y, k, s = scale, w = r.width * s, ws = (w + 3) & ~3;
 	unsigned char* d0 = row8;
 
 	for (y = r.y; y < r.y + r.height; y++) {
@@ -737,16 +749,16 @@ static void Draw8(Rect2D r, struct Bitmap* bmp)
 		unsigned char v = 0;
 
 		if (s == 1 && Nug_Row8(y, r.x, r.width, d0)) {	/* (the 8-bit world's: put together there) */
-			d0 += w;
+			d0 += ws;
 			continue;
 		}
-		if (s == 2 && Nug_Row8(y, r.x, r.width, d0 + w)) {	/* (so, then each pixel twice) */
-			const unsigned char* q = d0 + w;
+		if (s == 2 && Nug_Row8(y, r.x, r.width, d0 + ws)) {	/* (so, then each pixel twice) */
+			const unsigned char* q = d0 + ws;
 
 			for (x = 0; x < r.width; x++)
 				d[0] = d[1] = q[x], d += 2;
-			memcpy(d0 + w, d0, w);
-			d0 += 2 * w;
+			memcpy(d0 + ws, d0, w);
+			d0 += 2 * ws;
 			continue;
 		}
 		for (x = 0; x < r.width; x++) {
@@ -760,10 +772,20 @@ static void Draw8(Rect2D r, struct Bitmap* bmp)
 				d[0] = d[1] = v, d += 2;
 		}
 		for (k = 1; k < s; k++)
-			memcpy(d0 + k * w, d0, w);
-		d0 += s * w;
+			memcpy(d0 + k * ws, d0, w);
+		d0 += s * ws;
 	}
-	nug_pix8(win, r.x * s, r.y * s, w, r.height * s, row8, w);
+	/* (the whole window: only what changed sent -- the sky, the hand, the
+	 * hotbar the same frame to frame, and the card's screen slow) */
+	if (prev8 && r.x == 0 && r.y == 0 && w == win_w && r.height * s == win_h)
+		nug_pix8_diff(win, 0, 0, w, win_h, row8, ws, prev8);
+	else {
+		int wsf = (win_w + 3) & ~3;
+
+		nug_pix8(win, r.x * s, r.y * s, w, r.height * s, row8, ws);
+		for (y = 0; prev8 && y < r.height * s; y++)	/* (what's there now) */
+			memcpy(prev8 + (long)(r.y * s + y) * wsf + r.x * s, row8 + (long)y * ws, w);
+	}
 }
 
 static void Draw1(Rect2D r, struct Bitmap* bmp)

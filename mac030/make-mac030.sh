@@ -35,6 +35,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
   -v "$M/../dillo/build":/dillo:ro \
   -v "$M/../mail/build":/mail:ro \
+  -v "$M/../sysinfo/build":/sysinfo:ro \
   -v "$M/../ftp/build":/ftp:ro \
   -v "$M/../vlua":/vlua:ro \
   -v "$M/../writer/build":/writer:ro \
@@ -206,6 +207,8 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   if [ -x /mail/NugMail ]; then cp /mail/NugMail "$A/NugMail"; else echo "NOT BUILT: NugMail (mail/make-mail.sh)"; fi
   # NugFTP: ftp/make-ftp.sh'"'"'s (FTP, FTPS, SFTP: libssh2 on Dillo'"'"'s mbedTLS)
   if [ -x /ftp/NugFTP ]; then cp /ftp/NugFTP "$A/NugFTP"; else echo "NOT BUILT: NugFTP (ftp/make-ftp.sh)"; fi
+  # System Info: sysinfo/make-sysinfo.sh'"'"'s (nugui)
+  if [ -x "/sysinfo/System Info" ]; then cp "/sysinfo/System Info" "$A/"; else echo "NOT BUILT: System Info (sysinfo/make-sysinfo.sh)"; fi
   # VisualLua: vlua/make-vlua.sh'"'"'s (Lua and nugui); its examples in Nugget HD'"'"'s VisualLua
   if [ -x /vlua/build/VisualLua ]; then cp /vlua/build/VisualLua "$A/VisualLua"; else echo "NOT BUILT: VisualLua (vlua/make-vlua.sh)"; fi
   # (its ROMs: gbemu/, or GBROMS -- the user'"'"'s, in the image, never the
@@ -215,7 +218,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   H=$R/hd && mkdir -p $H/Applications $H/Games/ROMs
   for a in $A/*; do
     n=${a##*/}; [ -L "$a" ] && continue
-    case "$n" in Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble|VisualLua|Packages) d=Applications;; *) d=Games;; esac
+    case "$n" in "System Info"|Calculator|Dillo|FrogSurf|NugMail|NugFTP|NugIRC|NugMUD|Scribble|VisualLua|Packages) d=Applications;; *) d=Games;; esac
     ln -sf "/apps/$n" "$H/$d/$n"
   done
   cp /gbroms/*.gb /gbroms/*.gbc $H/Games/ROMs/ 2>/dev/null || true
