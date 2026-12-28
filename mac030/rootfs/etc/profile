@@ -12,6 +12,14 @@ if [ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.nugdesk-started ]; then
 	[ -r /etc/default/nugdesk ] && . /etc/default/nugdesk
 	if [ "$DESKTOP" = yes ] && [ -x /bin/nugdesk ]; then
 		: > /tmp/.nugdesk-started
-		/bin/nugdesk
+		read up _ < /proc/uptime
+		echo "$up profile: nugdesk" >> /root/boot-times
+		# (an 8-bit screen: the color desktop at once -- not the 1-bit
+		# one read in first to exec it, a second off the IIfx's start)
+		if [ -x /bin/nugdesk8 ] && [ "$(cat /sys/class/graphics/fb0/bits_per_pixel 2>/dev/null)" = 8 ]; then
+			/bin/nugdesk8
+		else
+			/bin/nugdesk
+		fi
 	fi
 fi

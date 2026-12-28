@@ -6,19 +6,22 @@
  *  - every interface the kernel has (/sys/class/net: the BlueSCSI's
  *    DaynaPORT, a Comm Slot or built-in SONIC, a NuBus 8390 card), and the
  *    serial port (SLIP), each by what it is (its driver), its status;
- *  - its status in words under the list, a dot by it (green connected,
- *    yellow on the way, red no cable, gray off);
- *  - three tabs, as Mac OS X's Network: TCP/IP (Using DHCP, or Manually:
+ *  - its status in words, a dot by it (green connected, yellow on the
+ *    way, red no cable, gray off);
+ *  - three tabs (the Details sheet's), as Mac OS X's Network: TCP/IP (Using DHCP, or Manually:
  *    an address, subnet mask, router; the serial port's speed), DNS (two
  *    name servers and a search domain -- DHCP's own if left empty, else
  *    these over them; those in use shown), Hardware (its hardware address,
  *    name and driver, cable, MTU, what's been sent and received, live);
- *  - Turn On, Turn Off -- one button, as it is -- that one alone (more
- *    than one may be on: the last turned on with a router has the default
- *    route); Renew Lease (DHCP's: asked again, for the same address);
- *    Apply: the settings in use now, if it's on, and kept. All of it kept
- *    in Nugget HD's NugPrefs:Network, which are on too -- those turned on
- *    again at the start.
+ *  - the page as System Settings' Network: each connection a row, its
+ *    dot, its name and status, a switch to turn it on and off (more than
+ *    one may be on: the last turned on with a router has the default
+ *    route); under them the chosen one's address, router and name servers
+ *    as they are; Renew Lease (DHCP's: asked again, for the same address)
+ *    and Details..., a sheet of the tabs below with Cancel and OK -- OK
+ *    the settings in use now, if it's on, and kept; Cancel them as they
+ *    were. All of it kept in Nugget HD's NugPrefs:Network, which are on
+ *    too -- those turned on again at the start.
  *
  * The settings are kept by the kind of interface (dev.sonic.*, dev.dayna.*,
  * dev.8390.*, dev.slip.*), not its name: eth0 and eth1 change places as
@@ -33,11 +36,16 @@
 #define NBTN_W	90
 #define NBTN_H	20
 #define NBTN_Y	(NW_H - 30)
-#define NL_Y	28		/* the interfaces' list */
-#define NL_ROW	17
+#define NL_Y	12		/* the connections' list: a row each, its switch */
+#define NL_ROW	32
 #define NL_ROWS	4
-#define NST_Y	(NL_Y + NL_ROWS * NL_ROW + 8)	/* the chosen one's status */
-#define NTAB_Y	(NST_Y + 20)	/* the tabs */
+#define NSW_W	36		/* a row's switch (On/Off) */
+#define NSW_H	18
+#define NSW_X	(NW_W - 22 - NSW_W)
+#define NSUM_Y	(NL_Y + NL_ROWS * NL_ROW + 12)	/* the chosen one's summary */
+#define NSUM_ROW	18
+#define NSUM_N	5
+#define NTAB_Y	34		/* (the Details sheet's tabs, under its title) */
 #define NTAB_W	96
 #define NTAB_H	18
 #define NPAN_Y	(NTAB_Y + NTAB_H)	/* the tab's panel */
@@ -69,6 +77,8 @@ struct ndev {
 static struct {
 	struct ndev d[NDEV];
 	int n, sel, focus, held, busy, tried, tab, renewing;
+	int sheet;			/* (the Details sheet shown) */
+	struct ndev was;		/* (the chosen one as the sheet opened: Cancel's) */
 	char msg[96];
 	int queue[NDEV], nq;		/* (to turn on, one after another: the start's) */
 } NW = { .focus = F_ADDR, .held = -1 };
@@ -343,7 +353,7 @@ static int nw_status_long(const struct ndev *d, char *out, int n)
 	out[0] = 0;
 	switch (st) {
 	case NS_GONE:
-		cat(out, n, "Not available: it isn't connected to this Mac.", (char *)0);
+		cat(out, n, "Not found on this Mac.", (char *)0);
 		break;
 	case NS_OFF:
 		cat(out, n, "Off.", (char *)0);
@@ -359,8 +369,11 @@ static int nw_status_long(const struct ndev *d, char *out, int n)
 		cat(out, n, "On, with no address.", (char *)0);
 		break;
 	default:
-		cat(out, n, "Connected as ", a, nw_slip(d) ? "." : d->method == M_DHCP ? ", using DHCP." :
-		    ", set manually.", (char *)0);
+		/* (the address on its own line: this short, for Chicago's
+		 * width on a real Mac -- "Connected as 192.168.1.123, using
+		 * DHCP." ran off the panel) */
+		cat(out, n, nw_slip(d) ? "Connected." : d->method == M_DHCP ? "Connected, using DHCP." :
+		    "Connected, set manually.", (char *)0);
 	}
 	return st;
 }
@@ -836,7 +849,7 @@ static int nw_editable(int i)
 {
 	struct ndev *d = nw_cur();
 
-	if (!d || F_TAB(i) != NW.tab)
+	if (!d || !NW.sheet || F_TAB(i) != NW.tab)
 		return 0;
 	if (i >= F_DNS)
 		return 1;
@@ -855,36 +868,72 @@ static struct nf *nw_nf(void)
 	return &nwf;
 }
 
-/* the buttons: each one's label now, and whether it may be pressed */
+/* the buttons: each one's label now (NULL: not there), and whether it may
+ * be pressed -- the page's Renew Lease and Details..., the sheet's Cancel
+ * and OK */
 static const char *nw_blabel(int b)
 {
-	struct ndev *d = nw_cur();
+	if (NW.sheet)
+		return b == NB_TOGGLE ? "Cancel" : b == NB_APPLY ? "OK" : NULL;
+	return b == NB_RENEW ? "Renew Lease" : b == NB_APPLY ? "Details..." : NULL;
+}
 
-	if (b == NB_RENEW)
-		return "Renew Lease";
-	if (b == NB_APPLY)
-		return "Apply";
-	return d && (d == nw_doing || (d->present && if_up(d->ifn, NULL, NULL))) ? "Turn Off" : "Turn On";
+/* (on: on, or on the way) */
+static int nw_is_on(const struct ndev *d)
+{
+	return d == nw_doing || (d->present && if_up(d->ifn, NULL, NULL));
 }
 
 static int nw_benabled(int b)
 {
 	struct ndev *d = nw_cur();
 
-	if (!d || NW.busy)
+	if (!d || !nw_blabel(b))
 		return 0;
 	if (b == NB_RENEW)
-		return !nw_slip(d) && d->method == M_DHCP && d->present && if_up(d->ifn, NULL, NULL);
-	if (b == NB_TOGGLE)
-		return d->present;
+		return !NW.busy && !nw_slip(d) && d->method == M_DHCP && d->present && if_up(d->ifn, NULL, NULL);
+	if (b == NB_APPLY && NW.sheet)
+		return !NW.busy;
 	return 1;
+}
+
+/* (the page's summary of the chosen one, k of NSUM_N: as it is now) */
+static void nw_sum_line(const struct ndev *d, int k, const char **lab, char *v, int n)
+{
+	static const char *const L[NSUM_N] = { "Status:", "IP address:", "Subnet mask:", "Router:",
+					       "Name servers:" };
+	char a[16] = "", m[16] = "", r[16] = "";
+	int up = d->present && if_up(d->ifn, a, m) && a[0];
+
+	*lab = k == 3 && nw_slip(d) ? "Other end:" : L[k];
+	v[0] = 0;
+	if (k == 0) {
+		nw_status_long(d, v, n);
+		return;
+	}
+	if (!up) {
+		cat(v, n, "-", (char *)0);
+		return;
+	}
+	if (k == 1)
+		cat(v, n, a, (char *)0);
+	else if (k == 2)
+		cat(v, n, m, (char *)0);
+	else if (k == 3) {
+		router_of(d->ifn, r);
+		cat(v, n, r[0] ? r : nw_slip(d) ? d->fld[F_ROUTER] : "(none)", (char *)0);
+	} else {
+		name_servers(v, n, NULL, 0);
+		if (!v[0])
+			cat(v, n, "(none)", (char *)0);
+	}
 }
 
 /* (the Hardware tab's lines, k of NHW: its label, its value now) */
 #define NHW	5
 static void nw_hw_line(const struct ndev *d, int k, const char **lab, char *v, int n)
 {
-	static const char *const L[NHW] = { "Hardware address:", "Interface:", "Link:", "Sent:", "Received:" };
+	static const char *const L[NHW] = { "MAC address:", "Interface:", "Link:", "Sent:", "Received:" };
 	char p[80], t[24];
 
 	*lab = L[k];
@@ -943,8 +992,8 @@ static void nw_hw_line(const struct ndev *d, int k, const char **lab, char *v, i
 
 /* what was last shown: only what's changed since drawn again */
 static struct {
-	int valid, sel, method, speed, focus, held, n, tab, st;
-	char fld[NF][40], msg[96], status[NDEV][32], lst[80], dns[100], hw[NHW][48];
+	int valid, sel, method, speed, focus, held, n, tab, sheet, busy;
+	char fld[NF][40], msg[96], status[NDEV][32], dns[100], hw[NHW][48], sum[NSUM_N][100];
 	char blab[NNB][16];
 	int ben[NNB];
 } nw_was;
@@ -961,17 +1010,23 @@ static void nw_mark(void)
 	nw_was.sel = NW.sel;
 	nw_was.n = NW.n;
 	nw_was.tab = NW.tab;
+	nw_was.sheet = NW.sheet;
+	nw_was.busy = NW.busy;
 	nw_was.method = d ? d->method : 0;
 	nw_was.speed = d ? d->speed : 0;
 	nw_was.focus = NW.focus;
 	nw_was.held = NW.held;
 	if (d) {
 		memcpy(nw_was.fld, d->fld, sizeof(nw_was.fld));
-		nw_was.st = nw_status_long(d, nw_was.lst, sizeof(nw_was.lst));
 		for (i = 0; i < NHW; i++) {
 			const char *l;
 
 			nw_hw_line(d, i, &l, nw_was.hw[i], sizeof(nw_was.hw[i]));
+		}
+		for (i = 0; i < NSUM_N; i++) {
+			const char *l;
+
+			nw_sum_line(d, i, &l, nw_was.sum[i], sizeof(nw_was.sum[i]));
 		}
 	}
 	name_servers(nw_was.dns, sizeof(nw_was.dns), NULL, 0);
@@ -979,7 +1034,11 @@ static void nw_mark(void)
 	for (i = 0; i < NW.n; i++)
 		nw_status(&NW.d[i], nw_was.status[i], sizeof(nw_was.status[i]));
 	for (i = 0; i < NNB; i++) {
-		strncpy(nw_was.blab[i], nw_blabel(i), sizeof(nw_was.blab[i]) - 1);
+		const char *l = nw_blabel(i);
+
+		nw_was.blab[i][0] = 0;
+		if (l)
+			strncpy(nw_was.blab[i], l, sizeof(nw_was.blab[i]) - 1);
 		nw_was.ben[i] = nw_benabled(i);
 	}
 }
@@ -999,19 +1058,25 @@ static void nw_show(void)
 	if (!w)
 		return;
 	if (!nw_was.valid || !d || nw_was.sel != NW.sel || nw_was.n != NW.n || nw_was.tab != NW.tab ||
-	    nw_was.method != d->method || nw_was.speed != d->speed) {
+	    nw_was.sheet != NW.sheet || nw_was.method != d->method || nw_was.speed != d->speed) {
 		win_redraw(w);
 		nw_mark();
 		return;
 	}
-	for (i = 0; i < NW.n; i++) {
-		nw_status(&NW.d[i], st, sizeof(st));
-		if (strcmp(st, nw_was.status[i]))
-			nw_part(w, 12, NL_Y + i * NL_ROW, NW_W - 12, NL_Y + (i + 1) * NL_ROW);
-	}
-	if (nw_status_long(d, st, sizeof(st)) != nw_was.st || strcmp(st, nw_was.lst))
-		nw_part(w, 10, NST_Y - 2, NW_W - 10, NST_Y + 16);
-	if (NW.tab == NT_HW)
+	if (!NW.sheet) {
+		for (i = 0; i < NW.n && i < NL_ROWS; i++) {	/* (a row: its dot, status and switch) */
+			nw_status(&NW.d[i], st, sizeof(st));
+			if (strcmp(st, nw_was.status[i]) || nw_was.busy != NW.busy)
+				nw_part(w, 11, NL_Y + i * NL_ROW, NW_W - 11, NL_Y + (i + 1) * NL_ROW);
+		}
+		for (i = 0; i < NSUM_N; i++) {
+			const char *l;
+
+			nw_sum_line(d, i, &l, st, sizeof(nw_was.sum[i]));
+			if (strcmp(st, nw_was.sum[i]))
+				nw_part(w, 12, NSUM_Y + i * NSUM_ROW - 2, NW_W - 12, NSUM_Y + (i + 1) * NSUM_ROW - 2);
+		}
+	} else if (NW.tab == NT_HW)
 		for (i = 0; i < NHW; i++) {
 			const char *l;
 
@@ -1024,7 +1089,7 @@ static void nw_show(void)
 
 		for (i = 0; i < NF; i++)
 			if (F_TAB(i) == NW.tab &&
-			    (strcmp(nw_was.fld[i], d->fld[i]) || (!nw_editable(i) && up != (nw_was.st >= NS_CABLE)) ||
+			    (strcmp(nw_was.fld[i], d->fld[i]) || (!nw_editable(i) && up != (strcmp(nw_was.sum[1], "-") != 0)) ||
 			     (nw_was.focus != NW.focus && (i == nw_was.focus || i == NW.focus))))
 				nw_field_part(w, i);
 		if (NW.tab == NT_DNS) {
@@ -1035,10 +1100,13 @@ static void nw_show(void)
 	}
 	if (strcmp(nw_was.msg, NW.msg))
 		nw_part(w, 12, NMSG_Y, NW_W - 12, NBTN_Y - 4);
-	for (i = 0; i < NNB; i++)
+	for (i = 0; i < NNB; i++) {
+		const char *l = nw_blabel(i);
+
 		if ((nw_was.held != NW.held && (i == nw_was.held || i == NW.held)) ||
-		    strcmp(nw_was.blab[i], nw_blabel(i)) || nw_was.ben[i] != nw_benabled(i))
+		    strcmp(nw_was.blab[i], l ? l : "") || nw_was.ben[i] != nw_benabled(i))
 			nw_btn_part(w, i);
+	}
 	nw_mark();
 }
 
@@ -1081,6 +1149,76 @@ static void nw_status_dot(int x, int y, int st)
 static const int nw_spx[3] = { NFX, NFX + 70, NFX + 140 };
 static const int nw_sp[3] = { 9600, 19200, 38400 };
 
+/* a row's switch: on, the knob at the right, the bar filled (blue, in
+ * color); off, at the left, the bar light. Rounded, as System Settings' */
+static void nw_switch(int x, int y, int on, int en, int hl)
+{
+	static const u8 bar[NSW_H] = { 6, 4, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 4, 6 };
+	static const u8 knob[14] = { 4, 2, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 2, 4 };
+	int r, kx = on ? x + NSW_W - 16 : x + 2;
+
+	for (r = 0; r < NSW_H; r++) {
+#ifdef COLOR8
+		fill_c(x + bar[r], y + r, x + NSW_W - bar[r], y + r + 1,
+		       !en ? C_LITE : !on ? C_SHAD : hl ? 20 + 6 * 1 + 3 : 20 + 6 * 2 + 5);
+		/* (the cube's 0, 0x66, 0xFF; on the row's blue, 0, 0x33, 0x99) */
+#else
+		fill(x + bar[r], y + r, x + NSW_W - bar[r], y + r + 1, on && !hl ? BLACK : WHITE);	/* (on the black row: white, its knob black) */
+		if (!on) {
+			fill(x + bar[r], y + r, x + bar[r] + 1, y + r + 1, BLACK);
+			fill(x + NSW_W - bar[r] - 1, y + r, x + NSW_W - bar[r], y + r + 1, BLACK);
+			if (r == 0 || r == NSW_H - 1)
+				fill(x + bar[r], y + r, x + NSW_W - bar[r], y + r + 1, BLACK);
+		}
+#endif
+	}
+	for (r = 0; r < 14; r++) {
+#ifdef COLOR8
+		fill(kx + knob[r], y + 2 + r, kx + 14 - knob[r], y + 3 + r, WHITE);
+#else
+		fill(kx + knob[r], y + 2 + r, kx + 14 - knob[r], y + 3 + r, on && hl ? BLACK : WHITE);
+		if (!on) {
+			fill(kx + knob[r], y + 2 + r, kx + knob[r] + 1, y + 3 + r, BLACK);
+			fill(kx + 13 - knob[r], y + 2 + r, kx + 14 - knob[r], y + 3 + r, BLACK);
+			if (r == 0 || r == 13)
+				fill(kx + knob[r], y + 2 + r, kx + 14 - knob[r], y + 3 + r, BLACK);
+		}
+#endif
+	}
+}
+
+static void nw_draw_list(int x0, int y0)
+{
+	char st[100];
+	int i;
+
+	rect(x0 + 10, y0 + NL_Y - 2, NW_W - 20, NL_ROWS * NL_ROW + 4, BLACK);
+	for (i = 0; i < NW.n && i < NL_ROWS; i++) {
+		struct ndev *e = &NW.d[i];
+		int y = y0 + NL_Y + i * NL_ROW, sel = i == NW.sel;
+
+		if (sel)
+#ifdef COLOR8
+			fill_c(x0 + 11, y, x0 + NW_W - 11, y + NL_ROW, 20 + 6 * 2 + 5);
+#else
+			fill(x0 + 11, y, x0 + NW_W - 11, y + NL_ROW, BLACK);
+#endif
+		nw_status_dot(x0 + 18, y + 3, nw_status_long(e, st, sizeof(st)));
+		text(x0 + 36, y + 3, e->label, sel ? WHITE : BLACK);
+		nw_status(e, st, sizeof(st));
+#ifdef COLOR8
+		if (!sel)
+			text_ink(x0 + 36, y + 17, st, C_SHAD);
+		else
+#endif
+		text(x0 + 36, y + 17, st, sel ? WHITE : BLACK);
+		if (e->present)
+			nw_switch(x0 + NSW_X, y + (NL_ROW - NSW_H) / 2, nw_is_on(e), !NW.busy, i == NW.sel);
+	}
+	if (!NW.n)
+		text(x0 + 20, y0 + NL_Y + 8, "No network hardware was found.", BLACK);
+}
+
 static void nw_draw(struct win *w, struct rect r)
 {
 	static const char *const lab[NF] = { "IPv4 address:", "Subnet mask:", "Router:", "Name server:",
@@ -1090,24 +1228,28 @@ static void nw_draw(struct win *w, struct rect r)
 	char st[100];
 
 	fill(r.x0, r.y0, r.x1, r.y1, WHITE);
-	text(x0 + 12, y0 + 10, "Connect via:", BLACK);
-	rect(x0 + 10, y0 + NL_Y - 2, NW_W - 20, NL_ROWS * NL_ROW + 4, BLACK);
-	for (i = 0; i < NW.n && i < NL_ROWS; i++) {
-		int y = y0 + NL_Y + i * NL_ROW, on = i == NW.sel;
+	if (!NW.sheet) {		/* the page: the list, the chosen one's summary */
+		nw_draw_list(x0, y0);
+		if (d)
+			for (i = 0; i < NSUM_N; i++) {
+				const char *l;
+				int y = y0 + NSUM_Y + i * NSUM_ROW;
 
-		nw_status(&NW.d[i], st, sizeof(st));
-		if (on)
-			fill(x0 + 11, y, x0 + NW_W - 11, y + NL_ROW, BLACK);
-		text(x0 + 16, y + 3, NW.d[i].label, on ? WHITE : BLACK);
-		text(x0 + NW_W - 16 - str_w(st), y + 3, st, on ? WHITE : BLACK);
+				nw_sum_line(d, i, &l, st, sizeof(st));
+				text(x0 + 20, y, l, BLACK);
+				if (i == 0) {
+					nw_status_dot(x0 + NFX, y - 1, nw_status_long(d, st, sizeof(st)));
+					text(x0 + NFX + 18, y, st, BLACK);
+				} else
+					text(x0 + NFX, y, st, BLACK);
+			}
+		goto buttons;
 	}
 	if (!d)
 		return;
-	/* its status, a dot by it */
-	nw_status_dot(x0 + 12, y0 + NST_Y + 1, nw_status_long(d, st, sizeof(st)));
-	text(x0 + 30, y0 + NST_Y + 1, st, BLACK);
-
-	/* the tabs, the one shown joined to its panel */
+	/* the Details sheet: its name, then the tabs, the one shown joined to its panel */
+	nw_status_dot(x0 + 12, y0 + 9, nw_status_long(d, st, sizeof(st)));
+	text(x0 + 30, y0 + 10, d->label, BLACK);
 	rect(x0 + 10, y0 + NPAN_Y, NW_W - 20, NPAN_H, BLACK);
 	for (i = 0; i < NNT; i++) {
 		int tx = x0 + 16 + i * (NTAB_W + 4), ty = y0 + NTAB_Y + (i == NW.tab ? 0 : 2);
@@ -1172,10 +1314,12 @@ static void nw_draw(struct win *w, struct rect r)
 			text(x0 + 20, y0 + NHROW(i), l, BLACK);
 			text(x0 + NFX, y0 + NHROW(i), st, BLACK);
 		}
+buttons:
 	text(x0 + 12, y0 + NMSG_Y, NW.msg, BLACK);
 	for (i = 0; i < NNB; i++)	/* (the desktop's buttons: Platinum's on a color screen) */
-		rbutton(x0 + nw_bx[i], y0 + NBTN_Y, NBTN_W, NBTN_H, nw_blabel(i), i == NB_APPLY,
-			i == NW.held && nw_benabled(i), nw_benabled(i));
+		if (nw_blabel(i))
+			rbutton(x0 + nw_bx[i], y0 + NBTN_Y, NBTN_W, NBTN_H, nw_blabel(i), i == NB_APPLY,
+				i == NW.held && nw_benabled(i), nw_benabled(i));
 }
 
 static int nw_in(int x, int y, int bx, int by, int bw, int bh)
@@ -1213,27 +1357,48 @@ static void nw_renew(struct ndev *d)
 	}
 }
 
+/* (one turned on or off: its row's switch) */
+static void nw_toggle(struct ndev *d)
+{
+	if (!d->present || NW.busy)
+		return;
+	if (if_up(d->ifn, NULL, NULL)) {
+		nw_off(d);
+		d->want = 0;
+		strcpy(NW.msg, "Turned off.");
+	} else if (nw_dns_ok(d) && nw_on(d) == 0)
+		d->want = 1;
+	nw_save(1);	/* (kept: on or off at the start as now) */
+}
+
+static void nw_focus_first(void);
+
 static void nw_act(int b)
 {
 	struct ndev *d = nw_cur();
 
 	if (!d || !nw_benabled(b))
 		return;
-	if (b == NB_RENEW)
-		nw_renew(d);
-	else if (b == NB_TOGGLE) {
-		if (d->present && if_up(d->ifn, NULL, NULL)) {
-			nw_off(d);
-			d->want = 0;
-			strcpy(NW.msg, "Turned off.");
-		} else if (nw_dns_ok(d) && nw_on(d) == 0)
-			d->want = 1;
-		nw_save(1);	/* (kept: on or off at the start as now) */
-	} else {		/* Apply: in use now, if it's on, and kept */
+	if (!NW.sheet) {
+		if (b == NB_RENEW)
+			nw_renew(d);
+		else if (b == NB_APPLY) {	/* Details...: the sheet, its settings as now */
+			NW.was = *d;
+			NW.sheet = 1;
+			NW.tab = NT_TCP;
+			NW.msg[0] = 0;
+			nw_focus_first();
+		}
+	} else if (b == NB_TOGGLE) {		/* Cancel: as they were */
+		*d = NW.was;
+		NW.sheet = 0;
+		NW.msg[0] = 0;
+	} else {			/* OK: in use now, if it's on, and kept */
 		if (!nw_dns_ok(d)) {
 			nw_show();
 			return;
 		}
+		NW.sheet = 0;
 		if (d->present && if_up(d->ifn, NULL, NULL)) {
 			if (d->method == M_DHCP && !nw_slip(d)) {
 				write_dns(d, NULL);	/* (DHCP's address as it is: the DNS over it) */
@@ -1277,17 +1442,30 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 	int i, was = NW.focus;
 
 	(void)dbl;
-	if (!d)
-		return;
-	if (nw_in(x, y, 10, NL_Y, NW_W - 20, NL_ROWS * NL_ROW)) {
-		i = (y - NL_Y) / NL_ROW;
-		if (i < NW.n && i != NW.sel) {
-			NW.sel = i;
-			nw_focus_first();
-			nw_show();	/* (another's settings: all of it) */
+	for (i = 0; i < NNB; i++)
+		if (nw_benabled(i) && nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
+			NW.held = i;
+			nw_btn_part(w, i);
+			return;
+		}
+	if (!NW.sheet) {		/* the page: a row chosen, or its switch */
+		if (nw_in(x, y, 10, NL_Y, NW_W - 20, NL_ROWS * NL_ROW)) {
+			i = (y - NL_Y) / NL_ROW;
+			if (i >= NW.n)
+				return;
+			if (i != NW.sel) {
+				NW.sel = i;
+				nw_focus_first();
+			}
+			if (nw_in(x, y, NSW_X - 4, NL_Y + i * NL_ROW, NSW_W + 8, NL_ROW))
+				nw_toggle(&NW.d[i]);
+			nw_show();
+			tray_check();
 		}
 		return;
 	}
+	if (!d)
+		return;
 	for (i = 0; i < NNT; i++)
 		if (nw_in(x, y, 16 + i * (NTAB_W + 4), NTAB_Y, NTAB_W, NTAB_H)) {
 			if (i != NW.tab) {
@@ -1324,11 +1502,6 @@ static void nw_click(struct win *w, int x, int y, int dbl)
 		}
 	if (NW.focus != was)
 		nw_field_part(w, was);
-	for (i = 0; i < NNB; i++)
-		if (nw_benabled(i) && nw_in(x, y, nw_bx[i], NBTN_Y, NBTN_W, NBTN_H)) {
-			NW.held = i;
-			nw_btn_part(w, i);
-		}
 }
 
 static void nw_tick(struct win *w)
@@ -1380,8 +1553,14 @@ static void nw_key(struct win *w, const char *k, int n)
 		win_close(w);
 		return;
 	}
-	if (ch == '\r' || ch == '\n') {
-		nw_act(NB_APPLY);
+	if (ch == '\r' || ch == '\n') {	/* (the sheet's OK) */
+		if (NW.sheet)
+			nw_act(NB_APPLY);
+		return;
+	}
+	if (ch == 033 && n == 1) {		/* (Escape: the sheet's Cancel) */
+		if (NW.sheet)
+			nw_act(NB_TOGGLE);
 		return;
 	}
 	if (!nw_cur() || !nw_editable(NW.focus))
@@ -1452,21 +1631,11 @@ static void tray_check(void)
 #endif
 }
 
-static void network(void)
+/* (the page, in Settings, or a window of its own: what's there, as it is) */
+static void nw_init(struct win *w)
 {
-	struct win *w;
 	int i;
 
-	if (nw_win) {
-		if (nw_win->tile)
-			restore_tile(nw_win);
-		else
-			win_raise(nw_win);
-		return;
-	}
-	w = new_win(NW_W, NW_H, "Network", &nw_ops);
-	if (!w)
-		return;
 	nw_win = w;
 	NW.held = -1;
 	nw_scan();
@@ -1479,9 +1648,31 @@ static void network(void)
 		}
 	nw_focus_first();
 	NW.msg[0] = 0;
+	NW.sheet = 0;
 	nw_was.valid = 0;
-	center_new(w);
-	win_add(w);
 	nw_load(0, 1);		/* (its saved settings, for those not on) */
 	nw_mark();
+}
+
+static void network(void)
+{
+	struct win *w;
+
+#ifdef SETWIN
+	if (sw_route(PG_NET, 0))
+		return;
+#endif
+	if (nw_win) {
+		if (nw_win->tile)
+			restore_tile(nw_win);
+		else
+			win_raise(nw_win);
+		return;
+	}
+	w = new_win(NW_W, NW_H, "Network", &nw_ops);
+	if (!w)
+		return;
+	center_new(w);
+	win_add(w);
+	nw_init(w);
 }

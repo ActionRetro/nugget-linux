@@ -529,14 +529,18 @@ static short rom_pb(u16 trap, void *pb, u32 sel)
 {
 	register void *a0 __asm__("a0") = pb;
 	register u32 d0 __asm__("d0") = sel;
+	short r;
 
 	ints_on();
+	/* (D0 copied out in the asm itself: kept only in its register
+	 * variable, GCC handed back its copy of sel -- every call's answer
+	 * its own selector) */
 	if (trap == 0xA06E)
-		__asm__ volatile(".short 0xA06E" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+		__asm__ volatile(".short 0xA06E\n\tmove.w %%d0,%0" : "=&g"(r), "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
 	else
-		__asm__ volatile(".short 0xA004" : "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
+		__asm__ volatile(".short 0xA004\n\tmove.w %%d0,%0" : "=&g"(r), "+d"(d0), "+a"(a0) : : "d1", "d2", "a1", "cc", "memory");
 	ints_off();
-	return (short)d0;
+	return r;
 }
 
 /*
@@ -602,8 +606,22 @@ static void screen_mode(int depth)
 	sp[50] = LM8(dce + 41);				/* spID: dCtlSlotId */
 	sp[51] = LM8(dce + 50);				/* spExtDev: dCtlExtDev */
 	depth_err = 3;
-	if (rom_pb(0xA06E, sp, 0x16))			/* sRsrcInfo: its spsPointer */
-		return;
+	if (rom_pb(0xA06E, sp, 0x16)) {	/* sRsrcInfo: its spsPointer */
+		/* (else the slot's first video sResource: sNextTypeSRsrc, by
+		 * category catDisplay 3, type typVideo 1 -- MAME's LC 575 had
+		 * no sResource at its driver's dCtlSlotId) */
+		u8 slot = sp[49];
+
+		for (i = 0; i < 56; i++)
+			sp[i] = 0;
+		sp[49] = slot;
+		*(u16 *)(sp + 40) = 3;			/* spCategory */
+		*(u16 *)(sp + 42) = 1;			/* spCType */
+		sp[48] = 3;				/* spTBMask: those two */
+		depth_err = 9;
+		if (rom_pb(0xA06E, sp, 0x15) || sp[49] != slot)	/* sNextTypeSRsrc */
+			return;
+	}
 	sp[50] = 0x80 + log2d;				/* (the mode's sResource) */
 	depth_err = 4;
 	if (rom_pb(0xA06E, sp, 6))			/* sFindStruct */
@@ -659,6 +677,101 @@ static void screen_mode(int depth)
  * by the ROM's driver (cscSetEntries: DAFB's palette its own way), the
  * loading screen's bytes inverted to look the same in them.
  */
+/*
+ * The Display settings (Settings' Display page): 512 bytes at the end of
+ * stage 2's 64 KB, read in with it -- "NugPrefs", a version, then flags:
+ * DP_GAMMA the card's own gamma correction kept (the default: off, a
+ * straight table -- the darks as dark as on the built-in screens), DP_MONO
+ * black and white (bit 0, once "gamma off", no longer used). NugDesk writes them (nugget.prefs=: where, on the boot
+ * volume); they're taken at the next start. None there, or zeros: the
+ * defaults. What was done is passed on too (nugget.disp=), and that the
+ * screen can show 256 colors (nugget.color=1).
+ */
+#define PREFS_OFF	0xFE00
+#define DP_MONO		2
+#define DP_GAMMA	4
+#define DP_ASKED	0x10		/* (nugget.disp='s: black and white asked for) */
+static u8 disp_did;			/* (DP_ flags: as done) */
+static u8 disp_lin;			/* (the straight table set) */
+static short mono_err;			/* (its depth_err: nugget.setdepth='s high byte) */
+static u8 disp_color;			/* (the screen's 256 colors to be had) */
+
+static short disp_wanted = -1;	/* (read once, first: the block's 64 KB isn't kept --
+				 * gone by screen_pal8's time) */
+
+static u8 disp_want(void)
+{
+	const u8 *p = s2_hdr + PREFS_OFF;
+	const char *m = "NugPrefs";
+	int i;
+
+	if (disp_wanted >= 0)
+		return disp_wanted;
+	disp_wanted = 0;
+	for (i = 0; i < 8; i++)
+		if (p[i] != (u8)m[i])
+			return 0;
+	return disp_wanted = p[8] == 1 ? p[9] : 0;
+}
+
+/* (" nugget.prefs=... nugget.disp=.. nugget.color=1", at line[n]: its new n) */
+static u32 disp_args(char *line, u32 n, u32 max)
+{
+	const char *t;
+	u32 v;
+	int k, sh, part;
+
+	for (part = 0; part < 3; part++) {
+		if (part == 2 && !disp_color)
+			break;
+		t = part == 0 ? " nugget.prefs=" : part == 1 ? " nugget.disp=" : " nugget.color=1";
+		for (k = 0; t[k] && n < max - 1; k++)
+			line[n++] = t[k];
+		if (part == 2)
+			break;
+		v = part == 0 ? hdr32(S2_OFF) + PREFS_OFF :
+		    disp_did | ((disp_want() & DP_GAMMA) || (scr_depth == 8 && !disp_lin) ? DP_GAMMA : 0);
+		for (sh = part == 0 ? 28 : 4; sh >= 0 && n < max - 1; sh -= 4)
+			line[n++] = "0123456789abcdef"[(v >> sh) & 15];
+	}
+	line[n] = 0;
+	return n;
+}
+
+/* Display's "Correct colors for the monitor" off (the default): the card's gamma a
+ * straight table (cscSetGamma, before cscSetEntries: the colors go through
+ * it as they're set). Once, after screen_mode -- before the command line's
+ * nugget.disp= is written. */
+static void screen_gamma(void)
+{
+	static u8 done;
+	u8 cp[50] __attribute__((aligned(2)));
+	volatile u8 *z = cp;
+	int i;
+
+	if (done || scr_depth != 8 || !scr_ref)
+		return;
+	done = 1;
+	for (i = 0; i < 50; i++)
+		z[i] = 0;
+	*(u16 *)(cp + 24) = scr_ref;			/* ioCRefNum */
+	if (!(disp_want() & DP_GAMMA)) {		/* (the card's gamma off: */
+		static u16 gtab[6 + 128] __attribute__((aligned(2)));
+		static u32 gt;				/*  cscSetGamma, a straight */
+		volatile u8 *gd = (u8 *)(gtab + 6);	/*  GammaTbl -- not NIL, */
+							/*  which older drivers refuse) */
+		gtab[0] = 0, gtab[1] = 0, gtab[2] = 0;	/* gVersion, gType, gFormulaSize */
+		gtab[3] = 1, gtab[4] = 256, gtab[5] = 8;	/* gChanCnt, gDataCnt, gDataWidth */
+		for (i = 0; i < 256; i++)
+			gd[i] = i;
+		gt = (u32)gtab;
+		*(u16 *)(cp + 26) = 4;
+		*(u32 *)(cp + 28) = (u32)&gt;
+		if (!rom_pb(0xA004, cp, 0))
+			disp_lin = 1;
+	}
+}
+
 static void screen_pal8(void)
 {
 	static u16 ct[256][4] __attribute__((aligned(2)));
@@ -680,6 +793,7 @@ static void screen_pal8(void)
 	for (i = 0; i < 50; i++)
 		z[i] = 0;
 	*(u16 *)(cp + 24) = scr_ref;			/* ioCRefNum */
+	screen_gamma();
 	*(u16 *)(cp + 26) = 3;				/* cscSetEntries */
 	*(u32 *)(cp + 28) = (u32)&se;
 	rom_pb(0xA004, cp, 0);
@@ -824,6 +938,119 @@ static void ppc_card(void)
 	halt("the back door stayed shut.");
 }
 
+/*
+ * A long read that may find nothing there (an empty NuBus slot): the bus
+ * error's vector ours meanwhile, and its frame thrown away -- the stack
+ * as it was, on at 1: (Linux's hwreg_present's way). 0: a bus error.
+ */
+static int probe_l(u32 a, u32 *v)
+{
+	u32 vbr, *vec, old, ok, got = 0;
+
+	__asm__ volatile("movec %%vbr,%0" : "=r"(vbr));
+	vec = (u32 *)(vbr + 8);
+	old = *vec;
+	__asm__ volatile("lea 1f,%%a0\n\t"
+			 "move.l %%a0,(%3)\n\t"
+			 "move.l %%sp,%%a1\n\t"
+			 "moveq #0,%0\n\t"
+			 "nop\n\t"
+			 "move.l (%2),%1\n\t"
+			 "nop\n\t"
+			 "moveq #1,%0\n"
+			 "1:\tmove.l %%a1,%%sp"
+			 : "=&d"(ok), "+d"(got) : "a"(a), "a"(vec) : "a0", "a1", "memory", "cc");
+	*vec = old;
+	*v = got;
+	return ok;
+}
+
+/*
+ * The SCC IOP's bypass (the IIfx, the Quadra 900 and 950): their SCC is the
+ * IOP's, a 6502's, till it sets bypass ($F030's bit 0, its own register);
+ * with the ROM's firmware in there, the SCC reads as 0 at SCCRd -- Linux's
+ * serial console (console=ttyS0, before the screen's) waited its 5 ms for
+ * each character, never ready: minutes at "STARTING LINUX". So the IOP
+ * held in reset, our six bytes loaded in its RAM (sei; bypass on; loop),
+ * their reset, IRQ and NMI vectors at $7FFA-F (its $FFFA-F too: the top
+ * 2 KB mirrored), and let go. Linux leaves the SCC IOP alone (iop.c).
+ * Returns the IOP's status register after: bit 0, in bypass.
+ */
+static u8 iop_scc_bypass(u32 base)
+{
+	volatile u8 *iop = (volatile u8 *)base;
+	const char *code = "\x78\xA9\x01\x8D\x30\xF0\x4C\x06\x7F";	/* $7F00: sei; lda #1; sta $F030; jmp * */
+	int i;
+
+	iop[4] = 0x32;			/* (status: autoincrement, reset held, its host interrupts cleared) */
+	iop[0] = 0x7F;			/* (the RAM's address: $7F00) */
+	iop[2] = 0x00;
+	for (i = 0; i < 9; i++)
+		iop[8] = code[i];
+	iop[0] = 0x7F;			/* (the vectors: NMI, reset, IRQ) */
+	iop[2] = 0xFA;
+	iop[8] = 0x06; iop[8] = 0x7F;
+	iop[8] = 0x00; iop[8] = 0x7F;
+	iop[8] = 0x06; iop[8] = 0x7F;
+	iop[4] = 0x36;			/* (running) */
+	for (i = 0; i < 100000; i++)	/* (a few ms: plenty, for six instructions) */
+		__asm__ volatile("nop");
+	return iop[4];
+}
+
+/*
+ * The ROM (ROMBase, as the 68k sees it: 4 MB of it -- the PowerPC card's
+ * whole 4 MB, the nanokernel in it; another Mac's own mirrored in it), then
+ * the top 256 KB of each NuBus slot's space, 9 to E (its card's declaration
+ * ROM, on whichever byte lanes it uses: 32 KB on one lane takes 128 KB; an
+ * empty slot's all zero), copied
+ * to the disk's room for them, ROMDUMP=1 make-mac030.sh's, a 16 KB piece
+ * at a time through buf (the driver's reads and writes are RAM's) --
+ * ppc/romdump.py takes them out. Never committed.
+ */
+static void rom_dump(u8 *buf, int text)
+{
+	u32 rb = LM32(0x2AE), dn = hdr32(S2_DUMPSIZE), d, src;
+	int i, s24 = !(LM8(0xCB2) & 1);		/* (MMU32Bit: the addressing now) */
+
+	if (!hdr32(S2_DUMPOFF) || !dn)
+		return;
+	if (text)
+		puts_("The ROM at "), puthex(rb), puts_(" to the disk");
+	else
+		plus_text(MSG_Y, "COPYING THE ROM");
+	for (d = 0; d < dn; d += 0x4000) {
+		int err;
+
+		if (d < 0x400000)
+			for (i = 0; i < 0x4000 / 4; i++)
+				((u32 *)buf)[i] = ((volatile u32 *)(rb + d))[i];
+		else {		/* (slot 9 + n: in 24-bit mode its 1 MB at $s00000,
+				 * the card's ROM mirrored at its top) */
+			u32 n = (d - 0x400000) >> 18, sl = 9 + n;
+
+			src = (s24 ? sl << 20 | 0xC0000 : 0xF0000000 | sl << 24 | 0xFC0000) + (d & 0x3FFFF);
+			for (i = 0; i < 0x4000 / 4; i++)
+				if (!probe_l(src + 4 * i, &((u32 *)buf)[i]))
+					((u32 *)buf)[i] = 0;
+		}
+		err = rom_write(hdr32(S2_OFF) + hdr32(S2_DUMPOFF) + d, buf, 0x4000);
+		if (err) {
+			if (text)
+				puts_(" write error "), putdec((u32)-err);
+			break;
+		}
+		if (text && !(d & 0x3FFFF))
+			putch('.');
+	}
+	if (text) {
+		puts_(" first ");
+		puthex(((volatile u32 *)rb)[0]);
+		putch('\n');
+	} else
+		plus_text(MSG_Y, "LOADING");
+}
+
 /* ---- the PowerPC card's Linux (ppc/NOTES.md: step 3) ----
  *
  * The payload's PowerPC kernel (mkdisk.py --ppc: a raw vmlinux) read to
@@ -880,35 +1107,7 @@ static void ppc_boot(void)
 		if (heap + 0x10000 > PB_ADDR || kaddr + ksize + 0x10000 > top)
 			halt("no room for the PowerPC kernel.");
 	}
-	if (hdr32(S2_DUMPOFF) && hdr32(S2_DUMPSIZE)) {
-		/* the card's ROM (ROMBase, as the 68k sees it: the whole 4 MB,
-		 * the nanokernel in it) copied to the disk's room for it, a
-		 * 16 KB piece at a time through a buffer (the driver's
-		 * reads and writes are RAM's) -- ppc/romdump.py */
-		u32 rb = LM32(0x2AE), dn = hdr32(S2_DUMPSIZE), d;
-		u8 *buf = (u8 *)kaddr;
-
-		puts_("The card ROM at ");
-		puthex(rb);
-		puts_(" to the disk");
-		for (d = 0; d < dn; d += 0x4000) {
-			int err;
-
-			for (i = 0; i < 0x4000 / 4; i++)
-				((u32 *)buf)[i] = ((volatile u32 *)(rb + d))[i];
-			err = rom_write(hdr32(S2_OFF) + hdr32(S2_DUMPOFF) + d, buf, 0x4000);
-			if (err) {
-				puts_(" write error ");
-				putdec((u32)-err);
-				break;
-			}
-			if (!(d & 0x3FFFF))
-				putch('.');
-		}
-		puts_(" first ");
-		puthex(((volatile u32 *)rb)[0]);
-		putch('\n');
-	}
+	rom_dump((u8 *)kaddr, 1);
 	puts_("Reading the kernel");
 	for (got = 0; got < ksize; got += chunk) {
 		int err;
@@ -955,6 +1154,8 @@ static void ppc_boot(void)
 		for (k = 0; t[k] && i < sizeof(pbi.cmdline) - 1; k++)
 			pbi.cmdline[i++] = t[k];
 	}
+	disp_color = scr_depth == 8;	/* (the Display page's: always 256 colors here) */
+	i = disp_args((char *)pbi.cmdline, i, sizeof(pbi.cmdline));
 	pbi.font = (u32)font8x16;
 	pbi.scc = LM32(0x1DC);
 	puts_("RAM ");
@@ -1004,12 +1205,26 @@ static void bi_u32(u16 tag, u32 v)
 	bi_rec(tag, &v, 4);
 }
 
+#ifdef VERBOSE
+/* (a label and a value in n hex digits on line l at j: the new end) */
+static int vb_add(char *l, int j, const char *t, u32 v, int n)
+{
+	while (*t)
+		l[j++] = *t++;
+	while (n--)
+		l[j++] = "0123456789ABCDEF"[(v >> (4 * n)) & 15];
+	l[j] = 0;
+	return j;
+}
+#endif
+
 void main(void)
 {
 	u32 mach, proc, fpu = 0, memtop = LM32(0x108), koff = hdr32(S2_KOFF), ksize = hdr32(S2_KSIZE);
 	u32 kend = hdr32(S2_KEND), kstext = hdr32(S2_KSTEXT), got, chunk, mem[2];
 	u32 k1, k1_end, k2, k2_end, s2_base = (u32)s2_hdr;
 	int err, e2;
+	u8 iop_st = 0;
 	/* (the modem port too; the root the disk's fourth partition, ext2 --
 	 * rootwait: the SCSI bus scanned after the kernel would look; quiet,
 	 * and loglevel=1: no message but an emergency on the screen -- the
@@ -1037,6 +1252,7 @@ void main(void)
 						 * default, is white on MONO01: a white
 						 * strip under the SE/30's 21 rows) */
 
+	disp_want();			/* (the Display settings, while they're there) */
 	screen_find();
 	ints_off();
 	if (has_gestalt()) {		/* (a PowerPC: the card test) */
@@ -1061,12 +1277,26 @@ void main(void)
 		__asm__ volatile("pmove %%tt0,%0" : "=m"(tt[0]));
 		__asm__ volatile("pmove %%tt1,%0" : "=m"(tt[1]));
 	}
-	if (c040 && has_gestalt()) {	/* (the DAFB Macs: their screen at 8 bits) */
+	if (has_gestalt()) {	/* (the DAFB Macs, and the IIfx's NuBus card: their
+				 * screen at 8 bits; any screen at 8 already: its
+				 * driver found, for our colors -- screen_pal8) */
 		int e;
 		u32 m = gestalt(0x6D616368, &e);	/* 'mach' */
 
-		if (!e && (m == 89 || m == 90 || m == 92 || m == 94 || m == 95))
-			screen_mode(8);	/* (the color desktop's) */
+		if (!e && ((c040 && (m == 89 || m == 90 || m == 92 || m == 94 || m == 95)) ||
+			   m == 13 || scr_depth == 8)) {
+			disp_color = 1;
+			if (disp_want() & DP_MONO) {	/* (Display's Black & White) */
+				disp_did |= DP_ASKED;
+				screen_mode(1);
+				mono_err = depth_err;
+				if (scr_depth == 1)
+					disp_did |= DP_MONO;
+			}
+			if (scr_depth != 1)
+				screen_mode(8);	/* (the color desktop's) */
+			screen_gamma();
+		}
 	}
 	{		/* (the screen white: the ROM's gray and its happy Mac gone) */
 		int y, x, nb = scr_w * scr_depth / 8;
@@ -1133,6 +1363,7 @@ void main(void)
 	if (kstext != KERNEL_ADDR || kend + sizeof(bi) > s2_base)
 		halt("the kernel doesn't fit where it runs.");
 
+	rom_dump((u8 *)k1, 0);		/* (ROMDUMP=1's: through where the kernel goes) */
 	/* the kernel, 64 KB at a time, a bar as it comes: its first part
 	 * below the ROM's stack, the rest above */
 	for (got = 0; got < ksize; got += chunk) {
@@ -1153,6 +1384,36 @@ void main(void)
 		plus_bar(got + chunk, ksize, 0x55);
 	}
 	plus_text(MSG_Y, "STARTING LINUX");
+	/* (the ROM's done with: the SCC IOP's Macs' SCC put in bypass, for
+	 * Linux's serial ports; not in it, no console on the modem port) */
+	if (mach == 13 || mach == 20 || mach == 26) {
+		iop_st = iop_scc_bypass(mach == 13 ? 0x50F04000 : 0x50F0C000);
+		if (!(iop_st & 1))
+			cl += 19;		/* ("console=ttyS0,9600 ") */
+	}
+#ifdef VERBOSE
+	{	/* (what Linux is told of the screen, and the machine: under it,
+		 * held a few seconds for a photo) */
+		static char l1[64], l2[64];
+		int j;
+
+		j = 0;
+		j = vb_add(l1, j, "SCR ", (u32)scr, 8);
+		j = vb_add(l1, j, " PHYS ", phys_of((u32)scr), 8);
+		j = vb_add(l1, j, " ROW ", scr_row, 4);
+		j = vb_add(l1, j, " MACH ", mach, 4);
+		j = 0;
+		j = vb_add(l2, j, "DEPTH ", scr_depth, 4);
+		j = vb_add(l2, j, " W ", scr_w, 4);
+		j = vb_add(l2, j, " H ", scr_h, 4);
+		j = vb_add(l2, j, " MMU32 ", LM8(0xCB2), 2);
+		j = vb_add(l2, j, " IOP ", iop_st, 2);
+		plus_text(MSG_Y + 16, l1);
+		plus_text(MSG_Y + 32, l2);
+		for (j = 0; j < 40000000; j++)	/* (some seconds) */
+			__asm__ volatile("nop");
+	}
+#endif
 	plus_bar_empty();
 	plus_bar(1, 8, 0xff);
 
@@ -1251,16 +1512,18 @@ void main(void)
 			for (sh = 28; sh >= 0 && n < sizeof(line) - 1; sh -= 4)
 				line[n++] = "0123456789abcdef"[(rb >> sh) & 15];
 		}
-#ifdef VERBOSE
-		{		/* (nugget.setdepth=: SetDepth's answer, in hex) */
+		{		/* (nugget.setdepth=: SetDepth's answer, in hex --
+				 * 0 done, else the step that failed: every build, for
+				 * the Display page's settings on a real machine) */
 			const char *t = " nugget.setdepth=";
 			int sh;
 
 			for (k = 0; t[k] && n < sizeof(line) - 1; k++)
 				line[n++] = t[k];
 			for (sh = 12; sh >= 0 && n < sizeof(line) - 1; sh -= 4)
-				line[n++] = "0123456789abcdef"[(depth_err >> sh) & 15];
+				line[n++] = "0123456789abcdef"[(((mono_err & 0xFF) << 8 | (depth_err & 0xFF)) >> sh) & 15];
 		}
+#ifdef VERBOSE
 		if (depth_vp) {	/* (its first 40 bytes) */
 			const char *t = " nugget.vp=";
 			int sh, j;
@@ -1272,7 +1535,7 @@ void main(void)
 					line[n++] = "0123456789abcdef"[(LM16(depth_vp + j) >> sh) & 15];
 		}
 #endif
-		line[n] = 0;
+		n = disp_args(line, n, sizeof(line));
 		bi_rec(7, line, n + 1);		/* BI_COMMAND_LINE */
 	}
 	bi_u32(0x8000, err ? 88 : mach);	/* BI_MAC_MODEL */

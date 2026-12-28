@@ -296,7 +296,7 @@ PY
   cmp -s /mac030/out/stage2.bin /tmp/stage2b.bin || { echo "stage 2 is not position independent"; exit 1; }
   E=$(${C}nm /tmp/stage2.elf | awk "\$3==\"_end\"{print \$1}")
   echo "stage 2: $(stat -c %s /mac030/out/stage2.bin) bytes, with its bss 0x$E"
-  [ $((0x$E)) -lt $((0x10000)) ] || { echo "stage 2 is too big"; exit 1; }
+  [ $((0x$E)) -lt $((0xFE00)) ] || { echo "stage 2 is too big (its last 512 bytes, at 0xFE00, the display settings)"; exit 1; }
   ls -l /mac030/out/vmlinux.bin /mac030/out/rootfs.tar | awk "{print \$5, \$9}"
 '
 ST=$(sed -n 1p out/kaddr) EN=$(sed -n 2p out/kaddr)

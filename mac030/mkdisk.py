@@ -51,7 +51,9 @@ def main():
     # (with the PowerPC kernel, 4 MB after it for stage 2 to copy the
     # card's ROM to: its nanokernel's interrupt handling, ppc/NOTES.md;
     # ppc/romdump.py takes it out of the disk image)
-    dump = 4 << 20 if p and os.environ.get('ROMDUMP') else 0	# (ROMDUMP=1 make-mac030.sh)
+    # (and 256 KB more for each NuBus slot, 9 to E: the top of its slot space,
+    # its card's declaration ROM -- stage2.c's rom_dump; ppc/romdump.py -s)
+    dump = (4 << 20) + 6 * 0x40000 if p and os.environ.get('ROMDUMP') else 0	# (ROMDUMP=1 make-mac030.sh)
     struct.pack_into('>II', s2, 52, STAGE2_SIZE + len(kpad) + len(p) if p else 0, dump)
     data = bytes(s2.ljust(STAGE2_SIZE, b'\0')) + (kpad if p else k) + p + bytes(dump)
 

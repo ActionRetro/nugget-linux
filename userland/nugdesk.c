@@ -181,6 +181,12 @@ static int scr_sw = 512, scr_sh = 342, scr_stride = 64;
 #define CPU_MENU	1	/* the Color Classic's PowerPC card: the bar's 68K or
 				 * PPC, a menu to switch, and Settings' (cpu_*) */
 #endif
+#if defined(CPU_MENU) && defined(COLOR8)
+#define SETWIN	1		/* Settings as System Settings': its pages listed at the
+				 * left, the one chosen at the right (sw_*) */
+enum { PG_GEN, PG_APP, PG_DOCK, PG_DISP, PG_NET, PG_N };
+static int sw_route(int page, int tab);
+#endif
 #if defined(PROFILE) || (defined(MACPLUS) && !defined(SINGLE))
 #define APPDISK	1		/* apps on a disk, in its Applications and Games
 				 * folders (the Lisa's ProFile, a Plus floppy):
@@ -634,7 +640,44 @@ static void bt(const char *s)
 	}
 }
 #else
-#define bt(s)
+/* (every build: the start's steps kept in memory, each at the system's
+ * uptime, and added to /root/boot-times once the desktop's up -- rcS's
+ * and /etc/profile's lines before them; one write, no fsync each step) */
+static char bt_buf[1024];
+static int bt_n;
+static char *put_num(char *p, unsigned long v, int w);
+static void bt(const char *s)
+{
+	char u[32];
+	int fd, k, i;
+
+	if (bt_n > (int)sizeof(bt_buf) - 64)
+		return;
+	fd = open("/proc/uptime", O_RDONLY);
+	k = fd >= 0 ? read(fd, u, sizeof(u) - 1) : 0;
+
+	if (fd >= 0)
+		close(fd);
+	if (k < 0)
+		k = 0;
+	for (i = 0; i < k && u[i] != ' ' && bt_n < (int)sizeof(bt_buf) - 2; i++)
+		bt_buf[bt_n++] = u[i];
+	bt_buf[bt_n++] = ' ';
+	for (i = 0; s[i] && bt_n < (int)sizeof(bt_buf) - 2; i++)
+		bt_buf[bt_n++] = s[i];
+	bt_buf[bt_n++] = '\n';
+}
+
+static void bt_save(void)
+{
+	int fd = open("/root/boot-times", O_WRONLY | O_CREAT | O_APPEND, 0644);
+
+	if (fd >= 0) {
+		write(fd, bt_buf, bt_n);
+		close(fd);
+	}
+	bt_n = 0;
+}
 #endif
 
 static int quit;
@@ -2501,9 +2544,19 @@ static void ptr_hide_r0(struct rect r)
 
 /* about to draw in r: the pointer off it, and any window of an app's that
  * draws there itself taken back from it first */
+#if defined(COLOR8) && defined(MACPLUS)
+static void vsh_inval(struct rect r);
+static int vsh_quiet;		/* (repaint_'s: drawn in bands, put by band_put) */
+#endif
+static int banding;		/* (below: drawing in a band, not on the screen) */
+
 static void ptr_hide_r(struct rect r)
 {
 	scr_touch(r);
+#if defined(COLOR8) && defined(MACPLUS)
+	if (!banding && !vsh_quiet && fb == scr_fb)	/* (drawn on the screen itself) */
+		vsh_inval(r);
+#endif
 	ptr_hide_r0(r);
 }
 
@@ -3064,8 +3117,11 @@ static void dock_file_moved(void);
 static int dock_file_drop(void);		/* (the pointer over the Dock: its x; -1 not) */
 /* (a window dragged: the window itself as it goes (1), or its outline,
  * moved when it's let go -- Appearance's) */
-static int live_drag = 1;
+static int live_drag = 0;		/* (outline by default: a live drag slow on a NuBus card) */
 static int drag_live;			/* (this drag's live) */
+static struct rect drag_seen;		/* (all it went over: drawn again when it's let go --
+					 * the windows under it asked to draw meanwhile, put
+					 * off, quiet()'s; VisualLua's form left in crumbs) */
 #define TB_LAYER	(COPE || OSX)
 #define FR_L		(COPE ? 7 : OSX ? 3 : 0)
 #define FR_R		(COPE ? 7 : OSX ? 3 : 0)
@@ -4963,7 +5019,7 @@ static void draw_menubar(void)
 static struct rect dk_trash_rect(void);
 static void thumb_take(struct win *w);
 static struct rect dk_win_rect(struct win *w);
-static void dk_zoom(struct rect a, struct rect b);
+static void dk_zoom(struct rect a, struct rect b, int ms);
 static void dk_layout(int mx_);
 static void dock_refresh(void);
 #endif
@@ -5120,6 +5176,46 @@ static void dock_draw(struct rect r);
 static void band_put(const pixb *band, struct rect r);
 #if defined(COLOR8) && defined(MACPLUS)
 static void kc_in_band(pixb *band, struct rect r, int out);
+/*
+ * (a long redraw -- a theme's, the whole screen: seconds on the IIfx's
+ * NuBus card) the pointer held only while a band's copied in and while
+ * it's put (kc_in_band's two ends), the kernel's to move while it's drawn
+ * in memory: never frozen. Where it was in the band, what was under it
+ * (in); where it is when it's put, it again (out).
+ */
+static void kc_take(void)
+{
+	static long long sync_ms;
+
+	if (kc_band && kc && !kc_held) {
+		/* (a live drag on the IIfx's card: each move's redraw longer
+		 * than the pointer's time between -- the kernel never at a
+		 * blank with it let go, the pointer left where the drag began.
+		 * Behind for 40 ms: a blank's time to catch up, at most) */
+		if (!kc_user && kc->on) {
+			long long t = now_ms();
+			int k;
+
+			for (k = 0; k < 12 && (kc->dx != kc->x - kc->hotx || kc->dy != kc->y - kc->hoty); k++) {
+				if (k == 0 && t - sync_ms < 40)
+					break;
+				usleep(2000);
+			}
+			if (kc->dx == kc->x - kc->hotx && kc->dy == kc->y - kc->hoty)
+				sync_ms = now_ms();
+		}
+		mpc_busy(kc);
+		kc_held = 1;
+	}
+}
+
+static void kc_let(void)
+{
+	if (kc_band && kc && kc_held && !kc_user) {
+		kc_held = 0;
+		mpc_done(kc);
+	}
+}
 #endif
 
 /* (the outlines on the screen now -- a window dragged or sized, a tile:
@@ -5195,6 +5291,12 @@ static void ptr_band(struct rect s)
 }
 #endif
 
+#if defined(COLOR8) && defined(MACPLUS)
+#define VSHQ(x)	(vsh_quiet = 1, (x), vsh_quiet = 0)
+#else
+#define VSHQ(x)	(x)
+#endif
+
 static void repaint_(struct rect r)
 {
 	int y, bx0, bx1;
@@ -5229,7 +5331,7 @@ static void repaint_(struct rect r)
 				want = 1;
 			}
 		}
-		ptr_hide_r(r);
+		VSHQ(ptr_hide_r(r));
 		/* (set after: a lease taken back there reads its app, whose
 		 * changes may be repainted meanwhile -- pb theirs then) */
 		pb = want;
@@ -5239,7 +5341,7 @@ static void repaint_(struct rect r)
 #if defined(COLOR8) && defined(MACPLUS)
 	kc_band = !!kc;
 #endif
-	ptr_hide_r(r);
+	VSHQ(ptr_hide_r(r));
 #endif
 	bx0 = r.x0 >> 3;
 	bx1 = (r.x1 + 7) >> 3;
@@ -5250,6 +5352,9 @@ static void repaint_(struct rect r)
 		int fresh = (desk_only && !nwins) || BAND_FRESH(s), tries;
 
 		for (tries = 0; tries < 2; tries++) {
+#if defined(COLOR8) && defined(MACPLUS)
+			kc_take();
+#endif
 			for (i = s.y0; i < s.y1 && !fresh; i++)	/* (its columns only --
 					 * none, all of it drawn: the desktop alone, no
 					 * windows to keep; in color, no leased window
@@ -5259,6 +5364,7 @@ static void repaint_(struct rect r)
 				       (bx1 - bx0) * sizeof(pixb));
 #if defined(COLOR8) && defined(MACPLUS)
 			kc_in_band(band_buf, s, 0);
+			kc_let();	/* (the pointer the kernel's while it's drawn) */
 #endif
 			fb = band_buf - s.y0 * STRIDE;	/* (its rows in the band) */
 			banding = 1;
@@ -5276,6 +5382,9 @@ static void repaint_(struct rect r)
 #endif
 		banding = 0;
 		fb = scr_fb;
+#if defined(COLOR8) && defined(MACPLUS)
+		kc_take();
+#endif
 		band_put(band_buf, s);
 	}
 #if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
@@ -5295,6 +5404,135 @@ static void repaint_(struct rect r)
 	}
 }
 
+#if defined(COLOR8) && defined(MACPLUS)
+/*
+ * A NuBus card's screen (the IIfx's 8*24: 3.8 MB/s written, 2.2 read --
+ * fbbench's; a whole screen ~95 ms): what's put there kept in RAM too
+ * (vsh), and only what differs from it written. Each row's 64-pixel
+ * pieces known (vsh_ok's bits) or not: not, all of it written. Not known:
+ * whatever's drawn on the screen itself (ptr_hide_r's, not a band's),
+ * where an app draws its own window (a lease: as it starts, ends, and at
+ * each band put), all of it after a game's full screen. The kernel's
+ * pointer: what's under it kept (not the pointer), it written each time --
+ * so the screen is the copy but where it's unknown or under the pointer.
+ */
+static u8 *vsh;
+static u32 *vsh_ok;
+static int vsh_on = -1;		/* (-1: not looked yet) */
+static pixb *vsh_real;		/* (the screen's: during a game's full screen scr_fb's a copy) */
+static int dp_nubus(void);
+
+static int vsh_use(void)
+{
+	if (vsh_on < 0) {
+		const char *e = getenv("NUGDESK_VSH");
+
+		vsh_on = e ? atoi(e) : dp_nubus();
+		if (vsh_on && SW <= 32 * 64 && kc) {
+			vsh = malloc((size_t)SH * STRIDE * sizeof(pixb));
+			vsh_ok = calloc(SH, sizeof(u32));
+			vsh_real = scr_fb;
+		}
+		if (!vsh || !vsh_ok)
+			vsh_on = 0;
+	}
+	return vsh_on && scr_fb == vsh_real && stride == STRIDE;
+}
+
+static void vsh_inval(struct rect r)
+{
+	u32 m;
+	int y, c0, c1;
+
+	if (vsh_on <= 0)
+		return;
+	r = r_and(r, R(0, 0, SW, SH));
+	if (r_empty(r))
+		return;
+	c0 = r.x0 >> 6, c1 = (r.x1 - 1) >> 6;
+	m = (c1 >= 31 ? ~0u : (2u << c1) - 1) & ~((1u << c0) - 1);
+	for (y = r.y0; y < r.y1; y++)
+		vsh_ok[y] &= ~m;
+}
+
+static void vsh_leases(void);
+
+/* a row's pixels x0..x1 from src (the band's row, the screen's x): what
+ * differs from the copy (all, where it's unknown) to the screen, the copy
+ * after; skip: its pixels there not put on the screen (the pointer's) */
+static void vsh_row(int y, const u8 *src, int x0, int x1, int kx0, int kx1)
+{
+	u8 *d = (u8 *)(scr_fb + y * STRIDE), *h = vsh + (size_t)y * STRIDE * sizeof(pixb);
+	int c;
+
+	for (c = x0 >> 6; c <= (x1 - 1) >> 6; c++) {
+		int a = max(x0, c << 6), e = min(x1, (c << 6) + 64), i = a;
+		u32 bit = 1u << c;
+
+		if (!(vsh_ok[y] & bit)) {
+			if (kx0 < kx1 && kx0 < e && kx1 > a) {	/* (round the pointer) */
+				if (kx0 > a)
+					memcpy(d + a, src + a, kx0 - a);
+				if (kx1 < e)
+					memcpy(d + kx1, src + kx1, e - kx1);
+			} else
+				memcpy(d + a, src + a, e - a);
+		} else {
+			for (; i < e && (i & 3); i++)
+				if (src[i] != h[i] && (i < kx0 || i >= kx1))
+					d[i] = src[i];
+			for (; i + 4 <= e; i += 4)
+				if (*(const u32 *)(src + i) != *(const u32 *)(h + i)) {
+					if (i + 4 <= kx0 || i >= kx1)
+						*(u32 *)(d + i) = *(const u32 *)(src + i);
+					else {
+						int j;
+
+						for (j = i; j < i + 4; j++)
+							if (j < kx0 || j >= kx1)
+								d[j] = src[j];
+					}
+				}
+			for (; i < e; i++)
+				if (src[i] != h[i] && (i < kx0 || i >= kx1))
+					d[i] = src[i];
+		}
+		memcpy(h + a, src + a, e - a);
+		if (a == c << 6 && e == min(SW, (c << 6) + 64))
+			vsh_ok[y] |= bit;
+	}
+}
+
+/* band_put's, by the copy: the pointer's box left out, then the pointer in
+ * the band and its box put as it is */
+static void kc_in_band(pixb *band, struct rect r, int out);
+
+static void vsh_put(pixb *band, struct rect r)
+{
+	struct rect K = R(0, 0, 0, 0);
+	int y;
+
+	if (r_empty(r))
+		return;
+	if (kc_band && kc && kc->drawn && kc->depth == 8)
+		K = r_and(r, R(kc->dx, kc->dy, kc->dx + 16, kc->dy + kc->h));
+	if (r_empty(K))			/* (r_and's apart: its sides crossed) */
+		K = R(0, 0, 0, 0);
+	vsh_leases();
+	for (y = r.y0; y < r.y1; y++) {
+		const u8 *src = (const u8 *)(band + (y - r.y0) * STRIDE);
+		int in = y >= K.y0 && y < K.y1;
+
+		vsh_row(y, src, r.x0, r.x1, in ? K.x0 : 0, in ? K.x1 : 0);
+	}
+	kc_in_band(band, r, 1);
+	for (y = K.y0; y < K.y1; y++)
+		memcpy((u8 *)(scr_fb + y * STRIDE) + K.x0, (const u8 *)(band + (y - r.y0) * STRIDE) + K.x0,
+		       K.x1 - K.x0);
+	vsh_leases();
+}
+#endif
+
 /*
  * Part r of a picture put on the screen: r's bytes only, its edge bytes'
  * pixels in r only. The picture's rows are pstride bytes, its first the
@@ -5307,6 +5545,15 @@ static void pic_put(const pixb *pic, int pstride, int pbx, int py, struct rect r
 
 	if (r_empty(r))
 		return;
+#if defined(COLOR8) && defined(MACPLUS)
+	if (vsh_use()) {	/* (a window's picture put on the screen itself: by the
+				 * copy too -- else what it put, not in the copy) */
+		r = r_and(r, R(0, 0, SW, SH));
+		for (y = r.y0; y < r.y1; y++)
+			vsh_row(y, (const u8 *)(pic + (y - py) * pstride - pbx), r.x0, r.x1, 0, 0);
+		return;
+	}
+#endif
 	if (bx1 - bx0 == 1)
 		m0 &= m1;
 	for (y = r.y0; y < r.y1; y++) {
@@ -5385,6 +5632,10 @@ static void band_put(const pixb *band, struct rect r)
 	ptr_hide_r0(r);
 #endif
 #if defined(COLOR8) && defined(MACPLUS)
+	if (vsh_use()) {		/* (a NuBus card's: only what's changed) */
+		vsh_put((pixb *)band, r);
+		return;
+	}
 	kc_in_band((pixb *)band, r, 1);
 #endif
 	pic_put(band, STRIDE, 0, r.y0, r);
@@ -5785,7 +6036,7 @@ static void minimize(struct win *w)
 		dk_layout(dk_mx);
 		to = dk_win_rect(w);
 		w->tile = 0;
-		dk_zoom(r, to);
+		dk_zoom(r, to, 20);
 		w->tile = i + 1;
 		repaint(r);
 		dock_refresh();
@@ -5944,7 +6195,7 @@ static void restore_tile(struct win *w)
 #ifdef COLOR8
 	if (DOCK_SHOWN) {	/* (out of the Dock: from its place there) */
 		dk_layout(dk_mx);
-		dk_zoom(dk_win_rect(w), w_outer(w));
+		dk_zoom(dk_win_rect(w), w_outer(w), 10);	/* (out of the Dock: twice as fast) */
 	}
 #endif
 	w->tile = 0;
@@ -18959,6 +19210,123 @@ static void desk_save(struct appc *c, const u8 *pat)
 #endif
 
 #ifdef EDITOR
+#ifdef CPU_MENU
+/*
+ * The Display settings' block (stage 2's, on the boot volume -- Settings'
+ * Display page, and the black-and-white desktop's Use 256 Colors): where
+ * it is, what's in it, kept.
+ */
+#define DP_MONO		2	/* (stage2.c's DP_ flags) */
+#define DP_GAMMA	4	/* (the card's gamma kept: off by default) */
+#define DPB_W	110
+
+static char fb_id[20];		/* (the frame buffer's driver's name for it: main's) */
+static struct win *dp_win;
+static struct {
+	int ok, cur, want, color, held;
+	long off;
+	char dev[16];
+	char msg[80];
+} DP;
+
+static void restart_ok(int yes);
+
+/* (a hex value on the kernel's command line, after key: -1 none) */
+static long dp_arg(const char *key)
+{
+	char *c = slurp("/proc/cmdline"), *p = c ? strstr(c, key) : NULL;
+
+	return p ? strtol(p + strlen(key), NULL, 16) : -1;
+}
+
+/* the boot volume's partition: the one with stage 2 at off - 0xFE00 */
+static int dp_open(void)
+{
+	char m[16];
+	int i, fd;
+
+	if (DP.off < 0xFE00)
+		return -1;
+	for (i = 0; i < 8; i++) {
+		strcpy(DP.dev, "/dev/sda3");
+		DP.dev[7] = 'a' + i;
+		if ((fd = open(DP.dev, O_RDWR)) < 0)
+			continue;
+		if (pread(fd, m, 16, DP.off - 0xFE00) == 16 && !memcmp(m, "NuggetMac030Boot", 16))
+			return fd;
+		close(fd);
+	}
+	return -1;
+}
+
+static void dp_load(void)
+{
+	unsigned char b[16];
+	int fd;
+
+	DP.off = dp_arg("nugget.prefs=");
+	DP.cur = dp_arg("nugget.disp=");
+	if (DP.cur < 0)
+		DP.cur = 0;
+	DP.color = dp_arg("nugget.color=") == 1;
+	DP.want = DP.cur;
+	DP.ok = 0;
+	if ((fd = dp_open()) < 0)
+		return;
+	DP.ok = 1;
+	if (pread(fd, b, 16, DP.off) == 16)
+		DP.want = !memcmp(b, "NugPrefs", 8) && b[8] == 1 ? b[9] : 0;
+	close(fd);
+}
+
+static void dp_save(void)
+{
+	unsigned char b[512];
+	int fd = dp_open();
+
+	memset(b, 0, sizeof(b));
+	memcpy(b, "NugPrefs", 8);
+	b[8] = 1;
+	b[9] = DP.want & ~1;	/* (bit 0, once "gamma off": gone) */
+	if (fd < 0 || pwrite(fd, b, 512, DP.off) != 512 || fsync(fd)) {
+		strcpy(DP.msg, "The setting couldn't be kept on the startup disk.");
+		if (fd >= 0)
+			close(fd);
+		return;
+	}
+	close(fd);
+	DP.msg[0] = 0;
+}
+
+static int dp_mono_ok(void) { return DP.ok && DP.color && !CPU_PPC; }
+
+/* (the flags that do something here: what Restart Now's for) */
+static int dp_changed(void)
+{
+	int mask = DP_GAMMA | (dp_mono_ok() ? DP_MONO : 0);
+
+	return DP.ok && ((DP.want ^ DP.cur) & mask);
+}
+
+
+#ifndef COLOR8
+/* (the black-and-white desktop, on a screen with 256 colors to be had, by
+ * Display's choice: Settings' Use 256 Colors, the way back) */
+static int st_mono_back(void)
+{
+	static int k = -1;
+
+	if (k < 0) {
+		long c = dp_arg("nugget.color="), d = dp_arg("nugget.disp=");
+
+		k = c == 1 && d >= 0 && (d & DP_MONO);
+	}
+	return k;
+}
+#define ROW7	(cpu_menu_on() ? 238 : 210)	/* (its row) */
+#endif
+#endif
+
 /* ---- Settings: the date and time (desktop/settings.c's) ---- */
 
 /*
@@ -18976,11 +19344,15 @@ static void desk_save(struct appc *c, const u8 *pat)
 #ifdef SND_PANEL
 #ifdef CPU_MENU
 #ifdef COLOR8			/* (and the processor's row; in color the menu bar's) */
+#ifdef SETWIN			/* (the Settings window's: no menu bar's row) */
+#define ST_H	(250 + (cpu_menu_on() ? 28 : 0))
+#else
 #define ST_H	(250 + (cpu_menu_on() ? 28 : 0) + 28)
+#endif
 #define ROW6	(210 + (cpu_menu_on() ? 28 : 0))	/* the menu bar's look */
 static void menubar_win(void);
 #else
-#define ST_H	(cpu_menu_on() ? 278 : 250)
+#define ST_H	((cpu_menu_on() ? 278 : 250) + (st_mono_back() ? 28 : 0))
 #endif
 #define ROW5	210		/* the processor */
 #define CPB_W	128		/* its button */
@@ -19023,8 +19395,15 @@ static void menubar_win(void);
 #define SBTN_Y	(ST_H - 30)
 
 enum { P_MON, P_DAY, P_YEAR, P_HOUR, P_MIN, P_AMPM, NP };
-enum { B_NET, B_WALL, B_SET, NB, B_UP = NB, B_DOWN, B_CPU, B_BAR0 };	/* (B_BAR0-2: the menu bar's) */
+enum { B_NET, B_WALL, B_SET, NB, B_UP = NB, B_DOWN, B_CPU, B_BAR0, B_COLOR = B_BAR0 + 3 };	/* (B_BAR0-2: the menu bar's) */
+#ifdef SETWIN	/* (the Settings window's General: Network's and Appearance's
+		 * in its list -- no buttons for them here) */
+#define ST_NONET	1
+static const int st_bx[NB] = { 12, 12, ST_W - 12 - SBTN_W };
+#else
+#define ST_NONET	0
 static const int st_bx[NB] = { 12, 12 + SBTN_W + 10, ST_W - 12 - SBTN_W };
+#endif
 static const char *const st_blab[NB] = { "Network...", "Wallpaper...", "Set Clock" };
 static const int mdays[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
 
@@ -19440,7 +19819,20 @@ static void st_draw(struct win *w, struct rect r)
 		}
 	}
 #endif
-#if defined(CPU_MENU) && defined(COLOR8)
+#if defined(CPU_MENU) && !defined(COLOR8)
+	if (st_mono_back()) {	/* the screen in black and white, by choice: a button back */
+		const char *l = "Use 256 Colors";
+		int on = s->held == B_COLOR;
+
+		text(x0 + 12, y0 + ROW7, "Display:", BLACK);
+		text(x0 + SX + 8, y0 + ROW7, "Black & White", BLACK);
+		fill(x0 + CPB_X, y0 + ROW7 - 4, x0 + CPB_X + CPB_W, y0 + ROW7 - 4 + SBTN_H, on ? BLACK : WHITE);
+		rect(x0 + CPB_X, y0 + ROW7 - 4, CPB_W, SBTN_H, BLACK);
+		text(x0 + CPB_X + (CPB_W - str_w(l)) / 2, y0 + ROW7 - 4 + (SBTN_H - font_h) / 2, l,
+		     on ? WHITE : BLACK);
+	}
+#endif
+#if defined(CPU_MENU) && defined(COLOR8) && !defined(SETWIN)
 	{	/* the menu bar: its look, and a button for its window */
 		static const char *const lab[TB_N] = { "Plain", "Brushed", "Aluminum", "Silver", "Cope-ium",
 						       "OS-EX" };
@@ -19451,7 +19843,7 @@ static void st_draw(struct win *w, struct rect r)
 		button8(bx, by, CPB_W, SBTN_H, "Appearance...", 0, on, 1);
 	}
 #endif
-	for (i = 0; i < NB; i++) {
+	for (i = ST_NONET; i < NB; i++) {
 		int x = x0 + st_bx[i], y = y0 + SBTN_Y;
 
 #ifdef COLOR8
@@ -19726,15 +20118,20 @@ static void st_click(struct win *w, int x, int y, int dbl)
 		return;
 	}
 #endif
-	for (i = 0; i < NB; i++)
+	for (i = ST_NONET; i < NB; i++)
 		if (st_in(x, y, st_bx[i], SBTN_Y, SBTN_W, SBTN_H))
 			s->held = i;
 #ifdef CPU_MENU
 	if (cpu_menu_on() && st_in(x, y, CPB_X, ROW5 - 4, CPB_W, SBTN_H))
 		s->held = B_CPU;
 #ifdef COLOR8
+#ifndef SETWIN
 	if (st_in(x, y, CPB_X, ROW6 - 4, CPB_W, SBTN_H))
 		s->held = B_BAR0;
+#endif
+#else
+	if (st_mono_back() && st_in(x, y, CPB_X, ROW7 - 4, CPB_W, SBTN_H))
+		s->held = B_COLOR;
 #endif
 #endif
 	if (st_in(x, y, AX, ROW1 - 4, 20, 21))
@@ -19775,6 +20172,19 @@ static void st_up(struct win *w, int x, int y)
 			menubar_win();
 		if (st_win)
 			win_redraw(w);
+		return;
+	}
+#endif
+#if defined(CPU_MENU) && !defined(COLOR8)
+	if (b == B_COLOR) {	/* (256 colors at the next start: kept, and a restart asked) */
+		win_redraw(w);
+		if (st_in(x, y, CPB_X, ROW7 - 4, CPB_W, SBTN_H)) {
+			dp_load();
+			DP.want &= ~DP_MONO;
+			dp_save();
+			if (DP.ok && !DP.msg[0])
+				alert("Restart the " MACHINE " now, in 256 colors?", "Cancel", "Restart", restart_ok);
+		}
 		return;
 	}
 #endif
@@ -19975,6 +20385,8 @@ enum { AB_TAB = 0, AB_TB = AB_TAB + AT_N, AB_DRAG = AB_TB + TB_N, AB_BAR = AB_DR
        AB_N, AS_OPAC = 0, AS_SIZE, AS_MAG, AS_N };
 static struct win *ap_win;
 static int ap_tab, ap_held = -1, ap_drag = -1;
+static int ap_host;		/* (Settings' page: 1 Appearance, its Windows and Menu
+				 * Bar tabs; 2 Dock, no tabs; 0 a window of its own) */
 static void dk_layout(int mx_);
 static void dk_list_init(void);
 
@@ -20003,8 +20415,12 @@ static int ap_ctl(int id, struct rect *r, const char **lab, int *on)
 
 	*on = 0;
 	if (id < AB_TB) {
+		int nt = ap_host == 1 ? AT_DOCK : ap_host == 2 ? 0 : AT_N;	/* (the tabs shown) */
+
 		k = id - AB_TAB;
-		*r = R(AP_W / 2 - AT_N * AP_TW / 2 + k * AP_TW, AP_TY, AP_W / 2 - AT_N * AP_TW / 2 + (k + 1) * AP_TW,
+		if (k >= nt)
+			return 0;
+		*r = R(AP_W / 2 - nt * AP_TW / 2 + k * AP_TW, AP_TY, AP_W / 2 - nt * AP_TW / 2 + (k + 1) * AP_TW,
 		       AP_PY);
 		*lab = tabs[k];
 		*on = ap_tab == k;
@@ -20083,7 +20499,8 @@ static void ap_draw(struct win *w, struct rect r)
 		const char *l;
 		int on;
 
-		ap_ctl(i, &b, &l, &on);
+		if (!ap_ctl(i, &b, &l, &on))
+			continue;
 		b.x0 += x0, b.x1 += x0, b.y0 += y0, b.y1 += y0;
 		if (!on)
 			b.y0 += 2;
@@ -20280,8 +20697,8 @@ static void ap_key(struct win *w, const char *k, int n)
 {
 	if (n == 1 && (k[0] == 'W' - '@' || k[0] == 'Q' - '@' || k[0] == 033))
 		win_close(w);
-	else if (n == 1 && k[0] == '\t') {	/* (Tab: the next tab) */
-		ap_tab = (ap_tab + 1) % AT_N;
+	else if (n == 1 && k[0] == '\t' && ap_host != 2) {	/* (Tab: the next tab) */
+		ap_tab = (ap_tab + 1) % (ap_host == 1 ? AT_DOCK : AT_N);
 		win_redraw(w);
 	}
 }
@@ -20298,6 +20715,10 @@ static const struct win_ops ap_ops = { ap_draw, ap_key, ap_close, ap_click, ap_t
 
 static void appearance(int tab)
 {
+#ifdef SETWIN
+	if (sw_route(tab == AT_DOCK ? PG_DOCK : PG_APP, tab))
+		return;
+#endif
 	ap_tab = tab;
 	if (ap_win) {
 		if (ap_win->tile)
@@ -20320,11 +20741,30 @@ static void menubar_win(void)
 }
 #endif
 
+/* (the Settings window's General page, or a window of its own: its date) */
+static int st_init(struct win *w)
+{
+	struct settings *s = calloc(1, sizeof(*s));
+
+	if (!s)
+		return -1;
+	s->sel = -1;
+	s->held = -1;
+	date_of(time(NULL), &s->t);
+	s->at = now_ms();
+	w->data = s;
+	st_win = w;
+	return 0;
+}
+
 static void settings(void)
 {
-	struct settings *s;
 	struct win *w;
 
+#ifdef SETWIN
+	if (sw_route(PG_GEN, 0))
+		return;
+#endif
 	if (st_win) {
 		if (st_win->tile)
 			restore_tile(st_win);
@@ -20332,19 +20772,11 @@ static void settings(void)
 			win_raise(st_win);
 		return;
 	}
-	s = calloc(1, sizeof(*s));
 	w = new_win(ST_W, ST_H, "Settings", &st_ops);
-	if (!s || !w) {
-		free(s);
+	if (!w || st_init(w) < 0) {
 		free(w);
 		return;
 	}
-	s->sel = -1;
-	s->held = -1;
-	date_of(time(NULL), &s->t);
-	s->at = now_ms();
-	w->data = s;
-	st_win = w;
 	center_new(w);
 	win_add(w);
 }
@@ -22271,6 +22703,437 @@ static void network(void)
 #include "nugnet.inc"	/* (the 68030 and 68040 Macs' Network: each interface its own) */
 #endif
 
+
+#ifdef SETWIN
+/* ---- Settings, as System Settings ----
+ *
+ * The color desktop's Settings: its pages listed at the left, each with its
+ * icon; the one chosen at the right -- each page drawn and run as it was a
+ * window of its own, by its own win_ops, on sw_pane: a window record of the
+ * page's place in this one (its data its own). General (the date and time,
+ * the sound, the processor), Appearance (the windows, the menu bar), Dock,
+ * Display, Network. A page asked for while one's own code is running (its
+ * Network... button) is gone to when that's done.
+ */
+#define SW_SB	140		/* the list's width */
+#define SW_IH	26		/* an item's height */
+#define SW_IY	10		/* the first's top */
+#define SW_PW	AP_W		/* the widest page's */
+
+static struct win *sw_win;
+static struct win sw_pane;
+static int sw_page = -1, sw_next = -1, sw_next_tab, sw_calling;
+static const char *const sw_names[PG_N] = { "General", "Appearance", "Dock", "Display", "Network" };
+static const u16 sw_glyph[PG_N][12] = {
+	{ 0x0F00, 0x2940, 0x7FE0, 0x39C0, 0xF0F0, 0xE070, 0xE070, 0xF0F0, 0x39C0, 0x7FE0, 0x2940, 0x0F00 },
+	{ 0x0F00, 0x33C0, 0x43E0, 0x43E0, 0x83F0, 0x83F0, 0x83F0, 0x83F0, 0x43E0, 0x43E0, 0x33C0, 0x0F00 },
+	{ 0xFFF0, 0x8010, 0x8010, 0x8010, 0x8010, 0x8010, 0x8010, 0xBFD0, 0xAD50, 0xBFD0, 0xFFF0, 0x0000 },
+	{ 0xFFF0, 0x8010, 0x8010, 0x8010, 0x8010, 0x8010, 0x8010, 0xFFF0, 0x0600, 0x0600, 0x1F80, 0x0000 },
+	{ 0x0F00, 0x36C0, 0x4920, 0x4920, 0xFFF0, 0x8910, 0x8910, 0xFFF0, 0x4920, 0x4920, 0x36C0, 0x0F00 },
+};
+static const u8 sw_tint[PG_N] = { C_SHAD, 20 + 36 * 3 + 6 * 1 + 4, C_DARK, 20 + 6 * 3 + 5, 20 + 6 * 2 + 5 };
+
+/* ---- Display: the screen as the next start sets it ----
+ *
+ * What it is (its card, as the frame buffer's driver names it; its size),
+ * its colors (256, or black and white: the black-and-white desktop, faster
+ * on a NuBus card -- the 68k's only, a screen with 256 to be had), the
+ * card's gamma correction (its driver's table: off, a straight one -- the
+ * dark colors deeper). Kept in stage 2's settings block on the boot volume
+ * (nugget.prefs=: where; the boot disk's third partition), each change at
+ * once; taken by stage 2 at the next start (nugget.disp=: as it did this
+ * time), Restart Now there when they differ.
+ */
+#define DP_W	400
+#define DP_H	260
+#define DP_LX	20
+#define DP_VX	130
+enum { DPB_COLOR, DPB_MONO, DPB_GAMMA, DPB_RESTART };
+
+static const char *dp_card(void)
+{
+	if (!strncmp(fb_id, "Mac Disp", 8))
+		return "Macintosh Display Card";
+	if (!strcmp(fb_id, "DAFB") || !strcmp(fb_id, "Valkyrie") || !strncmp(fb_id, "OFfb", 4) ||
+	    !strcmp(fb_id, "Civic") || !strcmp(fb_id, "RBV") || !strcmp(fb_id, "V8"))
+		return "Built-in video";
+	if (!strcmp(fb_id, "Generic NuBus"))
+		return "A NuBus video card";
+	return fb_id[0] ? fb_id : "-";
+}
+
+static void dp_radio(int x, int y, int on, const char *l, int en)
+{
+	int r, k;
+
+	for (r = 0; r < 11; r++)
+		for (k = 0; k < 11; k++) {
+			if (nw_ring[r] & (0x8000 >> k))
+				cpx(x + k, y + 1 + r, en ? C_BLACK : C_SHAD);
+			if (on && (nw_dot[r] & (0x8000 >> k)))
+				cpx(x + k, y + 1 + r, en ? C_BLACK : C_SHAD);
+		}
+	text_ink(x + 16, y, l, en ? C_BLACK : C_SHAD);
+}
+
+static void dp_check(int x, int y, int on, const char *l, int en)
+{
+	pix c = en ? C_BLACK : C_SHAD;
+	int k;
+
+	rect_c(x, y, 12, 12, c);
+	if (on)
+		for (k = 0; k < 8; k++) {
+			cpx(x + 2 + k, y + 2 + k, c), cpx(x + 3 + k, y + 2 + k, c);
+			cpx(x + 9 - k, y + 2 + k, c), cpx(x + 10 - k, y + 2 + k, c);
+		}
+	text_ink(x + 18, y - 1, l, c);
+}
+
+static void dp_draw(struct win *w, struct rect r)
+{
+	int x0 = w->x, y0 = w->y, mo = dp_mono_ok();
+	char res[32], t[12];
+
+	fill_c(r.x0, r.y0, r.x1, r.y1, C_WHITE);
+	text(x0 + DP_LX, y0 + 16, "Display:", BLACK);
+	text(x0 + DP_VX, y0 + 16, dp_card(), BLACK);
+	text(x0 + DP_LX, y0 + 40, "Resolution:", BLACK);
+	put_num(res, SW, 0);
+	put_num(t, SH, 0);
+	strcat(res, " x ");
+	strcat(res, t);
+	text(x0 + DP_VX, y0 + 40, res, BLACK);
+	text_ink(x0 + DP_VX, y0 + 56, "As the monitor and its card set it.", C_SHAD);
+	text(x0 + DP_LX, y0 + 88, "Colors:", BLACK);
+	dp_radio(x0 + DP_VX, y0 + 88, !(DP.want & DP_MONO) || !mo, "256 Colors", DP.ok);
+	dp_radio(x0 + DP_VX + 120, y0 + 88, (DP.want & DP_MONO) && mo, "Black & White", mo);
+	text_ink(x0 + DP_VX, y0 + 106, CPU_PPC ? "The PowerPC card's desktop is always in color." :
+		 !DP.color ? "This screen has black and white only." : "Black & White draws faster on a NuBus card.",
+		 C_SHAD);
+	text(x0 + DP_LX, y0 + 140, "Gamma:", BLACK);
+	dp_check(x0 + DP_VX, y0 + 141, DP.want & DP_GAMMA, "Correct colors for the monitor", DP.ok);
+	text_ink(x0 + DP_VX, y0 + 158, "Off: the darkest colors deeper.", C_SHAD);
+	text(x0 + DP_LX, y0 + DP_H - 56, !DP.ok ? "These can't be kept: the startup disk wasn't found." :
+	     DP.msg[0] ? DP.msg : dp_changed() ? "These take effect when you restart." : "", BLACK);
+	rbutton(x0 + DP_W - 12 - DPB_W, y0 + DP_H - 30, DPB_W, SBTN_H, "Restart Now", 1,
+		DP.held == DPB_RESTART && dp_changed(), dp_changed());
+}
+
+
+static int dp_at(int x, int y)
+{
+	if (y >= 86 && y < 104 && x >= DP_VX && x < DP_VX + 112)
+		return DPB_COLOR;
+	if (y >= 86 && y < 104 && x >= DP_VX + 120 && x < DP_VX + 250)
+		return DPB_MONO;
+	if (y >= 138 && y < 156 && x >= DP_VX && x < DP_VX + 240)
+		return DPB_GAMMA;
+	if (y >= DP_H - 30 && y < DP_H - 30 + SBTN_H && x >= DP_W - 12 - DPB_W && x < DP_W - 12)
+		return DPB_RESTART;
+	return -1;
+}
+
+static void dp_click(struct win *w, int x, int y, int dbl)
+{
+	int b = dp_at(x, y), was = DP.want;
+
+	(void)dbl;
+	if (!DP.ok || b < 0)
+		return;
+	if (b == DPB_RESTART) {
+		if (dp_changed()) {
+			DP.held = b;
+			win_redraw(w);
+		}
+		return;
+	}
+	if (b == DPB_COLOR)
+		DP.want &= ~DP_MONO;
+	else if (b == DPB_MONO && dp_mono_ok())
+		DP.want |= DP_MONO;
+	else if (b == DPB_GAMMA)
+		DP.want ^= DP_GAMMA;
+	if (DP.want != was) {
+		dp_save();
+		win_redraw(w);
+	}
+}
+
+static void dp_up(struct win *w, int x, int y)
+{
+	int b = DP.held;
+
+	DP.held = -1;
+	if (b < 0)
+		return;
+	win_redraw(w);
+	if (x >= 0 && dp_at(x - w->x, y - w->y) == b)
+		alert("Restart the " MACHINE " now, with the new display settings?", "Cancel", "Restart",
+		      restart_ok);
+}
+
+static void dp_key(struct win *w, const char *k, int n)
+{
+	(void)w, (void)k, (void)n;
+}
+
+static void dp_close(struct win *w)
+{
+	(void)w;
+	dp_win = NULL;
+}
+
+static const struct win_ops dp_ops = { dp_draw, dp_key, dp_close, dp_click, NULL, NULL, dp_up,
+	.app = "Settings" };
+
+static void dp_init(struct win *w)
+{
+	dp_win = w;
+	DP.held = -1;
+	DP.msg[0] = 0;
+	dp_load();
+}
+
+/* ---- the window ---- */
+
+static const struct win_ops *sw_ops_of(int p)
+{
+	return p == PG_GEN ? &st_ops : p == PG_APP || p == PG_DOCK ? &ap_ops : p == PG_DISP ? &dp_ops : &nw_ops;
+}
+
+static void sw_size(int p, int *w, int *h)
+{
+	*w = p == PG_GEN ? ST_W : p == PG_APP || p == PG_DOCK ? AP_W : p == PG_DISP ? DP_W : NW_W;
+	*h = p == PG_GEN ? ST_H : p == PG_APP || p == PG_DOCK ? AP_H : p == PG_DISP ? DP_H : NW_H;
+}
+
+static int sw_height(void)
+{
+	int h = ST_H;
+
+	if (AP_H > h) h = AP_H;
+	if (NW_H > h) h = NW_H;
+	if (DP_H > h) h = DP_H;
+	return h;
+}
+
+/* (sw_pane where the page is now in the window: kept as it moves) */
+static void sw_sync(void)
+{
+	void *d = sw_pane.data;
+	int pw, ph;
+
+	if (!sw_win || sw_page < 0)
+		return;
+	sw_size(sw_page, &pw, &ph);
+	sw_pane = *sw_win;
+	sw_pane.data = d;
+	sw_pane.ops = sw_ops_of(sw_page);
+	sw_pane.x = sw_win->x + SW_SB + (sw_win->w - SW_SB - pw) / 2;
+	sw_pane.y = sw_win->y;
+	sw_pane.w = pw;
+	sw_pane.h = ph;
+}
+
+static void sw_leave(void)
+{
+	if (sw_page < 0)
+		return;
+	sw_sync();
+	if (sw_pane.ops->close)
+		sw_pane.ops->close(&sw_pane);
+	sw_pane.data = NULL;
+	if (sw_page == PG_APP || sw_page == PG_DOCK)
+		ap_host = 0;
+	sw_page = -1;
+}
+
+static void sw_enter(int p, int tab)
+{
+	sw_page = p;
+	sw_pane.data = NULL;
+	sw_sync();
+	switch (p) {
+	case PG_GEN:
+		st_init(&sw_pane);
+		break;
+	case PG_APP:
+	case PG_DOCK:
+		ap_host = p == PG_APP ? 1 : 2;
+		ap_tab = p == PG_DOCK ? AT_DOCK : tab < AT_DOCK ? tab : AT_WIN;
+		ap_held = ap_drag = -1;
+		ap_win = &sw_pane;
+		break;
+	case PG_DISP:
+		dp_init(&sw_pane);
+		break;
+	default:
+		NW.held = -1;
+		nw_init(&sw_pane);
+	}
+}
+
+static void sw_go(int p, int tab)
+{
+	if (p == sw_page) {
+		if (p == PG_APP && tab < AT_DOCK && tab != ap_tab) {
+			ap_tab = tab;
+			win_redraw(sw_win);
+		}
+		return;
+	}
+	sw_leave();
+	sw_enter(p, tab);
+	win_redraw(sw_win);
+}
+
+/* (a page's own code done: the page it asked for, now) */
+static void sw_after(void)
+{
+	if (!sw_calling && sw_next >= 0 && sw_win) {
+		int p = sw_next;
+
+		sw_next = -1;
+		sw_go(p, sw_next_tab);
+	}
+}
+
+#define SW_CALL(stmt)	do { sw_sync(); sw_calling++; stmt; sw_calling--; sw_after(); } while (0)
+
+static void sw_draw_list(struct win *w)
+{
+	int i, x0 = w->x;
+
+	fill_c(x0, w->y, x0 + SW_SB - 1, w->y + w->h, C_LITE);
+	fill_c(x0 + SW_SB - 1, w->y, x0 + SW_SB, w->y + w->h, C_SHAD);
+	for (i = 0; i < PG_N; i++) {
+		int y = w->y + SW_IY + i * SW_IH, on = i == sw_page, r, k;
+
+		if (on) {		/* (rounded: its corners the list's) */
+			fill_c(x0 + 6, y + 1, x0 + SW_SB - 7, y + SW_IH - 1, 20 + 6 * 2 + 5);
+			cpx(x0 + 6, y + 1, C_LITE), cpx(x0 + SW_SB - 8, y + 1, C_LITE);
+			cpx(x0 + 6, y + SW_IH - 2, C_LITE), cpx(x0 + SW_SB - 8, y + SW_IH - 2, C_LITE);
+		}
+		/* its icon: a rounded square of its color, its glyph white */
+		fill_c(x0 + 12, y + 4, x0 + 30, y + 22, sw_tint[i]);
+		cpx(x0 + 12, y + 4, on ? 20 + 6 * 2 + 5 : C_LITE), cpx(x0 + 29, y + 4, on ? 20 + 6 * 2 + 5 : C_LITE);
+		cpx(x0 + 12, y + 21, on ? 20 + 6 * 2 + 5 : C_LITE), cpx(x0 + 29, y + 21, on ? 20 + 6 * 2 + 5 : C_LITE);
+		for (r = 0; r < 12; r++)
+			for (k = 0; k < 12; k++)
+				if (sw_glyph[i][r] & (0x8000 >> k))
+					cpx(x0 + 15 + k, y + 7 + r, C_WHITE);
+		text_ink(x0 + 38, y + (SW_IH - font_h) / 2, sw_names[i], on ? C_WHITE : C_BLACK);
+	}
+}
+
+static void sw_draw(struct win *w, struct rect r)
+{
+	struct rect old = clip, sb, rest, pr;
+
+	sw_sync();
+	sb = r_and(r, R(w->x, w->y, w->x + SW_SB, w->y + w->h));
+	if (!r_empty(sb)) {
+		clip = sb;
+		sw_draw_list(w);
+	}
+	rest = r_and(r, R(w->x + SW_SB, w->y, w->x + w->w, w->y + w->h));
+	if (!r_empty(rest) && sw_page >= 0) {
+		clip = rest;
+		fill_c(rest.x0, rest.y0, rest.x1, rest.y1, sw_page == PG_APP || sw_page == PG_DOCK ? C_FACE : C_WHITE);
+		pr = r_and(rest, w_content(&sw_pane));
+		if (!r_empty(pr)) {
+			clip = pr;
+			sw_calling++;
+			sw_pane.ops->draw(&sw_pane, pr);
+			sw_calling--;
+		}
+	}
+	clip = old;
+}
+
+static void sw_click(struct win *w, int x, int y, int dbl)
+{
+	int px, py;
+
+	if (x < SW_SB) {
+		int i = (y - SW_IY) / SW_IH;
+
+		if (y >= SW_IY && i >= 0 && i < PG_N)
+			sw_go(i, 0);
+		return;
+	}
+	sw_sync();
+	px = x - (sw_pane.x - w->x);
+	py = y - (sw_pane.y - w->y);
+	if (sw_page >= 0 && px >= 0 && py >= 0 && px < sw_pane.w && py < sw_pane.h && sw_pane.ops->click)
+		SW_CALL(sw_pane.ops->click(&sw_pane, px, py, dbl));
+}
+
+static void sw_up(struct win *w, int x, int y)
+{
+	(void)w;
+	if (sw_page >= 0 && sw_pane.ops->up)
+		SW_CALL(sw_pane.ops->up(&sw_pane, x, y));
+}
+
+static void sw_key(struct win *w, const char *k, int n)
+{
+	if (n == 1 && (k[0] == 'W' - '@' || k[0] == 'Q' - '@')) {
+		win_close(w);
+		return;
+	}
+	if (sw_page >= 0 && sw_pane.ops->key)
+		SW_CALL(sw_pane.ops->key(&sw_pane, k, n));
+}
+
+static void sw_tick(struct win *w)
+{
+	(void)w;
+	if (sw_page >= 0 && sw_pane.ops->tick)
+		SW_CALL(sw_pane.ops->tick(&sw_pane));
+}
+
+static void sw_close(struct win *w)
+{
+	(void)w;
+	sw_leave();
+	sw_win = NULL;
+	sw_next = -1;
+}
+
+static const struct win_ops sw_ops = { sw_draw, sw_key, sw_close, sw_click, sw_tick, NULL, sw_up,
+	.app = "Settings" };
+
+/* Settings' page p (tab: Appearance's), its window opened if it isn't */
+static int sw_route(int page, int tab)
+{
+	struct win *w;
+
+	if (sw_calling) {
+		sw_next = page;
+		sw_next_tab = tab;
+		return 1;
+	}
+	if (sw_win) {
+		if (sw_win->tile)
+			restore_tile(sw_win);
+		else
+			win_raise(sw_win);
+		sw_go(page, tab);
+		return 1;
+	}
+	w = new_win(SW_SB + SW_PW, sw_height(), "Settings", &sw_ops);
+	if (!w)
+		return 1;
+	center_new(w);
+	sw_win = w;
+	sw_enter(page, tab);
+	win_add(w);
+	return 1;
+}
+#endif
+
 /* ---- apps of their own: the SDK's (nugapp/, its wire nugapp/nugproto.h) ---- */
 
 /*
@@ -22761,6 +23624,28 @@ static void aw_key(struct win *w, const char *s, int n)
 static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_tick, aw_resized,
 				       aw_up };
 
+#if defined(COLOR8) && defined(MACPLUS)
+/* (the screen a NuBus card's: slow to write -- vsh) */
+static int dp_nubus(void)
+{
+#ifdef SETWIN
+	return !strncmp(fb_id, "Mac Disp", 8) || !strcmp(fb_id, "Generic NuBus");
+#else
+	return 0;
+#endif
+}
+
+/* (where apps draw their own windows: not known) */
+static void vsh_leases(void)
+{
+	int i;
+
+	for (i = 0; i < nwins; i++)
+		if (wins[i]->ops == &aw_ops && ((struct awin *)wins[i]->data)->leased)
+			vsh_inval(((struct awin *)wins[i]->data)->lease);
+}
+#endif
+
 #ifdef APPMENUS
 static int over_bar(void);
 #endif
@@ -23064,6 +23949,8 @@ static void thumb_take(struct win *w)
 			t->w = NULL;
 		return;
 	}
+	if (!pal8_made)
+		pal8_make();
 	t->w = w;
 	t->tw = ow >= oh ? DK_TH : max(1, ow * DK_TH / oh);
 	t->th = oh >= ow ? DK_TH : max(1, oh * DK_TH / ow);
@@ -23075,10 +23962,9 @@ static void thumb_take(struct win *w)
 
 			for (y = y0; y < max(y1, y0 + 1); y += sy)
 				for (x = x0; x < max(x1, x0 + 1); x += sx) {
-					int pr, pg, pb;
+					const unsigned char *e = pal8_rgb[scr_fb[y * STRIDE].p[x]];
 
-					pal8(scr_fb[y * STRIDE].p[x], &pr, &pg, &pb);
-					r += pr, g += pg, b += pb, n++;
+					r += e[0], g += e[1], b += e[2], n++;
 				}
 			t->px[v * DK_TH + u] = pal8_near(r / n, g / n, b / n);
 		}
@@ -23170,6 +24056,22 @@ static void dk_add(const char *name)
 }
 
 /* (its items, and where each is with the pointer at mx_: -1 away) */
+/* (the magnifying's eased curve summed, both sides of the pointer, 256ths:
+ * a stretch k's extra width k times it / 65536) */
+static long dk_ease_sum(void)
+{
+	static long e;
+	int t;
+
+	if (!e)
+		for (t = 0; t < DK_REACH; t++) {
+			int f_ = (DK_REACH - t) * 256 / DK_REACH;
+
+			e += (t ? 2 : 1) * (f_ * f_ / 256 * (768 - 2 * f_) / 256);
+		}
+	return e;
+}
+
 static void dk_layout(int mx_)
 {
 	static long long scanned;
@@ -23221,6 +24123,12 @@ static void dk_layout(int mx_)
 	sep = ndk > dk_nfav && dk_nfav ? 9 : 0;
 	for (dk_base = DK_BASE; dk_base > DK_MIN && ndk * dk_base + (ndk + 1) * DK_GAP + sep > SW - 24; dk_base--)
 		;
+	/* (crowded, its magnifying room on the screen too: each a little
+	 * smaller, to three quarters -- what's still short, less magnified) */
+	while (dk_magk && dk_base > max(DK_MIN, DK_BASE * 3 / 4) &&
+	       ndk * dk_base + (ndk + 1) * DK_GAP + sep +
+	       256L * (DK_MAX - dk_base) / (dk_base + DK_GAP) * dk_ease_sum() / 65536 > SW - 8)
+		dk_base--;
 	w0 = ndk * dk_base + (ndk + 1) * DK_GAP + sep;
 	x = (SW - w0) / 2 + DK_GAP;
 	for (i = 0; i < ndk; i++) {	/* (unmagnified, first) */
@@ -23244,7 +24152,10 @@ static void dk_layout(int mx_)
 	 */
 	{
 		static long P[2 * 2048 + 2];	/* (each pixel's place, 256ths, from a0) */
-		int a0 = min(dk_x0, mx_), a1 = max(dk_x0 + w0, mx_), t, k = 256 * (DK_MAX - dk_base) / dk_base;
+		int a0 = min(dk_x0, mx_), a1 = max(dk_x0 + w0, mx_), t;
+		/* (the stretch at the pointer: an icon's cell, its icon and a gap,
+		 * DK_MAX + DK_GAP wide there) */
+		int k = 256 * (DK_MAX - dk_base) / (dk_base + DK_GAP);
 		long acc;
 
 		if (a1 - a0 > 2 * 2048)
@@ -23253,40 +24164,39 @@ static void dk_layout(int mx_)
 		static short sc[DK_REACH];	/* (its stretch d pixels off: no divides a move) */
 		static int sc_k = -1;
 
-		if (sc_k != k) {
+		static int sc_room = -1;
+		long ease_sum = dk_ease_sum();
+
+		/* (no wider, stretched, than the screen: else, a crowded Dock, it
+		 * was moved in at its ends each move -- the whole row sliding) */
+		if (k * ease_sum / 65536 > SW - 8 - w0)
+			k = max(0, (int)((long)(SW - 8 - w0) * 65536 / ease_sum));
+		if (sc_k != k || sc_room != SW - w0) {
 			for (t = 0; t < DK_REACH; t++) {
 				int f_ = (DK_REACH - t) * 256 / DK_REACH;
 
 				sc[t] = 256 + k * (f_ * f_ / 256 * (768 - 2 * f_) / 256) / 256;
 			}
 			sc_k = k;
+			sc_room = SW - w0;
 		}
-		/* (the gaps between icons stretched a quarter as much: magnified,
-		 * the icons nearly touch, as Mac OS X's -- all stretched alike,
-		 * they stood too far apart) */
-		static unsigned char gap[2 * 2048 + 2];
-
-		memset(gap, 1, a1 - a0 + 1);
-		for (i = 0; i < ndk; i++) {
-			int g0 = max(dk[i].x, a0), g1 = min(dk[i].x + dk_base, a1);
-
-			if (g1 > g0)
-				memset(gap + g0 - a0, 0, g1 - g0);
-		}
-#define DK_SC(t)	({ int d_ = abs((t) - mx_), s_ = d_ < DK_REACH ? sc[d_] : 256; \
-			   gap[(t) - a0] ? 256 + (s_ - 256) / 4 : s_; })
+		/* (every pixel stretched alike, gaps too: what's beyond the reach
+		 * moved by the same whatever the pointer's over -- the row's ends
+		 * still, not breathing as it crossed icons and gaps. Each icon
+		 * its stretched cell less a gap: magnified, they nearly touch) */
+#define DK_SC(t)	({ int d_ = abs((t) - mx_); d_ < DK_REACH ? sc[d_] : 256; })
 		P[mx_ - a0] = (long)mx_ * 256;
 		for (t = mx_, acc = P[mx_ - a0]; t < a1; t++)
 			P[t + 1 - a0] = acc += DK_SC(t);
 		for (t = mx_, acc = P[mx_ - a0]; t > a0; t--)
 			P[t - 1 - a0] = acc -= DK_SC(t - 1);
 #undef DK_SC
-#define DK_AT(t)	((int)((P[(t) - a0] + 128) >> 8))
+#define DK_AT(t)	((int)((P[max(a0, min(a1, (t))) - a0] + 128) >> 8))
 		for (i = 0; i < ndk; i++) {
-			int u = dk[i].x;
+			int u = dk[i].x, c0 = DK_AT(u - DK_GAP / 2), c1 = DK_AT(u + dk_base + DK_GAP / 2);
 
-			dk[i].x = DK_AT(u);
-			dk[i].s = min(DK_MAX, DK_AT(u + dk_base) - dk[i].x);
+			dk[i].s = max(dk_base, min(DK_MAX, c1 - c0 - DK_GAP));
+			dk[i].x = (c0 + c1 - dk[i].s) / 2;
 		}
 		x = DK_AT(dk_x0);
 		dk_w = DK_AT(dk_x0 + w0) - x;
@@ -23325,18 +24235,23 @@ static struct rect dk_win_rect(struct win *w)
 }
 
 /* (Mac OS X's minimizing, as outlines: from a to b in a few steps) */
-static void dk_zoom(struct rect a, struct rect b)
+static void dk_zoom(struct rect a, struct rect b, int ms)
 {
 	int k;
 
+	long long t0 = now_ms(), t;
+
 	if (!dk_fx)		/* (the Dock's Settings: none) */
 		return;
-	for (k = 1; k <= 7; k++) {
-		int x0 = a.x0 + (b.x0 - a.x0) * k / 8, y0 = a.y0 + (b.y0 - a.y0) * k / 8;
-		int x1 = a.x1 + (b.x1 - a.x1) * k / 8, y1 = a.y1 + (b.y1 - a.y1) * k / 8;
+	/* (by the clock: 6 steps, ms each at most -- on the IIfx's card
+	 * each outline's drawing took longer than the 14 ms waited between) */
+	for (k = 1; k <= 6; k++) {
+		int x0 = a.x0 + (b.x0 - a.x0) * k / 7, y0 = a.y0 + (b.y0 - a.y0) * k / 7;
+		int x1 = a.x1 + (b.x1 - a.x1) * k / 7, y1 = a.y1 + (b.y1 - a.y1) * k / 7;
 
 		outline_xor(x0, y0, x1 - x0, y1 - y0);
-		usleep(14000);
+		if ((t = t0 + ms * k - now_ms()) > 0)
+			usleep(t * 1000);
 		outline_xor(x0, y0, x1 - x0, y1 - y0);
 	}
 }
@@ -23423,9 +24338,14 @@ static int dk_at(int x, int y)
 
 	if (y < SH - DK_MAX - 8)
 		return -1;
-	for (i = 0; i < ndk; i++)
-		if (x >= dk[i].x - DK_GAP / 2 && x < dk[i].x + dk[i].s + DK_GAP / 2 && y >= SH - 7 - dk[i].s)
+	for (i = 0; i < ndk; i++) {	/* (between two: the halfway point theirs -- no gap
+					 * where none is hot, the name blinking off) */
+		int l = i ? (dk[i - 1].x + dk[i - 1].s + dk[i].x) / 2 : dk[i].x - DK_GAP / 2;
+		int r = i < ndk - 1 ? (dk[i].x + dk[i].s + dk[i + 1].x) / 2 : dk[i].x + dk[i].s + DK_GAP / 2;
+
+		if (x >= l && x < r && y >= SH - 7 - dk[i].s)
 			return i;
+	}
 	return -1;
 }
 
@@ -23553,10 +24473,36 @@ static void dock_refresh(void)
 }
 
 /* the pointer moved: the Dock magnified, or not, drawn again where it changed */
+static struct rect dk_pill(int hot)
+{
+	struct dk_item *d;
+	int tw, tx, ty;
+
+	if (hot < 0 || hot >= ndk)
+		return R(0, 0, 0, 0);
+	d = &dk[hot];
+	tw = str_w(d->name);
+	tx = max(dk_x0 - 60, min(d->x + d->s / 2 - tw / 2, dk_x0 + dk_w + 60 - tw));
+	ty = SH - 5 - d->s - font_h - 8;
+	return R(tx - 6, ty - 2, tx + tw + 6, ty + font_h + 2);
+}
+
+static void r_grow(struct rect *u, struct rect r)
+{
+	if (r_empty(r))
+		return;
+	*u = r_empty(*u) ? r : R(min(u->x0, r.x0), min(u->y0, r.y0), max(u->x1, r.x1), max(u->y1, r.y1));
+}
+
+/* the pointer moved: the Dock magnified, or not, drawn again where it
+ * changed -- the icons that moved or grew, the row's ends if they moved,
+ * the name; not the whole Dock each move (its wallpaper, the windows
+ * behind and every icon: the most of a move's time) */
 static void dock_pointer(void)
 {
-	struct rect a, b;
-	int nx, was_hot;
+	static short ox[DK_N], os[DK_N];
+	struct rect a, b, u = R(0, 0, 0, 0);
+	int nx, was_hot, hot, on, ox0, oe, i;
 
 	if (!DOCK_SHOWN)
 		return;
@@ -23567,10 +24513,32 @@ static void dock_pointer(void)
 			       R(dk_x0, SH - DK_H, dk_x0 + dk_w, SH), mx, my) ? mx : -1;
 	if (nx == dk_mx && (nx < 0 || dk_at(nx, my) == was_hot))
 		return;
+	on = ndk;
+	for (i = 0; i < ndk && i < DK_N; i++)
+		ox[i] = dk[i].x, os[i] = dk[i].s;
+	ox0 = dk_x0;
+	oe = dk_x0 + dk_w;
+	r_grow(&u, dk_pill(was_hot));
 	dk_mx = nx;
 	dk_layout(dk_mx);
 	b = dk_extent();
-	repaint(R(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), SH));
+	hot = dk_mx >= 0 ? dk_at(dk_mx, my) : -1;
+	if (dkb_name[0] || dkd || on != ndk || ndk > DK_N) {
+		repaint(R(min(a.x0, b.x0), min(a.y0, b.y0), max(a.x1, b.x1), SH));
+		return;
+	}
+	for (i = 0; i < ndk; i++)
+		if (ox[i] != dk[i].x || os[i] != dk[i].s) {	/* (the line before the others too) */
+			r_grow(&u, R(ox[i] - DK_GAP - 6, SH - 6 - os[i], ox[i] + os[i] + 1, SH));
+			r_grow(&u, R(dk[i].x - DK_GAP - 6, SH - 6 - dk[i].s, dk[i].x + dk[i].s + 1, SH));
+		}
+	if (ox0 != dk_x0)
+		r_grow(&u, R(min(ox0, dk_x0) - 1, SH - DK_H - 1, max(ox0, dk_x0) + 4, SH));
+	if (oe != dk_x0 + dk_w)
+		r_grow(&u, R(min(oe, dk_x0 + dk_w) - 4, SH - DK_H - 1, max(oe, dk_x0 + dk_w) + 1, SH));
+	r_grow(&u, dk_pill(hot));
+	if (!r_empty(u))
+		repaint(u);
 }
 
 /* a launch: its icon to bounce (Settings' choice) */
@@ -25536,6 +26504,9 @@ static void full_off(void)
 #endif
 	memcpy(full_real, full_shadow, STRIDE * SH * sizeof(pixb));
 	fb = scr_fb = full_real;
+#if defined(COLOR8) && defined(MACPLUS)
+	vsh_inval(R(0, 0, SW, SH));	/* (the game's been on it) */
+#endif
 	free(full_shadow);
 	full_shadow = NULL;
 	cap_drain = 1;			/* (the mouse's reports meanwhile: dropped) */
@@ -26061,6 +27032,9 @@ static void lease_off(struct win *w)
 		return;
 	AWT("%lld lease off win %d\n", now_ms(), a->id);
 	a->leased = 0;
+#if defined(COLOR8) && defined(MACPLUS)
+	vsh_inval(a->lease);		/* (what its app drew: not in the copy) */
+#endif
 #ifdef MACPLUS
 	if (kc && (!c || c->in < 0 || c->reading)) {
 		ptr_hide_r0(R(0, 0, SW, SH));
@@ -26253,6 +27227,9 @@ static void leases_check(void)
 			ptr_hide_r0(c);
 			a->lease = c;
 			a->leased = 1;
+#if defined(COLOR8) && defined(MACPLUS)
+			vsh_inval(c);
+#endif
 #ifdef MACPLUS
 			if (kc && a->noptr) {	/* (else the kernel draws the pointer over it:
 						 * the game steps it aside as it draws) */
@@ -27976,6 +28953,7 @@ static void mouse_down(void)
 			/* (live: the window itself moves -- not one at a side, which
 			 * takes its old size back as it's pulled off: its outline) */
 			drag_live = live_drag && !w->side;
+			drag_seen = o;
 			if (drag_live)
 				return;
 #endif
@@ -28098,8 +29076,14 @@ static void mouse_moved(void)
 			int nx = x + 1 + FR_L;
 
 			drag_x = x, drag_y = y;
-			if (nx != d->x || y + TOP != d->y)
+			if (nx != d->x || y + TOP != d->y) {
+				struct rect o;
+
 				move_window(d, nx, y + TOP);
+				o = w_outer(d);
+				drag_seen = R(min(drag_seen.x0, o.x0), min(drag_seen.y0, o.y0),
+					      max(drag_seen.x1, o.x1), max(drag_seen.y1, o.y1));
+			}
 		} else
 #endif
 		if (x != drag_x || y != drag_y) {
@@ -28229,7 +29213,7 @@ static void mouse_up(void)
 #ifdef COLOR8
 		if (drag_live) {	/* (there already; what it put off meanwhile drawn now) */
 			drag_live = 0;
-			repaint(w_outer(w));
+			repaint(r_and(drag_seen, R(0, 0, SW, SH)));
 			return;
 		}
 #endif
@@ -28875,6 +29859,9 @@ int main(int argc, char **argv)
 		say("nugdesk: no screen (/dev/fb0)\n");
 		return 1;
 	}
+#ifdef SETWIN
+	memcpy(fb_id, fix.id, sizeof(fix.id));	/* (Settings' Display page: the card's name) */
+#endif
 #ifdef SE30
 	/* (the screen needn't start on a page: the SE/30's is 0x40 into its
 	 * own -- the mapping's from the page, the screen that far in) */
@@ -29051,6 +30038,9 @@ int main(int argc, char **argv)
 	bt("painted");
 	ptr_show();
 	bt("pointer shown");
+#ifndef BOOTTRACE
+	bt_save();
+#endif
 	tl("painted", 0);
 	script_at = now_ms();
 

@@ -42,16 +42,47 @@ static void pal8(int i, int *r, int *g, int *b)
 		*r = 255 - *r, *g = 255 - *g, *b = 255 - *b;
 }
 
-/* the entry nearest r, g, b (0-255: its weights as the eye's, roughly) */
-static int pal8_near(int r, int g, int b)
+/* the entries' colors, worked out once (pal8's divides: pal8_near tried
+ * all 256 for each color it was asked -- ~1,300 at the desktop's start,
+ * 5 s of the IIfx's 68030) */
+static unsigned char pal8_rgb[256][3];
+static int pal8_made;
+
+static void pal8_make(void)
 {
-	int i, best = 0, bd = 1 << 30;
+	int i, r, g, b;
 
 	for (i = 0; i < 256; i++) {
-		int pr, pg, pb, d;
+		pal8(i, &r, &g, &b);
+		pal8_rgb[i][0] = r, pal8_rgb[i][1] = g, pal8_rgb[i][2] = b;
+	}
+	pal8_made = 1;
+}
 
-		pal8(i, &pr, &pg, &pb);
-		d = (r - pr) * (r - pr) * 3 + (g - pg) * (g - pg) * 4 + (b - pb) * (b - pb) * 2;
+/* the entry nearest r, g, b (0-255: its weights as the eye's, roughly).
+ * The cube's nearest by each part's nearest step (the distance a sum of
+ * the parts', no part ever halfway), then the 40 others round it -- in
+ * the entries' order, as when all were tried: the first of equals. */
+static int pal8_near(int r, int g, int b)
+{
+	int i, best = 0, bd = 1 << 30, c;
+
+	if (!pal8_made)
+		pal8_make();
+	if (r < 0) r = 0; else if (r > 255) r = 255;
+	if (g < 0) g = 0; else if (g > 255) g = 255;
+	if (b < 0) b = 0; else if (b > 255) b = 255;
+	c = 20 + 36 * ((r + 25) / 51) + 6 * ((g + 25) / 51) + (b + 25) / 51;
+	for (i = 0; i < 256; i++) {
+		const unsigned char *e;
+		int d;
+
+		if (i == 20)
+			i = c;			/* (the cube: its one) */
+		else if (i == c + 1)
+			i = 236;
+		e = pal8_rgb[i];
+		d = (r - e[0]) * (r - e[0]) * 3 + (g - e[1]) * (g - e[1]) * 4 + (b - e[2]) * (b - e[2]) * 2;
 		if (d < bd)
 			bd = d, best = i;
 	}

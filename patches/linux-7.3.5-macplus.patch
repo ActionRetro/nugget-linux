@@ -11818,7 +11818,7 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..a5cb5d0b8
+index 000000000..a75f84f6a
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
 @@ -0,0 +1,109 @@
@@ -11842,7 +11842,7 @@ index 000000000..a5cb5d0b8
 +CONFIG_ADB=y
 +CONFIG_ADB_CUDA=y
 +CONFIG_ADB_MACII=y
-+# CONFIG_ADB_IOP is not set
++CONFIG_ADB_IOP=y
 +# CONFIG_ADB_PMU is not set
 +CONFIG_INPUT_ADBHID=y
 +CONFIG_MAC_EMUMOUSEBTN=y
@@ -14314,7 +14314,7 @@ index aa0eae562..2d6c4ac75 100644
 +obj-$(CONFIG_MAC_NUGDAYNA)	+= nugdayna.o
 +obj-$(CONFIG_SCSI)	+= nugsnow.o
 diff --git a/arch/m68k/mac/config.c b/arch/m68k/mac/config.c
-index c0033f885..e05a01fcb 100644
+index c0033f885..022844d8c 100644
 --- a/arch/m68k/mac/config.c
 +++ b/arch/m68k/mac/config.c
 @@ -20,6 +20,9 @@
@@ -14335,7 +14335,37 @@ index c0033f885..e05a01fcb 100644
  #include <asm/config.h>
  
  #include "mac.h"
-@@ -1090,6 +1094,26 @@ static int __init mac_platform_init(void)
+@@ -800,6 +804,21 @@ static void __init mac_identify(void)
+ 
+ 	/* Set up serial port resources for the console initcall. */
+ 
++	/*
++	 * (Nugget Linux) the SCC IOP's Macs -- the IIfx, the Quadra 900 and
++	 * 950: their SCC is the IOP's till it's put in bypass (stage 2 does,
++	 * its own six bytes in the IOP). Not in bypass, the SCC reads as 0 --
++	 * the console waited on it for every character, and the IOP's own
++	 * interrupt, pmac_zilog's once a port's opened, was never cleared:
++	 * no ports then (no resources: pmz_init_port's -ENODEV).
++	 */
++	if (macintosh_config->scc_type == MAC_SCC_IOP &&
++	    !(in_8((void __iomem *)(macintosh_config->ident == MAC_MODEL_IIFX ?
++				    SCC_IOP_BASE_IIFX : SCC_IOP_BASE_QUADRA) + 4) & IOP_BYPASS)) {
++		pr_warn("SCC IOP: not in bypass, no serial ports\n");
++		goto no_scc;
++	}
++
+ 	scc_a_rsrcs[0].start     = (resource_size_t)mac_bi_data.sccbase + 2;
+ 	scc_a_rsrcs[0].end       = scc_a_rsrcs[0].start;
+ 	scc_a_pdev.num_resources = ARRAY_SIZE(scc_a_rsrcs);
+@@ -826,6 +845,7 @@ static void __init mac_identify(void)
+ 		}
+ 		break;
+ 	}
++no_scc:
+ 
+ 	pr_info("Detected Macintosh model: %d\n", model);
+ 
+@@ -1090,6 +1110,26 @@ static int __init mac_platform_init(void)
  	    macintosh_config->expansion_type == MAC_EXP_PDS_COMM)
  		platform_device_register_simple("mac89x0", -1, NULL, 0);
  
@@ -14362,7 +14392,7 @@ index c0033f885..e05a01fcb 100644
  	if (macintosh_config->ether_type == MAC_ETHER_MACE)
  		platform_device_register_simple("macmace", -1, NULL, 0);
  
-@@ -1097,3 +1121,58 @@ static int __init mac_platform_init(void)
+@@ -1097,3 +1137,58 @@ static int __init mac_platform_init(void)
  }
  
  arch_initcall(mac_platform_init);
@@ -19111,18 +19141,146 @@ index a0ceaa242..a1268e102 100644
  
  	esp->ops = &mac_esp_ops;
 diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
-index a86bd839d..34ec02873 100644
+index a86bd839d..243bf3c14 100644
 --- a/drivers/scsi/mac_scsi.c
 +++ b/drivers/scsi/mac_scsi.c
-@@ -30,6 +30,7 @@
+@@ -28,12 +28,15 @@
+ #include <asm/macintosh.h>
+ #include <asm/macints.h>
  #include <asm/setup.h>
++#include <asm/cacheflush.h>
  
  #include <scsi/scsi_host.h>
 +#include <scsi/scsi_device.h>
  
  /* Definitions for the core NCR5380 driver. */
  
-@@ -408,6 +409,12 @@ static int macscsi_dma_xfer_len(struct NCR5380_hostdata *hostdata,
+-#define NCR5380_implementation_fields   int pdma_residual
++#define NCR5380_implementation_fields   int pdma_residual; \
++	int fx_dma, fx_busy, fx_len, fx_recv; unsigned long fx_pa
+ 
+ #define NCR5380_read(reg)           in_8(hostdata->io + ((reg) << 4))
+ #define NCR5380_write(reg, value)   out_8(hostdata->io + ((reg) << 4), value)
+@@ -53,6 +56,15 @@
+ 
+ static int setup_can_queue = -1;
+ module_param(setup_can_queue, int, 0);
++/* (Nugget Linux: the IIfx's SCSI DMA chip by its real DMA -- the data to
++ * and from memory by itself, the CPU free till its end's interrupt; 0,
++ * pseudo-DMA by the handshake, as before) */
++/* (as A/UX 3.1.1's scsidma.c: its watchdog's timer at 0x140 armed -- unarmed,
++ * it moved no byte. 2, the default: the timer only, seen to work on the real
++ * IIfx; 1: its watchdog's enable too, as A/UX; 0: pseudo-DMA) */
++static int fx_dma = 2;
++module_param(fx_dma, int, 0);
++
+ static int setup_cmd_per_lun = -1;
+ module_param(setup_cmd_per_lun, int, 0);
+ static int setup_sg_tablesize = -1;
+@@ -275,6 +287,84 @@ static inline void write_ctrl_reg(struct NCR5380_hostdata *hostdata, u32 value)
+ 	out_be32(hostdata->io + (CTRL_REG << 4), value);
+ }
+ 
++/* (and its real DMA's: enable, the count left, the physical address --
++ * MAME's scsidma.cpp, Apple's 343S0064; A/UX's, not Mac OS's) */
++#define CTRL_DMA_ENABLE         BIT(0)
++#define CTRL_WDOG_ENABLE        BIT(2)	/* (A/UX's, with each transfer) */
++#define CTRL_WDOG_IRQ           BIT(7)
++#define FX_DMA_COUNT            0xC0
++#define FX_DMA_ADDR             0x100
++#define FX_DMA_WDOG             0x140	/* (A/UX: 50000000 at the start, 0 at the end) */
++
++static unsigned int fx_irqs;	/* (the chip's own interrupts since a transfer's start) */
++
++/*
++ * (a transfer by the chip, as A/UX 3.1.1's scsidma.c: the chip set up and
++ * enabled here, the 5380 started by the core after, and nothing on the chip
++ * or the 5380 touched till the interrupt -- on the real IIfx a read of
++ * either while it ran was a bus error. The interrupt's the 5380's (its end
++ * of DMA, its phase changed) or the chip's own; either way the core's
++ * NCR5380_dma_complete, and macscsi_fx_end from its residual)
++ */
++static int macscsi_fx_xfer(struct NCR5380_hostdata *hostdata,
++                           unsigned char *buf, int len, int recv)
++{
++	unsigned long pa = virt_to_phys(buf);
++
++	if (recv)
++		cache_clear(pa, len);
++	else
++		cache_push(pa, len);
++	write_ctrl_reg(hostdata, CTRL_INTERRUPTS_ENABLE);	/* (handshake off) */
++	out_be32(hostdata->io + FX_DMA_WDOG, 50000000);
++	out_be32(hostdata->io + FX_DMA_ADDR, pa);
++	out_be32(hostdata->io + FX_DMA_COUNT, len);
++	hostdata->fx_pa = pa;
++	hostdata->fx_len = len;
++	hostdata->fx_recv = recv;
++	hostdata->fx_busy = 1;
++	fx_irqs = 0;
++	write_ctrl_reg(hostdata, CTRL_DMA_ENABLE | CTRL_INTERRUPTS_ENABLE |
++		       (hostdata->fx_dma == 1 ? CTRL_WDOG_ENABLE : 0));
++	return len;			/* (the core: started, its end by interrupt) */
++}
++
++/* (its end, from the interrupt: the count left, the chip stopped) */
++static int macscsi_fx_end(struct NCR5380_hostdata *hostdata)
++{
++	u32 c = in_be32(hostdata->io + (CTRL_REG << 4));
++	int len = hostdata->fx_len, left = in_be32(hostdata->io + FX_DMA_COUNT);
++
++	if (left < 0 || left > len)
++		left = 0;
++	/* (A/UX: a send's last byte counted, not taken, without the 5380's
++	 * LAST_BYTE_SENT -- here only where it stopped short: MAME's 5380
++	 * hasn't the bit) */
++	if (!hostdata->fx_recv && left &&
++	    !(NCR5380_read(TARGET_COMMAND_REG) & TCR_LAST_BYTE_SENT))
++		left++;
++	out_be32(hostdata->io + FX_DMA_WDOG, 0);
++	write_ctrl_reg(hostdata, CTRL_INTERRUPTS_ENABLE);
++	if (hostdata->fx_recv)		/* (what it wrote, not the cache's) */
++		cache_clear(hostdata->fx_pa, len);
++	hostdata->fx_busy = 0;
++	if (c & CTRL_WDOG_IRQ) {
++		pr_emerg("mac_scsi: the IIfx's DMA's watchdog (ctrl %08x, count %d of %d, %s): pseudo-DMA from now on\n",
++			 c, left, len, hostdata->fx_recv ? "in" : "out");
++		hostdata->fx_dma = 0;
++		hostdata->flags |= FLAG_LATE_DMA_SETUP;	/* (pseudo-DMA's: after the 5380's started) */
++	} else if (!left) {
++		static bool said;
++
++		if (!said) {
++			said = true;
++			pr_info("mac_scsi: the IIfx's DMA moved its first %d bytes (%s, ctrl %08x)\n",
++				 len, hostdata->fx_recv ? "in" : "out", c);
++		}
++	}
++	return left;
++}
++
+ static inline int macscsi_wait_for_drq(struct NCR5380_hostdata *hostdata)
+ {
+ 	unsigned int n = 1; /* effectively multiplies NCR5380_REG_POLL_TIME */
+@@ -311,6 +401,8 @@ static inline int macscsi_pread(struct NCR5380_hostdata *hostdata,
+ 	u8 __iomem *s = hostdata->pdma_io + (INPUT_DATA_REG << 4);
+ 	unsigned char *d = dst;
+ 
++	if (hostdata->fx_dma)
++		return macscsi_fx_xfer(hostdata, dst, len, 1);
+ 	hostdata->pdma_residual = len;
+ 
+ 	while (macscsi_wait_for_drq(hostdata) == 0) {
+@@ -359,6 +451,8 @@ static inline int macscsi_pwrite(struct NCR5380_hostdata *hostdata,
+ 	unsigned char *s = src;
+ 	u8 __iomem *d = hostdata->pdma_io + (OUTPUT_DATA_REG << 4);
+ 
++	if (hostdata->fx_dma)
++		return macscsi_fx_xfer(hostdata, src, len, 0);
+ 	hostdata->pdma_residual = len;
+ 
+ 	while (macscsi_wait_for_drq(hostdata) == 0) {
+@@ -408,17 +502,77 @@ static int macscsi_dma_xfer_len(struct NCR5380_hostdata *hostdata,
  
  	if (hostdata->flags & FLAG_NO_PSEUDO_DMA || resid < setup_use_pdma)
  		return 0;
@@ -19132,10 +19290,75 @@ index a86bd839d..34ec02873 100644
 +	 * as the Plus's driver reads its headers) */
 +	if (cmd->device->type != TYPE_DISK)
 +		return 0;
++	/* (the IIfx's real DMA: whole sectors only -- an odd length, a
++	 * command's reply that may be shorter, by REQ/ACK: its end at a
++	 * phase change, no interrupt seen) */
++	if (hostdata->fx_dma && (resid & 511))
++		return 0;
  
  	return resid;
  }
-@@ -436,7 +443,14 @@ static struct scsi_host_template mac_scsi_template = {
+ 
+ static int macscsi_dma_residual(struct NCR5380_hostdata *hostdata)
+ {
++	if (hostdata->fx_busy)
++		return macscsi_fx_end(hostdata);
+ 	return hostdata->pdma_residual;
+ }
+ 
+ #include "NCR5380.c"
+ 
++/*
++ * (the IIfx's DMA chip raises the 5380's line itself too -- its watchdog's,
++ * its end's -- with the 5380's own IRQ bit clear, so the core's handler says
++ * not its, and the kernel takes the line away after enough of them, "Disabling
++ * IRQ #19". A/UX's scsiirq: no 5380 IRQ, so the chip's. A transfer running:
++ * its end, as the core's for the 5380's; none: the chip quieted as A/UX's,
++ * its watchdog's enable cleared, its timer 0. A storm, its line not let go:
++ * a panic, the chip's registers shown -- printed at once, where a message
++ * waits for a thread that a storm never lets run)
++ */
++static irqreturn_t macscsi_fx_intr(int irq, void *dev_id)
++{
++	struct Scsi_Host *instance = dev_id;
++	struct NCR5380_hostdata *hostdata = shost_priv(instance);
++	static u32 rec[4][4];
++	unsigned long flags;
++	u32 c;
++	int busy;
++
++	if (macscsi_intr(irq, dev_id) == IRQ_HANDLED)
++		return IRQ_HANDLED;
++	spin_lock_irqsave(&hostdata->lock, flags);
++	c = in_be32(hostdata->io + (CTRL_REG << 4));
++	busy = hostdata->fx_busy;
++	if (busy && hostdata->connected) {
++		NCR5380_dma_complete(instance);
++		queue_work(hostdata->work_q, &hostdata->main_task);
++	} else {
++		out_be32(hostdata->io + FX_DMA_WDOG, 0);
++		write_ctrl_reg(hostdata, c & ~(CTRL_DMA_ENABLE | CTRL_WDOG_ENABLE));
++	}
++	if (fx_irqs < 4) {
++		rec[fx_irqs][0] = c | busy << 31;
++		rec[fx_irqs][1] = in_be32(hostdata->io + (CTRL_REG << 4));
++		rec[fx_irqs][2] = in_be32(hostdata->io + FX_DMA_COUNT);
++		rec[fx_irqs][3] = NCR5380_read(BUS_AND_STATUS_REG);
++	}
++	if (++fx_irqs == 1000)
++		panic("mac_scsi: the IIfx's DMA chip's interrupt won't clear (mode %d): ctrl %08x>%08x n %d b %02x | "
++		      "%08x>%08x n %d b %02x | %08x>%08x n %d b %02x | now %08x n %d b %02x",
++		      hostdata->fx_dma, rec[0][0], rec[0][1], rec[0][2], rec[0][3], rec[1][0], rec[1][1], rec[1][2], rec[1][3],
++		      rec[2][0], rec[2][1], rec[2][2], rec[2][3], in_be32(hostdata->io + (CTRL_REG << 4)),
++		      in_be32(hostdata->io + FX_DMA_COUNT), NCR5380_read(BUS_AND_STATUS_REG));
++	spin_unlock_irqrestore(&hostdata->lock, flags);
++	return IRQ_HANDLED;
++}
++
+ #define DRV_MODULE_NAME         "mac_scsi"
+ #define PFX                     DRV_MODULE_NAME ": "
+ 
+@@ -436,7 +590,14 @@ static struct scsi_host_template mac_scsi_template = {
  	.cmd_per_lun		= 2,
  	.dma_boundary		= PAGE_SIZE - 1,
  	.cmd_size		= sizeof(struct NCR5380_cmd),
@@ -19150,6 +19373,29 @@ index a86bd839d..34ec02873 100644
  };
  
  static int __init mac_scsi_probe(struct platform_device *pdev)
+@@ -497,12 +658,20 @@ static int __init mac_scsi_probe(struct platform_device *pdev)
+ 	if (instance->sg_tablesize > 1)
+ 		host_flags |= FLAG_DMA_FIXUP;
+ 
+-	error = NCR5380_init(instance, host_flags | FLAG_LATE_DMA_SETUP);
++	/* (the IIfx's real DMA: set up before the 5380's started, as the
++	 * TT's -- its chip moves a byte at each DRQ, the first one too) */
++	if (macintosh_config->ident == MAC_MODEL_IIFX && fx_dma && hostdata->pdma_io) {
++		hostdata->fx_dma = fx_dma;	/* (1: A/UX's, its watchdog enabled; 2: its timer only) */
++		out_be32(hostdata->io + FX_DMA_WDOG, 0);	/* (a stale watchdog's off) */
++		pr_info(PFX "the IIfx's SCSI DMA, by real DMA (%s)\n", fx_dma == 1 ? "A/UX's, with its watchdog" : "its watchdog's timer only");
++	} else
++		host_flags |= FLAG_LATE_DMA_SETUP;
++	error = NCR5380_init(instance, host_flags);
+ 	if (error)
+ 		goto fail_init;
+ 
+ 	if (instance->irq != NO_IRQ) {
+-		error = request_irq(instance->irq, macscsi_intr, IRQF_SHARED,
++		error = request_irq(instance->irq, hostdata->fx_dma ? macscsi_fx_intr : macscsi_intr, IRQF_SHARED,
+ 		                    "NCR5380", instance);
+ 		if (error)
+ 			goto fail_irq;
 diff --git a/drivers/scsi/nugget_esp.c b/drivers/scsi/nugget_esp.c
 new file mode 100644
 index 000000000..066cfeb2c
@@ -20395,7 +20641,7 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..bdab707c8 100644
+index ef3d2304e..ec0cdf294 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
 @@ -29,10 +29,23 @@
@@ -20422,7 +20668,7 @@ index ef3d2304e..bdab707c8 100644
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +509,428 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +509,484 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -20786,6 +21032,54 @@ index ef3d2304e..bdab707c8 100644
 +	return IRQ_HANDLED;
 +}
 +
++/*
++ * (Nugget Linux) the Macintosh Display Card 8*24's own blank (the IIfx's
++ * card, slot 9): left enabled by Mac OS's driver, answered at the card --
++ * its CRTC's $48 written, once $CC's bit 3 is clear (its firmware's way;
++ * MAME's nubus_48gc) -- else it's held for good. The pointer drawn at
++ * each (67 Hz on a 13" screen), the count kept at 60.15 a second by the
++ * time gone, for what's timed by it. Too many too close (not answered:
++ * a card that's not what MAME has it), it's dropped for the timer.
++ */
++static int vbl_mdc;
++static u32 mdc_acc_us;
++static unsigned int mdc_fast;
++
++static irqreturn_t mdc_vbl_irq(int irq, void *dev_id)
++{
++	volatile u32 *crtc = (volatile u32 *)(slot_addr + 0x200100);
++	ktime_t now = ktime_get();
++	s64 us = ktime_us_delta(now, vbl_last);
++	int i;
++
++	for (i = 0; i < 200 && (crtc[0xcc / 4] & 8); i++)
++		udelay(1);
++	crtc[0x48 / 4] = 0;
++	vbl_last = now;
++	if (us < 5000) {
++		if (++mdc_fast > 50) {
++			disable_irq_nosync(irq);
++			vbl_hw = 0;
++			pr_warn("macfb: the card's blank unanswered, the timer's instead\n");
++		}
++		return IRQ_HANDLED;
++	}
++	mdc_fast = 0;
++	if (!vbl_hw || us > 1000000)
++		us = VBL_US;
++	vbl_hw = 1;
++	mdc_acc_us += us;
++	if (mdc_acc_us >= VBL_US) {
++		unsigned long n = mdc_acc_us / VBL_US;
++
++		mdc_acc_us -= n * VBL_US;
++		macfb_vbls[0] = (macfb_vbls[0] + n) & 0x7fffffff;
++		wake_up(&macfb_vbl_wait);
++	}
++	kcur_vbl();
++	return IRQ_HANDLED;
++}
++
 +static enum hrtimer_restart macfb_vbl_tick(struct hrtimer *t)
 +{
 +	/* (the blank interrupt's coming: only looked at, ten times a second;
@@ -20810,6 +21104,14 @@ index ef3d2304e..bdab707c8 100644
 +	    !request_irq(IRQ_NUBUS_E, macfb_vbl_irq, 0, "vbl", &macfb_vbls)) {
 +		vbl_last = ktime_get();
 +		via1[vBufB] &= ~0x40;	/* (on) */
++	}
++	if (vbl_mdc && slot_addr) {
++		int slot = ((unsigned long)slot_addr >> 24) & 0xf;
++
++		vbl_last = ktime_get();
++		if (slot >= 9 && slot <= 0xe &&
++		    !request_irq(IRQ_NUBUS_9 + slot - 9, mdc_vbl_irq, 0, "vbl", &macfb_vbls))
++			pr_info("macfb: the card's blank, slot %X\n", slot);
 +	}
 +}
 +
@@ -20852,7 +21154,7 @@ index ef3d2304e..bdab707c8 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +967,72 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +1023,72 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -20925,7 +21227,7 @@ index ef3d2304e..bdab707c8 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -568,8 +1066,14 @@ static int __init macfb_init(void)
+@@ -568,8 +1122,14 @@ static int __init macfb_init(void)
  	 * those mappings are set up, so this is in fact the safest
  	 * way to ensure that this driver will work on every possible Mac
  	 */
@@ -20942,7 +21244,15 @@ index ef3d2304e..bdab707c8 100644
  	if (!fb_info.screen_base)
  		return -ENODEV;
  
-@@ -871,6 +1375,20 @@ static int __init macfb_init(void)
+@@ -670,6 +1230,7 @@ static int __init macfb_init(void)
+ 		case NUBUS_DRHW_APPLE_MDC:
+ 			strscpy(macfb_fix.id, "Mac Disp. Card");
+ 			macfb_setpalette = mdc_setpalette;
++			vbl_mdc = 1;
+ 			break;
+ 		case NUBUS_DRHW_APPLE_TFB:
+ 			strscpy(macfb_fix.id, "Toby");
+@@ -871,6 +1432,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -20963,7 +21273,7 @@ index ef3d2304e..bdab707c8 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1397,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1454,13 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
@@ -20977,7 +21287,7 @@ index ef3d2304e..bdab707c8 100644
  
  	return 0;
  
-@@ -896,4 +1416,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1473,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);
