@@ -26356,11 +26356,6 @@ static void app_gone(struct appc *c)
 					 * holding it: the pointer frozen else) */
 		kc->busy = kc_held;
 #endif
-	if (c->reaped) {		/* (reaped already: told now) */
-		c->reaped = 0;
-		c->was = 0;
-		app_ended(c, c->st);
-	}
 	free(c->buf);
 	c->buf = NULL;
 #ifdef APPMENUS
@@ -26369,6 +26364,14 @@ static void app_gone(struct appc *c)
 	c->menus_len = 0;
 	c->menus_gen++;
 #endif
+	/* (last: short of memory, it may be tried again at once, and here --
+	 * its new buffer freed, were it before, and then read into at 0; PR
+	 * #17's, from wr) */
+	if (c->reaped) {		/* (reaped already: told now) */
+		c->reaped = 0;
+		c->was = 0;
+		app_ended(c, c->st);
+	}
 }
 
 /* an app that ended: if it ended badly, say how */
