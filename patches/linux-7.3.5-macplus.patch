@@ -14996,10 +14996,10 @@ index 000000000..75015d6ff
 +late_initcall(snow_init);
 diff --git a/arch/m68k/mac/nugsound.c b/arch/m68k/mac/nugsound.c
 new file mode 100644
-index 000000000..27f0b6d89
+index 000000000..f49e6395d
 --- /dev/null
 +++ b/arch/m68k/mac/nugsound.c
-@@ -0,0 +1,766 @@
+@@ -0,0 +1,770 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Nugget Linux's sound on the 68030 Macs' Apple Sound Chip: the Mac Plus's
@@ -15737,9 +15737,14 @@ index 000000000..27f0b6d89
 +
 +static int __init nugsound_init(void)
 +{
-+	if (!MACH_IS_MAC || macintosh_config->ident == MAC_MODEL_IIFX)
-+		return 0;		/* (the IIfx's sound is through an IOP) */
++	if (!MACH_IS_MAC)
++		return 0;
++	asc = (volatile u8 *)0x50F14000;
 +	switch (macintosh_config->ident) {
++	case MAC_MODEL_IIFX:		/* (its ASC its own, at 0x50010000 and its mirrors: not
++					 * through an IOP, those the serial ports' and the floppy's) */
++		asc = (volatile u8 *)0x50F10000;
++		break;
 +	case MAC_MODEL_P475: case MAC_MODEL_P475F: case MAC_MODEL_P575:
 +	case MAC_MODEL_Q605: case MAC_MODEL_Q605_ACC:
 +		easc = 1;		/* (PrimeTime's, where the ASC is) */
@@ -15748,7 +15753,6 @@ index 000000000..27f0b6d89
 +		if (macintosh_config->via_type != MAC_VIA_II && macintosh_config->via_type != MAC_VIA_IICI)
 +			return 0;	/* (the ASC where the II's family has it) */
 +	}
-+	asc = (volatile u8 *)0x50F14000;
 +	hrtimer_setup(&timer, tick, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 +	misc_register(&snd_misc);
 +	misc_register(&pcm_misc);
@@ -19017,10 +19021,39 @@ index 533623382..08afffc77 100644
  obj-$(CONFIG_MVME16x_SCSI)	+= 53c700.o	mvme16x_scsi.o
  obj-$(CONFIG_BVME6000_SCSI)	+= 53c700.o	bvme6000_scsi.o
 diff --git a/drivers/scsi/NCR5380.c b/drivers/scsi/NCR5380.c
-index 006dcf981..5758494db 100644
+index 006dcf981..aa1b0d24c 100644
 --- a/drivers/scsi/NCR5380.c
 +++ b/drivers/scsi/NCR5380.c
-@@ -1189,6 +1189,25 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+@@ -128,6 +128,10 @@
+ #define NCR5380_release_dma_irq(x)
+ #endif
+ 
++#ifndef NCR5380_SELECT_MS		/* (Nugget Linux: a driver's own, as mac_scsi's) */
++#define NCR5380_SELECT_MS	250
++#endif
++
+ static unsigned int disconnect_mask = ~0;
+ module_param(disconnect_mask, int, 0444);
+ 
+@@ -1132,7 +1136,7 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+ 	 */
+ 
+ 	err = NCR5380_poll_politely(hostdata, STATUS_REG, SR_BSY, SR_BSY,
+-	                            msecs_to_jiffies(250));
++	                            msecs_to_jiffies(NCR5380_SELECT_MS));
+ 
+ 	if ((NCR5380_read(STATUS_REG) & (SR_SEL | SR_IO)) == (SR_SEL | SR_IO)) {
+ 		spin_lock_irq(&hostdata->lock);
+@@ -1153,7 +1157,7 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+ 		cmd->result = DID_BAD_TARGET << 16;
+ 		complete_cmd(instance, cmd);
+ 		dsprintk(NDEBUG_SELECTION, instance,
+-			"target did not respond within 250ms\n");
++			"target did not respond within %d ms\n", NCR5380_SELECT_MS);
+ 		ret = false;
+ 		goto out;
+ 	}
+@@ -1189,6 +1193,25 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
  		return false;
  	}
  
@@ -19046,7 +19079,7 @@ index 006dcf981..5758494db 100644
  	dsprintk(NDEBUG_SELECTION, instance, "target %d selected, going into MESSAGE OUT phase.\n",
  	         scmd_id(cmd));
  	tmp[0] = IDENTIFY(can_disconnect, cmd->device->lun);
-@@ -1206,6 +1225,7 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
+@@ -1206,6 +1229,7 @@ static bool NCR5380_select(struct Scsi_Host *instance, struct scsi_cmnd *cmd)
  		goto out;
  	}
  
@@ -19054,7 +19087,7 @@ index 006dcf981..5758494db 100644
  	dsprintk(NDEBUG_SELECTION, instance, "nexus established.\n");
  
  	hostdata->connected = cmd;
-@@ -1629,6 +1649,16 @@ static int NCR5380_transfer_dma(struct Scsi_Host *instance,
+@@ -1629,6 +1653,16 @@ static int NCR5380_transfer_dma(struct Scsi_Host *instance,
  					result = -1;
  					scmd_printk(KERN_ERR, hostdata->connected,
  						    "PDMA fixup: !REQ timeout\n");
@@ -19071,7 +19104,7 @@ index 006dcf981..5758494db 100644
  				}
  			}
  		} else if (NCR5380_read(BUS_AND_STATUS_REG) & BASR_PHASE_MATCH) {
-@@ -1767,9 +1797,15 @@ static void NCR5380_information_transfer(struct Scsi_Host *instance)
+@@ -1767,9 +1801,15 @@ static void NCR5380_information_transfer(struct Scsi_Host *instance)
  						 * accesses to this device will use the
  						 * polled-IO.
  						 */
@@ -19141,7 +19174,7 @@ index a0ceaa242..a1268e102 100644
  
  	esp->ops = &mac_esp_ops;
 diff --git a/drivers/scsi/mac_scsi.c b/drivers/scsi/mac_scsi.c
-index a86bd839d..243bf3c14 100644
+index a86bd839d..324e5a694 100644
 --- a/drivers/scsi/mac_scsi.c
 +++ b/drivers/scsi/mac_scsi.c
 @@ -28,12 +28,15 @@
@@ -19161,7 +19194,7 @@ index a86bd839d..243bf3c14 100644
  
  #define NCR5380_read(reg)           in_8(hostdata->io + ((reg) << 4))
  #define NCR5380_write(reg, value)   out_8(hostdata->io + ((reg) << 4), value)
-@@ -53,6 +56,15 @@
+@@ -53,6 +56,22 @@
  
  static int setup_can_queue = -1;
  module_param(setup_can_queue, int, 0);
@@ -19173,11 +19206,18 @@ index a86bd839d..243bf3c14 100644
 + * IIfx; 1: its watchdog's enable too, as A/UX; 0: pseudo-DMA) */
 +static int fx_dma = 2;
 +module_param(fx_dma, int, 0);
++/* (Nugget Linux: how long a selection's given for its target's BSY, in ms --
++ * the core's 250, the standard's, paid in full at each ID with nothing
++ * there, 1.2 s of the IIfx's start for its five empty ones; a target
++ * answers in microseconds) */
++static int select_ms = 25;
++module_param(select_ms, int, 0);
++#define NCR5380_SELECT_MS	select_ms
 +
  static int setup_cmd_per_lun = -1;
  module_param(setup_cmd_per_lun, int, 0);
  static int setup_sg_tablesize = -1;
-@@ -275,6 +287,84 @@ static inline void write_ctrl_reg(struct NCR5380_hostdata *hostdata, u32 value)
+@@ -275,6 +294,95 @@ static inline void write_ctrl_reg(struct NCR5380_hostdata *hostdata, u32 value)
  	out_be32(hostdata->io + (CTRL_REG << 4), value);
  }
  
@@ -19191,6 +19231,12 @@ index a86bd839d..243bf3c14 100644
 +#define FX_DMA_WDOG             0x140	/* (A/UX: 50000000 at the start, 0 at the end) */
 +
 +static unsigned int fx_irqs;	/* (the chip's own interrupts since a transfer's start) */
++static unsigned long fx_t0;	/* (the first transfer's start, in jiffies) */
++/* (its transfers and their bytes so far: /sys/module/mac_scsi/parameters) */
++static unsigned int fx_moves, fx_kb;
++static u64 fx_bytes;
++module_param(fx_moves, uint, 0444);
++module_param(fx_kb, uint, 0444);
 +
 +/*
 + * (a transfer by the chip, as A/UX 3.1.1's scsidma.c: the chip set up and
@@ -19218,6 +19264,8 @@ index a86bd839d..243bf3c14 100644
 +	hostdata->fx_recv = recv;
 +	hostdata->fx_busy = 1;
 +	fx_irqs = 0;
++	if (!fx_moves)			/* (the first) */
++		fx_t0 = jiffies;
 +	write_ctrl_reg(hostdata, CTRL_DMA_ENABLE | CTRL_INTERRUPTS_ENABLE |
 +		       (hostdata->fx_dma == 1 ? CTRL_WDOG_ENABLE : 0));
 +	return len;			/* (the core: started, its end by interrupt) */
@@ -19242,6 +19290,9 @@ index a86bd839d..243bf3c14 100644
 +	if (hostdata->fx_recv)		/* (what it wrote, not the cache's) */
 +		cache_clear(hostdata->fx_pa, len);
 +	hostdata->fx_busy = 0;
++	fx_moves++;
++	fx_bytes += len - left;
++	fx_kb = fx_bytes >> 10;
 +	if (c & CTRL_WDOG_IRQ) {
 +		pr_emerg("mac_scsi: the IIfx's DMA's watchdog (ctrl %08x, count %d of %d, %s): pseudo-DMA from now on\n",
 +			 c, left, len, hostdata->fx_recv ? "in" : "out");
@@ -19252,8 +19303,8 @@ index a86bd839d..243bf3c14 100644
 +
 +		if (!said) {
 +			said = true;
-+			pr_info("mac_scsi: the IIfx's DMA moved its first %d bytes (%s, ctrl %08x)\n",
-+				 len, hostdata->fx_recv ? "in" : "out", c);
++			pr_info("mac_scsi: the IIfx's DMA moved its first %d bytes (%s, ctrl %08x) in %u ms\n",
++				 len, hostdata->fx_recv ? "in" : "out", c, jiffies_to_msecs(jiffies - fx_t0));
 +		}
 +	}
 +	return left;
@@ -19262,7 +19313,7 @@ index a86bd839d..243bf3c14 100644
  static inline int macscsi_wait_for_drq(struct NCR5380_hostdata *hostdata)
  {
  	unsigned int n = 1; /* effectively multiplies NCR5380_REG_POLL_TIME */
-@@ -311,6 +401,8 @@ static inline int macscsi_pread(struct NCR5380_hostdata *hostdata,
+@@ -311,6 +419,8 @@ static inline int macscsi_pread(struct NCR5380_hostdata *hostdata,
  	u8 __iomem *s = hostdata->pdma_io + (INPUT_DATA_REG << 4);
  	unsigned char *d = dst;
  
@@ -19271,7 +19322,7 @@ index a86bd839d..243bf3c14 100644
  	hostdata->pdma_residual = len;
  
  	while (macscsi_wait_for_drq(hostdata) == 0) {
-@@ -359,6 +451,8 @@ static inline int macscsi_pwrite(struct NCR5380_hostdata *hostdata,
+@@ -359,6 +469,8 @@ static inline int macscsi_pwrite(struct NCR5380_hostdata *hostdata,
  	unsigned char *s = src;
  	u8 __iomem *d = hostdata->pdma_io + (OUTPUT_DATA_REG << 4);
  
@@ -19280,7 +19331,7 @@ index a86bd839d..243bf3c14 100644
  	hostdata->pdma_residual = len;
  
  	while (macscsi_wait_for_drq(hostdata) == 0) {
-@@ -408,17 +502,77 @@ static int macscsi_dma_xfer_len(struct NCR5380_hostdata *hostdata,
+@@ -408,17 +520,77 @@ static int macscsi_dma_xfer_len(struct NCR5380_hostdata *hostdata,
  
  	if (hostdata->flags & FLAG_NO_PSEUDO_DMA || resid < setup_use_pdma)
  		return 0;
@@ -19358,7 +19409,7 @@ index a86bd839d..243bf3c14 100644
  #define DRV_MODULE_NAME         "mac_scsi"
  #define PFX                     DRV_MODULE_NAME ": "
  
-@@ -436,7 +590,14 @@ static struct scsi_host_template mac_scsi_template = {
+@@ -436,7 +608,14 @@ static struct scsi_host_template mac_scsi_template = {
  	.cmd_per_lun		= 2,
  	.dma_boundary		= PAGE_SIZE - 1,
  	.cmd_size		= sizeof(struct NCR5380_cmd),
@@ -19373,7 +19424,23 @@ index a86bd839d..243bf3c14 100644
  };
  
  static int __init mac_scsi_probe(struct platform_device *pdev)
-@@ -497,12 +658,20 @@ static int __init mac_scsi_probe(struct platform_device *pdev)
+@@ -470,8 +649,14 @@ static int __init mac_scsi_probe(struct platform_device *pdev)
+ 	if (setup_hostid >= 0)
+ 		mac_scsi_template.this_id = setup_hostid & 7;
+ 
+-	if (macintosh_config->ident == MAC_MODEL_IIFX)
++	if (macintosh_config->ident == MAC_MODEL_IIFX) {
+ 		mac_scsi_template.sg_tablesize = 1;
++		/* (its real DMA: a piece across pages, where they're together
++		 * in memory -- the chip's by physical address, as A/UX's 8 KB
++		 * blocks; pseudo-DMA's kept within one, its bus errors) */
++		if (fx_dma && setup_use_pdma)
++			mac_scsi_template.dma_boundary = ~0UL;
++	}
+ 
+ 	instance = scsi_host_alloc(&mac_scsi_template,
+ 	                           sizeof(struct NCR5380_hostdata));
+@@ -497,12 +682,20 @@ static int __init mac_scsi_probe(struct platform_device *pdev)
  	if (instance->sg_tablesize > 1)
  		host_flags |= FLAG_DMA_FIXUP;
  
@@ -20401,7 +20468,7 @@ index 1a6c8a1bc..7177413a8 100644
  {
  	if (!mutex_trylock(&tty->atomic_write_lock)) {
 diff --git a/drivers/tty/vt/vt.c b/drivers/tty/vt/vt.c
-index 49a140b49..7b4020bc8 100644
+index 49a140b49..31ed69d34 100644
 --- a/drivers/tty/vt/vt.c
 +++ b/drivers/tty/vt/vt.c
 @@ -3965,7 +3965,11 @@ int __init vty_init(const struct file_operations *console_fops)
@@ -20410,22 +20477,23 @@ index 49a140b49..7b4020bc8 100644
  	console_driver = tty_alloc_driver(MAX_NR_CONSOLES, TTY_DRIVER_REAL_RAW |
 -			TTY_DRIVER_RESET_TERMIOS);
 +			TTY_DRIVER_RESET_TERMIOS
-+#ifdef CONFIG_NUGGET
++#if defined(CONFIG_NUGGET) || defined(CONFIG_MAC)
 +			| TTY_DRIVER_DYNAMIC_DEV	/* (devices: below) */
 +#endif
 +			);
  	if (IS_ERR(console_driver))
  		panic("Couldn't allocate console driver\n");
  
-@@ -3980,6 +3984,19 @@ int __init vty_init(const struct file_operations *console_fops)
+@@ -3980,6 +3984,20 @@ int __init vty_init(const struct file_operations *console_fops)
  	tty_set_operations(console_driver, &con_ops);
  	if (tty_register_driver(console_driver))
  		panic("Couldn't register console driver\n");
-+#ifdef CONFIG_NUGGET
++#if defined(CONFIG_NUGGET) || defined(CONFIG_MAC)
 +	/*
 +	 * Mac Plus: /dev/tty1 and tty2, not all 63 -- each a device, its
 +	 * name and a devtmpfs inode and dentry, ~1 KB of ~1 MB, for consoles
-+	 * nothing opens.
++	 * nothing opens. The 68030 Macs too: the 63 were most of 0.7 s of
++	 * the IIfx's start.
 +	 */
 +	{
 +		int i;
@@ -24772,6 +24840,22 @@ index b0a4aa4e8..d8406b60d 100644
  	struct pcpu_alloc_info *ai;
  	void *fc;
  
+diff --git a/mm/slab.h b/mm/slab.h
+index 8fd6835e4..4e6227251 100644
+--- a/mm/slab.h
++++ b/mm/slab.h
+@@ -305,7 +305,10 @@ static inline bool cache_has_sheaves(struct kmem_cache *s)
+ 	return !IS_ENABLED(CONFIG_SLUB_TINY) && s->sheaf_capacity;
+ }
+ 
+-#if defined(CONFIG_SYSFS) && !defined(CONFIG_SLUB_TINY)
++/* (Nugget Linux: none on the Macs -- /sys/kernel/slab, a directory and its
++ * files for each cache, 0.7 s of the IIfx's start; nothing reads it) */
++#if defined(CONFIG_SYSFS) && !defined(CONFIG_SLUB_TINY) && \
++    !defined(CONFIG_NUGGET) && !defined(CONFIG_MAC)
+ #define SLAB_SUPPORTS_SYSFS 1
+ void sysfs_slab_unlink(struct kmem_cache *s);
+ void sysfs_slab_release(struct kmem_cache *s);
 diff --git a/mm/slab_common.c b/mm/slab_common.c
 index de11edfd1..a4bace02b 100644
 --- a/mm/slab_common.c
@@ -24813,7 +24897,7 @@ index de11edfd1..a4bace02b 100644
  
  static struct kmem_cache *create_cache(const char *name,
 diff --git a/mm/slub.c b/mm/slub.c
-index 544cff397..f87f0c4d9 100644
+index 544cff397..e9dcc00ae 100644
 --- a/mm/slub.c
 +++ b/mm/slub.c
 @@ -283,7 +283,18 @@ void *fixup_red_left(struct kmem_cache *s, void *p)
@@ -24835,6 +24919,24 @@ index 544cff397..f87f0c4d9 100644
  #define MIN_PARTIAL 0
  #define MAX_PARTIAL 0
  #endif
+@@ -4260,7 +4271,7 @@ static int slub_cpu_dead(unsigned int cpu)
+ }
+ 
+ #ifdef CONFIG_SLUB_DEBUG
+-static int count_free(struct slab *slab)
++static __maybe_unused int count_free(struct slab *slab)
+ {
+ 	return slab->objects - slab->inuse;
+ }
+@@ -4330,7 +4341,7 @@ static inline bool free_debug_processing(struct kmem_cache *s,
+ #endif /* CONFIG_SLUB_DEBUG */
+ 
+ #if defined(CONFIG_SLUB_DEBUG) || defined(SLAB_SUPPORTS_SYSFS)
+-static unsigned long count_partial(struct kmem_cache_node *n,
++static __maybe_unused unsigned long count_partial(struct kmem_cache_node *n,
+ 					int (*get_count)(struct slab *))
+ {
+ 	unsigned long flags;
 diff --git a/mm/vmalloc.c b/mm/vmalloc.c
 index bea9f76ed..d5f43701f 100644
 --- a/mm/vmalloc.c

@@ -5293,8 +5293,17 @@ static void ptr_band(struct rect s)
 
 #if defined(COLOR8) && defined(MACPLUS)
 #define VSHQ(x)	(vsh_quiet = 1, (x), vsh_quiet = 0)
+static int vsh_use(void);
+static void vsh_read(u8 *dst, int y, int x0, int x1);
+/* (a row's columns bx0..bx1 read from the screen to d: by the copy where
+ * it's known, a NuBus card's) */
+#define SCR_READ(d, y, bx0, bx1) \
+	(vsh_use() ? vsh_read((u8 *)(d), (y), (bx0) * 8, (bx1) * 8) : \
+		     (void)scr_cpy((d), scr_fb + (y) * STRIDE + (bx0), ((bx1) - (bx0)) * sizeof(pixb)))
 #else
 #define VSHQ(x)	(x)
+#define SCR_READ(d, y, bx0, bx1) \
+	scr_cpy((d), scr_fb + (y) * STRIDE + (bx0), ((bx1) - (bx0)) * sizeof(pixb))
 #endif
 
 static void repaint_(struct rect r)
@@ -5360,8 +5369,7 @@ static void repaint_(struct rect r)
 					 * windows to keep; in color, no leased window
 					 * there -- the screen's memory slow to read, a
 					 * Dock's move or a window's drag a third faster) */
-				scr_cpy(band_buf + (i - s.y0) * STRIDE + bx0, scr_fb + i * STRIDE + bx0,
-				       (bx1 - bx0) * sizeof(pixb));
+				SCR_READ(band_buf + (i - s.y0) * STRIDE + bx0, i, bx0, bx1);
 #if defined(COLOR8) && defined(MACPLUS)
 			kc_in_band(band_buf, s, 0);
 			kc_let();	/* (the pointer the kernel's while it's drawn) */
@@ -5500,6 +5508,25 @@ static void vsh_row(int y, const u8 *src, int x0, int x1, int kx0, int kx1)
 		memcpy(h + a, src + a, e - a);
 		if (a == c << 6 && e == min(SW, (c << 6) + 64))
 			vsh_ok[y] |= bit;
+	}
+}
+
+/*
+ * A row's pixels x0..x1 read (to dst, its pixel x0's): from the copy where
+ * it's known, the screen where not -- the card's memory slow to read (2.2
+ * MB/s), RAM's not. Under the kernel's pointer the copy has what's under
+ * it, the screen the pointer: either way the callers' kc_in_band puts its
+ * save there after, the same.
+ */
+static void vsh_read(u8 *dst, int y, int x0, int x1)
+{
+	const u8 *s = (const u8 *)(scr_fb + y * STRIDE), *h = vsh + (size_t)y * STRIDE * sizeof(pixb);
+	int c;
+
+	for (c = x0 >> 6; c <= (x1 - 1) >> 6; c++) {
+		int a = max(x0, c << 6), e = min(x1, (c << 6) + 64);
+
+		memcpy(dst + (a - x0), (vsh_ok[y] & (1u << c) ? h : s) + a, e - a);
 	}
 }
 
@@ -5674,6 +5701,11 @@ static void win_piece(struct win *w, struct rect a, int lay)
 		return;
 	}
 	for (y = C.y0; y < C.y1; y++)
+#if defined(COLOR8) && defined(MACPLUS)
+		if (vsh_use())		/* (where it was: by the copy, a NuBus card's) */
+			vsh_read(&fb[y * stride].p[C.x0], y - mv_dy, C.x0 - mv_dx, C.x1 - mv_dx);
+		else
+#endif
 		memcpy(&fb[y * stride].p[C.x0], &scr_fb[(y - mv_dy) * STRIDE].p[C.x0 - mv_dx], C.x1 - C.x0);
 #ifdef MACPLUS
 	if (kc && kc->drawn && kc->depth == 8) {	/* (the kernel's pointer, on the
@@ -23962,7 +23994,12 @@ static void thumb_take(struct win *w)
 
 			for (y = y0; y < max(y1, y0 + 1); y += sy)
 				for (x = x0; x < max(x1, x0 + 1); x += sx) {
+#if defined(COLOR8) && defined(MACPLUS)
+					const unsigned char *e = pal8_rgb[vsh_use() && (vsh_ok[y] >> (x >> 6) & 1) ?
+						vsh[(size_t)y * STRIDE * sizeof(pixb) + x] : scr_fb[y * STRIDE].p[x]];
+#else
 					const unsigned char *e = pal8_rgb[scr_fb[y * STRIDE].p[x]];
+#endif
 
 					r += e[0], g += e[1], b += e[2], n++;
 				}
@@ -26688,10 +26725,9 @@ again:
 #if defined(COLOR8) && defined(MACPLUS)
 		kc_band = !!kc;		/* (the kernel's pointer left on: band_put's) */
 #endif
-		ptr_hide_r(bb);
+		VSHQ(ptr_hide_r(bb));	/* (drawn in the band, put by band_put: by the copy) */
 		for (y = bb.y0; y < bb.y1; y++)	/* (its columns only) */
-			scr_cpy(band_buf + (y - bb.y0) * STRIDE + bx0, scr_fb + y * STRIDE + bx0,
-			       (bx1 - bx0) * sizeof(pixb));
+			SCR_READ(band_buf + (y - bb.y0) * STRIDE + bx0, y, bx0, bx1);
 #if defined(COLOR8) && defined(MACPLUS)
 		kc_in_band(band_buf, bb, 0);
 #endif
@@ -27675,12 +27711,66 @@ static int term_launcher(const char *path)
 }
 #endif
 
+#ifdef MMUMAC
+/*
+ * What each of /apps is -- an app, a terminal program (its category), or
+ * neither -- kept in /root/.nugdesk-apps with its size and time: told by
+ * each one's last 8 bytes, a big program's a few reads into it through
+ * ext2's indirect blocks, ~90 ms each on the IIfx's disk, 3.7 s of its
+ * desktop's start for 27 of them. Read again only where it's changed.
+ */
+#define SDK_CACHE	"/root/.nugdesk-apps"
+struct sdk_known {
+	char name[32];
+	long size, mtime;
+	signed char kind;		/* (-2 neither; -1 an app; else term_launcher's) */
+};
+
+static int sdk_kind(const char *p)
+{
+	int k;
+
+	if (is_app_file(p))
+		return -1;
+	k = term_launcher(p);
+	return k < 0 ? -2 : k;
+}
+#endif
+
 static void sdk_scan(void)
 {
 	DIR *d = opendir("/apps");
 	struct dirent *de;
 	char p[80];
 	struct stat st;
+#ifdef MMUMAC
+	static struct sdk_known kn[NSDK_MAX];
+	static int nkn = -1;
+	struct sdk_known now[NSDK_MAX];
+	int nnow = 0, changed = 0, i;
+
+	if (nkn < 0) {			/* (the last start's) */
+		FILE *f = fopen(SDK_CACHE, "r");
+		char line[100];
+
+		nkn = 0;
+		while (f && nkn < NSDK_MAX && fgets(line, sizeof(line), f)) {
+			char *t1 = strchr(line, '\t'), *t2 = t1 ? strchr(t1 + 1, '\t') : NULL,
+			     *t3 = t2 ? strchr(t2 + 1, '\t') : NULL;
+
+			if (!t3 || t1 - line > 31)
+				continue;
+			memcpy(kn[nkn].name, line, t1 - line);
+			kn[nkn].name[t1 - line] = 0;
+			kn[nkn].size = atol(t1 + 1);
+			kn[nkn].mtime = atol(t2 + 1);
+			kn[nkn].kind = atoi(t3 + 1);
+			nkn++;
+		}
+		if (f)
+			fclose(f);
+	}
+#endif
 
 	nsdk = 0;
 	if (!d)
@@ -27693,9 +27783,27 @@ static void sdk_scan(void)
 		if (lstat(p, &st) < 0 || !S_ISREG(st.st_mode))
 			continue;
 #ifdef MMUMAC
-		sdk_term[nsdk] = -1;
-		if (!is_app_file(p) && (sdk_term[nsdk] = term_launcher(p)) < 0)
-			continue;
+		{
+			int k = -3;
+
+			for (i = 0; i < nkn; i++)
+				if (!strcmp(kn[i].name, de->d_name) && kn[i].size == (long)st.st_size &&
+				    kn[i].mtime == (long)st.st_mtime)
+					k = kn[i].kind;
+			if (k == -3) {		/* (new, or changed: looked at) */
+				k = sdk_kind(p);
+				changed = 1;
+			}
+			if (nnow < NSDK_MAX) {
+				strcpy(now[nnow].name, de->d_name);
+				now[nnow].size = st.st_size;
+				now[nnow].mtime = st.st_mtime;
+				now[nnow++].kind = k;
+			}
+			if (k == -2)
+				continue;
+			sdk_term[nsdk] = k;
+		}
 #else
 		if (!is_app_file(p))
 			continue;
@@ -27703,6 +27811,22 @@ static void sdk_scan(void)
 		strcpy(sdk_names[nsdk++], de->d_name);
 	}
 	closedir(d);
+#ifdef MMUMAC
+	if (changed || nnow != nkn) {	/* (kept for the next start) */
+		FILE *f = fopen(SDK_CACHE ".new", "w");
+
+		for (i = 0; f && i < nnow; i++)
+			fprintf(f, "%s\t%ld\t%ld\t%d\n", now[i].name, now[i].size, now[i].mtime, now[i].kind);
+		if (f) {
+			int ok = !fflush(f) && !fsync(fileno(f));
+
+			if (!fclose(f) && ok)
+				rename(SDK_CACHE ".new", SDK_CACHE);
+		}
+		memcpy(kn, now, nnow * sizeof(now[0]));
+		nkn = nnow;
+	}
+#endif
 }
 
 static void sdk_run(int i)
