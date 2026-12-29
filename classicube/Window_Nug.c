@@ -37,12 +37,23 @@
 #include "nugpal8.h"
 #include "nugprof.h"
 
+static long frames_direct, frames_desk;	/* (Draw8's, for timing.txt) */
+
 #define SCALE3D		2
 #define CC_SHARE	"/usr/share/classicube"
 
 static int win = -1;			/* (ours, the desktop's number) */
 static int win_w, win_h;		/* (its content, in our pixels) */
 static int scale = 1;			/* (the game's pixel, ours: 1 or SCALE3D) */
+/* (the 68030 Macs: the game in half the window, each pixel doubled to the
+ * screen, its interface laid out at half size -- the menus, the HUD and the
+ * frame's putting together a quarter of the work; nugraster.inc's world
+ * then at the game's own size) */
+#if !defined(CC_BUILD_040) && !defined(__powerpc__)
+int nug_half = 1;
+#else
+int nug_half = 0;
+#endif
 static int color8;			/* (the screen a byte a pixel) */
 static int kfd = -1;			/* (the keyboard's events) */
 static int closing;
@@ -156,6 +167,32 @@ static void ReadKeys(void)
 *#########################################################################################################################*/
 /* (its files -- options.txt, maps, texture packs -- in ~/ClassiCube, its
  * own textures put there the first time: the image's) */
+/* (options.txt without mark: its lines starting drop taken out, add put
+ * after -- once, the mark among them) */
+static void Defaults(const char* mark, const char* add, const char* drop)
+{
+	static char t[16384];
+	FILE* f = fopen("options.txt", "r");
+	size_t n = f ? fread(t, 1, sizeof(t) - 1, f) : 0;
+	char* l = t;
+
+	if (f)
+		fclose(f);
+	t[n] = 0;
+	if (strstr(t, mark) || n >= sizeof(t) - 1 || !(f = fopen("options.txt", "w")))
+		return;
+	while (*l) {
+		char* e = strchr(l, '\n');
+		size_t k = e ? (size_t)(e - l + 1) : strlen(l);
+
+		if (strncmp(l, drop, strlen(drop)))
+			fwrite(l, 1, k, f);
+		l += k;
+	}
+	fputs(add, f);
+	fclose(f);
+}
+
 static void Home(void)
 {
 	const char* h = getenv("HOME");
@@ -165,38 +202,15 @@ static void Home(void)
 	mkdir(d, 0755);
 	if (chdir(d))
 		return;
-	/* (the first time: a short view, 32 blocks, not 512 -- the frames'
-	 * time mostly the world's drawing; Options' Render distance changes it) */
-	if (access("options.txt", F_OK)) {
-		FILE* f = fopen("options.txt", "w");
-
-		if (f) {
-			fputs("viewdist=16\nnug-view=16\n", f);
-			fclose(f);
-		}
-	} else {	/* (one set before 16 was ours: 16 once, its own after) */
-		FILE* f = fopen("options.txt", "r");
-		static char t[16384];
-		size_t n = f ? fread(t, 1, sizeof(t) - 1, f) : 0;
-
-		if (f)
-			fclose(f);
-		t[n] = 0;
-		if (f && n < sizeof(t) - 1 && !strstr(t, "nug-view=16") && (f = fopen("options.txt", "w"))) {
-			char* l = t;
-
-			while (*l) {
-				char* e = strchr(l, '\n');
-				size_t k = e ? (size_t)(e - l + 1) : strlen(l);
-
-				if (strncmp(l, "viewdist=", 9))
-					fwrite(l, 1, k, f);
-				l += k;
-			}
-			fputs("viewdist=16\nnug-view=16\n", f);
-			fclose(f);
-		}
-	}
+	/* (the first time: a short view, 16 blocks, not 512 -- the frames'
+	 * time mostly the world's drawing; Options' Render distance changes it.
+	 * One set before 16 was ours: 16 once, its own after) */
+	Defaults("nug-view=16", "viewdist=16\nnug-view=16\n", "viewdist=");
+#if !defined(CC_BUILD_040) && !defined(__powerpc__)
+	/* (the 68030 Macs: Columns drawing -- the world by its columns at a
+	 * quarter of the window's size -- once; Options > Graphics > Drawing) */
+	Defaults("nug-draw=", "nug-draw=Columns\n", "nug-draw=");
+#endif
 	mkdir("texpacks", 0755);
 	/* (default.zip too: looked for first, twice -- an "error 2" said each
 	 * time it isn't there, before classicube.zip's found) */
@@ -261,6 +275,12 @@ void Window_Init(void)
 	DisplayInfo.ScaleX = 1.0f;
 	DisplayInfo.ScaleY = 1.0f;
 	Platform_Flags |= PLAT_FLAG_SINGLE_PROCESS;
+	{	/* (NUGCC_HALF=0 or 1: half size or not, whatever the processor) */
+		const char* e = getenv("NUGCC_HALF");
+
+		if (e && *e)
+			nug_half = atoi(e);
+	}
 
 	{
 		int i;
@@ -299,14 +319,54 @@ static void SetSize(int w, int h)
 	Window_Main.Height = h / scale;
 }
 
+/* (Options > Graphics > Window: the game's window, its size -- each frame's
+ * work, and the NuBus card's writes, by its pixels: the 68030's Small) */
+const char* const nug_size_names[] = { "Small", "Medium", "Large" };
+static const short nug_size_wh[][2] = { { 400, 200 }, { 480, 320 }, { 0, 0 } };
+static int nug_size = -1;
+static cc_bool in3d;
+
+int Nug_GetSize(void)
+{
+	if (nug_size < 0) {
+#if !defined(CC_BUILD_040) && !defined(__powerpc__)
+		nug_size = Options_GetEnum("nug-size", 0, nug_size_names, Array_Elems(nug_size_names));
+#else
+		nug_size = Options_GetEnum("nug-size", 2, nug_size_names, Array_Elems(nug_size_names));
+#endif
+	}
+	return nug_size;
+}
+
+static void DoCreateWindow(int width, int height, int s);
+
+void Nug_SetSize(int v)
+{
+	cc_string str = String_FromReadonly(nug_size_names[v]);
+
+	Options_Set("nug-size", &str);
+	nug_size = v;
+	if (win >= 0 && in3d) {	/* (opened again that size: the game told) */
+		DoCreateWindow(0, 0, scale);
+		Event_RaiseVoid(&WindowEvents.Resized);
+	}
+}
+
 static void DoCreateWindow(int width, int height, int s)
 {
 	int w, h;
 
 	scale = s;
+	DisplayInfo.ScaleX = DisplayInfo.ScaleY = s == 2 ? 0.5f : 1.0f;
 	/* (the screen's most, under the menu bar and a title, else what's asked) */
 	w = nug_screen_w - 16;
 	h = nug_screen_h - 48;
+	if (in3d && nug_size_wh[Nug_GetSize()][0]) {	/* (the game's: Small, Medium) */
+		if (w > nug_size_wh[nug_size][0])
+			w = nug_size_wh[nug_size][0];
+		if (h > nug_size_wh[nug_size][1])
+			h = nug_size_wh[nug_size][1];
+	}
 	if (s == 1) {
 		if (w > width)
 			w = width;
@@ -332,8 +392,8 @@ static void DoCreateWindow(int width, int height, int s)
 	closing = 0;
 }
 
-void Window_Create2D(int width, int height) { DoCreateWindow(width, height, 1); }
-void Window_Create3D(int width, int height) { DoCreateWindow(width, height, 1); }	/* (the world at half size: nugraster.inc's) */
+void Window_Create2D(int width, int height) { in3d = false; DoCreateWindow(width, height, 1); }
+void Window_Create3D(int width, int height) { in3d = true; DoCreateWindow(width, height, nug_half ? 2 : 1); }	/* (the world at half size or less: nugraster.inc's) */
 
 void Window_Destroy(void)
 {
@@ -652,8 +712,18 @@ long long Nug_Micros(void)
 {
 	struct timespec t;
 
+	static long long last, off;
+	long long v;
+
 	clock_gettime(CLOCK_MONOTONIC, &t);
-	return (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000;
+	v = (long long)t.tv_sec * 1000000 + t.tv_nsec / 1000 + off;
+	/* (never back: QEMU's guest clock, its idle skipped, was seen to go
+	 * back, the parts' times then negative -- on from where it was, not
+	 * held there: held, a jump ahead and back stopped it for an hour) */
+	if (v < last)
+		off += last - v, v = last;
+	last = v;
+	return v;
 }
 
 static void ProfFrame(void)
@@ -698,6 +768,12 @@ static void ProfFrame(void)
 					(ru.ru_utime.tv_usec - ru0.ru_utime.tv_usec) / 1000),
 					(long)((ru.ru_stime.tv_sec - ru0.ru_stime.tv_sec) * 1000 +
 					(ru.ru_stime.tv_usec - ru0.ru_stime.tv_usec) / 1000));
+				fprintf(f, "  (page faults %ld, %ld from the disk; switches %ld waiting, %ld made to)\n",
+					ru.ru_minflt - ru0.ru_minflt, ru.ru_majflt - ru0.ru_majflt,
+					ru.ru_nvcsw - ru0.ru_nvcsw, ru.ru_nivcsw - ru0.ru_nivcsw);
+				fprintf(f, "  (window %d x %d; frames to the screen %ld direct, %ld by the desktop)\n",
+					win_w, win_h, frames_direct, frames_desk);
+				frames_direct = frames_desk = 0;
 				ru0 = ru;
 			}
 			fputs("a frame's 3D:\n", f);
@@ -739,6 +815,10 @@ void Window_AllocFramebuffer(struct Bitmap* bmp, int width, int height)
  * the 3D's pixels come in pairs, the same: a color's lookup kept) */
 static void Draw8(Rect2D r, struct Bitmap* bmp)
 {
+	if (nug_direct(win) && nug_screen_depth() == 8)	/* (timing.txt's: the card written itself, or not) */
+		frames_direct++;
+	else
+		frames_desk++;
 	int x, y, k, s = scale, w = r.width * s, ws = (w + 3) & ~3;
 	unsigned char* d0 = row8;
 
@@ -754,9 +834,14 @@ static void Draw8(Rect2D r, struct Bitmap* bmp)
 		}
 		if (s == 2 && Nug_Row8(y, r.x, r.width, d0 + ws)) {	/* (so, then each pixel twice) */
 			const unsigned char* q = d0 + ws;
+			unsigned short* d2 = (unsigned short*)d;	/* (row8's rows long-aligned) */
+			static unsigned short dbl[256];
 
+			if (!dbl[255])
+				for (x = 0; x < 256; x++)
+					dbl[x] = (unsigned short)(x * 0x101);
 			for (x = 0; x < r.width; x++)
-				d[0] = d[1] = q[x], d += 2;
+				d2[x] = dbl[q[x]];
 			memcpy(d0 + ws, d0, w);
 			d0 += 2 * ws;
 			continue;

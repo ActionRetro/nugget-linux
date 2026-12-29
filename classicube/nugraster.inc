@@ -36,6 +36,12 @@ static int full_maxX, full_maxY;	/* (the scissor's) */
 static BitmapCol* low_color;		/* (the world's: half each way) */
 static int* low_depth;
 static int low_w, low_h;
+/* (the world's pixel, the window's: 1 << low_sh each way -- 1, 2 x 2;
+ * 2, Fast's 4 x 4: Options > Graphics > Drawing, nug_draw) */
+static int low_sh = 1;
+extern int nug_half;	/* (Window_Nug.c's: the game at half the window -- the world then its size over 2) */
+int nug_frames;	/* (frames shown: Server.c's physics, a tick a frame at most; Nug_Row8's) */
+static int last_w, last_h;		/* (Nug_Resize's, to size again) */
 static int nug_mode = -1;		/* (1: 2D, the window's; 0: 3D, the half) */
 static cc_bool low_drawn;		/* (3D drawn since the last made big) */
 
@@ -55,6 +61,7 @@ static cc_uint16* curTex8;		/* (the bound texture's: alpha << 8 | index) */
 static cc_uint8* tile_fill;		/* (2D drawn there: the world under it made 32-bit) */
 static int tiles_w, tiles_h;
 static cc_bool frame3d, any_tile;	/* (the world drawn this frame; a tile so) */
+static cc_bool last3d;		/* (the world drawn last frame: still in low8) */
 #define N8	(nug_color8 && low8)
 
 void nug_span8(int* db, cc_uint8* cb, int n, int zi, int dzi, int ui, int du, int vi, int dv,
@@ -103,17 +110,20 @@ static void Nug_Expand(void)
 {
 	int x, y;
 
-	for (y = 0; y < low_h && 2 * y + 1 < full_h; y++) {
+	int S = 1 << low_sh, k;
+
+	for (y = 0; y < low_h && S * y + S - 1 < full_h; y++) {
 		const BitmapCol* s = low_color + y * low_w;
-		BitmapCol* d0 = full_color + 2 * y * full_stride;
-		BitmapCol* d1 = d0 + full_stride;
+		BitmapCol* d0 = full_color + S * y * full_stride;
 
 		for (x = 0; x < low_w; x++) {
 			BitmapCol c = s[x];
 
-			d0[2 * x] = d0[2 * x + 1] = c;
+			for (k = 0; k < S; k++)
+				d0[S * x + k] = c;
 		}
-		Mem_Copy(d1, d0, low_w * 2 * sizeof(BitmapCol));
+		for (k = 1; k < S; k++)
+			Mem_Copy(d0 + k * full_stride, d0, low_w * S * sizeof(BitmapCol));
 	}
 	low_drawn = false;
 }
@@ -147,26 +157,58 @@ static void Nug_SetMode(int is2D)
 		cb_stride = low_w;
 		fb_width = low_w;
 		fb_height = low_h;
-		vp_hwidth = full_vphw / 2;
-		vp_hheight = full_vphh / 2;
-		fb_maxX = (full_maxX + 1) / 2 - 1;
-		fb_maxY = (full_maxY + 1) / 2 - 1;
+		vp_hwidth = full_vphw / (1 << low_sh);
+		vp_hheight = full_vphh / (1 << low_sh);
+		fb_maxX = ((full_maxX + 1) >> low_sh) - 1;
+		fb_maxY = ((full_maxY + 1) >> low_sh) - 1;
 		low_drawn = true;
 		frame3d = N8;
 	}
 	nug_mode = is2D;
 }
 
+/* (Options > Graphics > Drawing: Full, the world at half the window's size;
+ * Fast, at a quarter, its view 8 blocks; Columns, at a quarter, by
+ * nugcols.inc's renderer, its view 16 -- the 68030's default, put there
+ * by Window_Nug.c's Home the first time) */
+static const char* const nug_draw_names[] = { "Full", "Fast", "Columns" };
+static int nug_draw = -1;
+
+static void Nug_LoadDraw(void)
+{
+	if (nug_draw >= 0)
+		return;
+	nug_draw = Options_GetEnum("nug-draw", 0, nug_draw_names, Array_Elems(nug_draw_names));
+	low_sh = nug_half ? 1 : nug_draw >= 1 ? 2 : 1;
+}
+
+static int Nug_GetDraw(void) { Nug_LoadDraw(); return nug_draw; }
+
+static void Nug_SetDraw(int v)
+{
+	cc_string str = String_FromReadonly(nug_draw_names[v]);
+
+	Options_Set("nug-draw", &str);
+	nug_draw = v;
+	low_sh = nug_half ? 1 : v >= 1 ? 2 : 1;
+	if (last_w)
+		Nug_Resize(last_w, last_h);
+	Game_UserSetViewDistance(v == 1 ? 8 : 16);
+	if (v != 2)		/* (the mesh's again: its chunks as they are now) */
+		MapRenderer_Refresh();
+}
+
 static void Nug_Resize(int width, int height)
 {
+	Nug_LoadDraw();
 	Mem_Free(low_color);
 	Mem_Free(low_depth);
 	full_color = fb_bmp.scan0;
 	full_stride = fb_bmp.width;
-	full_w = width;
-	full_h = height;
-	low_w = width / 2;
-	low_h = height / 2;
+	full_w = last_w = width;
+	full_h = last_h = height;
+	low_w = max(width >> low_sh, 1);
+	low_h = max(height >> low_sh, 1);
 	low_color = (BitmapCol*)Mem_Alloc(low_w * low_h, 4, "3D buffer");
 	low_depth = (int*)Mem_Alloc(low_w * low_h, 4, "depth buffer");
 	depthBuffer = (float*)low_depth;
@@ -189,7 +231,7 @@ static void Nug_Resize(int width, int height)
 		low8 = (cc_uint8*)Mem_Alloc(low8s * low_h, 1, "8-bit world");
 		Mem_Set(low8, 0, low8s * low_h);
 	}
-	frame3d = any_tile = false;
+	frame3d = any_tile = last3d = false;
 	nug_mode = -1;
 }
 
@@ -262,10 +304,10 @@ static void Nug_Touch2D(const void* vv, int n)
 			*f = 1;
 			for (y = ty * TS; y < ye; y++) {
 				BitmapCol* d = full_color + y * full_stride;
-				const cc_uint8* sr = low8 + min(y >> 1, low_h - 1) * low8s;
+				const cc_uint8* sr = low8 + min(y >> low_sh, low_h - 1) * low8s;
 
 				for (x = tx * TS; x < xe; x++)
-					d[x] = pal32[sr[min(x >> 1, low_w - 1)]];
+					d[x] = pal32[sr[min(x >> low_sh, low_w - 1)]];
 			}
 		}
 	any_tile = true;
@@ -281,8 +323,52 @@ int Nug_Row8(int y, int x0, int w, cc_uint8* out)
 
 	if (!N8 || !frame3d || y >= full_h)
 		return 0;
-	sr = low8 + min(y >> 1, low_h - 1) * low8s;
+	sr = low8 + min(y >> low_sh, low_h - 1) * low8s;
 	tf = tile_fill + (y / TS) * tiles_w;
+	if (low_sh != 1) {		/* (Fast's and Columns' 4 x 4: a byte to a long) */
+		static cc_uint32 rep4[256];
+		static const cc_uint8* last_out;
+		static int last_y = -2, last_x0, last_w, last_clean, last_frame;
+		int clean = 1, i;
+
+		if (!rep4[1])
+			for (i = 0; i < 256; i++)
+				rep4[i] = i * 0x01010101u;
+		if (any_tile)		/* (2D in this row's tiles: built, not copied) */
+			for (i = 0; i < tiles_w && clean; i++)
+				clean = !tf[i];
+		/* (the row before's again: the same world row, no 2D in either) */
+		if (clean && last_clean && y == last_y + 1 && (y >> low_sh) == (last_y >> low_sh) &&
+		    x0 == last_x0 && w == last_w && last_out && last_frame == nug_frames) {
+			Mem_Copy(out, last_out, w);
+			last_out = out, last_y = y;
+			return 1;
+		}
+		last_out = out, last_y = y, last_x0 = x0, last_w = w, last_clean = clean;
+		last_frame = nug_frames;
+		while (x < xe) {
+			int seg = min((x / TS + 1) * TS, xe);
+
+			if (any_tile && tf[x / TS]) {
+				const BitmapCol* c = full_color + y * full_stride;
+
+				for (; x < seg; x++)
+					*out++ = Near8(c[x]);
+			} else if (!(x & 3) && !((unsigned long)out & 3) && seg <= (low_w << 2)) {
+				const cc_uint8* q = sr + (x >> 2);
+				cc_uint32* o = (cc_uint32*)out;
+
+				for (; x + 3 < seg; x += 4)
+					*o++ = rep4[*q++];
+				out = (cc_uint8*)o;
+				for (; x < seg; x++)
+					*out++ = sr[min(x >> 2, low_w - 1)];
+			} else
+				for (; x < seg; x++)
+					*out++ = sr[min(x >> low_sh, low_w - 1)];
+		}
+		return 1;
+	}
 	while (x < xe) {
 		int seg = min((x / TS + 1) * TS, xe);
 
@@ -330,11 +416,21 @@ int Nug_Row8(int y, int x0, int w, cc_uint8* out)
 	return 1;
 }
 
-int nug_frames;	/* (frames shown: Server.c's physics, a tick a frame at most) */
+
+/* (a menu open: the world behind it the last frame's, not drawn again --
+ * Game.c's; false if there's none to keep) */
+cc_bool Nug_KeepWorld(void)
+{
+	if (!N8 || !last3d)
+		return false;
+	frame3d = true;
+	return true;
+}
 
 static void Nug_FrameDone(void)
 {
 	nug_frames++;
+	last3d = frame3d;
 	if (any_tile)
 		Mem_Set(tile_fill, 0, tiles_w * tiles_h);
 	frame3d = any_tile = false;
@@ -1481,3 +1577,5 @@ static void Nug_Quads3D(int j, int count)
 #undef SPAN
 #undef SUB
 #undef ZONE
+
+#include "nugcols.inc"	/* (Drawing's Columns) */
