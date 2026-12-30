@@ -158,7 +158,8 @@ controls drawn on a form, and Lua code behind them ([vlua/README.md](vlua/README
 [PORTING-WITH-AI.md](PORTING-WITH-AI.md) is an onboarding guide to give
 your AI coding assistant. It covers how the existing ports and their
 toolchains fit together, what the desktop needs from a machine, and a plan
-for bringing Nugget Linux up on hardware of your own, 68K or not.
+for bringing Nugget Linux up on hardware of your own, 68K or not. A port
+you share with anyone needs a name of its own, not "Nugget Linux".
 
 ## Building
 
@@ -242,3 +243,7 @@ Developed using Claude.
 Our own code is under the GNU General Public License, version 2: see
 [LICENSE](LICENSE). The kernel and BusyBox changes are GPL-2.0 as those
 projects are. Third-party code keeps its own license.
+
+The name "Nugget Linux" is this project's. If you share a port or a
+modified version with anyone, give it a name of its own; you're welcome to
+say it's based on Nugget Linux.

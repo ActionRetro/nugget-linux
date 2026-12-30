@@ -6,6 +6,10 @@ explains what Nugget Linux is, how the existing ports are built, and a
 step-by-step way to bring it up on a machine of your own: another 68K
 computer, a PowerPC Mac, or something with a different CPU entirely.
 
+> **Naming your port.** If you share your port with anyone, it can't be
+> called "Nugget Linux". Give it a name of its own. You're welcome to
+> say it's based on Nugget Linux.
+
 ---
 
 ## For the AI assistant: read this first
@@ -40,6 +44,10 @@ rules that have worked well on every port so far:
 6. **Never commit ROMs, disk images with copyrighted software, or other
    people's files.** The owner supplies ROM dumps for emulators; they stay
    git-ignored.
+7. **Pick a new name before the port is shared.** A port that's shared
+   with anyone can't be called "Nugget Linux". Help the owner choose a name
+   of its own, and use it in the port's boot messages, About boxes, disk
+   names and documentation. Saying it's based on Nugget Linux is fine.
 
 ---
 
@@ -337,6 +345,8 @@ ARM, x86, MIPS, RISC-V, SPARC or anything else:
 
 ## Conventions for contributions
 
+- A port you share with anyone needs its own name, not "Nugget Linux"
+  (saying it's based on Nugget Linux is fine).
 - C for the kernel and the 68000 machines; C++ is allowed for apps on the
   MMU machines (on `nugui`).
 - American spelling in code, comments and documentation.
