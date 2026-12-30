@@ -1527,7 +1527,7 @@ screen itself (NUG_DIRECT), or through the desktop a step at a time
 
 ### LisaQuest (2026-12-02, tested in MAME)
 
-A dungeon crawl in the Games folder (lisaquest.c, 26 KB, an 8 KB stack).
+A dungeon crawl in the Games folder (lisaquest.c, 26 KB; an 8 KB stack until 2026-12-29: 4 KB now, its frames ~300 bytes at most, no recursion).
 Ten levels, each made new: nine rooms in a 3 x 3 grid joined by
 corridors, the stairs in one; the Golden Twiggy on the tenth, kept by a
 dragon. Monsters (rat, bat, snake, goblin, slime, skeleton, orc, ghost,
@@ -2640,3 +2640,45 @@ vfprintf). FrogSurf from the ProFile still sits at "Opening FrogSurf..."
 with those windows open, as it did with Dec 13's desktop (the RAM disk copy's
 run of memory, above). test/frogsurf.script double-clicks FrogSurf's icon
 where it is now.
+
+## Every game in room again (2026-12-29, tested in MAME)
+
+On the real Lisa, Bubbles and Bricks said "not enough memory"; in MAME so
+did Chuck-a Puck, Facets (after another game), LisaQuest and Solitaire.
+With the desktop up, idle, an app had ~112 KB (FreeRun ~60). A small
+allocation that finds no page doesn't fail on the Lisa: the out-of-memory
+killer takes the app ("quit: there wasn't enough memory"), so an app's
+"no room: do without" paths never ran -- what it may use has to be capped
+before it starts. /proc/lisamap's notes are the failures (mmap N by whom,
+with how many pages free; "no range": no run that compaction could make).
+
+- NugDesk: no stdio's sysconf (malloc's page size, ~5 KB of config
+  parsing), its own strcasecmp, its time math in 32 bits (no __divdi3), its
+  own number parsing: ~10 KB less code (XIP from the romfs: RAM). On the
+  Lisa (PROFILE): no menus drawn ahead (menu_prerender's buffer, the
+  screen's width by the menu's height, ~13 KB, came as an app started and
+  took what it needed), 4 menus' pictures kept (was 10), and those freed
+  when an app is short and tried again.
+- Bubbles, Bricks, Facets: their 8-bit color compiled out but on SE30
+  builds (Bubbles' block 106 -> 19 KB).
+- Chuck-a Puck (the Lisa: tall pixels): its sprites and spans' caches
+  allocated (pieces, not in its one data block: 33 -> 20 KB), 4 spans'
+  sizes kept (12), its pictures' memory 12 KB at most (spr_alloc: the
+  least used freed, not this frame's), none made ahead (sprites_all made
+  every size, 16 shifts each: 116 KB when it was killed).
+- Solitaire: its pictures ph rows (300 before), stk allocated, the drag's
+  16 shifts kept only for a card's height on the Lisa (a tall pile's were
+  ~30 KB, asked for mid-drag): taller ones shifted as drawn.
+- LisaQuest: prev, q, shown, strip, big and bigmask allocated (block 44 ->
+  26 KB), its stack 4 KB (was 8: its deepest frames ~300 bytes, no
+  recursion -- -fstack-usage).
+- BusyBox (busybox-lisa-slim.frag): no vi, sed, stty, top, expr, sort,
+  xargs, du, tr, cut, seq, tee, uniq, cmp, ttysize, dmesg (the system runs
+  none of them; the rc's sed is head now). 292 -> 228 KB, the romfs 510 ->
+  444 KB: MemTotal 532 -> 596 KB. LISA_FULLBB=1 keeps them (older tests).
+
+After: test/allgames.sh (Doubles, Facets, Landmine, LisaQuest, Solitaire,
+then Chuck-a Puck, each opened and quit; memsnap) -- each opens, no failed
+allocation; idle after, MemFree 160 KB, FreeRun 116. test/bricksopen.sh
+(Bubbles, then Bricks), test/lisaquest.sh (exploring, a fight, gold),
+test/chuckmem.sh (the computer playing it to 6-3) go through.

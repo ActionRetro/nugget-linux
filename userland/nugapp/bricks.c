@@ -139,7 +139,12 @@ static const unsigned char pats[ROWS][8] = {
  * edge at the top and left, a dark one at the bottom and right -- the
  * ball white, the paddle a pale blue.
  */
+#ifdef SE30
 static int color;
+#else
+#define color	0		/* (the Plus and the Lisa: 1 bit only -- the color
+				 * code and its buffers left out, RAM there) */
+#endif
 static const unsigned char row_rgb[ROWS][3] = {
 	{ 5, 0, 0 }, { 5, 2, 0 }, { 5, 5, 0 }, { 0, 4, 0 }, { 0, 2, 5 }, { 3, 0, 4 },
 };
@@ -591,7 +596,9 @@ int main(void)
 
 	if (nug_init() < 0)
 		return 1;
+#ifdef SE30
 	color = nug_colors() == 256;
+#endif
 	clock_open();
 	kfd = nug_keyboard();	/* (Z and /) */
 	/* (the application menu's About) */

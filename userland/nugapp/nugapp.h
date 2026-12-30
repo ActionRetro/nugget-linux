@@ -270,6 +270,10 @@ void nug_item_enable(int id, int on);	/* (on by default; the standard Edit ones 
 void nug_item_check(int id, int on);	/* a check mark by it, or not */
 void nug_menu_clear(int menu);		/* a menu of yours emptied (to fill again) */
 int nug_menus(void);			/* the menus there are now (File and Edit: 2) */
+/* every menu and item gone, the standard File and Edit ones too, File and
+ * Edit left empty: the app lays out the whole bar itself (Executor's, a
+ * Mac application's own menus) */
+void nug_menus_own(void);
 void nug_menus_keep(int n);		/* the first n kept, the rest gone with their items
 					 * (Help, nug_help's, kept): VisualLua's program's */
 /* an item that, chosen, comes as the keys sends typed (NUG_KEY): an app

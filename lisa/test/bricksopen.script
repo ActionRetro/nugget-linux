@@ -1,0 +1,16 @@
+cascade
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 255 85
+dbl
+wait 15000
+move 165 85
+dbl
+wait 60000
+key \cQ
+wait 10000
+move 75 85
+dbl
+wait 60000

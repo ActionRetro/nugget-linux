@@ -669,7 +669,8 @@ static int key_eq(const int *a, const int *b)
  * frame's time). Not had (no memory): one a kind, made again as before.
  */
 #define NSC	12
-static struct spans *sc_tab, sc_own[3];
+static struct spans *sc_tab;		/* (nsc of them, allocated: main) */
+static int nsc = NSC;			/* (the Lisa's: 4 -- its memory) */
 static long sc_used[NSC], sc_clock;
 static unsigned char sc_ok[NSC];
 
@@ -680,23 +681,20 @@ static struct spans *make_spans(struct thing *t)
 
 	if (sp && key_eq(key, sp->key))
 		return sp;
-	if (!sc_tab)
-		sc_tab = calloc(NSC, sizeof(struct spans));
-	if (sc_tab) {
-		for (i = 0; i < NSC; i++)
+	{
+		for (i = 0; i < nsc; i++)
 			if (sc_ok[i] && key_eq(key, sc_tab[i].key)) {
 				sc_used[i] = ++sc_clock;
 				return spn[t->kind] = &sc_tab[i];
 			}
-		for (i = 1; i < NSC && sc_ok[k]; i++)	/* (a free one, else the oldest:
+		for (i = 1; i < nsc && sc_ok[k]; i++)	/* (a free one, else the oldest:
 							 * not this frame's, the newest) */
 			if (!sc_ok[i] || sc_used[i] < sc_used[k])
 				k = i;
 		sp = &sc_tab[k];
 		sc_ok[k] = 1;
 		sc_used[k] = ++sc_clock;
-	} else
-		sp = &sc_own[t->kind];
+	}
 	spn[t->kind] = sp;
 	memcpy(sp->key, key, sizeof(key));
 	sp->h = t->ny1 - t->ny0 < SPR_H ? t->ny1 - t->ny0 : SPR_H;
@@ -737,12 +735,68 @@ struct sprite {
 					 * screen's own drawing's, a long at a time) */
 	int nbw;
 	long used;
+	long held;			/* (bytes: m, sh and w, spr_alloc's) */
 };
-static struct sprite sprs[3][NSPR];	/* (each kind's own: the puck's, yours, theirs) */
+static struct sprite *sprs[3];		/* (each kind's own: the puck's, yours, theirs --
+					 * nspr[k] each, allocated: main; pieces apart,
+					 * not in the one block the data needs) */
 static const int nspr[3] = { NSPR, 10, 10 };
 static struct sprite *t_spr[3];		/* (this frame's, each kind's) */
 #define you_spr	t_spr[1]
 static long spr_clock;
+/*
+ * The pictures' memory, at most spr_budget bytes: the Lisa's (its 2 MB
+ * leaves an app a little over 100 KB, and the kernel kills one whose
+ * malloc finds none rather than failing it); over it, the least used
+ * pictures freed, but this frame's. Elsewhere, no limit, and every size
+ * made at the start (sprites_all).
+ */
+static long spr_held, spr_budget = 0x7fffffffL;
+
+static void sprite_free(struct sprite *s)
+{
+	int i;
+
+	free(s->m);
+	s->m = NULL;
+	for (i = 0; i < 8; i++) {
+		free(s->sh[i]);
+		s->sh[i] = NULL;
+	}
+	for (i = 0; i < 16; i++) {
+		free(s->w[i]);
+		s->w[i] = NULL;
+	}
+	spr_held -= s->held;
+	s->held = 0;
+}
+
+static void *spr_alloc(struct sprite *keep, long n)
+{
+	void *p;
+
+	while (spr_held + n > spr_budget) {
+		struct sprite *o = NULL;
+		int k, i;
+
+		for (k = 0; k < 3; k++)
+			for (i = 0; i < nspr[k]; i++) {
+				struct sprite *q = &sprs[k][i];
+
+				if (q->m && q != keep && q != t_spr[0] && q != t_spr[1] && q != t_spr[2] &&
+				    (!o || q->used < o->used))
+					o = q;
+			}
+		if (!o)
+			break;
+		sprite_free(o);
+	}
+	if ((p = malloc(n))) {
+		spr_held += n;
+		keep->held += n;
+	}
+	return p;
+}
 
 /* the picture of a size (as the spans' key), if it's been made */
 static struct sprite *sprite_find(const int *key)
@@ -768,16 +822,7 @@ static struct sprite *sprite_of(const struct spans *sp)
 	for (i = 0; i < nspr[sp->key[0]]; i++)	/* (a free one, else the oldest) */
 		if (!s || !q[i].m || (s->m && q[i].used < s->used))
 			s = &q[i];
-	free(s->m);
-	s->m = NULL;
-	for (i = 0; i < 8; i++) {
-		free(s->sh[i]);
-		s->sh[i] = NULL;
-	}
-	for (i = 0; i < 16; i++) {
-		free(s->w[i]);
-		s->w[i] = NULL;
-	}
+	sprite_free(s);
 	for (r = 0; r < sp->h; r++)
 		for (k = 0; k < sp->n[r]; k++) {
 			if (sp->x0[r][k] < left)
@@ -792,8 +837,9 @@ static struct sprite *sprite_of(const struct spans *sp)
 	s->nb = (right - left + 7) >> 3;
 	s->nbw = ((s->nb * 8 + 15 + 15) >> 4) << 1;
 	sz = s->h * s->nb;
-	if (!(s->m = calloc(3, sz)))
+	if (!(s->m = spr_alloc(s, 3L * sz)))
 		return NULL;
+	memset(s->m, 0, 3L * sz);
 	s->b = s->m + sz;
 	for (r = 0; r < s->h; r++)
 		for (k = 0; k < sp->n[r]; k++) {
@@ -819,7 +865,7 @@ static unsigned char *sprite_shift(struct sprite *s, int k)
 
 	if (s->sh[k])
 		return s->sh[k];
-	if (!(d = malloc(3 * s->h * nb1)))
+	if (!(d = spr_alloc(s, 3L * s->h * nb1)))
 		return NULL;
 	for (pl = 0; pl < 3; pl++) {
 		const unsigned char *src = s->m + pl * sz;
@@ -851,7 +897,7 @@ static unsigned char *sprite_w(struct sprite *s, int k)
 
 	if (s->w[k])
 		return s->w[k];
-	if (!(d = malloc(planes * pl)))
+	if (!(d = spr_alloc(s, (long)planes * pl)))
 		return NULL;
 	for (q = 0; q < planes; q++) {
 		const unsigned char *src = s->m + q * sz;
@@ -1949,15 +1995,25 @@ int main(void)
 	long last, next = 0, carry = 0, t, el, drawn_t = 0, cap_t = -1000, status_t = 0, ev0 = 0;
 	int i, r, smooth, skip_poll = 0, ne, tall, was_direct = 0;
 
-	if (nug_init() < 0 || !(bg = bg_raw = calloc(BG_H * BG_B + 2, 1)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)))
+	if (nug_init() < 0)
 		return 1;
+	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
+	if (tall) {			/* (and its memory) */
+		nsc = 4;
+		spr_budget = 12 * 1024;
+	}
+	if (!(bg = bg_raw = calloc(BG_H * BG_B + 2, 1)) || !(tilebuf = calloc(TILE_H * TILE_W / 16, 2)) ||
+	    !(sc_tab = calloc(nsc, sizeof(struct spans))))
+		return 1;
+	for (i = 0; i < 3; i++)
+		if (!(sprs[i] = calloc(nspr[i], sizeof(struct sprite))))
+			return 1;
 	t_buf = (unsigned char *)tilebuf;
 	clock_open();
 	nug_about("Chuck-a Puck\n"
 		  "Air hockey against the computer.\n"
 		  "Part of Nugget Linux.");
 	fh = nug_font_h(NUG_SYSTEM);
-	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
 	fy = fh + 10;
 	/* (seen from low down, close to your end: the far end under a third
 	 * of the near one's width, and the table the lower part of the
@@ -1981,7 +2037,8 @@ int main(void)
 	puck.r = PUCK_R, puck.kind = 0;
 	you.r = PAD_R, you.kind = 1;
 	them.r = PAD_R, them.kind = 2;
-	sprites_all();
+	if (!tall)
+		sprites_all();
 	srand(time(NULL) ^ getpid());
 	new_game();
 	running = 0;

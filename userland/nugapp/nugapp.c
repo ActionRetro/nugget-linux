@@ -426,6 +426,14 @@ void nug_menus_keep(int n)
 	nm_dirty = 1;
 }
 
+void nug_menus_own(void)
+{
+	nm_n = 0;
+	nm_menus = 2;
+	help_menu = -1;
+	nm_dirty = 1;
+}
+
 void nug_item_enable(int id, int on) { nm_flag(id, NPM_ON, on); }
 void nug_item_check(int id, int on) { nm_flag(id, NPM_CHECK, on); }
 
@@ -458,7 +466,7 @@ static void nm_send(void)
 		m = help_menu < 0 || k < help_menu ? k : k < nm_menus - 1 ? k + 1 : help_menu;
 		tl = strlen(nm_title[m]);
 
-		if (n + 2 + tl > (int)sizeof(b))
+		if (n + 2 + tl > (int)sizeof(b) || n + 2 + tl > NP_MAX - 4)
 			break;
 		b[n++] = NPM_MENU;
 		b[n++] = tl;
@@ -471,8 +479,8 @@ static void nm_send(void)
 
 				if (it->menu != m || it->std != (m == NUG_FILE ? pass : !pass))
 					continue;
-				if (n + 5 + l > (int)sizeof(b))
-					break;
+				if (n + 5 + l > (int)sizeof(b) || n + 5 + l > NP_MAX - 4)
+					break;	/* (a longer message isn't sent at all) */
 				b[n++] = it->id >> 8;
 				b[n++] = it->id;
 				b[n++] = it->key;

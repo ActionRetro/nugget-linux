@@ -368,9 +368,11 @@ static void make_suit(int s, int z)
  */
 #define PW	26			/* its row: 26 words (the window's 372, and O) */
 #define PHM	300
-static unsigned short *pic, *tbl, stk[3 * PHM];	/* (pic, tbl: allocated -- in
-					 * the program's data they took its block past 32 KB,
-					 * to 64, seldom free after another game had run) */
+static unsigned short *pic, *tbl, *stk;	/* (allocated, ph rows each, stk 3 words
+					 * a row -- in the program's data they took its block
+					 * past 32 KB, to 64, seldom free after another game
+					 * had run; and on the Lisa, pieces apart fit where one
+					 * block won't) */
 static int O = 1, ph;			/* (O 1: not yet; ph: its rows, the bar's top) */
 
 /* (rowblit.S) */
@@ -893,14 +895,18 @@ static void keep_table(void)
 static unsigned short *shc;
 static int shc_rows;
 static unsigned short shc_ok;		/* (bit n: shift n made) */
+static int shc_max = 32767;		/* (the most rows kept: the Lisa's, a card's --
+					 * a tall pile's 16 ways were 30 KB, and an app
+					 * there that finds no memory is killed; taller
+					 * ones are shifted as they're drawn) */
 
 static void sprite_make(int p, int k, int c, int face)
 {
 	int i;
 
 	shc_ok = 0;
-	memset(stk, 0, sizeof(stk));
-	cv = stk, cvw = 3, cvt = 0, cvh = PHM;
+	memset(stk, 0, 3 * sizeof(*stk) * (size_t)ph);
+	cv = stk, cvw = 3, cvt = 0, cvh = ph;
 	cvo = 0;
 	if (k < 0) {
 		sp_h = chh;
@@ -936,14 +942,14 @@ static void sprite_draw(void)
 		m[k] = (unsigned short)(((k ? (unsigned)M[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)M[k] : 0) >> sh));
 		mc[k] = (unsigned short)(((k ? (unsigned)C[k - 1] : 0) << (16 - sh)) | ((k < 3 ? (unsigned)C[k] : 0) >> sh));
 	}
-	if (sp_h > shc_rows) {		/* (room for this sprite's rows, 16 ways) */
+	if (sp_h > shc_rows && sp_h <= shc_max) {	/* (room for this sprite's rows, 16 ways) */
 		free(shc);
 		shc_rows = 0;
 		shc_ok = 0;
 		if ((shc = malloc(16 * 4 * sizeof(*shc) * (size_t)sp_h)) != NULL)
 			shc_rows = sp_h;
 	}
-	if (shc) {
+	if (shc && sp_h <= shc_rows) {
 		sv = shc + sh * 4 * shc_rows;
 		if (!(shc_ok & (1 << sh))) {
 			for (r = 0; r < sp_h; r++) {
@@ -1600,6 +1606,7 @@ int main(void)
 		chh = 42;
 		dyd = 3;
 		dyu = 10;
+		shc_max = chh;
 	}
 	sw[SMALL] = 7, sh[SMALL] = chh > 50 ? 7 : 6;
 	sw[BIG] = 14, sh[BIG] = chh > 50 ? 14 : 10;
@@ -1613,9 +1620,12 @@ int main(void)
 		wh = nug_screen_h - 52;
 	bar = wh - BAR_H;
 	ph = bar;
-	pic = calloc(PW * PHM, 2);
-	tbl = calloc(PW * PHM, 2);
-	if (!pic || !tbl)
+	if (ph > PHM)
+		ph = PHM;
+	pic = calloc(PW * ph, 2);
+	tbl = calloc(PW * ph, 2);
+	stk = calloc(3 * ph, 2);
+	if (!pic || !tbl || !stk)
 		return 1;
 	if ((shc = malloc(16 * 4 * sizeof(*shc) * (size_t)chh)) != NULL)
 		shc_rows = chh;		/* (a card's, now: made at the first press,

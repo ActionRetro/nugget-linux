@@ -17,7 +17,8 @@ CROSS=m68k-macplus-uclinux-uclibc-
 FLTHDR=$(ls /home/build/x-tools/*/bin/*flthdr | head -1)
 B=$W/busybox-lisa
 FRAGS="/userland/busybox-nommu-base.config /userland/macplus.frag /lisa/busybox-lisa.frag"
-sum=$(cat $FRAGS $W/busybox/busybox-*/busybox_unstripped | md5sum)
+[ -n "$LISA_FULLBB" ] || FRAGS="$FRAGS /lisa/busybox-lisa-slim.frag"
+sum=$(cat $FRAGS $W/busybox/busybox-*/busybox_unstripped | md5sum; echo "$FRAGS")
 if [ "$(cat $B/stamp 2>/dev/null)" != "$sum" ] || [ ! -f $B/busybox_unstripped ]; then
   rm -rf $B && cp -a $W/busybox/busybox-* $B && cd $B
   make ARCH=m68k CROSS_COMPILE=$CROSS clean >/dev/null
@@ -85,7 +86,7 @@ STACK=6144 /userland/nugapp/build-app.sh /lisa/build/pfs/Applications/NugEdit /t
 CFLAGS=-I/tmp /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Solitaire /userland/nugapp/solitaire.c /userland/nugapp/rowblit.S
 CFLAGS=-I/tmp /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bricks /userland/nugapp/bricks.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Facets /userland/nugapp/facets.c
-STACK=8192 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/LisaQuest /userland/nugapp/lisaquest.c
+/userland/nugapp/build-app.sh /lisa/build/pfs/Games/LisaQuest /userland/nugapp/lisaquest.c
 /userland/nugapp/build-app.sh /lisa/build/pfs/Games/Bubbles /userland/nugapp/bubbles.c
 /userland/nugapp/build-app.sh "/lisa/build/pfs/Games/Chuck-a Puck" /userland/nugapp/chuckapuck.c /userland/nugapp/puckspan.S
 # and FrogSurf, where its source is (it isn't public: desktop/frogsurf): an
@@ -135,7 +136,7 @@ rm -f $R/sbin/init.gdb $R/etc/inittab
 $FLTHDR -s 2048 $R/sbin/init >/dev/null
 cat > $R/etc/rc <<'RC'
 cat /etc/banner
-sed -n 1,3p /proc/meminfo
+head -n 3 /proc/meminfo
 echo 'Nugget Linux on the Lisa. Command = Ctrl, Option = Alt, Clear = Esc.'
 echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'
 RC

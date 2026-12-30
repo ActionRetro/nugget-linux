@@ -1,0 +1,62 @@
+cascade
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 255 85
+dbl
+wait 15000
+move 335 85
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000
+move 418 85
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000
+move 75 155
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000
+move 165 155
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000
+move 255 155
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000
+move 255 85
+dbl
+wait 40000
+key \cQ
+wait 8000
+move 490 236
+down
+up
+wait 2000

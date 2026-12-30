@@ -1,0 +1,22 @@
+cascade
+wait 6000
+move 682 160
+dbl
+wait 8000
+move 75 85
+dbl
+wait 15000
+move 335 90
+dbl
+wait 60000
+wait 20000
+wait 30000
+move 490 236
+down
+up
+wait 5000
+move 81 90
+dbl
+wait 40000
+key 12+30=
+wait 10000

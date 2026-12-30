@@ -135,10 +135,16 @@ sed -n 1,3p /proc/meminfo
 RC
 echo "echo 'Nugget Linux 68K. Command = Ctrl, Option = Alt, Command-\` = Esc.'" >> $R/etc/rc
 [ -z "$NET" ] && echo "echo 'nugdesk: the desktop (Option-N a terminal, Option-Q quits).'" >> $R/etc/rc
+# (the desktop at the start, where there is one -- the console's shell
+# only, once a boot: quit, the shell nuginit starts again stays a shell)
 cat > $R/etc/profile <<'PRO'
 export HOME=/root
 export PATH=/bin:/sbin:/usr/bin
 export PS1='macplus:\w# '
+if [ -x /bin/nugdesk ] && [ ! -e /tmp/.nugdesk-started ] && [ /proc/self/fd/0 -ef /dev/tty1 ]; then
+	: > /tmp/.nugdesk-started
+	exec /bin/nugdesk
+fi
 PRO
 echo "rootfs: $(du -sk $R | cut -f1) KB, $(wc -l < busybox.links) applets"
 # The networking set's disk 2: the root above (rootfs-net: no longer a

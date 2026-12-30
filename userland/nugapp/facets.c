@@ -47,7 +47,12 @@ static unsigned short gem_mask[SIZES][KINDS][24][2];
  * byte each; pic8, the board's picture alongside pic (allocated, color
  * only: the Plus's data kept as it was).
  */
+#ifdef SE30
 static int color;
+#else
+#define color	0		/* (the Plus and the Lisa: 1 bit only -- the color
+				 * code and its buffers left out, RAM there) */
+#endif
 static unsigned char (*gem8)[KINDS][24][24];
 static unsigned char *pic8;
 #define BG8	PAL8_CUBE(1, 1, 1)
@@ -230,9 +235,9 @@ static void deal(void)
 
 /* ---- drawing ---- */
 
-static void text(int x, int y, const char *s, int color)
+static void text(int x, int y, const char *s, int ink)
 {
-	nug_text(win, x, y, NUG_SYSTEM, color, s, strlen(s));
+	nug_text(win, x, y, NUG_SYSTEM, ink, s, strlen(s));
 }
 
 /*
@@ -1006,12 +1011,14 @@ int main(void)
 	wh = by + N * ch + 10;
 	if (wh < STAT_Y + 6 * (fh + 3))
 		wh = STAT_Y + 6 * (fh + 3);
+#ifdef SE30
 	color = nug_colors() == 256;
 	if (color && (!(gem8 = calloc(SIZES, sizeof(*gem8))) || !(pic8 = malloc(PIC8SZ)))) {
 		free(gem8);
 		gem8 = NULL;
 		color = 0;	/* (no room: in black and white) */
 	}
+#endif
 	make_gems();
 	cg = malloc(N * sizeof(*cg));
 	cm = malloc(N * sizeof(*cm));

@@ -61,6 +61,38 @@
 #include <sys/time.h>
 #include <sys/wait.h>
 
+#if defined(__UCLIBC__) && !defined(SE30) && !defined(NEXT)
+/*
+ * (uClibc's malloc asks sysconf for the page size, and its sysconf is
+ * everything at once: the CPUs counted through /sys, by fopen and fgets --
+ * stdio, ~5 KB, in the root, which is RAM for good on the Plus and the
+ * Lisa. Ours: the page size; the rest not known.)
+ */
+long sysconf(int name)
+{
+	return name == _SC_PAGESIZE ? 4096 : -1;
+}
+long __GI_sysconf(int name) __attribute__((alias("sysconf")));
+#endif
+static int atoi_(const char *s);		/* (atol's, without the C library's strtol) */
+#ifdef __UCLIBC__
+/* (ASCII's, as the names here are: the C library's brought a 768-byte table) */
+static int nd_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int nd_strncasecmp(const char *a, const char *b, size_t n)
+{
+	for (; n; n--, a++, b++) {
+		int d = nd_lower((unsigned char)*a) - nd_lower((unsigned char)*b);
+
+		if (d || !*a)
+			return d;
+	}
+	return 0;
+}
+static int nd_strcasecmp(const char *a, const char *b) { return nd_strncasecmp(a, b, (size_t)-1); }
+#define strcasecmp	nd_strcasecmp
+#define strncasecmp	nd_strncasecmp
+#endif
+
 /* every program the desktop starts gives up its asking to stay in RAM
  * (keep_in, at main), which a child would have from the fork */
 static void keep_in(int on);
@@ -510,7 +542,7 @@ static int poll_set(int maxfd, fd_set *rd, struct timeval *tv)
 		n = poll(pf, np, 0);
 	} else
 #endif
-	n = poll(pf, np, tv ? tv->tv_sec * 1000 + tv->tv_usec / 1000 : -1);
+	n = poll(pf, np, tv ? (int)tv->tv_sec * 1000 + (int)tv->tv_usec / 1000 : -1);	/* (32-bit: no __divdi3) */
 	FD_ZERO(rd);
 	if (n > 0)
 		for (i = 0; i < np; i++)
@@ -4159,6 +4191,7 @@ static int pf_find(const char *name);
 static void pfc_touched(const char *cmd);
 static int pfc_free_unused(const char *keep);
 static void pfc_trim(void);
+static void menu_pics_free(void);
 static void pf_run(const char *loc, const char *name, const char *arg);
 #define NPF	32
 static char pf_apps[NPF][32];	/* the ProFile's Applications and Games (pf_apps_scan) */
@@ -8665,6 +8698,11 @@ static const struct win_ops term_ops = { term_draw, term_key, term_close, term_c
 #define NPTY	4
 #endif
 
+/* the most rows and columns a terminal can have on this screen (under the
+ * menu bar and the Dock, if it's shown) */
+static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - 2 - (DOCK_SHOWN ? DK_H : 0)) / TFH); }
+static int nt_max_cols(void) { return min(TCOLS, (SW - 2 - TSBW) / TFW); }
+
 /* a terminal: the shell, or (cmd) a command, under title */
 static void new_terminal_cmd(const char *cmd, const char *title)
 {
@@ -10089,9 +10127,9 @@ static void open_fi(struct folder *f, struct item *it)
 		else
 			run_in_terminal("", full, it->name);
 	}
+#ifdef APPDISK
 	else if (wp_open(full, it->name, 1))
 		;
-#ifdef APPDISK
 	else if (pic_open(full, it->name, 0))
 		;
 #endif
@@ -10464,6 +10502,9 @@ struct hreq {
 static pid_t hd_pid;
 static int hd_in = -1, hd_out = -1, hd_rn, hq_n, hq_sent, drives_held, have_drive[2];
 static int drive_hd;		/* drive 1 is an HD20 on the external port (/dev/hd0) */
+#ifdef PROFILE
+static int hd_restarts, hd_again;	/* (the helper started again: hd_read) */
+#endif
 
 /* a drive's device: drive 1 the HD20's when that's there (hfsd's the same) */
 static const char *drive_dev(int d)
@@ -10549,8 +10590,8 @@ static void unix_ask(void (*k)(const char *, int), int ctx, char cmd, const char
 			return;
 		}
 		*l++ = 0, *f++ = 0;
-		off = atol(t);
-		unix_ans(k, ctx, cmd, unix_copy(b, off, atol(l), f));
+		off = atoi_(t);
+		unix_ans(k, ctx, cmd, unix_copy(b, off, atoi_(l), f));
 		return;
 	}
 	case 'k':
@@ -10724,17 +10765,53 @@ static void hfs_ask_next(void (*k)(const char *, int), int ctx, const char *a, c
 	hd_send();
 }
 
+#ifdef PROFILE
+static void hfsd_start(void);
+static void mount(int d);
+#endif
+
 static void hd_read(void)
 {
 	char b[128];
 	int n = read(hd_out, b, sizeof(b)), i;
 
 	if (n <= 0) {			/* gone: no more Mac disks */
+		void (*wk[HQ_N])(const char *, int);
+		int wc[HQ_N], nw = hq_n, j;
+
 		fd_unwatch(hd_out);
 		close(hd_out);
 		hd_out = -1;
 		close(hd_in);
 		hd_in = -1;
+		/*
+		 * (killed: by the kernel, short of memory -- the Lisa, an app
+		 * too big for it copied to the RAM disk. What it was asked is
+		 * answered no, so nothing waits on it for good -- the Wait
+		 * box up forever, the disk's windows dead -- and on the
+		 * ProFile it starts again, the ProFile mounted again by it)
+		 */
+		for (j = 0; j < nw; j++) {
+			wk[j] = hq[j].k;
+			wc[j] = hq[j].ctx;
+		}
+		hq_n = 0;
+		hq_sent = 0;
+		hd_rn = 0;
+		hd_pid = 0;		/* (the main loop's waitpid has it) */
+#ifdef PROFILE
+		if (hd_restarts < 8) {
+			hd_restarts++;
+			hd_again = 1;
+			hfsd_start();
+			hd_again = 0;
+			if (hd_in >= 0)
+				mount(0);
+		}
+#endif
+		for (j = 0; j < nw; j++)
+			if (wk[j])
+				wk[j]("?\terr\tnot enough memory", wc[j]);
 		return;
 	}
 	for (i = 0; i < n; i++) {
@@ -10755,6 +10832,9 @@ static void hd_read(void)
 			continue;
 		}
 		tl("done", hd_rbuf);
+#ifdef PROFILE
+		hd_restarts = 0;		/* (it's answering: well again) */
+#endif
 		r = hq[0];			/* done: the next one goes */
 		memmove(hq, hq + 1, (--hq_n) * sizeof(hq[0]));
 		hq_sent = 0;
@@ -10872,6 +10952,8 @@ static void hfsd_start(void)
 	fcntl(hd_out, F_SETFD, FD_CLOEXEC);
 	fd_watch(hd_out, hd_read);
 #ifdef PROFILE
+	if (hd_again)		/* (again, killed: the apps' copies kept) */
+		return;
 	run_clean();
 	have_drive[0] = !access("/dev/profile", F_OK);
 #else
@@ -11355,7 +11437,7 @@ static long mem_free(void)
 	b[n] = 0;
 	if (!(q = strstr(b, "MemAvailable:")))
 		return -1;
-	return atol(q + 13) * 1024;
+	return atoi_(q + 13) * 1024;
 }
 
 /* the unused ones kept to PFC_KEEP, and while MemAvailable stays over
@@ -11755,7 +11837,7 @@ static void pf_listed(const char *a, int ctx)
 		char sz[12];
 
 		field(a, 4, sz, sizeof(sz));
-		pf_size[npf] = atol(sz);
+		pf_size[npf] = atoi_(sz);
 	}
 	strcpy(pf_apps[npf++], name);
 }
@@ -18573,7 +18655,7 @@ static void desk_pic_where(const char *a, int d)
 		return;
 	}
 	if (ok(a) && pic_run && pic_nrun <= PIC_RUNS && pic_pend) {
-		n = atol(field(a, 3, sz, sizeof(sz)));
+		n = atoi_(field(a, 3, sz, sizeof(sz)));
 		fd = open(field(a, 2, dev, sizeof(dev)), O_RDONLY);
 	}
 #ifdef SE30
@@ -18928,8 +19010,11 @@ static void prefs_more(const char *b)
 
 static int atoi_(const char *s)
 {
-	int n = 0, neg = *s == '-';
+	int n = 0, neg;
 
+	while (*s == ' ' || *s == '\t')	/* (as atol: /proc/meminfo's) */
+		s++;
+	neg = *s == '-';
 	for (s += neg; *s >= '0' && *s <= '9'; s++)
 		n = n * 10 + *s - '0';
 	return neg ? -n : n;
@@ -19268,7 +19353,18 @@ static long dp_arg(const char *key)
 {
 	char *c = slurp("/proc/cmdline"), *p = c ? strstr(c, key) : NULL;
 
-	return p ? strtol(p + strlen(key), NULL, 16) : -1;
+	long v = 0;
+
+	if (!p)
+		return -1;
+	for (p += strlen(key); ; p++) {	/* (hex: strtol brought the C library's parser) */
+		int d = *p >= '0' && *p <= '9' ? *p - '0' : (*p | 32) >= 'a' && (*p | 32) <= 'f' ? (*p | 32) - 'a' + 10 : -1;
+
+		if (d < 0)
+			break;
+		v = v * 16 + d;
+	}
+	return v;
 }
 
 /* the boot volume's partition: the one with stage 2 at off - 0xFE00 */
@@ -21537,7 +21633,7 @@ static void wp_listed(const char *a, int ctx)
 		if (p->n < WPN && !strcmp(field(a, 2, t, sizeof(t)), wpt(T_PNTG))) {
 			char sz[12];
 
-			p->sizes[p->n] = atol(field(a, 4, sz, sizeof(sz)));
+			p->sizes[p->n] = atoi_(field(a, 4, sz, sizeof(sz)));
 			field(a, 5, p->names[p->n++], 32);
 		}
 		return;
@@ -25330,8 +25426,6 @@ enum { TI_NEW = 1, TI_CLOSE, TI_COPYSCR, TI_PASTE, TI_SAVE, TI_COPY, TI_ALL, TI_
        TI_SIZE3, TI_CLEAR, TI_CLEARSB, TI_RESET, TI_BELL, TI_UNDER, TI_JUMP, TI_DARK, TI_BOLD, TI_GLASS, TI_PREFS };
 
 /* the most rows and columns that fit on the screen */
-static int nt_max_rows(void) { return min(TROWS, (SH - MBH - TOP - CYGROW - 2 - (DOCK_SHOWN ? DK_H : 0)) / TFH); }
-static int nt_max_cols(void) { return min(TCOLS, (SW - 2 - TSBW) / TFW); }
 
 static void term_menu_build(int m)
 {
@@ -26411,6 +26505,7 @@ static void app_ended(struct appc *c, int st)
 		char loc[80], arg[170], name[24];
 
 		pfc_free_unused(c->exe);
+		menu_pics_free();
 		strcpy(loc, c->pfloc);
 		strcpy(arg, c->pfarg);
 		strcpy(name, c->name);
@@ -26421,9 +26516,10 @@ static void app_ended(struct appc *c, int st)
 			last_app->retried = 1;
 		return;
 	}
-	if (why && strstr(why, "memory"))
+	if (why && strstr(why, "memory")) {
 		pfc_free_unused(NULL);
-	else if (!c->pid && !c->was)
+		menu_pics_free();
+	} else if (!c->pid && !c->was)
 		pfc_trim();
 #endif
 	if (why) {
@@ -27765,8 +27861,8 @@ static void sdk_scan(void)
 				continue;
 			memcpy(kn[nkn].name, line, t1 - line);
 			kn[nkn].name[t1 - line] = 0;
-			kn[nkn].size = atol(t1 + 1);
-			kn[nkn].mtime = atol(t2 + 1);
+			kn[nkn].size = atoi_(t1 + 1);
+			kn[nkn].mtime = atoi_(t2 + 1);
 			kn[nkn].kind = atoi(t3 + 1);
 			nkn++;
 		}
@@ -28271,7 +28367,11 @@ static int in_sub(int x, int y) { return 0; }
  * the same -- its items, where it is -- only put back on the screen.
  * (Only its rows' bytes are kept: a few KB a menu, on the heap.)
  */
+#ifdef PROFILE		/* (the Lisa: its memory -- and none drawn ahead) */
+#define MENU_PICS	4
+#else
 #define MENU_PICS	10
+#endif
 static struct menu_pic {
 	unsigned sig;
 	struct rect r;
@@ -28393,7 +28493,22 @@ static int menu_pre_next;		/* the bar's next title to draw ahead (bar_set: 0) */
 
 static int menu_pre_pending(void)
 {
+#ifdef PROFILE		/* (the Lisa: none -- an app starting needs the memory) */
+	return 0;
+#else
 	return menu_pre_next < NTITLES;
+#endif
+}
+
+/* the menus' pictures kept, freed (an app short of memory) */
+static void menu_pics_free(void)
+{
+	int i;
+
+	for (i = 0; i < MENU_PICS; i++) {
+		free(menu_pics[i].rows);
+		menu_pics[i].rows = NULL;
+	}
 }
 
 static void menu_prerender(void)
@@ -29604,7 +29719,7 @@ static void clock_tick(void)
 	if (loop_ms - at < 1000 && loop_ms >= at)	/* (once a second) */
 		return;
 	at = loop_ms;
-	m = (unsigned int)(time(NULL) % 86400) / 60, h = m / 60 % 12;
+	m = (unsigned long)time(NULL) % 86400 / 60, h = m / 60 % 12;	/* (time_t 64-bit: its % in 32) */
 
 	p = put_num(s, h ? h : 12, 0);
 	*p++ = ':';
@@ -30068,7 +30183,9 @@ int main(int argc, char **argv)
 	clip = R(0, 0, SW, SH);
 	mx = SW / 2;
 	my = SH / 2;
+#ifdef APPMENUS
 	split_x = SW / 2;
+#endif
 #ifdef SHADOW
 	{
 		struct fb_var_screeninfo var;

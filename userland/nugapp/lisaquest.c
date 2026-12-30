@@ -198,7 +198,9 @@ static const char *const art[NPICS][16] = {
 static int tw = 32, th = 22;		/* a cell (the Lisa's) */
 #define TH	QA_TH			/* a thing: 16 x TH */
 static unsigned short pic[NPICS][TH], mask[NPICS][TH];		/* the things */
-static unsigned short big[NPICS][QA_MH * 2], bigmask[NPICS][QA_MH * 2];	/* 32 wide */
+static unsigned short (*big)[QA_MH * 2], (*bigmask)[QA_MH * 2];	/* 32 wide (NPICS each,
+					 * allocated: main -- pieces apart, not in
+					 * the one block the data needs) */
 
 static int ink(int p, int r, int c)	/* a thing's 16 x 16 */
 {
@@ -662,12 +664,13 @@ static void look(void)
  * to the nearest cell next to the unknown -- or, with none, to the stairs.
  * 0 if there's nowhere to go.
  */
+static int *prev, *q;		/* (explore_step's: MH * MW each) */
+
 static int explore_step(int *dx, int *dy)
 {
 	/* (ints, not shorts: storing a cell's number in a short, gcc took it
-	 * as a pointer's low word less a GOT slot's high one) */
-	static int prev[MH * MW];
-	static int q[MH * MW];
+	 * as a pointer's low word less a GOT slot's high one; prev and q
+	 * allocated: main) */
 	int qh = 0, qt = 0, i, goal = -1, stairs_ok;
 
 	for (stairs_ok = 0; stairs_ok < 2 && goal < 0; stairs_ok++) {
@@ -717,7 +720,8 @@ static int explore_step(int *dx, int *dy)
 /* ---- drawing ---- */
 
 static int win, fh, ww, wh, mx0, my0, vw, vh, vx, vy;
-static int shown[MH][MW];		/* (what each cell shows now: drawn when it changes) */
+static int (*shown)[MW];		/* (what each cell shows now: drawn when it changes;
+					 * MH rows, allocated: main) */
 static char msg[80], shown_msg[80], shown_stat[100];
 
 static int terrain_pic(int t)
@@ -887,10 +891,12 @@ static void compose_cell(int x, int y, unsigned short *dst, int stride)
 		}
 }
 
+static unsigned short *strip;	/* (draw_map's: QA_MH * 2 * MW, allocated: main) */
+
 static void draw_map(int all)
 {
-	static unsigned short strip[QA_MH * 2 * MW];
 	int x, y;
+
 
 	if (scroll_view())
 		all = 1;
@@ -1199,7 +1205,7 @@ static void go_down(void)
 	nug_play(depth == DEEPEST ? "T200 V5 E5/16 C5/16 A4/16 E4/8" : "T200 V5 G5/16 E5/16 C5/16 G4/8");
 	say(depth == DEEPEST ? "The air is hot here. Something guards the Twiggy." :
 	    "You go down the stairs.", NULL, NULL);
-	memset(shown, -1, sizeof(shown));
+	memset(shown, -1, MH * MW * sizeof(int));
 	draw_all();
 }
 
@@ -1950,7 +1956,7 @@ static void menu_chosen(int id)
 	case M_NEW:
 		dlg = D_NONE;
 		new_game();
-		memset(shown, -1, sizeof(shown));
+		memset(shown, -1, MH * MW * sizeof(int));
 		draw_all();
 		break;
 	case M_INV: dlg_open(D_INV, 0); break;
@@ -1970,7 +1976,9 @@ int main(void)
 	struct nug_event e;
 	int i;
 
-	if (nug_init() < 0)
+	if (nug_init() < 0 || !(big = calloc(NPICS, sizeof(*big))) || !(bigmask = calloc(NPICS, sizeof(*bigmask))) ||
+	    !(prev = malloc(MH * MW * sizeof(int))) || !(q = malloc(MH * MW * sizeof(int))) ||
+	    !(shown = malloc(MH * sizeof(*shown))) || !(strip = malloc(QA_MH * 2 * MW * sizeof(*strip))))
 		return 1;
 	/* (the application menu's About) */
 	nug_about("LisaQuest\n"
@@ -1999,7 +2007,7 @@ int main(void)
 		pack_max--;
 	srand(time(NULL) ^ getpid());
 	new_game();
-	memset(shown, -1, sizeof(shown));
+	memset(shown, -1, MH * MW * sizeof(int));
 	menus_make();
 	if ((win = nug_window(ww, wh, NUG_REDRAWS | NUG_DIRECT, "LisaQuest")) < 0)
 		return 1;

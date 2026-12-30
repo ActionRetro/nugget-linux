@@ -67,7 +67,8 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     if [ -n "$NUGDESK_TEST" ]; then
       rm -rf /tmp/rootd && cp -a $D /tmp/rootd && D=/tmp/rootd
       cp /floppy/$NUGDESK_TEST $D/etc/nugdesk.script
-      printf "export NUGDESK_SCRIPT=/etc/nugdesk.script\n[ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.t ] && : > /tmp/.t && exec /bin/nugdesk\n" >> $D/etc/profile
+      # (the script named before the profile starts the desktop)
+      { echo "export NUGDESK_SCRIPT=/etc/nugdesk.script"; cat $D/etc/profile; } > /tmp/profile.t && mv /tmp/profile.t $D/etc/profile
     fi
     /scripts/mkimage.sh $D /out/image.bin
     /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
@@ -91,7 +92,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     done
     $B $A/Games/Doubles $N/doubles.c $N/rowblit.S
     CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
-    STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
+    $B $A/Games/LisaQuest $N/lisaquest.c
     CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
     if [ -f /floppy/build/gbcity_art.h ]; then	# (made from the bought tileset: see above)
       CFLAGS="-I/tmp -I/floppy/build" STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S

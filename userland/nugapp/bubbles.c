@@ -58,8 +58,17 @@ static unsigned short bpic[NKIND][MAXBH * 2], bmask[MAXBH * 2];
  * palette's cube, an ordered dither between its steps; the field a deep
  * blue. pic8: a kind's pixels (inside the mask), a byte each.
  */
+#ifdef SE30
 static int color;
+#else
+#define color	0		/* (the Plus and the Lisa: 1 bit only -- the color
+				 * code and its buffers left out, RAM there) */
+#endif
+#ifdef SE30
 static unsigned char pic8[NKIND][MAXBH][32];
+#else
+static unsigned char pic8[1][1][1];		/* (never used: color's 0) */
+#endif
 #define BG8	PAL8_CUBE(0, 0, 1)
 #define LINE8	PAL8_CUBE(2, 2, 3)
 static const float kind_rgb[NKIND][3] = {
@@ -509,7 +518,11 @@ static int line_y(void) { return fy + (int)((DEADN * bh / bw) >> 8); }
 #define FBH	260
 #define TBH	48			/* (the shot's strip: rows at most) */
 static unsigned short fbuf[FBW * FBH], tbuf[FBW * TBH];
+#ifdef SE30
 static unsigned char fbuf8[FBW * 16 * FBH], tbuf8[FBW * 16 * TBH];	/* (color's: a byte a pixel) */
+#else
+static unsigned char fbuf8[1], tbuf8[1];	/* (never used: color's 0) */
+#endif
 
 /* a bubble into buf (rows high), at the field's x and buf's y; erase: its
  * mask cleared, nothing set */
@@ -1017,7 +1030,9 @@ int main(void)
 	px = fx + fw + 16;
 	ww = px + (tall ? 110 : 96);
 	wh = fy + fht + 10;
+#ifdef SE30
 	color = nug_colors() == 256;
+#endif
 	make_pics();
 	clock_open();
 	srand(time(NULL) ^ getpid());
