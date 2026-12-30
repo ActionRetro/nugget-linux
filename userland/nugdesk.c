@@ -23757,6 +23757,18 @@ static const struct win_ops aw_ops = { aw_draw, aw_key, aw_close, aw_click, aw_t
 static int dp_nubus(void)
 {
 #ifdef SETWIN
+	/* (the kernel's own RAM screen, macfb.shadow: the card put by what
+	 * changed already -- a copy here too only the same work again) */
+	char b[4] = "";
+	int fd = open("/sys/module/macfb/parameters/shadow", O_RDONLY);
+
+	if (fd >= 0) {
+		int n = read(fd, b, sizeof(b) - 1);
+
+		close(fd);
+		if (n > 0 && b[0] == '1')
+			return 0;
+	}
 	return !strncmp(fb_id, "Mac Disp", 8) || !strcmp(fb_id, "Generic NuBus");
 #else
 	return 0;

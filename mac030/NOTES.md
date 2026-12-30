@@ -255,3 +255,48 @@ The user's Color Classic "Mystic": an LC/Performa 575 board (Gestalt 92, MAC_MOD
 - **The EASC's rate, measured** at start (FIFO A filled, the time to half empty): the real CC's DOOM music played fast and broken up, so one that plays 44,100 regardless of its converter gets each sample twice. The kernel says which (`nugsound: it plays N a second`).
 - **The front buttons:** via-cuda logs ADB traffic from anything but the keyboard and mouse (`cuda adb:`), and unknown Cuda packets as before (`cuda_input:`) -- to find what the Color Classic's buttons send.
 - **The close box**, held, is red on the color desktop.
+
+## The Mac IIfx: its OSS, a RAM screen, page flips, the SCC IOP (2026-12-29)
+
+- **The OSS's levels** (arch/m68k/mac/oss.c), by how long each handler runs and how soon it's needed, not A/UX's order: NuBus cards 1 (the Ethernet card's copies the longest), ADB's IOP 2, SCSI 3, the SCC IOP 4, the screen card's blank 5 (`oss_nubus_fast`, from macfb: its slot alone on the high level, the pointer never behind a packet), the VIA's timer 6. Checked in MAME's IIfx (SCSI DMA, ADB).
+- **The RAM screen** (macfb `shadow`, on by itself for a NuBus card on a 68020/030; `macfb.shadow=0` off): the kernel and every program draw in RAM, fbdev's deferred I/O write-protecting each 4 KB page after a flush, so a program's first write to one lists it; each listed page goes to the card by the longwords that differ from a copy of what it has, 256 bytes at a time with interrupts off. The kernel pointer's two boxes go at once, from the blank. NugDesk's own copy (vsh) stands down when `/sys/module/macfb/parameters/shadow` is 1; `shadow_moved` counts the bytes sent. The 030's cache is cleared before each flush (the programs' writes, by their own addresses). Checked in QEMU's q800 (`macfb.shadow=1`): pixel-identical to the card drawn directly.
+- **Page flips** (macfb `flip`): the 8•24's JMFB shows its memory from its base register (card + 0x200008, 32-byte steps), so a second screen past the first is shown by one write at the blank. `MACFB_PRESENT` (`_IO('F', 0x95)`, the SDK's `nug_present`): what's waiting put in the page not shown, its stale 4 KB pieces brought up to date, then shown from the next blank (the call doesn't wait; the next one does if the blank hasn't come). nug_page_show and DOOM's color frames call it. At start the kernel checks the register matches the screen's address and the card's memory has room (512 KB cards wrap): else no flips, and why in dmesg. Not testable in MAME (its IIfx hangs in the ROM with the card) or QEMU: the real card's.
+- **The SCC IOP** (drivers/tty/serial/nugsccio.c, its firmware mac030/sccio/sccio.s, `mkfw.sh` -> nugsccio_fw.h with cc65's ca65): ttyS0/ttyS1 through the IOP, not bypass. Received bytes by the IOP's own DMA, the SCC's W/REQ asking, into a 2 KB ring a port in two 1 KB halves; sent bytes from a 256-byte ring the 6502 feeds the SCC; the host interrupted at the end of a burst (a quiet millisecond), each 128 bytes, at the send ring's half and empty, and on DCD/CTS changes; SCC registers written by the 6502 from a list in the port's block. The 6502 polls the PIC's flags with I set (no interrupt edge missed). `nugsccio=0` at boot: bypass and pmac_zilog as before. Checked in MAME: the console, a 3,290-byte file looped through the printer port (`-printer loopback`) at 9600, 38400 and 57600, md5s equal, 68 IOP interrupts for the run. 115200 and 230400 clock the SCC from RTxC directly (pmac_zilog's way): MAME doesn't model that (nothing came back, the same for pmac_zilog), so they're the real IIfx's to check. The null modem's socket input never reached the SCC in MAME (a rig problem: the loopback works).
+- **cpubench** sweeps the working set (1 KB to 512 KB, a read each 16 bytes; code to 64 KB): where the 32 KB L2 ends the time steps up -- run `cpubench 40` on the IIfx before sizing tables for it.
+
+### The real IIfx, first try (2026-12-30)
+
+- dmesg: the RAM screen and "two screens on the card, flipped at the blank" (the base
+  register and the alias test both passed on the real 8•24), nugsccio's two ports.
+- cpubench 40 (it was built -m68040 at first: SIGILL on the 68882; now -m68020-40). The
+  030's own data cache is 256 bytes, so its "in the cache (2 KB)" row is the L2. The
+  "new cache line (4 MB)" row reads pages never written, all the one zero page: an L2 hit.
+  Read sweep, a line each 16 B: about 20 cycles to 32 KB, 22 at 40, 23.6 at 48, 45.6 at
+  64, 48.6 at 128 (37 at 512). So: the L2 is 32 KB, physically indexed (the scattered
+  pages make 40-48 KB mostly hit), and a miss costs about 25 more cycles (0.6 µs) a line.
+  Code, straight addqs (a second run; the first rows of a run are slower, warming up):
+  2.4 cycles an addq from 3 to 16 KB, 2.6 at 24, 3.1 at 32, 3.4 at 48, 3.6 at 64. Code
+  read in order hardly minds missing the L2 (the 030's burst fills); data read here and
+  there does: it's tables read at random that pay, not code.
+- DOOM broke two ways, both fixed in macfb.c: lines above and below the view (the second
+  page's sh_sentv started as zeros while the card held garbage, so Doom's black, color 0,
+  was never put there: now read from the card), and a buzz in the music (the flush in the
+  kernel ran a whole frame, 80 ms, without yielding, past the sound thread's 45 ms:
+  cond_resched each 256 bytes). And the worker no longer writes a flipping program's
+  half-drawn frame to the page shown: while a program has presented in the last 2 s it
+  flushes to the page not shown (after a pending flip); else it catches the shown page up.
+
+### The real IIfx, second try (2026-12-30)
+
+- DOOM: the lines above and below gone; a black line mid-screen every other frame; the
+  buzz still there. Time Guy: bits flickering; after quitting, its last frame stayed up some
+  30 s, the pointer "drawing through" it to the desktop beneath.
+- Fixes: page 1 now at the card's 512 KB (0x80A00: both pages fit in 1 MB) -- just past page
+  0 it crossed 0x80000 in the middle of row 335, the one row bad, on page 1 only (a guess:
+  the 8•24's two banks); the pointer not put on the card while a program flips (the RAM
+  holds its next frame half drawn); the flipping ended when the program closes /dev/fb, or
+  2.2 s after its last flip (sh_end_work): page 0 caught up and shown at once. Before, the
+  worker caught the shown page up only when something next drew -- the desktop finished
+  drawing within the 2 s, so nothing did till the clock.
+- /sys/module/macfb/parameters/flip is writable now: 0, no more flips (an A/B for the buzz).
+- MAME's IIfx hangs in the ROM with its 8•24 (mdc824, nb9's default) still: no flip tests here.

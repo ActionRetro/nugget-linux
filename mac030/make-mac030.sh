@@ -31,6 +31,9 @@ docker run --rm -v "$M/../ppc/boot601":/boot601:ro -v "$M/boot":/boot:ro -v "$M/
 # (the C library: Debian's, from the snapshot nugpkg's packages come from --
 # pkg/make-pkgs.py, fetched once into pkg/build/cache)
 python3 "$M/../pkg/make-pkgs.py" --base "$M/out/base-glibc.tar"
+# (the IIfx's SCC IOP firmware, sccio/sccio.s, into the kernel's
+# nugsccio_fw.h -- cc65's ca65 on the host; without it, the copy there)
+command -v ca65 >/dev/null && sccio/mkfw.sh
 docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOCALPKGS=${LOCALPKGS:-} -v macplus-work:/home/build/work -v "$M/../src":/src -v "$M":/mac030 \
   -v "$M/../userland":/userland -v "$M/../desktop":/desktop -v "$M/../floppy":/floppy -v "$M/../hfs":/hfs -v "$M/../doom":/doom \
   -v "$M/../dillo/build":/dillo:ro \
@@ -93,7 +96,7 @@ docker run --rm -e BB=${BB:-} -e NOFPU=${NOFPU:-} -e VERBOSE=${VERBOSE:-} -e LOC
   ${C}gcc -Os -m68020-40 -o $R/bin/sntp /userland/sntp.c && ${C}strip $R/bin/sntp
   # (the screen'"'"'s memory, how fast: written, read, copied -- each way the 68040 can map it)
   ${C}gcc -O2 -m68020-40 -o $R/bin/fbbench /userland/fbbench.c && ${C}strip $R/bin/fbbench
-  ${C}gcc -O2 -m68040 -o $R/bin/cpubench /userland/cpubench.c && ${C}strip $R/bin/cpubench
+  ${C}gcc -O2 -m68020-40 -o $R/bin/cpubench /userland/cpubench.c && ${C}strip $R/bin/cpubench
   ${C}gcc -Os -m68020-40 -o $R/bin/memcregs /userland/memcregs.c && ${C}strip $R/bin/memcregs
   cp /userland/eth-up $R/bin/ && chmod 755 $R/bin/eth-up
   # (the Color Classic'"'"'s PowerPC card: cpuswitch, the PowerPC or the 68040

@@ -3,7 +3,7 @@
  * time an operation -- to tell a slow cache, slow RAM or a slow FPU apart
  * (ClassiCube ran 3x slower on the Color Classic than its work said).
  * In 68k assembly, so the compiler can't change what's timed. In cycles
- * too, at the MHz given (43 by default: the CC's).  cpubench [MHz]
+ * too, at the MHz given (43 by default: the CC's; the IIfx 40).  cpubench [MHz]
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,7 +101,7 @@ static void loop_seq(const char* p, long len, long reps)
 #define CODE(n) \
 __asm__(".text\n.even\ncode" #n ":\n.rept " #n "*512\naddql #1,%d0\n.endr\nrts\n"); \
 extern void code##n(void);
-CODE(1) CODE(2) CODE(3) CODE(4) CODE(6) CODE(8) CODE(16)
+CODE(1) CODE(2) CODE(3) CODE(4) CODE(6) CODE(8) CODE(16) CODE(24) CODE(32) CODE(48) CODE(64)
 
 static void run_code(void (*f)(void), long reps)
 {
@@ -131,11 +131,27 @@ int main(int argc, char** argv)
 	t = now(), loop_write(big, 2048, 4000), report("write, in the cache (2 KB)", now() - t, 2048 / 16 * 4000.0);
 	t = now(), loop_write(big, 4 << 20, 4), report("write, a new cache line (4 MB)", now() - t, (4 << 20) / 16 * 4.0);
 	{
-		static struct { void (*f)(void); int kb; } c[] = {
-			{ code1, 1 }, { code2, 2 }, { code3, 3 }, { code4, 4 }, { code6, 6 }, { code8, 8 }, { code16, 16 } };
+		/* (the working set's size against the time a read: where a
+		 * second-level cache ends -- the IIfx's 32 KB -- the time steps up) */
+		static const int kb[] = { 1, 4, 8, 16, 24, 28, 32, 40, 48, 64, 128, 512 };
 		char what[64];
 
-		for (i = 0; i < 7; i++) {
+		for (i = 0; i < (long)(sizeof(kb) / sizeof(kb[0])); i++) {
+			long len = kb[i] * 1024L, reps = (8L << 20) / len;
+
+			loop_read(big, len, 1);
+			t = now(), loop_read(big, len, reps);
+			sprintf(what, "read, a line each 16 B, %d KB", kb[i]);
+			report(what, now() - t, len / 16 * (double)reps);
+		}
+	}
+	{
+		static struct { void (*f)(void); int kb; } c[] = {
+			{ code1, 1 }, { code2, 2 }, { code3, 3 }, { code4, 4 }, { code6, 6 }, { code8, 8 }, { code16, 16 },
+			{ code24, 24 }, { code32, 32 }, { code48, 48 }, { code64, 64 } };
+		char what[64];
+
+		for (i = 0; i < (long)(sizeof(c) / sizeof(c[0])); i++) {
 			long reps = 4096 / c[i].kb;
 
 			run_code(c[i].f, 1);

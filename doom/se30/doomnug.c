@@ -416,6 +416,7 @@ static void frame8(void)
 			*d1++ = v;
 		}
 	}
+	nug_present();			/* (the IIfx's card: the frame shown whole, at a blank) */
 	memset(overlay, 0, sizeof(overlay));
 	if (show_fps) {			/* (a test's, DOOMFPS: the rate in doom.log) */
 		static uint32_t t0;

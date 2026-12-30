@@ -191,6 +191,10 @@ int nug_keyboard(void);		/* (the keyboard's events: an fd) */
 int nug_pages(unsigned char **p0, unsigned char **p1);
 unsigned long nug_page_show(int n);
 unsigned char *nug_page_screen(void);
+/* (a NuBus card's RAM screen, the IIfx's: what's drawn put on the card in
+ * the page not shown, shown from the next blank -- no tear; 1 flipped, 0
+ * put on the card, -1 not this screen's) */
+int nug_present(void);
 #endif
 void nug_launch(const char *name);	/* another app opened (the Lisa's: the
 					 * ProFile's Applications, by name; or

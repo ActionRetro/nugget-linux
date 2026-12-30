@@ -1423,15 +1423,33 @@ int nug_pages(unsigned char **p0, unsigned char **p1)
  * ahead of it all the way down: no tear -- and answers the count before
  * it, so the game's own wait is over at once.)
  */
+int nug_present(void)
+{
+	static int no;
+	int r;
+
+	if (no)
+		return -1;
+	if (pg_fd < 0)
+		pg_fd = open("/dev/fb0", O_RDWR);
+	r = pg_fd < 0 ? -1 : ioctl(pg_fd, _IO('F', 0x95));	/* (MACFB_PRESENT) */
+	if (r < 0)
+		no = 1;
+	return r;
+}
+
 unsigned long nug_page_show(int n)
 {
 	unsigned long *a = pg_mem[n & 1], *c = pg_mem[2], v = 0;
 	volatile unsigned long *s = pg_scr;
+	static int flips = -1;		/* (the card flips its pages itself: nug_present) */
 	int i;
 
 	if (!s || !a)
 		return 0;
-	if (ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v) == 0)	/* (MACPLUSFB_VBLS) */
+	if (flips < 0)
+		flips = pg_s8 && nug_present() == 1;
+	if (!flips && ioctl(pg_fd, _IOR('F', 0x91, unsigned long), &v) == 0)	/* (MACPLUSFB_VBLS) */
 		ioctl(pg_fd, _IOW('F', 0x93, unsigned long), v);	/* (MACPLUSFB_WAITVBL) */
 	if (pg_s8) {			/* (8 bits: each long 32 pixels) */
 		unsigned char *s8 = (unsigned char *)s;
@@ -1443,6 +1461,8 @@ unsigned long nug_page_show(int n)
 			if (pg_full || a[i] != c[i])
 				pg_long8(s8 + pg_off8 + (long)(i >> 4) * pg_s8 + (i & 15) * 32, c[i] = a[i]);
 		pg_full = 0;
+		if (flips)		/* (copied to the RAM screen: shown whole at the blank) */
+			nug_present();
 	} else if (pg_full) {
 		pg_full = 0;
 		for (i = 0; i < NUG_PAGE / 4; i++)

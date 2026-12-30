@@ -11818,10 +11818,10 @@ index 000000000..0091732ab
 +# CONFIG_FILE_LOCKING is not set
 diff --git a/arch/m68k/configs/mac030_defconfig b/arch/m68k/configs/mac030_defconfig
 new file mode 100644
-index 000000000..a75f84f6a
+index 000000000..1c6434e03
 --- /dev/null
 +++ b/arch/m68k/configs/mac030_defconfig
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,111 @@
 +# Nugget Linux for the 68030 and 68040 Macs (the SE/30, the Macintosh TV, the
 +# Color Classic's LC 575 board): mac030/
 +CONFIG_LOCALVERSION="-nugget-mac030"
@@ -11852,6 +11852,8 @@ index 000000000..a75f84f6a
 +CONFIG_SERIAL_PMACZILOG=y
 +CONFIG_SERIAL_PMACZILOG_TTYS=y
 +CONFIG_SERIAL_PMACZILOG_CONSOLE=y
++CONFIG_SERIAL_NUGSCCIO=y
++CONFIG_SERIAL_NUGSCCIO_CONSOLE=y
 +CONFIG_VT=y
 +CONFIG_VT_CONSOLE=y
 +CONFIG_FB=y
@@ -12536,6 +12538,30 @@ index 000000000..b9aceb38a
 +void lisa_destroy_context(struct mm_struct *mm);
 +
 +#endif
+diff --git a/arch/m68k/include/asm/mac_iop.h b/arch/m68k/include/asm/mac_iop.h
+index a6753eb16..bc4ad6fe7 100644
+--- a/arch/m68k/include/asm/mac_iop.h
++++ b/arch/m68k/include/asm/mac_iop.h
+@@ -31,6 +31,8 @@
+ #define	IOP_DMAINACTIVE	0x80	/* no DMA request active; bypass mode only */
+ 
+ #define NUM_IOPS	2
++
++extern int mac_nugsccio;	/* (Nugget Linux) the SCC IOP our firmware's: config.c */
+ #define NUM_IOP_CHAN	7
+ #define NUM_IOP_MSGS	NUM_IOP_CHAN*8
+ #define IOP_MSG_LEN	32
+diff --git a/arch/m68k/include/asm/mac_oss.h b/arch/m68k/include/asm/mac_oss.h
+index a6e86e443..3127c867d 100644
+--- a/arch/m68k/include/asm/mac_oss.h
++++ b/arch/m68k/include/asm/mac_oss.h
+@@ -76,5 +76,6 @@ extern int oss_present;
+ extern void oss_register_interrupts(void);
+ extern void oss_irq_enable(int);
+ extern void oss_irq_disable(int);
++extern void oss_nubus_fast(int);
+ 
+ #endif /* __ASSEMBLER__ */
 diff --git a/arch/m68k/include/asm/macintosh.h b/arch/m68k/include/asm/macintosh.h
 index 8a43babcf..293510b09 100644
 --- a/arch/m68k/include/asm/macintosh.h
@@ -14314,7 +14340,7 @@ index aa0eae562..2d6c4ac75 100644
 +obj-$(CONFIG_MAC_NUGDAYNA)	+= nugdayna.o
 +obj-$(CONFIG_SCSI)	+= nugsnow.o
 diff --git a/arch/m68k/mac/config.c b/arch/m68k/mac/config.c
-index c0033f885..022844d8c 100644
+index c0033f885..d0829c958 100644
 --- a/arch/m68k/mac/config.c
 +++ b/arch/m68k/mac/config.c
 @@ -20,6 +20,9 @@
@@ -14335,7 +14361,27 @@ index c0033f885..022844d8c 100644
  #include <asm/config.h>
  
  #include "mac.h"
-@@ -800,6 +804,21 @@ static void __init mac_identify(void)
+@@ -777,6 +781,19 @@ struct platform_device scc_b_pdev = {
+ };
+ EXPORT_SYMBOL(scc_b_pdev);
+ 
++/*
++ * (Nugget Linux) the IIfx's serial ports through its SCC IOP, our firmware
++ * in it (drivers/tty/serial/nugsccio.c): on unless nugsccio=0
++ */
++int mac_nugsccio = 1;
++
++static int __init mac_nugsccio_setup(char *s)
++{
++	mac_nugsccio = simple_strtol(s, NULL, 0);
++	return 0;
++}
++early_param("nugsccio", mac_nugsccio_setup);
++
+ static void __init mac_identify(void)
+ {
+ 	struct mac_model *m;
+@@ -800,6 +817,26 @@ static void __init mac_identify(void)
  
  	/* Set up serial port resources for the console initcall. */
  
@@ -14353,11 +14399,16 @@ index c0033f885..022844d8c 100644
 +		pr_warn("SCC IOP: not in bypass, no serial ports\n");
 +		goto no_scc;
 +	}
++	/* (the IIfx's ports through its SCC IOP, our firmware in it:
++	 * nugsccio's, not pmac_zilog's -- nugsccio=0, bypass as before) */
++	if (IS_ENABLED(CONFIG_SERIAL_NUGSCCIO) && mac_nugsccio &&
++	    macintosh_config->ident == MAC_MODEL_IIFX)
++		goto no_scc;
 +
  	scc_a_rsrcs[0].start     = (resource_size_t)mac_bi_data.sccbase + 2;
  	scc_a_rsrcs[0].end       = scc_a_rsrcs[0].start;
  	scc_a_pdev.num_resources = ARRAY_SIZE(scc_a_rsrcs);
-@@ -826,6 +845,7 @@ static void __init mac_identify(void)
+@@ -826,6 +863,7 @@ static void __init mac_identify(void)
  		}
  		break;
  	}
@@ -14365,7 +14416,7 @@ index c0033f885..022844d8c 100644
  
  	pr_info("Detected Macintosh model: %d\n", model);
  
-@@ -1090,6 +1110,26 @@ static int __init mac_platform_init(void)
+@@ -1090,6 +1128,26 @@ static int __init mac_platform_init(void)
  	    macintosh_config->expansion_type == MAC_EXP_PDS_COMM)
  		platform_device_register_simple("mac89x0", -1, NULL, 0);
  
@@ -14392,7 +14443,7 @@ index c0033f885..022844d8c 100644
  	if (macintosh_config->ether_type == MAC_ETHER_MACE)
  		platform_device_register_simple("macmace", -1, NULL, 0);
  
-@@ -1097,3 +1137,58 @@ static int __init mac_platform_init(void)
+@@ -1097,3 +1155,58 @@ static int __init mac_platform_init(void)
  }
  
  arch_initcall(mac_platform_init);
@@ -15770,6 +15821,110 @@ index 000000000..f49e6395d
 +	return 0;
 +}
 +device_initcall(nugsound_init);
+diff --git a/arch/m68k/mac/oss.c b/arch/m68k/mac/oss.c
+index 1641607f3..1453c8df6 100644
+--- a/arch/m68k/mac/oss.c
++++ b/arch/m68k/mac/oss.c
+@@ -69,22 +69,40 @@ static void oss_scsi_irq(struct irq_desc *desc)
+ 	generic_handle_irq(IRQ_MAC_SCSI);
+ }
+ 
+-static void oss_nubus_irq(struct irq_desc *desc)
++/*
++ * (Nugget Linux) the NuBus slots on two levels: the screen card's (its
++ * blank moves the pointer) high, OSS_IRQLEV_NUBUS_FAST; the rest -- the
++ * Ethernet card's, a packet copied over NuBus a handler -- lowest.
++ * oss_fast_slots: the slots (bit n: OSS_NUBUSn) on the high one.
++ */
++
++static u16 oss_fast_slots;
++
++static void oss_nubus_dispatch(u16 events)
+ {
+-	u16 events, irq_bit;
++	u16 irq_bit;
+ 	int irq_num;
+ 
+-	events = oss->irq_pending & OSS_IP_NUBUS;
+ 	irq_num = NUBUS_SOURCE_BASE + 5;
+ 	irq_bit = OSS_IP_NUBUS5;
+-	do {
++	while (events) {
+ 		if (events & irq_bit) {
+ 			events &= ~irq_bit;
+ 			generic_handle_irq(irq_num);
+ 		}
+ 		--irq_num;
+ 		irq_bit >>= 1;
+-	} while (events);
++	}
++}
++
++static void oss_nubus_irq(struct irq_desc *desc)
++{
++	oss_nubus_dispatch(oss->irq_pending & OSS_IP_NUBUS & ~oss_fast_slots);
++}
++
++static void oss_nubus_fast_irq(struct irq_desc *desc)
++{
++	oss_nubus_dispatch(oss->irq_pending & oss_fast_slots);
+ }
+ 
+ static void oss_iopscc_irq(struct irq_desc *desc)
+@@ -101,10 +119,17 @@ static void oss_iopscc_irq(struct irq_desc *desc)
+  * "A/UX mode") available on some VIA machines.
+  */
+ 
+-#define OSS_IRQLEV_IOPISM    IRQ_AUTO_1
+-#define OSS_IRQLEV_SCSI      IRQ_AUTO_2
+-#define OSS_IRQLEV_NUBUS     IRQ_AUTO_3
++/*
++ * (Nugget Linux) by how long each handler runs and how soon it's needed,
++ * not A/UX's order: the NuBus cards lowest (the Ethernet card's copies
++ * the longest), then ADB, the SCSI DMA's end, the serial port, the
++ * screen card's blank, the timer.
++ */
++#define OSS_IRQLEV_NUBUS     IRQ_AUTO_1
++#define OSS_IRQLEV_IOPISM    IRQ_AUTO_2
++#define OSS_IRQLEV_SCSI      IRQ_AUTO_3
+ #define OSS_IRQLEV_IOPSCC    IRQ_AUTO_4
++#define OSS_IRQLEV_NUBUS_FAST IRQ_AUTO_5
+ #define OSS_IRQLEV_VIA1      IRQ_AUTO_6
+ 
+ void __init oss_register_interrupts(void)
+@@ -113,6 +138,7 @@ void __init oss_register_interrupts(void)
+ 	irq_set_chained_handler(OSS_IRQLEV_SCSI,   oss_scsi_irq);
+ 	irq_set_chained_handler(OSS_IRQLEV_NUBUS,  oss_nubus_irq);
+ 	irq_set_chained_handler(OSS_IRQLEV_IOPSCC, oss_iopscc_irq);
++	irq_set_chained_handler(OSS_IRQLEV_NUBUS_FAST, oss_nubus_fast_irq);
+ 	irq_set_chained_handler(OSS_IRQLEV_VIA1,   via1_irq);
+ 
+ 	/* OSS_VIA1 gets enabled here because it has no machspec interrupt. */
+@@ -146,7 +172,8 @@ void oss_irq_enable(int irq) {
+ 		case IRQ_NUBUS_D:
+ 		case IRQ_NUBUS_E:
+ 			irq -= NUBUS_SOURCE_BASE;
+-			oss->irq_level[irq] = OSS_IRQLEV_NUBUS;
++			oss->irq_level[irq] = (oss_fast_slots & (1 << irq)) ?
++				OSS_IRQLEV_NUBUS_FAST : OSS_IRQLEV_NUBUS;
+ 			return;
+ 	}
+ 
+@@ -186,3 +213,14 @@ void oss_irq_disable(int irq) {
+ 	if (IRQ_SRC(irq) == 1)
+ 		via_irq_disable(irq);
+ }
++
++/*
++ * (Nugget Linux) a NuBus slot's interrupt on the high level: macfb's, for
++ * the screen card's blank, before its request_irq.
++ */
++
++void oss_nubus_fast(int irq)
++{
++	if (oss_present && irq >= IRQ_NUBUS_9 && irq <= IRQ_NUBUS_E)
++		oss_fast_slots |= 1 << (irq - NUBUS_SOURCE_BASE);
++}
 diff --git a/arch/m68k/mac/via.c b/arch/m68k/mac/via.c
 index 9cb813eda..aa08afd1b 100644
 --- a/arch/m68k/mac/via.c
@@ -19670,7 +19825,7 @@ index e6a0f5b40..1af2337a6 100644
  /*
   * This defines the low- and high-watermarks for throttling and
 diff --git a/drivers/tty/serial/Kconfig b/drivers/tty/serial/Kconfig
-index cf7dba473..3698743ce 100644
+index cf7dba473..4e30c09bb 100644
 --- a/drivers/tty/serial/Kconfig
 +++ b/drivers/tty/serial/Kconfig
 @@ -733,9 +733,23 @@ config SERIAL_MCF_CONSOLE
@@ -19698,18 +19853,42 @@ index cf7dba473..3698743ce 100644
  	select SERIAL_CORE
  	help
  	  This driver supports the Zilog z85C30 serial ports found on
+@@ -767,6 +781,21 @@ config SERIAL_PMACZILOG_TTYS
+ 	  Say N unless you need the z85c30 ports on your (Power)Mac
+ 	  to appear as /dev/ttySn.
+ 
++config SERIAL_NUGSCCIO
++	bool "Mac IIfx serial ports through its SCC IOP (Nugget Linux's firmware)"
++	depends on MAC && SERIAL_PMACZILOG=y
++	select SERIAL_CORE
++	help
++	  The IIfx's two serial ports run by its SCC IOP, our own 65C02
++	  firmware in it: received bytes by the IOP's DMA, an interrupt a
++	  burst, not one a character. nugsccio=0 at boot: bypass and
++	  pmac_zilog instead.
++
++config SERIAL_NUGSCCIO_CONSOLE
++	bool "Console on the IIfx's IOP serial port"
++	depends on SERIAL_NUGSCCIO
++	select SERIAL_CORE_CONSOLE
++
+ config SERIAL_PMACZILOG_CONSOLE
+ 	bool "Console on Mac or PowerMac z85c30 serial port"
+ 	depends on SERIAL_PMACZILOG=y
 diff --git a/drivers/tty/serial/Makefile b/drivers/tty/serial/Makefile
-index bba7b21a4..79b9fb47a 100644
+index bba7b21a4..cf8dce7a8 100644
 --- a/drivers/tty/serial/Makefile
 +++ b/drivers/tty/serial/Makefile
-@@ -64,6 +64,7 @@ obj-$(CONFIG_SERIAL_OWL)		+= owl-uart.o
+@@ -64,7 +64,9 @@ obj-$(CONFIG_SERIAL_OWL)		+= owl-uart.o
  obj-$(CONFIG_SERIAL_PCH_UART)		+= pch_uart.o
  obj-$(CONFIG_SERIAL_PIC32)		+= pic32_uart.o
  obj-$(CONFIG_SERIAL_PXA_NON8250)	+= pxa.o
 +obj-$(CONFIG_SERIAL_MACPLUS_SCC) += macplus_scc.o
  obj-$(CONFIG_SERIAL_PMACZILOG)		+= pmac_zilog.o
++obj-$(CONFIG_SERIAL_NUGSCCIO)		+= nugsccio.o
  obj-$(CONFIG_SERIAL_QCOM_GENI)		+= qcom_geni_serial.o
  obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
+ obj-$(CONFIG_SERIAL_RDA)		+= rda-uart.o
 diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
 new file mode 100644
 index 000000000..13e2f08c6
@@ -20402,6 +20581,792 @@ index 000000000..13e2f08c6
 +
 +MODULE_DESCRIPTION("Macintosh Plus SCC serial driver");
 +MODULE_LICENSE("GPL");
+diff --git a/drivers/tty/serial/nugsccio.c b/drivers/tty/serial/nugsccio.c
+new file mode 100644
+index 000000000..b9251c086
+--- /dev/null
++++ b/drivers/tty/serial/nugsccio.c
+@@ -0,0 +1,642 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * nugsccio: (Nugget Linux) the Mac IIfx's two serial ports through its SCC
++ * IOP, our own 65C02 firmware in it (mac030/sccio/sccio.s, here as
++ * nugsccio_fw.h). Out of bypass only the IOP reaches the SCC:
++ *
++ *   - received bytes are put in a 2 KB ring a port in the IOP's RAM by its
++ *     own DMA; we're interrupted at the end of a burst, or each 128 bytes,
++ *     and read them through its RAM port all at once
++ *   - what's sent goes into a 256-byte ring a port there, the 6502 giving
++ *     the SCC each byte; we're interrupted at half and at empty to fill it
++ *   - the SCC's registers written by the 6502 from a list we leave in the
++ *     port's block (the same values pmac_zilog would write itself)
++ *
++ * ttyS0 is channel A (the modem port), ttyS1 B (the printer port), as
++ * pmac_zilog's; the console too. nugsccio=0 on the command line: bypass
++ * and pmac_zilog as before (arch/m68k/mac/config.c).
++ */
++#include <linux/module.h>
++#include <linux/init.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/console.h>
++#include <linux/serial.h>
++#include <linux/serial_core.h>
++#include <linux/tty.h>
++#include <linux/tty_flip.h>
++#include <linux/kfifo.h>
++#include <linux/platform_device.h>
++#include <asm/macintosh.h>
++#include <asm/macints.h>
++#include <asm/mac_iop.h>
++#include "pmac_zilog.h"
++#include "nugsccio_fw.h"
++
++/* the firmware's layout (sccio.s) */
++#define SH		0x0200		/* "NS", version, a count each millisecond */
++#define BLK(n)		(0x0240 + (n) * 0x40)
++#define B_RXHEAD	0
++#define B_TXHEAD	4
++#define B_TXTAIL	5
++#define B_RR0		8
++#define B_ERRS		9
++#define B_OPEN		13
++#define B_NCMD		14
++#define B_CMD		32
++#define NCMDS		16
++#define RXR(n)		(0x1000 + (n) * 0x800)
++#define RXLEN		0x800
++#define TXR(n)		(0x2000 + (n) * 0x100)
++#define FW_AT		0x7800
++
++#define NSC_NR		2
++
++struct nsc_port {
++	struct uart_port port;
++	int n;
++	u8 wr3, wr4, wr5, wr11, wr12, wr13, wr14;
++	u16 rxtail;		/* (where we've read the receive ring to) */
++	u8 txhead;		/* (our end of the send ring) */
++	u8 rr0, errs;
++	bool open;
++};
++
++static volatile struct mac_iop *iop;
++static DEFINE_SPINLOCK(iop_lock);	/* (the RAM port: its address, then its data) */
++static struct nsc_port nsc_ports[NSC_NR];
++static bool nsc_up;
++
++#define ST	(IOP_RUN | IOP_AUTOINC)
++
++static void ram_at(u16 a)
++{
++	iop->ram_addr_hi = a >> 8;
++	iop->ram_addr_lo = a & 0xff;
++}
++
++static u8 ram_rd(u16 a)
++{
++	ram_at(a);
++	return iop->ram_data;
++}
++
++static void ram_wr(u16 a, u8 v)
++{
++	ram_at(a);
++	iop->ram_data = v;
++}
++
++/* the IOP's 6502 interrupted: news in a block */
++static void iop_kick(void)
++{
++	iop->status_ctrl = ST | IOP_IRQ;
++}
++
++/*
++ * SCC registers written, reg/value pairs, by the 6502 -- waited for (a
++ * pass of its loop: microseconds). Under iop_lock.
++ */
++static void nsc_cmds(struct nsc_port *p, const u8 *rv, int n)
++{
++	u16 b = BLK(p->n);
++	int i;
++
++	for (i = 0; i < 1000 && ram_rd(b + B_NCMD); i++)
++		udelay(5);
++	ram_at(b + B_CMD);
++	for (i = 0; i < 2 * n; i++)
++		iop->ram_data = rv[i];
++	ram_wr(b + B_NCMD, n);
++	iop_kick();
++	for (i = 0; i < 1000 && ram_rd(b + B_NCMD); i++)
++		udelay(5);
++}
++
++/* the receive ring's head, as the IOP last put it (its two bytes alike) */
++static u16 nsc_rxhead(struct nsc_port *p)
++{
++	u16 b = BLK(p->n) + B_RXHEAD;
++	u8 hi, lo;
++
++	do {
++		hi = ram_rd(b + 1);
++		lo = ram_rd(b);
++	} while (ram_rd(b + 1) != hi);
++	return ((hi << 8) | lo) & (RXLEN - 1);
++}
++
++/* what's been received, to the tty -- under iop_lock */
++static void nsc_rx(struct nsc_port *p)
++{
++	struct tty_port *tp = &p->port.state->port;
++	u16 head = nsc_rxhead(p);
++	u8 buf[128];
++	int got = 0;
++
++	while (p->rxtail != head) {
++		int n = (head > p->rxtail ? head : RXLEN) - p->rxtail, i;
++
++		if (n > (int)sizeof(buf))
++			n = sizeof(buf);
++		ram_at(RXR(p->n) + p->rxtail);
++		for (i = 0; i < n; i++)
++			buf[i] = iop->ram_data;
++		p->rxtail = (p->rxtail + n) & (RXLEN - 1);
++		p->port.icount.rx += n;
++		tty_insert_flip_string(tp, buf, n);
++		got = 1;
++	}
++	if (got)
++		tty_flip_buffer_push(tp);
++}
++
++/* the send ring filled from the tty's -- under the port's lock and iop_lock */
++static void nsc_tx(struct nsc_port *p)
++{
++	struct uart_port *port = &p->port;
++	struct tty_port *tport = &port->state->port;
++	u8 tail = ram_rd(BLK(p->n) + B_TXTAIL), c;
++	int room = 255 - (u8)(p->txhead - tail), moved = 0;
++
++	if (port->x_char && room > 0) {
++		ram_wr(TXR(p->n) + p->txhead++, port->x_char);
++		port->icount.tx++;
++		port->x_char = 0;
++		room--;
++		moved = 1;
++	}
++	if (room > 0 && !uart_tx_stopped(port)) {
++		ram_at(TXR(p->n) + p->txhead);
++		while (room > 0 && uart_fifo_get(port, &c)) {
++			iop->ram_data = c;	/* (the RAM port's address goes up by itself) */
++			port->icount.tx++;
++			if (!++p->txhead)	/* (the ring's end: its start again) */
++				ram_at(TXR(p->n));
++			room--;
++			moved = 1;
++		}
++	}
++	if (moved)
++		ram_wr(BLK(p->n) + B_TXHEAD, p->txhead);
++	if (kfifo_len(&tport->xmit_fifo) < WAKEUP_CHARS)
++		uart_write_wakeup(port);
++}
++
++/* DCD, CTS and errors, as the IOP last saw them -- under iop_lock */
++static void nsc_status(struct nsc_port *p)
++{
++	u8 rr0 = ram_rd(BLK(p->n) + B_RR0), e = ram_rd(BLK(p->n) + B_ERRS);
++	u8 ch = rr0 ^ p->rr0;
++
++	if (e != p->errs) {
++		p->port.icount.overrun += (u8)(e - p->errs);
++		p->errs = e;
++	}
++	p->rr0 = rr0;
++	if (ch & DCD)
++		uart_handle_dcd_change(&p->port, rr0 & DCD);
++	if (ch & CTS)
++		uart_handle_cts_change(&p->port, rr0 & CTS);
++	if (ch)
++		wake_up_interruptible(&p->port.state->port.delta_msr_wait);
++}
++
++static irqreturn_t nsc_irq(int irq, void *dev_id)
++{
++	unsigned long flags;
++	int i;
++
++	if (!(iop->status_ctrl & (IOP_INT0 | IOP_INT1)))
++		return IRQ_NONE;
++	iop->status_ctrl = ST | IOP_INT0 | IOP_INT1;	/* (acknowledged first: news after it interrupts again) */
++	for (i = 0; i < NSC_NR; i++) {
++		struct nsc_port *p = &nsc_ports[i];
++
++		if (!p->open)
++			continue;
++		uart_port_lock_irqsave(&p->port, &flags);
++		spin_lock(&iop_lock);
++		nsc_rx(p);
++		nsc_status(p);
++		nsc_tx(p);
++		spin_unlock(&iop_lock);
++		uart_port_unlock_irqrestore(&p->port, flags);
++	}
++	return IRQ_HANDLED;
++}
++
++static unsigned int nsc_tx_empty(struct uart_port *port)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	unsigned long flags;
++	u8 tail;
++
++	spin_lock_irqsave(&iop_lock, flags);
++	tail = ram_rd(BLK(p->n) + B_TXTAIL);
++	spin_unlock_irqrestore(&iop_lock, flags);
++	return tail == p->txhead ? TIOCSER_TEMT : 0;
++}
++
++static void nsc_set_wr5(struct nsc_port *p)
++{
++	u8 rv[2] = { 5, p->wr5 };
++	unsigned long flags;
++
++	spin_lock_irqsave(&iop_lock, flags);
++	nsc_cmds(p, rv, 1);
++	spin_unlock_irqrestore(&iop_lock, flags);
++}
++
++static void nsc_set_mctrl(struct uart_port *port, unsigned int mctrl)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	u8 w = p->wr5 & ~(DTR | RTS);
++
++	if (mctrl & TIOCM_DTR)
++		w |= DTR;
++	if (mctrl & TIOCM_RTS)
++		w |= RTS;
++	if (w != p->wr5) {
++		p->wr5 = w;
++		nsc_set_wr5(p);
++	}
++}
++
++static unsigned int nsc_get_mctrl(struct uart_port *port)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	unsigned int r = TIOCM_DSR;
++
++	if (p->rr0 & DCD)
++		r |= TIOCM_CAR;
++	if (p->rr0 & CTS)
++		r |= TIOCM_CTS;
++	return r;
++}
++
++static void nsc_stop_tx(struct uart_port *port)
++{
++	/* (what's in the IOP's ring goes: 256 bytes at most) */
++}
++
++static void nsc_start_tx(struct uart_port *port)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++
++	/* (the port's lock held: serial_core's) */
++	spin_lock(&iop_lock);
++	nsc_tx(p);
++	spin_unlock(&iop_lock);
++}
++
++static void nsc_stop_rx(struct uart_port *port)
++{
++}
++
++static void nsc_break_ctl(struct uart_port *port, int on)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	u8 w = on ? p->wr5 | SND_BRK : p->wr5 & ~SND_BRK;
++
++	if (w != p->wr5) {
++		p->wr5 = w;
++		nsc_set_wr5(p);
++	}
++}
++
++/* the channel's registers as they are now, the receiver and sender on */
++static void nsc_load(struct nsc_port *p, bool reset)
++{
++	u8 rv[2 * NCMDS];
++	int n = 0;
++
++#define W(r, v)	(rv[2 * n] = (r), rv[2 * n + 1] = (v), n++)
++	if (reset)
++		W(9, p->n ? CHRB : CHRA);
++	W(4, p->wr4);
++	W(3, p->wr3 & ~RxENABLE);
++	W(5, p->wr5 & ~TxENABLE);
++	W(9, NV);			/* (no interrupts: the IOP polls) */
++	W(10, 0);
++	W(11, p->wr11);
++	W(12, p->wr12);
++	W(13, p->wr13);
++	W(14, p->wr14);
++	W(3, p->wr3);
++	W(5, p->wr5);
++	W(15, 0);
++	W(0, ERR_RES);
++#undef W
++	nsc_cmds(p, rv, n);
++}
++
++/* the termios as the SCC's registers (pmac_zilog's pmz_convert_to_zs) */
++static void nsc_convert(struct nsc_port *p, unsigned int cflag, unsigned long baud)
++{
++	switch (baud) {
++	case ZS_CLOCK / 16:		/* (230400) */
++		p->wr4 = X16CLK;
++		p->wr11 = 0;
++		p->wr14 = 0;
++		break;
++	case ZS_CLOCK / 32:		/* (115200) */
++		p->wr4 = X32CLK;
++		p->wr11 = 0;
++		p->wr14 = 0;
++		break;
++	default: {
++		int brg = BPS_TO_BRG(baud, ZS_CLOCK / 16);
++
++		p->wr4 = X16CLK;
++		p->wr11 = TCBR | RCBR;
++		p->wr12 = brg & 255;
++		p->wr13 = (brg >> 8) & 255;
++		p->wr14 = BRENAB;
++	}
++	}
++	p->wr3 = (p->wr3 & ~RxN_MASK) | RxENABLE;
++	p->wr5 = (p->wr5 & ~TxN_MASK) | TxENABLE;
++	switch (cflag & CSIZE) {
++	case CS5:
++		p->wr3 |= Rx5;
++		p->wr5 |= Tx5;
++		break;
++	case CS6:
++		p->wr3 |= Rx6;
++		p->wr5 |= Tx6;
++		break;
++	case CS7:
++		p->wr3 |= Rx7;
++		p->wr5 |= Tx7;
++		break;
++	default:
++		p->wr3 |= Rx8;
++		p->wr5 |= Tx8;
++		break;
++	}
++	p->wr4 |= (cflag & CSTOPB) ? SB2 : SB1;
++	if (cflag & PARENB)
++		p->wr4 |= PAR_ENAB;
++	if (!(cflag & PARODD))
++		p->wr4 |= PAR_EVEN;
++}
++
++static void nsc_set_termios(struct uart_port *port, struct ktermios *termios,
++			    const struct ktermios *old)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	unsigned long baud = uart_get_baud_rate(port, termios, old, 1200, 230400);
++	unsigned long flags;
++
++	uart_port_lock_irqsave(port, &flags);
++	nsc_convert(p, termios->c_cflag, baud);
++	uart_update_timeout(port, termios->c_cflag, baud);
++	spin_lock(&iop_lock);
++	nsc_load(p, false);
++	spin_unlock(&iop_lock);
++	uart_port_unlock_irqrestore(port, flags);
++}
++
++static int nsc_startup(struct uart_port *port)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	unsigned long flags;
++
++	uart_port_lock_irqsave(port, &flags);
++	spin_lock(&iop_lock);
++	if (!p->open) {
++		p->wr5 |= DTR | RTS;
++		nsc_load(p, !uart_console(port));
++		p->rxtail = 0;		/* (txhead as it is: the console's bytes still going) */
++		p->rr0 = ram_rd(BLK(p->n) + B_RR0);
++		p->errs = ram_rd(BLK(p->n) + B_ERRS);
++		ram_wr(BLK(p->n) + B_OPEN, 1);	/* (the IOP: its receive ring from 0, its DMA on) */
++		iop_kick();
++		p->open = true;
++	}
++	spin_unlock(&iop_lock);
++	uart_port_unlock_irqrestore(port, flags);
++	return 0;
++}
++
++static void nsc_shutdown(struct uart_port *port)
++{
++	struct nsc_port *p = container_of(port, struct nsc_port, port);
++	unsigned long flags;
++
++	if (uart_console(port))		/* (the console's: left as it is) */
++		return;
++	uart_port_lock_irqsave(port, &flags);
++	spin_lock(&iop_lock);
++	p->open = false;
++	ram_wr(BLK(p->n) + B_OPEN, 0);
++	iop_kick();
++	p->wr5 &= ~(DTR | RTS);
++	{
++		u8 rv[4] = { 3, p->wr3 & ~RxENABLE, 5, p->wr5 & ~TxENABLE };
++
++		nsc_cmds(p, rv, 2);
++	}
++	spin_unlock(&iop_lock);
++	uart_port_unlock_irqrestore(port, flags);
++}
++
++static const char *nsc_type(struct uart_port *port)
++{
++	return "Z85C30 through the SCC IOP";
++}
++
++static void nsc_release_port(struct uart_port *port)
++{
++}
++
++static int nsc_request_port(struct uart_port *port)
++{
++	return 0;
++}
++
++static void nsc_config_port(struct uart_port *port, int flags)
++{
++	port->type = PORT_PMAC_ZILOG;
++}
++
++static int nsc_verify_port(struct uart_port *port, struct serial_struct *ser)
++{
++	return -EINVAL;
++}
++
++static const struct uart_ops nsc_ops = {
++	.tx_empty	= nsc_tx_empty,
++	.set_mctrl	= nsc_set_mctrl,
++	.get_mctrl	= nsc_get_mctrl,
++	.stop_tx	= nsc_stop_tx,
++	.start_tx	= nsc_start_tx,
++	.stop_rx	= nsc_stop_rx,
++	.break_ctl	= nsc_break_ctl,
++	.startup	= nsc_startup,
++	.shutdown	= nsc_shutdown,
++	.set_termios	= nsc_set_termios,
++	.type		= nsc_type,
++	.release_port	= nsc_release_port,
++	.request_port	= nsc_request_port,
++	.config_port	= nsc_config_port,
++	.verify_port	= nsc_verify_port,
++};
++
++#ifdef CONFIG_SERIAL_NUGSCCIO_CONSOLE
++/* the console: into the send ring, waiting for room (the IOP sends it) */
++static void nsc_putc(struct nsc_port *p, unsigned char c)
++{
++	int i;
++
++	for (i = 0; i < 20000; i++) {
++		u8 tail = ram_rd(BLK(p->n) + B_TXTAIL);
++
++		if ((u8)(p->txhead - tail) < 255)
++			break;
++		udelay(10);
++	}
++	ram_wr(TXR(p->n) + p->txhead++, c);
++	ram_wr(BLK(p->n) + B_TXHEAD, p->txhead);
++}
++
++static void nsc_console_putchar(struct uart_port *port, unsigned char c)
++{
++	nsc_putc(container_of(port, struct nsc_port, port), c);
++}
++
++static void nsc_console_write(struct console *co, const char *s, unsigned int count)
++{
++	struct nsc_port *p = &nsc_ports[co->index];
++	unsigned long flags;
++
++	if (!nsc_up)
++		return;
++	spin_lock_irqsave(&iop_lock, flags);
++	uart_console_write(&p->port, s, count, nsc_console_putchar);
++	spin_unlock_irqrestore(&iop_lock, flags);
++}
++
++static int __init nsc_console_setup(struct console *co, char *options)
++{
++	struct nsc_port *p;
++	int baud = 9600, bits = 8, parity = 'n', flow = 'n';
++
++	if (co->index < 0 || co->index >= NSC_NR)
++		co->index = 0;
++	if (!nsc_up)
++		return -ENODEV;
++	p = &nsc_ports[co->index];
++	if (options)
++		uart_parse_options(options, &baud, &parity, &bits, &flow);
++	return uart_set_options(&p->port, co, baud, parity, bits, flow);
++}
++
++static struct uart_driver nsc_driver;
++
++static struct console nsc_console = {
++	.name	= "ttyS",
++	.write	= nsc_console_write,
++	.device	= uart_console_device,
++	.setup	= nsc_console_setup,
++	.flags	= CON_PRINTBUFFER,
++	.index	= -1,
++	.data	= &nsc_driver,
++};
++#define NSC_CONSOLE	(&nsc_console)
++#else
++#define NSC_CONSOLE	NULL
++#endif
++
++static struct uart_driver nsc_driver = {
++	.owner		= THIS_MODULE,
++	.driver_name	= "nugsccio",
++	.dev_name	= "ttyS",
++	.major		= TTY_MAJOR,
++	.minor		= 64,
++	.nr		= NSC_NR,
++	.cons		= NSC_CONSOLE,
++};
++
++/* the firmware into the IOP, held in reset, then let go; alive? */
++static int __init nsc_load_fw(void)
++{
++	unsigned long t;
++	u8 c0;
++	int i;
++
++	iop->status_ctrl = IOP_AUTOINC | IOP_INT0 | IOP_INT1;	/* (reset held, its interrupts cleared) */
++	ram_at(FW_AT);
++	for (i = 0; i < sizeof(nugsccio_fw); i++)
++		iop->ram_data = nugsccio_fw[i];
++	ram_at(FW_AT);
++	for (i = 0; i < sizeof(nugsccio_fw); i++)
++		if (iop->ram_data != nugsccio_fw[i]) {
++			pr_err("nugsccio: the IOP's RAM reads back wrong at %x\n", FW_AT + i);
++			return -EIO;
++		}
++	ram_wr(SH, 0);
++	iop->status_ctrl = ST;				/* (running) */
++	t = jiffies + HZ / 5;
++	while (time_before(jiffies, t) && ram_rd(SH) != 'N')
++		cpu_relax();
++	c0 = ram_rd(SH + 3);
++	mdelay(5);
++	if (ram_rd(SH) != 'N' || ram_rd(SH + 1) != 'S' || ram_rd(SH + 3) == c0) {
++		pr_err("nugsccio: the IOP's firmware didn't start\n");
++		return -EIO;
++	}
++	return 0;
++}
++
++static int __init nsc_init(void)
++{
++	struct platform_device *pdev;
++	int i, err;
++
++	if (!MACH_IS_MAC || macintosh_config->ident != MAC_MODEL_IIFX || !mac_nugsccio)
++		return -ENODEV;
++	iop = (volatile struct mac_iop *)SCC_IOP_BASE_IIFX;
++	err = nsc_load_fw();
++	if (err)
++		return err;
++	pdev = platform_device_register_simple("nugsccio", -1, NULL, 0);	/* (the ports' parent: serial_core's) */
++	if (IS_ERR(pdev))
++		return PTR_ERR(pdev);
++	for (i = 0; i < NSC_NR; i++) {
++		struct nsc_port *p = &nsc_ports[i];
++
++		p->n = i;
++		p->port.line = i;
++		p->port.dev = &pdev->dev;
++		p->port.ops = &nsc_ops;
++		p->port.type = PORT_PMAC_ZILOG;
++		p->port.iotype = UPIO_MEM;
++		p->port.membase = (void __iomem *)iop;
++		p->port.mapbase = SCC_IOP_BASE_IIFX;
++		p->port.irq = IRQ_MAC_SCC;
++		p->port.uartclk = ZS_CLOCK;
++		p->port.fifosize = 1;
++		p->port.flags = UPF_BOOT_AUTOCONF;
++		p->port.has_sysrq = IS_ENABLED(CONFIG_SERIAL_NUGSCCIO_CONSOLE);
++		p->wr3 = Rx8;
++		p->wr5 = Tx8;
++	}
++	nsc_up = true;
++	err = uart_register_driver(&nsc_driver);
++	if (err)
++		return err;
++	err = request_irq(IRQ_MAC_SCC, nsc_irq, 0, "SCC IOP", nsc_ports);
++	if (err) {
++		uart_unregister_driver(&nsc_driver);
++		return err;
++	}
++	for (i = 0; i < NSC_NR; i++)
++		uart_add_one_port(&nsc_driver, &nsc_ports[i].port);
++	pr_info("nugsccio: the serial ports through the SCC IOP, our firmware in it\n");
++	return 0;
++}
++device_initcall(nsc_init);
++
++MODULE_LICENSE("GPL");
+diff --git a/drivers/tty/serial/nugsccio_fw.h b/drivers/tty/serial/nugsccio_fw.h
+new file mode 100644
+index 000000000..1900a1b14
+--- /dev/null
++++ b/drivers/tty/serial/nugsccio_fw.h
+@@ -0,0 +1,132 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* the SCC IOP's firmware: mac030/sccio/sccio.s, made by mkfw.sh -- 2 KB at $7800 */
++static const u8 nugsccio_fw[2048] = {
++	0x78, 0xd8, 0xa2, 0xff, 0x9a, 0x9c, 0x30, 0xf0, 0xa9, 0x09, 0x8d, 0x41, 0xf0, 0xa9, 0xc0, 0x8d,
++	0x41, 0xf0, 0xa2, 0x00, 0x9e, 0x00, 0x02, 0x9e, 0x00, 0x03, 0xe8, 0xd0, 0xf7, 0xa9, 0x4e, 0x8d,
++	0x00, 0x02, 0xa9, 0x53, 0x8d, 0x01, 0x02, 0xa9, 0x01, 0x8d, 0x02, 0x02, 0xa9, 0x01, 0x8d, 0x32,
++	0xf0, 0xa9, 0xa6, 0x8d, 0x10, 0xf0, 0xa9, 0x07, 0x8d, 0x11, 0xf0, 0xa9, 0x36, 0x8d, 0x33, 0xf0,
++	0xad, 0x34, 0xf0, 0xf0, 0x4b, 0x85, 0x10, 0x89, 0x10, 0xf0, 0x0f, 0xa9, 0x10, 0x8d, 0x34, 0xf0,
++	0xa0, 0x00, 0x20, 0xb8, 0x78, 0xa0, 0x01, 0x20, 0xb8, 0x78, 0xa5, 0x10, 0x89, 0x02, 0xf0, 0x0a,
++	0xa9, 0x02, 0x8d, 0x34, 0xf0, 0xa0, 0x00, 0x20, 0x59, 0x79, 0xa5, 0x10, 0x89, 0x04, 0xf0, 0x0a,
++	0xa9, 0x04, 0x8d, 0x34, 0xf0, 0xa0, 0x01, 0x20, 0x59, 0x79, 0xa5, 0x10, 0x89, 0x20, 0xf0, 0x10,
++	0xad, 0x10, 0xf0, 0xee, 0x03, 0x02, 0xa0, 0x00, 0x20, 0x76, 0x79, 0xa0, 0x01, 0x20, 0x76, 0x79,
++	0xa0, 0x00, 0x20, 0x18, 0x7a, 0xa0, 0x01, 0x20, 0x18, 0x7a, 0x80, 0xa4, 0x84, 0x00, 0xb9, 0x52,
++	0x7a, 0x85, 0x02, 0xa9, 0x02, 0x85, 0x03, 0xb9, 0x54, 0x7a, 0x85, 0x04, 0xb9, 0x56, 0x7a, 0x85,
++	0x06, 0xa9, 0xf0, 0x85, 0x05, 0x85, 0x07, 0x60, 0x20, 0x9c, 0x78, 0xa0, 0x0e, 0xb1, 0x02, 0xf0,
++	0x24, 0x0a, 0x69, 0x20, 0x85, 0x0a, 0xa0, 0x20, 0xb1, 0x02, 0x92, 0x04, 0xc8, 0xb1, 0x02, 0x92,
++	0x04, 0xc8, 0xc4, 0x0a, 0xd0, 0xf2, 0xa0, 0x0f, 0xb1, 0x02, 0xf0, 0x03, 0x20, 0x27, 0x79, 0xa9,
++	0x00, 0xa0, 0x0e, 0x91, 0x02, 0xa0, 0x0d, 0xb1, 0x02, 0xa0, 0x0f, 0xd1, 0x02, 0xf0, 0x26, 0x91,
++	0x02, 0xc9, 0x00, 0xf0, 0x21, 0xa9, 0x00, 0xa0, 0x00, 0x91, 0x02, 0xc8, 0x91, 0x02, 0xa0, 0x10,
++	0x91, 0x02, 0xc8, 0x91, 0x02, 0xa6, 0x00, 0x74, 0x0c, 0x74, 0x0e, 0xa4, 0x00, 0xa9, 0x00, 0x20,
++	0x38, 0x79, 0x20, 0x27, 0x79, 0x60, 0xa9, 0x01, 0x92, 0x04, 0xa9, 0x00, 0x92, 0x04, 0xa4, 0x00,
++	0xbe, 0x58, 0x7a, 0x9e, 0x20, 0xf0, 0x60, 0xa9, 0x01, 0x92, 0x04, 0xa9, 0x60, 0x92, 0x04, 0xa9,
++	0x01, 0x92, 0x04, 0xa9, 0xe0, 0x92, 0x04, 0x60, 0xbe, 0x58, 0x7a, 0x9e, 0x20, 0xf0, 0x0a, 0x0a,
++	0x18, 0x79, 0x5a, 0x7a, 0x9d, 0x22, 0xf0, 0x9e, 0x21, 0xf0, 0x9e, 0x23, 0xf0, 0xa9, 0x04, 0x9d,
++	0x24, 0xf0, 0xb9, 0x5e, 0x7a, 0x9d, 0x20, 0xf0, 0x60, 0x20, 0x9c, 0x78, 0xa0, 0x0f, 0xb1, 0x02,
++	0xf0, 0x13, 0xa4, 0x00, 0xbe, 0x58, 0x7a, 0xbd, 0x22, 0xf0, 0x38, 0xf9, 0x5a, 0x7a, 0x29, 0x04,
++	0x4a, 0x4a, 0x20, 0x38, 0x79, 0x60, 0x20, 0x9c, 0x78, 0xa0, 0x0f, 0xb1, 0x02, 0xd0, 0x03, 0x4c,
++	0xed, 0x79, 0xa4, 0x00, 0xbe, 0x58, 0x7a, 0xbd, 0x22, 0xf0, 0x85, 0x0b, 0xbd, 0x21, 0xf0, 0x85,
++	0x0a, 0xbd, 0x22, 0xf0, 0xc5, 0x0b, 0xd0, 0xef, 0x38, 0xf9, 0x5a, 0x7a, 0x29, 0x07, 0x85, 0x0b,
++	0xa0, 0x00, 0xa5, 0x0a, 0x91, 0x02, 0xc8, 0xa5, 0x0b, 0x91, 0x02, 0xa0, 0x10, 0xa5, 0x0a, 0x38,
++	0xf1, 0x02, 0x85, 0x08, 0xc8, 0xa5, 0x0b, 0xf1, 0x02, 0x29, 0x07, 0x85, 0x09, 0x05, 0x08, 0xf0,
++	0x2c, 0xa6, 0x00, 0xa5, 0x0a, 0xd5, 0x0c, 0xd0, 0x06, 0xa5, 0x0b, 0xd5, 0x0e, 0xf0, 0x10, 0xa5,
++	0x0a, 0x95, 0x0c, 0xa5, 0x0b, 0x95, 0x0e, 0xa5, 0x09, 0xd0, 0x04, 0xa5, 0x08, 0x10, 0x0e, 0xa0,
++	0x10, 0xa5, 0x0a, 0x91, 0x02, 0xc8, 0xa5, 0x0b, 0x91, 0x02, 0x20, 0x12, 0x7a, 0xb2, 0x04, 0x29,
++	0xa8, 0xa0, 0x08, 0xd1, 0x02, 0xf0, 0x05, 0x91, 0x02, 0x20, 0x12, 0x7a, 0xa9, 0x01, 0x92, 0x04,
++	0xb2, 0x04, 0x29, 0x70, 0xf0, 0x0b, 0xa0, 0x09, 0xb1, 0x02, 0x1a, 0x91, 0x02, 0xa9, 0x30, 0x92,
++	0x04, 0x60, 0xa9, 0x04, 0x8d, 0x35, 0xf0, 0x60, 0x20, 0x9c, 0x78, 0xa0, 0x05, 0xb1, 0x02, 0x85,
++	0x08, 0xa0, 0x04, 0xd1, 0x02, 0xf0, 0x29, 0xb2, 0x04, 0x29, 0x04, 0xf0, 0x23, 0xa4, 0x00, 0xb9,
++	0x5c, 0x7a, 0x85, 0x09, 0xb2, 0x08, 0x92, 0x06, 0xe6, 0x08, 0xa5, 0x08, 0xa0, 0x05, 0x91, 0x02,
++	0xa0, 0x04, 0xb1, 0x02, 0x38, 0xe5, 0x08, 0xf0, 0x04, 0xc9, 0x80, 0xd0, 0x03, 0x20, 0x12, 0x7a,
++	0x60, 0x40, 0x40, 0x80, 0x41, 0x40, 0x43, 0x42, 0x00, 0x08, 0x10, 0x18, 0x20, 0x21, 0x35, 0x25,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x51, 0x7a, 0x00, 0x78, 0x51, 0x7a,
++};
 diff --git a/drivers/tty/serial/pmac_zilog.c b/drivers/tty/serial/pmac_zilog.c
 index f49d6052d..6f41b43ff 100644
 --- a/drivers/tty/serial/pmac_zilog.c
@@ -20506,7 +21471,7 @@ index 49a140b49..31ed69d34 100644
  	console_map_init();
  	return 0;
 diff --git a/drivers/video/fbdev/Kconfig b/drivers/video/fbdev/Kconfig
-index e8cd8cb76..40cb6520c 100644
+index e8cd8cb76..66585a032 100644
 --- a/drivers/video/fbdev/Kconfig
 +++ b/drivers/video/fbdev/Kconfig
 @@ -198,6 +198,15 @@ config FB_Q40
@@ -20525,7 +21490,15 @@ index e8cd8cb76..40cb6520c 100644
  config FB_AMIGA
  	tristate "Amiga native chipset support"
  	depends on FB && AMIGA
-@@ -1655,6 +1664,14 @@ config FB_SH7760
+@@ -371,6 +380,7 @@ config FB_MAC
+ 	bool "Generic Macintosh display support"
+ 	depends on (FB = y) && MAC
+ 	select FB_IOMEM_HELPERS
++	select FB_DEFERRED_IO
+ 	select FB_MACMODES
+ 
+ config FB_HP300
+@@ -1655,6 +1665,14 @@ config FB_SH7760
  	  and 8, 15 or 16 bpp color; 90 degrees clockwise display rotation for
  	  panels <= 320 pixel horizontal resolution.
  
@@ -20709,10 +21682,10 @@ index 9a5d50d69..d7d0f241e 100644
  				     -count);
  			__fbcon_clear(vc, t, 0, count, vc->vc_cols);
 diff --git a/drivers/video/fbdev/macfb.c b/drivers/video/fbdev/macfb.c
-index ef3d2304e..ec0cdf294 100644
+index ef3d2304e..33d9adae0 100644
 --- a/drivers/video/fbdev/macfb.c
 +++ b/drivers/video/fbdev/macfb.c
-@@ -29,10 +29,23 @@
+@@ -29,10 +29,27 @@
  #include <linux/nubus.h>
  #include <linux/init.h>
  #include <linux/fb.h>
@@ -20729,14 +21702,18 @@ index ef3d2304e..ec0cdf294 100644
 +#include <linux/miscdevice.h>
 +#include <linux/input.h>
 +#include <linux/slab.h>
++#include <linux/vmalloc.h>
 +#include <asm/cacheflush.h>
 +#include <asm/mac_via.h>
 +#include <asm/macints.h>
++#ifdef CONFIG_MAC
++#include <asm/mac_oss.h>
++#endif
 +#include <linux/font.h>
  
  /* Common DAC base address for the LC, RBV, Valkyrie, and IIvx */
  #define DAC_BASE 0x50f24000
-@@ -496,9 +509,484 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
+@@ -496,9 +513,911 @@ static int macfb_setcolreg(unsigned regno, unsigned red, unsigned green,
  	return 0;
  }
  
@@ -20781,6 +21758,337 @@ index ef3d2304e..ec0cdf294 100644
 +	}
 +}
 +
++/*
++ * (Nugget Linux) A NuBus card's screen in RAM (macfb.shadow; -1, the
++ * default: on for a NuBus card on the 68020/030 -- the IIfx's 8*24 writes
++ * at 3.8 MB/s, reads at 2.2). The kernel and every program draw in
++ * sh_pages (the programs through fb_deferred_io's mapping: a page the MMU
++ * write-protects again after each flush, its first write a fault that
++ * lists it), and each listed page is put on the card by the longwords
++ * that differ from sh_sent, what the card has -- a frame later at most.
++ * The kernel's own drawing (the console, the boot status) marks bytes
++ * sh_k0..sh_k1; the pointer's two boxes go at once, from the blank
++ * (kcur_vbl). Each 256 bytes compared and written with interrupts off, so
++ * the blank's push and the flush never cross.
++ */
++static int macfb_shadow = -1;
++module_param_named(shadow, macfb_shadow, int, 0444);
++static unsigned long sh_moved;		/* (bytes written to the card: for testing) */
++module_param_named(shadow_moved, sh_moved, ulong, 0444);
++static u8 *sh_pages;			/* (page aligned: the screen at sh_pages + sh_off) */
++static u8 *sh_sent;			/* (the card's, from its first byte) */
++static u8 __iomem *sh_card;
++static unsigned int sh_off, sh_len;
++/*
++ * Page flipping (macfb.flip, on by default where the card has room): the
++ * 8*24's JMFB shows its memory from its base register (card + 0x200008,
++ * 32-byte steps at 8 bits or fewer), so a second screen just past the
++ * first is shown by one write at the blank. MACFB_PRESENT: the RAM screen
++ * made whole in the page not shown, then that page shown at the next blank
++ * -- a frame with no tear. Each page has its own copy of what it holds
++ * (sh_sentv), and each 4 KB a page is written marks the other's stale
++ * (sh_stale): it's made up to date before it's shown. One page, or no
++ * flip: MACFB_PRESENT just puts what's waiting on the card at once.
++ */
++static int macfb_flip = 1;
++module_param_named(flip, macfb_flip, int, 0644);	/* (0 written: no more flips) */
++static int vbl_hw, vbl_mdc;		/* (the blank's: defined with it, below) */
++static int sh_npg = 1;			/* (pages: 2 when flipping) */
++static int sh_cur;			/* (the page shown) */
++static unsigned long sh_last_present;	/* (jiffies: a program flipping, lately) */
++static pid_t sh_present_tgid;		/* (that program) */
++static unsigned int sh_dist;		/* (page 1's bytes past page 0's) */
++static u8 *sh_sentv[2];
++static u8 __iomem *sh_cardv[2];
++static unsigned long *sh_stale[2];
++static volatile u32 __iomem *sh_basereg;
++static u32 sh_base0;			/* (page 0's base, in its 32-byte steps) */
++static volatile int sh_flip_req = -1;	/* (the page to show at the next blank) */
++static volatile int sh_presenting;	/* (the pointer left alone meanwhile) */
++static DECLARE_WAIT_QUEUE_HEAD(sh_flip_wait);
++static DEFINE_MUTEX(sh_present_lock);
++static void sh_end_fn(struct work_struct *w);
++static DECLARE_DELAYED_WORK(sh_end_work, sh_end_fn);
++static unsigned int sh_k0 = UINT_MAX, sh_k1;
++static bool sh_ready;
++
++/* the screen's bytes a..e: what differs from page b's written to it */
++static void sh_flush_b(int b, unsigned int a, unsigned int e)
++{
++	u8 *sentb = sh_sentv[b];
++	u8 __iomem *card = sh_cardv[b];
++
++	if (e > sh_len)
++		e = sh_len;
++	a &= ~3;
++	__flush_cache_030();		/* (the programs' writes, by their own addresses:
++					 * the 030's cache has the kernel's lines as they were) */
++	while (a < e) {
++		unsigned int n = min(e - a, 256u), i, w = 0;
++		const u32 *src = (const u32 *)(sh_pages + sh_off + a);
++		u32 *sent = (u32 *)(sentb + a);
++		u32 __iomem *d = (u32 __iomem *)(card + a);
++		unsigned long flags;
++
++		local_irq_save(flags);
++		for (i = 0; i < (n + 3) / 4; i++)
++			if (src[i] != sent[i]) {
++				sent[i] = src[i];
++				__raw_writel(src[i], d + i);
++				w++;
++			}
++		sh_moved += 4 * w;
++		if (w && sh_npg > 1)	/* (the other page now lacks it) */
++			__set_bit(a / PAGE_SIZE, sh_stale[!b]);
++		local_irq_restore(flags);
++		a += n;
++		if (!in_interrupt())	/* (a frame's 300 KB is 80 ms: DOOM's sound
++					 * thread, its 45 ms queued, can't wait that) */
++			cond_resched();
++	}
++}
++
++
++/* page b brought up to date: its stale pieces, each from the RAM screen */
++static void sh_catch_up(int b)
++{
++	unsigned int i, n = DIV_ROUND_UP(sh_len, PAGE_SIZE);
++
++	for (i = 0; i < n; i++)
++		if (test_and_clear_bit(i, sh_stale[b]))
++			sh_flush_b(b, i * PAGE_SIZE, (i + 1) * PAGE_SIZE);
++}
++
++/* (at the blank: a page asked for, shown) */
++static void sh_flip_vbl(void)
++{
++	int b = sh_flip_req;
++
++	if (b < 0)
++		return;
++	*sh_basereg = sh_base0 + (b ? sh_dist / 32 : 0);
++	sh_cur = b;
++	sh_flip_req = -1;
++	sh_presenting = 0;		/* (the pointer's again, on the page shown) */
++	wake_up(&sh_flip_wait);
++}
++
++/*
++ * MACFB_PRESENT: 1 a flip asked for (at the next blank: the call doesn't
++ * wait for it -- the next does, if it comes first), 0 put on the card as
++ * it was (one page)
++ */
++static int sh_present(void)
++{
++	int b;
++
++	if (!sh_pages)
++		return -ENOTTY;
++	if (sh_npg < 2 || !vbl_hw || !macfb_flip) {
++		flush_delayed_work(&fb_info.deferred_work);
++		return 0;
++	}
++	mutex_lock(&sh_present_lock);
++	if (sh_flip_req >= 0 &&
++	    !wait_event_timeout(sh_flip_wait, sh_flip_req < 0, HZ / 10)) {
++		unsigned long flags;	/* (no blank came: shown now) */
++
++		local_irq_save(flags);
++		sh_flip_vbl();
++		local_irq_restore(flags);
++	}
++	b = !sh_cur;
++	sh_presenting = 1;		/* (the pointer kept where it is, in both) */
++	sh_present_tgid = current->tgid;
++	sh_last_present = jiffies | 1;	/* (0: never; and what waits goes to the page not shown) */
++	flush_delayed_work(&fb_info.deferred_work);
++	sh_catch_up(b);			/* (and all it lacks from before) */
++	sh_flip_req = b;
++	mutex_unlock(&sh_present_lock);
++	mod_delayed_work(system_wq, &sh_end_work, 2 * HZ + HZ / 5);
++	return 1;
++}
++
++/*
++ * (at the start, the card's) a second page, if its memory has one and the
++ * base register says where the first is: else one, and why to the log
++ */
++static void __init sh_flip_init(unsigned long video, unsigned char *slot)
++{
++	u32 __iomem *p0, *p1;
++	u32 r, s0, s1, a0 = 0, last;
++	unsigned long off = video - (unsigned long)slot;
++
++	if (!macfb_flip || !vbl_mdc || !slot || macfb_defined.bits_per_pixel > 8 ||
++	    (sh_len & 31))
++		return;
++	sh_basereg = (volatile u32 __iomem *)(slot + 0x200008);
++	r = *sh_basereg & 0xffff;
++	if (((unsigned long)r << 5) != off) {
++		pr_info("macfb: no flipping: the base register's %x, the screen %lx into the card\n",
++			r, off);
++		return;
++	}
++	/*
++	 * (page 1 past the card's first 512 KB, where both fit: the real 8*24
++	 * showed a line that crossed it -- page 1 just past page 0 crossed it
++	 * mid-row -- wrong, every other frame; else just past page 0)
++	 */
++	sh_dist = (off + sh_len <= 0x80000 && 0x80000 + off + sh_len <= 0x100000) ? 0x80000 : sh_len;
++	if (off + sh_dist + sh_len > 0x100000 || (r + (sh_dist + sh_len) / 32) > 0xffff) {
++		pr_info("macfb: no flipping: no room for a second screen (%lx + 2 x %x)\n",
++			off, sh_len);
++		return;
++	}
++	p0 = (u32 __iomem *)sh_card;
++	p1 = ioremap(video + sh_dist, sh_len);
++	if (!p1)
++		return;
++	/* (its memory there, not the first page again: 512 KB cards wrap) */
++	last = sh_len / 4 - 1;
++	s0 = p0[0];
++	s1 = p1[last];
++	{			/* (where page 1's last long would be, wrapped at 512 KB) */
++		unsigned long u = (off + sh_dist + 4 * last) & 0x7ffff;
++
++		if (u >= off && u < off + sh_len)
++			a0 = (u - off) / 4;
++	}
++	{
++		u32 sa = p0[a0];
++
++		p0[a0] = 0x5aa5c33c;
++		p1[last] = 0xa55a3cc3;
++		if (p1[last] != 0xa55a3cc3 || p0[a0] != 0x5aa5c33c) {
++			p0[a0] = sa;
++			p0[0] = s0;
++			iounmap(p1);
++			pr_info("macfb: no flipping: the card's memory ends before a second screen\n");
++			return;
++		}
++		p0[a0] = sa;
++		p1[last] = s1;
++	}
++	sh_stale[0] = bitmap_zalloc(DIV_ROUND_UP(sh_len, PAGE_SIZE), GFP_KERNEL);
++	sh_stale[1] = bitmap_zalloc(DIV_ROUND_UP(sh_len, PAGE_SIZE), GFP_KERNEL);
++	sh_sentv[1] = vmalloc(sh_len);
++	if (!sh_stale[0] || !sh_stale[1] || !sh_sentv[1]) {
++		bitmap_free(sh_stale[0]);
++		bitmap_free(sh_stale[1]);
++		vfree(sh_sentv[1]);
++		iounmap(p1);
++		return;
++	}
++	sh_cardv[1] = (u8 __iomem *)p1;
++	sh_base0 = r;
++	memcpy_fromio(sh_sentv[1], p1, sh_len);	/* (what it holds: not zeros -- else
++						 * DOOM's black bars never put there) */
++	bitmap_fill(sh_stale[1], DIV_ROUND_UP(sh_len, PAGE_SIZE));	/* (all of it, the first time) */
++	sh_npg = 2;
++	pr_info("macfb: two screens on the card, flipped at the blank\n");
++}
++
++static struct fb_deferred_io macfb_defio;
++
++/* the kernel's own drawing: bytes a..e changed */
++static void sh_damage(unsigned int a, unsigned int e)
++{
++	unsigned long flags;
++
++	if (!sh_ready)
++		return;
++	local_irq_save(flags);
++	if (a < sh_k0)
++		sh_k0 = a;
++	if (e > sh_k1)
++		sh_k1 = e;
++	local_irq_restore(flags);
++	schedule_delayed_work(&fb_info.deferred_work, macfb_defio.delay);
++}
++
++static void sh_damage_rows(unsigned int y, unsigned int h)
++{
++	sh_damage(y * macfb_fix.line_length, (y + h) * macfb_fix.line_length);
++}
++
++/*
++ * (the page the flushes go to: a program flipping lately, the one not
++ * shown -- after the flip asked for, never the one about to be: its frame
++ * drawn half isn't seen; else the one shown, made up to date first)
++ */
++static bool sh_flipping(void)
++{
++	unsigned long t = sh_last_present;
++
++	return sh_npg > 1 && t && time_before(jiffies, t + 2 * HZ);
++}
++
++static int sh_worker_tgt(void)
++{
++	if (sh_npg < 2)
++		return 0;
++	if (!sh_flipping()) {
++		sh_catch_up(sh_cur);
++		return sh_cur;
++	}
++	if (sh_flip_req >= 0)
++		wait_event_timeout(sh_flip_wait, sh_flip_req < 0, HZ / 10);
++	return !sh_cur;
++}
++
++/* fb_deferred_io's: the pages the programs wrote, then the kernel's */
++static void macfb_sh_io(struct fb_info *info, struct list_head *pagelist)
++{
++	struct fb_deferred_io_pageref *r;
++	unsigned int k0, k1;
++	unsigned long flags;
++	int b = sh_worker_tgt();
++
++	list_for_each_entry(r, pagelist, list) {
++		unsigned long a = r->offset, e = r->offset + PAGE_SIZE;
++
++		a = a > sh_off ? a - sh_off : 0;
++		e = e > sh_off ? e - sh_off : 0;
++		if (e > a)
++			sh_flush_b(b, a, e);
++	}
++	local_irq_save(flags);
++	k0 = sh_k0;
++	k1 = sh_k1;
++	sh_k0 = UINT_MAX;
++	sh_k1 = 0;
++	local_irq_restore(flags);
++	if (k1 > k0)
++		sh_flush_b(b, k0, k1);
++}
++
++static struct page *macfb_sh_page(struct fb_info *info, unsigned long offs)
++{
++	struct page *page = vmalloc_to_page(sh_pages + offs);
++
++	if (page)
++		get_page(page);
++	return page;
++}
++
++static struct fb_deferred_io macfb_defio = {
++	.delay			= 1,	/* (a jiffy: 10 ms) */
++	.sort_pagereflist	= true,	/* (top down) */
++	.get_page		= macfb_sh_page,
++	.deferred_io		= macfb_sh_io,
++};
++
++static ssize_t macfb_write(struct fb_info *info, const char __user *buf,
++			   size_t count, loff_t *ppos)
++{
++	unsigned long a = *ppos;
++	ssize_t n = fb_io_write(info, buf, count, ppos);
++
++	if (n > 0 && sh_pages)
++		sh_damage(a, a + n);
++	return n;
++}
++
 +/* (the console's drawn: the screen's its, the boot status no longer drawn) */
 +static bool macfb_console_drew;
 +
@@ -20788,11 +22096,22 @@ index ef3d2304e..ec0cdf294 100644
 +{
 +	macfb_console_drew = true;
 +	cfb_fillrect(info, r);
++	if (sh_pages)
++		sh_damage_rows(r->dy, r->height);
 +}
++
++static void macfb_imageblit_(struct fb_info *info, const struct fb_image *image);
 +
 +static void macfb_imageblit(struct fb_info *info, const struct fb_image *image)
 +{
 +	macfb_console_drew = true;
++	macfb_imageblit_(info, image);
++	if (sh_pages)
++		sh_damage_rows(image->dy, image->height);
++}
++
++static void macfb_imageblit_(struct fb_info *info, const struct fb_image *image)
++{
 +	unsigned int y, pitch = (image->width + 7) / 8, bit = image->dx & 7;
 +	unsigned int stride = info->fix.line_length;
 +	u8 fgm = (image->fg_color & 1) ? 0xff : 0, bgm = (image->bg_color & 1) ? 0xff : 0;
@@ -20810,7 +22129,16 @@ index ef3d2304e..ec0cdf294 100644
 +		macfb_mono_bits(d, bit, s, image->width, fgm, bgm);
 +}
 +
++static void macfb_copyarea_(struct fb_info *info, const struct fb_copyarea *a);
++
 +static void macfb_copyarea(struct fb_info *info, const struct fb_copyarea *a)
++{
++	macfb_copyarea_(info, a);
++	if (sh_pages)
++		sh_damage_rows(a->dy, a->height);
++}
++
++static void macfb_copyarea_(struct fb_info *info, const struct fb_copyarea *a)
 +{
 +	u8 __iomem *base = info->screen_base;
 +	unsigned int stride = info->fix.line_length, w = info->var.xres, h = info->var.yres;
@@ -20925,6 +22253,21 @@ index ef3d2304e..ec0cdf294 100644
 +		cache_clear(virt_to_phys(kcur), sizeof(*kcur));
 +}
 +
++/* (the RAM screen's) the pointer's box at x, y, from it to the card */
++static void kcur_push(int x, int y)
++{
++	unsigned int stride = macfb_fix.line_length, bpp = macfb_defined.bits_per_pixel;
++	int x0 = x < 0 ? 0 : x, x1 = x + 24, y1 = y + MPC_ROWS;
++
++	if (x1 > (int)macfb_defined.xres)
++		x1 = macfb_defined.xres;
++	if (y1 > (int)macfb_defined.yres)
++		y1 = macfb_defined.yres;
++	for (y = y < 0 ? 0 : y; y < y1; y++)
++		if (x1 > x0)
++			sh_flush_b(sh_cur, y * stride + x0 * bpp / 8, y * stride + (x1 * bpp + 7) / 8);
++}
++
 +static void kcur_vbl(void)
 +{
 +	struct macplus_cursor *c = kcur;
@@ -20932,12 +22275,22 @@ index ef3d2304e..ec0cdf294 100644
 +	if (!c || !kcur_screen)
 +		return;
 +	kcur_fresh();
-+	if (!c->on || c->busy)
++	/* (a program flipping: the RAM has its next frame half drawn -- the
++	 * pointer's box from it would show that on the page shown) */
++	if (!c->on || c->busy || sh_presenting || sh_flipping())
 +		return;
 +	/* (over a leased window, its part there left to its app: mpc_put) */
 +	if (!c->drawn || c->x - c->hotx != c->dx || c->y - c->hoty != c->dy) {
++		int was = c->drawn, ox = c->dx, oy = c->dy;
++
 +		mpc_update(c);
 +		c->kmoves++;
++		if (sh_pages) {		/* (the RAM screen: the old box and the new to the card now) */
++			if (was)
++				kcur_push(ox, oy);
++			if (c->drawn)
++				kcur_push(c->dx, c->dy);
++		}
 +	}
 +}
 +
@@ -21123,6 +22476,7 @@ index ef3d2304e..ec0cdf294 100644
 +	for (i = 0; i < 200 && (crtc[0xcc / 4] & 8); i++)
 +		udelay(1);
 +	crtc[0x48 / 4] = 0;
++	sh_flip_vbl();			/* (a page asked for: shown from this frame) */
 +	vbl_last = now;
 +	if (us < 5000) {
 +		if (++mdc_fast > 50) {
@@ -21177,14 +22531,22 @@ index ef3d2304e..ec0cdf294 100644
 +		int slot = ((unsigned long)slot_addr >> 24) & 0xf;
 +
 +		vbl_last = ktime_get();
++#ifdef CONFIG_MAC
++		if (slot >= 9 && slot <= 0xe)
++			oss_nubus_fast(IRQ_NUBUS_9 + slot - 9);	/* (the IIfx's OSS: above the Ethernet card's) */
++#endif
 +		if (slot >= 9 && slot <= 0xe &&
 +		    !request_irq(IRQ_NUBUS_9 + slot - 9, mdc_vbl_irq, 0, "vbl", &macfb_vbls))
 +			pr_info("macfb: the card's blank, slot %X\n", slot);
 +	}
 +}
 +
++#define MACFB_PRESENT		_IO('F', 0x95)
++
 +static int macfb_ioctl(struct fb_info *info, unsigned int cmd, unsigned long arg)
 +{
++	if (cmd == MACFB_PRESENT)
++		return sh_present();
 +	if (!macfb_vbls)
 +		return -ENOTTY;
 +	switch (cmd) {
@@ -21207,13 +22569,55 @@ index ef3d2304e..ec0cdf294 100644
 +		return remap_pfn_range(vma, vma->vm_start, virt_to_phys(macfb_vbls) >> PAGE_SHIFT,
 +				       PAGE_SIZE, vma->vm_page_prot);
 +	}
++	if (sh_pages)
++		return fb_deferred_io_mmap(info, vma);
 +	return fb_io_mmap(info, vma);
++}
++
++/*
++ * (the flipping program gone -- DOOM quit: page 0 made up to date and shown
++ * at once, the worker back to the page shown -- not the last frame left up,
++ * in the desktop's colors, till the 2 s ran out)
++ */
++static void sh_unflip(void)
++{
++	unsigned long flags;
++
++	mutex_lock(&sh_present_lock);
++	sh_last_present = 0;
++	flush_delayed_work(&fb_info.deferred_work);
++	if (sh_flip_req >= 0)
++		wait_event_timeout(sh_flip_wait, sh_flip_req < 0, HZ / 10);
++	sh_catch_up(0);
++	local_irq_save(flags);
++	sh_flip_req = 0;
++	sh_flip_vbl();
++	local_irq_restore(flags);
++	sh_catch_up(0);			/* (anything put on page 1 meanwhile) */
++	mutex_unlock(&sh_present_lock);
++}
++
++static int macfb_release(struct fb_info *info, int user)
++{
++	if (sh_npg > 1 && sh_last_present && current->tgid == sh_present_tgid)
++		sh_unflip();
++	return 0;
++}
++
++/* (no flip asked for in 2 s, the program still there -- else nothing put
++ * the screen shown up to date till the next thing drawn: the same) */
++static void sh_end_fn(struct work_struct *w)
++{
++	if (sh_last_present && !sh_flipping())
++		sh_unflip();
 +}
 +
  static const struct fb_ops macfb_ops = {
  	.owner		= THIS_MODULE,
 -	FB_DEFAULT_IOMEM_OPS,
-+	__FB_DEFAULT_IOMEM_OPS_RDWR,
++	.fb_release	= macfb_release,
++	.fb_read	= fb_io_read,
++	.fb_write	= macfb_write,
 +	.fb_fillrect	= macfb_fillrect,
 +	.fb_copyarea	= macfb_copyarea,
 +	.fb_imageblit	= macfb_imageblit,
@@ -21222,7 +22626,7 @@ index ef3d2304e..ec0cdf294 100644
  	.fb_setcolreg	= macfb_setcolreg,
  };
  
-@@ -535,6 +1023,72 @@ static void __init iounmap_macfb(void)
+@@ -535,6 +1454,81 @@ static void __init iounmap_macfb(void)
  		iounmap(csc_cmap_regs);
  }
  
@@ -21242,7 +22646,16 @@ index ef3d2304e..ec0cdf294 100644
 +#define ST_BAR_X1	53
 +#define ST_MSG_Y	242
 +
++static void __init nug_boot_status_(const char *msg, int eighths);
++
 +static void __init nug_boot_status(const char *msg, int eighths)
++{
++	nug_boot_status_(msg, eighths);
++	if (sh_pages)
++		sh_damage(0, sh_len);
++}
++
++static void __init nug_boot_status_(const char *msg, int eighths)
 +{
 +	u8 __iomem *base = fb_info.screen_base;
 +	unsigned int stride = macfb_fix.line_length, xb, yo, y, x;
@@ -21295,7 +22708,7 @@ index ef3d2304e..ec0cdf294 100644
  static int __init macfb_init(void)
  {
  	int video_cmap_len, video_is_nubus = 0;
-@@ -568,8 +1122,14 @@ static int __init macfb_init(void)
+@@ -568,8 +1562,14 @@ static int __init macfb_init(void)
  	 * those mappings are set up, so this is in fact the safest
  	 * way to ensure that this driver will work on every possible Mac
  	 */
@@ -21312,7 +22725,7 @@ index ef3d2304e..ec0cdf294 100644
  	if (!fb_info.screen_base)
  		return -ENODEV;
  
-@@ -670,6 +1230,7 @@ static int __init macfb_init(void)
+@@ -670,6 +1670,7 @@ static int __init macfb_init(void)
  		case NUBUS_DRHW_APPLE_MDC:
  			strscpy(macfb_fix.id, "Mac Disp. Card");
  			macfb_setpalette = mdc_setpalette;
@@ -21320,7 +22733,7 @@ index ef3d2304e..ec0cdf294 100644
  			break;
  		case NUBUS_DRHW_APPLE_TFB:
  			strscpy(macfb_fix.id, "Toby");
-@@ -871,6 +1432,20 @@ static int __init macfb_init(void)
+@@ -871,6 +1872,20 @@ static int __init macfb_init(void)
  		}
  
  	fb_info.fbops		= &macfb_ops;
@@ -21341,10 +22754,52 @@ index ef3d2304e..ec0cdf294 100644
  	fb_info.var		= macfb_defined;
  	fb_info.fix		= macfb_fix;
  	fb_info.pseudo_palette	= pseudo_palette;
-@@ -879,11 +1454,13 @@ static int __init macfb_init(void)
+@@ -879,11 +1894,55 @@ static int __init macfb_init(void)
  	if (err)
  		goto fail_unmap;
  
++	/* (the RAM screen: see sh_flush) */
++	if (macfb_shadow < 0)
++		macfb_shadow = video_is_nubus && CPU_IS_020_OR_030;
++	if (macfb_shadow && !(macfb_fix.smem_start & 3)) {
++		unsigned int off = macfb_fix.smem_start & ~PAGE_MASK;
++		unsigned int len = macfb_fix.smem_len;
++		u8 *pg = vmalloc(PAGE_ALIGN(len + off)), *sent = vmalloc(len);
++
++		if (pg && sent) {
++			memcpy_fromio(pg + off, fb_info.screen_base, len);
++			memcpy(sent, pg + off, len);
++			sh_card = fb_info.screen_base;
++			sh_off = off;
++			sh_len = len;
++			sh_pages = pg;
++			sh_sent = sent;
++			sh_sentv[0] = sent;
++			sh_cardv[0] = sh_card;
++			fb_info.screen_base = (char __iomem __force *)(pg + off);
++			fb_info.flags |= FBINFO_VIRTFB;
++			fb_info.fix.smem_len = PAGE_ALIGN(len + off);	/* (the programs map it from its page) */
++			fb_info.fbdefio = &macfb_defio;
++			if (fb_deferred_io_init(&fb_info)) {
++				fb_info.fbdefio = NULL;
++				fb_info.fix.smem_len = len;
++				fb_info.screen_base = sh_card;
++				fb_info.flags &= ~FBINFO_VIRTFB;
++				sh_pages = NULL;
++			} else {
++				sh_ready = true;
++				pr_info("macfb: the screen drawn in RAM, put on the card by what changed\n");
++				sh_flip_init(mac_bi_data.videoaddr, (unsigned char *)slot_addr);
++			}
++		}
++		if (!sh_pages) {
++			vfree(pg);
++			vfree(sent);
++		}
++	}
++	if (!sh_pages)
++		macfb_shadow = 0;
++
 +	macfb_vbl_start();
  	err = register_framebuffer(&fb_info);
  	if (err)
@@ -21355,7 +22810,7 @@ index ef3d2304e..ec0cdf294 100644
  
  	return 0;
  
-@@ -896,4 +1473,12 @@ static int __init macfb_init(void)
+@@ -896,4 +1955,12 @@ static int __init macfb_init(void)
  }
  
  module_init(macfb_init);
