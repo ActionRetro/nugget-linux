@@ -1,4 +1,4 @@
-# Porting Nugget Linux with an AI assistant
+# Porting Nugget Linux to your own vintage computer with an AI assistant
 
 This document is for you and your AI coding assistant. Give the assistant this
 file (or point it at this repository and tell it to read this first). It
