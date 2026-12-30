@@ -153,6 +153,13 @@ nugui, a toolkit of the desktop's own controls ([userland/nugui](userland/nugui/
 On the SE/30 itself, VisualLua makes programs the way Visual Basic did:
 controls drawn on a form, and Lua code behind them ([vlua/README.md](vlua/README.md)).
 
+## Porting it to your own machine
+
+[PORTING-WITH-AI.md](PORTING-WITH-AI.md) is an onboarding guide to give
+your AI coding assistant. It covers how the existing ports and their
+toolchains fit together, what the desktop needs from a machine, and a plan
+for bringing Nugget Linux up on hardware of your own, 68K or not.
+
 ## Building
 
 The build runs in Docker. On macOS the Linux kernel tree needs a
