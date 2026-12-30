@@ -150,6 +150,13 @@ up, a first app, how the desktop and the 68000 shape what you write, and
 full-screen games. `sdk/build.sh` builds an app, and `sdk/mkdisk.py` puts
 it on a floppy image.
 
+## Porting it to your own machine
+
+[PORTING-WITH-AI.md](PORTING-WITH-AI.md) is an onboarding guide to give
+your AI coding assistant. It covers how the existing ports and their
+toolchains fit together, what the desktop needs from a machine, and a plan
+for bringing Nugget Linux up on hardware of your own, 68K or not.
+
 ## Building
 
 The build runs in Docker. On macOS the Linux kernel tree needs a
