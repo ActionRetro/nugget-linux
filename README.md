@@ -158,6 +158,10 @@ toolchains fit together, what the desktop needs from a machine, and a plan
 for bringing Nugget Linux up on hardware of your own, 68K or not. A port
 you share with anyone needs a name of its own, not "Nugget Linux".
 
+The guide describes the ports and tools in the current work, on the
+[nugdesk branch](https://github.com/ActionRetro/nugget-linux/tree/nugdesk);
+start from that branch, not this release.
+
 ## Building
 
 The build runs in Docker. On macOS the Linux kernel tree needs a
