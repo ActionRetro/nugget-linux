@@ -4,7 +4,7 @@ Nugget Linux's port to the Amiga 500, based on Nugget Linux. The target: an A500
 1.3, an A590 with 2 MB of fast RAM, and 512 KB in the trapdoor: 3 MB.
 Developed in FS-UAE. It boots and works on a real one too (2027-01-01): an A500
 with an A590 run from 5 V and a BlueSCSI in place of its disk, its boot ROM's
-version not known. The games had small glitches there (Not done, below).
+version not known.
 
     ./amiga/make-amiga.sh            amiga/build/amiga.adf (boot), apps.adf, amiget.hdf
     python3 amiga/emu.py --df0 amiga/build/amiga.adf --df1 amiga/build/apps.adf -f SCRIPT
@@ -31,7 +31,10 @@ wide. Interlaced, 640x512 (NTSC 640x400), with `a500.lace` on the kernel's
 command line: the left mouse button held while it loads, `Amiget a500.lace`
 from a hard disk, or make-amiga.sh's CMDLINE.
 The desktop, NugTerm, About, Bricks and Solitaire fit in both. NTSC: not tried.
-The pointer is a hardware sprite the kernel moves each field.
+The pointer is a hardware sprite the kernel moves each field. Its struct is
+at /dev/pointer (asm/a500_pointer.h), not the Plus's /dev/kcursor: under that name
+the SDK took it for the Plus's struct, and the games read the mouse's y for its x
+(a card picked up in Solitaire went far to the left), and counted in its fields.
 
 ## Kickstart's graphics.library (2027-01-01)
 
@@ -120,9 +123,9 @@ DF0 alone, not tried.
 ## Not done
 
 - Starting takes ~90 s to init (FAST=1 builds): mostly inflating, in C.
-- On the real machine the games have minor graphic glitches, and the mouse's
-  position is off in places. Not looked into; maybe the 640x256 screen, which
-  they weren't made for. To try: the same with `a500.lace`.
+- On the real machine Bricks once left a ball on the screen as a game began.
+  Not seen in FS-UAE, before or after the pointer's fix (above); maybe that,
+  maybe the blitter's busy bit, read too soon (rom_wait). To try again there.
 - LisaQuest's message and status lines are wider than its window in Topaz.
 - Landmine, NugEdit, Scribble, Settings, Wallpaper: built, not tried.
 - Shut Down, the desktop's Restart (`reboot` works), and the right Amiga key's shortcuts: not tried.

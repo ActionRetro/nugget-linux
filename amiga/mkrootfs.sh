@@ -63,7 +63,7 @@ for a in Eyes NugMon NugTerm; do ln -sf /bin/nugdesk apps/$a; done
 rm -rf dev && mkdir -p dev/input && cd dev
 for d in console,c,5,1 tty,c,5,0 tty0,c,4,0 tty1,c,4,1 tty2,c,4,2 \
          null,c,1,3 zero,c,1,5 random,c,1,8 urandom,c,1,9 \
-         fb0,c,29,0 ttyS0,c,4,64 fd0,c,10,240 fd1,c,10,241 hd0,c,10,244 sound,c,10,242 kcursor,c,10,243 \
+         fb0,c,29,0 ttyS0,c,4,64 fd0,c,10,240 fd1,c,10,241 hd0,c,10,244 sound,c,10,242 pointer,c,10,243 \
          ptyp0,c,2,0 ptyp1,c,2,1 ptyp2,c,2,2 ptyp3,c,2,3 \
          ttyp0,c,3,0 ttyp1,c,3,1 ttyp2,c,3,2 ttyp3,c,3,3; do
   touch "@$d"

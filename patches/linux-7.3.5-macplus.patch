@@ -1892,7 +1892,7 @@ index 000000000..495559a27
 +}
 diff --git a/arch/m68k/68000/a500/pointer.c b/arch/m68k/68000/a500/pointer.c
 new file mode 100644
-index 000000000..81a8f5339
+index 000000000..c636a9bb1
 --- /dev/null
 +++ b/arch/m68k/68000/a500/pointer.c
 @@ -0,0 +1,150 @@
@@ -2037,7 +2037,7 @@ index 000000000..81a8f5339
 +
 +static struct miscdevice ptr_dev = {
 +	.minor	= MINOR_KCURSOR,
-+	.name	= "kcursor",
++	.name	= "pointer",
 +	.fops	= &ptr_fops,
 +};
 +
@@ -15405,15 +15405,16 @@ index 000000000..c1951aadc
 +#endif /* _ASM_M68K_A500_H */
 diff --git a/arch/m68k/include/asm/a500_pointer.h b/arch/m68k/include/asm/a500_pointer.h
 new file mode 100644
-index 000000000..2428c4978
+index 000000000..01b93764f
 --- /dev/null
 +++ b/arch/m68k/include/asm/a500_pointer.h
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,22 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * The Amiga's mouse pointer: a hardware sprite, moved by the kernel as each
 + * field starts and shared with the desktop, which finds it by reading its
-+ * address from /dev/kcursor (no MMU: one address for all). The screen's
++ * address from /dev/pointer (no MMU: one address for all; not /dev/kcursor,
++ * which is struct macplus_cursor's: programs would take this for one). The screen's
 + * never drawn on for it, so nothing has to keep off it.
 + */
 +#ifndef _A500_POINTER_H

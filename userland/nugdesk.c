@@ -2547,7 +2547,7 @@ static void ap_image(void)
 static void ap_open(void)
 {
 	static struct a500_pointer none;	/* (an older kernel's: no pointer) */
-	int fd = open("/dev/kcursor", O_RDONLY | O_CLOEXEC);	/* (kept open: closed, it goes) */
+	int fd = open("/dev/pointer", O_RDONLY | O_CLOEXEC);	/* (kept open: closed, it goes) */
 
 	if (fd < 0 || read(fd, &ap, sizeof(ap)) != sizeof(ap))
 		ap = &none;

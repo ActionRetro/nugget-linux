@@ -59,6 +59,8 @@ static long rom_call(int lvo, long d0, long d1, long d2, long d3, long d4, long 
 
 static void rom_wait(void)
 {
+	(void)CUSTOM(R_DMACONR);	/* (an older Agnus says it's done just after it's
+					 * begun: the first look doesn't count) */
 	while (CUSTOM(R_DMACONR) & 0x4000)
 		;
 }
