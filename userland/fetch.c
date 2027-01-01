@@ -53,7 +53,26 @@ static void putn(long v)
  * The picture, a line of it before each line of details (padded to the
  * same width), and the machine's particulars.
  */
-#ifdef LISA
+#ifdef AMIGA	/* (with -DLISA: amiga/mkrootfs.sh) */
+#define HOSTNAME	"amiga"
+#define HOST		"Commodore Amiga 500"
+#define TERMINAL	"fbcon, 6x11 font"
+#define MHZ		"7.09"
+static const char *const logo[] = {
+	"                     ////      ",
+	"                    ////       ",
+	"                   ////        ",
+	"                  ////         ",
+	"     \\\\\\\\        ////          ",
+	"      \\\\\\\\      ////           ",
+	"       \\\\\\\\    ////            ",
+	"        \\\\\\\\  ////             ",
+	"         \\\\\\\\////              ",
+	"          \\\\\\\\//               ",
+	"           \\\\\\\\                ",
+};
+#define BLANK		"                               "
+#elif defined(LISA)
 #define HOSTNAME	"lisa"
 #define HOST		"Apple Lisa 2/10"
 #define DISPLAY		"720x364, 1-bit, 60 Hz"
@@ -274,7 +293,9 @@ int main(void)
 	row();
 	put("------------\n");
 	row();
-#ifdef LISA
+#ifdef AMIGA
+	put("OS: Amiget Linux, based on Nugget Linux (no MMU, BusyBox userland)\n");
+#elif defined(LISA)
 	{
 		/* (the Lisa's MMU in use: a program's memory, this stack too,
 		 * through windows from $200000; with lisa_mmu=off, where it is) */
@@ -329,7 +350,16 @@ int main(void)
 	row();
 	put("Shell: BusyBox hush\n");
 	row();
+#ifdef AMIGA
+	{
+		char cl[256];
+
+		put(strstr(slurp("/proc/cmdline", cl, sizeof(cl)), "a500.lace") ?
+		    "Display: 640x512 interlaced, 1-bit, 50 Hz\n" : "Display: 640x256, 1-bit, 50 Hz\n");
+	}
+#else
 	put("Display: " DISPLAY "\n");
+#endif
 	row();
 	put("Terminal: " TERMINAL "\n");
 	row();
@@ -416,7 +446,7 @@ int main(void)
 	putn(field(mtd, "mtd0:", 16) / 1024);
 	put(" KiB ROMfs, read-only\n");
 #endif
-#ifdef LISA
+#if defined(LISA) && !defined(AMIGA)
 	if ((i = open("/dev/profile", O_RDONLY)) >= 0) {
 		long size = lseek(i, 0, SEEK_END);
 

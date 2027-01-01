@@ -12,7 +12,11 @@
  */
 #include <unistd.h>
 
+#ifdef AMIGA
+static const char msg[] = "\r\nAmiget Linux: press Enter for a shell.\r\n";
+#else
 static const char msg[] = "\r\nNugget Linux: press Enter for a shell.\r\n";
+#endif
 
 int main(void)
 {
