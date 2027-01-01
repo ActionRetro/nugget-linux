@@ -1018,6 +1018,10 @@ int main(void)
 	tall = nug_screen_h < nug_screen_w / 2 + 40;	/* (the Lisa's tall pixels) */
 	bw = tall ? 28 : 20;
 	bh = tall ? 19 : 20;
+#ifdef AMIGA
+	if (nug_screen_h < 300)		/* (640 x 256: pixels twice as tall as wide) */
+		bh = 14;
+#endif
 	D = (long)bw << 8;
 	RS = D * 222 / 256;			/* (a row down: sqrt(3)/2 of one across) */
 	DEADN = D / 2 + (NROW - 1) * RS + D / 2;

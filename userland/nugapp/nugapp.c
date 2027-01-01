@@ -76,6 +76,16 @@ static unsigned char *scr;		/* (mapped at the first lease) */
 #include "../../src/linux/arch/m68k/include/asm/macplus_cursor.h"
 #endif
 static struct macplus_cursor *skc;
+/*
+ * The Amiga (-DAMIGA): the pointer's a hardware sprite, moved by the kernel
+ * and shown by the desktop over our windows too -- nothing to draw or to keep
+ * off here, only read where it is. Its struct isn't the Plus's, so neither's
+ * its device's name.
+ */
+#ifdef AMIGA
+#include "../../src/linux/arch/m68k/include/asm/a500_pointer.h"
+static struct a500_pointer *apt;
+#endif
 static int skc_held;
 static int scr_stride;
 /*
@@ -145,6 +155,10 @@ static void ptr_on(void)
 {
 	int w = p_win, x, y, r, b;
 
+#ifdef AMIGA
+	if (apt)
+		return;
+#endif
 	if (skc) {			/* (the kernel's: back at its next blank) */
 		if (skc_held) {
 			skc_held = 0;
@@ -770,6 +784,15 @@ static int parse(struct nug_event *e)
 						skc = km;	/* (the desktop's on: it's drawing) */
 					close(kf);
 				}
+#elif defined(AMIGA)
+				int kf = open("/dev/pointer", O_RDONLY | O_CLOEXEC);
+				struct a500_pointer *c;
+
+				if (kf >= 0) {
+					if (read(kf, &c, sizeof(c)) == sizeof(c))
+						apt = c;
+					close(kf);
+				}
 #else
 				int kf = open("/dev/kcursor", O_RDONLY);
 				struct macplus_cursor *c;
@@ -1011,6 +1034,9 @@ static int cap_accel(int d, int n)
 {
 	int a = d < 0 ? -d : d, t = 5 * n;
 
+#ifdef AMIGA
+	return d;			/* (its pointer moves as the mouse does) */
+#endif
 	if (a > t)
 		a = t + (a - t) * 3;
 	return d < 0 ? -a : a;
@@ -1145,6 +1171,12 @@ void nug_capture(int win, int on)
 				cap_x = skc->x - dr[win].x, cap_y = skc->y - dr[win].y;
 				cap_clamp();
 			}
+#ifdef AMIGA
+			if (apt) {		/* (the same) */
+				cap_x = apt->x - dr[win].x, cap_y = apt->y - dr[win].y;
+				cap_clamp();
+			}
+#endif
 			cap_n = cap_moved = cap_qn = 0;
 			cap_early = cap_own = 1;
 		}
@@ -1280,6 +1312,13 @@ int nug_mouse(int *dx, int *dy, int *down, int *presses)
 
 int nug_pointer(int win, int *x, int *y)
 {
+#ifdef AMIGA
+	if (!apt || !apt->on || !nug_direct(win))
+		return 0;
+	*x = apt->x - dr[win].x;
+	*y = apt->y - dr[win].y;
+	return 1;
+#endif
 	if (!skc || !skc->on || !nug_direct(win))
 		return 0;
 	*x = skc->x - dr[win].x;

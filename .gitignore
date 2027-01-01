@@ -136,3 +136,8 @@ classic/src/
 /sysinfo/build/
 /sysinfo/build-ppc/
 /mac030/aux/
+
+# the Amiga port: build output
+/amiga/build/
+*.adf
+*.hdf

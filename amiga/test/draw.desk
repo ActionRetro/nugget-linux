@@ -1,0 +1,11 @@
+wait 15000
+open NugTerm
+wait 20000
+about
+wait 10000
+close
+open Bricks
+wait 25000
+close
+open Solitaire
+wait 40000

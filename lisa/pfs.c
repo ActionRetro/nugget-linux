@@ -30,6 +30,9 @@
  * again when the other has changed it.
  */
 #include <string.h>
+#ifdef AMIGA
+#include <stdlib.h>
+#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -46,7 +49,22 @@ typedef unsigned int u32;
 #define END	0xffff
 #define RSV	0xfffe
 #define MAGIC	"NUGPFS1"
+/*
+ * On the Amiga (-DAMIGA, amiga/), the disk's a floppy, in either drive: the
+ * first of DF1: and DF0: with files of ours on it, looked for at each "m".
+ * Disks come and go, and may be locked; a blank one's never formatted
+ * without being told to.
+ */
+#ifdef AMIGA
+#define DISK	"Disk"
+/* (the hard disk's partition, if there's no floppy of ours in; or only the
+ * one the shell's PFS says: PFS=/dev/hd0 pfs ls) */
+#define NDEVS	3
+static const char *devs[NDEVS] = { "/dev/fd1", "/dev/fd0", "/dev/hd0" };
+#else
+#define DISK	"ProFile"
 #define DEV	"/dev/profile"
+#endif
 #define LOCK	"/tmp/.pfs"
 
 struct sb {
@@ -161,14 +179,14 @@ static int err(const char *w)
 static int bread(u16 b, void *p)
 {
 	if (pread(dev, p, BS, (off_t)b * BS) != BS)
-		return err("the ProFile couldn't be read");
+		return err("the " DISK " couldn't be read");
 	return 0;
 }
 
 static int bwrite(u16 b, const void *p)
 {
 	if (pwrite(dev, p, BS, (off_t)b * BS) != BS)
-		return err("the ProFile couldn't be written");
+		return err("the " DISK " couldn't be written");
 	return 0;
 }
 
@@ -209,7 +227,7 @@ static int brun(u16 b, void *p, int n, int write)
 	ssize_t r = write ? pwrite(dev, p, n * BS, (off_t)b * BS) : pread(dev, p, n * BS, (off_t)b * BS);
 
 	if (r != n * BS)
-		return err(write ? "the ProFile couldn't be written" : "the ProFile couldn't be read");
+		return err(write ? "the " DISK " couldn't be written" : "the " DISK " couldn't be read");
 	return 0;
 }
 
@@ -256,7 +274,7 @@ static u16 alloc(void)
 			return b;
 		}
 	}
-	err("the ProFile is full");
+	err("the " DISK " is full");
 	return 0;
 }
 
@@ -279,11 +297,19 @@ static u32 nfree(void)
 	return n;
 }
 
+#ifdef AMIGA
+static int new_disk(void), load(int may_format);
+#endif
+
 /* an empty filesystem, named name */
 static int format(const char *name)
 {
 	u32 i, mb, gen = sb.gen;
 
+#ifdef AMIGA
+	if (new_disk() < 0)
+		return -1;
+#endif
 	map_free();
 	memset(&sb, 0, sizeof(sb));
 	memcpy(sb.magic, MAGIC, 8);
@@ -291,7 +317,7 @@ static int format(const char *name)
 	if (sb.nblocks > 65000)
 		sb.nblocks = 65000;
 	if (sb.nblocks < 64)
-		return err("the ProFile is too small");
+		return err("the " DISK " is too small");
 	mb = (sb.nblocks * 2 + BS - 1) / BS;
 	sb.map_blocks = mb;
 	sb.root = 1 + mb;
@@ -308,8 +334,94 @@ static int format(const char *name)
 	if (bwrite(sb.root, blk) < 0)
 		return -1;
 	sb.gen = gen + 1000;	/* (the other pfs reads it all again) */
+#ifdef AMIGA
+	if (sync_map() < 0 || fsync(dev) < 0)
+		return err("the disk can't be written");
+	close(dev);		/* (no longer new) */
+	dev = -1;
+	map_free();
+	return load(0);
+#else
 	return sync_map();
+#endif
 }
+
+#ifdef AMIGA
+static int locked, ours;	/* (ours: the disk the system started from) */
+
+/* the disk with our files on it, opened; else -1 */
+static int find_disk(void)
+{
+	int i;
+
+	if (dev >= 0)
+		close(dev);
+	dev = -1;
+	map_free();
+	ours = 0;
+	for (i = 0; i < NDEVS && devs[i]; i++) {
+		locked = 0;
+		if ((dev = open(devs[i], O_RDWR)) < 0 && errno == EROFS) {
+			locked = 1;
+			dev = open(devs[i], O_RDONLY);
+		}
+		if (dev < 0)
+			continue;
+		if (bread(0, io) == 0) {
+			if (!memcmp(io, MAGIC, 8))
+				return 0;
+			if (!memcmp(io + BS - 8, "NUGBOOT", 8))
+				ours = 1;
+		}
+		close(dev);
+		dev = -1;
+	}
+	return -1;
+}
+
+/* a disk to format: one that isn't the system's, opened as new (blank ones
+ * can't be read) */
+static int new_disk(void)
+{
+	static const u16 look[3] = { 1, 880, 1759 };
+	int i, k, fd, quick = 1;
+	u16 b;
+
+	find_disk();
+	if (dev >= 0)
+		close(dev);
+	dev = -1;
+	map_free();
+	for (i = 0; i < NDEVS && devs[i]; i++) {
+		int hd = !strcmp(devs[i], "/dev/hd0");
+
+		if ((fd = open(devs[i], O_RDONLY)) < 0)
+			continue;
+		if (pread(fd, io, BS, 0) == BS && !memcmp(io + BS - 8, "NUGBOOT", 8)) {
+			close(fd);
+			continue;
+		}
+		if (hd && i && !memcmp(io, MAGIC, 8)) {
+			/* (a floppy was meant, likely: not without its name) */
+			close(fd);
+			return err("the hard disk has files: PFS=/dev/hd0 pfs format");
+		}
+		for (k = 0; k < 3 && !hd; k++)	/* (it has tracks already, or is it blank?) */
+			if (pread(fd, io, BS, (off_t)look[k] * BS) != BS)
+				quick = 0;
+		close(fd);
+		if ((dev = open(devs[i], O_RDWR | O_TRUNC)) >= 0) {
+			memset(io, 0, BS);
+			for (b = 0; b < 1760 && !quick; b++)
+				if (bwrite(b, io) < 0)
+					return -1;
+			return 0;
+		}
+		return err(errno == EROFS ? "the disk is locked" : "the disk can't be written");
+	}
+	return err("there's no disk to initialize");
+}
+#endif
 
 /* the superblock, and the map if it's changed (or not read yet) */
 static int load(int may_format)
@@ -317,15 +429,21 @@ static int load(int may_format)
 	struct sb s;
 	u32 i;
 
+#ifdef AMIGA
+	if ((may_format || dev < 0) && find_disk() < 0)
+		return err("there's no disk with files");
+	may_format = 0;
+#else
 	if (dev < 0 && (dev = open(DEV, O_RDWR)) < 0)
-		return err("there's no ProFile");
+		return err("there's no " DISK);
+#endif
 	if (bread(0, io) < 0)
 		return -1;
 	memcpy(&s, io, sizeof(s));
 	if (memcmp(s.magic, MAGIC, 8)) {
 		if (!may_format)
-			return err("the ProFile has no files yet");
-		return format("ProFile");
+			return err("the " DISK " has no files yet");
+		return format(DISK);
 	}
 	if (map && s.gen == sb.gen && s.nblocks == sb.nblocks)
 		return 0;
@@ -376,7 +494,7 @@ static int lock(void)
 		if (n <= 0 || (kill(pid_of(p), 0) < 0 && errno == ESRCH))
 			unlink(LOCK);		/* (its owner's gone) */
 		else if (++tries > 600)
-			return err("the ProFile is busy");
+			return err("the " DISK " is busy");
 		else
 			usleep(50000);
 	}
@@ -800,7 +918,7 @@ static int copy(const char *from, const char *to)
 			return -1;
 		return copy_out(&a.e, to);
 	}
-	return err("a copy goes to or from the ProFile");
+	return err("a copy goes to or from the " DISK);
 }
 
 /* r LOC NEW: renamed, or moved to another folder */
@@ -908,6 +1026,11 @@ static void request(char *line)
 		return;
 	}
 	if (load(f[0][0] == 'm') < 0 && f[0][0] != 'v') {
+#ifdef AMIGA
+		if (f[0][0] == 'm' && ours)
+			say("m", "nug", NULL, NULL);
+		else
+#endif
 		if (f[0][0] == 'm')
 			say("m", "bad", why, NULL);
 		else
@@ -917,7 +1040,11 @@ static void request(char *line)
 	}
 	switch (f[0][0]) {
 	case 'm':
+#ifdef AMIGA
+		say("m", "ok", sb.name, locked ? "1" : "0");
+#else
 		say("m", "ok", sb.name, "0");
+#endif
 		break;
 	case 'u': case 'f': case 'j':
 		answer(k[0], sync_map());
@@ -947,7 +1074,7 @@ static void request(char *line)
 		    NULL, NULL);
 		break;
 	case 'v':
-		answer('v', format(f[2] && f[2][0] ? f[2] : "ProFile"));
+		answer('v', format(f[2] && f[2][0] ? f[2] : DISK));
 		break;
 	case 'n':			/* n NAME: the ProFile's own name (the desktop's) */
 		if (!f[1] || !f[1][0] || strlen(f[1]) > 27 || strchr(f[1], ':')) {
@@ -990,7 +1117,7 @@ static int usage(void)
 {
 	put(2, "usage: pfs ls [DIR] | get FILE [TO] | put FROM [TO] | rm FILE |\n"
 	       "       mkdir DIR | mv FILE NEW | df | format\n"
-	       "(files on the ProFile: paths from its top, as notes/todo.txt)\n");
+	       "(files on the " DISK ": paths from its top, as notes/todo.txt)\n");
 	return 1;
 }
 
@@ -1019,6 +1146,14 @@ int main(int argc, char **argv)
 	const char *cmd = argc > 1 ? argv[1] : "";
 	struct at a, d;
 	char name[48], t[256], s[12];
+#ifdef AMIGA
+	{
+		const char *e = getenv("PFS");
+
+		if (e && *e)
+			devs[0] = e, devs[1] = NULL;
+	}
+#endif
 
 	if (!strcmp(cmd, "-s")) {
 		serve();
@@ -1128,9 +1263,11 @@ int main(int argc, char **argv)
 		put(1, s);
 		put(1, " KB free\n");
 	} else if (!strcmp(cmd, "format")) {
+#ifndef AMIGA
 		if (dev < 0 && (dev = open(DEV, O_RDWR)) < 0)
-			return err("there's no ProFile"), fail();
-		if (format("ProFile") < 0)
+			return err("there's no " DISK), fail();
+#endif
+		if (format(DISK) < 0)
 			return fail();
 	} else {
 		unlock();

@@ -42,6 +42,14 @@
  *   osd LINE      a front button's line, as /proc/macplus_buttons says it (v+5, b-)
  */
 #include <errno.h>
+/* the disk of files' name, where it has none of its own */
+#ifdef AMIGA
+#define SYSNM	"Amiget"	/* the system's own disk */
+#define DISKNM	"Disk"		/* (a floppy, in either drive: pfs looks) */
+#else
+#define SYSNM	"Nugget"
+#define DISKNM	"ProFile"
+#endif
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -185,10 +193,23 @@ static int scr_sw = 512, scr_sh = 342, scr_stride = 64;
 #define MACHINE	"Macintosh"
 #endif
 #else
+#ifdef AMIGA
+/*
+ * The Amiga 500 (-DAMIGA, amiga/): the Lisa's desktop on a screen of 640 x
+ * 512 (interlaced; NTSC's 400 rows, with a500.lace; else half as many), its
+ * height read from the framebuffer at the start; Kickstart's Topaz.
+ */
+static int scr_sh = 512;
+#define SW	640
+#define SH	scr_sh
+#define STRIDE	80
+#define MACHINE	"Amiga"
+#else
 #define SW	720
 #define SH	364
 #define STRIDE	90
 #define MACHINE	"Lisa"
+#endif
 #define MACDISK	1		/* the ProFile's files: pfs (lisa/pfs.c), as hfsd, */
 #define PROFILE	1		/*  its disk drive 0 */
 #define FINDER	1		/* the Finder's ways: names on two lines, a View menu,
@@ -208,6 +229,9 @@ static int scr_sw = 512, scr_sh = 342, scr_stride = 64;
 #define FINDER	1
 #define APPMENUS 1
 #define SND_PANEL	1	/* (sound: the networking kernels' /dev/sound) */
+#endif
+#ifdef AMIGA
+#define SND_PANEL	1	/* (Paula's /dev/sound) */
 #endif
 #if defined(SE30) && defined(SND_PANEL)
 #define CPU_MENU	1	/* the Color Classic's PowerPC card: the bar's 68K or
@@ -1019,6 +1043,48 @@ static void fill_c(int x0, int y0, int x1, int y1, pix c)
 }
 #endif
 
+#ifdef AMIGA
+#include "amiga-rom.h"
+
+static int banding;		/* (below: drawing in a band) */
+
+/*
+ * r filled by the blitter, if it's big enough to be worth the call (small
+ * ones the 68000 does as soon) and on the screen or in the band, both in
+ * chip RAM: 1, else 0.
+ */
+static int fill_rom(struct rect r, int pat)
+{
+	static u16 tab[8];
+	struct rom_bitmap *b = &rom_scr;
+	int w = r.x1 - r.x0, h = r.y1 - r.y0, i;
+
+	if (!rom_gfx || h < 6 || w < 24 || (long)w * h < 800 || stride != STRIDE)
+		return 0;
+	if (fb != scr_fb) {
+		if (!banding)
+			return 0;
+		b = &rom_band;
+		r.y0 -= rom_band_y, r.y1 -= rom_band_y;
+	}
+	if (!rom_in(b, r.x0, r.y0, r.x1, r.y1))
+		return 0;
+	if (pat == WHITE || pat == BLACK)
+		rom_fill(b, r.x0, r.y0, r.x1, r.y1, pat == BLACK, ROM_JAM1, NULL);
+	else if (pat == INVERT)
+		rom_fill(b, r.x0, r.y0, r.x1, r.y1, 1, ROM_COMPLEMENT, NULL);
+	else {
+		for (i = 0; i < 8; i++)		/* (the pattern's rows: the bitmap's) */
+			tab[i] = pat_byte(pat, i + (b == &rom_band ? rom_band_y : 0)) * 0x101;
+		if (pat == DIM)
+			rom_fill(b, r.x0, r.y0, r.x1, r.y1, 0, ROM_JAM1, tab);
+		else
+			rom_fill(b, r.x0, r.y0, r.x1, r.y1, 1, ROM_JAM2, tab);
+	}
+	return 1;
+}
+#endif
+
 static void fill(int x0, int y0, int x1, int y1, int pat)
 {
 	struct rect r = r_and(R(x0, y0, x1, y1), clip);
@@ -1041,6 +1107,10 @@ static void fill(int x0, int y0, int x1, int y1, int pat)
 #ifdef NATIVE
 	nfill(r, pat, 0);
 	return;
+#endif
+#ifdef AMIGA
+	if (fill_rom(r, pat))
+		return;
 #endif
 	/*
 	 * The rows by hand (fill_rows): what's the same on each -- the edges'
@@ -1381,6 +1451,58 @@ static void sysfont_6x11(void)
 	font_asc = 9;
 }
 
+#ifdef AMIGA
+/*
+ * The system font: Topaz 8 from the Kickstart ROM, wherever in it this
+ * version has it (its TextFont: 8 high, 8 wide, characters 0x20 to 0xFF,
+ * the name "topaz.font"). Interlaced, each row twice: as Workbench shows
+ * it, 16 rows high, and steady -- both fields have the same rows.
+ */
+static int sysfont_topaz(void)
+{
+	const u16 *end = (const u16 *)0xFFFFE0, *w;
+	unsigned long size = *(const unsigned long *)0xFFFFEC;	/* (the ROM's: its own word) */
+	int twice = SH > 300, c, y;
+
+	if (size != 0x40000 && size != 0x80000)
+		return 0;
+	for (w = (const u16 *)(0x1000000 - size); w < end; w++) {
+		unsigned long name, bits, loc;
+		int mod;
+
+		if (w[9] != 0x20ff || w[3] != 8 || w[5] != 8 || w[7] != 1)
+			continue;
+		name = (unsigned long)w[0] << 16 | w[1];
+		bits = (unsigned long)w[10] << 16 | w[11];
+		mod = w[12];
+		loc = (unsigned long)w[13] << 16 | w[14];
+		if (name < 0xF80000 || name >= 0xFFFFF0 || memcmp((const char *)name, "topaz", 5) ||
+		    bits < 0xF80000 || bits >= 0xFFF000 || loc < 0xF80000 || loc >= 0xFFF000 || (loc & 1))
+			continue;
+		if (!sf_alloc())
+			return 0;
+		for (c = 0; c < CH_COUNT; c++) {
+			int at = ((const u16 *)loc)[2 * c];	/* (its first bit; then its width) */
+
+			sf_w[c] = 8;
+			for (y = 0; y < 8; y++) {
+				const u8 *b = (const u8 *)bits + y * mod + (at >> 3);
+				u16 v = (u16)((b[0] << 8 | b[1]) << (at & 7)) & 0xff00;
+
+				if (twice)
+					sf_bits[c * 16 + 2 * y] = sf_bits[c * 16 + 2 * y + 1] = v;
+				else
+					sf_bits[c * 16 + y] = v;
+			}
+		}
+		font_h = twice ? 16 : 8;
+		font_asc = twice ? 13 : 6;
+		return 1;
+	}
+	return 0;
+}
+#endif
+
 #ifdef MACPLUS
 #ifdef SE30
 /* (the ROM mapped from /dev/mem at its physical address, as stage 2 says:
@@ -1625,6 +1747,51 @@ static void button8(int x, int y, int w, int h, const char *t, int def, int down
 #endif
 
 
+#ifdef ROMBENCH
+static int topaz_off;
+#endif
+#ifdef AMIGA
+/* Topaz, wholly showing: 8 wide, each row twice (sysfont_topaz) -- a
+ * character at a time down the screen, each pair of rows looked up and
+ * shifted once (text_row's way was 0.6 ms a character, this is a fifth) */
+__attribute__((optimize("O2"), noinline))
+static void text_topaz(u8 *d, const char *s, int n, int sh, int white)
+{
+	long st = stride;
+
+	for (; n-- > 0 && *s; s++, d++) {
+		const u16 *g = sf_bits + ch_index(*s) * 16;
+		u8 *p = d;
+		short k;
+
+		for (k = 7; k >= 0; k--) {
+			u16 v = *g;
+			u8 lo;
+
+			g += 2;
+			if (!v) {
+				p += 2 * st;
+				continue;
+			}
+			v >>= sh;
+			lo = v;
+			v >>= 8;
+			if (white) {
+				v = ~v, lo = ~lo;
+				p[0] &= (u8)v, p[1] &= lo;
+				p += st;
+				p[0] &= (u8)v, p[1] &= lo;
+			} else {
+				p[0] |= (u8)v, p[1] |= lo;
+				p += st;
+				p[0] |= (u8)v, p[1] |= lo;
+			}
+			p += st;
+		}
+	}
+}
+#endif
+
 /* n characters of s at x, its top at y, in BLACK or WHITE (only the
  * glyphs' own pixels: the ground's what's there) */
 static void text_n(int x, int y, const char *s, int n, int color)
@@ -1661,6 +1828,16 @@ static void text_n(int x, int y, const char *s, int n, int color)
 
 		/* (by hand, text_row: each glyph's bits and width looked up once
 		 * for the string, not on each of its rows) */
+#ifdef AMIGA
+		if (
+#ifdef ROMBENCH
+		    !topaz_off &&
+#endif
+		    font_h == 16 && r0 == 0 && r1 == 16 && sf_w[0] == 8) {
+			text_topaz(fb + (long)y * stride + (x >> 3), s, n, x & 7, color == WHITE);
+			return;
+		}
+#endif
 		for (r = n; r-- > 0 && *q && m < 64; q++, m++) {
 			int c = ch_index(*q);
 
@@ -2277,8 +2454,12 @@ static void gtext(int x, int y, const char *t, int n, int set)
 
 static void ftext(int x, int y, const char *s, int n)
 {
+#ifdef AMIGA
+	frow(x, y, s, strnlen(s, n), 0);	/* (4 ms a glyph, one at a time) */
+#else
 	for (; n-- > 0 && *s; s++, x += FW)
 		glyph(x, y, *s, 0);
+#endif
 }
 
 /* ---- the pointer: a black arrow with a white halo (the Plus desktop's) ---- */
@@ -2349,6 +2530,36 @@ static const struct pshape {
 static const struct pshape *pshape = &pshapes[0];
 
 static int mx, my;			/* (the screen's middle at the start: main) */
+
+#ifdef AMIGA
+/* the kernel's: a sprite (asm/a500_pointer.h), nothing drawn for it here */
+#include <asm/a500_pointer.h>
+static struct a500_pointer *ap;
+static int ap_moved;			/* (a move of its own: it may be further on by now) */
+
+static void ap_image(void)
+{
+	ap->hotx = pshape->hx;
+	ap->hoty = pshape->hy;
+	memcpy(ap->mask, pshape->mask, sizeof(ap->mask));
+	memcpy(ap->ink, pshape->ink, sizeof(ap->ink));
+	ap->changed = 1;
+}
+
+static void ap_open(void)
+{
+	static struct a500_pointer none;	/* (an older kernel's: no pointer) */
+	int fd = open("/dev/pointer", O_RDONLY | O_CLOEXEC);	/* (kept open: closed, it goes) */
+
+	if (fd < 0 || read(fd, &ap, sizeof(ap)) != sizeof(ap))
+		ap = &none;
+	ap->maxx = SW - 1;
+	ap->maxy = SH - 1;
+	ap->x = mx;
+	ap->y = my;
+	ap_image();
+}
+#endif
 
 #ifdef MACPLUS
 /*
@@ -2455,7 +2666,11 @@ static void kc_open(void)
 	kc_tick();
 }
 #else
+#ifdef AMIGA
+static int kc_draws(void) { return 1; }
+#else
 static int kc_draws(void) { return 0; }	/* (the Lisa: we draw it) */
+#endif
 #endif
 
 #ifdef COLOR8
@@ -2474,6 +2689,9 @@ static void scr_touch(struct rect r);	/* (a leased window's: taken back first) *
 static int ptr_leased(void);		/* (the pointer over a leased window: not drawn) */
 static u8 ptr_lease_bits(int y, int bx);	/* (a byte's pixels its app draws) */
 static int lease_in(struct rect r);	/* (a leased window there at all) */
+#endif
+#ifdef AMIGA
+static struct appc *full_c;
 #endif
 
 #ifdef SHADOW
@@ -2556,7 +2774,7 @@ static void ptr_hide_r0(struct rect r)
 		return;
 	}
 #endif
-#ifdef NATIVE	/* (the color desktop's: the kernel's, always) */
+#if defined(NATIVE) || defined(AMIGA)	/* (the color desktop's: the kernel's, always) */
 	return;
 #else
 	if (!ptr_on || r_empty(r_and(r, R(under_x, under_y, under_x + 24, under_y + 16))))
@@ -2611,7 +2829,7 @@ static void ptr_show(void)
 #endif
 	int row, b, x = mx - pshape->hx, y = my - pshape->hy;
 
-#if !defined(MACPLUS) || defined(SE30)
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(AMIGA)
 	if (cap_win)		/* (the game's mouse: its card, say, the pointer) */
 		return;
 #endif
@@ -2629,6 +2847,13 @@ static void ptr_show(void)
 		kc_tick();
 		return;
 	}
+#endif
+#ifdef AMIGA
+	(void)row, (void)b, (void)x, (void)y;
+	if (ap)
+		ap->on = !cap_win && !full_c && !ptr_leased();
+	ptr_on = 1;
+	return;
 #endif
 #ifdef NATIVE	/* (the color desktop's: the kernel's, always) */
 	(void)row, (void)b, (void)x, (void)y;
@@ -2725,6 +2950,10 @@ static void ptr_shape(int k)
 		return;
 	ptr_hide_r0(R(0, 0, SW, SH));	/* (off, in its old shape) */
 	pshape = &pshapes[k];
+#ifdef AMIGA
+	if (ap)
+		ap_image();
+#endif
 #ifdef MACPLUS
 	if (kc) {
 		kc->hotx = pshape->hx;
@@ -2741,6 +2970,12 @@ static void ptr_set(int x, int y)
 {
 	mx = min(SW - 1, max(0, x));
 	my = min(SH - 1, max(0, y));
+#ifdef AMIGA
+	if (ap && !ap_moved) {
+		ap->x = mx;
+		ap->y = my;
+	}
+#endif
 #ifdef MACPLUS
 	if (kc) {
 		kc->x = mx;
@@ -3094,7 +3329,11 @@ static int app_icon(const char *name)
 
 #define MBH		20	/* the menu bar */
 #define CYCAPTION	19
+#ifdef AMIGA
+#define CYTEXTBASE	14	/* (Topaz's 16 rows: in the middle) */
+#else
 #define CYTEXTBASE	13
+#endif
 #define TOP		(1 + CYCAPTION + 1)	/* the frame above the content */
 #define CYGROW		11	/* the grow strip */
 #define CXGROW		16
@@ -4042,7 +4281,7 @@ static const struct { const char *name, *path; u8 icon, state; } dicon0[5] = {
 #ifdef UNIXHD
 	{ "Nugget HD", "/hd", I_HD, VS_UNIX },
 #else
-	{ "Nugget", "/", I_HD, VS_UNIX },
+	{ SYSNM, "/", I_HD, VS_UNIX },
 #endif
 	{ "RAM Disk", "/tmp", I_RAM, VS_UNIX },
 	{ "", NULL, I_FLOPPY, VS_EMPTY },
@@ -4158,7 +4397,11 @@ static int drag_hl(void);
 
 /* ---- the menu bar ---- */
 
+#ifdef AMIGA
+#define MITEM_H		18	/* (Topaz's 16 rows, and a little) */
+#else
 #define MITEM_H		16
+#endif
 #ifdef FINDER
 #define NMENUS		5
 #else
@@ -4552,7 +4795,7 @@ static void build_menu_desk(int which)
 		if (shown(2)) {		/* the ProFile: erased, not ejected */
 			l[0] = 0;
 			cat(l, sizeof(l), dicons[2].state == VS_HFS ? "Erase \"" : "Initialize \"",
-			    dicons[2].state == VS_HFS ? dicons[2].name : "ProFile", "\"...", (char *)0);
+			    dicons[2].state == VS_HFS ? dicons[2].name : DISKNM, "\"...", (char *)0);
 			add_mitem(l, A_INIT, 2, mac_ready());
 		}
 		(void)dev;
@@ -5291,7 +5534,7 @@ static void repaint(struct rect r)
 #endif
 }
 
-#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE) && !defined(AMIGA)
 static int pb;				/* (repaint_'s: the pointer drawn in its bands) */
 static u8 pb_under[16][3], pb_m[16][3];
 
@@ -5352,11 +5595,15 @@ static void repaint_(struct rect r)
 		return;
 	}
 	if (r_empty(r) || open_menu >= 0 || VOL_UP || fb != scr_fb || stride != STRIDE || NO_BANDS ||
+#ifdef AMIGA
+	    !(band_buf = (pixb *)A500_BAND_ADDR)) {
+#else
 	    (!band_buf && !(band_buf = malloc(BATCH_ROWS * STRIDE * sizeof(pixb))))) {
+#endif
 		repaint_draw(r);
 		return;
 	}
-#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE) && !defined(AMIGA)
 	/* (the pointer over it: drawn into the bands too, as they're put on
 	 * the screen -- taken off first and put back after, it was off the
 	 * screen between, and flickered each time an app drew under it:
@@ -5397,6 +5644,14 @@ static void repaint_(struct rect r)
 #if defined(COLOR8) && defined(MACPLUS)
 			kc_take();
 #endif
+#ifdef AMIGA
+			rom_band_y = s.y0;
+			if (rom_gfx && !fresh) {
+				rom_copy(&rom_scr, bx0 * 8, s.y0, &rom_band, bx0 * 8, 0,
+					 (bx1 - bx0) * 8, s.y1 - s.y0);
+				fresh = 2;	/* (copied, so not again below) */
+			}
+#endif
 			for (i = s.y0; i < s.y1 && !fresh; i++)	/* (its columns only --
 					 * none, all of it drawn: the desktop alone, no
 					 * windows to keep; in color, no leased window
@@ -5411,13 +5666,13 @@ static void repaint_(struct rect r)
 			banding = 1;
 			rd_lost = 0;
 			repaint_draw(s);
-			if (!fresh || !rd_lost)
+			if (!(fresh & 1) || !rd_lost)
 				break;
 			fresh = 0;	/* (a piece not drawn, too many: again, from the screen) */
 			banding = 0;
 			fb = scr_fb;
 		}
-#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE) && !defined(AMIGA)
 		if (pb)
 			ptr_band(s);
 #endif
@@ -5428,7 +5683,7 @@ static void repaint_(struct rect r)
 #endif
 		band_put(band_buf, s);
 	}
-#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE)
+#if (!defined(MACPLUS) || defined(SE30)) && !defined(NATIVE) && !defined(AMIGA)
 	if (pb) {			/* (on the screen again, as it went: what's under it kept) */
 		memcpy(under, pb_under, sizeof(under));
 		memcpy(under_m, pb_m, sizeof(under_m));
@@ -5697,6 +5952,12 @@ static void band_put(const pixb *band, struct rect r)
 		return;
 	}
 	kc_in_band((pixb *)band, r, 1);
+#endif
+#ifdef AMIGA
+	if (rom_gfx && band == band_buf) {
+		rom_copy(&rom_band, r.x0, 0, &rom_scr, r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
+		return;
+	}
 #endif
 	pic_put(band, STRIDE, 0, r.y0, r);
 }
@@ -6354,6 +6615,14 @@ static void move_window(struct win *w, int x, int y)
 	}
 	ptr_hide_r(R(min(was.x0, now.x0), min(was.y0, now.y0), max(was.x1, now.x1),
 		     min(SH, max(was.y1, now.y1))));
+#ifdef AMIGA
+	if (rom_gfx) {			/* (to the pixel: nothing beside it comes too) */
+		rom_copy(&rom_scr, was.x0, was.y0, &rom_scr, now.x0, now.y0, was.x1 - was.x0,
+			 min(was.y1, SH - max(dy, 0)) - was.y0);
+		repaint_minus(was, now);
+		return;
+	}
+#endif
 	b0 = was.x0 >> 3;
 	b1 = (was.x1 + 7) >> 3;
 	if (dy > 0) {
@@ -7384,6 +7653,13 @@ static int term_shift(struct win *w, int k)
 	if (quiet() || !w_clear(w) || n <= 0 || t->rows * TFH > w->h || nt_glass)
 		return 0;		/* (seen through: drawn again, the desktop stays) */
 	ptr_hide_r(w_content(w));
+#ifdef AMIGA
+	if (rom_gfx) {
+		rom_copy(&rom_scr, w->x, w->y + max(-k, 0) * TFH, &rom_scr, w->x,
+			 w->y + max(k, 0) * TFH, t->cols * TFW, n * TFH);
+		return 1;
+	}
+#endif
 	if (k > 0)
 		for (y = w->y + t->rows * TFH - 1; y >= w->y + k * TFH; y--)
 			memcpy(base + y * STRIDE, base + (y - k * TFH) * STRIDE, bytes * sizeof(pixb));
@@ -9016,10 +9292,19 @@ static void about(void)
 #endif
 #endif
 #else
+#ifdef AMIGA
+	ram = 3072;
+	strcpy(a->lines[0], "Amiget Linux, based on Nugget Linux 68K 0.6");
+	strcpy(a->lines[3], "Computer: Commodore Amiga 500, Motorola 68000");
+	p = put_str(a->lines[4], "Screen: 640 x ");
+	p = put_num(p, SH, 0);
+	put_str(p, ", Kickstart's Topaz");
+#else
 	ram = 2048;
 	strcpy(a->lines[0], "Nugget Linux on the Apple Lisa");
 	strcpy(a->lines[3], "Computer: Apple Lisa 2/10, Motorola 68000 at 5 MHz");
 	strcpy(a->lines[4], "Screen: 720 x 364, black and white");
+#endif
 #endif
 	strcpy(a->lines[1], "Developed by Sean Malseed (Action Retro)");
 	p = put_str(a->lines[5], "Memory: ");
@@ -9054,7 +9339,11 @@ static void about(void)
 	put_str(p, " without an MMU, BusyBox");
 #endif
 #else
+#ifdef AMIGA
+	put_str(p, " without an MMU, BusyBox");
+#else
 	put_str(p, " with the Lisa's MMU, BusyBox");
+#endif
 #endif
 	strcpy(a->lines[7], "Desktop: Nugget Advanced Desktop System (NADS)");
 	sysinfo(&si);
@@ -9075,8 +9364,13 @@ static void about(void)
 	for (i = 0; i < ABOUT_LINES; i++)
 		if (ABOUT_TX + str_w(a->lines[i]) + 16 > W)
 			W = ABOUT_TX + str_w(a->lines[i]) + 16;
+#ifdef AMIGA
+	if (W > 600)
+		W = 600;
+#else
 	if (W > 500)
 		W = 500;
+#endif
 	w = new_win(W, 14 + ABOUT_LINES * (font_h + 2) + 46, "About", &about_ops);
 	if (!w) {
 		free(a);
@@ -9168,7 +9462,7 @@ static void mon_sample(struct mon *m)
 		m->total_k = si.totalram * si.mem_unit / 1024;
 	}
 	m->block_k = block_largest() / 1024;
-#ifndef MACPLUS
+#if !defined(MACPLUS) && !defined(AMIGA)
 	p = slurp("/proc/lisaswap");	/* (KB out on the ProFile) */
 	m->swap_k = pnum(&p);
 #endif
@@ -9219,7 +9513,7 @@ static void mon_draw(struct win *w, struct rect r)
 	fill(x + 5 + bw, y + 1, x + MON_W - 5, y + 7, WHITE);
 	y += 11;
 	mon_line(x + 4, y, "Block ", m->block_k, "K");
-#ifndef MACPLUS
+#if !defined(MACPLUS) && !defined(AMIGA)
 	y += FH;
 	mon_line(x + 4, y, "Swap ", m->swap_k, "K");
 #endif
@@ -9263,7 +9557,7 @@ static const struct win_ops mon_ops = { mon_draw, NULL, plain_close, NULL, mon_t
 
 static void nugmon(void)
 {
-#ifdef MACPLUS
+#if defined(MACPLUS) || defined(AMIGA)
 	struct win *w = new_win(MON_W, 3 + FH + GH + 4 + FH + 11 + FH + 3, "NugMon", &mon_ops);
 #else
 	struct win *w = new_win(MON_W, 3 + FH + GH + 4 + FH + 11 + 2 * FH + 3, "NugMon", &mon_ops);
@@ -9518,7 +9812,11 @@ static void eyes(void)
 /* ---- folders: a directory's files, as icons ---- */
 
 /* (a name on two lines, in every build -- the single disk's too) */
+#ifdef AMIGA
+#define CELLW	104		/* (Topaz: 8 a character) */
+#else
 #define CELLW	84		/* ("Applications" and more on a line) */
+#endif
 #define CELLH	66
 #define SBW	16
 
@@ -9754,8 +10052,13 @@ static int cols_of(struct win *w)
 }
 
 #ifdef FINDER
+#ifdef AMIGA
+#define LHDR	18
+#define LROW	17
+#else
 #define LHDR	16		/* a list: its header, a row */
 #define LROW	14
+#endif
 #define is_list(w) (((struct folder *)(w)->data)->list)
 #else
 #define is_list(w) 0
@@ -10955,7 +11258,11 @@ static void hfsd_start(void)
 	if (hd_again)		/* (again, killed: the apps' copies kept) */
 		return;
 	run_clean();
+	#ifdef AMIGA
+	have_drive[0] = 1;
+#else
 	have_drive[0] = !access("/dev/profile", F_OK);
+#endif
 #else
 	have_drive[0] = !access("/dev/fd0", F_OK);
 	have_drive[1] = !access("/dev/fd1", F_OK);
@@ -11018,7 +11325,9 @@ static void mounted(const char *a, int d)
 		v->state = VS_HFS;
 		field(a, 2, v->name, sizeof(v->name));
 		v->locked = field(a, 3, t, sizeof(t))[0] == '1';
-#ifdef PROFILE
+#if defined(AMIGA)
+		v->icon = I_FLOPPY;
+#elif defined(PROFILE)
 		v->icon = I_HD;
 #else
 		v->icon = d && drive_hd ? I_HD : I_FLOPPY;
@@ -11039,8 +11348,13 @@ static void mounted(const char *a, int d)
 			nw_load(d, 0);
 #endif
 	} else if (!strncmp(a, "m\tnug", 5)) {
+#ifdef AMIGA
+		v->state = VS_EMPTY;	/* (the one we started from: nothing on it to see) */
+		v->dim = 0;
+		return;
+#endif
 		v->state = VS_NUGGET;
-		strcpy(v->name, "Nugget disk");
+		strcpy(v->name, SYSNM " disk");
 		v->icon = I_FLOPPY;
 	} else {
 		v->state = VS_OTHER;
@@ -11067,6 +11381,37 @@ static struct appc *full_c;
 /* every 2 s, while hfsd isn't busy: disks put in (not while a game has the
  * whole screen: a look at a drive is the processor's for a moment, a
  * game's frame late -- a hitch every 2 s; after, the next look sees it) */
+#ifdef AMIGA
+static void ejected(const char *a, int d);
+
+/* what the drives have in them, and how often that's changed (the
+ * kernel's count): 0 no disk in either */
+static unsigned drives_look(void)
+{
+	unsigned sig = 0;
+	int d, fd, st;
+
+	fd = open("/dev/hd0", O_RDONLY);	/* (a hard disk: always there, seen when
+						 * there's no floppy of ours: pfs) */
+	if (fd >= 0) {
+		sig = 1;
+		close(fd);
+	}
+
+	for (d = 0; d < 2; d++) {
+		st = 0;
+		fd = open(drive_dev(d), O_RDONLY | O_NONBLOCK);
+		if (fd >= 0) {
+			ioctl(fd, MACFD_STATUS, &st);
+			close(fd);
+		}
+		if (st & 1)
+			sig = sig * 31 + (unsigned)st * 2 + d;
+	}
+	return sig;
+}
+#endif
+
 static void floppy_tick(void)
 {
 	int d, fd, st;
@@ -11074,6 +11419,25 @@ static void floppy_tick(void)
 	if (hd_in < 0 || drives_held || hq_n || loop_ms - floppy_at < 2000 || full_c)
 		return;
 	floppy_at = loop_ms;
+#ifdef AMIGA
+	{
+		/* (a disk changed, by hand: an Amiga's drive doesn't say
+		 * before it goes) */
+		static unsigned was;
+		unsigned now = drives_look();
+
+		if (now == was)
+			return;
+		was = now;
+		if (dicons[2].state != VS_EMPTY) {
+			close_vol_wins(2);
+			ejected(NULL, 0);
+		}
+		if (now)
+			mount(0);
+		return;
+	}
+#endif
 #ifdef PROFILE
 	if (have_drive[0] && dicons[2].state == VS_EMPTY)	/* (once, at the start) */
 		mount(0);
@@ -11214,7 +11578,7 @@ static void init_ok(int yes)
 	dicons[2 + init_drive].state = VS_LOOK;
 	init_wait = wait_open("Initializing...");
 #ifdef PROFILE
-	hfs_ask(init_done, init_drive, "v", n, "ProFile");
+	hfs_ask(init_done, init_drive, "v", n, DISKNM);
 #else
 	hfs_ask(init_done, init_drive, "v", n, "Untitled");
 #endif
@@ -11234,7 +11598,7 @@ static void initialize(int i)
 		cat(m, sizeof(m), "Erase everything on \"", v->name, "\"?\nThe files and folders on it "
 		    "will be lost.", (char *)0);
 	else
-		cat(m, sizeof(m), "The ProFile's files couldn't be read.\nInitialize them? "
+		cat(m, sizeof(m), "The " DISKNM "'s files couldn't be read.\nInitialize them? "
 		    "Everything there will be erased.", (char *)0);
 	alert(m, "Cancel", v->state == VS_HFS ? "Erase" : "Initialize", init_ok);
 	return;
@@ -11930,7 +12294,7 @@ static void pf_app_open(const char *name)
 
 		m[0] = 0;
 #ifdef PROFILE
-		cat(m, sizeof(m), "\"", name, "\" isn't on the ProFile.", (char *)0);
+		cat(m, sizeof(m), "\"", name, "\" isn't on the " DISKNM ".", (char *)0);
 #else
 		cat(m, sizeof(m), "\"", name, "\" isn't on a disk in a drive.\nPut in the Applications disk.", (char *)0);
 #endif
@@ -13221,7 +13585,7 @@ static void do_drop(void)
 		}
 #endif
 		if (!writable(dp.fvol)) {
-			alert(dp.fvol == 0 ? "The Nugget disk can't be changed." :
+			alert(dp.fvol == 0 ? "The " SYSNM " disk can't be changed." :
 			      "That disk is locked: nothing on it can be changed.", "OK", NULL, NULL);
 			return;
 		}
@@ -13268,9 +13632,9 @@ static void do_drop(void)
 		return;			/* dropped where it was */
 	if (!writable(dp.tvol)) {
 #ifdef PROFILE
-		alert(dp.tvol == 0 ? "The Nugget disk can't be changed.\nUse the RAM disk or the ProFile." :
+		alert(dp.tvol == 0 ? "The " SYSNM " disk can't be changed.\nUse the RAM disk or the " DISKNM "." :
 #else
-		alert(dp.tvol == 0 ? "The Nugget disk can't be changed.\nUse the RAM disk or a floppy." :
+		alert(dp.tvol == 0 ? "The " SYSNM " disk can't be changed.\nUse the RAM disk or a floppy." :
 #endif
 		      "That disk is locked: nothing can be put on it.", "OK", NULL, NULL);
 		return;
@@ -13710,7 +14074,7 @@ static void ren_vol_done(const char *a, int ctx)
 	int i, n = strlen(dicons[2].name);
 
 	if (!ok(a)) {
-		alert("The ProFile couldn't be renamed.", "OK", NULL, NULL);
+		alert("The " DISKNM " couldn't be renamed.", "OK", NULL, NULL);
 		return;
 	}
 	for (i = 0; i < nwins; i++)
@@ -16672,7 +17036,7 @@ static void save_to(int drive, const char *path)
 			unlink(f);
 		msg[0] = 0;
 		if (e == EROFS)
-			cat(msg, sizeof(msg), "The Nugget disk can't be changed:\nsave on the RAM disk "
+			cat(msg, sizeof(msg), "The " SYSNM " disk can't be changed:\nsave on the RAM disk "
 			    "or a floppy.", (char *)0);
 		else if (e == ENOSPC)
 			cat(msg, sizeof(msg), "The RAM disk is full.", (char *)0);
@@ -16842,7 +17206,11 @@ static void ne_alert(const char *msg, const char *b0, const char *b1, const char
 /* ---- Open, Save As: the disks, a folder's files ---- */
 
 #define NL	9		/* the list: rows, their height, where */
+#ifdef AMIGA
+#define LH	17
+#else
 #define LH	15
+#endif
 #define LX	12
 #define LY	34
 #define LW	214
@@ -17407,7 +17775,7 @@ static void file_dialog(int save, const char *defname, void (*k)(int, int, const
 	f->nv++;
 #else
 	if (!save) {
-		strcpy(f->v[f->nv].name, "Nugget");
+		strcpy(f->v[f->nv].name, SYSNM);
 		f->v[f->nv].drive = -1;
 		f->v[f->nv].root = "/";
 		f->v[f->nv].locked = 1;
@@ -25369,7 +25737,7 @@ static void term_about(void)
 {
 	/* (an alert: four lines, 47 characters each, at most) */
 	alert("NugTerm\n"
-	      "Nugget Linux's own, built into the desktop:\n"
+	      SYSNM " Linux's own, built into the desktop:\n"
 	      "a shell (BusyBox's) in a window. Command-C\n"
 	      "stops a command (Command is the Control key).",
 	      "OK", NULL, NULL);
@@ -25585,7 +25953,7 @@ static void nt_save_chosen(int ok_, int drive, const char *path, int serial)
 		return;
 	fd = open(drive < 0 ? path : "/tmp/.ntsave", O_WRONLY | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0) {
-		alert(errno == EROFS ? "The Nugget disk can't be changed:\nsave on the RAM disk "
+		alert(errno == EROFS ? "The " SYSNM " disk can't be changed:\nsave on the RAM disk "
 		      "or a floppy." : "It couldn't be saved.", "OK", NULL, NULL);
 		return;
 	}
@@ -26198,6 +26566,13 @@ static struct rect aw_do(struct win *w, int op, const u8 *m, int len, int ox, in
 		ch = R(r.x0 - ox, r.y0 - oy, r.x1 - ox, r.y1 - oy);
 		if (r_empty(s))
 			break;
+#ifdef AMIGA
+		if (rom_gfx && fb == scr_fb && stride == STRIDE) {
+			rom_copy(&rom_scr, s.x0, s.y0, &rom_scr, s.x0 + dx, s.y0 + dy,
+				 s.x1 - s.x0, s.y1 - s.y0);
+			break;
+		}
+#endif
 		bx0 = s.x0 >> 3;
 		bx1 = (s.x1 + 7) >> 3;
 		{
@@ -26705,6 +27080,9 @@ static void full_msg(struct appc *c, int on)
 	full_real = scr_fb;
 	fb = scr_fb = full_shadow;
 	full_c = c;
+#ifdef AMIGA
+	ptr_show();
+#endif
 	f[0] = 1;
 	app_send(c, NE_FULL, 0, f, 1, NULL, 0);
 }
@@ -26734,6 +27112,9 @@ static void capture_msg(struct appc *c, struct win *w, int on, int x, int y)
 #endif
 #if !defined(MACPLUS) || defined(SE30)
 			ptr_hide_r0(R(0, 0, SW, SH));	/* (ours off: the game's mouse) */
+#ifdef AMIGA
+			ptr_show();	/* (the sprite: off) */
+#endif
 #endif
 		}
 	}
@@ -26828,7 +27209,11 @@ again:
 	c->n += n;
 	bb = R(0, 0, 0, 0);
 	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE && !NO_BANDS &&
+#ifdef AMIGA
+	    (band_buf = (pixb *)A500_BAND_ADDR))
+#else
 	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE * sizeof(pixb)))))
+#endif
 		bb = batch_rows(c, 0);
 	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
@@ -26843,6 +27228,10 @@ again:
 		kc_in_band(band_buf, bb, 0);
 #endif
 		fb = band_buf - bb.y0 * STRIDE;
+#ifdef AMIGA
+		rom_band_y = bb.y0;	/* (fill_rom's: an old one, and the blitter
+					 * filled what's before the band, or after) */
+#endif
 		banding = 1;
 	}
 	/*
@@ -29684,6 +30073,21 @@ static void script_step(void)
 			}
 		}
 #endif
+#ifdef AMIGA
+		else if (!strcmp(line, "open NugTerm"))
+			new_terminal();
+		else if (!strncmp(line, "open ", 5)) {	/* (one in the root, or the disk's) */
+			const struct app *a = builtin(line + 5);
+
+			if (a)
+				a->run();
+			else
+				pf_app_open(line + 5);
+		} else if (!strcmp(line, "about"))
+			about();
+		else if (!strcmp(line, "close") && nwins)
+			win_close(wins[nwins - 1]);
+#endif
 #ifdef SND_PANEL
 		else if (!strncmp(line, "osd ", 4)) {	/* (a front button: "osd v+5" -- up 6 s,
 							 * for a screenshot) */
@@ -30176,6 +30580,9 @@ int main(int argc, char **argv)
 		}
 	}
 #endif
+#ifdef AMIGA
+	scr_sh = fix.smem_len / STRIDE;
+#endif
 #ifdef BOOTTRACE
 	{
 		char g[80] = "screen ", *q;
@@ -30227,9 +30634,136 @@ int main(int argc, char **argv)
 	make_icons();
 #if defined(MACPLUS) && !defined(NEXT)	/* (the NeXT's ROM has no Chicago) */
 	if (!sysfont_chicago())
+#elif defined(AMIGA)
+	if (!sysfont_topaz())
 #endif
 		sysfont_6x11();
 	bt("fonts");
+#ifdef AMIGA
+	rom_open(fb, STRIDE, SH);
+#endif
+#ifdef ROMBENCH
+	{
+		int fd = open("/dev/ttyS0", O_WRONLY), t, k, i;
+		static const char s40[] = "The quick brown fox jumps over the lazy ";
+		char line[200], *p;
+
+		{	/* each way against the 68000's own: the same bits? */
+			static const int pats[] = { WHITE, BLACK, INVERT, DIM, DESK, GRAY };
+			u8 *ref = malloc(STRIDE * SH), *was = malloc(STRIDE * SH), *g = rom_gfx;
+			int bad[4] = { 0, 0, 0, 0 }, cnt[4] = { 0, 0, 0, 0 }, n, x, y;
+			struct rect old = clip;
+
+			clip = R(0, 0, SW, SH);
+			for (i = 0; ref && was && i < STRIDE * SH; i++)
+				was[i] = rand() >> 7;
+			for (n = 0; ref && was && n < 60; n++) {
+				int x0 = rand() % 300, y0 = 40 + rand() % 200, w = 24 + rand() % 300, h = 6 + rand() % 150;
+				int nx = rand() % (SW - w), ny = 24 + rand() % (SH - h - 24), pat = pats[n % 6], kind = n < 36 ? 0 : n < 48 ? 1 : 2;
+
+				memcpy(fb, was, STRIDE * SH);
+				if (kind == 0) {
+					rom_gfx = NULL;
+					fill(x0, y0, x0 + w, y0 + h, pat);
+				} else if (kind == 1) {
+					topaz_off = 1;
+					text(x0, y0, s40 + n % 20, n & 1 ? WHITE : BLACK);
+				} else {
+					for (y = 0; y < h; y++)
+						for (x = 0; x < w; x++) {
+							int f = (y0 + y) * STRIDE * 8 + x0 + x, o = (ny + y) * STRIDE * 8 + nx + x;
+
+							if (was[f >> 3] & (0x80 >> (f & 7)))
+								fb[o >> 3] |= 0x80 >> (o & 7);
+							else
+								fb[o >> 3] &= ~(0x80 >> (o & 7));
+						}
+				}
+				memcpy(ref, fb, STRIDE * SH);
+				memcpy(fb, was, STRIDE * SH);
+				rom_gfx = g;
+				topaz_off = 0;
+				if (kind == 0)
+					fill(x0, y0, x0 + w, y0 + h, pat);
+				else if (kind == 1)
+					text(x0, y0, s40 + n % 20, n & 1 ? WHITE : BLACK);
+				else
+					rom_copy(&rom_scr, x0, y0, &rom_scr, nx, ny, w, h);
+				cnt[kind]++;
+				for (i = 143; i < 156; i++)	/* (the console's cursor, blinking there) */
+					ref[i * STRIDE] = ((u8 *)fb)[i * STRIDE];
+				if (memcmp(ref, fb, STRIDE * SH)) {
+					bad[kind]++;
+					p = put_num(put_str(line, "differs: kind "), kind, 0);
+					p = put_num(put_str(p, " pat "), kind ? 0 : pat, 0);
+					p = put_num(put_str(p, " x "), x0, 0);
+					p = put_num(put_str(p, " w "), w, 0);
+					p = put_num(put_str(p, " y "), y0, 0);
+					p = put_num(put_str(p, " h "), h, 0);
+					p = put_num(put_str(p, " to "), nx, 0);
+					p = put_num(put_str(p, ","), ny, 0);
+					{	/* (where: bytes across, rows; how many) */
+						int a0 = 999, a1 = 0, c0 = 999, c1 = 0, nd = 0;
+
+						for (i = 0; i < STRIDE * SH; i++)
+							if (ref[i] != ((u8 *)fb)[i]) {
+								a0 = min(a0, i % STRIDE), a1 = max(a1, i % STRIDE);
+								c0 = min(c0, i / STRIDE), c1 = max(c1, i / STRIDE);
+								nd++;
+							}
+						p = put_num(put_str(p, " AT byte "), a0, 0);
+						p = put_num(put_str(p, "-"), a1, 0);
+						p = put_num(put_str(p, " row "), c0, 0);
+						p = put_num(put_str(p, "-"), c1, 0);
+						p = put_num(put_str(p, " n "), nd, 0);
+					}
+					p = put_str(p, "\n");
+					write(fd, line, p - line);
+				}
+			}
+			for (i = 0; i < 3; i++) {
+				p = put_num(put_str(line, "same bits, kind "), i, 0);
+				p = put_num(put_str(p, ": "), cnt[i] - bad[i], 0);
+				p = put_num(put_str(p, " of "), cnt[i], 0);
+				p = put_str(p, "\n");
+				write(fd, line, p - line);
+			}
+			free(ref);
+			free(was);
+			clip = old;
+		}
+		for (t = 0; t < 14; t++) {
+			unsigned long v0 = *vbl_cnt, v;
+
+			while (*vbl_cnt == v0)
+				;
+			v0 = *vbl_cnt;
+			for (k = 0; k < 20; k++)
+				switch (t) {
+				case 0: fill(101, 101, 401, 301, k & 1 ? WHITE : BLACK); break;
+				case 1: fill(101, 101, 401, 301, DESK); break;
+				case 2: fill(101, 101, 131, 127, k & 1 ? WHITE : BLACK); break;
+				case 3: fill(101, 101, 131, 127, DESK); break;
+				case 4: text(101, 200, s40, BLACK); break;
+				case 5: ftext(104, 230, s40, 40); break;
+				case 6: ftext(107, 230, s40, 40); break;
+				case 7: rom_copy(&rom_scr, 96, 100, &rom_scr, 104, 97, 304, 200); break;
+				case 8: repaint(R(0, 0, SW, SH)); break;
+				case 9: fill(101, 101, 131, 107, WHITE); break;
+				case 10: frow(0, 300, s40, 40, 0); frow(240, 300, s40, 40, 0); break;
+				case 11: frow(3, 300, s40, 40, 0); frow(243, 300, s40, 40, 0); break;
+				default: break;
+				}
+			rom_wait();
+			v = *vbl_cnt;
+			p = put_num(put_str(line, "bench "), t, 0);
+			p = put_num(put_str(p, ": "), (v - v0) * 1000 / 60 / 2, 0);
+			p = put_str(p, " tenths of a ms each\n");
+			write(fd, line, p - line);
+		}
+		sleep(4);
+	}
+#endif
 	layout_bar();
 	bt("menu bar");
 	mice = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
@@ -30251,6 +30785,9 @@ int main(int argc, char **argv)
 		sa.sa_handler = on_term;	/* (no SA_RESTART: select returns) */
 		sigaction(SIGTERM, &sa, NULL);
 	}
+#ifdef AMIGA
+	ap_open();
+#endif
 #if defined(MACPLUS) && !defined(SHADOW)	/* (the NeXT's: our own pointer, nx_present's) */
 	bt("pointer");
 	kc_open();
@@ -30514,13 +31051,22 @@ int main(int argc, char **argv)
 					if (kc && !kc_user)	/* (the kernel's moved it already) */
 						x = kc->x, y = kc->y;
 #endif
+#ifdef AMIGA
+					x = ap->x, y = ap->y;
+#endif
 					moved = 1;
 				}
 				if (k < (int)sizeof(mb))
 					break;		/* (all of it: no read to find out) */
 			}
+#ifdef AMIGA
+			ap_moved = 1;
+#endif
 			if (moved)
 				pointer_to(x, y, b);
+#ifdef AMIGA
+			ap_moved = 0;
+#endif
 			ptr_show();	/* (at once: not after the rest of the loop) */
 		}
 		for (i = 0; n > 0 && i < NWATCH; i++)

@@ -63,13 +63,15 @@ PF_SWAP = 2048   # the swap area (profile.c): the disk's last 1 MB
 PFS_END, PFS_RSV = 0xffff, 0xfffe
 
 
-def pfs(files):
+def pfs(files, nb=0, name=b'ProFile'):
     """/dev/profile's blocks (profile.c: after the boot area, before the swap
     area), as pfs.c's format would have them: the FILEs in the top folder,
-    a directory among them as a folder of its files (and its folders)."""
-    nb = PF_BLOCKS - BOOT_AREA
-    if nb >= 2 * PF_SWAP:
-        nb -= PF_SWAP
+    a directory among them as a folder of its files (and its folders). nb
+    and name: another disk's (amiga/mkapps.py's floppies)."""
+    if not nb:
+        nb = PF_BLOCKS - BOOT_AREA
+        if nb >= 2 * PF_SWAP:
+            nb -= PF_SWAP
     mb = (nb * 2 + 511) // 512
     root = 1 + mb
     fat = [0] * nb
@@ -120,7 +122,7 @@ def pfs(files):
         sys.exit('pfs: at most 8 things in the top folder')
     fat[root] = PFS_END
     folder(files, root)
-    sb = b'NUGPFS1\0' + struct.pack('>IIHH', nb, 1, mb, root) + b'ProFile'.ljust(32, b'\0')
+    sb = b'NUGPFS1\0' + struct.pack('>IIHH', nb, 1, mb, root) + name.ljust(32, b'\0')
     area[0:len(sb)] = sb
     area[512:512 + nb * 2] = struct.pack('>%dH' % nb, *fat)
     return area
@@ -178,4 +180,5 @@ def main():
         os.unlink(out2)
 
 
-main()
+if __name__ == '__main__':
+    main()

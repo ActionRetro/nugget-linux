@@ -29,6 +29,12 @@
 #include <sys/ioctl.h>
 #include "nugapp.h"
 
+#ifdef AMIGA
+#define SYSNM	"Amiget"	/* the system's own disk (as nugdesk.c's) */
+#else
+#define SYSNM	"Nugget"
+#endif
+
 typedef unsigned char u8;
 typedef unsigned short u16;
 
