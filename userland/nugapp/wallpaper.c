@@ -13,15 +13,30 @@
 #include "nugapp.h"
 
 #define WP_W	392
-#define WP_H	262
 #define WFX	16		/* the fat bits */
-#define WFY	34
 #define WC	11
+#ifdef AMIGA			/* (640 x 256: 204 rows at most, and tall pixels) */
+#define WP_H	186
+#define WFY	30
+#define WCH	6		/* (a cell's height) */
+#define WGAP	9
+#define WBTN_Y	(WP_H - 27)
+#define HEAD	"Pick a pattern, or draw in the big one."
+#define DISK	"disk"
+#else
+#define WP_H	262
+#define WFY	34
+#define WCH	WC
+#define WGAP	14
+#define WBTN_Y	(WP_H - 32)
+#define HEAD	"Pick a pattern, or click in the big one to draw."
+#define DISK	"ProFile"
+#endif
 #define WPVX	(WFX + 8 * WC + 16)	/* the preview */
 #define WPVY	WFY
 #define WPVW	(WP_W - 16 - WPVX)
-#define WPVH	(8 * WC + 1)
-#define WSY	(WFY + WPVH + 14)	/* the palette */
+#define WPVH	(8 * WCH + 1)
+#define WSY	(WFY + WPVH + WGAP)	/* the palette */
 #define WSW	20
 #define WSG	3
 #define WSN	16
@@ -30,7 +45,6 @@
 #define WBW_SAVE	96
 #define WBW_SET	112
 #define WBTN_H	20
-#define WBTN_Y	(WP_H - 32)
 
 static const unsigned char pats[][8] = {
 	{ 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55 },
@@ -101,21 +115,21 @@ static void draw_msg(void)
 
 static void draw_cell(int r, int c)
 {
-	int x = WFX + 1 + c * WC, y = WFY + 1 + r * WC;
+	int x = WFX + 1 + c * WC, y = WFY + 1 + r * WCH;
 
-	nug_fill(win, x, y, x + WC - 1, y + WC - 1, pat[r] >> (7 - c) & 1 ? NUG_BLACK : NUG_WHITE);
+	nug_fill(win, x, y, x + WC - 1, y + WCH - 1, pat[r] >> (7 - c) & 1 ? NUG_BLACK : NUG_WHITE);
 }
 
 static void draw_pattern(void)	/* the fat bits and the preview */
 {
 	int r, c;
 
-	nug_fill(win, WFX + 1, WFY + 1, WFX + 8 * WC, WFY + 8 * WC, NUG_WHITE);
+	nug_fill(win, WFX + 1, WFY + 1, WFX + 8 * WC, WFY + 8 * WCH, NUG_WHITE);
 
-	nug_frame(win, WFX, WFY, WFX + 8 * WC + 1, WFY + 8 * WC + 1);
+	nug_frame(win, WFX, WFY, WFX + 8 * WC + 1, WFY + 8 * WCH + 1);
 	for (r = 1; r < 8; r++) {
-		nug_fill(win, WFX, WFY + r * WC, WFX + 8 * WC, WFY + r * WC + 1, NUG_BLACK);
-		nug_fill(win, WFX + r * WC, WFY, WFX + r * WC + 1, WFY + 8 * WC, NUG_BLACK);
+		nug_fill(win, WFX, WFY + r * WCH, WFX + 8 * WC, WFY + r * WCH + 1, NUG_BLACK);
+		nug_fill(win, WFX + r * WC, WFY, WFX + r * WC + 1, WFY + 8 * WCH, NUG_BLACK);
 	}
 	for (r = 0; r < 8; r++)		/* (white already: only the black ones) */
 		for (c = 0; c < 8; c++)
@@ -186,7 +200,7 @@ static void draw_button(int i)
 static void draw_all(void)
 {
 	nug_fill(win, 0, 0, WP_W, WP_H, NUG_WHITE);
-	text(16, 10, "Pick a pattern, or click in the big one to draw.", NUG_TEXT_BLACK);
+	text(16, 10, HEAD, NUG_TEXT_BLACK);
 	draw_pattern();
 	draw_palette();
 	draw_msg();
@@ -196,10 +210,10 @@ static void draw_all(void)
 
 static int fat_at(int x, int y, int *r, int *c)
 {
-	if (x < WFX + 1 || y < WFY + 1 || x >= WFX + 8 * WC || y >= WFY + 8 * WC)
+	if (x < WFX + 1 || y < WFY + 1 || x >= WFX + 8 * WC || y >= WFY + 8 * WCH)
 		return 0;
 	*c = (x - WFX - 1) / WC;
-	*r = (y - WFY - 1) / WC;
+	*r = (y - WFY - 1) / WCH;
 	return 1;
 }
 
@@ -246,7 +260,7 @@ static void set_desktop(int save)
 	nug_desk_pattern(pat, save);
 	if (save) {
 		saving = 1;
-		msg = "Saving on the ProFile...";
+		msg = "Saving on the " DISK "...";
 	} else
 		msg = "Desktop pattern applied.";
 	draw_msg();
@@ -305,8 +319,8 @@ int main(void)
 		case NUG_DONE:		/* the Save's answer */
 			if (saving) {
 				saving = 0;
-				msg = e.x ? "Saved on the ProFile: the desktop starts with it." :
-				      "Not saved: the ProFile wasn't ready.";
+				msg = e.x ? "Saved on the " DISK ": the desktop starts with it." :
+				      "Not saved: the " DISK " wasn't ready.";
 				draw_msg();
 			}
 			break;

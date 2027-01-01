@@ -30,7 +30,8 @@ what exec had free. MemTotal: 1,260-1,272 KB, without exec 1,444.
 wide. Interlaced, 640x512 (NTSC 640x400), with `a500.lace` on the kernel's
 command line: the left mouse button held while it loads, `Amiget a500.lace`
 from a hard disk, or make-amiga.sh's CMDLINE.
-The desktop, NugTerm, About, Bricks and Solitaire fit in both. NTSC: not tried.
+The apps fit in both (Doubles, Bubbles and Wallpaper by sizes of their own
+behind -DAMIGA; the Mac's code came out the same). NTSC: not tried.
 The pointer is a hardware sprite the kernel moves each field. Its struct is
 at /dev/pointer (asm/a500_pointer.h), not the Plus's /dev/kcursor: under that name
 the SDK took it for the Plus's struct, and the games read the mouse's y for its x
@@ -56,6 +57,14 @@ in chip RAM for that. In FS-UAE, in ms:
 - NUGDESK_CFLAGS=-DROMBENCH: a build that times these and compares them bit by
   bit with the 68000's own. 36 of 36 fills the same; of 24 texts and moves
   the only differences were in the console's cursor cell, outside them all.
+
+- The blitter writes wherever it's told, and there's no MMU. The desktop draws an
+  app's commands in the band, and that path (app_read_) didn't say which row the
+  band starts at (rom_band_y): the fills went to the row an earlier repaint had,
+  before the band or after it, over the ROM libraries' bases, the sound's and the
+  floppies' buffers. Solitaire's Table Pattern froze the desktop each time; a
+  window half off the screen lost a part of its picture. Fixed, and rom_fill and
+  rom_copy now do nothing outside their bitmap (rom_in).
 
 ## Starting from a hard disk (2027-01-01)
 
@@ -123,10 +132,10 @@ DF0 alone, not tried.
 ## Not done
 
 - Starting takes ~90 s to init (FAST=1 builds): mostly inflating, in C.
-- On the real machine Bricks once left a ball on the screen as a game began.
-  Not seen in FS-UAE, before or after the pointer's fix (above); maybe that,
-  maybe the blitter's busy bit, read too soon (rom_wait). To try again there.
+- On the real machine Bricks once left a ball on the screen as a game began,
+  and the desktop crashed with Wallpaper's window moved off the screen. Neither seen
+  in FS-UAE; maybe both the blitter's fills outside the band (above). To try again there.
 - LisaQuest's message and status lines are wider than its window in Topaz.
-- Landmine, NugEdit, Scribble, Settings, Wallpaper: built, not tried.
+- NugEdit: built, not tried. Landmine, Scribble, Settings: opened, no more.
 - Shut Down, the desktop's Restart (`reboot` works), and the right Amiga key's shortcuts: not tried.
 - A German keymap. build-app-amiga.sh.

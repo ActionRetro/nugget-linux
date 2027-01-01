@@ -25,9 +25,15 @@
 
 #define N	4
 #define CELL	52
+#ifdef AMIGA			/* (640 x 256: tall pixels, and 204 rows at most) */
+#define CELLH	39		/* (a tile's height) */
+#else
+#define CELLH	CELL
+#endif
 #define GAP	4
 #define TOP	28
 #define W	(N * CELL + (N + 1) * GAP)
+#define H	(N * CELLH + (N + 1) * GAP)	/* (the board: W by H) */
 #define BTNW	72
 #define BTNX	(W - BTNW - GAP)
 
@@ -234,17 +240,17 @@ static void draw_top(int all)
  * board empty (bgp), to put back where a tile was.
  */
 #define BWW	16
-static unsigned short pic[BWW * W], *bgp;	/* (bgp: allocated -- see tcache) */
+static unsigned short pic[BWW * H], *bgp;	/* (bgp: allocated -- see tcache) */
 static int O = 1;			/* (1: not yet) */
 
 /* where pic_fill and the rest draw: the picture, or a tile's own (cv,
  * cvw words a row, cvh rows; its pixel 0, 0 the window's cvo, cvt) */
 static unsigned short *cv = pic;
-static int cvw = BWW, cvo, cvt = TOP, cvh = W;
+static int cvw = BWW, cvo, cvt = TOP, cvh = H;
 
 static void to_pic(void)
 {
-	cv = pic, cvw = BWW, cvo = O, cvt = TOP, cvh = W;
+	cv = pic, cvw = BWW, cvo = O, cvt = TOP, cvh = H;
 }
 
 /* x0, y0 to x1, y1 (the window's; past): 0 white, 1 black, 2 gray */
@@ -359,7 +365,7 @@ static void pic_tile(int x0, int y0, int x1, int y1, int v)
 }
 
 static int cell_x(int j) { return GAP + j * (CELL + GAP); }
-static int cell_y(int i) { return TOP + GAP + i * (CELL + GAP); }
+static int cell_y(int i) { return TOP + GAP + i * (CELLH + GAP); }
 
 /*
  * Each number's tile, drawn once and kept, as the picture's words would
@@ -389,12 +395,12 @@ static const unsigned short *tile_img(int v, int var)
 	if (k > 17)
 		k = 17;
 	if (!tc_ok[k][var]) {
-		if (!tcache[k][var] && !(tcache[k][var] = malloc(CELL * TW * 2)))
+		if (!tcache[k][var] && !(tcache[k][var] = malloc(CELLH * TW * 2)))
 			return NULL;		/* (no room: drawn each time, as it is) */
-		memset(tcache[k][var], 0, CELL * TW * 2);
-		cv = tcache[k][var], cvw = TW, cvt = cell_y(0), cvh = CELL;
+		memset(tcache[k][var], 0, CELLH * TW * 2);
+		cv = tcache[k][var], cvw = TW, cvt = cell_y(0), cvh = CELLH;
 		cvo = cell_x(0) - ((tph + 8 * var) & 15);
-		pic_tile(cell_x(0), cell_y(0), cell_x(0) + CELL, cell_y(0) + CELL, v);
+		pic_tile(cell_x(0), cell_y(0), cell_x(0) + CELL, cell_y(0) + CELLH, v);
 		to_pic();
 		tc_ok[k][var] = 1;
 	}
@@ -404,17 +410,17 @@ static const unsigned short *tile_img(int v, int var)
 /* tile v with its corner at the window's x (a cell's place in a byte), y */
 static void blit_tile(int x, int y, int v)
 {
-	int px = x - O, var = ((px ^ tph) >> 3) & 1, r = 0, n = CELL;
+	int px = x - O, var = ((px ^ tph) >> 3) & 1, r = 0, n = CELLH;
 	const unsigned short *s = tile_img(v, var);
 
 	if (!s) {
-		pic_tile(x, y, x + CELL, y + CELL, v);
+		pic_tile(x, y, x + CELL, y + CELLH, v);
 		return;
 	}
 	if (y < TOP)
 		r = TOP - y;
-	if (y + n > TOP + W)
-		n = TOP + W - y;
+	if (y + n > TOP + H)
+		n = TOP + H - y;
 	if (r < n)
 		db_tile(pic + (y - TOP + r) * BWW + (px >> 4), BWW * 2, s + r * TW, tnm[var], n - r);
 }
@@ -427,8 +433,8 @@ static void bg_copy(int x0, int y0, int x1, int y1)
 
 	if (y0 < TOP)
 		y0 = TOP;
-	if (y1 > TOP + W)
-		y1 = TOP + W;
+	if (y1 > TOP + H)
+		y1 = TOP + H;
 	x0 -= O, x1 -= O;
 	if (x0 < 0)
 		x0 = 0;
@@ -456,7 +462,7 @@ static void pic_cell(int i, int j)
 {
 	int x = cell_x(j), y = cell_y(i);
 
-	bg_copy(x, y, x + CELL, y + CELL);
+	bg_copy(x, y, x + CELL, y + CELLH);
 	if (board[i][j])
 		blit_tile(x, y, board[i][j]);
 }
@@ -465,10 +471,10 @@ static void pic_all(void)
 {
 	int i, j;
 
-	pic_fill(0, TOP, W, TOP + W, 2);	/* (gray between the squares) */
+	pic_fill(0, TOP, W, TOP + H, 2);	/* (gray between the squares) */
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
-			pic_tile(cell_x(j), cell_y(i), cell_x(j) + CELL, cell_y(i) + CELL, 0);
+			pic_tile(cell_x(j), cell_y(i), cell_x(j) + CELL, cell_y(i) + CELLH, 0);
 	memcpy(bgp, pic, sizeof(pic));	/* (bgp: as big) */
 	for (i = 0; i < N; i++)
 		for (j = 0; j < N; j++)
@@ -522,8 +528,8 @@ static void push(int x0, int y0, int x1, int y1)
 
 	if (y0 < TOP)
 		y0 = TOP;
-	if (y1 > TOP + W)
-		y1 = TOP + W;
+	if (y1 > TOP + H)
+		y1 = TOP + H;
 	if (x0 < 0)
 		x0 = 0;
 	if (x1 > W)
@@ -547,7 +553,7 @@ static void draw_board(void)
 {
 	pic_place();
 	pic_all();
-	push(0, TOP, W, TOP + W);
+	push(0, TOP, W, TOP + H);
 }
 
 static void draw_all(void)
@@ -709,9 +715,9 @@ static void show_slide(int dir)
 			if (!moving[i])
 				continue;
 			if (dir < 2)
-				x0 = cell_x(lo[i]), x1 = cell_x(hi[i]) + CELL, y0 = cell_y(i), y1 = y0 + CELL;
+				x0 = cell_x(lo[i]), x1 = cell_x(hi[i]) + CELL, y0 = cell_y(i), y1 = y0 + CELLH;
 			else
-				x0 = cell_x(i), x1 = x0 + CELL, y0 = cell_y(lo[i]), y1 = cell_y(hi[i]) + CELL;
+				x0 = cell_x(i), x1 = x0 + CELL, y0 = cell_y(lo[i]), y1 = cell_y(hi[i]) + CELLH;
 			bg_copy(x0, y0, x1, y1);
 			for (pass = 0; pass < 2; pass++)	/* (those still, then those moving) */
 				for (k = 0; k < nmv; k++) {
@@ -756,12 +762,12 @@ static void show_pop(void)
 					g = -(int)((CELL / 2) * (POP_MS - t) * (POP_MS - t) / ((long)POP_MS * POP_MS));
 				else
 					continue;
-				bg_copy(x - 3, y - 3, x + CELL + 3, y + CELL + 3);
+				bg_copy(x - 3, y - 3, x + CELL + 3, y + CELLH + 3);
 				if (!g)
 					blit_tile(x, y, board[i][j]);
 				else if (g > -CELL / 2)
-					pic_tile(x - g, y - g, x + CELL + g, y + CELL + g, board[i][j]);
-				part(x - 3, y - 3, x + CELL + 3, y + CELL + 3);
+					pic_tile(x - g, y - g * CELLH / CELL, x + CELL + g, y + CELLH + g * CELLH / CELL, board[i][j]);
+				part(x - 3, y - 3, x + CELL + 3, y + CELLH + 3);
 			}
 		send_parts(first);
 		if (t >= POP_MS)
@@ -886,7 +892,7 @@ int main(void)
 		 "The game ends when no move is left. How high can you go?\n"
 		 "\n"
 		 "N starts a new game.");
-	if ((win = nug_window(W, TOP + W, NUG_REDRAWS | NUG_DIRECT, "Doubles")) < 0)
+	if ((win = nug_window(W, TOP + H, NUG_REDRAWS | NUG_DIRECT, "Doubles")) < 0)
 		return 1;
 	while (next_event(&e, -1) >= 0) {
 		switch (e.type) {

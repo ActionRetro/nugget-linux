@@ -1067,6 +1067,8 @@ static int fill_rom(struct rect r, int pat)
 		b = &rom_band;
 		r.y0 -= rom_band_y, r.y1 -= rom_band_y;
 	}
+	if (!rom_in(b, r.x0, r.y0, r.x1, r.y1))
+		return 0;
 	if (pat == WHITE || pat == BLACK)
 		rom_fill(b, r.x0, r.y0, r.x1, r.y1, pat == BLACK, ROM_JAM1, NULL);
 	else if (pat == INVERT)
@@ -27207,7 +27209,11 @@ again:
 	c->n += n;
 	bb = R(0, 0, 0, 0);
 	if (!banding && !quiet() && fb == scr_fb && stride == STRIDE && !NO_BANDS &&
+#ifdef AMIGA
+	    (band_buf = (pixb *)A500_BAND_ADDR))
+#else
 	    (band_buf || (band_buf = malloc(BATCH_ROWS * STRIDE * sizeof(pixb)))))
+#endif
 		bb = batch_rows(c, 0);
 	if (!r_empty(bb)) {
 		int y, bx0 = bb.x0 >> 3, bx1 = (bb.x1 + 7) >> 3;
@@ -27222,6 +27228,10 @@ again:
 		kc_in_band(band_buf, bb, 0);
 #endif
 		fb = band_buf - bb.y0 * STRIDE;
+#ifdef AMIGA
+		rom_band_y = bb.y0;	/* (fill_rom's: an old one, and the blitter
+					 * filled what's before the band, or after) */
+#endif
 		banding = 1;
 	}
 	/*

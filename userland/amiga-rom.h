@@ -65,10 +65,20 @@ static void rom_wait(void)
 		;
 }
 
+/* all of it in b? The blitter writes wherever it's told, outside b too:
+ * the chip RAM there is others' (the ROM's variables, the sound, the
+ * floppies' track), and there's no MMU to stop it */
+static int rom_in(const struct rom_bitmap *b, int x0, int y0, int x1, int y1)
+{
+	return x0 >= 0 && y0 >= 0 && x0 < x1 && y0 < y1 && x1 <= b->bytes_row * 8 && y1 <= b->rows;
+}
+
 /* BltBitMap: any bits, either way, overlapping too */
 static void rom_copy(struct rom_bitmap *from, int sx, int sy, struct rom_bitmap *to,
 		     int dx, int dy, int w, int h)
 {
+	if (!rom_in(from, sx, sy, sx + w, sy + h) || !rom_in(to, dx, dy, dx + w, dy + h))
+		return;
 	rom_call(-30, sx, sy, dx, dy, w, h, 0xC0, 0xff, from, to, NULL);
 	rom_wait();
 }
@@ -78,6 +88,8 @@ static void rom_copy(struct rom_bitmap *from, int sx, int sy, struct rom_bitmap 
 static void rom_fill(struct rom_bitmap *b, int x0, int y0, int x1, int y1, int pen, int mode,
 		     const u16 *pattern)
 {
+	if (!rom_in(b, x0, y0, x1, y1))
+		return;
 	rom_rp.bitmap = b;
 	rom_rp.pattern = pattern;
 	rom_rp.pattern_rows = pattern ? 3 : 0;
