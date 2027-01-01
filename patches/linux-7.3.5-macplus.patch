@@ -13681,10 +13681,10 @@ index bba7b21a4..79b9fb47a 100644
  obj-$(CONFIG_SERIAL_QE)			+= ucc_uart.o
 diff --git a/drivers/tty/serial/macplus_scc.c b/drivers/tty/serial/macplus_scc.c
 new file mode 100644
-index 000000000..13e2f08c6
+index 000000000..b74108538
 --- /dev/null
 +++ b/drivers/tty/serial/macplus_scc.c
-@@ -0,0 +1,686 @@
+@@ -0,0 +1,741 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * Serial driver for the Macintosh Plus Z8530 SCC: ttyS0 is the modem port
@@ -13692,8 +13692,9 @@ index 000000000..13e2f08c6
 + * arch/m68k/68000/lisa/scc.c, without serial_core.)
 + *
 + * The Plus maps the SCC at separate read (0x9FFFF8) and write (0xBFFFF9)
-+ * addresses, which is why pmac_zilog cannot drive it. 8N1 only, no hardware
-+ * flow control; the baud rate comes from termios (300 to 57600).
++ * addresses, which is why pmac_zilog cannot drive it. 8N1 only; the baud rate
++ * comes from termios (300 to 57600). CRTSCTS makes us wait while the other
++ * end isn't ready, as a printer needs; it never makes the other end wait.
 + */
 +#include <linux/kernel.h>
 +#include <linux/module.h>
@@ -13754,6 +13755,8 @@ index 000000000..13e2f08c6
 +	u8 rx_flag[SCC_RX_RING];
 +	struct tasklet_struct tx_tasklet;	/* write wakeups */
 +	bool tx_wake;				/* set by the handler */
++	bool cts_flow;				/* CRTSCTS */
++	bool tx_held;				/* the other end said wait */
 +};
 +
 +static struct scc_chan scc_chans[SCC_NR] = {
@@ -13877,6 +13880,20 @@ index 000000000..13e2f08c6
 +}
 +
 +/*
++ * CRTSCTS, and the other end isn't ready? Asked before each byte; scc_kick()
++ * asks again at each tick, as no interrupt says when it's ready: that one
++ * would share the mouse's latch. (The SCC's own way, auto enables, is no
++ * use: it has DCD, the mouse here, turn the receiver on and off.) A Mac
++ * wires the handshake input to CTS backwards: RR0's bit is set for "wait"
++ * (pmac_zilog has it the same).
++ */
++static bool scc_tx_wait(struct scc_chan *c)
++{
++	c->tx_held = c->cts_flow && (scc_rr(c, 0) & 0x20);
++	return c->tx_held;
++}
++
++/*
 + * Like uart_port_tx(), but the write wakeup is deferred. Called by the
 + * handler, or with the SCC masked; the two are the xmit FIFO's consumers.
 + */
@@ -13887,7 +13904,9 @@ index 000000000..13e2f08c6
 +	unsigned int before = kfifo_len(&tport->xmit_fifo), after;
 +	u8 ch;
 +
-+	while (!uart_tx_stopped(port) && (scc_rr(c, 0) & 0x04)) {
++	/* (the FIFO first: an empty one isn't held) */
++	while (!uart_tx_stopped(port) && !kfifo_is_empty(&tport->xmit_fifo) &&
++	       (scc_rr(c, 0) & 0x04) && !scc_tx_wait(c)) {
 +		if (!kfifo_get(&tport->xmit_fifo, &ch))
 +			break;
 +		scc_put(c, ch);
@@ -13917,7 +13936,7 @@ index 000000000..13e2f08c6
 +	struct uart_port *port = &c->port;
 +
 +	if (c->running && port->state && !uart_tx_stopped(port) &&
-+	    !kfifo_is_empty(&port->state->port.xmit_fifo))
++	    !kfifo_is_empty(&port->state->port.xmit_fifo) && !scc_tx_wait(c))
 +		scc_tx_chars(c);
 +	else
 +		scc_wr(c, 0, 0x28);		/* reset Tx int pending */
@@ -14047,6 +14066,17 @@ index 000000000..13e2f08c6
 +	return false;
 +}
 +
++/* Sending was held (scc_tx_wait): go on, if the other end is ready now. */
++static void scc_tx_resume(struct scc_chan *c)
++{
++	unsigned short sr = scc_hard_save();
++
++	c->tx_held = false;
++	if (c->running && c->port.state && (scc_rr(c, 0) & 0x04))
++		scc_tx_chars(c);
++	scc_hard_restore(sr);
++}
++
 +/* Interrupt context: start what the handler couldn't. */
 +static void scc_kick(void)
 +{
@@ -14060,6 +14090,8 @@ index 000000000..13e2f08c6
 +			c->rx_jiffies = jiffies;
 +			scc_rx_drain(c);
 +		}
++		if (READ_ONCE(c->tx_held))
++			scc_tx_resume(c);
 +		/* (straight away: a tasklet can wait in ksoftirqd too) */
 +		if (READ_ONCE(c->tx_wake)) {
 +			WRITE_ONCE(c->tx_wake, false);
@@ -14076,9 +14108,11 @@ index 000000000..13e2f08c6
 +
 +static void scc_set_mctrl(struct uart_port *port, unsigned int mctrl) { }
 +
++/* CTS as it is, for a program that asks (TIOCMGET); DCD is the mouse. */
 +static unsigned int scc_get_mctrl(struct uart_port *port)
 +{
-+	return TIOCM_CAR | TIOCM_CTS | TIOCM_DSR;
++	return TIOCM_CAR | TIOCM_DSR |
++	       (scc_rr(to_chan(port), 0) & 0x20 ? 0 : TIOCM_CTS);
 +}
 +
 +static void scc_stop_tx(struct uart_port *port)
@@ -14098,6 +14132,21 @@ index 000000000..13e2f08c6
 +		c->tx_wake = false;
 +		tasklet_schedule(&c->tx_tasklet);
 +	}
++}
++
++/*
++ * serial_core has just emptied the xmit FIFO, its two indexes one after the
++ * other, which doesn't mask our handler: one byte taken in between, and the
++ * FIFO looks full of what was there before. So again, with the SCC masked.
++ */
++static void scc_flush_buffer(struct uart_port *port)
++{
++	struct scc_chan *c = to_chan(port);
++	unsigned short sr = scc_hard_save();
++
++	kfifo_reset(&port->state->port.xmit_fifo);
++	c->tx_held = false;
++	scc_hard_restore(sr);
 +}
 +
 +static void scc_stop_rx(struct uart_port *port)
@@ -14203,11 +14252,16 @@ index 000000000..13e2f08c6
 +	unsigned long flags;
 +	unsigned int baud;
 +
-+	termios->c_cflag &= ~(CSIZE | CSTOPB | PARENB | CRTSCTS);
++	termios->c_cflag &= ~(CSIZE | CSTOPB | PARENB);
 +	termios->c_cflag |= CS8;
 +	baud = uart_get_baud_rate(port, termios, old, SCC_BAUD_MIN, SCC_BAUD_MAX);
 +
 +	uart_port_lock_irqsave(port, &flags);
++	c->cts_flow = termios->c_cflag & CRTSCTS;
++	if (c->cts_flow)		/* (ours to do, not serial_core's) */
++		port->status |= UPSTAT_AUTOCTS;
++	else
++		port->status &= ~UPSTAT_AUTOCTS;
 +	scc_set_brg(c, baud);
 +	uart_update_timeout(port, termios->c_cflag, baud);
 +	uart_port_unlock_irqrestore(port, flags);
@@ -14238,6 +14292,7 @@ index 000000000..13e2f08c6
 +	.stop_tx	= scc_stop_tx,
 +	.start_tx	= scc_start_tx,
 +	.stop_rx	= scc_stop_rx,
++	.flush_buffer	= scc_flush_buffer,
 +	.startup	= scc_startup,
 +	.shutdown	= scc_shutdown,
 +	.set_termios	= scc_set_termios,
