@@ -83,6 +83,7 @@ docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${N
     CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
     python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
     STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
+    $B $A/Applications/Chooser $N/chooser.c	# (the printer, and Print...)
     for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
       CFLAGS=-I/tmp $B $A/Games/${g%%:*} $N/${g#*:}.c	# (-I/tmp: romfont.h needs font6x11.h)
     done

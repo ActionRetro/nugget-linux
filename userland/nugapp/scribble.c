@@ -940,12 +940,13 @@ static void constrain(int *x, int *y)
 
 /* ---- the window: palette, patterns, strip, menus ---- */
 
-static const char *const file_items[] = { "New", "Open...", "", "Save", "Save As...", "", "Close" };
-static const char file_keys[] = { 'N', 'O', 0, 'S', 0, 0, 'W' };
+static const char *const file_items[] = { "New", "Open...", "", "Save", "Save As...", "", "Print...",
+					  "", "Close" };
+static const char file_keys[] = { 'N', 'O', 0, 'S', 0, 0, 'P', 0, 'W' };
 static const char *const edit_items[] = { "Undo", "", "Cut", "Copy", "Paste", "Clear", "",
 					  "Select All", "", "Canvas Size..." };
 static const char edit_keys[] = { 'Z', 0, 'X', 'C', 'V', 0, 0, 'A', 0, 0 };
-#define NFILE	7
+#define NFILE	9
 #define NEDIT	10
 #define MI_H	14
 
@@ -1186,6 +1187,8 @@ static void menus_make(void)
 	nug_item(NUG_FILE, "-", 0, 0);
 	nug_item(NUG_FILE, "Save", MID(0, 3), 'S');
 	nug_item(NUG_FILE, "Save As...", MID(0, 4), 0);
+	nug_item(NUG_FILE, "-", 0, 0);
+	nug_item(NUG_FILE, "Print...", MID(0, 6), 'P');
 	nug_item(NUG_FILE, "-", 0, 0);
 	nug_item(NUG_EDIT, "-", 0, 0);
 	nug_item(NUG_EDIT, "Select All", MID(1, 7), 'A');
@@ -2506,6 +2509,19 @@ static void paste_place(void)
 	dirty = 1;
 }
 
+/* Print...: the picture as it is now, to the Print window (the Chooser's,
+ * which says if there was no room on the RAM disk for it: there's no file) */
+static void print(void)
+{
+	char f[24] = "/tmp/.prints";	/* (and whose: Scribble may be open twice) */
+
+	*num(f + 12, getpid()) = 0;
+	unlink(f);
+	if (save_pbm(f) < 0)
+		unlink(f);
+	nug_print(f, doc_name[0] ? doc_name : "Untitled");
+}
+
 static void command(int menu, int item)
 {
 	if (menu == 0) {
@@ -2517,7 +2533,8 @@ static void command(int menu, int item)
 				break;
 			/* fall through: no name yet, or it didn't work */
 		case 4: dialog(D_SAVE, AFTER_NONE); break;
-		case 6: may_lose(AFTER_CLOSE); break;
+		case 6: print(); break;
+		case 8: may_lose(AFTER_CLOSE); break;
 		}
 		return;
 	}

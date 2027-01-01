@@ -67,6 +67,15 @@ if [ -n "$NET" ]; then
     -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/sntp $U/sntp.c
   rm -f $R/bin/sntp.gdb
   $FLTHDR -s 4096 $R/bin/sntp >/dev/null
+  # print: a file on an ImageWriter on the printer port (see print.c), or on
+  # an AirPrint printer on the network (airprint.c), as fetch (not on the
+  # single floppy: there's no room for it, and no network)
+  $U/nugdesk-fonts.sh /tmp	# (its text: font6x13.h)
+  ${CROSS}gcc --sysroot=$W/sysroot-bb -I/tmp -Os -m68000 -msep-data -fno-common \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -Wl,-elf2flt -Wl,-move-rodata \
+    -Wl,-u,__mulsi3,-u,__divsi3,-u,__udivsi3,-u,__modsi3,-u,__umodsi3 -o $R/bin/print $U/print.c $U/airprint.c
+  rm -f $R/bin/print.gdb
+  $FLTHDR -s 4096 $R/bin/print >/dev/null
 fi
 install -m 755 $U/nuggetinstall $R/bin/nuggetinstall
 # askfirst: the modem port's shell only on Enter (see askfirst.c), as fetch
