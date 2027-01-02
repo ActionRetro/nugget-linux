@@ -40,6 +40,7 @@
  *   key TEXT      typed (\n, \r, \e, \\ as in C; \cX Control-X)
  *   wait MS       before the next line
  */
+#define _LARGEFILE64_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -14019,7 +14020,7 @@ static int pic_dev_read(int fd, long off, long len, u8 *dst)
 
 		if (off < base + rl) {
 			k = min(len, base + rl - off);
-			if (pread(fd, dst, k, (off_t)pic_run[2 * i] * 512 + off - base) != k)
+			if (pread64(fd, dst, k, (off64_t)pic_run[2 * i] * 512 + off - base) != k)
 				return 0;
 			dst += k, off += k, len -= k;
 		}

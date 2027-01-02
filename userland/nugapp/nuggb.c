@@ -15,6 +15,7 @@
  *
  * Copyright (C) 2026 the Nugget Linux port. GPL-2.0-or-later.
  */
+#define _LARGEFILE64_SOURCE
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -308,8 +309,8 @@ static int read_dev(long off, long len, unsigned char *dst)
 		n = run_n[i] - in;
 		if ((long)n * 512 > len)
 			n = (len + 511) / 512;
-		got = pread(devfd, dst, n * 512 > (unsigned long)len ? len : n * 512,
-			    (off_t)(run_at[i] + in) * 512);
+		got = pread64(devfd, dst, n * 512 > (unsigned long)len ? len : n * 512,
+			      (off64_t)(run_at[i] + in) * 512);
 		if (got <= 0)
 			return 0;
 		dst += got, len -= got, off += got;

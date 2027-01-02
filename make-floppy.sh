@@ -1,5 +1,5 @@
 #!/bin/bash
-# Nugget Linux for the Mac Plus. The same disks boot a real Plus, MAME,
+# Nugget Linux for the Macintosh Plus, SE and Classic. Also runs in MAME,
 # Snow and Mini vMac (the kernel finds out which: early.c, floppy.c).
 #   ./make-floppy.sh shell -> floppy/nugget-68k-800k.dsk: one 800K floppy,
 #                             a shell and the desktop, no networking
@@ -10,9 +10,10 @@
 #                             it's up
 #   ./make-floppy.sh hd    -> floppy/nugget-68k-hd.dsk: the set and the
 #                             apps on one hard disk, for a Floppy Emu in
-#                             HD20 mode or Mini vMac; and nugget-68k-hd.hda,
+#                             HD20 mode or Mini vMac; and hda/nugget-68k-hd.hda,
 #                             the same as a SCSI disk (BlueSCSI, Snow)
-#   ./make-floppy.sh all   -> all of them
+#   make hda [SIZE=14G]   -> see hda/README.md for custom BlueSCSI disks
+#   ./make-floppy.sh all   -> the release disks (shell, set and hd)
 # Each floppy as .dsk (raw) and .image (DiskCopy 4.2). SPLIT=<bytes> caps
 # disk 1, to test the swap. (Old forms: "plus", "plus set", "plus set hd".)
 set -e
@@ -25,134 +26,40 @@ case "$*" in
   all) WHAT=all ;;
   *) echo "usage: $0 shell|set|hd|all"; exit 1 ;;
 esac
-if [ $WHAT = all ]; then "$0" shell || exit 1; exec "$0" set hd; fi	# (a shell disk that failed stops it: make-dist.sh copied a broken one)
-NET=; [ $WHAT = shell ] || NET=1
-# Python with machfs (HFS writer): python3 -m venv .venv && .venv/bin/pip install machfs
-PY=${PY:-$PWD/.venv/bin/python}
-VOLS="-v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v $PWD/src:/src -v $PWD:/out -v $PWD/docker:/scripts -v $PWD/floppy:/floppy -v $PWD/userland:/userland -v $PWD/desktop:/desktop -v $PWD/hfs:/hfs -v $PWD/doom:/doom"
-
-# The Nugget Linux banner at the top of the boot messages (edit asciilogo.txt;
-# the userland build installs it too, for the console above the shell)
-python3 -I mklogo.py asciilogo.txt > src/linux/arch/m68k/68000/macplus/nugget_logo.h
-
-# Great Borrow Car 6: all its art from a bought city tileset, kept out of
-# the tree (GBC/City, git-ignored) -- the header made from it into the
-# build's own folder, never kept; no tileset there, no game. The disks
-# built here have it in them; the repository never does. (Made again only
-# when it's older than the tileset or its maker: a minute's work.)
-mkdir -p floppy/build
-rm -f floppy/build/gbc_city.h
-H=floppy/build/gbcity_art.h
-if [ -d GBC/City ]; then
-  if [ ! -s $H ] || [ userland/nugapp/mkgbcity.py -nt $H ] || [ -n "$(find GBC/City -newer $H -name '*.png')" ]; then
-    python3 userland/nugapp/mkgbcity.py GBC/City > $H.new && mv $H.new $H || rm -f $H $H.new
-  fi
-else
-  rm -f $H
+if [ "$WHAT" = all ]; then
+  "$0" shell
+  exec "$0" set hd
 fi
-
-# image.bin (for MAME's direct boot, mame/boot-linux.lua) is the base system,
-# or the set with the desktop disk 2.
-docker run --rm -e CROSS=m68k-macplus-uclinux-uclibc- -e NET=$NET -e NUGDESK=${NUGDESK:-} -e NUGDESK_CFLAGS="${NUGDESK_CFLAGS:-}" -e TOOLS=${TOOLS:-} -e PROF=${PROF:-} -e MACPLUS_QUIET=${MACPLUS_QUIET:-} -e NUGDESK_TEST=${NUGDESK_TEST:-} $VOLS macplus-build bash -c '
-  set -e
-  [ -d /home/build/work/sysroot-bb ] || /scripts/build-uclibc.sh | tail -1
-  (set -o pipefail; /userland/build-userland.sh | grep -E "per-process|rootfs|WARNING")	# (a failed build stops here)
-  /scripts/kbuild.sh 2>&1 | grep -iE "error|warning:" | grep -v -E "no previous prototype|retain. attribute ignored" || true
-  W=/home/build/work
-  if [ -n "$NET" ]; then
-    D=$W/rootfs-desktop
-    # (NUGDESK_TEST=file, under floppy/: a test, never a release -- the
-    # desktop started at the login, driven by that script, NUGDESK_SCRIPT
-    # in nugdesk.c: deterministic in MAME, whose ADB mouse is not)
-    if [ -n "$NUGDESK_TEST" ]; then
-      rm -rf /tmp/rootd && cp -a $D /tmp/rootd && D=/tmp/rootd
-      cp /floppy/$NUGDESK_TEST $D/etc/nugdesk.script
-      printf "export NUGDESK_SCRIPT=/etc/nugdesk.script\n[ /proc/self/fd/0 -ef /dev/tty1 ] && [ ! -e /tmp/.t ] && : > /tmp/.t && exec /bin/nugdesk\n" >> $D/etc/profile
-    fi
-    /scripts/mkimage.sh $D /out/image.bin
-    /floppy/build.sh desktop=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
-    # the apps floppy'"'"'s programs: the Lisa'"'"'s (lisa/mkrootfs.sh), and FrogSurf
-    # on the network (not the modem)
-    A=/floppy/build/apps
-    rm -rf $A && mkdir -p $A/Applications $A/Games
-    B=/userland/nugapp/build-app.sh N=/userland/nugapp
-    /userland/nugdesk-fonts.sh /tmp	# (Scribble'"'"'s text: font6x13.h)
-    $B $A/Applications/Calculator $N/calculator.c
-    STACK=6144 $B $A/Applications/NugIRC $N/nugirc.c
-    CFLAGS=-I/tmp STACK=6144 $B $A/Applications/NugMUD $N/nugmud.c
-    CFLAGS=-I/tmp STACK=6144 $B $A/Applications/Scribble $N/scribble.c
-    python3 $N/mknugedit.py /userland/nugdesk.c /tmp/nugedit.c
-    STACK=6144 $B $A/Applications/NugEdit /tmp/nugedit.c
-    for g in Bricks:bricks Bubbles:bubbles Facets:facets Landmine:landmine; do
-      CFLAGS=-I/tmp $B $A/Games/${g%%:*} $N/${g#*:}.c	# (-I/tmp: romfont.h needs font6x11.h)
-    done
-    $B $A/Games/Doubles $N/doubles.c $N/rowblit.S
-    CFLAGS=-I/tmp $B $A/Games/Solitaire $N/solitaire.c $N/rowblit.S
-    STACK=8192 $B $A/Games/LisaQuest $N/lisaquest.c
-    CFLAGS=-I/tmp STACK=6144 $B "$A/Games/Legend of Moof" $N/moof.c $N/moofblit.S
-    if [ -f /floppy/build/gbcity_art.h ]; then	# (made from the bought tileset: see above)
-      CFLAGS="-I/tmp -I/floppy/build" STACK=6144 $B "$A/Games/Great Borrow Car 6" $N/gbcity.c $N/gbcview.S
-    fi
-    if [ -f /doom/build/image.bin ]; then	# (DOOM built: its launcher, on the hard disk alone)
-      $B $A/Games/DOOM $N/bootdoom.c
-    fi
-    $B "$A/Games/Chuck-a Puck" $N/chuckapuck.c $N/puckspan.S
-    CFLAGS=-I/tmp $B "$A/Games/Time Guy 3D" $N/raycast.c $N/rayfill.S
-    CFLAGS=-I/tmp $B "$A/Games/Super Action Guy" $N/actionguy.c $N/agcopy.S
-    CFLAGS="-I/tmp -O2 -DGB_JIT" $B "$A/Games/GB Emu" $N/nuggb.c $N/gbcore.c $N/gbjit.c $N/gbjit_s.S $N/gbdraw.S
-    if [ -f /desktop/frogsurf/nxfrogsurf.c ]; then
-      CFLAGS="-I$N/nx -I/desktop/frogsurf -I/desktop -I/tmp -DNUGNX_OFFSCREEN -include $N/nugstdio.h" \
-        STACK=8192 $B $A/Applications/FrogSurf /desktop/frogsurf/nxfrogsurf.c \
-        /desktop/frogsurf/fsp.c /desktop/frogsurf/url.c /desktop/frogsurf/doc.c /desktop/fmclient.c \
-        $N/nugnx.c $N/nugstdio.c
-    fi
-    ls -l $A/Applications $A/Games | grep -v total
-  else
-    /scripts/mkimage.sh $W/rootfs /out/image.bin
-    /floppy/build.sh base=/out/image.bin 2>&1 | grep -E "image|stage2|boot.bin|error"
-  fi'
+PY=${PY:-$PWD/.venv/bin/python}
+if [ "$WHAT" = shell ]; then
+  bash docker/build-68k.sh shell
+else
+  bash docker/build-68k.sh desktop
+fi
 cd floppy
 mk() {	# out.dsk [mkfloppy options]
   local out=$1; shift
-  $PY -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin "$@" --out $out
+  "$PY" -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin "$@" --out "$out"
 }
-# (the user's Game Boy cartridges, if gbemu/ has any: a ROMs folder -- in
-# the hard disks, never the repository; GBROMS: another folder of them)
-ROMS=; ls ${GBROMS:-../gbemu}/*.gb >/dev/null 2>&1 && ROMS="--roms ${GBROMS:-../gbemu}"
-# (the desktop's pictures, from wallpapers/'s images: dithered, as MacPaint
-# documents, in the hard disks' Wallpapers folder -- mkwallpapers.py)
-if ls ../wallpapers 2>/dev/null | grep -qiE "\.(png|jpe?g)$"; then
-  rm -rf build/wallpapers
-  $PY -I mkwallpapers.py ../wallpapers build/wallpapers && ROMS="$ROMS --wallpapers build/wallpapers"
-fi
+
 if [ $WHAT = shell ]; then
   mk nugget-68k-800k.dsk --stream base,,build/stream-base.bin
   [ ! -f nugget-68k-800k-2.dsk ] || { echo "the shell disk no longer fits one floppy"; exit 1; }
   FILES="nugget-68k-800k.dsk nugget-68k-800k.image"
 else
-  S="--stream desktop,DESKTOP,build/stream-desktop.bin"
   FILES="nugget-68k-apps.dsk nugget-68k-apps.image nugget-68k-games.dsk nugget-68k-games.image"
-  if [ $WHAT != hd ]; then
+  if [ $WHAT = set ] || [ $WHAT = sethd ]; then
     # (mkfloppy names disk 2 after disk 1: nugget-68k-2)
-    mk nugget-68k.dsk $S ${SPLIT:+--split $SPLIT}
+    mk nugget-68k.dsk --stream desktop,DESKTOP,build/stream-desktop.bin ${SPLIT:+--split $SPLIT}
     mv nugget-68k.dsk nugget-68k-1.dsk && mv nugget-68k.image nugget-68k-1.image
     FILES="nugget-68k-1.dsk nugget-68k-1.image nugget-68k-2.dsk nugget-68k-2.image $FILES"
   fi
   if [ $WHAT != set ]; then
-    # (DOOM, if it's been built -- doom/make-doom-image.sh, from a WAD that
-    # isn't ours to pass on: its own system, booted from the desktop's
-    # "Boot into DOOM"; the disk then 10 MB)
-    if [ -f ../doom/build/image.bin ]; then
-      mk nugget-68k-hd.dsk $S --size $((10 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps --alt DOOM,../doom/build/image.bin $ROMS
-    else
-      mk nugget-68k-hd.dsk $S --size $((5 * 1024 * 1024)) --volname "Nugget HD" --apps build/apps $ROMS
-    fi
-    # the same as a SCSI disk (BlueSCSI, Snow, MAME): its driver, then that
-    python3 -I mkhda.py nugget-68k-hd.dsk build/scsidrvr.bin nugget-68k-hd.hda
-    FILES="nugget-68k-hd.dsk nugget-68k-hd.hda $FILES"
+    PY="$PY" make -C ../hda release
+    FILES="nugget-68k-hd.dsk $FILES"
   fi
-  $PY -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
-  NOFLOPPY="DOOM" $PY -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)
+  "$PY" -I mkappsdisk.py build/apps nugget-68k-apps.dsk Applications Apps
+  NOFLOPPY="DOOM" "$PY" -I mkappsdisk.py build/apps nugget-68k-games.dsk Games Games	# (DOOM: the hard disk's only)
 fi
 ls -l $FILES
-cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)
+[ ! -d ../minivmac ] || cp $FILES ../minivmac/	# (Mini vMac boots its disk1.dsk)

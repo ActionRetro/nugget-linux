@@ -21,11 +21,13 @@ docker run --rm -e BARE=1 -e DOOMARGS -e DOOMENV -v macplus-xtools:/home/build/x
 # stream, the base kernel's), on a 5 MB hard disk -- .dsk for a Floppy Emu
 # (HD20), .hda for a BlueSCSI. (Not in dist/: the WAD isn't ours to pass on.)
 docker run --rm -v macplus-xtools:/home/build/x-tools -v macplus-work:/home/build/work -v "$PWD/src":/src \
-  -v "$PWD/floppy":/floppy -v "$PWD/doom":/doom macplus-build bash -c '
+  -v "$PWD/floppy":/floppy -v "$PWD/doom":/doom -v "$PWD/hda":/hda macplus-build bash -c '
+  set -eo pipefail
   export PATH=$(dirname $(ls /home/build/x-tools/*/bin/*-gcc | head -1)):$PATH
+  make -C /hda driver
   /floppy/build.sh doom=/doom/build/image.bin | grep -E "image|error"'
 cd floppy
 ${PY:-../.venv/bin/python} -I mkfloppy.py --header bootblock-header.bin --boot boot.bin --stage2 build/stage2.bin \
   --stream doom,,build/stream-doom.bin --size $((5 * 1024 * 1024)) --volname "Doom" --out ../doom/build/nugget-68k-doom.dsk
-python3 -I mkhda.py ../doom/build/nugget-68k-doom.dsk build/scsidrvr.bin ../doom/build/nugget-68k-doom.hda
+python3 -I ../hda/mkhda.py ../doom/build/nugget-68k-doom.dsk ../hda/build/scsidrvr.bin ../doom/build/nugget-68k-doom.hda
 ls -l ../doom/build/nugget-68k-doom.*
